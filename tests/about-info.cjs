@@ -101,6 +101,7 @@ function boot() {
       return { ok: false, status: 422, json: async () => ({ ok: false, code: 'unsupported', message: '管理能力未开放' }) };
     }
     if (target.includes('/api/diagnostics')) {
+      if (fixture.diagnosticsGate) await fixture.diagnosticsGate;
       if (fixture.diagnosticsFail) return json({ ok: false, error: '诊断服务暂时不可用' });
       return json({ ok: true, diagnostics: fixture.diagnostics });
     }
@@ -113,6 +114,7 @@ function boot() {
       if (method === 'POST') {
         return json({ ok: true, accepted: true, phase: 'updating', currentVersion: '0.87.0', latestVersion: '1.0.0' });
       }
+      if (fixture.piCheckGate) await fixture.piCheckGate;
       return json(fixture.piUpdate);
     }
     if (target.includes('/api/restart')) {
@@ -369,6 +371,16 @@ async function openInfo(w) {
         state.phase === 'updating' && state.busy === true &&
         piCheck().disabled === true && busyButton?.disabled === true;
     });
+    fixture.piUpdate = { ok: false, phase: 'failed', running: false, errorCode: 'update-timeout',
+      error: '更新超时', currentVersion: '1.0.0', latestVersion: '1.0.0' };
+    for (let i = 0; i < 100 && w.getPiUpdateState().busy; i++) await sleep(50);
+    check('a failed updater poll reports the execution error even after installing the target version', () => {
+      const state = w.getPiUpdateState();
+      const text = piPanel(w).textContent;
+      return state.phase === 'failed' && state.errorCode === 'update-timeout' && state.currentVersion === '1.0.0' &&
+        text.includes('Pi 更新没有成功') && text.includes('更新超时') && text.includes('1.0.0') &&
+        !/网络恢复|已是最新/.test(text) && !piCheck().disabled && !piUpdateButton();
+    });
     w.resetPiUpdate();
     fixture.piUpdate = { ok: true, phase: 'latest', currentVersion: '0.87.0', latestVersion: '0.87.0', updateAvailable: false, verification: 'verified', canUpdate: false, reason: 'latest', cached: false, running: false };
     await w.checkPiUpdate({ force: true });
@@ -515,6 +527,92 @@ async function openInfo(w) {
       $ (w, 'piUpdateDot').hidden === false &&
       w.getPiUpdateState().latestVersion === '1.2.0' &&
       w.getUpdateState().latestVersion === '0.40.0');
+
+    /* 外部升级后，重新打开时撤销旧确认并通过普通 GET 核对安装。 */
+    $ (w, 'settingsReturn').click();
+    const beforeUpgrade = fixture.piUpdateCalls.length;
+    fixture.diagnostics.pi.version = '1.2.0';
+    fixture.piUpdate = { ...fixture.piUpdate, phase: 'latest', currentVersion: '1.2.0', updateAvailable: false, canUpdate: false, reason: 'latest' };
+    card = await openInfo(w);
+    const sameVersion = version => card.querySelector('.about-hero-meta').textContent === `Pi ${version}` &&
+      piPanel(w).querySelector('.update-title').textContent === `Pi ${version}`;
+    check('reopening after an external upgrade refreshes the Pi panel once and revokes the stale update', () =>
+      sameVersion('1.2.0') && !piPanel(w).querySelector('.update-acts') &&
+      $ (w, 'piUpdateDot').hidden && fixture.piUpdateCalls.length === beforeUpgrade + 1 &&
+      fixture.piUpdateCalls.at(-1).method === 'GET' && !fixture.piUpdateCalls.at(-1).force);
+    fixture.piUpdate = { ...fixture.piUpdate, currentVersion: '1.3.0', latestVersion: '1.3.0' };
+    piCheck().click();
+    await sleep(20);
+    check('manual Pi checks refresh the hero when the installation changes while info stays open', () =>
+      sameVersion('1.3.0') && fixture.piUpdateCalls.at(-1).force);
+    fixture.piUpdate = { ok: false, errorCode: 'timeout', error: '检查超时' };
+    piCheck().click();
+    await sleep(20);
+    const beforeFailureReopen = fixture.piUpdateCalls.length;
+    $ (w, 'settingsReturn').click();
+    fixture.diagnostics.pi.version = '1.4.0';
+    card = await openInfo(w);
+    check('new diagnostics keep a failed check visible and retryable without sending another request', () =>
+      sameVersion('1.4.0') && piPanel(w).textContent.includes('检查超时') && piCheck().textContent === '重试' &&
+      fixture.piUpdateCalls.length === beforeFailureReopen);
+    $ (w, 'settingsReturn').click();
+    const gate = Promise.withResolvers();
+    fixture.diagnosticsGate = gate.promise;
+    card = await openInfo(w);
+    fixture.piUpdate = { ok: true, phase: 'latest', currentVersion: '1.5.0', latestVersion: '1.5.0', canUpdate: false };
+    piCheck().click();
+    await sleep(20);
+    gate.resolve();
+    await sleep(20);
+    check('a late diagnostics response cannot override the new Pi check or launch another GET', () =>
+      sameVersion('1.5.0') && fixture.piUpdateCalls.length === beforeFailureReopen + 1 &&
+      card.querySelector('.about-hero-version').textContent === '版本 0.34.0');
+
+    fixture.piUpdate = { ok: true, phase: 'available', currentVersion: '1.5.0', latestVersion: '1.6.0',
+      canUpdate: true, updateAvailable: true, confirmationId: 'fixture-new-install' };
+    await w.checkPiUpdate({ force: true });
+    for (const [available, label] of [[false, '不可用'], [true, '未知']]) {
+      $ (w, 'settingsReturn').click();
+      fixture.diagnostics.pi = { ...fixture.diagnostics.pi, available, version: null };
+      const before = fixture.piUpdateCalls.length;
+      card = await openInfo(w);
+      check(`Pi ${label} withdraws stale versions, offers and notices on reopen`, () => {
+        const state = w.getPiUpdateState();
+        return card.querySelector('.about-hero-meta').textContent === `Pi ${label}` &&
+          !state.canUpdate && !state.updateAvailable && !state.currentVersion && !state.latestVersion &&
+          !piPanel(w).querySelector('.update-acts') && !/1\.5\.0|1\.6\.0|已是最新/.test(piPanel(w).textContent) &&
+          $ (w, 'piUpdateDot').hidden && !w.applicationNotices().some(item => item.key === 'piUpdate') &&
+          fixture.piUpdateCalls.length === before && !piCheck().disabled;
+      });
+      piCheck().click();
+      await sleep(20);
+      check(`manual retry after Pi ${label} picks up the recovered installation`, () =>
+        sameVersion('1.5.0') && w.getPiUpdateState().canUpdate && fixture.piUpdateCalls.length === before + 1);
+    }
+    fixture.piUpdate = { ok: false, errorCode: 'timeout', error: '检查超时' };
+    await w.checkPiUpdate({ force: true });
+    $ (w, 'settingsReturn').click();
+    card = await openInfo(w);
+    check('unknown Pi version preserves check failures and withdraws old version text', () =>
+      piCheck().textContent === '重试' && piPanel(w).textContent.includes('检查超时') && !piPanel(w).textContent.includes('1.5.0'));
+    const pending = Promise.withResolvers();
+    fixture.piCheckGate = pending.promise;
+    fixture.piUpdate = { ok: true, phase: 'latest', currentVersion: '1.7.0', latestVersion: '1.7.0' };
+    const beforePending = fixture.piUpdateCalls.length;
+    const checking = w.checkPiUpdate({ force: true });
+    $ (w, 'settingsReturn').click();
+    card = await openInfo(w);
+    check('unknown diagnostics leave a pending check in charge without issuing another request', () =>
+      piCheck().disabled && w.getPiUpdateState().phase === 'checking' && fixture.piUpdateCalls.length === beforePending + 1);
+    pending.resolve();
+    await checking;
+    check('the pending request can still display the recovered installation', () => sameVersion('1.7.0'));
+    fixture.piUpdate = { ok: true, running: true, phase: 'verifying', currentVersion: '1.7.0', latestVersion: '1.8.0' };
+    await w.checkPiUpdate({ force: true });
+    $ (w, 'settingsReturn').click();
+    card = await openInfo(w);
+    check('missing Pi during updater verification preserves the running phase and the update target', () =>
+      piCheck().disabled && w.getPiUpdateState().phase === 'verifying' && w.getPiUpdateState().latestVersion === '1.8.0');
   } finally {
     w.resetPiUpdate();
     w.cancelUpdateAuto();

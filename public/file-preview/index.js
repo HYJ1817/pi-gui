@@ -58,7 +58,11 @@ export function mountFilePreview(host, source, options = {}) {
     const edit = button(label, () => {
       if (!current()) return;
       void import('./editor.js').then(module => {
-        if (current()) return module.openFileEditor({ ...context, resources: { ...context.resources, isCurrent: current } }, metadata);
+        if (current()) return module.openFileEditor({
+          ...context,
+          error: reportEditorError,
+          resources: { ...context.resources, isCurrent: current },
+        }, metadata);
       }).catch(() => { if (current()) reportEditorError(uiText('无法打开编辑器，请重试。', 'Unable to open the editor. Try again.')); });
     });
     const updateLabel = registerUiText(edit, '编辑', 'Edit');
@@ -142,7 +146,7 @@ export function mountFilePreview(host, source, options = {}) {
         },
         open: value => current() ? options.onOpen?.(value) : undefined,
         onSaved: file => current() ? options.onSaved?.(file) : undefined,
-        error: message => { if (current()) reportEditorError(message); },
+        error: message => { if (current()) fallback(message); },
       };
       appendEditor(current, own, ctx);
       const mounted = await plugin.mount(ctx);

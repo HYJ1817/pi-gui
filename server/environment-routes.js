@@ -20,14 +20,18 @@ function methodNotAllowed(res) {
 /**
  * @param setup       `createEnvironmentSetup()`
  * @param install     `createEnvironmentInstall()`
+ * @param pathBusyReason  写入前同步核对当前 Pi 是否仍被占用
  * @param onPiPathChanged  Pi 路径改变后清 identity 缓存（server.js 注入）
  */
-export function createEnvironmentRoutes({ setup, install = null, desktop = false, onPiPathChanged = null, onReady = null, now = () => new Date() } = {}) {
+export function createEnvironmentRoutes({ setup, install = null, desktop = false, pathBusyReason = null, onPiPathChanged = null, onReady = null, now = () => new Date() } = {}) {
   if (!setup) throw new Error('environment routes require setup');
 
   async function report(res, force = false) {
     try {
       const environment = await setup.check({ force });
+      if (setup.isCurrent && !setup.isCurrent(environment)) {
+        return json(res, 409, { ok: false, code: 'environment-changed', error: '环境已变化，请重新检查。' });
+      }
       if (force && environment.requiredReady) onReady?.();
       return json(res, 200, { ok: true, environment });
     } catch {
@@ -40,6 +44,12 @@ export function createEnvironmentRoutes({ setup, install = null, desktop = false
       return { status: 409, ok: false, code: 'env-locked', error: '已通过环境变量 PI_BIN 指定 Pi，向导不会覆盖它。' };
     }
     if (install?.busy?.()) return { status: 409, ok: false, code: 'busy', error: '请等待当前安装结束。' };
+    try {
+      const busy = pathBusyReason?.();
+      if (busy) return { status: 409, ok: false, code: busy.code, error: busy.error };
+    } catch {
+      return { status: 409, ok: false, code: 'busy-unknown', error: '无法确认 Pi 是否空闲，请稍后重试。' };
+    }
     const result = setup.setPiBinOverride(value);
     if (!result.ok) return { status: 400, ok: false, code: result.code || 'bad-path', error: result.error || 'Pi 路径不合法。' };
     try { onPiPathChanged?.(); } catch { /* 下一次检测会重新解析 */ }
@@ -149,6 +159,21 @@ export function createEnvironmentRoutes({ setup, install = null, desktop = false
       }
       const completed = body.completed === true;
       const skippedOptional = body.skippedOptional === true;
+      if (setup.isCurrent && !setup.isCurrent(current)) {
+        return json(res, 409, { ok: false, code: 'environment-changed', error: '环境已变化，请重新检查。' });
+      }
+      if (Object.hasOwn(body, 'deferKey')) {
+        if (completed || skippedOptional || typeof body.deferKey !== 'string' || !/^[a-f0-9]{64}$/.test(body.deferKey)) {
+          return json(res, 400, { ok: false, code: 'invalid-ack', error: '推迟设置的请求无效。' });
+        }
+        if (current.requiredReady || current.install?.busy || install?.busy?.() || body.deferKey !== current.setup?.deferKey) {
+          return json(res, 409, { ok: false, code: 'environment-changed', error: '环境已变化，请重新检查。' });
+        }
+        if (!setup.recordSetup({ deferredKey: current.setup.deferKey })) {
+          return json(res, 500, { ok: false, code: 'save-failed', error: '未能保存推迟设置的选择。' });
+        }
+        return json(res, 200, { ok: true });
+      }
       if (!completed && !skippedOptional) {
         return json(res, 400, { ok: false, code: 'invalid-ack', error: '没有需要记录的向导状态。' });
       }
@@ -156,11 +181,12 @@ export function createEnvironmentRoutes({ setup, install = null, desktop = false
         return json(res, 409, { ok: false, code: 'not-ready', error: '必需依赖尚未就绪，不能完成向导。', environment: current });
       }
       const stamp = now().toISOString();
-      setup.recordSetup({
-        completedAt: stamp,
+      const saved = setup.recordSetup({
+        completedAt: current.setup?.completedAt || stamp,
         lastRequiredReady: current.requiredReady,
         skippedOptionalAt: skippedOptional ? stamp : undefined,
       });
+      if (!saved) return json(res, 500, { ok: false, code: 'save-failed', error: '未能保存向导状态。' });
       return report(res, true);
     }
 

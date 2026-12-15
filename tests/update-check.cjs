@@ -365,6 +365,191 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
     check('16. 403（不是限流）→ github-error', () => r.ok === false && r.code === 'github-error' || JSON.stringify(r));
   }
   {
+    const base = 'https://github.com/HYJ1817/pi-gui/releases/';
+    const head = () => jsonResponse(302, {}, { location: base + 'tag/v1.0.0' });
+    const start = Date.UTC(2026, 11, 14);
+    const secondary = 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.';
+    for (const [label, status, headers, message, delay] of [
+      ['次级限流仍有配额', 403, { 'Retry-After': '7', 'X-RateLimit-Remaining': '46',
+        'X-RateLimit-Reset': String(start / 1000 + 900) }, '', 7000],
+      ['次级限流仅有错误消息', 403, {}, secondary, 60000],
+      ['主限流仅有错误消息', 403, {}, 'API rate limit exceeded for 192.0.2.1.', 60000],
+      ['主限流取两个时限中较晚者', 403, { 'X-RateLimit-Remaining': '0',
+        'X-RateLimit-Reset': String(start / 1000 + 300), 'Retry-After': '3' }, '', 300000],
+      ['无响应头的 429', 429, {}, '', 60000],
+      ['429 HTTP 日期', 429, { 'Retry-After': new Date(start + 15000).toUTCString() }, '', 15000],
+      ['429 无效时限', 429, { 'Retry-After': '-1', 'X-RateLimit-Reset': 'invalid' }, '', 60000],
+    ]) {
+      let clock = start;
+      const fetchImpl = fakeFetch((url, opts, n) => {
+        if (url === RELEASE_API) return n === 1 ? Response.json({ message }, { status, headers }) : jsonResponse(200, releaseFixture());
+        assert.equal(url, base + 'latest');
+        assert.equal(opts.method, 'HEAD');
+        assert.equal(opts.redirect, 'manual');
+        return head();
+      });
+      const checker = createUpdateCheck({ version: '1.0.0', fetchImpl, now: () => clock });
+      const result = await checker.readUpdate();
+      check(`${label}使用官方 HEAD`, () => result.ok && result.latestVersion === '1.0.0' && fetchImpl.calls.length === 2);
+      clock += delay - 1;
+      const [a, b] = await Promise.all([checker.readUpdate({ force: true }), checker.readUpdate()]);
+      check(`${label}冷却内并发强查合并为一次 HEAD`, () => a === b && a.ok && !a.cached &&
+        fetchImpl.calls.length === 3 && fetchImpl.calls[2].method === 'HEAD');
+      clock++;
+      const recovered = await checker.readUpdate({ force: true });
+      check(`${label}冷却到期恢复 API`, () => recovered.ok && recovered.latestVersion === '0.12.0' &&
+        fetchImpl.calls.length === 4 && fetchImpl.calls[3].url === RELEASE_API);
+    }
+    for (const denied of [
+      Response.json({ message: 'Resource not accessible by integration' }, { status: 403 }),
+      Response.json({ message: 'Forbidden' }, { status: 403, headers: { 'Retry-After': 'bad', 'X-RateLimit-Reset': '123' } }),
+      new Response('<html>rate limit exceeded</html>', { status: 403 }),
+      Response.json({ message: secondary, padding: 'x'.repeat(65536) }, { status: 403 }),
+    ]) {
+      const fetchImpl = fakeFetch((_url, _opts, n) => n === 1 ? denied : jsonResponse(200, releaseFixture()));
+      const checker = createUpdateCheck({ version: '1.0.0', fetchImpl });
+      const first = await checker.readUpdate();
+      const retry = await checker.readUpdate();
+      check('无有效限流证据的 403 只报 github-error，允许立即重试 API', () =>
+        first.code === 'github-error' && retry.ok && fetchImpl.calls.length === 2 && fetchImpl.calls.every(c => c.url === RELEASE_API));
+    }
+    let clock = start;
+    let apiCalls = 0;
+    const fetchImpl = fakeFetch((url, opts, n) => {
+      if (url !== RELEASE_API) return n === 2 ? hangingFetch()(url, opts) : head();
+      apiCalls++;
+      if (apiCalls === 3) return jsonResponse(200, releaseFixture());
+      return jsonResponse(403, { message: secondary + ' PRIVATE_SENTINEL' });
+    });
+    const checker = createUpdateCheck({ version: '1.0.0', fetchImpl, timeoutMs: 40, now: () => clock });
+    const failed = await checker.readUpdate();
+    const retry = await checker.readUpdate();
+    check('次级限流后 HEAD 超时，保留脱敏错误，立即重试只查 HEAD', () => failed.code === 'rate-limit' &&
+      !JSON.stringify(failed).includes('PRIVATE_SENTINEL') && retry.ok && fetchImpl.calls[1].signal.aborted && apiCalls === 1);
+    clock += 60000;
+    await checker.readUpdate({ force: true });
+    clock += 119999;
+    await checker.readUpdate({ force: true });
+    check('连续无时限的次级限流按指数退避', () => apiCalls === 2);
+    clock++;
+    await checker.readUpdate({ force: true });
+    await checker.readUpdate({ force: true });
+    clock += 60000;
+    await checker.readUpdate({ force: true });
+    check('恢复成功后重置限流退避', () => apiCalls === 5);
+
+    const lastRequest = fakeFetch(url => url === RELEASE_API ? jsonResponse(200, releaseFixture(), {
+      'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': String(clock / 1000 + 120),
+    }) : head());
+    const quota = createUpdateCheck({ version: '1.0.0', fetchImpl: lastRequest, now: () => clock });
+    const lastSuccess = await quota.readUpdate();
+    const after = await quota.readUpdate({ force: true });
+    check('成功响应耗尽配额后，强查也遵守 reset', () => lastSuccess.ok && after.ok && lastRequest.calls[1].method === 'HEAD');
+
+    for (const [apiSeconds, headSeconds] of [[5, 10], [10, 5]]) {
+      let time = start;
+      const throttled = fakeFetch((url, opts, n) => {
+        if (url === RELEASE_API) return n === 1 ? jsonResponse(429, {}, { 'retry-after': apiSeconds }) : jsonResponse(200, releaseFixture());
+        return n === 2 ? jsonResponse(429, {}, { 'retry-after': headSeconds }) : head();
+      });
+      const both = createUpdateCheck({ version: '1.0.0', fetchImpl: throttled, now: () => time });
+      const rejected = await both.readUpdate();
+      time += 4999;
+      const blocked = await both.readUpdate({ force: true });
+      check('API 与 HEAD 均限流时强查不发请求', () => rejected.code === 'rate-limit' && blocked.code === 'rate-limit' && throttled.calls.length === 2);
+      time++;
+      const allowed = await both.readUpdate({ force: true });
+      check(`仅恢复先到期的 ${apiSeconds < headSeconds ? 'API' : 'HEAD'}`, () => allowed.ok && throttled.calls.length === 3 &&
+        throttled.calls[2].url === (apiSeconds < headSeconds ? RELEASE_API : base + 'latest'));
+    }
+  }
+  {
+    // 即使传输层不响应 abort，或者取消正文的 Promise 永远不返回，检查也必须 settle。
+    const pending = () => new Promise(() => {});
+    for (const [name, response, code] of [
+      ['429 取消卡住', new Response(new ReadableStream({ cancel: pending }), { status: 429 }), 'rate-limit'],
+      ['403 正文与取消均卡住', new Response(new ReadableStream({ cancel: pending }), { status: 403 }), 'timeout'],
+      ['成功响应正文卡住', { status: 200, json: pending }, 'timeout'],
+    ]) {
+      const fetchImpl = fakeFetch((url, opts, n) => {
+        if (n === 1) return response;
+        if (n === 2) return pending();
+        return url === RELEASE_API ? jsonResponse(200, releaseFixture()) : jsonResponse(302, {}, {
+          location: 'https://github.com/HYJ1817/pi-gui/releases/tag/v1.0.0',
+        });
+      });
+      const uc = createUpdateCheck({ version: '1.0.0', fetchImpl, timeoutMs: 20 });
+      let watchdog;
+      const deadline = new Promise(resolve => { watchdog = setTimeout(() => resolve(null), 1000); });
+      const result = await Promise.race([uc.readUpdate(), deadline]);
+      const retry = result && await Promise.race([uc.readUpdate({ force: true }), deadline]);
+      clearTimeout(watchdog);
+      check(`${name}且 HEAD 无响应，释放单飞后可重试`, () => result?.code === code && fetchImpl.calls[1]?.signal.aborted &&
+        retry?.ok && fetchImpl.calls.length === 3);
+    }
+  }
+  {
+    const base = 'https://github.com/HYJ1817/pi-gui/releases/';
+    const latest = base + 'latest';
+    const tag = base + 'tag/v1.0.0';
+    const limited = jsonResponse(403, {}, { 'x-ratelimit-remaining': '0' });
+    const fetchImpl = fakeFetch((url, opts) => {
+      if (url === RELEASE_API) return limited;
+      assert.equal(opts.method, 'HEAD');
+      assert.equal(opts.redirect, 'manual');
+      if (url === latest) return jsonResponse(302, {}, { location: tag });
+      if (url.startsWith(base + 'download/v1.0.0/')) return jsonResponse(302, {}, {
+        location: 'https://release-assets.githubusercontent.com/' + url.split('/').pop() + '?temporary=1',
+      });
+      assert.equal(new URL(url).hostname, 'release-assets.githubusercontent.com');
+      return jsonResponse(200, {}, { 'content-length': url.includes('Setup') ? '138781118' : '181' });
+    });
+    const old = await createUpdateCheck({ version: '0.36.0', fetchImpl }).readUpdate();
+    check('GitHub API 限流时经同仓 latest 识别实际版本、安装包大小与校验和', () =>
+      old.updateAvailable && old.latestVersion === '1.0.0' && old.release.url === tag &&
+      old.release.assets.find(a => a.kind === 'installer')?.size === 138781118 &&
+      old.release.assets.some(a => a.kind === 'checksums') && !JSON.stringify(old).includes('temporary'));
+    fetchImpl.calls.length = 0;
+    const fresh = await createUpdateCheck({ version: '1.0.0', fetchImpl }).readUpdate();
+    check('已是最新版时后备检查只读 tag', () => fresh.ok && !fresh.updateAvailable && fetchImpl.calls.length === 2);
+    for (const location of [tag + '?query=1', tag.replace('HYJ1817', 'other'), tag.replace('github.com', 'example.org')]) {
+      const invalid = fakeFetch(url => url === RELEASE_API ? limited : jsonResponse(302, {}, { location }));
+      const result = await createUpdateCheck({ version: '0.36.0', fetchImpl: invalid }).readUpdate();
+      check('拒绝不属于当前仓库正式 tag 的重定向', () => result.code === 'rate-limit' && invalid.calls.length === 2);
+    }
+    const partial = fakeFetch(url => {
+      if (url === RELEASE_API) throw Error('network');
+      return jsonResponse(302, {}, { location: url === latest ? tag : 'https://example.org/file' });
+    });
+    const result = await createUpdateCheck({ version: '0.36.0', fetchImpl: partial }).readUpdate();
+    check('资产跳转不可用时仍可查看版本，只向 GitHub 发请求', () => result.updateAvailable &&
+      result.release.partial && !result.release.assets.length && partial.calls.every(c => !c.url.includes('example.org')));
+    const unavailableZip = fakeFetch(url => {
+      if (url === RELEASE_API) return limited;
+      if (url === latest) return jsonResponse(302, {}, { location: tag });
+      if (url.endsWith('.zip')) return jsonResponse(504, {});
+      return jsonResponse(200, {}, { 'content-length': '181' });
+    });
+    const checker = createUpdateCheck({ version: '0.36.0', fetchImpl: unavailableZip });
+    const incomplete = await checker.readUpdate();
+    const next = await checker.readUpdate();
+    check('便携包超时仍保留安装包与校验和，下次重新查询', () => incomplete.release.partial &&
+      incomplete.release.assets.map(a => a.kind).join(',') === 'installer,checksums' && !next.cached);
+  }
+  {
+    const fetchImpl = fakeFetch((_url, opts, n) => {
+      if (n > 1) return jsonResponse(200, releaseFixture());
+      return { status: 200, json: () => new Promise((resolve, reject) => {
+        opts.signal.addEventListener('abort', () => reject(opts.signal.reason), { once: true });
+        setTimeout(() => resolve(null), 150);
+      }) };
+    });
+    const uc = createUpdateCheck({ version: '0.11.1', fetchImpl, timeoutMs: 25 });
+    const stalled = await uc.readUpdate();
+    const retry = await uc.readUpdate({ force: true });
+    check('响应正文也有超时，释放单飞后可以重试', () => stalled.code === 'timeout' && retry.ok);
+  }
+  {
     const fetchImpl = fakeFetch(() => jsonResponse(404, { message: 'Not Found' }));
     const uc = createUpdateCheck({ version: '0.11.1', fetchImpl });
     const r = await uc.readUpdate({});

@@ -49,6 +49,26 @@ const assert = require('node:assert/strict');
     idleStore.seed({ backendInstance: newOwner.backendInstance, items: [{ conversationId: 'A', workspace, owner: newOwner,
       lifecycle: 'ready', activity: 'idle' }] });
     assert.equal(idleStore.get('A').runtimeUncertain, false); checks++;
+
+    // Manual compaction is active even when the generation slot is idle.
+    const compacting = createRuntimeStore();
+    const before = { conversationId: 'A', workspace, owner: oldOwner, lifecycle: 'ready', activity: 'idle' };
+    compacting.seed({ backendInstance: oldOwner.backendInstance, items: [before] });
+    const old = compacting.get('A');
+    old.draft = 'unsubmitted';
+    compacting.apply(event(oldOwner, 1, { type: 'compaction_start', reason: 'manual', compactionId: 'old' }));
+    compacting.apply(event(oldOwner, 2, { type: 'compaction_end', reason: 'manual', compactionId: 'old', success: true }));
+    assert.equal(old.compactionId, 'old'); checks++;
+    assert.equal(old.compactionResult.code, 'completed'); checks++;
+    compacting.seed({ backendInstance: newOwner.backendInstance, items: [{ ...before, owner: newOwner }] });
+    const current = compacting.get('A');
+    assert.equal(current.runtimeUncertain, true); checks++;
+    assert.equal(current.needsNativeHistory, true); checks++;
+    assert.equal(current.draft, 'unsubmitted'); checks++;
+    assert.equal(current.compactionId, null); checks++;
+    assert.equal(current.compacting, false); checks++;
+    compacting.apply(event(oldOwner, 3, { type: 'response', command: 'compact', id: 'old', success: true }));
+    assert.equal(current.compactionResult, null); checks++;
   }
   {
     /* 后端换代时 revision 会从零重新开始。旧 owner 的审批、cursor 和
@@ -140,6 +160,36 @@ const assert = require('node:assert/strict');
     assert.notEqual(replacement, first);
     assert.equal(replacement.id, first.id);
     assert.equal(replacement.title, 'Replacement request'); checks++;
+
+    const reconciled = createRuntimeStore();
+    reconciled.seed({ backendInstance: 'backend', items: [{ conversationId: 'A', owner: A, lifecycle: 'ready', activity: 'running' }] });
+    assert.equal(reconciled.apply(event(A, 1, { type: 'extension_ui_request', id: 'same-reconcile',
+      method: 'input', title: 'OLD input' })), true);
+    const oldApproval = reconciled.get('A').approvals[0];
+    assert.equal(reconciled.reconcileApprovals(A, [{ id: 'same-reconcile', method: 'select',
+      title: 'NEW select', options: ['safe', 'danger'] }], 1), true);
+    const nextApproval = reconciled.get('A').approvals[0];
+    assert.notEqual(nextApproval, oldApproval);
+    assert.equal(nextApproval.method, 'select');
+    assert.equal(nextApproval.title, 'NEW select');
+    assert.deepEqual(nextApproval.options, ['safe', 'danger']);
+    assert.deepEqual(nextApproval.optionLabels, ['safe', 'danger']); checks++;
+
+    const deadline = Date.now() + 60000;
+    assert.equal(reconciled.apply(event(A, 2, { type: 'extension_ui_request', id: 'same-deadline',
+      method: 'input', title: 'OLD timed input', approvalDeadline: deadline })), true);
+    const oldTimed = reconciled.get('A').approvals.find(item => item.id === 'same-deadline');
+    const oldTimer = reconciled.get('A').approvalTimers.get('same-deadline');
+    assert.equal(reconciled.reconcileApprovals(A, [{ id: 'same-deadline', method: 'confirm',
+      title: 'NEW timed confirmation', approvalDeadline: deadline }], 2), true);
+    const newTimed = reconciled.get('A').approvals.find(item => item.id === 'same-deadline');
+    const newTimer = reconciled.get('A').approvalTimers.get('same-deadline');
+    assert.notEqual(newTimed, oldTimed);
+    assert.equal(newTimed.method, 'confirm');
+    assert.equal(newTimed.title, 'NEW timed confirmation');
+    assert.notEqual(newTimer.timer, oldTimer.timer);
+    assert.equal(reconciled.reconcileApprovals(A, [], 2), true);
+    assert.equal(reconciled.get('A').approvalTimers.has('same-deadline'), false); checks++;
   }
   {
     const expiring = createRuntimeStore();

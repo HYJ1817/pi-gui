@@ -22,6 +22,22 @@ editorState 为不持久化的 `{undoStack,redoStack}`，历史上限 100。接�
 
 `createCollabAuthority({classic,registry,withWorkspace}) -> withAuthority(req,action)`。复用现有完整 review-comment-authority 取证流程，使用独立 collab 命名空间。回调 scope 至少 `{key,token,sessionId,assertCurrent,projectRoot,workspaceCwd,gitCommon}`；key/token 为 64 位 hex，sessionId 是服务端根据已验证身份派生的 64 字符以内不透明 ID，不泄漏原生路径。key 稳定用于重开；token 绑定完整活 owner/context，代次变化失效。校验 focused conversation、runtime generation、workspace epoch、backendInstance、原生 session 文件身份。安全错误闭集 `collab_*`，禁止原始 message 泄漏。
 
+### 当前工作区与打开条件（补充）
+
+协同文档依赖可验证的 Git 工作区和原生会话记录。已聚焦的 Runtime 会话使用自己的 owner、工作区和原生记录，Classic 可以没有打开项目。服务端验证通过后才允许读取或新建文档。以下错误均返回 HTTP 409。
+
+- `collab_git_required` 表示当前目录缺少可用的 Git 工作区，包括普通目录、Git 不可用或仓库无法解析。面板提示切换到 Git 项目中的会话或检查本机 Git 和仓库状态。
+- `collab_session_pending` 仅用于会话身份一致、`get_state` 明确报告零条消息并提供原生文件绝对路径、当前仍无可绑定记录的情形。面板提示先发送一条消息，收到回复后再打开。会话记录更新后可重新打开并由后端再次验证。
+- `collab_scope_unavailable` 用于会话或工作区已变化、已绑定的文件身份失效或证据不足等情况。面板保留「重新打开」以重新取得当前身份。
+
+缺少 Git 或原生会话记录时，面板提供「重新检查」。收到同一会话新增历史的证据后，入口改为「重新打开」。点击恢复按钮或从工具列表再次选择受阻的协同文档，都会替换故障实例，按点击时的会话重新发送 `open`。服务端逐次核验 Git、原生记录和当前 owner。读取中的实例或已就绪的编辑器继续复用。
+
+编辑或轮询期间失去所需条件时，立即停止轮询、销毁画布和建议、收回下载链接并关闭本面板的确认框。旧编辑器 ID 仅用于以原身份请求 `close`。Git 或会话记录不可用时，延至重查或销毁时尝试关闭。服务端拒绝过期身份时，由已有的容量和过期规则回收。重查从新授权快照开始，迟到的旧 `open` 成功结果只触发对应编辑器的关闭。
+
+同一面板只允许一个建议状态查询在途。查询与 `generate` 交错时，面板等待生成回执，核对当前会话、编辑器和服务端 `attemptId`。查询先发也可能读到本次任务唯一的终态，匹配时接收。旧任务的取消、旧建议和旧编辑器的响应不得结束当前轮询。普通保存期间仍接收当前建议的一次性投递。
+
+重开后若重复请求收到 `collab_generation_active`，面板跟踪已有任务，完成时只预览一次。通道拒绝本次发送时保留具体错误并恢复输入。重开时若见到尚未确认的任务，之后服务端确认空闲且没有终态或待决建议，面板停止轮询并提示重试。状态归属和一次性投递见[建议来源契约](Z4-3-agent-source-contract.md#生成回执与状态查询)。
+
 ## UI 边界（Z1/Z2）
 
 `mountCollabCanvas(host,{document,readOnly=false,onOperations=()=>{},onUndo=()=>{},onRedo=()=>{},confirmDelete?}) -> {update({document,readOnly?,busy?,error?,canUndo?,canRedo?}),destroy()}`。

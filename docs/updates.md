@@ -31,7 +31,7 @@ Release 页面或安装包。
 
 ## 一、数据源
 
-固定的一个公开接口：
+优先查询本仓库的公开 Release API。
 
 ```
 GET https://api.github.com/repos/HYJ1817/pi-gui/releases/latest
@@ -40,6 +40,27 @@ GET https://api.github.com/repos/HYJ1817/pi-gui/releases/latest
 `/releases/latest` 按 GitHub 的定义**只返回最新的非草稿、非预发布 Release**，
 所以「稳定版用户拿到的是稳定版」这件事首先由数据源保证，代码里再判一次
 （见下面的稳定版策略）只是双保险。
+
+匿名 API 限流、连接失败或超时时，后端用 `HEAD` 查询同仓库的
+`https://github.com/HYJ1817/pi-gui/releases/latest`，只接受跳转到该仓库
+`tag/v主版本.次版本.修订号` 的结果。发现新版后并行查询安装版、便携包和
+`SHA256SUMS.txt` 的响应头，保留成功取得大小的文件及其固定下载地址。
+部分文件不可用时，下次检查会重新查询。此路径只提供版本与文件信息，
+更新说明可通过 Release 页面查看。
+
+后端依据 [GitHub REST API 限流规则](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit)
+识别 `429` 和带有限流证据的 `403`。证据包括配额用尽、有效 `Retry-After`，
+或 8 KiB 以内 JSON 错误消息明确指出主限流或次级限流。普通 `403` 返回 `github-error`。
+`Retry-After` 支持秒数与 HTTP 日期。配额用尽时同时核对 `x-ratelimit-reset`，
+两个时限取较晚者。缺少有效时限时等待一分钟，连续次级限流按指数退避，
+单次等待上限为 24 小时。冷却期内手动检查、下载前和安装前复查都直接查询
+官方 Release 响应头。备用查询遇到限流时单独计算等待时间，两个入口都限流时
+暂停请求，任一入口到期后即可使用。普通网络故障可立即重试。
+
+桌面系统代理或 PAC 选中上游代理时，`api.github.com`、`github.com`、
+`release-assets.githubusercontent.com`、`objects.githubusercontent.com`
+和 `pi.dev` 的 HTTPS 443 更新请求可由代理解析域名。直连和 TUN 仍按本机
+解析结果连接，已绑定 IP 的请求继续使用原地址。
 
 **renderer 不直接访问 GitHub。** 链路是：
 
@@ -321,7 +342,7 @@ isSafeReleaseUrl(url)      // ① 先过白名单（两种形态都执行）
 
 - `server.js` 启动、Electron 启动、pi bridge、会话、Git、Planner、Diagnostics、
   附件、供应商 —— 一条链路都不依赖它
-- 请求有 **8 秒超时**（`AbortController`），不会挂住任何东西
+- API 和后备查询各有 8 秒超时，含读取响应正文，桌面主进程最多等待 18 秒
 - DNS 失败 / timeout / 403 / rate-limit / 404 / 5xx / 非 JSON / 缺 `tag_name` /
   没有 Release / assets 为空 —— 每一种都被收成一个结构化结果，
   在模块内部处理掉，**绝不向上抛**
@@ -333,7 +354,7 @@ isSafeReleaseUrl(url)      // ① 先过白名单（两种形态都执行）
 
 **更新检查只读取公开的 GitHub Release 元数据，不上传 Pi GUI 使用数据。**
 
-请求里**只有**两项 header，都是 GitHub API 必需的：
+后端为 GitHub API 设置以下请求头，后备 HEAD 只显式设置 User-Agent。
 
 ```
 User-Agent: pi-gui/<当前版本>
@@ -422,7 +443,7 @@ npm run test:info            # 信息页（含更新偏好与状态展示）
 ## 十三、检查（`GET /api/pi-update`）
 
 ```
-GET /api/pi-update              走缓存（30 分钟内直接复用）
+GET /api/pi-update              远端版本可复用 30 分钟，每次重新核对本机版本
 GET /api/pi-update?force=1      绕过缓存（用户点「检查 Pi 更新」时用）
 ```
 
@@ -434,6 +455,9 @@ GET https://pi.dev/api/latest-version
 
 - **超时 8 秒**，**TTL 30 分钟**，**single-flight**（并发调用只打一次公网），
   **只缓存成功结果**（失败不写缓存，点「重试」立刻可以重来）。
+- 每次检查都重新核对本机安装。优先复用同一次入口验证读到的 `package.json`，
+  需要 `--version` 时按安装身份合并并发异步探测，限时 8 秒、输出上限 16 KiB。
+  安装变化时撤销旧结果。信息页诊断与检查共享探测，读取失败显示未知。
 - 请求里**只有** `User-Agent: pi-gui/<GUI 版本>` 与 `Accept: application/json`；
   `redirect: 'error'`（`packageName` 这类判据不能被一次跳转绕过去）。
   没有 cookie / token / cwd / 项目名 / 会话 / 模型 / provider。
@@ -470,7 +494,7 @@ idle → checking → available → updating → verifying → restarting → la
 
 | | 内容 | 谁写 | 谁读 |
 |---|---|---|---|
-| 检查状态 | 公网检查结果 + TTL（`{at, payload}`） | `readStatus()` 走公网那一次 | 只有「没有更新状态」或**用户显式 `force=1`** 时 |
+| 检查状态 | 公网版本及 TTL，另存最近一次本机比较和确认 ID | `readStatus()` | 空闲检查和用户显式刷新 |
 | 更新执行状态 | 相位（`updating`/`verifying`/`restarting`）+ 终态（`latest`/`failed`）+ `installedVersion` / `errorCode` / 脱敏 `error` | `POST` 起的那次执行 | 只要存在，`GET` 一律回它 |
 
 规则：
@@ -481,8 +505,9 @@ idle → checking → available → updating → verifying → restarting → la
    `currentVersion` 等于新版本、`updateAvailable:false`。
 3. **失败后**：`phase:'failed'`、`running:false`、`errorCode` + 脱敏 `error`
    （有证据时带上 current/latest）。**轮询里的普通 GET 不会**用一次新的公网检查
-   把它覆盖掉 —— 连续轮询都保持 `failed`。
-4. **只有用户显式点「检查 Pi 更新」（`?force=1`）** 才允许用新的检查覆盖终态。
+   把它覆盖掉。即使 updater 在超时或非零退出前已经原位写入目标版本，后端也会
+   复核同一包目录下的新身份和实际版本，保留原失败码。信息页显示「Pi 更新没有成功」。
+4. 同一安装保留终态，显式刷新（`?force=1`）可重新检查。安装身份变化时清除旧终态、诊断结果和确认 ID，继续使用有效的公网版本缓存。
 5. **「一个字节都没改」的失败也是失败**：暂停失败（`pause-timeout` /
    `pause-failed` / `already-in-maintenance` → `update-running`）同样必须落
    `phase:'failed'` + `errorCode` + 脱敏 error，`updateAvailable:false`，
@@ -522,20 +547,25 @@ pi 包的读盘）。它**不阻塞启动、不轮询、绝不安装**，吃 TTL
   "confirm": true,
   "expectedCurrentVersion": "0.99.2",
   "expectedLatestVersion": "1.0.0",
+  "confirmationId": "<GET 返回的确认 ID>",
   "__expectedCwd": "C:\\项目"
 }
 ```
+
+点击更新按钮后，页面先用普通 GET 复核当前安装，仍有可用更新才弹出确认框。
+确认期间安装或目标发生变化时，页面收回过期的更新按钮并显示复核结果。
 
 **`confirm: true` 是硬要求**，缺了就是 `confirm-required`，一个字都不执行。
 `__expectedCwd` 是既有的工作区过期守卫（切换项目会让 pi 以新 cwd 重启，
 在那次重启里替换 runtime 文件正是要避免的）：对不上是 `workspace-stale`。
 
-**renderer 不能传执行参数。** 只认上面这五个字段；`command` / `args` /
+`confirmationId` 绑定本机入口、当前版本和目标版本。同版本切换安装也需要重新确认。
+**renderer 不能传执行参数。** 只认上面这六个字段。`command` / `args` /
 `packageName` / `version` / `url` / `env` **一律忽略** ——
 所以这个端点不可能是「任意命令执行器」。
 
 **目标版本不采信前端口述。** 服务端重新确认一次最新版本，并把前端带上来的
-`currentVersion` / `latestVersion` 各自再校一遍：对不上就是 `stale-current` /
+`expectedCurrentVersion` / `expectedLatestVersion` 各自再校一遍：对不上就是 `stale-current` /
 `stale-target`（不更新，请刷新再来）。
 
 **闸门在后端，前端的 disabled 按钮不算数。** 服务端自己再查一遍，命中任何一条都拒绝：
@@ -577,9 +607,11 @@ no-project / maintenance 六种状态，以及 `new_session`（换时间线）�
 <当前 launch identity 的官方入口> update --self
 ```
 
-入口由 `piLaunch.packageDir()` → `buildPiEntry()` 派生，并且**在闸门那一步解析一次之后
-一路带下去**（执行时用的就是闸门解析出来的那个 entry 对象，不是重新找的一份）——
-身份同源，不存在「检查的是 A、更新的是 B」。证明不了就是 `unsupported`：
+入口由 `piLaunch.cliEntry()` 从同一份验证记录派生。暂停 bridge 后再次核对安装和版本，
+启动前比对确认过的入口身份与真实路径。更新后允许同一包目录内的 npm 原位替换。
+GUI 使用临时工作目录和独立 Pi 配置运行官方更新器，跳过自定义更新命令及 `npmCommand`。
+已验证的 Windows npm 安装只在子进程中设置对应的 `NPM_CONFIG_PREFIX`，保留代理设置。
+证明不了入口时返回 `unsupported`。
 「当前这份 Pi 无法通过官方 self-update 更新」—— **绝不退回 PATH 上的另一份 `pi`**
 （P20.5「两份 identity」的老坑），不 `npm install -g`、不 pnpm / bun / curl、
 不下载执行安装包、不更新 Extension / Node / `models.json`。
@@ -593,7 +625,7 @@ no-project / maintenance 六种状态，以及 `new_session`（换时间线）�
 - **闸门层**（还没有暂停 bridge，一个字节都没改）：`confirm-required` / `bad-action` /
   `update-running` / `workspace-stale` / `offline` / `stale-current` / `stale-target` /
   `no-update` / `check-failed` / `busy-*`（`busy-turn`、`busy-cli`、`busy-plan`、
-  `busy-unknown`）/ `unsupported`。
+  `busy-unknown`）/ `unsupported` / `identity-changed` / `version-unknown`。
 - **执行层**（bridge 已经被暂停）：`pause-failed`（**没停成，所以不 resume** ——
   那不是我们停的 bridge，掀掉别人的维护态只会更糟）/ `update-timeout` /
   `update-spawn-failed` / `update-failed` / `verify-failed`（这几个都在 `finally` 里

@@ -517,7 +517,7 @@ function numericFields(data, keys) {
   return out;
 }
 
-export function sanitizeModelEvent(event, config = null) {
+export function sanitizeModelEvent(event, config = null, verifiedBranchCode = null) {
   const projectModel = model => {
     const providerId = model?.providerId || model?.provider;
     const modelId = model?.modelId || model?.id;
@@ -532,6 +532,11 @@ export function sanitizeModelEvent(event, config = null) {
   if (event?.type === 'bridge_stderr') return { type: 'bridge_stderr', text: 'Pi 输出诊断消息；原文未转发以保护凭据。' };
   if (event?.type === 'response' && event.success === false
     && ['switch_session', 'new_session', 'fork', 'clone', 'set_session_name', 'get_messages', 'get_entries', 'get_tree'].includes(event.command)) {
+    // Only the host-side identity verifier can supply this fixed code.
+    // Never forward upstream error strings, codes or session metadata.
+    if (event.command === 'clone' && verifiedBranchCode === 'branch_unconfirmed') {
+      return { ...sessionResponse(event), code: 'branch_unconfirmed', error: '复制结果未获确认，请先刷新页面核对会话。' };
+    }
     return { ...sessionResponse(event), error: 'Pi 未能完成会话操作，请刷新会话状态后重试。' };
   }
   if (event?.type === 'response' && event.command === 'get_session_stats') {

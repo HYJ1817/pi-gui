@@ -10,7 +10,7 @@
 
 import { el, S, confirmStop, invalidateStop, pageId } from './state.js';
 import { logRendererEvent } from './log-client.js';
-import { sendCommand, downloadSessionHtml, getClassicExecutionHistory } from './api.js';
+import { sendCommand, downloadSessionHtml, getClassicExecutionHistory, fetchStatus, checkClassicClone } from './api.js';
 import { toast, withNotificationSource } from './ui/toast.js';
 import { setStatus, setTitleText } from './shell.js';
 import { classicHistoryFence, classicHistoryHasLiveChanges, classicThreadSessionId, clearThread, rebuildFromMessages, noteLoadFailure,
@@ -23,7 +23,7 @@ import { autoGrow, updateSendState, renderModelControls, imageInputBlocked, play
 import { attachmentImages, buildMessage, renderAttachments } from './attachments.js';
 import { attachmentSendBlocked } from './attachment-types.js';
 import { clearChanges } from './changes.js';
-import { showChat } from './ui/workspace-surface.js';
+import { showChat, workspaceView } from './ui/workspace-surface.js';
 import { clearDraft, draftSync } from './draft.js';
 import { closePop, currentAnchor } from './ui/popover.js';
 import { thinkingAvailability } from './thinking-availability.js';
@@ -252,7 +252,7 @@ const bootWorkEvents = new Set(['agent_start', 'message_start', 'message_update'
 
 // Pi commits messages at message_end. Only the unfinished suffix before this
 // page's own get_messages reply needs to be joined to the native branch.
-export function captureClassicBootReplay(event, frameLength) {
+export function captureClassicBootReplay(event, frameLength, onConfirmedSettlement = null) {
   if (event.type === 'bridge_snapshot') {
     initialBacklog = false;
     backlogAuthority = null;
@@ -306,7 +306,11 @@ export function captureClassicBootReplay(event, frameLength) {
     return Boolean(event._replay);
   }
   if (settled) {
-    if (!event._replay || matchesBranch(bootAuthority(load), event)) settleBootFrames(load, event._replay);
+    const confirmed = event._replay && matchesBranch(bootAuthority(load), event);
+    if (!event._replay || confirmed) {
+      settleBootFrames(load, event._replay);
+      if (confirmed) onConfirmedSettlement?.();
+    }
     else if (load.activeAtBoot && load.sessionId === undefined) {
       load.replayedSettlement = { legacyOwner: event.legacyOwner, executionClassic: event.executionClassic };
     } else clearBootFrames(load);
@@ -608,6 +612,11 @@ function acceptModelResponse(evt) {
 }
 
 export function onResponse(evt) {
+  // Only the matching page may present this server-verified clone.
+  if (evt.command === 'clone') {
+    if (!evt._replay && cloneReply && evt.id === cloneReply.id) cloneReply.finish(evt);
+    return;
+  }
   // Replayed mutation acknowledgements must not initiate another session rebuild.
   if (evt._replay && ['new_session', 'fork', 'set_model', 'compact'].includes(evt.command)) return;
   const modelHandled = acceptModelResponse(evt);
@@ -872,8 +881,11 @@ export function afterSessionSwitch(previousSessionId = classicThreadSessionId(),
   invalidateSessionStats();
   /* 顶部标题先落到目标会话的权威标题（或新会话的默认标题），
    * 后面的异步 boot / 列表请求只做同一来源的校正。 */
-  setTitleText(title);
-  document.dispatchEvent(new window.CustomEvent('pi-gui:session-switch', { detail: { title, sessionKey, newSession } }));
+  // A late Classic confirmation must not tear down a newer Runtime Surface.
+  if (!options.background) {
+    setTitleText(title);
+    document.dispatchEvent(new window.CustomEvent('pi-gui:session-switch', { detail: { title, sessionKey, newSession } }));
+  }
   cancelFallback('session-switch');
   pendingModel();
   modelRefresh = null;
@@ -884,7 +896,7 @@ export function afterSessionSwitch(previousSessionId = classicThreadSessionId(),
   activeThinkingSwitch = null;
   S.modelWriteUnconfirmed = false;
   queuedModelSwitch = null;
-  showChat({ focusComposer: true });
+  if (!options.background) showChat({ focusComposer: true });
   clearThread();
   // 换了一条工作线，上一段的文件变更记录不再适用。
   // 注意 fork 也不清：分叉不改磁盘，之前改过的文件依然处于改动状态。
@@ -900,6 +912,112 @@ export function afterSessionSwitch(previousSessionId = classicThreadSessionId(),
     sessionBootTimer = null;
     if (workspace === S.workspaceGeneration) boot();
   }, 250);
+}
+
+// HTTP confirms dispatch only. The bridge owns the Pi readback, including
+// after this page disconnects. A slow response never authorizes a second copy.
+let cloneReply = null, cloneSequence = 0;
+for (const name of ['pi-gui:session-switch', 'pi-gui:workspace-generation']) {
+  document.addEventListener(name, () => cloneReply?.finish({ success: false, code: 'stale_session' }));
+}
+
+// A replayed event alone cannot tell us whether a later session switch won.
+// Ask the writer about this page's original request after the bridge snapshot.
+export async function recoverClassicClone() {
+  const op = cloneReply;
+  if (!op?.revision) return;
+  if (op.checking) {
+    op.checkAgain = true;
+    return;
+  }
+  if (!op.current()) return op.finish({ success: false, code: 'stale_session' });
+  clearTimeout(op.retry);
+  op.checking = true;
+  op.checkAgain = false;
+  const timeout = setTimeout(() => op.abort.abort(), 5000);
+  const result = await checkClassicClone(op.id, op.revision, op.owner, op.abort.signal);
+  clearTimeout(timeout);
+  if (cloneReply !== op) return;
+  op.checking = false;
+  if (!op.current()) return op.finish({ success: false, code: 'stale_session' });
+  // A later bridge snapshot supersedes even a successful copy that is no
+  // longer the writer's active session.
+  if (op.checkAgain) {
+    op.abort = new AbortController();
+    return recoverClassicClone();
+  }
+  if (result?.network || result?.pending && result.id === op.id) {
+    op.abort = new AbortController();
+    if (result.pending) return;
+    op.retry = setTimeout(recoverClassicClone, op.delay);
+    op.delay = Math.min(op.delay * 2, 12000);
+    return;
+  }
+  if (result?.ok !== true || result.id !== op.id) {
+    return op.finish({ success: false, code: 'branch_unconfirmed' });
+  }
+  if (result.success === true && !result.data?.cancelled) {
+    const target = { ...op.owner, sessionId: result.data?.sessionId };
+    if (!target.sessionId || target.sessionId === op.owner.sessionId || !sameOwner(target, result.legacyOwner)
+        || !(sameOwner(op.owner, S.legacyOwner) || sameOwner(target, S.legacyOwner))) {
+      return op.finish({ success: false, code: 'branch_unconfirmed' });
+    }
+    S.legacyOwner = result.legacyOwner;
+    document.dispatchEvent(new window.CustomEvent('pi-gui:session-evidence-context'));
+  }
+  op.finish(result);
+}
+
+export async function cloneCurrentBranch(onWaiting) {
+  if (cloneReply && !cloneReply.current()) cloneReply.finish({ success: false, code: 'stale_session' });
+  if (cloneReply || S.streaming || S.stopping || S.switching) return { ok: false, code: 'runtime_busy' };
+  const owner = { ...S.legacyOwner };
+  if (!owner.sessionId) return { ok: false, code: 'session_unavailable' };
+  const workspace = S.workspaceGeneration, run = S.bridgeRun, instance = S.bridgeInstance;
+  const current = () => !S.switching && S.workspaceGeneration === workspace && S.bridgeRun === run && S.bridgeInstance === instance;
+  const id = `classic-clone-${pageId}-${++cloneSequence}`;
+  const receipt = await new Promise(resolve => {
+    const finish = event => {
+      if (cloneReply?.id !== id) return;
+      clearTimeout(timer);
+      clearTimeout(cloneReply.retry);
+      cloneReply.abort.abort();
+      cloneReply = null;
+      resolve(event);
+    };
+    const timer = setTimeout(() => {
+      if (!op.revision) return finish({ success: false, code: 'not_dispatched' });
+      onWaiting?.();
+      void recoverClassicClone();
+    }, 12000);
+    const op = cloneReply = { id, owner, current, finish, abort: new AbortController(), delay: 1000 };
+    void fetchStatus(op.abort.signal).then(async status => {
+      if (cloneReply !== op) return;
+      if (!status?.cloneRevision) return finish({ success: false, code: 'not_dispatched' });
+      if (!current() || !sameOwner(owner, S.legacyOwner) || !sameOwner(owner, status.legacyOwner)
+          || S.streaming || S.stopping) return finish({ success: false, code: 'stale_session' });
+      op.revision = status.cloneRevision;
+      const result = await sendCommand({ type: 'clone', id, __cloneRevision: op.revision }, { notify: false });
+      if (cloneReply !== op || result?.ok) return;
+      // A reused HTTP connection can transparently submit the same request
+      // twice. Even a busy/stale reply may belong to that second submission.
+      if (result?.network || ['stale_runtime', 'runtime_busy', 'command_failed'].includes(result?.code)) {
+        return recoverClassicClone();
+      }
+      finish({ success: false, code: result?.code || 'pi_request_failed' });
+    });
+  });
+  if (!current()) return { ok: false, code: 'stale_session' };
+  if (receipt?.success !== true) return { ok: false, code: receipt?.code || 'pi_request_failed' };
+  if (receipt.data?.cancelled) return { ok: false, code: 'cancelled' };
+  const sessionId = receipt.data?.sessionId;
+  if (typeof sessionId !== 'string' || !sessionId || sessionId === owner.sessionId
+      || !sameOwner({ ...owner, sessionId }, receipt.legacyOwner) || !sameOwner(receipt.legacyOwner, S.legacyOwner)) {
+    return { ok: false, code: 'branch_unconfirmed' };
+  }
+  afterSessionSwitch(owner.sessionId, { title: receipt.data.sessionName || '新会话',
+    newSession: true, background: workspaceView() !== 'chat' });
+  return { ok: true };
 }
 
 export const forkFrom = (entryId) => sendCommand({ type: 'fork', entryId });

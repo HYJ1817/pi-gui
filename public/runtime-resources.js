@@ -2,7 +2,8 @@
  * Counts include external classic children and cleanup_pending. Never count
  * DOM rows or infer completed cleanup from an individual item. */
 import { fetchRuntimeSessions, runtimeSessionAction } from './api.js';
-import { runtimeStore, seedRuntimeSnapshot, onRuntimeLifecycle } from './runtime-state.js';
+import { getRuntimeTransport, runtimeStore, seedRuntimeSnapshot, onRuntimeLifecycle, refreshRuntimeViews } from './runtime-state.js';
+import { isRuntimeCompacting, runtimeCompactionId } from './runtime-store.js';
 import { uiText } from './ui-language.js';
 
 export function resourceText(resources = runtimeStore.resources()) {
@@ -28,6 +29,68 @@ export function runtimeActionNotice(result) {
     return uiText('清理未完成。请等待清理完成后再试。', 'Cleanup is still in progress. Wait for it to finish, then try again.');
   }
   return null;
+}
+
+// The Composer, command palette and independent-session dialog can all stop
+// the same compaction. A delayed HTTP reply must never lock its successor.
+const compactionStops = new WeakMap();
+function currentCompactionStop(record) {
+  const attempt = compactionStops.get(record);
+  if (!attempt || attempt.id !== runtimeCompactionId(record) || attempt.revision !== record.compactionRevision) return null;
+  return Object.keys(attempt.owner).every(key => attempt.owner[key] === record.owner?.[key]) ? attempt : null;
+}
+
+export function compactionStopPending(record) {
+  return record.item.stop?.pending === true || currentCompactionStop(record)?.pending === true;
+}
+
+export function runtimeCompactionStatus(record, { alreadyVisible = false } = {}) {
+  const attempt = currentCompactionStop(record);
+  if (record.item.compactionUnconfirmed || attempt?.pending === false) {
+    return compactionStopPending(record)
+      ? uiText('压缩状态未确认，仍在等待停止。可重启当前会话。', 'Compaction status is unknown. Still waiting for Stop. You can restart the session.')
+      : uiText('压缩状态未确认，请重试停止或重启当前会话。', 'Compaction status is unknown. Try Stop again or restart the session.');
+  }
+  if (compactionStopPending(record)) return uiText('正在停止上下文压缩…', 'Stopping context compaction…');
+  return alreadyVisible ? '' : uiText('正在压缩上下文', 'Compacting context');
+}
+
+function validCompactionReadback(snapshot, record, { owner, id }) {
+  if (!snapshot?.ok || snapshot.backendInstance !== owner.backendInstance || !Array.isArray(snapshot.items)
+    || snapshot.items.some(item => !item?.conversationId)) return false;
+  const item = snapshot.items.find(entry => entry.conversationId === owner.conversationId);
+  if (!item || (id && (typeof item.compacting !== 'boolean' || (item.compacting && !item.compactionId)))) return false;
+  if (Object.keys(owner).every(key => item.owner?.[key] === owner[key])) return true;
+  // As with runtime_state, only a strictly newer revision can replace an owner.
+  if (!Number.isInteger(item.revision) || item.revision <= (record.item.revision || 0)) return false;
+  return item.owner === null || (item.owner?.backendInstance === owner.backendInstance && item.owner.conversationId === owner.conversationId);
+}
+
+export async function stopRuntimeCompaction(record) {
+  const transport = getRuntimeTransport();
+  if (!transport.online || transport.recovering) return;
+  if (!record?.owner || !isRuntimeCompacting(record) || compactionStopPending(record)) return;
+  const owner = { ...record.owner };
+  const attempt = { owner, id: runtimeCompactionId(record), revision: record.compactionRevision, pending: true };
+  const current = () => runtimeStore.get(owner.conversationId) === record && isRuntimeCompacting(record)
+    && currentCompactionStop(record) === attempt;
+  compactionStops.set(record, attempt);
+  refreshRuntimeViews();
+  const command = { type: 'abort', ...(attempt.id ? { compactionId: attempt.id } : {}) };
+  // A transport timeout only permits a new status check. Send remains blocked
+  // until the server reports that the reservation has actually been retired.
+  try {
+    await runtimeSessionAction({ action: 'command', owner, command }, { signal: AbortSignal.timeout(45_000) });
+    if (!current()) return;
+    const snapshot = await fetchRuntimeSessions({ signal: AbortSignal.timeout(5_000) });
+    if (current() && validCompactionReadback(snapshot, record, attempt)) seedRuntimeSnapshot(snapshot);
+  } finally {
+    // A successful HTTP response alone does not confirm that Pi stopped.
+    if (current()) {
+      attempt.pending = false;
+      refreshRuntimeViews();
+    }
+  }
 }
 
 export function createResourceLauncher({ read, send, seed = () => {} }) {

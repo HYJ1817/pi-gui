@@ -140,6 +140,12 @@ Renderer 回传的任何 payload。
 `action:"generate"`（走完整 Origin+Token+collab authority 取证）→ 后端先核对
 owner/documentId/revision 再武装采集窗口、再向当前 Pi 发 prompt。
 
+### 生成回执与状态查询
+
+服务端在校验生成请求时分配 `attemptId`，随后在工作区锁外发送。成功回执返回该 ID。同一 `scopeKey` 和 `scopeToken` 已有任务时，`generate` 返回 HTTP 409 和 `collab_generation_active`，其中的 `attemptId` 指向已有任务。客户端请求字段仍由服务端逐项校验，`attemptId` 仅用于关联响应，权限来自每次请求的身份和编辑器校验。
+
+`proposal_status` 在 `armed` 或 `prompted` 时返回 `generating: true` 和当前任务 ID。`ready`、`failed` 携带同一 ID，每个任务的终态只投递一次。终态已消费或通道拒绝后撤回任务时，空闲查询返回 `generating: false`、`generation: null`，省略 `attemptId`。`proposal` 独立表示队列中仍可预览的建议。面板在同一编辑器中按[生成与重开规则](Z4-2-contract.md)处理交错的响应。
+
 ## 7. 无法证明的条件
 
 - 真实模型是否稳定遵守围栏格式：无法离线证明；不遵守即「生成失败」，属产品

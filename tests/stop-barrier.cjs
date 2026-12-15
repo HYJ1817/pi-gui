@@ -296,6 +296,8 @@ async function main() {
     'approvalProbe', 'extensions', 'sessions', 'sessionSearch', 'sessionTitles', 'planner', 'gitRoutes',
     'uploads', 'diagnostics', 'updateCheck', 'piUpdate', 'capabilityInstall', 'quota', 'piCompat']) context[name] = {};
   Object.assign(context, { runtimeRoutes: null, htmlArtifacts: null, primaryOwner: () => null, runtimeRegistry: { liveCount: () => 0 } });
+  const { createClassicBranch } = await import('../server/classic-branch.js');
+  context.classicBranch = createClassicBranch({ rpc: context.rpc, owner: context.primaryOwner });
   const route = vm.runInNewContext(source.slice(start, end) + '\nroute;', context);
 
   const server = http.createServer(route);
@@ -326,6 +328,8 @@ async function main() {
       await waitFor('clear_queue / abort 到达 Pi', () => has((c) => c.type === 'abort'));
 
       const before = pi.writes.length;
+      assert.throws(() => raw.send({ type: 'compact' }), { code: 'stop_in_progress' });
+      assert.equal((await raw.request({ type: 'compact' })).__code, 'stop_in_progress');
       for (const type of ['prompt', 'steer', 'follow_up']) {
         const result = await post({ type, message: 'B' });
         assert.equal(result.status, 503, `${type} 必须被拒绝`);

@@ -28,7 +28,8 @@ export function createCollabRoutes({ service, withAuthority, beforeAuthority = n
         if(!outcome?.ok){
           const code=Object.hasOwn(COLLAB_MESSAGES,outcome?.code)?outcome.code:'collab_generate_unavailable';
           return json(res,['collab_storage_unavailable','collab_storage_write_failed'].includes(code)?503:409,
-            {ok:false,code,error:COLLAB_MESSAGES[code]});
+            {ok:false,code,error:COLLAB_MESSAGES[code],
+              ...(code==='collab_generation_active' ? {attemptId:outcome.attemptId} : {})});
         }
         delete result.pendingGenerate;result.generating=true;result.attemptId=outcome.attemptId;
       }

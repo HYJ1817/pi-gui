@@ -28,7 +28,7 @@ const section = (t) => console.log('\n--- ' + t + ' ---');
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-p205-'));
 
-/** 造一个「像 pi 包」的目录。返回 { dir, binPath, env }。 */
+/** 造一个「像 pi 包」的目录。返回 { dir, binPath, cmdPath, env }。 */
 function mkPiPackage(name, { version = '0.99.1', builtins = null, apiTypes = null, rpcTypes = null, mcpDoc = null, files = {} } = {}) {
   const base = path.join(TMP, name);
   const dir = path.join(base, 'prefix', 'node_modules', '@earendil-works', 'pi-coding-agent');
@@ -36,7 +36,10 @@ function mkPiPackage(name, { version = '0.99.1', builtins = null, apiTypes = nul
   fs.mkdirSync(path.join(dir, 'dist', 'core', 'extensions'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'dist', 'modes', 'rpc'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version }), 'utf8');
+  const cliRel = 'dist/bundle/cli.js';
+  fs.mkdirSync(path.dirname(path.join(dir, cliRel)), { recursive: true });
+  fs.writeFileSync(path.join(dir, cliRel), '#!/usr/bin/env node\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version, bin: { pi: cliRel } }), 'utf8');
   if (builtins !== null) fs.writeFileSync(path.join(dir, 'dist', 'extensions', 'index.js'), builtins, 'utf8');
   if (apiTypes !== null) fs.writeFileSync(path.join(dir, 'dist', 'core', 'extensions', 'types.d.ts'), apiTypes, 'utf8');
   if (rpcTypes !== null) fs.writeFileSync(path.join(dir, 'dist', 'modes', 'rpc', 'rpc-types.d.ts'), rpcTypes, 'utf8');
@@ -46,14 +49,15 @@ function mkPiPackage(name, { version = '0.99.1', builtins = null, apiTypes = nul
     fs.mkdirSync(path.dirname(full), { recursive: true });
     fs.writeFileSync(full, content, 'utf8');
   }
-  const binPath = path.join(base, 'prefix', 'bin', 'pi');
-  fs.mkdirSync(path.dirname(binPath), { recursive: true });
-  fs.writeFileSync(binPath, '#!/usr/bin/env node\n', 'utf8');
+  const binPath = path.join(base, 'prefix', 'pi');
+  fs.linkSync(path.join(dir, cliRel), binPath);
+  const cmdPath = `${binPath}.cmd`;
+  fs.writeFileSync(cmdPath, require('./fixtures/pi-npm-shim.cjs').npmShim(cliRel));
   const home = path.join(base, 'home');
   const agent = path.join(base, 'agent');
   const proj = path.join(base, 'proj');
   for (const d of [home, agent, proj]) fs.mkdirSync(d, { recursive: true });
-  return { base, dir, binPath, home, agent, proj, env: { HOME: home, PI_CODING_AGENT_DIR: agent, PI_BIN: binPath } };
+  return { base, dir, binPath, cmdPath, home, agent, proj, env: { HOME: home, PI_CODING_AGENT_DIR: agent, PI_BIN: binPath } };
 }
 
 /* 两个**真实版本**的原文（取自 npm 发布包，逐字节）。 */
@@ -454,7 +458,6 @@ const { createDiagnostics } = await import('../server/diagnostics.js');
     check('Windows：先试精确名（cmd 的规则），同样绑上包', () => assert.equal(winFound.packageDir, p.dir));
 
     const c = mkPiPackage('h-cmd', { version: '0.99.1', builtins: BUILTINS_099, apiTypes: API_099 });
-    fs.writeFileSync(c.binPath + '.cmd', '@echo off\r\n', 'utf8');
     fs.rmSync(c.binPath); // 只留 .cmd —— 逼出 PATHEXT 补后缀这条路
     const byExt = createPiLaunch({
       piBin: 'pi',
@@ -476,10 +479,9 @@ const { createDiagnostics } = await import('../server/diagnostics.js');
      * 现在两件事只能是同一个答案。 */
     const A = mkPiPackage('h-A', { version: '0.87.0', builtins: BUILTINS_087, apiTypes: API_087 });
     const bDir = path.join(TMP, 'h-B', 'npm', 'node_modules', '@earendil-works', 'pi-coding-agent');
-    const bBin = path.join(TMP, 'h-B', 'npm', 'pi');
+    const bBin = path.join(bDir, 'cli.js');
     fs.mkdirSync(bDir, { recursive: true });
-    fs.mkdirSync(path.dirname(bBin), { recursive: true });
-    fs.writeFileSync(path.join(bDir, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '0.99.1' }), 'utf8');
+    fs.writeFileSync(path.join(bDir, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '0.99.1', bin: {pi:'cli.js'} }), 'utf8');
     fs.writeFileSync(bBin, '#!/usr/bin/env node\n', 'utf8');
     const diverged = createPiLaunch({
       piBin: 'pi',
@@ -534,10 +536,14 @@ const { createDiagnostics } = await import('../server/diagnostics.js');
       assert.deepEqual(win.spawnArgs, []);
       assert.equal(win.shell, true);
     });
-    const L = createPiLaunch({ piBin: 'pi', env: {}, isWin: true });
-    check('launcher("--version") 走的就是 formatLaunch（同一份代码）', () => {
-      assert.deepEqual(L.launcher(['--version']), formatLaunch('pi', ['--version'], true));
-      assert.equal(L.launcher(['--version']).command, '"pi" "--version"');
+    const missing = createPiLaunch({ piBin: 'pi', env: {}, isWin: true });
+    check('未知入口的 launcher 不会重新执行裸命令', () => assert.equal(missing.launcher(['--version']), null));
+    const npm = mkPiPackage('h-launcher', { version: '0.99.1' });
+    const L = createPiLaunch({ piBin: npm.cmdPath, env: {}, isWin: true });
+    const cli = path.join(npm.dir, 'dist/bundle/cli.js');
+    check('npm shim 已核实后 RPC 与版本使用同一个包内 CLI', () => {
+      assert.deepEqual(L.launcher(['--version']), { command: process.execPath, spawnArgs: [cli, '--version'], shell: false });
+      assert.equal(L.launcher(['--mode','rpc']).spawnArgs[0], cli);
     });
     check('version probe 按 launcher 拼出来的命令执行（注入的 run 收到同一份 spec）', () => {
       const seen = [];
@@ -546,7 +552,7 @@ const { createDiagnostics } = await import('../server/diagnostics.js');
         run: (cmd, args, opts) => { seen.push({ cmd, args, shell: opts.shell }); return { stdout: '0.99.1\n', stderr: '' }; },
       });
       assert.equal(probe(), '0.99.1');
-      assert.deepEqual(seen, [{ cmd: '"pi" "--version"', args: [], shell: true }]);
+      assert.deepEqual(seen, [{ cmd: process.execPath, args: [cli, '--version'], shell: undefined }]);
     });
   }
 

@@ -14,6 +14,17 @@ const name=path.basename(process.cwd()),file=path.join(process.cwd(),'fixture-se
 const send=v=>console.log(JSON.stringify(v)),append=message=>fs.appendFileSync(file,JSON.stringify({type:'message',id:name+Date.now(),message})+'\n');
 fs.writeFileSync(file,JSON.stringify({type:'session',version:3,id:name,cwd:process.cwd()})+'\n');
 rl.on('line',line=>{const c=JSON.parse(line);
+ if(c.type==='compact'){
+  send({type:'compaction_start',reason:'manual'});
+  if(name==='A'){
+   const error='Nothing to compact (session too small)';
+   send({type:'compaction_end',reason:'manual',aborted:false,willRetry:false,errorMessage:'Compaction failed: '+error});
+   return send({type:'response',id:c.id,command:c.type,success:false,error});
+  }
+  const result={summary:'private summary',details:{fixture:'private details'},tokensBefore:12000,estimatedTokensAfter:3000};
+  send({type:'compaction_end',reason:'manual',aborted:false,willRetry:false,result});
+  return send({type:'response',id:c.id,command:c.type,success:true,data:result});
+ }
  if(c.type==='prompt'){
   streaming=true;append({role:'user',content:[{type:'text',text:c.message}]});send({type:'agent_start'});
   send({type:'message_start',message:{role:'assistant',content:[]}});
@@ -39,6 +50,16 @@ rl.on('line',line=>{const c=JSON.parse(line);
   try {
     a.start(); b.start(); await until(() => a.getState().state === 'ready' && b.getState().state === 'ready');
     await check('真实 guardian 两颗 RPC child 独立 ready/sessionId', async () => { assert.equal((await a.request({ type: 'get_state' })).sessionId, 'A'); assert.equal((await b.request({ type: 'get_state' })).sessionId, 'B'); });
+    await check('手动压缩投影在错误归一化前识别过短会话，丢弃摘要、原始错误与扩展详情', async () => {
+      await Promise.all([a.send({ type: 'compact', id: 'compact-a' }), b.send({ type: 'compact', id: 'compact-b' })]);
+      await until(() => aEvents.some(e => e.command === 'compact') && bEvents.some(e => e.command === 'compact'));
+      assert.equal(aEvents.find(e => e.type === 'compaction_end').compactionCode, 'too_small');
+      assert.equal(bEvents.find(e => e.type === 'compaction_end').success, true);
+      for (const events of [aEvents, bEvents]) {
+        assert.doesNotMatch(JSON.stringify(events), /private summary|private details|Nothing to compact/);
+        assert.equal(events.some(e => e.generationResult), false);
+      }
+    });
     if (process.platform === 'win32') {
       const locatorDir = path.join(dir, 'locator-sessions'); fs.mkdirSync(locatorDir);
       const nativeId = '139d57e3-2399-40b3-9637-1541a702a501';
@@ -139,6 +160,25 @@ rl.on('line',line=>{const c=JSON.parse(line);
         await assert.rejects(() => failed.start(), error => error.code === 'runtime_start_failed');
         assert.equal(failed.getState().state, 'error');
       } finally { await failed.dispose(); }
+    });
+    await check('独立 Runtime 在 CLI 准备期间安装身份变化时不交给 supervisor spawn', async () => {
+      const { createPiLaunch } = await import('../server/pi-launch.js');
+      const { createPiSupervisor } = await import('../server/pi-supervisor.js');
+      const launch = createPiLaunch({ piBin: cli, env: options.env });
+      let identity = launch.identityKey(), spawnCount = 0;
+      const piLaunch = { ...launch, identityKey: () => identity };
+      const childRuntime = await createSessionRuntime({ ...options, piLaunch,
+        captureProviderLaunch: async () => { identity = 'fixture-install-b'; return null; },
+        supervisorFactory: config => ({ ...createPiSupervisor(config),
+          spawnProcess() { spawnCount++; throw Error('unexpected spawn'); } }),
+        context: { cwd: bDir, owner: { conversationId: 'identity-race' }, isCurrent: () => true }, emit() {},
+      });
+      try {
+        await assert.rejects(() => childRuntime.start(), error => error.code === 'runtime_start_failed');
+        assert.equal(identity, 'fixture-install-b');
+        await assert.rejects(() => childRuntime.start(), error => error.code === 'runtime_start_failed');
+        assert.equal(spawnCount, 0);
+      } finally { await childRuntime.dispose(); }
     });
     await a.dispose();
     await check('A清理整树后 B继续RPC', async () => { assert.equal(a.cleanupConfirmed(), true); assert.equal((await b.request({ type: 'get_state' })).sessionId, 'B'); });

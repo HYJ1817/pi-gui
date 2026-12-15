@@ -52,6 +52,7 @@ function rememberSettled(requestId, status, request = pending.get(requestId)?.re
   settled.set(requestId, status);
   settledIdentity.set(requestId, request ? {
     approvalDeadline: request.approvalDeadline ?? null,
+    bridgeInstance: request.bridgeInstance ?? null,
     bridgeRun: request.bridgeRun ?? null,
   } : null);
   while (settled.size > SETTLED_MAX) {
@@ -62,7 +63,8 @@ function rememberSettled(requestId, status, request = pending.get(requestId)?.re
 }
 
 function sameApprovalIdentity(left, right) {
-  return left?.bridgeRun === (right?.bridgeRun ?? null)
+  return left?.bridgeInstance === (right?.bridgeInstance ?? null)
+    && left?.bridgeRun === (right?.bridgeRun ?? null)
     && left?.approvalDeadline === (right?.approvalDeadline ?? null);
 }
 
@@ -87,6 +89,7 @@ function dropPending(requestId, expectedEntry = null) {
  *  当前项目的授权 —— 即使卡片还留在屏幕上，点下去也只能本地作废。 */
 function stillCurrent(request) {
   if (S.switching) return false;
+  if (request.bridgeInstance && S.bridgeInstance !== request.bridgeInstance) return false;
   if (Number.isInteger(S.workspaceGeneration) && Number.isInteger(request.workspaceGeneration)
     && request.workspaceGeneration !== S.workspaceGeneration) return false;
   if (Number.isInteger(S.bridgeRun) && Number.isInteger(request.bridgeRun) && request.bridgeRun !== S.bridgeRun) return false;
@@ -149,6 +152,7 @@ export function observeApprovalEvent(evt, scope = S) {
       expire(evt.id, 'timeout', entry);
     } else if (Number.isSafeInteger(evt.approvalDeadline)) {
       rememberSettled(evt.id, 'expired', { approvalDeadline: evt.approvalDeadline,
+        bridgeInstance: scope.bridgeInstance ?? null,
         bridgeRun: Number.isInteger(evt.bridgeRun) ? evt.bridgeRun : scope.bridgeRun ?? null });
     }
     return;

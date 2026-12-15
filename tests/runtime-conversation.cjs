@@ -125,6 +125,117 @@ const { JSDOM } = require('jsdom');
       && input().value === '断线期间保留的草稿');
   }
 
+  {
+    view.show('A');
+    requests.length = 0;
+    setRuntimeTransport({ online: false, recovering: false }); view.draw();
+    view.show('D'); await tick();
+    ok('断线时选择休眠会话不会提前发送 resume', !requests.some(request => request.action === 'resume'));
+    setRuntimeTransport({ online: false, recovering: true }); view.draw();
+    view.show('D'); await tick();
+    ok('权威同步未完成时选择休眠会话仍不会发送 resume',
+      !requests.some(request => request.action === 'resume'));
+    view.show('A');
+    setRuntimeTransport({ online: true, recovering: false }); await tick();
+    ok('同步恢复后只对当前休眠会话自动恢复，不补发已切走的目标',
+      !requests.some(request => request.action === 'resume' && request.conversationId === 'D'));
+    requests.length = 0;
+  }
+
+  /* 独立会话面板与中央视图共用同一传输守卫。断线或权威同步期间，本地
+   * 选择仍可发生，但不得发出 focus/read、进程控制、重启、关闭、浏览器
+   * 或弹窗关闭 blur。在线请求跨越 epoch 的迟到结果也不能再派发后续写。 */
+  {
+    const { configureRuntimeSessions } = await import('../public/runtime-sessions.js');
+    const previousFetch = global.fetch, previousDesktop = window.piGuiDesktop;
+    const sessionRequests = [], focusCalls = [];
+    let browserCalls = 0, heldFocus = null, heldStatus = null;
+    const respond = data => ({ json: async () => data });
+    window.piGuiDesktop = { ...(previousDesktop || {}), runtimeBrowser: {} };
+    configureRuntimeSessions({ pane: document.body, focusView: () => focusCalls.push('focus'), openBrowser: async () => { browserCalls++; } });
+    global.fetch = async (url, options = {}) => {
+      if (String(url) === '/api/runtime-sessions' && !options.body) {
+        return respond({ ok: true, backendInstance: 'backend', items: runtimeStore.values().map(record => record.item) });
+      }
+      if (String(url) === '/api/runtime-sessions' && options.body) {
+        const body = JSON.parse(options.body); sessionRequests.push(body);
+        if (body.action === 'focus' && heldFocus) return new Promise(resolve => { heldFocus.resolve = () => resolve(respond({ ok: true })); });
+        if (body.action === 'read') return respond({ ok: true, data: { messages: [] } });
+        if (body.action === 'process' && body.args?.action === 'status') {
+          const status = { ok: true, available: true, enabled: true, generation: 4,
+            processes: [{ id: 'dev-1', name: 'dev', state: 'running', revision: 2 }] };
+          return heldStatus ? new Promise(resolve => { heldStatus.resolve = () => resolve(respond(status)); }) : respond(status);
+        }
+        return respond({ ok: true });
+      }
+      return previousFetch(url, options);
+    };
+    const dialog = () => document.querySelector('#modalCard');
+    const control = label => [...dialog().querySelectorAll('.runtime-controls button')].find(item => item.textContent === label);
+    const processButtons = () => [...dialog().querySelectorAll('.runtime-processes button')];
+    try {
+      setRuntimeTransport({ online: true, recovering: false });
+      openRuntimeSessions({}, null, { selectedId: 'A' }); await tick(12);
+      control('开发进程').click(); await tick(10);
+      ok('独立会话面板在线可读取进程并生成操作按钮', processButtons().length === 4);
+
+      setRuntimeTransport({ online: false, recovering: false }); await tick(6);
+      const offlineBefore = sessionRequests.length;
+      ok('独立会话面板断线禁用重启、关闭、进程与浏览器入口', control('重启').disabled && control('关闭会话').disabled
+        && control('开发进程').disabled && control('Browser').disabled && processButtons().every(button => button.disabled));
+      dialog().querySelector('[data-conversation-id="B"]').click(); await tick(8);
+      for (const label of ['开发进程', 'Browser', '重启', '关闭会话']) control(label).click();
+      for (const button of processButtons()) button.click();
+      await tick(8);
+      ok('独立会话面板断线仍本地切选且不发 focus、read、进程或生命周期写',
+        dialog().querySelector('[data-conversation-id="B"]').getAttribute('aria-pressed') === 'true'
+          && sessionRequests.length === offlineBefore
+          && sessionRequests.slice(offlineBefore).length === 0);
+      dialog().querySelector('.wt-head button').click(); await tick(8);
+      ok('独立会话面板断线关闭不补发 blur', sessionRequests.length === offlineBefore
+        && !sessionRequests.some(body => body.action === 'blur'));
+
+      setRuntimeTransport({ online: false, recovering: true });
+      openRuntimeSessions({}, null, { selectedId: 'A' }); await tick(12);
+      const recoveringBefore = sessionRequests.length;
+      dialog().querySelector('[data-conversation-id="B"]').click(); await tick(8);
+      for (const label of ['重启', '关闭会话', '开发进程', 'Browser']) control(label).click();
+      await tick(8);
+      ok('权威同步期间独立会话面板选择与操作全部保持只读', control('重启').disabled && control('关闭会话').disabled
+        && control('开发进程').disabled && control('Browser').disabled && sessionRequests.length === recoveringBefore);
+      dialog().querySelector('.wt-head button').click(); await tick(8);
+      ok('权威同步期间关闭独立会话面板不补发 blur', sessionRequests.length === recoveringBefore
+        && !sessionRequests.some(body => body.action === 'blur'));
+
+      setRuntimeTransport({ online: true, recovering: false }); await tick(4);
+      openRuntimeSessions({}, null, { selectedId: 'A' }); await tick(12);
+      heldFocus = {}; dialog().querySelector('[data-conversation-id="B"]').click(); await tick(10);
+      assert.equal(typeof heldFocus.resolve, 'function');
+      const focusRequests = sessionRequests.filter(body => body.action === 'focus').length;
+      setRuntimeTransport({ online: false, recovering: false }); await tick(4);
+      heldFocus.resolve(); await tick(10); heldFocus = null;
+      ok('在线 focus 响应跨越断线 epoch 后不续发 read 或切中央视图',
+        sessionRequests.filter(body => body.action === 'focus').length === focusRequests
+          && !sessionRequests.some(body => body.action === 'read') && focusCalls.length === 0);
+
+      setRuntimeTransport({ online: true, recovering: false }); await tick(4);
+      heldStatus = {}; control('开发进程').click(); await tick(10);
+      assert.equal(typeof heldStatus.resolve, 'function');
+      const statusesBefore = sessionRequests.filter(body => body.action === 'process' && body.args?.action === 'status').length;
+      setRuntimeTransport({ online: false, recovering: false }); await tick(4);
+      heldStatus.resolve(); await tick(10); heldStatus = null;
+      ok('在线进程查询响应跨越断线 epoch 后不渲染过期操作',
+        sessionRequests.filter(body => body.action === 'process' && body.args?.action === 'status').length === statusesBefore
+          && processButtons().length === 0 && !sessionRequests.some(body => body.action === 'process' && body.args?.action !== 'status'));
+    } finally {
+      setRuntimeTransport({ online: true, recovering: false });
+      closeModal(); await tick();
+      global.fetch = previousFetch;
+      configureRuntimeSessions({ pane: null, focusView: null, openBrowser: null });
+      window.piGuiDesktop = previousDesktop;
+    }
+  }
+
   /* ---- 7：草稿分离 ---- */
   input().value = 'draft A'; input().dispatchEvent(new dom.window.Event('input'));
   view.show('B');

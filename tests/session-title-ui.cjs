@@ -295,6 +295,10 @@ async function makeSidebarWorld(handler = null) {
     });
     const first = w.win.generateAiTitle({ scope: 'classic', id: ID1 });
     await tick();
+    check('C0. 菜单关闭后仅目标会话行显示生成中', () =>
+      w.row(S1).querySelector('.pj-sess-time').textContent.includes('生成标题中')
+      && w.row(S1).querySelector('.pj-sess-primary').getAttribute('aria-busy') === 'true'
+      && !w.row(S2).textContent.includes('生成标题中'));
     const second = await w.win.generateAiTitle({ scope: 'classic', id: ID1 });
     check('C1. 同一会话在途时重复点击返回 busy', () => second.ok === false && second.code === 'busy');
     const generateCalls = w.calls.filter((c) => c.url === '/api/session-titles/generate');
@@ -308,6 +312,8 @@ async function makeSidebarWorld(handler = null) {
       result.applied === true && w.titleText(S1) === '手动生成标题');
     check('C5. 成功是安静的（不弹 info toast）', () => w.toastTexts().length === 0);
     check('C6. 完成后解除忙碌状态', () => w.win.isTitleGenerating('classic:' + ID1) === false);
+    check('C6a. 完成后恢复会话行原有状态', () =>
+      !w.row(S1).querySelector('[aria-busy="true"]') && !w.row(S1).textContent.includes('生成标题中'));
     w.close();
   }
   {
@@ -453,8 +459,22 @@ async function makeSidebarWorld(handler = null) {
     input.value = '   ';
     key(input, 'Enter');
     await tick();
-    check('E6. 空白不提交：恢复原标题、不发请求', () =>
-      !cur.querySelector('.pj-sess-input') && w.calls.every((c) => c.url !== '/api/session-titles/rename'));
+    check('E6. 空白不提交：恢复原标题、不发请求并说明原因', () =>
+      !cur.querySelector('.pj-sess-input') && w.titleText(S1) === '旧标题'
+      && w.calls.every((c) => c.url !== '/api/session-titles/rename')
+      && w.toastTexts().some(t => t.includes('不能为空') && t.includes('原标题')));
+
+    input = await openRename(cur);
+    input.value = '未完成的拼音';
+    input.dispatchEvent(new w.win.KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }));
+    check('E6a. 输入法确认不触发行内改名', () =>
+      input.isConnected && w.calls.every(c => c.url !== '/api/session-titles/rename'));
+    input.value = '\u3000';
+    input.dispatchEvent(new w.win.Event('blur'));
+    await tick();
+    check('E6b. 纯全角空格失焦仍保留原标题且无请求', () =>
+      !cur.querySelector('.pj-sess-input') && w.titleText(S1) === '旧标题'
+      && w.calls.every(c => c.url !== '/api/session-titles/rename'));
 
     input = await openRename(cur);
     input.value = '未保存的名字';

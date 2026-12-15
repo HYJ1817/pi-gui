@@ -392,7 +392,7 @@ export function createInlineCommandMenu(options = {}) {
     const baseContext = getContext();
     const searchQuery = next.kind === 'file' ? next.query.replace(/\\/g, '/') : next.query;
     const ctx = { ...baseContext, query: searchQuery, trigger: next.kind || 'command' };
-    trigger = { ...next, kind: next.kind || 'command', contextKey: baseContext?.contextKey };
+    trigger = { ...next, kind: next.kind || 'command', contextKey: baseContext?.contextKey, stopKey: baseContext?.stopKey };
     if (trigger.kind === 'file') {
       const sequence = ++requestSequence;
       fileSearch?.abort();
@@ -451,7 +451,7 @@ export function createInlineCommandMenu(options = {}) {
     emptyText = EMPTY_TEXT();
     let list;
     try {
-      list = filter(listCommands(ctx), next.query);
+      list = matchingCommands(ctx);
     } catch (err) {
       onError(err);
       close();
@@ -588,7 +588,8 @@ export function createInlineCommandMenu(options = {}) {
     }
     const context = getContext();
     if (!sameTrigger(current, trigger) || trigger?.kind !== 'command'
-      || (trigger.contextKey !== undefined && context?.contextKey !== trigger.contextKey)) {
+      || context?.contextKey !== trigger.contextKey
+      || (commandToken(picked.id) === 'stop' && context?.stopKey !== trigger.stopKey)) {
       close();
       return false;
     }
@@ -598,7 +599,7 @@ export function createInlineCommandMenu(options = {}) {
     let fresh = null;
     try {
       const ctx = { ...context, query: commandTrigger.query, trigger: 'command' };
-      fresh = filter(listCommands(ctx), commandTrigger.query).find((c) => c.id === picked.id) || null;
+      fresh = matchingCommands(ctx).find((command) => command.id === picked.id) || null;
     } catch (err) {
       onError(err);
     }
@@ -630,8 +631,20 @@ export function createInlineCommandMenu(options = {}) {
   }
 
   function commandToken(id) {
+    if (String(id || '').startsWith('session.switch.')) return '';
     const parts = String(id || '').split('.');
     return (parts.at(-1) || '').toLowerCase();
+  }
+
+  function matchingCommands(context) {
+    const available = listCommands(context);
+    const query = context.query.toLowerCase();
+    if (query) {
+      const exact = available.filter(command => commandToken(command.id) === query);
+      if (exact.length || registeredCommands().some(command => commandToken(command.id) === query)
+        || isKnownCommandToken?.(query, context)) return exact;
+    }
+    return filter(available, context.query);
   }
 
   function acceptSendCommand() {

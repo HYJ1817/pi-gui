@@ -194,6 +194,12 @@ function makeJob(patch = {}) {
     assert.equal(noNpm.ok, false);
     assert.equal(noNpm.required, false);
     assert.match(noNpm.detail, /只影响安装与更新/);
+
+    const unsupported = missingReport();
+    unsupported.components.pi.rpc = { state: 'failed', code: 'unsupported-no-mcp', ms: 297 };
+    unsupported.components.pi.detail = '隔离检查需要 Pi 1.0.4 或更高版本。';
+    const rpc = model.verificationItems(unsupported).find((item) => item.id === 'pi-rpc');
+    assert.equal(rpc.detail, unsupported.components.pi.detail);
   });
 
   await check('自动弹出：只在缺必需项或上次任务未结束时', () => {
@@ -246,8 +252,11 @@ function makeJob(patch = {}) {
     } else if (target.pathname === '/api/environment/job') {
       payload = { ok: true, job: installJob };
     } else if (target.pathname === '/api/environment/ack') {
-      currentReport = verifyReport;
-      payload = { ok: true, environment: verifyReport };
+      if (body.deferKey) payload = { ok: true };
+      else {
+        currentReport = verifyReport;
+        payload = { ok: true, environment: verifyReport };
+      }
     } else if (target.pathname === '/api/status') {
       payload = { ok: true };
     } else {
@@ -423,6 +432,249 @@ function makeJob(patch = {}) {
     assert.ok(intent); assert.equal(intent.cancelable, true); assert.equal(intent.detail.initialTab, 'export');
     assert.equal(intent.defaultPrevented, true); assert.equal(apiCalls.length, before); assert.equal(confirmCalls.length, installs);
     assert.equal(document.getElementById('modalCard').innerHTML, '');
+  });
+
+  // 重新加载模块分别覆盖后端持久化和旧报告的同标签页回退。
+  const { closeModal } = await import('../public/ui/modal.js');
+  let loadCount = 0;
+  async function reloadWizard(report) {
+    closeModal();
+    currentReport = report;
+    const fresh = await import(`../public/environment-setup.js?reload=${++loadCount}`);
+    await fresh.initEnvironmentSetup();
+    return fresh;
+  }
+
+  await check('仅显式稍后设置能跨刷新推迟，保留状态提示和手动入口，完成记录独立', async () => {
+    const before = apiCalls.length;
+    await reloadWizard(missingReport());
+    closeModal();
+    await reloadWizard(missingReport());
+    assert.ok(textButton('稍后设置'));
+    textButton('稍后设置').click();
+    const repeated = missingReport();
+    repeated.generatedAt = new Date().toISOString();
+    repeated.components.pi.detail = 'private-sentinel';
+    repeated.components.pi.rpc.ms = 802;
+    const fresh = await reloadWizard(repeated);
+    assert.equal(document.getElementById('modal').hidden, true);
+    assert.equal(document.getElementById('settingsEnvironmentDot').hidden, false);
+    assert.equal(JSON.stringify(window.sessionStorage).includes('private-sentinel'), false);
+    assert.ok(apiCalls.slice(before).every(call => call.method === 'GET'));
+    fresh.openEnvironmentSettings();
+    assert.ok(textButton('重新检查'));
+    closeModal();
+  });
+
+  await check('显式推迟只提交本次检测标识，新窗口使用后端决定', async () => {
+    window.sessionStorage.clear();
+    const report = missingReport();
+    report.setup.deferKey = 'e'.repeat(64);
+    await reloadWizard(report);
+    textButton('稍后设置').click();
+    await waitFor(() => document.getElementById('modal').hidden);
+    assert.deepEqual(apiCalls.at(-1).body, { deferKey: report.setup.deferKey });
+    window.sessionStorage.clear();
+    report.setup.deferred = true;
+    report.shouldPrompt = false;
+    await reloadWizard(report);
+    assert.equal(document.getElementById('modal').hidden, true);
+    assert.equal(document.getElementById('settingsEnvironmentDot').hidden, false);
+    const recovered = readyReport();
+    recovered.setup.hasDeferral = true;
+    await reloadWizard(recovered);
+    assert.equal(apiCalls.at(-1).path, '/api/environment/ack');
+    assert.equal(apiCalls.at(-1).body.completed, true);
+  });
+
+  await check('并发复检只采用最新报告，迟到故障不能重新盖掉已就绪状态', async () => {
+    await reloadWizard(missingReport());
+    const fetch = global.fetch;
+    const checks = [];
+    global.fetch = (url, options) => String(url).includes('/api/environment/recheck')
+      ? new Promise(resolve => checks.push(report => resolve({ ok: true, status: 200,
+        json: async () => ({ ok: true, environment: report }) }))) : fetch(url, options);
+    try {
+      textButton('重新检查').click();
+      textButton('重新检查').click();
+      assert.equal(checks.length, 2);
+      checks[1](readyReport());
+      await waitFor(() => textButton('进入 Pi GUI'));
+      checks[0](missingReport());
+      await new Promise(resolve => setImmediate(resolve));
+      assert.ok(textButton('进入 Pi GUI'));
+      assert.equal(document.getElementById('settingsEnvironmentDot').hidden, true);
+    } finally { global.fetch = fetch; closeModal(); }
+  });
+
+  await check('重新检查期间关闭向导，后台就绪会更新提示点，重开时采用最新报告', async () => {
+    const fresh = await reloadWizard(missingReport());
+    const fetch = global.fetch;
+    let release;
+    global.fetch = (url, options) => new Promise(resolve => { release = () => resolve(fetch(url, options)); });
+    try {
+      textButton('重新检查').click();
+      closeModal();
+      verifyReport = readyReport();
+      release();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(currentReport.requiredReady, true);
+      assert.equal(document.getElementById('modal').hidden, true);
+      assert.equal(document.getElementById('settingsEnvironmentDot').hidden, true);
+      fresh.openEnvironmentSettings();
+      assert.ok(textButton('进入 Pi GUI'));
+      assert.equal(textButton('一键安装缺失依赖'), undefined);
+    } finally { global.fetch = fetch; closeModal(); }
+  });
+
+  for (const action of ['finish', 'choosePi', 'clearPi', 'silent']) {
+    await check(`${action} 在关闭后返回时更新环境状态，保留当前弹窗`, async () => {
+      const { openModal } = await import('../public/ui/modal.js');
+      const desktop = window.piGuiDesktop.environmentSetup;
+      const fetch = global.fetch;
+      let release;
+      const report = action === 'choosePi' || action === 'clearPi' ? missingReport() : readyReport();
+      if (action === 'clearPi') report.setup.piBinOverride = 'fixture';
+      if (action === 'silent') report.firstRun = true;
+      verifyReport = report.requiredReady ? missingReport() : readyReport();
+      global.fetch = (url, options) => String(url).includes('/environment/ack')
+        ? new Promise(resolve => { release = () => resolve(fetch(url, options)); }) : fetch(url, options);
+      if (action === 'choosePi' || action === 'clearPi') {
+        desktop[action] = () => new Promise(resolve => {
+          release = () => { currentReport = verifyReport; resolve({ ok: true, environment: verifyReport }); };
+        });
+      }
+      try {
+        const fresh = await reloadWizard(report);
+        if (report.requiredReady) fresh.openEnvironmentSettings();
+        if (action === 'finish') textButton('进入 Pi GUI').click();
+        if (action === 'choosePi') textButton('选择 Pi 可执行文件').click();
+        if (action === 'clearPi') textButton('清除手动指定').click();
+        closeModal();
+        openModal(card => { card.textContent = '其它设置'; });
+        release(); await new Promise(resolve => setImmediate(resolve));
+        assert.equal(document.getElementById('modalCard').textContent, '其它设置');
+        assert.equal(document.getElementById('settingsEnvironmentDot').hidden, verifyReport.requiredReady);
+        fresh.openEnvironmentSettings();
+        assert.equal(Boolean(textButton('进入 Pi GUI')), verifyReport.requiredReady);
+        assert.equal(Boolean(textButton('重新检查')), true);
+      } finally {
+        delete desktop[action]; global.fetch = fetch; closeModal();
+      }
+    });
+  }
+
+  await check('复检未返回就重开向导时重新读取，旧结果不能覆盖新窗口', async () => {
+    const fresh = await reloadWizard(missingReport());
+    const fetch = global.fetch;
+    let release;
+    global.fetch = () => new Promise(resolve => { release = () => resolve({ ok: true, status: 200,
+      json: async () => ({ ok: true, environment: missingReport() }) }); });
+    try {
+      textButton('重新检查').click();
+      closeModal();
+      global.fetch = fetch;
+      currentReport = verifyReport = readyReport();
+      const before = apiCalls.length;
+      fresh.openEnvironmentSettings();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(apiCalls.length, before + 1);
+      assert.ok(textButton('进入 Pi GUI'));
+      release();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.ok(textButton('进入 Pi GUI'));
+      assert.equal(document.getElementById('settingsEnvironmentDot').hidden, true);
+    } finally { global.fetch = fetch; closeModal(); }
+  });
+
+  await check('清除推迟写盘失败时仍展示真实就绪状态和重试入口，重试成功清掉警告', async () => {
+    const report = missingReport();
+    report.setup.deferKey = 'f'.repeat(64);
+    await reloadWizard(report);
+    verifyReport = readyReport();
+    verifyReport.setup.deferralClearFailed = true;
+    verifyReport.setup.hasDeferral = true;
+    textButton('重新检查').focus();
+    textButton('重新检查').click();
+    await waitFor(() => textButton('进入 Pi GUI'));
+    assert.equal(document.activeElement, document.getElementById('modalCard'));
+    const tab = (shiftKey = false) => document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', {
+      key: 'Tab', bubbles: true, cancelable: true, shiftKey,
+    }));
+    assert.equal(tab(), false);
+    assert.equal(document.activeElement, textButton('进入 Pi GUI'));
+    assert.equal(tab(true), false);
+    assert.equal(document.activeElement, textButton('稍后设置'));
+    assert.match(document.getElementById('modalCard').textContent, /未能清除.*推迟/);
+    verifyReport = readyReport();
+    textButton('重新检查').click();
+    await waitFor(() => !document.getElementById('modalCard').textContent.includes('未能清除'));
+    assert.ok(textButton('进入 Pi GUI'));
+    closeModal();
+  });
+
+  await check('进入时的确认发现环境再次失效，留在向导显示最新状态及重新检查入口', async () => {
+    const fresh = await reloadWizard(readyReport());
+    fresh.openEnvironmentSettings();
+    verifyReport = missingReport();
+    textButton('进入 Pi GUI').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(document.getElementById('modal').hidden, false);
+    assert.equal(document.getElementById('settingsEnvironmentDot').hidden, false);
+    assert.ok(textButton('重新检查'));
+    assert.equal(textButton('进入 Pi GUI'), undefined);
+    closeModal();
+  });
+
+  await check('首次静默确认复检遇到新故障时，按最新推迟状态决定是否提示', async () => {
+    for (const deferred of [true, false]) {
+      verifyReport = missingReport();
+      verifyReport.setup.deferred = deferred;
+      verifyReport.setup.deferKey = 'c'.repeat(64);
+      await reloadWizard({ ...readyReport(), firstRun: true });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(document.getElementById('settingsEnvironmentDot').hidden, false);
+      assert.equal(document.getElementById('modal').hidden, deferred);
+      if (!deferred) assert.ok(textButton('稍后设置'));
+    }
+    closeModal();
+  });
+
+  await check('推迟仅限同一次环境问题，RPC 变化、环境恢复后再次缺失和进行中安装重新提示', async () => {
+    window.sessionStorage.clear();
+    const report = missingReport();
+    report.components.pi = { ...readyReport().components.pi, status: 'incompatible', rpc: { state: 'failed', code: 'unsupported-no-mcp' } };
+    report.items[1] = report.components.pi;
+    await reloadWizard(report);
+    textButton('稍后设置').click();
+    report.components.pi.rpc.code = 'timeout';
+    await reloadWizard(report);
+    assert.ok(textButton('稍后设置'));
+    textButton('稍后设置').click();
+    await reloadWizard(readyReport());
+    await reloadWizard(report);
+    assert.ok(textButton('稍后设置'));
+    textButton('稍后设置').click();
+    report.install = { ...report.install, busy: true, job: makeJob() };
+    await reloadWizard(report);
+    assert.ok(textButton('后台继续'));
+    closeModal();
+  });
+
+  await check('会话存储被禁用时依然可推迟和手动打开', async () => {
+    const storage = Object.getOwnPropertyDescriptor(window, 'sessionStorage');
+    Object.defineProperty(window, 'sessionStorage', { configurable: true, get() { throw new Error('storage blocked'); } });
+    try {
+      const fresh = await reloadWizard(missingReport());
+      textButton('稍后设置').click();
+      await fresh.initEnvironmentSetup();
+      assert.equal(document.getElementById('modal').hidden, true);
+      fresh.openEnvironmentSettings();
+      assert.ok(textButton('重新检查'));
+    } finally {
+      Object.defineProperty(window, 'sessionStorage', storage);
+      closeModal();
+    }
   });
 
   section('静态边界');

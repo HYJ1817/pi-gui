@@ -176,6 +176,7 @@ export function normalizeApprovalRequest(evt, scope = {}) {
     requestedAt: Date.now(),
     settledAt: null,
     workspaceGeneration: Number.isInteger(scope.workspaceGeneration) ? scope.workspaceGeneration : null,
+    bridgeInstance: scope.bridgeInstance ?? null,
     bridgeRun: Number.isInteger(scope.bridgeRun) ? scope.bridgeRun : null,
   };
 }

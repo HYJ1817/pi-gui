@@ -13,7 +13,7 @@ export function createProcessBridge({runtime,launch,getRpcState=()=>({}),guiPort
   let server=null,token=null,url=null,session=0,disposed=false,supported=false;
   const pending=new Map(),seen=new Set();
   const manager=createManagedProcesses({context:()=>({cwd:runtime.getCurrentCwd(),workspace:runtime.getWorkspaceGeneration?.()??0,run:getRpcState().bridgeRun??0,session}),launch:runner,
-    canStart:processAdmission,isBlocked:()=>{try{if(runtime.getCurrentCwd())mutationAdmission?.assertAllowed(runtime.getCurrentCwd());}catch{return true;}return Boolean(getRpcState().stop?.pending||runtime.isShuttingDown());},blockedPorts:()=>[guiPort(),server?.address()?.port].filter(Boolean)});
+    canStart:processAdmission,isBlocked:()=>{try{if(runtime.getCurrentCwd())mutationAdmission?.assertAllowed(runtime.getCurrentCwd());}catch{return true;}const state=getRpcState();return Boolean(state.stop?.pending||state.clonePending||runtime.isShuttingDown());},blockedPorts:()=>[guiPort(),server?.address()?.port].filter(Boolean)});
   try{const types=fs.readFileSync(path.join(launch.packageDir(),'dist/core/extensions/types.d.ts'),'utf8');supported=types.includes('getAllTools()')&&types.includes('registerTool<');}catch{/* unknown API: no tool injection */}
   function authorized(req){return !req.headers.origin&&same(req.headers['x-pi-process-token'],token);}
   async function privateRoute(req,res){
@@ -53,7 +53,15 @@ export function createProcessBridge({runtime,launch,getRpcState=()=>({}),guiPort
   return {manager,available:()=>supported,report:()=>({bundled:true,configured:supported,bridgeReady:Boolean(token)}),
     async prepare(){if(!supported||disposed)return null;await invalidate({revoke:true});await ensureServer();token=randomUUID();return {args:['--extension',path.join(processAssets(),'index.js')],env:{PI_GUI_PROCESS_URL:url,PI_GUI_PROCESS_TOKEN:token}};},
     invalidate,
-    observe(event){if(event?.type==='response'&&event.success===true&&['new_session','switch_session','fork'].includes(event.command)){session++;void manager.invalidate().catch(()=>{});}},
+    observe(event,cloneSource=null){
+      if(event?.type!=='response'||event.success!==true||event.data?.cancelled===true)return;
+      const confirmedCopy=cloneSource?.sessionId&&['clone','get_state'].includes(event.command)&&event.data?.sessionId
+        &&event.data.sessionId!==cloneSource.sessionId&&String(event.bridgeRun)===cloneSource.runtimeGeneration
+        &&event.bridgeRun===getRpcState().bridgeRun;
+      if(confirmedCopy||['new_session','switch_session','fork'].includes(event.command)){
+        session++;void manager.invalidate().catch(()=>{});
+      }
+    },
     async handle(req,res,parsed){
       try{
         if(req.method==='GET'){

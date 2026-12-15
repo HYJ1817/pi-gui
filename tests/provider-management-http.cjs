@@ -714,10 +714,22 @@ test('preset labels do not override SDK identity and unknown new registrations f
   const f = await setup(t);
   const { handle } = f.make();
   const expectedRevision = (await http(handle, 'GET', root)).body.revision;
-  f.native.set('opaque-native-id', { present: false, builtIn: null });
   const unknown = (await http(handle, 'POST', root + '/drafts', { requestId: 'd-unknown', expectedRevision, draft: draft('opaque-native-id') })).body;
   const request = { requestId: 'c-unknown', expectedRevision, action: 'create', draftId: unknown.draftId, draftRevision: unknown.draftRevision };
-  assert.equal((await http(handle, 'POST', root + '/commit', request)).body.code, 'unsupported');
+  const before = fs.readFileSync(f.modelsJson);
+  for (const evidence of [{ present: false, builtIn: null }, { present: null, builtIn: false }, { present: null, builtIn: null }]) {
+    f.native.set('opaque-native-id', evidence);
+    const rejected = await http(handle, 'POST', root + '/commit', request);
+    assert.equal(rejected.status, 503);
+    assert.equal(rejected.body.code, 'credential_unavailable');
+    assert.equal(rejected.body.retryable, true);
+    assert.deepEqual(fs.readFileSync(f.modelsJson), before);
+  }
+  const legacy = await http(f.legacy.handle, 'POST', '/api/providers', { name: 'opaque-native-id',
+    config: { ...draft().connection, models: [] } });
+  assert.equal(legacy.status, 409);
+  assert.equal(legacy.body.code, 'credential_conflict');
+  assert.deepEqual(fs.readFileSync(f.modelsJson), before);
   assert.equal(fs.existsSync(f.metadataPath), false);
   const custom = (await http(handle, 'POST', root + '/drafts', { requestId: 'd-preset', expectedRevision, draft: { ...draft('siliconflow'), authMode: 'environment' } })).body;
   const response = await http(handle, 'POST', root + '/commit', { ...request, requestId: 'c-preset', draftId: custom.draftId,

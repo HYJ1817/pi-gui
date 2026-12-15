@@ -86,6 +86,7 @@ export function parseBuiltInExtensions(source) {
  */
 export function createPiBuiltins({
   resolvePackageDir = null,
+  identityKey = null,
   env = process.env,
   now = () => Date.now(),
   ttlMs = 30_000,
@@ -220,7 +221,7 @@ export function createPiBuiltins({
    * 项目的结论（TTL 内不重算）。这种「看起来正常的旧值」是最难查的一类错。
    */
   function read({ cwd = null, force = false } = {}) {
-    const key = typeof cwd === 'string' ? cwd : '';
+    const key = JSON.stringify([cwd, identityKey?.()]);
     const t = now();
     if (force || !cache || cache.key !== key || t - cache.at >= ttlMs) {
       cache = { key, at: t, data: compute(cwd) };

@@ -402,6 +402,60 @@ async function main() {
       const diag = JSON.parse(contents.get('diagnostics.json').toString('utf8'));
       assert.equal(diag.privacy.redactionApplied, true);
     });
+    check('ZIP 不把诊断表中已知的探针、兼容性、更新/安装代码再次当成密钥', () => {
+      const { createDiagnostics } = require('../server/diagnostics.js');
+      const { PROBE_DEFS } = require('../server/pi-probes.js');
+      const { matrixSummary } = require('../server/pi-compat-matrix.js');
+      const { createPiCompat } = require('../server/pi-compat.js');
+      const compat = createPiCompat();
+      compat.observeBridge({ state: 'exited' });
+      compat.observeUpstream({ type: 'response', command: 'set_session_name', success: false });
+      const snapshot = createDiagnostics({
+        env: {}, dataDir: dir, compat, compatMatrix: matrixSummary, probes: () => ({ probes: PROBE_DEFS }),
+        piUpdate: () => ({ reason: 'no-proven-entry', errorCode: 'update-spawn-failed' }),
+        environment: () => ({ lastJob: { errorCode: 'config-write-failed' } }),
+      }).readSnapshot();
+      const exported = core.buildExport({ diagnostics: snapshot });
+      assert.equal(exported.ok, true);
+      const zip = unzip(exported.buffer);
+      const diag = JSON.parse(zip.get('diagnostics.json'));
+      const ids = rows => rows.map(row => row.id);
+      assert.deepEqual(ids(diag.probes.items), ids(PROBE_DEFS));
+      assert.deepEqual(ids(diag.matrix.knownDifferences), ids(snapshot.matrix.knownDifferences));
+      assert.deepEqual(diag.matrix.extensionBaselines, snapshot.matrix.extensionBaselines);
+      assert.equal(diag.compatibility.issues[0].issue, 'rpc-start-failed');
+      assert.equal(diag.compatibility.issues[1].operation, 'set_session_name');
+      assert.equal(diag.piUpdate.reason, 'no-proven-entry');
+      assert.equal(diag.piUpdate.errorCode, 'update-spawn-failed');
+      assert.equal(diag.environment.lastJob.errorCode, 'config-write-failed');
+    });
+    check('ZIP 的例外限定到完整字段位置和完整值，不影响凭据、路径及自由文本复核', () => {
+      const exported = core.buildExport({
+        description: 'rpc-no-tool-list',
+        repro: 'Bearer update-spawn-failed',
+        diagnostics: {
+          probes: { items: [
+            { id: 'session-tool-guard', evidence: 'session-tool-guard', password: 'session-tool-guard' },
+            { id: 'session-tool-guard-private' }, { id: 'Bearer session-tool-guard' },
+            { id: 'C:\\Users\\private\\session-tool-guard' }, { id: 'sk-privatecredential0000000' },
+          ] },
+          'probes.items': [{ id: 'session-tool-guard' }],
+          nested: { probes: { items: [{ id: 'session-tool-guard' }] } },
+          piUpdate: { reason: 'config-write-failed', errorCode: 'update-spawn-failed-private' },
+          compatibility: { issues: [{ issue: 'unknown-enum-value', operation: 'custom_private_operation' }] },
+        },
+      });
+      const zip = unzip(exported.buffer);
+      const diag = JSON.parse(zip.get('diagnostics.json'));
+      assert.equal(diag.probes.items[0].evidence, '<redacted>');
+      assert.equal(diag.probes.items[0].password, '[REDACTED]');
+      assert.equal(diag['probes.items'][0].id, '<redacted>');
+      assert.equal(diag.nested.probes.items[0].id, '<redacted>');
+      assert.equal(diag.piUpdate.reason, '<redacted>');
+      assert.equal(diag.compatibility.issues[0].operation, '<redacted>');
+      for (const data of zip.values()) assert.doesNotMatch(data.toString(), /private|rpc-no-tool-list|update-spawn-failed/i);
+      assert.equal(diag.compatibility.issues[0].issue, 'unknown-enum-value');
+    });
     check('导出不调用网络', () => {
       const oldFetch = global.fetch;
       global.fetch = () => { throw Error('network must not be used'); };

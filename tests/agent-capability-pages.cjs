@@ -468,11 +468,12 @@ function createWorld(label, entry) {
   const A = createWorld('skills', path.join(SKILLS_DIR, 'page.js'));
   const openSkillPages = [];
   /* 与 settings-surface.presentDetail 同一约定：build(card) 建页，关闭详情卡时调 onClose。 */
-  const mountSkills = () => {
+  const mountSkills = (options = {}) => {
     let onClose = null;
     const card = A.d.createElement('section');
     A.d.body.append(card);
     A.w.openSkillsSettings({
+      ...options,
       present: (build, close, options) => {
         card.className = 'modal-card settings-detail-card ' + ((options && options.className) || '');
         build(card);
@@ -743,6 +744,30 @@ function createWorld(label, entry) {
     assert.equal(A.count('GET', '/api/skills'), reads + 1, 'the list is re-read once after the write');
     page.close();
     assert.equal(A.listenerCount(GEN), SKILL_GEN_BASE);
+  });
+
+  await skillsCheck('Skills: a project toggle in a Runtime offers only that project restart, even when Classic is offline', async () => {
+    const project = SKILLS.context.project;
+    const classicRestarts = A.count('POST', '/api/restart');
+    const restarts = [];
+    A.answer('GET /api/skills', { ...SKILLS, context: { project, live: false }, piReachable: false });
+    const page = mountSkills({ project, canRestart: id => id === project,
+      restart: async id => { restarts.push(id); return { ok: true }; } });
+    await tick();
+    for (const changed of [false, true]) {
+      A.answer('PUT /api/skills/*', { ok: true, changed, restartRequired: false, warnings: [] });
+      rowOf(page.card, 'proj-lint').querySelector('.skill-toggle').click();
+      await tick();
+      A.confirmButton('停用').click();
+      await tick();
+      const restart = [...page.card.querySelectorAll('.skills-notice button')].find(button => button.textContent === '重启 pi');
+      assert.equal(Boolean(restart), changed);
+      assert.equal(restarts.length, 0);
+      restart?.click();
+      await tick();
+    }
+    assert.deepEqual(restarts, [project]);
+    assert.equal(A.count('POST', '/api/restart'), classicRestarts);
   });
 
   await skillsCheck('Skills: one title and one toolbar, then 全局级 before 项目级, each with its discovery dir and count', async () => {

@@ -23,13 +23,8 @@
  *
  * ---------- 绑定条件（`packageDir` 只在能证明时才非 null）----------
  *
- *   A. `PI_BIN` 是**明确路径**：沿这个实际入口文件向上找
- *      `node_modules/@earendil-works/pi-coding-agent`，且那份 `package.json` 的
- *      `name` 必须就是这个包 —— 入口文件本身**必须存在**，否则证明不了。
- *   B. `PI_BIN` 是**裸命令**（`pi`）：真正解析靠 PATH / Windows shell。
- *      所以这里**自己按 PATH 解析一次**（Windows 上按 `PATHEXT` 顺序、
- *      并按 cmd.exe 的规则先看 cwd），再沿解析到的那个文件做 A 的绑定。
- *      解析不到 → `packageDir = null`。
+ *   Windows npm shim 必须匹配完整模板与同前缀包的 bin.pi。
+ *   直接入口和链接必须与 bin.pi 指向同一文件。
  *
  * **证明不了就留空。** 不去「常见全局位置」碰运气 —— 那正是这个 bug 的来源。
  * 少知道一点，也比把另一份 Pi 说成正在运行的那份强：
@@ -52,6 +47,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { buildPiEntry } from './mcp-native.js';
 
 /** pi 包的 npm 名（与 `server/agents/pi.js`、`server/mcp.js` 同一个常量语义）。 */
@@ -71,7 +67,7 @@ const DEFAULT_PATHEXT = '.COM;.EXE;.BAT;.CMD';
  * 是靠代码结构保证的，不是靠两条长得像的实现各自祈祷。
  *
  *   - POSIX：`spawn(cmd, args, {shell:false})`，永不拼串；
- *   - Windows：历史上 pi 是 npm 的 `.cmd` 包装脚本，必须经 shell 启动；
+ *   - Windows：已验证的 npm 包直接用 Node 启动，其他独立入口保留原 shell 契约；
  *     `spawn(cmd, args, {shell:true})` 会触发 DEP0190，所以沿用 bridge
  *     一直的做法 —— 自己按 Node 文档认可的方式拼一条命令串。
  *
@@ -98,80 +94,83 @@ function isFile(file) {
   }
 }
 
-/** 读一个包目录的 `package.json`（限长、只取两个字段）。读不到回 null。 */
-function readPackageMeta(dir) {
-  if (!dir) return null;
-  try {
-    const file = path.join(dir, 'package.json');
-    const stat = fs.statSync(file);
-    if (!stat.isFile() || stat.size > MAX_PKG_BYTES) return null;
-    const pkg = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
-    if (!pkg || typeof pkg !== 'object') return null;
-    return { name: typeof pkg.name === 'string' ? pkg.name : '' };
-  } catch {
-    return null;
-  }
+function fileStamp(file) {
+  const stat = fs.statSync(file, { bigint: true });
+  if (!stat.isFile()) throw new Error('not a file');
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
 }
 
-/** 这个目录是不是**那一份** pi 包（靠 name 认，不靠「它存在」认）。 */
-function isPiPackageDir(dir) {
-  const meta = readPackageMeta(dir);
-  return Boolean(meta && meta.name === PI_PACKAGE);
+// 按完整的 npm Node 模板匹配，只有子程序内部允许 EXIT /b。
+const NPM_HEADER = [
+  '@echo off', 'goto start', ':find_dp0', 'set dp0=%~dp0', 'exit /b', ':start', 'setlocal', 'call :find_dp0',
+  'if exist "%dp0%\\node.exe" (', 'set "_prog=%dp0%\\node.exe"', ') else (', 'set "_prog=node"',
+  'set pathext=%pathext:;.js;=;%', ')',
+];
+
+function matchesShim(text, target) {
+  const lines = text.replace(/^\uFEFF/, '').toLowerCase().split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const final = lines.pop()?.replace(/"%_prog%"[ \t]+"/, '"%_prog%" "');
+  if (final !== `endlocal & goto #_undefined_# 2>nul || title %comspec% & "%_prog%" "%dp0%\\${target.toLowerCase()}" %*`) return false;
+  return lines.length === NPM_HEADER.length && NPM_HEADER.every((line, index) => lines[index] === line);
 }
 
-/**
- * 从一个**真实入口文件**出发，向上找属于它的 pi 包目录。
- *
- * 两个起点都走一遍：入口原路径，以及 `realpath`（POSIX 上 npm 全局 bin 是
- * 符号链接，解出来就直接落在包里了）。找不到回 null —— 不去别处碰运气。
- */
-function packageDirFromEntry(entryFile) {
-  const starts = [];
-  const add = (p) => {
-    if (typeof p === 'string' && p && !starts.includes(p)) starts.push(p);
-  };
-  add(entryFile);
-  try {
-    add(fs.realpathSync(entryFile));
-  } catch {
-    /* 链接解不开就只用原路径 */
+function packageForFile(file) {
+  let dir = path.dirname(fs.realpathSync.native(file));
+  for (let i = 0; i <= MAX_WALK_UP; i++) {
+    if (path.basename(dir) === PI_PACKAGE_TAIL[1]) return dir;
+    if (path.dirname(dir) === dir) break;
+    dir = path.dirname(dir);
   }
-  const tail = path.join('node_modules', ...PI_PACKAGE_TAIL);
-  const pkgName = PI_PACKAGE_TAIL[PI_PACKAGE_TAIL.length - 1];
+  return path.join(path.dirname(file), 'node_modules', ...PI_PACKAGE_TAIL);
+}
 
-  for (const start of starts) {
-    let dir = path.dirname(start);
-    for (let i = 0; i <= MAX_WALK_UP; i++) {
-      // 入口直接落在包里（realpath 的情形）
-      if (path.basename(dir) === pkgName && isPiPackageDir(dir)) return dir;
-      for (const rel of [tail, path.join('lib', tail)]) {
-        const cand = path.join(dir, rel);
-        if (isPiPackageDir(cand)) return cand;
-      }
-      const parent = path.dirname(dir);
-      if (parent === dir) break;
-      dir = parent;
+function sameFile(file, entry) {
+  if (path.relative(fs.realpathSync.native(file), entry) === '') return true;
+  const a = fs.statSync(file, { bigint: true });
+  const b = fs.statSync(entry, { bigint: true });
+  return a.ino !== 0n && a.dev === b.dev && a.ino === b.ino;
+}
+
+/** 每次选择时读取有界的 shim 和清单，版本、身份与启动参数取自同一份记录。 */
+export function inspectPiEntry(file) {
+  const shim = /\.cmd$/i.test(file);
+  const prefix = path.dirname(file);
+  const result = { entry: null, version: '', fingerprint: '', broken: false };
+  try {
+    result.fingerprint = fileStamp(file);
+    let text;
+    if (shim) {
+      if (fs.statSync(file).size > 64 * 1024) return result;
+      text = fs.readFileSync(file, 'utf8');
+      result.fingerprint += `|${text}`;
     }
-  }
-  return null;
-}
-
-/** 不透明 identity key 的哈希（cyrb53，53 位）。
- *
- * key 本身是**内部比较用**的，不含任何路径原文 —— 就算它被意外记进日志，
- * 也反解不出 PI_BIN / entry / packageDir / HOME / PATH。
- * 诊断与 renderer 仍然只拿 `summary()`，这个函数的结果**永不**进 API 响应。 */
-function hash53(str, seed = 0) {
-  let h1 = 0xdeadbeef ^ seed;
-  let h2 = 0x41c6ce57 ^ seed;
-  for (let i = 0; i < str.length; i++) {
-    const ch = str.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+    const dir = shim ? path.join(prefix, 'node_modules', ...PI_PACKAGE_TAIL) : packageForFile(file);
+    const manifest = path.join(dir, 'package.json');
+    const stat = fs.statSync(manifest);
+    if (!stat.isFile() || stat.size > MAX_PKG_BYTES) return result;
+    const raw = fs.readFileSync(manifest, 'utf8');
+    const pkg = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    if (pkg?.name !== PI_PACKAGE) return result;
+    const rel = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.pi;
+    if (typeof rel !== 'string' || !rel || path.isAbsolute(rel)) return result;
+    if (shim) {
+      const target = path.relative(prefix, path.resolve(dir, rel)).replaceAll('/', '\\');
+      if (!matchesShim(text, target)) return result;
+      if (path.relative(path.join(fs.realpathSync.native(prefix), 'node_modules', ...PI_PACKAGE_TAIL), fs.realpathSync.native(dir))) return result;
+    }
+    const entry = buildPiEntry(dir, pkg);
+    if (!shim && (!entry || !sameFile(file, entry.entryPath))) return result;
+    result.manifestVersion = pkg.version;
+    result.version = typeof pkg.version === 'string' && /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(pkg.version) ? pkg.version : '';
+    result.broken = !entry;
+    result.fingerprint += `|${raw}`;
+    if (entry) {
+      result.fingerprint += `|${entry.entryPath}|${fileStamp(entry.entryPath)}`;
+      result.entry = { ...entry, version: result.version };
+      if (shim && /^pi\.cmd$/i.test(path.basename(file))) result.entry.npmPrefix = fs.realpathSync.native(prefix);
+    }
+  } catch { /* 文件缺失或正在替换时，只使用已证明的字段。 */ }
+  return result;
 }
 
 function canonPath(p, isWin) {
@@ -195,7 +194,7 @@ function canonPath(p, isWin) {
  *   - 裸命令且解析不到 → 退化成 `source + bin + cwd`（Windows 上 cwd 本来就参与
  *     cmd 的搜索）。这时不同 cwd 不复用 —— 宁可多探一次，也不把旧结论带过去。
  */
-function buildIdentityKey({ bin, source, entryFile, packageDir, cwd, attempt, isWin }) {
+function buildIdentityKey({ bin, source, entryFile, packageDir, cwd, attempt, isWin, fingerprint = '' }) {
   let material;
   if (entryFile) {
     material = `e|${source}|${canonPath(entryFile, isWin)}|${canonPath(packageDir || '', isWin)}`;
@@ -204,14 +203,13 @@ function buildIdentityKey({ bin, source, entryFile, packageDir, cwd, attempt, is
   } else {
     material = `u|${source}|${String(bin || '')}|${canonPath(cwd || '', isWin)}`;
   }
-  return `v1-${hash53(material)}`;
+  return `v1-${createHash('sha256').update(material).update('\0').update(fingerprint).digest('hex')}`;
 }
 
-/** env 里的 PATH（Windows 的键名大小写不统一，这里显式兼容）。 */
 function pathEntries(env) {
   const raw = env.PATH ?? env.Path ?? env.path;
   if (typeof raw !== 'string' || !raw) return [];
-  return raw.split(path.delimiter).map((s) => s.trim()).filter(Boolean);
+  return raw.split(path.delimiter).map((s) => s.trim().replace(/^"(.*)"$/, '$1')).filter(Boolean);
 }
 
 function pathExtList(env) {
@@ -230,16 +228,18 @@ function pathExtList(env) {
  *   - Windows（经 `cmd.exe`）→ 先看 cwd，再按 `PATHEXT` 顺序逐个试。
  * 找不到回 null。**这一步只做文件系统 stat，不执行任何东西。**
  */
-function commandFileFromPath(bin, { env, cwd, isWin }) {
+function commandFileFromPath(bin, { env, cwd, isWin, windowsProgramsOnly }) {
   const dirs = [];
   if (isWin && cwd) dirs.push(cwd);
   dirs.push(...pathEntries(env));
-  /* 先试**命令名原样**（POSIX 就只认这个），再按 PATHEXT 逐个补后缀 ——
-   * Windows 的 SearchPath / cmd 也是先精确名、再扩展名的顺序。 */
-  const exts = isWin ? ['', ...pathExtList(env)] : [''];
+  // Windows 自动发现时跳过 npm 同目录的无后缀 POSIX 脚本。
+  const exts = isWin ? pathExtList(env) : [];
+  if (!windowsProgramsOnly) exts.push('');
   for (const dir of dirs) {
+    if (isWin && !cwd && !path.isAbsolute(dir)) continue;
     const base = path.isAbsolute(dir) || !cwd ? dir : path.resolve(cwd, dir);
     for (const ext of exts) {
+      if (windowsProgramsOnly && !/^\.(com|exe|bat|cmd)$/i.test(ext)) continue;
       const candidate = path.join(base, bin + ext);
       if (isFile(candidate)) return candidate;
     }
@@ -254,141 +254,62 @@ function commandFileFromPath(bin, { env, cwd, isWin }) {
  * 文件系统解析工作，所以**复用**这里已经验证过的 Windows `PATHEXT` / cwd 规则，
  * 不另写一份 `where` 调用或目录清单。仍然只做 stat，不执行任何东西。
  */
-export function resolveExecutable(bin, { env = process.env, cwd = null, isWin = process.platform === 'win32' } = {}) {
+export function resolveExecutable(bin, { env = process.env, cwd = null, isWin = process.platform === 'win32', windowsProgramsOnly = false } = {}) {
   if (typeof bin !== 'string' || !bin) return null;
   if (isPathLike(bin)) {
     const file = path.isAbsolute(bin) ? bin : path.resolve(cwd || process.cwd(), bin);
     return isFile(file) ? file : null;
   }
-  return commandFileFromPath(bin, { env, cwd, isWin });
+  return commandFileFromPath(bin, { env, cwd, isWin, windowsProgramsOnly });
 }
 
-/**
- * 算一份 launch identity。**纯函数式的副作用边界只有文件系统 stat / 读 package.json。**
- *
- * @param bin   实际启动命令（`PI_BIN` 或 `'pi'`）
- * @param env   环境变量（PATH / PATHEXT）
- * @param cwd   bridge 启动子进程用的工作目录（Windows 上它决定 cmd 的第一个搜索位置）
- * @param isWin 平台（显式传入，便于单测）
- */
-function compute({ bin, env, cwd, isWin }) {
-  const explicit = isPathLike(bin);
-  const source = explicit ? 'env' : 'path';
-  let entryFile = null;
-  /* 明确路径但文件不存在时，这个「尝试过的位置」仍是区分
-   * `customA/pi.exe` vs `customB/pi.exe` 的唯一依据 —— 留给 key 用。 */
-  let attempt = null;
-
-  if (explicit) {
-    const file = path.isAbsolute(bin) ? bin : path.resolve(cwd || process.cwd(), bin);
-    attempt = file;
-    entryFile = isFile(file) ? file : null;
-  } else {
-    entryFile = commandFileFromPath(bin, { env, cwd, isWin });
-  }
-
-  const packageDir = entryFile ? packageDirFromEntry(entryFile) : null;
-
-  const data = {
-    bin,
-    /** `env` = 用户显式给了 `PI_BIN`；`path` = 裸命令，靠 PATH / shell 解析。 */
-    source,
-    /** 入口文件有没有被解析出来（它是 `packageDir` 绑定的前提）。 */
-    entryKnown: Boolean(entryFile),
-    /**
-     * 只在**能证明它就是这个入口所属的包**时才非 null。
-     * null = 未知 —— 调用方必须照 unknown 处理，不许去别处补一个。
-     */
-    packageDir,
-    packageDirKnown: Boolean(packageDir),
-  };
-  const identityKey = buildIdentityKey({ bin, source, entryFile, packageDir, cwd, attempt, isWin });
-  return { data, identityKey };
-}
-
-/**
- * 组装 launch identity。带 TTL 缓存（按 cwd 分键 —— Windows 上 cwd 影响
- * cmd 的命令搜索，切项目后结论可能不同，这正是不能只按时间缓存的原因）。
- *
- * **本模块自己不 spawn 任何东西**：`--version` 探测由 `server/pi-version.js`
- * 负责，它用这里的 `launcher` 拿到与 bridge 同一个 launch spec。
- *
- * @param piBin   实际启动命令，默认 `'pi'`
- * @param getPiBin 可选的**动态**启动命令来源。环境安装完成后 Pi GUI 自己的
- *                运行时目录里可能刚出现一份 Pi —— 它必须能被同一个 launch
- *                identity 接上，而不是要求整个后端重启。给了它就每次解析时
- *                重新问一次；返回值不是非空字符串则退回 `piBin`。
- * @param env     环境变量来源（PATH / PATHEXT）
- * @param getCwd  当前项目目录（bridge 的 cwd），默认 null
- */
+// 每次取用重新核对入口。缓存只保留在按 identityKey 分键的上层消费者。
 export function createPiLaunch({
-  piBin = 'pi',
-  getPiBin = null,
-  env = process.env,
-  isWin = process.platform === 'win32',
-  getCwd = () => null,
-  now = () => Date.now(),
-  ttlMs = 30_000,
+  piBin = 'pi', getPiBin = null, getSelection = null, env = process.env,
+  isWin = process.platform === 'win32', getCwd = () => null,
 } = {}) {
-  const fixedBin = typeof piBin === 'string' && piBin ? piBin : 'pi';
-
-  function currentBin() {
-    if (typeof getPiBin === 'function') {
-      try {
-        const value = getPiBin();
-        if (typeof value === 'string' && value) return value;
-      } catch {
-        /* 动态来源不可用时退回固定值；身份解析不该把请求打挂 */
-      }
-    }
-    return fixedBin;
-  }
-
-  let cache = null;
-
-  function identity({ force = false } = {}) {
-    const cwd = getCwd() || null;
-    const bin = currentBin();
-    const t = now();
-    if (force || !cache || cache.key !== cwd || cache.bin !== bin || t - cache.at >= ttlMs) {
-      const { data, identityKey } = compute({ bin, env, cwd, isWin });
-      cache = { key: cwd, bin, at: t, data, identityKey };
-    }
-    return cache.data;
-  }
-
-  /**
-   * 内部 identity key（仅供后端比较缓存用）。
-   *
-   * 同一 launch target → 稳定；切到不同 launch target → 改变；不同 cwd 解析到
-   * 同一个入口 → 不变（调用方可复用 TTL 缓存）。返回的是 `v1-<hex>` 不透明串，
-   * **永不**进 summary / Diagnostics / renderer / 日志 —— 绝对路径反解不出来。
-   * 给 `createPiVersion({ identityKey })` 用的就是它。
-   */
-  function identityKey() {
-    identity();
-    return cache ? cache.identityKey : 'v1-missing';
-  }
-
-  /** 只要包目录（拿不到就是 null）。pi-version / pi-builtins / mcp / approval 都读它。 */
-  function packageDir() {
-    const id = identity();
-    return id.packageDir || null;
-  }
-
-  /** Backend-only Agent/CLI entry, derived from this exact launch target. */
-  function cliEntry() {
-    const dir = packageDir();
-    let version = '';
+  function currentSelection() {
     try {
-      const file = path.join(dir, 'package.json');
-      if (fs.statSync(file).size <= MAX_PKG_BYTES) {
-        const value = JSON.parse(fs.readFileSync(file, 'utf8')).version;
-        if (typeof value === 'string' && /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(value)) version = value;
-      }
-    } catch { /* unknown */ }
-    const entry = buildPiEntry(dir);
-    return entry ? { ...entry, version } : { ok: false, version, reason: dir ? 'entry-missing' : 'not-installed', detail: '当前 Pi 启动目标的 CLI 入口无法确认，请检查 PI_BIN 或 PATH。' };
+      if (getSelection) return getSelection();
+      const bin = getPiBin ? getPiBin() : piBin;
+      return { bin: typeof bin === 'string' && bin ? bin : null };
+    } catch { return { bin: null }; }
+  }
+
+  function snapshot() {
+    const cwd = getCwd() || null;
+    const selection = currentSelection();
+    const { bin } = selection;
+    const source = isPathLike(bin) ? 'env' : 'path';
+    const attempt = source === 'env' ? path.resolve(cwd || process.cwd(), bin) : null;
+    const entryFile = selection.inspected ? bin : resolveExecutable(bin, { env, cwd, isWin });
+    const inspected = selection.inspected ?? (entryFile ? inspectPiEntry(entryFile) : null);
+    const entry = inspected?.entry;
+    const packageDir = entry?.packageDir ?? null;
+    const key = buildIdentityKey({ bin, source, entryFile, packageDir, cwd, attempt, isWin, fingerprint: inspected?.fingerprint });
+    const data = { bin, source, entryKnown: Boolean(entryFile), packageDir, packageDirKnown: Boolean(entry) };
+    return { data, entryFile, inspected, key };
+  }
+
+  const identity = () => snapshot().data;
+  const identityKey = () => snapshot().key;
+  // 环境检测的入口和缓存键必须来自同一次解析。
+  function identitySnapshot() {
+    const { data, key } = snapshot();
+    return { identity: data, key };
+  }
+
+  const packageDir = () => identity().packageDir;
+  function resolveIdentity() {
+    const { key, data, inspected } = snapshot();
+    return { key, packageDir: data.packageDir, version: inspected?.entry ? inspected.manifestVersion : undefined };
+  }
+
+  function cliEntry() {
+    const { inspected, key } = snapshot();
+    if (inspected?.entry) return { ...inspected.entry, identityKey: key };
+    return { ok: false, version: inspected?.version || '', reason: inspected?.broken ? 'entry-missing' : 'not-installed',
+      detail: '当前 Pi 启动目标的 CLI 入口无法确认，请检查 PI_BIN 或 PATH。' };
   }
 
   /**
@@ -411,16 +332,21 @@ export function createPiLaunch({
     };
   }
 
-  function reset() {
-    cache = null;
-  }
+  // 保留安装完成时的失效接口。入口快照没有跨调用缓存。
+  function reset() {}
 
-  /** 给 `createPiVersionProbe({ launcher })` 用：**同一个 launch spec** 的 `--version`。 */
-  const launcher = (args) => formatLaunch(currentBin(), args, isWin);
+  function launcher(args) {
+    const { entryFile, inspected } = snapshot();
+    if (!entryFile) return null;
+    if (!inspected.entry) return formatLaunch(entryFile, args, isWin);
+    return { command: inspected.entry.cmd, spawnArgs: [...inspected.entry.baseArgs, ...args], shell: false };
+  }
 
   return {
     identity,
     identityKey,
+    identitySnapshot,
+    resolveIdentity,
     packageDir,
     cliEntry,
     summary,
@@ -429,7 +355,7 @@ export function createPiLaunch({
     formatLaunch: launcher,
     /** 当前实际会启动的命令。**动态**：`getPiBin` 变化后无需重新建对象。 */
     get bin() {
-      return currentBin();
+      return currentSelection().bin;
     },
   };
 }

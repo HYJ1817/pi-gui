@@ -9,7 +9,7 @@
 
 import { panels, S } from './state.js';
 import { sendCommand, runtimeSessionAction, gitConversationScope } from './api.js';
-import { runtimeStore, onRuntimeChange } from './runtime-state.js';
+import { runtimeStore, onRuntimeChange, seedRuntimeSnapshot } from './runtime-state.js';
 import { launchRuntimeSession, runtimeActionNotice } from './runtime-resources.js';
 import { closeModal } from './ui/modal.js';
 import { openSecondarySurface } from './ui/secondary-surface.js';
@@ -159,9 +159,11 @@ export function applyTree(data) {
  * 用注册而不是 import：applyTree 会在弹层开着时被 rpc.js 重新触发，
  * 需要拿到同一个回调，传参反而绕。 */
 let onFork = () => {};
+let onClone;
 let onRuntimeFork = () => null;
-export function setForkHandler(fn) {
+export function setForkHandler(fn, clone) {
   onFork = fn;
+  onClone = clone;
 }
 export function setRuntimeForkHandler(fn) {
   onRuntimeFork = fn;
@@ -236,6 +238,29 @@ export function renderTree(nodes, box, { fork = id => { closeModal(); onFork(id)
   walk(nodes);
 }
 
+function branchFailure(result) {
+  if (result?.code === 'not_dispatched') return '复制请求未发送，可重新点击复制。';
+  if (result?.code === 'session_unavailable') return '当前会话历史未保存或无法读取，请确认历史后再试。';
+  if (result?.code === 'branch_unavailable') return '此会话不支持分叉或复制。';
+  if (result?.code === 'pi_request_failed') return '分叉或复制失败，请刷新分支树后再试。';
+  return runtimeActionNotice(result) || '分叉或复制结果未获确认，请先刷新会话列表核对。';
+}
+
+// The branch response carries the verified dormant item. The following list
+// refresh is best effort and may fail; never repeat the mutation to recover it.
+function confirmedBranch(result, source) {
+  const id = result?.conversationId;
+  if (!result?.ok || typeof id !== 'string' || !id || id === source.conversationId
+      || runtimeStore.backendInstance() !== source.backendInstance) return null;
+  const existing = runtimeStore.get(id)?.item;
+  const item = existing || result.item;
+  if (item?.kind !== 'project' || item.conversationId !== id || !item.nativeSessionId || item.nativeSessionId === source.sessionId
+      || result.item && result.item.nativeSessionId !== item.nativeSessionId
+      || !['projectId', 'repoId', 'workspaceId', 'workspaceEpoch'].every(key => item.workspace?.[key] === source[key])) return null;
+  if (!existing) seedRuntimeSnapshot({ backendInstance: source.backendInstance, items: [item] });
+  return runtimeStore.get(id) ? id : null;
+}
+
 export function openBranchPanel(target = null) {
   // A missing/dormant Runtime owner is not permission to fall back to Classic.
   const id = target?.id || gitConversationScope();
@@ -245,7 +270,7 @@ export function openBranchPanel(target = null) {
   const legacy = { ...S.legacyOwner }, cwd = S.cwd;
   return openSecondarySurface('tree', (host, view) => {
     host.classList.add('tree-surface');
-    let pending = false, token = 0;
+    let pending = false, branching = false, unconfirmed = false, token = 0;
     const current = () => view.isCurrent() && (runtime ? gitConversationScope() === captured.id
       : !gitConversationScope() && S.cwd === cwd && Object.keys(legacy).length === Object.keys(S.legacyOwner || {}).length
         && Object.entries(legacy).every(([key, value]) => S.legacyOwner?.[key] === value));
@@ -269,12 +294,13 @@ export function openBranchPanel(target = null) {
       fork: entryId => void branch({ type: 'fork', entryId }),
       canFork: entry => (entry.message?.role || entry.role) === 'user',
     }
-      : { fork: entryId => { if (current()) { closeModal(); onFork(entryId); } },
+      : { fork: entryId => { if (current() && !branching) { closeModal(); onFork(entryId); } },
         canFork: entry => (entry.message?.role || entry.role) === 'user' });
     const busy = value => {
       pending = value; refresh.disabled = value || runtime && !readable();
-      if (runtime) clone.disabled = value || !readable();
-      refresh.setAttribute('aria-busy', String(value)); box.setAttribute('aria-busy', String(value));
+      clone.disabled = value || unconfirmed || runtime && !readable();
+      clone.setAttribute('aria-busy', String(value && branching));
+      refresh.setAttribute('aria-busy', String(value && !branching)); box.setAttribute('aria-busy', String(value));
     };
     async function read() {
       if (!current() || pending) return;
@@ -293,36 +319,38 @@ export function openBranchPanel(target = null) {
       }
       if (runtime) render(toVisibleForest(result.data.tree));
     }
-    let branching = false;
     async function branch(command) {
-      if (!readable() || pending || branching) return;
-      const selectBranch = onRuntimeFork(captured.id);
+      if (!current() || pending || branching || clone.disabled || runtime && !readable()) return;
+      const intent = runtime && onRuntimeFork(captured.id);
       branching = true;
       busy(true);
       try {
-        const result = await launchRuntimeSession({ action: 'branch', owner: captured.owner, command });
-        if (result?.ok && result.conversationId) {
-          if (current()) view.close();
-          selectBranch?.(result.conversationId);
+        const result = runtime ? await launchRuntimeSession({ action: 'branch', owner: captured.owner, command })
+          : await onClone?.(() => {
+            if (current()) status('复制结果尚未确认，请核对会话列表，不要重复复制。');
+          });
+        if (runtime) {
+          const id = confirmedBranch(result, captured.owner);
+          if (!intent?.current() || runtimeStore.backendInstance() !== captured.owner.backendInstance) return;
+          if (id && intent.select(id)) { view.close(); return; }
+          // Registry may retire the source before reporting failure, which
+          // disposes its tree. Warn only while that same intent is selected.
+          if (!current() && result?.code !== 'cancelled') toast(branchFailure(result), 'warn');
+        } else if (result?.ok) {
+          view.close();
           return;
         }
-        if (current() && result?.code !== 'cancelled') toast(runtimeActionNotice(result) || '分叉或复制未获确认，请重试。', 'warn');
+        if (current() && result?.code !== 'cancelled') {
+          unconfirmed = result?.code === 'branch_unconfirmed' || result?.ok === true || result?.network === true;
+          status(!runtime && unconfirmed ? '复制结果未获确认，请刷新页面核对会话，不要重复复制。' : branchFailure(result));
+        }
       } finally {
         branching = false;
         if (current()) busy(false);
       }
     }
     refresh.onclick = read;
-    clone.onclick = async () => {
-      if (runtime) return branch({ type: 'clone' });
-      if (!current() || pending || clone.disabled) return;
-      clone.disabled = true;
-      const result = await sendCommand({ type: 'clone' }, { notify: false });
-      if (!current()) return;
-      clone.disabled = false;
-      if (!result?.ok) { status('复制请求未获确认，请重试。'); return; }
-      view.close(); toast('已请求复制当前分支', 'info');
-    };
+    clone.onclick = () => branch({ type: 'clone' });
     panels.tree = box;
     const panel = { box, isCurrent: current, render };
     classicPanel = runtime ? null : panel;

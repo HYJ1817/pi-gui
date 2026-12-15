@@ -7,6 +7,7 @@ const assert = new Proxy(baseAssert, { get(target, key) {
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { Readable } = require('node:stream');
 const { execFileSync } = require('node:child_process');
 let checks = 0;
 const check = async (name, action) => { await action(); checks++; console.log('  ok ' + name); };
@@ -14,6 +15,7 @@ const denied = action => assert.rejects(action, e => e.code === 'collab_scope_un
 (async () => {
   assert.ok(fs.existsSync(path.join(__dirname, '../server/collab-authority.js')), 'collaborative documents require server authority');
   const { createCollabAuthority } = await import('../server/collab-authority.js');
+  const { createCollabRoutes } = await import('../server/collab-routes.js');
   const { createReviewCommentAuthority } = await import('../server/review-comment-authority.js');
   const world = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-collab-authority-'));
   const project = path.join(world, 'project'), sessionFile = path.join(world, 'native-session.jsonl');
@@ -86,6 +88,72 @@ const denied = action => assert.rejects(action, e => e.code === 'collab_scope_un
     await check('native session readback and registered identity must match',async()=>{
       const before=target;target={...target,sessionId:'other'};await denied(()=>authority(req(runtimeOwner,focused),s=>s));
       target={...before,sessionIdentity:{...before.sessionIdentity,ino:-1}};await denied(()=>authority(req(runtimeOwner,focused),s=>s));target=before;
+    });
+    await check('focused Runtime works without Classic and reports a missing Git workspace through the open route', async () => {
+      const plain = path.join(world, 'plain');
+      fs.mkdirSync(plain);
+      const original = workspace;
+      let opens = 0;
+      const routes = createCollabRoutes({ withAuthority: authority, service: { execute() { opens++; return { ok: true }; } } });
+      const open = async () => {
+        const body = Readable.from([Buffer.from('{"action":"open"}')]);
+        const request = Object.assign(body, req(runtimeOwner, focused), { method: 'POST' });
+        let status, result;
+        await routes.handle(request, { writeHead(code) { status = code; }, end(text) { result = JSON.parse(text); } }, { search: '' });
+        return { status, ...result };
+      };
+      cwd = null;
+      try {
+        assert.equal((await open()).status, 200);
+        workspace = { ...original, root: plain, cwd: plain };
+        const response = await open();
+        assert.equal(response.status, 409);
+        assert.equal(response.code, 'collab_git_required');
+        assert.match(response.error, /Git 项目/);
+        assert.ok(!response.error.includes(world));
+        assert.equal(opens, 1);
+        await denied(() => authority(req({ ...runtimeOwner, runtimeGeneration: 'stale' }, focused), () => {}));
+        await assert.rejects(() => createReviewCommentAuthority(options)(req(runtimeOwner, focused), () => {}),
+          error => error.code === 'comment_scope_unavailable');
+        execFileSync('git', ['init', '-q'], { cwd: plain, windowsHide: true, stdio: 'ignore' });
+        assert.equal((await open()).status, 200, 'the same Runtime can recheck newly available Git evidence');
+        assert.equal(opens, 2);
+        await denied(() => authority(req({ ...runtimeOwner, runtimeGeneration: 'stale' }, focused), () => {}));
+      } finally { workspace = original; cwd = project; }
+    });
+    await check('pending native history requires a confirmed empty session and no previously bound identity', async () => {
+      const emptyState = { sessionId: nativeId, sessionFile: path.join(world, `2026-12-14T00-00-00.000Z_${nativeId}.jsonl`), messageCount: 0 };
+      let state = emptyState;
+      const pending = { sessionId: nativeId, sessionLocator: null, sessionIdentity: null };
+      const checkPending = createCollabAuthority({ ...options,
+        registry: { ...registry, historyTarget: () => pending, read: async () => state },
+        classic: { ...options.classic, state: async () => state, resolveSession: () => null } });
+      const open = () => checkPending(req(runtimeOwner, focused), () => assert.fail('pending history cannot authorize a document'));
+      await assert.rejects(open, e => e.code === 'collab_session_pending');
+      pending.sessionIdentity = target.sessionIdentity;
+      await denied(open);
+      pending.sessionIdentity = null;
+      for (const change of [{ messageCount: undefined }, { messageCount: 1 }, { messageCount: '0' },
+        { sessionId: 'other' }, { sessionFile: null }, { sessionFile: 'relative.jsonl' }, { sessionFile: 7 },
+        { sessionFile: path.join(world, '2026-12-14T00-00-00.000Z_other.jsonl') }]) {
+        state = { ...emptyState, ...change };
+        await denied(open);
+      }
+      state = emptyState;
+      const plain = path.join(world, 'plain-empty');
+      fs.mkdirSync(plain);
+      const original = workspace;
+      workspace = { ...original, root: plain, cwd: plain };
+      try { await assert.rejects(open, e => e.code === 'collab_git_required'); }
+      finally { workspace = original; }
+      focused = null;
+      try {
+        await assert.rejects(() => checkPending(req(), () => {}), e => e.code === 'collab_session_pending');
+        cwd = plain;
+        await assert.rejects(() => checkPending(req(), () => {}), e => e.code === 'collab_git_required');
+        state = { ...emptyState, messageCount: 2 };
+        await denied(() => checkPending(req(), () => {}));
+      } finally { focused = 'conversation-a'; cwd = project; }
     });
     await check('focus and workspace epoch invalidate live conversation scopes',async()=>{
       const before=await authority(req(runtimeOwner,focused),s=>s);workspace={...workspace,workspaceEpoch:'next'};runtimeOwner={...runtimeOwner,workspaceEpoch:'next'};

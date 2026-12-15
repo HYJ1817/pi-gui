@@ -15,6 +15,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { nativeIdentity, readPersistenceFile, replacePersistenceFile } from './persistence-file.js';
+import { skillId } from './skills-identity.js';
 import { capture, captureSync, writeSync, LIMITS } from '../lib/secure-files.js';
 
 const manifestErrors = {
@@ -168,7 +169,7 @@ export function resolveCompatibilityRpcEnv(projectsFile, env = process.env, cwd 
  */
 export function createProjects({ projectsFile, runtime, restartPi, isWin, beforeActivate = null,
   getWorkspaceProject = () => null, withActivation = (_cwd, action) => action(), projectIdentity = () => null,
-  captureManifest = capture }) {
+  captureManifest = capture, removalResources = null }) {
   const persisted = () => readManifest(projectsFile);
   function read() {
     const cfg = persisted(), cwd = runtime.getCurrentCwd();
@@ -281,6 +282,27 @@ export function createProjects({ projectsFile, runtime, restartPi, isWin, before
     return norm(a) === norm(b);
   }
 
+  // 移除只撤销登记，不是 Stop。独立会话可在非当前项目运行，且 idle、
+  // 启动中、正在清理和清理失败都仍持有租约。不能先删清单再等 healthCheck
+  // 退役：此时会话已失去工作区授权，用户也失去了可操作的入口。
+  function removalBlockReason(target, removingCurrent) {
+    if (removalResources) {
+      const { registry, terminal, manager, rpc, scheduler } = removalResources();
+      const owns = cwd => samePath(target, cwd) || samePath(target, getWorkspaceProject(cwd));
+      if (registry.usesWorkspace(owns)) return '项目仍有打开或清理中的会话。请先停止任务并关闭相关会话，确认清理完成后再移除。';
+      if (terminal.usesWorkspace(owns)) return '项目终端尚未退出。请先停止终端，确认退出后再移除。';
+      if (manager.usesWorkspace(owns)) return '项目的开发进程尚未退出。请先停止进程，确认退出后再移除。';
+      if (removingCurrent) {
+        const state = rpc.getState();
+        if (state.stop?.pending || ['starting', 'restarting', 'maintenance'].includes(state.state)
+          || (state.piRunning && state.state !== 'ready') || rpc.updateBusy() || scheduler.busy()) {
+          return '当前工作区的任务或停止操作尚未完成。请确认任务结束后再移除。';
+        }
+      }
+    }
+    return removingCurrent ? beforeActivate?.() : null;
+  }
+
   async function activatePath(target, { validated = false } = {}) {
     const resolved = path.resolve(String(target || ''));
     const action = () => mutate(async () => {
@@ -317,7 +339,7 @@ export function createProjects({ projectsFile, runtime, restartPi, isWin, before
       try {
         const listing = read();
         return json(res, 200, { ok: true, ...listing, cwd: runtime.getCurrentCwd(),
-          items: listing.items.map(item => ({ ...item, worktreeProjectId: projectIdentity(item.path) })) });
+          items: listing.items.map(item => ({ ...item, worktreeProjectId: projectIdentity(item.path), skillsProjectId: skillId(item.path) })) });
       } catch (error) { return projectErrorResponse(res, error); }
     }
 
@@ -375,20 +397,17 @@ export function createProjects({ projectsFile, runtime, restartPi, isWin, before
         const current = owner(), cwd = current.cwd;
         checkOwner(current);
         const removingCurrent = samePath(resolved, cwd) || samePath(resolved, getWorkspaceProject(cwd));
-        if (removingCurrent && beforeActivate) {
-          const reason = beforeActivate();
-          if (reason) return json(res, 409, { ok: false, code: 'workspace-busy', error: reason });
-        }
+        const initial = removalBlockReason(resolved, removingCurrent);
+        if (initial) return json(res, 409, { ok: false, code: 'workspace-busy', error: initial });
         const cfg = persisted();
         const before = cfg.items.length;
         cfg.items = cfg.items.filter((p) => !samePath(p.path, resolved));
         if (removingCurrent || samePath(cfg.active, resolved)) cfg.active = '';
         const expected = await prepare();
         checkOwner(current);
-        if (removingCurrent && beforeActivate) {
-          const reason = beforeActivate();
-          if (reason) return json(res, 409, { ok: false, code: 'workspace-busy', error: reason });
-        }
+        // No await between the final ownership check and synchronous publication.
+        const late = removalBlockReason(resolved, removingCurrent);
+        if (late) return json(res, 409, { ok: false, code: 'workspace-busy', error: late });
         saveManifest(projectsFile, cfg, cfg.snapshot, expected);
         if (removingCurrent) {
           runtime.setCurrentCwd(null);

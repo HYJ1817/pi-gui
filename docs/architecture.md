@@ -204,14 +204,15 @@ CSP、iframe sandbox 与 Electron frame 注册边界保持不变。行为细节�
 - **停止是一座屏障**（`abortAndWait()`）。`abort` 的官方契约是「中止当前操作
   **并等会话变成空闲之后**才应答」，所以「写进 stdin」不等于停了 —— 这中间那段
   窗口正是「新消息被当成 steer 排进旧 run」的入口。屏障立起来之后
-  `prompt` / `steer` / `follow_up` 一律拒绝（稳定错误 `stop_in_progress`），
+  `prompt` / `steer` / `follow_up` / `compact` 一律拒绝（稳定错误 `stop_in_progress`），
   **写不到 pi 的 stdin**：前端 disabled、双击、旧 tab、手工 HTTP 都绕不过它。
   顺序固定：browser 取消确认（P29）→ `clear_queue` → `abort` → 等权威应答。
   `clear_queue` 必须在 abort **之前**：官方文档明确说 abort 会把**还留在队列里**的
   steering / follow-up 继续跑完（不先清队列 = 旧队列把 agent 重新拉起来）。
-  解除只认权威证据：abort 应答、`agent_settled` 后回读 `get_state` 确认 idle、
-  或 bridge 换代（旧 run 随进程消失）。**超时不解除** —— 超时只说明「没问到」，
-  不代表旧 run 已经结束；宁可暂时不让发，也不把新任务塞进旧 run。
+  解除依据为本次 `abort` 的成功应答、`agent_settled` 后原生空闲读回，或旧进程退出与换代。
+  Runtime 手动压缩已确认启动时，还可凭 `abort` 写出后发起的同一停止代际、同一原生会话空闲读回解除。
+  空闲读回要求 `get_state` 成功，且 `isStreaming === false`、`isCompacting === false`、
+  `pendingMessageCount === 0` 同时成立。超时只触发核对，缺少证据时继续阻止发送。
   重复点 Stop 复用同一个 Promise，不会写出第二条 clear_queue / abort。
 - **没有项目就不启动 pi**。pi 的 cwd 只能在启动时确定；随便挑一个目录当 cwd
   会凭空造出一批会话文件，还会把那个目录的历史会话显示给用户。
@@ -814,16 +815,14 @@ Memory / Subagent adapter 与 Planner 均不改。见 [browser.md](browser.md)�
 **「现在启动主聊天 Pi，实际会执行哪个入口、那个入口属于哪个包」——整个后端只有
 一个答案**，在 `server.js` 里建一次，注入给所有要问它的模块。
 
-- `identity()` → `{ bin, source, entryKnown, packageDir, packageDirKnown }`。
-  `source: 'env'`（`PI_BIN` 是明确路径）/ `'path'`（裸命令，按 PATH + PATHEXT 解析，
-  Windows 先看 cwd —— 镜像 cmd 的规则）。**纯文件系统 stat，不为找包执行任何 shell**。
-- **`packageDir` 只在能证明时才非 null**：从实际入口文件（含 `realpath`）向上找
-  `node_modules/@earendil-works/pi-coding-agent`，且那份 `package.json` 的 `name`
-  必须就是它。找不到就 null。
-- `formatLaunch(bin, args, isWin)` → `{ command, spawnArgs, shell }`，
-  **`rpc-bridge` 的 spawn 与 `--version` 探测共用这一个函数**（POSIX 走数组、永不拼串；
-  Windows 沿用桥接一直的做法自己拼命令串以绕开 DEP0190）。`launcher()` 就是它的
-  `--version` 形态，直接交给 `createPiVersionProbe({ launcher })`。
+- `environmentStore.resolvePiSelection()` 按[安装识别顺序](environment-setup.md#已有-pi-的识别顺序)选择入口。
+  Windows 自动发现使用 PATH 中的绝对目录和 PATHEXT，跳过项目 cwd 的隐式搜索。
+  `identity()` 返回 `{ bin, source, entryKnown, packageDir, packageDirKnown }`，其中
+  `env` 表示路径，`path` 表示裸命令。向导另从 store 区分环境变量、手动路径、托管与 PATH。
+- `inspectPiEntry()` 复核入口文件、包名、清单声明的 CLI 与实际文件。Windows npm
+  安装还核对完整 shim 模板。只有验证通过才提供 `packageDir` 和 `cliEntry()`。
+- `launcher(args)` 给 RPC 和版本探测返回同一启动规格。验证过的 npm 安装通过 Node
+  直接运行包内 CLI，参数使用数组，`shell: false`。自定义入口沿用 `formatLaunch()`。
 - `summary()` → `{ source, binName, entryKnown, packageDirKnown }` ——
   **只有枚举与 basename**，renderer / Diagnostics 只拿这个。
 
@@ -845,7 +844,9 @@ Memory / Subagent adapter 与 Planner 均不改。见 [browser.md](browser.md)�
 - **绝不退回「常见全局安装位置」清单** —— 那是身份分叉的来源。
 - `status` 三态：`known` / `malformed`（读到了但不是版本号）/ `unknown`。
   畸形**不退回**兜底探测 —— 那本身是有信息的结果。
-- 带 TTL 缓存；`read()` 才求值，所以启动路径不付代价。
+- `read()` 保持同步契约。更新检查通过 `readAsync({ force: true })` 复核本机版本，
+  远端版本单独缓存。CLI 探测按身份合并并设超时，身份变化使旧结果失效。
+  环境检测在 Pi 探测结束后和缓存报告前均校验身份。
 
 `server/pi-builtins.js` —— **built-in 扩展与相关能力**的只读探测：
 

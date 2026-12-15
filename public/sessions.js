@@ -401,9 +401,13 @@ function runtimeMenu(s) {
   ];
 }
 
+function titleGenerationKey(session) {
+  return session.conversationId ? 'runtime:' + session.conversationId : 'classic:' + session.id;
+}
+
 function aiTitleMenuItems(s, project) {
   if (titleCapability().supported === false) return [];
-  const key = s.conversationId ? 'runtime:' + s.conversationId : 'classic:' + s.id;
+  const key = titleGenerationKey(s);
   const busy = isTitleGenerating(key);
   const noId = !s.sessionId;
   return [
@@ -926,11 +930,15 @@ function paintSessionActivity(row, session) {
   if (!primary || !time) return;
   if (activity) row.dataset.activity = activity;
   row.dataset.attention = String(session.attention === true);
-  row.toggleAttribute('data-status', Boolean(status) && !running);
-  time.textContent = running ? '' : status || time.dataset.idleLabel || '';
-  time.hidden = running;
+  const generating = isTitleGenerating(titleGenerationKey(session));
+  const label = generating ? '生成标题中…' : '';
+  if (generating) primary.setAttribute('aria-busy', 'true');
+  else primary.removeAttribute('aria-busy');
+  row.toggleAttribute('data-status', generating || (Boolean(status) && !running));
+  time.textContent = [running ? '' : status, label].filter(Boolean).join(' · ') || (running ? '' : time.dataset.idleLabel || '');
+  time.hidden = running && !generating;
   const title = primary.querySelector('.pj-sess-title')?.textContent || session.title || '（无标题）';
-  primary.setAttribute('aria-label', `切换会话：${title}${status ? '，' + status : ''}${session.attention ? '，未读' : ''}`);
+  primary.setAttribute('aria-label', `切换会话：${title}${status ? '，' + status : ''}${label ? '，' + label : ''}${session.attention ? '，未读' : ''}`);
   if (running) {
     if (session.attention === true) {
       if (!primary.querySelector('.pj-sess-dot')) {
@@ -1050,6 +1058,7 @@ function startRename(row, titleEl, s, project) {
     if (!save || !value || value === s.title) {
       done = true;
       restore();
+      if (save && !value) toast('会话名称不能为空，已保留原标题。', 'warn');
       return;
     }
     done = true;
@@ -1092,6 +1101,7 @@ function startRename(row, titleEl, s, project) {
   input.onpointerdown = (e) => e.stopPropagation();
   input.onkeydown = (e) => {
     e.stopPropagation();
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') { e.preventDefault(); finish(true); }
     else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
   };
@@ -1099,6 +1109,11 @@ function startRename(row, titleEl, s, project) {
 }
 
 let busy = false;
+document.addEventListener('pi-gui:title-generating', event => {
+  for (const row of document.querySelectorAll('.pj-sess')) {
+    if (row._rowSession && titleGenerationKey(row._rowSession) === event.detail.key) paintSessionActivity(row, row._rowSession);
+  }
+});
 document.addEventListener('pi-gui:classic-activity', () => {
   for (const row of document.querySelectorAll('[data-classic-current]')) paintSessionActivity(row, row._rowSession);
 });

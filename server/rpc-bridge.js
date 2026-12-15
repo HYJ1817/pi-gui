@@ -11,10 +11,8 @@
  *
  * 三件事很容易在重构时改坏，这里逐条钉住：
  *   1. **只按 LF 切分**，不用 readline，不碰 U+2028 / U+2029。
- *   2. **Windows 上经 shell 启动**（pi 是 npm 的 .cmd 包装脚本），且自己拼命令串，
- *      不用 spawn(..., {shell:true}) —— 后者会触发 DEP0190 刷弃用警告。
- *      命令串的成形在 `server/pi-launch.js` 的 `formatLaunch()` —— **与 `--version`
- *      探测共用同一份**，所以「启动命令」和「版本探测命令」不可能各拼各的。
+ *   2. 主聊天与 `--version` 共用 `server/pi-launch.js` 的 launcher。
+ *      异步准备前后核对安装身份，失效时终止本次启动。
  *   3. **令牌不能进 pi 的环境**（见 spawnPi 的说明）。
  *
  * 除了 fire-and-forget 的 send()，这里还提供 request()：把命令发出去并等它那条
@@ -69,10 +67,8 @@ const STOP_REPORT_GRACE_MS = 5000;
  * @param runtime       共享运行态（要 cwd）。只读，不改。
  * @param publish       事件出口（SSE 总线的 publish）。
  * @param piBin         pi 可执行文件（默认 'pi'，可用 PI_BIN 覆盖）。
- * @param launch        **launch identity**（`server/pi-launch.js` 的 `identity()`）。
- *                      传了就以它的 `bin` 为准 —— 这样「bridge 真正 spawn 的那个命令」
- *                      与「version / built-in / MCP 探测用的那份 identity」是**同一个对象**，
- *                      不可能各走各的解析路径（P20.5 Blocker A）。缺省退回 `piBin`。
+ * @param launch        由主聊天或独立会话提供 bin / identityKey / launcher。
+ *                      只有未注入 launch 的调用方才使用 piBin。
  * @param isWin         是否 Windows。显式传入而不是自己判断平台 —— 便于单测。
  * @param env           环境变量来源，默认 process.env。单测可以注入。
  * @param projectLaunch 项目配置贡献的启动参数（可选）。**刻意只认两个方法**，
@@ -129,22 +125,17 @@ export function createRpcBridge({
   const diagLog = typeof logEvent === 'function' ? logEvent : () => {};
   const safeLog = (event, details = {}) => { try { diagLog(event, details); } catch { /* observation only */ } };
   const operationOf = (cmd) => (cmd && typeof cmd.type === 'string' ? cmd.type : 'unknown');
-  /* 实际启动命令：launch identity 优先，`piBin` 只是缺省（老调用方 / 单测）。
-   * **每次启动时再问一次** —— 环境安装可能刚把一份 Pi 放进 Pi GUI 自己的
-   * 运行时目录，后端进程没有重启，但下一次 spawn 必须执行新的入口。
-   * identity 自己有 TTL，这里只做一次廉价读取，不在模块构造时钉死。
-   * 这是「bridge spawn 的那个东西」的唯一取值处 —— 下面不再出现第二个来源。 */
-  function launchBinNow() {
+  // 每次启动重新解析，异步准备可能跨过一次安装替换。
+  function captureLaunch() {
+    if (!launch) return { bin: piBin };
     try {
-      if (launch && typeof launch.identity === 'function') {
-        const id = launch.identity();
-        if (id && typeof id.bin === 'string' && id.bin) return id.bin;
-      }
+      const bin = launch.identity ? launch.identity()?.bin : launch.bin;
+      const key = launch.identityKey();
+      if (bin && key) return { bin, key };
     } catch {
-      /* 动态 identity 不可用时退回构造参数 */
+      // 统一走启动失败路径，避免在诊断中暴露本机路径。
     }
-    if (launch && typeof launch.bin === 'string' && launch.bin) return launch.bin;
-    return piBin;
+    return null;
   }
   const binLabelOf = (value) => {
     try {
@@ -323,15 +314,11 @@ export function createRpcBridge({
     return args;
   }
 
-  /* 拉起 pi 子进程。
-   * Windows 上 pi 是 npm 的 .cmd 包装脚本，必须经 shell 启动；
-   * 但 spawn(bin, argsArray, {shell:true}) 会触发 DEP0190
-   * （args 只拼接不转义），每次启动刷两行弃用警告，双击启动时看着像报错。
-   * 所以成形交给 `formatLaunch()`（Node 文档认可的方式），见文件头第 2 条。 */
+  /* 拉起 pi 子进程。 */
   let providerLaunch = null;
   let providerSessionEpoch = 0;
-  const sessionMutation = type => ['new_session', 'switch_session', 'fork'].includes(type);
-  function spawnPi(bin, args, browser = null, witness = null) {
+  const sessionMutation = type => ['new_session', 'switch_session', 'fork', 'clone'].includes(type);
+  function spawnPi(target, args, browser = null, witness = null) {
     /* 把访问令牌从 pi 的环境里摘掉。
      *
      * pi 自带 bash 工具，环境变量对它（以及它跑的任何命令）都是可读的。
@@ -347,7 +334,10 @@ export function createRpcBridge({
       windowsHide: true,
     };
 
-    const spec = formatLaunch(bin, args, isWin);
+    const spec = launch ? launch.launcher(args) : formatLaunch(target.bin, args, isWin);
+    if (!spec?.command || !Array.isArray(spec.spawnArgs) || (launch && launch.identityKey() !== target.key)) {
+      throw Error('pi_entry_unproven');
+    }
     providerLaunch = witness ? { bridgeRun, witness } : null;
     return spawnProcess(spec.command, spec.spawnArgs, { ...opts, shell: spec.shell });
   }
@@ -423,6 +413,7 @@ export function createRpcBridge({
     const abandonLaunch = () => { if (generation === launchGeneration) starting = false; };
     safeLog('bridge.start', { phase: 'starting', bridgeRun: run });
     retiringChild = null;
+    const target = captureLaunch();
 
     /* 项目配置要先「准备」再取参数。
      *
@@ -434,7 +425,7 @@ export function createRpcBridge({
      * 再调 restart()，所以这里读到的已经是新项目的配置 —— 不存在
      * 「先按旧项目启动 pi、再改模型、再重启一次」的双重启动。 */
     let extra = [];
-    if (projectLaunch && (typeof projectLaunch.prepareLaunchAsync === 'function' || typeof projectLaunch.prepareLaunch === 'function')) {
+    if (target && projectLaunch && (typeof projectLaunch.prepareLaunchAsync === 'function' || typeof projectLaunch.prepareLaunch === 'function')) {
       try {
         const r = typeof projectLaunch.prepareLaunchAsync === 'function'
           ? await projectLaunch.prepareLaunchAsync({ beforeDispatch: () => { if (!launchCurrent()) throw Object.assign(Error('stale_runtime'), { code: 'stale_runtime' }); } })
@@ -453,13 +444,13 @@ export function createRpcBridge({
     const args = buildArgs(extra);
     preparedArgs = { cwd, count: args.length };
     restartSession = null;
-    const launchBin = launchBinNow();
     /* `bin` 只给 basename —— 完整绝对路径（`PI_BIN=C:\...\pi.cmd`）不出后端，
      * renderer 与诊断里都只该看到「哪个入口」，不该看到它装在哪。 */
-    publish({ type: 'bridge_status', state: 'starting', bin: binLabelOf(launchBin), argCount: args.length, cwd, bridgeRun: run });
+    publish({ type: 'bridge_status', state: 'starting', bin: binLabelOf(target?.bin), argCount: args.length, cwd, bridgeRun: run });
 
     let child;
     try {
+      if (!target) throw Error('pi_entry_unproven');
       let browser = null;
       if (browserLaunch?.available()) {
         browser = await browserLaunch.prepare();
@@ -543,7 +534,7 @@ export function createRpcBridge({
           abandonLaunch(); return;
         }
       }
-      child = spawnPi(launchBin, launchArgs, launchEnvironment, providerWitness);
+      child = spawnPi(target, launchArgs, launchEnvironment, providerWitness);
       pi = child;
       starting = false;
       child.once('close', () => closedChildren.add(child));
@@ -946,12 +937,13 @@ export function createRpcBridge({
    *
    * ---------- 规则 ----------
    *
-   *   1. 屏障立起来之后，`prompt` / `steer` / `follow_up` 一律拒绝（稳定错误
+   *   1. 屏障立起来之后，`prompt` / `steer` / `follow_up` / `compact` 一律拒绝（稳定错误
    *      `stop_in_progress`），**写不进 pi 的 stdin**。这是后端自己的保护 ——
    *      前端 disabled、双击、旧 tab、手工 HTTP 都绕不过它。
    *   2. 屏障只在拿到**权威证据**时解除（`releaseStop`）：
    *        - Pi 回 `{type:'response',command:'abort',success:true}`（官方语义保证此时已空闲）
    *        - `agent_settled` 之后再回读 `get_state` 确认 idle
+   *        - 手动压缩已开始，abort 写出后由 Runtime 核对同会话原生空闲
    *        - bridge 换代 / 进程退出 / 维护暂停（旧 run 随进程消失）
    *      **超时不解除**。宁可暂时不让发，也不把新任务塞进旧 run。
    *   3. 同一时刻只有一次停止在飞：重复调用**复用同一个 Promise**，
@@ -966,8 +958,8 @@ export function createRpcBridge({
    *   的 steering / follow-up 继续跑完 —— 不先清队列，就是「provider 请求被 abort，
    *   旧队列又把 agent 拉起来」。 */
 
-  /** 停止期间不允许写进 pi 的命令：会开一次新 run 的三条。 */
-  const STOP_BLOCKED_COMMANDS = new Set(['prompt', 'steer', 'follow_up']);
+  /** 停止期间同时禁止开启新回合、追加指令和手动压缩。 */
+  const STOP_BLOCKED_COMMANDS = new Set(['prompt', 'steer', 'follow_up', 'compact', 'clone']);
 
   /** 当前在飞的停止。null = 没有屏障。 */
   let stopRun = null;
@@ -1020,6 +1012,14 @@ export function createRpcBridge({
     const run = stopRun;
     if (!run) return;
     stopRun = null;
+    // A verified readback can finish this Stop before its own response.
+    // Retire only that private request so updates do not wait for its timeout.
+    const abort = pending.get(run.abortRequestId);
+    if (abort?.command === 'abort') {
+      pending.delete(run.abortRequestId);
+      clearTimeout(abort.timer);
+      abort.resolve(null);
+    }
     safeLog('bridge.stop_result', { result: evidence === 'bridge-reset' ? 'reset' : 'stopped', durationMs: Date.now() - run.startedAt, bridgeRun: run.run });
     /* bridge 换代 = 旧 run 已经随进程消失：停止的目标达成了，但这不是
      * 「Pi 确认停止」，所以要如实分开，不谎报一次 abort 确认。 */
@@ -1078,7 +1078,7 @@ export function createRpcBridge({
 
     /* 3. abort —— 走 request() 的 id 配对，等的是 Pi 那条**权威应答**。
      *    stdin.write 成功不算数。官方语义保证应答发出时会话已经空闲。 */
-    const aborted = await request({ type: 'abort' }, { timeoutMs: stopTimeoutMs, onId: id => {
+    const aborted = await request({ type: 'abort' }, { timeoutMs: stopTimeoutMs, strict: true, onId: id => {
       run.abortRequestId = id;
       run.abortWritten = true;
     } });
@@ -1088,7 +1088,7 @@ export function createRpcBridge({
       return;
     }
     /* 没等到应答 / Pi 明确报错：**不解除屏障**。
-     * 剩下的出路只有「agent_settled 后回读确认 idle」与 bridge 换代。 */
+     * 等待迟到的成功回执、已结算回合或手动压缩的原生空闲证明、bridge 换代。 */
     run.abortError = aborted ? String(aborted.__error || '') : '';
     safeLog('bridge.stop_result', { result: 'unconfirmed', durationMs: Date.now() - run.startedAt, bridgeRun: run.run });
     run.resolveReport({
@@ -1121,13 +1121,25 @@ export function createRpcBridge({
     run.settledSeen = true;
     if (!run.abortWritten || run.readback) return;
     run.readback = true;
-    request({ type: 'get_state' }, { timeoutMs: Math.min(STOP_ASSIST_TIMEOUT_MS, stopTimeoutMs) }).then((state) => {
+    request({ type: 'get_state' }, { timeoutMs: Math.min(STOP_ASSIST_TIMEOUT_MS, stopTimeoutMs), strict: true }).then((state) => {
       if (stopRun !== run) return;
       /* 只在**确实读到 idle** 时解除；读不到（超时 / 报错）就继续挂着。 */
-      if (state && !state.__error && state.isStreaming === false && state.isCompacting !== true) {
+      if (state && !state.__error && state.isStreaming === false && state.isCompacting === false && state.pendingMessageCount === 0) {
         releaseStop('agent-settled-idle');
       }
     });
+  }
+
+  // Manual compact has no enclosing agent_settled. The Runtime owner checks
+  // the native session and idle fields in a read started after this abort.
+  function confirmCompactionStop(generation) {
+    if (stopRun?.abortWritten && stopRun.generation === generation) releaseStop('compaction-idle');
+  }
+
+  function retireCompaction(id) {
+    // Only retire this exact fire-and-forget command from the update ledger.
+    // An eventual response is still subject to the Registry's request check.
+    updateCommands.delete(updateKey(id, 'compact'));
   }
 
   /**
@@ -1507,7 +1519,8 @@ export function createRpcBridge({
     };
   }
 
-  return { start, send, request, abortAndWait, stopState, captureCommandGuard, restart, stop, getState, buildArgs, pauseForMaintenance, resumeFromMaintenance, maintenanceState,
+  return { start, send, request, abortAndWait, stopState, captureCommandGuard, confirmCompactionStop, retireCompaction,
+    restart, stop, getState, buildArgs, pauseForMaintenance, resumeFromMaintenance, maintenanceState,
     providerLaunch: () => pi && pi !== retiringChild && providerLaunch?.bridgeRun === bridgeRun ? providerLaunch.witness : null,
     providerSessionEpoch: () => providerSessionEpoch,
     providerSessionChanging: () => [...updateCommands.values()].some(entry => sessionMutation(entry.command)),

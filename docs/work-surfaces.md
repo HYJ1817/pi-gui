@@ -12,6 +12,7 @@
 - **两层标签有意保留**：外层是工具，Files 内层仍是文件标签，工作簿内层仍是 sheets。Files 内部24 tabs、6 scope、192KiB持久化合同不变，不将文件再复制到外层 store。
 - **隐藏不等于关闭**：切换/隐藏保留各业务 owner，投影 `onVisibility(false)`；Files 保存有界阅读状态并 dispose 重预览，返回后重新校验权限与对象身份；Browser detach native view，返回先更新 bounds 再 attach 同一实例；Terminal 保留 controller/PTY并降频，不重建进程、不自动夺焦。显式关闭 Surface 才执行其 dispose；Terminal 外层关闭仍只释放前端，结束后端PTY须走内层 stop/close。
 - 导航scope与瞬时owner identity分开。backend/epoch/runtime身份变化令旧实例和异步结果失效；恢复描述符不等于恢复授权。Browser/Terminal描述符不得隐式导航或创建PTY，空后端必须等用户显式动作。
+- 同一窗口刷新时，等原会话与工作区恢复后再读取右栏开闭状态。上次展开且选中 Changes、Specs 或 Files 时，自动打开对应工具并按其阅读记录恢复。主动隐藏的右栏保持隐藏。Runtime 重启时，只有后端实例、工作区代际、目录、会话和原生会话身份一致，才按新运行实例重新加载已展开的这些工具。切换后端或工作区后，标签保留导航信息，等待用户选择再加载。
 - Changes/Specs/Browser split 只借用既有 singleton host，不重复 mount；首次进入也经完整业务open动作准备头部和权限。退出/关闭split归还仍活着的子工具。
 - 公共最大化覆盖聊天**可用工作区**，不覆盖既有项目侧栏，不是OS全屏。聊天DOM保留但变为inert，移出被覆盖区域焦点；还原/隐藏恢复原inert与正常宽度，不把临时最大宽度写入偏好。Files无私有fullscreen owner。
 - Files 树在预览右侧，左侧分隔条向左拖或按 ArrowLeft 增宽，窄于 620px 用 overlay 与 Escape 焦点返回。复制、编码、公式等低频动作进入公共阅读菜单。

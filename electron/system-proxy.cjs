@@ -11,6 +11,10 @@ const { openTunnel, destination, route } = require('./system-proxy-transport.cjs
 const blockedIp = host => ['loopback', 'unspecified', 'link-local', 'invalid'].includes(classifyAddress(host));
 const blockedTarget = host => net.isIP(host) ? blockedIp(host) : blockedHostname(host);
 const privateCapabilityHeader = 'x-pi-gui-route-host';
+const updateHosts = new Set([
+  'api.github.com', 'github.com', 'pi.dev',
+  'release-assets.githubusercontent.com', 'objects.githubusercontent.com',
+]);
 function guardedLookup(host, options, callback) {
   dns.lookup(host, { all: true, family: options.family }, (error, answers) => {
     if (error || !acceptableAnswers(answers, false)) return callback(Error('invalid_target'));
@@ -82,14 +86,21 @@ function createSystemProxy({ resolveProxy, timeoutMs = 10000, maxConnections = 3
     try { routeKind = classifyProxyRoute(raw); } catch { routeKind = 'unknown'; }
     const proxyRoute = routeKind === 'unknown' ? publicProxyFallback(raw) : raw;
     if (!proxyRoute || routeKind === 'direct' && (net.isIP(host) ? !['public', 'benchmark'].includes(classifyAddress(host)) : false)) throw Error('invalid_target');
-    const answers = await lookupAnswers(host, timeoutMs, lookup);
-    const fakeIpRoute = routeKind === 'direct' || relaxedTarget && routeKind === 'proxied';
-    if (!acceptableAnswers(answers, fakeIpRoute)) throw Error('invalid_target');
-    /* 直连 fake-IP 必须固定到已核验的合成地址（TUN 本机拨号入口）；代理线路
-     * 则把原始域名交给上游代理解析，绝不把合成地址伪装成真实公网 IP。 */
-    const targetHost = answers.some(({ address }) => classifyAddress(address) === 'benchmark')
-      ? (routeKind === 'direct' ? answers[0].address : routeHost)
-      : net.isIP(host) ? host : answers[0].address;
+    // A proxy may own DNS and route updates by name. The PAC fallback above
+    // has already stripped DIRECT. A pinned CONNECT IP stays pinned even if
+    // the separate PAC routing hint names an update host.
+    const proxyResolvesUpdate = routeKind !== 'direct' && scheme === 'https:' && port === 443
+      && host === routeHost && updateHosts.has(host);
+    let targetHost = host;
+    if (!proxyResolvesUpdate) {
+      const answers = await lookupAnswers(host, timeoutMs, lookup);
+      const fakeIpRoute = routeKind === 'direct' || relaxedTarget && routeKind === 'proxied';
+      if (!acceptableAnswers(answers, fakeIpRoute)) throw Error('invalid_target');
+      // Direct TUN uses the pinned synthetic address. On a relaxed proxy
+      // route the upstream resolves the original name for Fake-IP answers.
+      const useRouteHost = routeKind === 'proxied' && answers.some(({ address }) => classifyAddress(address) === 'benchmark');
+      targetHost = useRouteHost ? routeHost : answers[0].address;
+    }
     const socket = await openTunnel({ host: targetHost, port, proxyRoute, timeoutMs, directLookup: guardedLookup,
       excludeProxyPort: server?.address()?.port });
     if (closing) { socket.destroy(); throw Error('proxy_closed'); }

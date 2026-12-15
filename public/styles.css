@@ -915,6 +915,12 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
   outline:0;margin-bottom:14px;resize:vertical;
 }
 .modal-input:focus{border-color:var(--focus-ring)}
+.session-rename-error {
+  margin-bottom: var(--ui-space-3);
+  font-size: var(--text-sm);
+  line-height: var(--leading-caption);
+  color: var(--ds-text-danger);
+}
 /* .btn 的外观（含 danger / alt / disabled）由 ui/primitives.css 的共享按钮系统拥有。 */
 button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:focus-visible,select:focus-visible{
   outline:2px solid var(--focus-ring);outline-offset:2px;

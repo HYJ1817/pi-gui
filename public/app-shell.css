@@ -310,6 +310,8 @@ button.pj-sess-primary { cursor: pointer; }
 .global-rail .rail-icon:hover { color: var(--ds-text-primary); background: var(--ds-bg-hover); }
 .global-rail .rail-icon svg { width: 16px; height: 16px; }
 .stage-head { height: var(--ds-toolbar-height); flex-basis: var(--ds-toolbar-height); gap: 8px; border-bottom: 0; background: var(--ds-bg-primary); }
+[data-initial-sidebar-collapsed="true"] #projectSidebar { display: none; }
+[data-initial-sidebar-collapsed="true"] .stage-head,
 .sidebar-collapsed .stage-head { padding-left: 48px; }
 .conversation-heading { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
 .stage-head .sess-plans { max-width: 45%; flex: 0 1 auto; }

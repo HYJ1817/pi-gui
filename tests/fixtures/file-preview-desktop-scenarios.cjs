@@ -12,9 +12,19 @@ module.exports = async function (t, group) {
     await click('.files-entry[data-file-path="long-lines.js"]');
     await until(() => read("!!document.querySelector('.fp-text-line')"), 'text-from-tree');
     check('tree opens unified text plugin with bounded virtualization', await read("document.querySelectorAll('.fp-text-line').length<=180&&document.querySelector('.fp-text-count').textContent==='6000 行'"));
-    await type('.fp-search', 'TARGET_ALPHA');
+    // One bulk insert can pass even if moving the document selection after
+    // the first input steals the caret. Never refocus between characters.
+    await click('.fp-search'); await key('A', ['control']);
+    let typed = '';
+    for (const char of 'TARGET_ALPHA') {
+      await win.webContents.insertText(char); typed += char;
+      t.assert.ok(await read(`document.activeElement.matches('.fp-search')&&document.activeElement.value===${JSON.stringify(typed)}&&document.activeElement.selectionStart===${typed.length}&&document.activeElement.selectionEnd===${typed.length}`), 'each character stays in the focused search box');
+    }
     await until(() => read("document.querySelector('.fp-text-count').textContent==='1/1'"), 'text-search');
     check('full-file literal search reaches virtualized line 3000', await read("!!document.querySelector('.fp-text-line[data-line=\"3000\"].is-target.has-match')"));
+    await key('Return'); await key('Return', ['shift']);
+    check('keyboard find keeps focus and marks the exact substring', await read("document.activeElement.matches('.fp-search')&&document.querySelector('.fp-text-source mark.is-current')?.textContent==='TARGET_ALPHA'"));
+    await click('[aria-label="下一个匹配项"]');
     const searchSelection = await read("({length:getSelection().toString().length,target:!!document.querySelector('.fp-text-line[data-line=\"3000\"].is-target'),selected:getSelection().toString()==='TARGET_ALPHA'})");
     check('search query substring selection survives virtual scroll rendering', searchSelection.selected, searchSelection);
     await open('long-lines.js', '.fp-text-line[data-line="3000"]', { line: 3000, column: 7, endLine: 3000, endColumn: 17 });
@@ -38,6 +48,10 @@ module.exports = async function (t, group) {
     await open('gb18030.txt', '.fp-text-source');
     await until(() => read("document.querySelector('.fp-text-rows')?.textContent.includes('中文 GB18030')"), 'gb18030');
     check('GB18030 fallback decodes Chinese', true);
+    await option('UTF-8');
+    check('bad encoding keeps the focused reading menu without stale content', await read("document.activeElement.matches('.fp-reading-menu')&&document.querySelector('.fp-text [role=alert]')?.textContent.includes('阅读选项')&&!document.querySelector('.fp-text-source')"));
+    await option('自动编码');
+    check('auto recovers the same file after a bad encoding', await read("document.querySelector('.fp-text-rows')?.textContent.includes('中文 GB18030')&&!document.querySelector('.fp-text [role=alert]')"));
     await option('GB18030');
     await click('.fp-reading-menu');
     check('explicit encoding option remains usable and reports selection', await read("document.querySelector('.fp-text-rows').textContent.includes('中文')&&[...document.querySelectorAll('#actionMenu [role=menuitem]')].some(e=>e.textContent.trim()==='GB18030 ✓')"));

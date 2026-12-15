@@ -372,6 +372,44 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
       check('重复 getState 不重新读取项目配置', () => reads === beforeStatus || `reads=${reads}, before=${beforeStatus}`);
     }
     {
+      const calls = [];
+      let key = 'installation-a', during;
+      const b = createRpcBridge({
+        runtime: createRuntime({ initialCwd: 'C:\\fixture' }), publish() {},
+        piBin: 'fallback-pi', isWin: true, autoRestart: false, env: {},
+        launch: {
+          identity: () => ({ bin: 'pi.cmd', entryKnown: true }),
+          identityKey: () => key,
+          launcher: args => during === 'missing' ? null : {
+            command: 'node.exe', spawnArgs: [key + '/cli.js', ...args], shell: false,
+          },
+        },
+        projectLaunch: { async prepareLaunchAsync() {
+          if (during === 'project') key = 'installation-b';
+          return { args: [] };
+        } },
+        async captureProviderLaunch() {
+          if (during === 'provider') key = 'installation-c';
+        },
+        spawnProcess(command, args, opts) {
+          calls.push({ command, args, shell: opts.shell });
+          throw Error('fixture stops at spawn');
+        },
+      });
+      for (const phase of ['project', 'provider', 'missing']) {
+        during = phase;
+        const result = await b.start();
+        check(`RPC ${during} 准备时安装变化或入口失效，拒绝 spawn 和回退`, () =>
+          result?.code === 'runtime_start_failed' && b.getState().bridgeState === 'error' && calls.length === 0);
+        calls.length = 0;
+      }
+      during = 'stable';
+      await b.start();
+      check('RPC 重新启动只执行当前 launcher 返回的 Node 与已确认 CLI', () =>
+        calls.length === 1 && calls[0].command === 'node.exe' && calls[0].shell === false
+        && calls[0].args.join(' ') === 'installation-c/cli.js --mode rpc --continue');
+    }
+    {
       let child, prepared = 0, reads = 0, thinking = 'high';
       const runtime = createRuntime({ initialCwd: 'C:\\fixture-a' });
       const launched = [];

@@ -115,7 +115,11 @@ async function inspect(id, signal = new AbortController().signal) {
     const listed = credentialList(await rt.listCredentials({ signal }));
     const matches = listed.filter(item => item.providerId === id);
     const raw = readStoredCredential(id, authPath);
-    const content = fingerprint(JSON.parse(fs.readFileSync(authPath, 'utf8')));
+    // Pi accepts a UTF-8 BOM. An invalid top-level value can otherwise look
+    // like an empty credential list, even though the file exists.
+    const stored = JSON.parse(fs.readFileSync(authPath, 'utf8').replace(/^\uFEFF/, ''));
+    if (!isRecord(stored) || Object.hasOwn(stored, id) !== (raw !== undefined)) throw new Error('unknown');
+    const content = fingerprint(stored);
     if (!unchanged(before, pathState()) || matches.length > 1 || (matches.length === 0) !== (raw === undefined)) throw new Error('unknown');
     if (raw !== undefined && (!storedShape(raw) || raw.type !== matches[0]?.type)) throw new Error('unknown');
     return { present: Boolean(raw), type: raw?.type ?? null, builtIn: known, revision: fingerprint([id,before,raw ?? null]), raw: raw ?? null,

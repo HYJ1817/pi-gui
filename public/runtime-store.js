@@ -19,6 +19,7 @@ import {
 import { htmlArtifactFromToolResult, projectHtmlArtifactReference } from './html-artifact-model.js';
 import { messageImageReferences } from './message-image-model.js';
 import { normalizeSelectOptions } from './approval-model.js';
+import { safeFallbackFailure } from './model-fallback.js';
 
 const same = (a, b) => a && b && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => a[k] === b[k]);
 function stableIdentity(item, owner) {
@@ -54,6 +55,17 @@ function isSameIdentity(prior, nextItem) {
 export function hasRuntimeStartupGap(record) {
   return record.truncated && (record.item.provisional === true
     || (record.item.hasHistory === false && !record.text && !record.timeline.length));
+}
+
+// A start frame can precede its Registry snapshot. The snapshot can also keep
+// a reservation after the end frame, while Pi's idle state is being checked.
+export function isRuntimeCompacting(record) {
+  return record?.compacting === true || record?.item?.compacting === true;
+}
+
+export function runtimeCompactionId(record) {
+  if (record?.compacting && record.compactionId) return record.compactionId;
+  return record?.item?.compactionId;
 }
 
 export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
@@ -95,7 +107,9 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
        * 重试、压缩、steering/follow-up 都在它之前跑完）。下一次 `agent_start`
        * 若发生在 settled 之后，才是真正的新用户任务；运行中追加消息不会发
        * 新的 agent_start。不要用「看到一条 user 消息」当新回合判据。 */
-      settled: true, retry: null, compacting: false,
+      settled: true, retry: null, compacting: false, compactionId: null, compactionSequence: 0,
+      compactionRevision: 0, compactionResult: null,
+      generationFailure: null, generationInputId: null,
       runReceivedInput: false,
       turnAttemptSeq: 0,
       activeTurnInput: null,
@@ -581,10 +595,73 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     return true;
   }
 
+  function clearCompaction(record) {
+    record.compacting = false;
+    record.compactionId = null;
+    record.compactionSequence = 0;
+  }
+
   function clearTransientActivity(record) {
     record.thinkingActive = false;
     record.retry = null;
-    record.compacting = false;
+    // A history refresh, event gap or turn settlement is not a readback of a
+    // specific compaction. Legacy frames have no request id to reconcile.
+    if (!record.compactionId) clearCompaction(record);
+  }
+
+  function clearOperationResults(record) {
+    record.generationInputId = null;
+    record.generationFailure = null;
+    record.compactionResult = null;
+  }
+
+  function compactionResult(event) {
+    if (event.aborted === true) return { code: 'cancelled' };
+    if (['too_small', 'already_compacted'].includes(event.compactionCode)) return { code: event.compactionCode };
+    if (event.errorMessage || event.success === false) {
+      return { code: 'failed', failure: event.failure ? safeFallbackFailure(event.failure) : null };
+    }
+    return { code: event.success === true ? 'completed' : 'unknown' };
+  }
+
+  function observeCompaction(record, event) {
+    const response = event.type === 'response' && event.command === 'compact';
+    const covered = record.item.eventSequence >= record.cursor;
+    if (event.type === 'compaction_start') {
+      if (covered) return;
+      if (!isRuntimeCompacting(record) || event.compactionId !== runtimeCompactionId(record)) record.compactionRevision++;
+      record.compacting = true;
+      record.compactionId = event.compactionId || null;
+      record.compactionSequence = record.cursor;
+      record.compactionResult = null;
+    } else if (event.type === 'compaction_end' || response) {
+      const incoming = event.compactionId || (response && event.id);
+      const active = runtimeCompactionId(record);
+      if ((incoming && active && incoming !== active) || (covered && !active)) return;
+      // Only legacy frames lack the request-bound snapshot. An end result
+      // with an id may still be awaiting the Registry's native-state check.
+      if (!record.compactionId) clearCompaction(record);
+      if ((response || event.reason === 'manual') && (!record.compactionResult || record.compactionResult.code === 'unknown')) {
+        record.compactionResult = compactionResult(event);
+      }
+    } else if (!record.compactionId && ['agent_start', 'execution_branch', 'stop_state'].includes(event.type)) {
+      clearCompaction(record);
+    }
+  }
+
+  function rememberFailure(r, event) {
+    const result = event.generationResult;
+    if (event.aborted || result?.outcome !== 'failed') return;
+    const failure = safeFallbackFailure(result.failure);
+    const input = r.activeTurnInput;
+    // Only a complete plain-text echo from this very request may be resent.
+    // No guessing from a previous user row when preflight had no echo.
+    const retryable = failure.retryable && failure.source === 'pi-assistant' && result.hasVisibleOutput === false
+      && event.type === 'agent_settled' && r.generationInputId && r.generationInputId === result.requestId
+      && input && input === r.timeline.at(-1) && !input.truncated && !input.hasImages && !input.imageRefs?.length
+      && input.text.trim() && !input.text.trimStart().startsWith('/') && !input.text.includes('<pi-file ')
+      && !input.text.includes('【附件】');
+    r.generationFailure = { ...failure, retryInput: retryable ? input : null };
   }
 
   function finishRun(r, confirmed = false) {
@@ -600,6 +677,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       r.settledAt = Date.now();
     }
     r.settled = true;
+    r.generationInputId = null;
     r.executionLive = { frame: null, input: null, echo: null, responseSequence: null };
   }
 
@@ -618,7 +696,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       for (const record of records.values()) {
         clearApprovalTimers(record);
         const active = record.item?.activity === 'running' || record.item?.activity === 'stopping'
-          || record.settled === false || record.activeTurnInput || record.pendingStop;
+          || isRuntimeCompacting(record) || record.settled === false || record.activeTurnInput || record.pendingStop;
         if (active) record.runtimeUncertain = true;
         record.backendHandoff = true;
         /* 旧 backend 的 owner 不能再用于 send/stop。保留 item、timeline 和
@@ -676,7 +754,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
          * 草稿和审批外的视图状态，替换 owner 后从 cursor=0 重新取权威历史，
          * 避免把一次未知执行直接清成空白。 */
         const oldActive = priorRecord?.item?.activity === 'running' || priorRecord?.item?.activity === 'stopping'
-          || priorRecord?.settled === false || priorRecord?.activeTurnInput;
+          || isRuntimeCompacting(priorRecord) || priorRecord?.settled === false || priorRecord?.activeTurnInput;
         if (priorRecord && sameIdentity && (backendChanged || priorRecord.backendHandoff || priorRecord.runtimeUncertain && !priorRecord.owner)) {
           priorRecord.owner = item.owner;
           priorRecord.item = item;
@@ -703,6 +781,9 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
           priorRecord.thinkingBlock = null;
           priorRecord.userIndexSeq = 0;
           clearTransientActivity(priorRecord);
+          // A replacement backend cannot confirm the prior owner's operation.
+          clearCompaction(priorRecord);
+          clearOperationResults(priorRecord);
           priorRecord.settled = true;
           priorRecord.activeTurnInput = null;
           priorRecord.executionLive = { frame: null, input: null, echo: null, responseSequence: null };
@@ -724,9 +805,26 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
         priorRecord.draftRevision = (priorRecord.draftRevision || 0) + 1;
       }
       const becameIdle = item.activity === 'idle' && ['running', 'stopping'].includes(priorRecord.item.activity);
+      const coversStart = item.eventSequence >= priorRecord.compactionSequence;
+      const startedCompaction = item.compacting && (!priorRecord.compactionId || coversStart)
+        && (!isRuntimeCompacting(priorRecord) || item.compactionId !== runtimeCompactionId(priorRecord));
+      const startedRun = item.activity === 'running' && priorRecord.item.activity === 'idle';
       priorRecord.owner = item.owner;
       priorRecord.item = item;
+      // Only a snapshot covering the observed start may retire its local flag.
+      // Old servers omit both fields, including during preflight compaction.
+      if (typeof item.compacting === 'boolean' && coversStart) clearCompaction(priorRecord);
       const branchEpoch = branchEpochOf(priorRecord);
+      if (!sameIdentity || priorRecord.branchEpoch !== branchEpoch || item.lifecycle && item.lifecycle !== 'ready') {
+        clearCompaction(priorRecord);
+        clearOperationResults(priorRecord);
+      } else if (startedCompaction) {
+        priorRecord.compactionRevision++;
+        priorRecord.compactionResult = null;
+      } else if (startedRun) {
+        priorRecord.generationFailure = null;
+        priorRecord.compactionResult = null;
+      }
       // An idle transition ends pending retries. Repeated idle snapshots can
       // still describe threshold compaction before the first agent_start.
       if (becameIdle || !sameIdentity || priorRecord.branchEpoch !== branchEpoch || item.error || (item.lifecycle && item.lifecycle !== 'ready')) {
@@ -759,6 +857,8 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
         return { ok: false, reason: 'closed_owner_mismatch' };
       }
       r.item = frame.item; r.owner = null;
+      clearCompaction(r);
+      clearOperationResults(r);
       finishRun(r);
       return { ok: true };
     }
@@ -778,13 +878,20 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     const branchEpoch = branchEpochOf(r, frame);
     const gap = frame.eventSequence > r.cursor + 1;
     if (gap) r.truncated = true;
-    if (gap || branchEpoch !== r.branchEpoch) clearTransientActivity(r);
+    if (branchEpoch !== r.branchEpoch || frame.event.type === 'execution_branch'
+      || frame.event.type === 'bridge_status' && frame.event.state !== 'ready') clearCompaction(r);
+    if (gap || branchEpoch !== r.branchEpoch) {
+      clearTransientActivity(r);
+      clearOperationResults(r);
+    }
     observeExecutionFrame(r, frame, r.cursor);
     r.cursor = frame.eventSequence; const e = frame.event;
     r.branchEpoch = branchEpoch;
     r.retry = nextRetryState(r.retry, e);
-    if (e.type === 'compaction_start') r.compacting = true;
-    if (['compaction_end', 'agent_start', 'execution_branch', 'stop_state'].includes(e.type)) r.compacting = false;
+    if (e.type === 'execution_submission' || e.type === 'execution_branch' || e.type === 'agent_start' && r.settled
+      || e.type === 'bridge_status' && e.state !== 'ready') clearOperationResults(r);
+    observeCompaction(r, e);
+    if (e.type === 'agent_settled' || e.type === 'response' && e.command === 'prompt') rememberFailure(r, e);
 
     if (e.type === 'execution_branch') {
       if (r.pendingEdit?.target && (r.pendingEdit.applied || r.pendingEdit.eventApplied)
@@ -831,6 +938,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       r.executionLive.responseSequence = r.executionLive.frame?.sequence ?? null;
     }
     if (e.type === 'message_start' && e.message?.role === 'user') {
+      r.generationInputId = null;
       /* 运行中的 steer / follow-up 也走 message_start user，但不会发新的
        * agent_start（已核对 pi 1.5 的 runAgentLoop / runLoop），因此这里
        * 只记录用户输入，**不**切换计划。计划切换只发生在 agent_start 的真实
@@ -879,6 +987,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
           r.runReceivedInput = true;
         } else {
           beginTurnAttempt(r, input, r.branchEpoch);
+          if (typeof e.generationRequestId === 'string') r.generationInputId = e.generationRequestId;
         }
       }
     }
@@ -1129,6 +1238,9 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     r.pendingEdit = null;
     r.recoveredExecution = null;
     clearTransientActivity(r);
+    // 只替换同一事件位置的正文时保留结果。旧输入已失去实时回声的依据。
+    r.generationInputId = null;
+    if (r.generationFailure) r.generationFailure = { ...r.generationFailure, retryInput: null };
     r.executionLive = { frame: null, input: null, echo: null, responseSequence: null };
     recomputeTimelineChars(r);
     r.timelineTruncated = truncated === true;
@@ -1203,6 +1315,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       ids.add(block.id);
     }
     interruptOpenBlocks(record);
+    if (payload.cursor !== record.cursor) clearOperationResults(record);
     setHistoryTimeline(record, execution.timeline, execution.truncated === true, true);
     const plain = payload.messages.filter(message => ['user', 'assistant'].includes(message?.role))
       .map(message => typeof message.text === 'string' ? message.text : contentText(message.content)).join('\n\n');
@@ -1237,11 +1350,13 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     if (!canRecoverExecutionHistory(record, expected)) return false;
     interruptOpenBlocks(record);
     if (!loadHistory(expected.owner.conversationId, messages, expected.owner, expected.cursor)) return false;
+    if (expected.serverCursor !== undefined && expected.serverCursor !== record.cursor) clearOperationResults(record);
     record.cursor = expected.serverCursor ?? expected.cursor;
     return true;
   }
 
   return { seed, apply, applyDetailed, resources: () => resources && { ...resources }, get: id => records.get(id), values: () => [...records.values()],
+    backendInstance: () => backend,
     canRecoverExecutionHistory, recoverExecutionHistory, recoverLegacyExecutionHistory,
     isSupplementalRunInput: block => subsequentRunInputs.has(block),
     turnSettlement(record, block) {
@@ -1274,22 +1389,33 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     reconcileApprovals(owner, approvals, cursor) {
       const r = records.get(owner?.conversationId);
       if (!r || !same(r.owner, owner) || r.cursor > cursor || !Array.isArray(approvals)) return false;
-      const current = approvals.filter(a => !Number.isSafeInteger(a.approvalDeadline) || a.approvalDeadline > Date.now());
+      const sameList = (left, right) => Array.isArray(left) && Array.isArray(right)
+        && left.length === right.length && left.every((value, index) => value === right[index]);
+      const sameRequest = (left, right) => Boolean(left && right)
+        && left.id === right.id && left.method === right.method && left.title === right.title
+        && left.message === right.message
+        && (left.approvalDeadline ?? null) === (right.approvalDeadline ?? null)
+        && sameList(left.options, right.options) && sameList(left.optionLabels, right.optionLabels);
+      const current = approvals.filter(a => !Number.isSafeInteger(a.approvalDeadline) || a.approvalDeadline > Date.now())
+        .map(a => {
+          const selectOptions = a.method === 'select' ? normalizeSelectOptions(a.options) : { labels: [], values: [] };
+          return { id: a.id, method: a.method, title: String(a.title || '').slice(0, 200),
+            message: String(a.message || '').slice(0, 600), options: selectOptions.values,
+            optionLabels: selectOptions.labels,
+            ...(Number.isSafeInteger(a.approvalDeadline) ? { approvalDeadline: a.approvalDeadline } : {}) };
+        });
       const live = new Map(current.map(a => [a.id, a]));
       for (const old of r.approvals) {
         const replacement = live.get(old.id);
-        if (!replacement || (replacement.approvalDeadline ?? null) !== (old.approvalDeadline ?? null)) {
+        if (!sameRequest(old, replacement)) {
           clearApprovalTimer(r, old.id, old.approvalDeadline ?? null);
         }
       }
       r.approvals = r.approvals.filter(a => {
         const replacement = live.get(a.id);
-        return replacement && (replacement.approvalDeadline ?? null) === (a.approvalDeadline ?? null);
+        return sameRequest(a, replacement);
       });
-      for (const a of current) if (!r.approvals.some(old => old.id === a.id)) {
-        const selectOptions = a.method === 'select' ? normalizeSelectOptions(a.options) : { labels: [], values: [] };
-        const approval = { id: a.id, method: a.method, title: String(a.title || '').slice(0, 200), message: String(a.message || '').slice(0, 600), options: selectOptions.values, optionLabels: selectOptions.labels,
-          ...(Number.isSafeInteger(a.approvalDeadline) ? { approvalDeadline: a.approvalDeadline } : {}) };
+      for (const approval of live.values()) if (!r.approvals.some(old => old.id === approval.id)) {
         r.approvals.push(approval);
         scheduleApprovalExpiry(r, approval);
       }

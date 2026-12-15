@@ -489,6 +489,20 @@ function memoryStorage(initial = {}) {
       const menu = w.document.querySelector('.pi-anchored-menu');
       const input = menu.querySelector('input');
       assert.equal(w.document.activeElement, input);
+      input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await paint(w);
+      assert.ok(calls.length >= 2);
+      assert.notEqual(calls.at(-1), undefined);
+      assert.equal(w.document.querySelector('.pi-anchored-menu'), null);
+    });
+
+    await checkAsync('keyboard search selects the exact family before substring matches', async () => {
+      picker.trigger.click();
+      await paint(w);
+      const menu = w.document.querySelector('.pi-anchored-menu');
+      const input = menu.querySelector('input');
+      assert.equal(w.document.activeElement, input);
       input.value = 'Georgia';
       input.dispatchEvent(new w.Event('input', { bubbles: true }));
       assert.equal(menu.querySelector('.settings-font-option.is-active')?.textContent.trim(), 'Georgia',

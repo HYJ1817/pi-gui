@@ -67,6 +67,168 @@ async function main() {
     catch (error) { failed++; console.error(' FAIL ' + name + ': ' + error.message); }
   }
 
+  await check('GET provides the Skills project key without changing the manifest', async () => {
+    const f = fixture('skills');
+    const listing = await request(f.make(), 'GET');
+    const key = isWin ? f.a.toLowerCase() : f.a;
+    assert.equal(listing.body.items[0].skillsProjectId, require('node:crypto').createHash('sha1').update(key).digest('hex').slice(0, 16));
+    assert.deepEqual(fs.readFileSync(f.file), f.old);
+  });
+
+  // BUG-V100-23: the renderer can remove a project other than Classic's cwd.
+  // Exercise the production lifetime owners without starting Pi or a shell.
+  const { createRuntimeRegistry } = await import('../server/runtime-registry.js');
+  const { createOrdinarySessions } = await import('../server/ordinary-sessions.js');
+  const { createManagedProcesses } = await import('../server/managed-processes.js');
+  const { createTerminal } = await import('../server/terminal.js');
+  const { EventEmitter } = require('node:events');
+  const remove = (service, target) => request(service, 'DELETE', '?path=' + encodeURIComponent(target));
+  const idle = {
+    registry: { usesWorkspace: () => false }, terminal: { usesWorkspace: () => false },
+    manager: { usesWorkspace: () => false }, scheduler: { busy: () => false },
+    rpc: { getState: () => ({ state: 'ready', piRunning: true }), updateBusy: () => false },
+  };
+  async function blocked(f, service, target, pattern) {
+    const before = fs.readFileSync(f.file), cwd = service.current();
+    const result = await remove(service, target);
+    assert.equal(result.status, 409);
+    assert.equal(result.body.code, 'workspace-busy');
+    assert.equal(result.body.ok, false);
+    assert.match(result.body.error, pattern);
+    assert.deepEqual(fs.readFileSync(f.file), before);
+    assert.equal(service.current(), cwd);
+    assert.equal(service.restarts(), 0);
+  }
+
+  await check('background Runtime stays controllable until explicit close confirms cleanup', async () => {
+    const f = fixture('background');
+    const service = f.make(f.b, { removalResources: () => ({ ...idle, registry }) });
+    service.write({ active: f.b, items: [f.a, f.b, f.c].map(path => ({ path })) });
+    const ordinary = createOrdinarySessions({ getProjects: () => service.read().items, resolveRoot: async cwd => cwd });
+    let confirm = false, disposals = 0, release, signal;
+    const started = new Promise(resolve => { signal = resolve; });
+    const waiting = new Promise(resolve => { release = resolve; });
+    const registry = createRuntimeRegistry({
+      dataDir: path.join(f.dir, 'registry'), validateWorkspace: ordinary.validate,
+      sharedAdmission: async () => () => true,
+      factory: async (context, emit) => ({
+        async start() { signal(); await waiting; emit({ type: 'bridge_status', state: 'ready', bridgeRun: 1 }); },
+        request: async () => ({ sessionId: context.sessionId }), getState: () => ({ state: 'ready' }), send() {},
+        async dispose() { disposals++; }, cleanupConfirmed: () => confirm,
+      }),
+    });
+    const opening = registry.openProjectSession({ workspace: await ordinary.workspaceFor(f.a), sessionId: 'native-a' });
+    try {
+      await Promise.race([started, opening]);
+      await blocked(f, service, f.a, /会话/);
+      release();
+      const { conversationId } = await opening;
+      await new Promise(resolve => setImmediate(resolve));
+      const owner = registry.getOwner(conversationId);
+      await registry.command(owner, { type: 'prompt', message: 'fixture' });
+      await blocked(f, service, f.a, /会话/);
+      assert.equal((await remove(service, f.c)).body.closedWorkspace, false);
+      assert.deepEqual(registry.getOwner(conversationId), owner);
+      assert.equal(registry.runningCount(), 1);
+      assert.equal(disposals, 0);
+      await assert.rejects(registry.close(owner), error => error.code === 'cleanup_pending');
+      await blocked(f, service, f.a, /会话/);
+      confirm = true;
+      await registry.close(registry.getOwner(conversationId));
+      assert.equal((await remove(service, f.a)).body.count, 1);
+      assert.deepEqual(service.read().items, [{ path: f.b }]);
+      assert.equal(service.restarts(), 0);
+    } finally { release(); confirm = true; await opening.catch(() => {}); await registry.dispose(); }
+  });
+
+  await check('a late Runtime admission cannot acquire a removed project or call its factory', async () => {
+    const f = fixture('admission'), service = f.make(f.b);
+    const ordinary = createOrdinarySessions({ getProjects: () => service.read().items, resolveRoot: async cwd => cwd });
+    const workspace = await ordinary.workspaceFor(f.a);
+    let calls = 0, spawns = 0;
+    const registry = createRuntimeRegistry({ dataDir: path.join(f.dir, 'registry'),
+      validateWorkspace: async w => {
+        await ordinary.validate(w);
+        if (++calls === 2) assert.equal((await remove(service, f.a)).body.count, 1);
+      },
+      sharedAdmission: async () => () => true,
+      factory: async () => { spawns++; throw Error('unexpected launch'); },
+    });
+    try {
+      await assert.rejects(registry.openProjectSession({ workspace, sessionId: 'native-late' }),
+        error => error.code === 'unknown_project');
+      assert.equal(calls, 2);
+      assert.equal(spawns, 0);
+      assert.equal(registry.liveCount(), 0);
+    } finally { await registry.dispose(); }
+  });
+
+  await check('recheck worktree parent ownership after preparation and protect Classic Stop, RPC and writers', async () => {
+    const f = fixture('worktree'), parent = cwd => cwd === f.c ? f.a : null;
+    let probes = 0;
+    const registry = { usesWorkspace: owns => ++probes === 2 && owns(f.c) };
+    const service = f.make(f.b, { getWorkspaceProject: parent, removalResources: () => ({ ...idle, registry }) });
+    await blocked(f, service, f.a, /会话/);
+    assert.equal(probes, 2);
+    for (const override of [
+      { rpc: { ...idle.rpc, getState: () => ({ state: 'ready', stop: { pending: true } }) } },
+      { rpc: { ...idle.rpc, updateBusy: () => true } },
+      { scheduler: { busy: () => true } },
+    ]) {
+      const classic = f.make(f.c, { getWorkspaceProject: parent, removalResources: () => ({ ...idle, ...override }) });
+      await blocked(f, classic, f.a, /任务/);
+    }
+  });
+
+  await check('managed work retains its original project until the owned handle closes', async () => {
+    const f = fixture('managed'), handle = new EventEmitter();
+    let owner = f.a, stops = 0;
+    handle.stop = async () => { stops++; };
+    const manager = createManagedProcesses({ context: () => ({ cwd: owner }), launch: () => handle });
+    const service = f.make(f.b, { removalResources: () => ({ ...idle, manager }) });
+    try {
+      const { generation } = manager.snapshot();
+      manager.enable(true, generation);
+      await manager.action('start', { command: 'node', args: [] }, generation);
+      owner = f.b;
+      await blocked(f, service, f.a, /进程/);
+      assert.equal(stops, 0, 'removal is never an implicit stop');
+      await assert.rejects(manager.invalidate(), error => error.code === 'stop_unconfirmed');
+      await blocked(f, service, f.a, /进程/);
+      handle.emit('close');
+      assert.equal((await remove(service, f.a)).status, 200);
+    } finally { handle.emit('close'); await manager.dispose(); }
+  });
+
+  await check('open project terminals block removal; a stale terminal open never spawns', async () => {
+    const f = fixture('terminal');
+    let finish, launches = 0;
+    const terminal = createTerminal({
+      scopeForRequest: async () => ({ root: f.a, scopeId: 'test', generation: '1' }),
+      canOpen: scope => service.read().items.some(item => item.path === scope.root),
+      spawnPty() {
+        launches++;
+        return { onData() {}, onExit(cb) { finish = cb; }, write() {}, resize() {} };
+      },
+    });
+    const service = f.make(f.b, { removalResources: () => ({ ...idle, terminal }) });
+    async function create() {
+      const req = Readable.from([Buffer.from(JSON.stringify({ action: 'create' }))]);
+      req.method = 'POST';
+      const res = { writeHead(code) { this.code = code; }, end() {} };
+      await terminal.handle(req, res, new URL('http://fixture/api/terminal'));
+      return res.code;
+    }
+    try {
+      assert.equal(await create(), 200);
+      await blocked(f, service, f.a, /终端/);
+      finish({ exitCode: 0 });
+      assert.equal((await remove(service, f.a)).status, 200);
+      assert.equal(await create(), 409);
+      assert.equal(launches, 1);
+    } finally { finish?.({ exitCode: 0 }); await terminal.dispose(); }
+  });
+
   for (const [code, stage] of scenarios) {
     await check(`${code} ${stage} preserves bytes, live list and cold-start list`, async () => {
       const f = fixture(stage), service = f.make();

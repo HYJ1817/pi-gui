@@ -33,7 +33,8 @@ function ruleBody(css, selector) {
   return match ? match[1] : '';
 }
 
-async function boot() {
+const collapseKey = 'pi-gui.sidebar-collapsed.v1';
+async function boot({ stored, refuse = false } = {}) {
   const dom = new JSDOM(html, { url: 'http://localhost:7788', runScripts: 'outside-only', pretendToBeVisual: true });
   const w = dom.window, d = w.document, $ = id => d.getElementById(id);
   w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
@@ -73,6 +74,18 @@ async function boot() {
       openExternal() {}, setBounds() {}, setOccluded() {}, onState: () => () => {}, onNotice: () => () => {},
     },
   };
+  if (stored !== undefined) w.localStorage.setItem(collapseKey, stored);
+  if (refuse) {
+    for (const key of ['getItem', 'setItem']) {
+      const original = w.Storage.prototype[key];
+      w.Storage.prototype[key] = function (name, ...args) {
+        if (name === collapseKey) throw new Error('Preference unavailable');
+        return original.call(this, name, ...args);
+      };
+    }
+  }
+  w.eval(fs.readFileSync(path.join(PUB, 'theme-init.js'), 'utf8'));
+  const firstPaint = d.documentElement.dataset.initialSidebarCollapsed;
   w.eval(bundle(path.join(PUB, 'app.js')).code);
   await tick();
   w.S.hasProject = true;
@@ -81,7 +94,7 @@ async function boot() {
   w.applyProjectState();
   await w.loadProjects();
   await tick();
-  return { dom, w, d, $ };
+  return { dom, w, d, $, firstPaint };
 }
 
 function svgOf(button) { return button.querySelector('svg[data-icon]'); }
@@ -200,15 +213,46 @@ function assertState({ w, d, $ }, collapsed, focus = false) {
     assert.equal($('btnSidebarCollapse').getAttribute('aria-expanded'), 'true');
   });
 
-  await check('重启后按现有设计回到展开态，不持久化折叠状态', async () => {
-    const second = await boot();
+  await check('搜索只临时展开，不修改用户手动选择的折叠偏好', () => {
+    assert.equal(w.localStorage.getItem(collapseKey), 'true');
+  });
+
+  await check('折叠后刷新：首帧和装配完成后均保持折叠，可用展开入口并保存新选择', async () => {
+    const second = await boot({ stored: w.localStorage.getItem(collapseKey) });
     try {
-      assertState(second, false);
+      assert.equal(second.firstPaint, 'true');
+      assert.equal(second.d.documentElement.dataset.initialSidebarCollapsed, undefined);
+      assertState(second, true);
+      assert.equal(second.$('sidebarResizeHandle').hidden, true);
+      second.$('btnSidebarExpand').click();
+      assertState(second, false, true);
+      const stored = second.w.localStorage.getItem(collapseKey);
+      assert.equal(stored, 'false');
+      const third = await boot({ stored });
+      try { assertState(third, false); } finally { third.dom.window.close(); }
       assert.equal(second.$('btnSidebarCollapse').title, '收起侧边栏');
       assert.equal(second.$('btnSidebarExpand').title, '展开侧边栏');
     } finally {
       second.dom.window.close();
     }
+  });
+
+  await check('异常值只读降级为展开，保存受限时仍可手动切换并说明原因', async () => {
+    const invalid = await boot({ stored: 'anything' });
+    try {
+      assert.equal(invalid.firstPaint, undefined);
+      assertState(invalid, false);
+      assert.equal(invalid.w.localStorage.getItem(collapseKey), 'anything');
+    } finally { invalid.dom.window.close(); }
+    const refused = await boot({ stored: 'true', refuse: true });
+    try {
+      assertState(refused, false);
+      refused.$('btnSidebarCollapse').click();
+      assertState(refused, true, true);
+      assert.match(refused.d.body.textContent, /侧栏.*未能保存/);
+      refused.$('btnSidebarExpand').click();
+      assertState(refused, false, true);
+    } finally { refused.dom.window.close(); }
   });
 
   dom.window.close();

@@ -13,6 +13,8 @@ export const COLLAB_MESSAGES = Object.freeze({
   collab_invalid: '协同文档请求无效。',
   collab_conflict: '文档已被修改，请重新打开查看最新版本。当前修改未提交。',
   collab_scope_unavailable: '会话或工作区已变化，请重新打开协同文档。',
+  collab_git_required: '协同文档需要可用的 Git 工作区。请切换到 Git 项目中的会话，或检查本机 Git 和仓库状态。',
+  collab_session_pending: '当前会话还没有可用的记录。请先发送一条消息，收到回复后再打开协同文档。',
   collab_editor_expired: '编辑器已关闭或过期，请重新打开。',
   collab_proposal_unavailable: '尚无来自可信 Agent 来源的建议。',
   collab_storage_busy: '文档存储被锁定。若刚发生异常退出，需关闭所有 Pi GUI 后由维护者检查遗留锁；不会自动删除锁或覆盖文档。',
@@ -94,6 +96,7 @@ export function createCollabService({ store, proposals = null, now = () => Date.
       const generating=proposals && typeof proposals.generationStatus==='function' ? proposals.generationStatus(scope.key,scope.token) : null;
       const head=proposals && doc && typeof proposals.head==='function' ? proposals.head(scope,doc.documentId) : null;
       return {...snapshot(entry,doc),generating:generating?.state==='running',
+        ...(generating?.attemptId ? {attemptId:generating.attemptId} : {}),
         generation:generating && (generating.state==='ready'||generating.state==='failed')
           ? {state:generating.state,...(generating.code?{code:generating.code,error:COLLAB_MESSAGES[generating.code]??'生成失败，请重试。'}:{}),
             ...(generating.proposalId?{proposalId:generating.proposalId}:{})} : null,
@@ -139,7 +142,11 @@ export function createCollabService({ store, proposals = null, now = () => Date.
       // （Runtime 通道经 registry.command → validateWorkspace 取同一把
       // worktrees 生命周期锁，锁内发送会自锁）。锁内只做校验并返回待发任务，
       // 由路由层在 withAuthority 返回后调用 dispatchPendingGenerate。
-      return {...snapshot(entry,doc),generating:true,pendingGenerate:{
+      // Both the pending dispatch and the editor's receipt refer to the same
+      // server-issued attempt, even if a status query reaches it first.
+      const attemptId = `ga-${randomUUID()}`;
+      return {...snapshot(entry,doc),generating:true,attemptId,pendingGenerate:{
+        attemptId,
         scope:{key:scope.key,token:scope.token,sessionId:scope.sessionId,origin:scope.origin,conversationId:scope.conversationId,
           // 闭包与身份快照随 pending 传递（进程内，不过网络）：dispatch 前与
           // 各异步边界由 source 反复复核；失效即 fail closed。

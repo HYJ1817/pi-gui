@@ -84,6 +84,7 @@ import { parseSessionTitleContext } from './server/session-title-context.js';
 import { createRpcBridge } from './server/rpc-bridge.js';
 import { createGuiBrowserLaunch } from './server/gui-browser-launch.js';
 import { createProcessBridge } from './server/process-bridge.js';
+import { createClassicBranch } from './server/classic-branch.js';
 import { createSessionChangeStore } from './server/session-change-store.js';
 import { createSessionChangeBridge } from './server/session-change-bridge.js';
 import { createSessionRevertRoutes } from './server/session-revert-routes.js';
@@ -138,7 +139,7 @@ import { createRuntimeBrowserGateway } from './server/runtime-browser-launch.js'
 import { createDiagnostics } from './server/diagnostics.js';
 import { createLogService } from './server/logging.js';
 import { createMcp } from './server/mcp.js';
-import { createMcpNative, buildPiEntry } from './server/mcp-native.js';
+import { createMcpNative } from './server/mcp-native.js';
 import { createMcpConfigStore } from './server/mcp-config.js';
 import { createMcpMarket } from './server/mcp-market.js';
 import { createParentMarketNetwork } from './server/market-network.js';
@@ -146,7 +147,7 @@ import { createMcpImporter } from './server/mcp-import.js';
 import { createMcpManager } from './server/mcp-manager.js';
 import { createPiBuiltins } from './server/pi-builtins.js';
 import { createPiLaunch } from './server/pi-launch.js';
-import { createPiVersion, createPiVersionProbe } from './server/pi-version.js';
+import { createPiVersion, createPiVersionProbe, createPiVersionProbeAsync } from './server/pi-version.js';
 import { createEnvironmentStore } from './server/environment-store.js';
 import { createEnvironmentSetup } from './server/environment-setup.js';
 import { createEnvironmentInstall } from './server/environment-install.js';
@@ -178,7 +179,7 @@ import { createPlanner } from './server/planner/index.js';
 /* P9：独立验证要真的跑一条命令，而全项目唯一的 spawn 出口在 cli.js。
  * planner/ 下的模块不许跨目录 import（tests/modules.cjs 的守卫），
  * 所以执行能力**在这里注入**过去 —— 与 scheduler 拿 gitStatus 是同一种装配。 */
-import { runShellCommand, runCli, killTree } from './server/agents/cli.js';
+import { runShellCommand, runCli, runPiSelfUpdate, killTree } from './server/agents/cli.js';
 import { gitStatus, worktreeTree, treeDiff, treeNumstat } from './lib/git.js';
 import { createUploads, createUploadConversationGuard } from './server/uploads.js';
 import { probeOccupiedPort } from './server/port-owner.js';
@@ -310,15 +311,14 @@ const runtime = createRuntime({ initialCwd: resolveInitialCwd(PROJECTS_FILE) });
  * 紧跟着它更好懂）。 */
 const piLaunch = createPiLaunch({
   piBin: PI_BIN,
-  /* 环境安装完成后，受管目录里会出现一份新的 Pi。后端不重启，但下一次
-   * spawn / 版本探测 / 能力检视都必须接到这份新入口上 —— 所以 bin 是动态的：
-   * PI_BIN > 用户手动路径 > 受管 Pi > PATH 上的 `pi`（顺序在 store 里）。 */
-  getPiBin: () => environmentStore.effectivePiBin().bin,
+  /* 启动、版本探测和能力检视共用 store 的入口选择。显式配置优先，
+   * Windows 同时存在托管版和用户 npm 版时由 store 比较版本。 */
+  getSelection: environmentStore.resolvePiSelection,
   env: process.env,
   getCwd: () => runtime.getCurrentCwd(),
 });
 
-const sse = createEventBus({ getBridgeSnapshot: () => rpc.getState() });
+const sse = createEventBus({ getBridgeSnapshot: () => ({ ...rpc.getState(), classicRunActive: piActivity.state().runActive }) });
 
 const auth = createAuth({
   token: process.env.PI_GUI_TOKEN,
@@ -372,12 +372,9 @@ const projectConfig = createProjectConfig({
  * 那就是身份分叉的根源，现在整条删掉。） */
 
 const piVersion = createPiVersion({
-  resolvePackageDir: piLaunch.packageDir,
+  resolveIdentity: piLaunch.resolveIdentity,
   probeVersion: createPiVersionProbe({ launcher: piLaunch.launcher }),
-  /* P20.5 收口：version cache 以 launch identity 为 key 的一部分。
-   * 同一 target 内走 TTL；切项目导致实际入口变化时不等 TTL 立即重算。
-   * key 是内部不透明串，永不进 API / Diagnostics / renderer。 */
-  identityKey: piLaunch.identityKey,
+  probeVersionAsync: createPiVersionProbeAsync({ launcher: piLaunch.launcher, killProcess: killTree }),
   /* P23：兼容矩阵只用来回答「这个版本我们核过没有」（verifiedAgainst）。
    * **不参与能力判定** —— 能力走 pi-probes。 */
   matrix: piCompatMatrix,
@@ -429,7 +426,7 @@ let environmentInstalledHandler = null;
  * built-ins（`llama.cpp` / `codemode` / `tool-search` / `mcp`）编译在 pi 包里，
  * **不是**用户装的 npm extension —— 所以它们既不该被 Registry 的目录扫描发现，
  * 也不该被硬编码成「当前一定启用」。这里只读 pi 包的源码文本给证据。 */
-const piBuiltins = createPiBuiltins({ resolvePackageDir: piLaunch.packageDir, env: process.env });
+const piBuiltins = createPiBuiltins({ resolvePackageDir: piLaunch.packageDir, identityKey: piLaunch.identityKey, env: process.env });
 
 /* Pi 兼容层（P4）。
  *
@@ -657,7 +654,7 @@ const htmlRenderBridge = createHtmlRenderBridge({ store: htmlArtifactStore, publ
 const guiBrowserLaunch = createGuiBrowserLaunch({ launch: piLaunch });
 const planBridge = createPlanBridge();
 const messageEditLaunch = createMessageEditLaunch();
-const managedProcesses = createProcessBridge({runtime,launch:piLaunch,getRpcState:()=>rpc.getState(),guiPort:()=>server.address()?.port,processAdmission,mutationAdmission});
+const managedProcesses = createProcessBridge({runtime,launch:piLaunch,getRpcState:()=>({ ...rpc.getState(), clonePending: classicBranch.pending() }),guiPort:()=>server.address()?.port,processAdmission,mutationAdmission});
 let evidenceStore = null;
 const getEvidenceStore = () => evidenceStore ||= createSessionChangeStore({ dataDir: DATA_DIR });
 // Start legacy reconciliation independently of requests, without blocking GUI.
@@ -727,18 +724,34 @@ const rpc = createRpcBridge({
    * 不认识业务模块（有架构守卫钉着），复用的是 agents/cli.js 里验证过的 killTree。 */
   killProcessTree: killTree,
   logEvent: (event, details) => logging.log('pi-bridge', event, details),
-  publish: (event) => {
+  publish: function publishPi(event, cloneSource = null) {
+    if (event.type === 'response' && event.command === 'clone' && !cloneSource) {
+      void classicBranch.confirm(event, publishPi);
+      return;
+    }
     try { observeForStructuredLog(event); } catch { /* observation only */ }
     /* Z4-3：建议提取只认这里的原始事件（rpc-bridge 已盖服务端 bridgeRun）。
      * 无进行中生成时是 O(1) 快速返回，不影响普通聊天路径。 */
     try { collabProposalsRef?.observeClassic(event); } catch { /* observation only */ }
-    if (event.type === 'bridge_status' && event.state !== 'ready') primaryNativeSession = null;
-    if (event.type === 'response' && event.command === 'get_state' && typeof event.data?.sessionId === 'string') {
+    if (event.type === 'bridge_status' && event.state !== 'ready') {
+      primaryNativeSession = null;
+      classicBranch.reset();
+    }
+    const recoveredSource = classicBranch.reconcile(event);
+    if (recoveredSource === false) {
+      // Complete the caller's read without applying obsolete state or
+      // treating it as a fresh native session witness.
+      publishClassicExecution({ type: 'response', command: 'get_state', id: event.id,
+        bridgeRun: event.bridgeRun, success: false, code: 'state_superseded', error: '会话状态已变化，请重新读取。' });
+      return;
+    }
+    if (event.type === 'response' && (event.command === 'get_state' || cloneSource && event.success)
+        && typeof event.data?.sessionId === 'string') {
       primaryNativeSession = event.data.sessionId;
       primarySessionWitnessEpoch = rpc.providerSessionEpoch();
     }
     event = projectProcessEvent(event);
-    managedProcesses.observe(event);
+    managedProcesses.observe(event, cloneSource || recoveredSource);
     extensionRegistryRef?.observe(event);
     sessionChanges.observe(event);
     /* bridge 生命周期一变，runtime probe（RPC / 工具事件 / 原生 MCP）就没有意义了 ——
@@ -755,12 +768,13 @@ const rpc = createRpcBridge({
     try { messageEditService.observe(event, primaryNativeSession); } catch { /* observation only */ }
     providerAuthRef?.observeRuntime(event);
     if (event.type === 'bridge_status' || event.type === 'agent_settled' ||
-        event.type === 'response' && ['get_state','new_session','switch_session','fork'].includes(event.command)) providerConfigSync.observe();
+        event.type === 'response' && ['get_state','new_session','switch_session','fork','clone'].includes(event.command)) providerConfigSync.observe();
     // Only the generation coordinator may author these fields.
     const { generationRequestId: _requestId, generationResult: _result, ...observed } = event;
     const projected = modelGeneration.observe(event?.type === 'extension_error'
       ? { ...observed, error: '扩展执行或加载错误；详情请查看本机 Pi 日志。' }
-      : sanitizeModelEvent(observed, event?.type === 'response' && ['get_state', 'get_available_models', 'set_model', 'cycle_model'].includes(event.command) ? providers.readModelsConfig() : null));
+      : sanitizeModelEvent(observed, event?.type === 'response' && ['get_state', 'get_available_models', 'set_model', 'cycle_model'].includes(event.command) ? providers.readModelsConfig() : null,
+        cloneSource && event.code === 'branch_unconfirmed' ? 'branch_unconfirmed' : null));
     /* 自动标题只消费 model-generation 已归一化的终态；失败/中断/空回复
      * 不会提交任务。这里不等待模型调用，也不改变任何 SSE 帧。 */
     try { sessionTitlesRef?.observeClassic(projected); } catch { /* observation only */ }
@@ -779,6 +793,7 @@ const rpc = createRpcBridge({
   editLaunch: messageEditLaunch,
   htmlLaunch: htmlRenderBridge,
 });
+const classicBranch = createClassicBranch({ rpc, owner: primaryOwner });
 
 /* 安装完成后重新解析入口。start 合并已在启动或运行的桥；没有项目就延迟。 */
 environmentInstalledHandler = () => {
@@ -816,6 +831,7 @@ const projects = createProjects({
   beforeActivate: () => runtimeRegistryRef?.liveCount() ? '请先关闭独立会话，再切换经典聊天工作区。'
     : messageEditService.busy(primaryNativeSession, rpc.getState().bridgeRun) ? '消息编辑事务进行中，请稍候。'
       : piBusyReason(false)?.error || null,
+  removalResources: () => ({ registry: runtimeRegistry, terminal, manager: managedProcesses.manager, rpc, scheduler: toolScheduler }),
   getWorkspaceProject: cwd => worktreesRef?.projectFor(cwd),
   projectIdentity: worktreeProjectId,
   withActivation: (cwd, action) => worktreesRef ? worktreesRef.withActivation(cwd, action) : action(),
@@ -1024,6 +1040,11 @@ const files = createFiles({
  * was opened. The router still applies Origin + token gates to every call. */
 const terminal = createTerminal({
   scopeForRequest: workspaceScopeForRequest,
+  canOpen: scope => {
+    if (scope.stable) return scope.root === runtime.getCurrentCwd() && scope.generation === String(runtime.getWorkspaceGeneration());
+    const project = worktrees.projectFor(scope.root) || scope.root;
+    return projects.read().items.some(item => samePath(item.path, project));
+  },
   /* P2 keeps a workspace's terminals alive when the user focuses another
    * workspace; returning to the first workspace reconnects to the same PTYs.
    * Each session is therefore validated against its *own* conversation, not
@@ -1105,6 +1126,7 @@ const mcpNative = createMcpNative({
   runtime: mcpRuntime,
   env: process.env,
   resolvePackageDir: piLaunch.packageDir,
+  resolveEntry: piLaunch.cliEntry,
   /* P20.6-Fix：runtime / replaced 缓存的第二个分键维度。
    * 「A 项目里 MCP 全连上」与「这个 pi 包里 builtin:mcp 被扩展接管」都是
    * **当前 workspace + 当前这份 pi** 的事实 —— 换项目或换 pi 实例后必须失效。
@@ -1465,6 +1487,7 @@ const diagnostics = createDiagnostics({
   /* P20.5：诊断里的「pi 是哪个」要和真正跑起来的那个同源。
    * `launch` 给脱敏摘要（source / basename / known），`piVersion` 给规范版本状态。 */
   launch: piLaunch.summary,
+  withPreparedVersion: piVersion.withPreparedVersion,
   piVersion: () => piVersion.read(),
   /* P23：能力 probe 表 / 兼容矩阵摘要 / Native MCP 状态 / 关键 Extension 版本。
    * 全部惰性求值 —— 诊断面板打开时才去算，且只读。 */
@@ -1500,7 +1523,7 @@ const updateCheck = createUpdateCheck({ version: VERSION });
  * `/api/pi-update`）与文案，绝不互相复用缓存。
  *
  * 三条装配要点，每一条都是这一轮的安全边界：
- *   1. **目标从 launch identity 派生**：`piLaunch.packageDir()` → `buildPiEntry()`
+ *   1. **目标从 launch identity 派生**：`piLaunch.cliEntry()`
  *      给出「这份 pi 自己的官方 CLI 入口」。解析不出来就拒绝更新（`unsupported`），
  *      **不退回 PATH 上的 `pi`** —— 那会重新制造「两份 pi identity」。
  *   2. **闸门在后端**：前端按钮 disable 只是体验，这里再查一遍
@@ -1514,7 +1537,7 @@ const updateCheck = createUpdateCheck({ version: VERSION });
  * Extension），但它们对「当前这份 Pi」的认定必须完全一致，否则又会绕回 P20.5
  * 的「两份 identity」。所以下面三件事各只写一遍，两个模块都从这里取：
  *
- *   1. `resolvePiCliEntry()` —— 官方 CLI 入口（`packageDir` → `buildPiEntry()`）；
+ *   1. `resolvePiCliEntry()` —— 官方 CLI 入口（`piLaunch.cliEntry()`）；
  *   2. `runPiCliCommand()`  —— 跑一条官方 CLI 命令（`agents/cli.js` 的 runCli，
  *      shell:false + args 数组 + 超时 + 有界输出 + 记在飞的 CLI 动作数）；
  *   3. `piBusyReason()`     —— 「现在忙不忙」的**唯一服务端判据**（Pi Updater 与
@@ -1526,7 +1549,7 @@ const updateCheck = createUpdateCheck({ version: VERSION });
 function resolvePiCliEntry() {
   let entry = null;
   try {
-    entry = buildPiEntry(piLaunch.packageDir());
+    entry = piLaunch.cliEntry();
   } catch {
     entry = null;
   }
@@ -1537,25 +1560,26 @@ function runPiCliCommand(args, opts = {}) {
   if (toolScheduler.coordinating()) return Promise.resolve({ok:false,spawnFailed:true,error:'子任务仍在使用工作区，请先停止并确认清理。'});
   if (providerManagement.nativeInFlight()) return Promise.resolve({ ok: false, spawnFailed: true, error: '供应商凭据正在保存，请稍后重试。' });
   if (runtimeRegistryRef?.liveCount()) return Promise.resolve({ ok: false, spawnFailed: true, error: '请先关闭独立会话，再执行 Pi CLI 管理操作。' });
-  const entry = (opts && opts.entry) || (() => {
-    const r = resolvePiCliEntry();
-    return r.ok ? r.entry : null;
-  })();
-  if (!entry || !entry.ok) {
+  const { entry } = resolvePiCliEntry();
+  if (!entry || (opts.entry && (opts.entry.identityKey !== entry.identityKey || opts.entry.entryPath !== entry.entryPath))) {
     return Promise.resolve({ ok: false, spawnFailed: true, error: '没有证明到这份 Pi 的官方入口' });
   }
   /* npm 在 Windows 上会搜索当前目录。受控扩展操作用空目录启动，
    * 让项目内的 npm.cmd 和 .npmrc 无法改变这次操作。 */
   const packageCwd = opts.agentDir ? fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-package-')) : null;
   cliInFlight += 1;
-  return Promise.resolve(runCli({
+  const options = {
     entry,
     args,
-    cwd: packageCwd || runtime.getCurrentCwd() || undefined,
-    env: opts.agentDir ? { PI_CODING_AGENT_DIR: opts.agentDir } : {},
     timeoutMs: (opts && opts.timeoutMs) || 5 * 60 * 1000,
     maxStdoutBytes: (opts && opts.maxStdoutBytes) || 4000,
-  })).finally(() => {
+  };
+  const operation = opts.selfUpdate ? runPiSelfUpdate(options) : runCli({
+    ...options,
+    cwd: packageCwd || runtime.getCurrentCwd() || undefined,
+    env: opts.agentDir ? { PI_CODING_AGENT_DIR: opts.agentDir } : {},
+  });
+  return operation.finally(() => {
     cliInFlight -= 1;
     if (packageCwd) {
       try { fs.rmdirSync(packageCwd); } catch { /* Pi may still hold a handle or have written files here. */ }
@@ -1615,14 +1639,15 @@ function piBusyReason(includeAuth = true) {
 const piUpdate = createPiUpdate({
   env: process.env,
   guiVersion: VERSION,
-  readVersion: (opts) => piVersion.read(opts),
+  readVersion: opts => piVersion.readAsync(opts),
+  resolveIdentity: () => piLaunch.resolveIdentity(),
   currentCwd: () => runtime.getCurrentCwd(),
   resolveUpdaterTarget: () => resolvePiCliEntry(),
   runUpdater: (args, opts) => {
     /* 参数由 pi-update 固定为 ['update','--self']；entry 也由它一路带过来
      * （闸门检查过的那一份）。这里只负责接到与 MCP 动作同一条 runCli 上
      * （shell:false + args 数组 + 超时 + 有界输出）。 */
-    return runPiCliCommand(args, opts);
+    return runPiCliCommand(args, { ...opts, selfUpdate: true });
   },
   pauseBridge: async reason => { await runtimeRegistryRef?.closeAll(); return rpc.pauseForMaintenance(reason); },
   resumeBridge: () => rpc.resumeFromMaintenance(),
@@ -1750,13 +1775,9 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
   factory: async (context, emit) => {
     /* 独立会话与主聊天必须用**同一个有效 Pi 入口**。环境安装可能刚把
      * 受管 Pi 放到用户目录；这里在创建时取一次，避免又回到「两套身份」。 */
-    const effectivePiBin = environmentStore.effectivePiBin().bin;
-    const launch = createPiLaunch({
-      piBin: effectivePiBin,
-      getPiBin: () => environmentStore.effectivePiBin().bin,
-      env: process.env,
-      getCwd: () => context.cwd,
-    });
+    const launch = piLaunch;
+    const launchKey = launch.identityKey();
+    if (!launch.cliEntry().ok) throw new Error('pi_entry_unproven');
     // Starting a new ambient-extension Runtime during a coordinated task must
     // first prove its policy. Restricted children cannot prompt before readiness.
     if (!context.executionProfile && toolScheduler.coordinating()) bindRuntimeToolPolicy(nativeParentPolicy,launch);
@@ -1764,7 +1785,9 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
     const browser = await runtimeBrowser.allocate(launch, context.owner, { isolated: Boolean(context.executionProfile) })
       .catch(() => null);
     let adapter;
-    try { adapter = await createSessionRuntime({ context, emit, piBin: effectivePiBin, env: process.env, dataDir: DATA_DIR,
+    try {
+      if (launch.identityKey() !== launchKey) throw new Error('pi_entry_unproven');
+      adapter = await createSessionRuntime({ context, emit, piLaunch: launch, env: process.env, dataDir: DATA_DIR,
       guiPort: () => server.address()?.port, browser, processAdmission, readModelsConfig: providers.readModelsConfig, mutationAdmission, toolScheduler,
       requireToolApproval: () => toolApprovalSettings.requireApproval(),
       parentToolPolicy:nativeParentPolicy,createSubagentToolPolicy,bindToolPolicy:bindRuntimeToolPolicy,probeSubagentModelSelection,
@@ -1902,6 +1925,16 @@ const environmentRoutes = createEnvironmentRoutes({
   setup: environmentSetup,
   install: environmentInstall,
   desktop: desktopEnvironment,
+  pathBusyReason: () => {
+    const busy = piBusyReason();
+    if (busy) return busy;
+    const state = rpc.getState();
+    if (runtimeRegistryRef?.liveCount() || state.piRunning || state.stop?.pending || rpc.maintenanceState() ||
+        ['starting', 'restarting', 'stopping', 'maintenance'].includes(state.state)) {
+      return { code: 'busy-runtime', error: '请先关闭正在使用 Pi 的会话，再更改安装路径。' };
+    }
+    return null;
+  },
   onReady: () => {
     if (rpc.getState().state === 'environment-required') void rpc.start();
   },
@@ -2204,9 +2237,11 @@ const route = createRouter({
    * 悄悄漏过守卫。 */
   rpc: {
     ...rpc,
-    getState: () => ({ ...rpc.getState(), legacyOwner: primaryOwner(), classicRunActive: piActivity.state().runActive }),
+    getState: () => ({ ...rpc.getState(), legacyOwner: primaryOwner(), classicRunActive: piActivity.state().runActive,
+      cloneRevision: classicBranch.revision() }),
+    recoverClone: classicBranch.recover,
     send: (cmd) => {
-      if (['new_session', 'switch_session', 'fork'].includes(cmd.type) && (piActivity.busy() || rpc.stopState()?.pending || cmd.type==='switch_session'&&runtimeRegistry.liveCount())) throw new Error('session_running');
+      if (['new_session', 'switch_session', 'fork', 'clone'].includes(cmd.type) && (piActivity.busy() || rpc.stopState()?.pending || cmd.type==='switch_session'&&runtimeRegistry.liveCount())) throw new Error('session_running');
       /* 编辑事务在飞时不允许任何会改变目标历史、owner 或 bridge 代次的命令。
        * 事务自己的导航 / prompt 走 `rpc.request`，不经过这里。读取、Stop 与
        * 审批应答显式放行；前端 disabled 之外的这层保护同样重要：双击、旧标签页、
@@ -2219,7 +2254,7 @@ const route = createRouter({
       const { __fallbackOwner, ...wire } = cmd;
       const result = wire.type === 'abort' ? primaryNativeParent.stop(()=>rpc.abortAndWait(wire)).then(report=>{
         if(report.parent.status==='rejected')throw report.parent.reason;return report.parent.value;
-      }) : rpc.send(wire);
+      }) : classicBranch.send(wire);
       modelGeneration.noteCommandAccepted(cmd);
       piActivity.noteCommandAccepted(cmd);
       observeClassicSubmission(cmd);

@@ -91,7 +91,7 @@ export async function getJSON(url, headers, { signal } = {}) {
 /** POST / DELETE 一个 JSON 接口。网络层失败同样返回结构化结果，不抛。 */
 export async function sendJSON(url, { method = 'POST', body, contentType, headers, applicationScoped = false, signal } = {}) {
   if (url === '/api/restart' || url === '/api/sessions/switch' || url.includes('/open-session')
-    || (url === '/api/command' && ['abort', 'new_session', 'fork', 'switch_session', 'steer', 'follow_up'].includes(body?.type))) S.cancelFallback?.('user-operation');
+    || (url === '/api/command' && ['abort', 'new_session', 'fork', 'clone', 'switch_session', 'steer', 'follow_up'].includes(body?.type))) S.cancelFallback?.('user-operation');
   const opts = { method };
   if (signal) opts.signal = signal;
   if (contentType) {
@@ -158,11 +158,14 @@ export const stopSubagentConversation = body => sendJSON('/api/subagents/convers
 
 /* ---------- 状态 / 项目 ---------- */
 
-export const fetchStatus = () => getJSON('/api/status');
+export const fetchStatus = signal => getJSON('/api/status', undefined, { signal });
+export const checkClassicClone = (id, revision, source, signal) => sendJSON('/api/command/clone-status', {
+  body: { id, revision }, headers: { 'X-Pi-Gui-Owner': JSON.stringify(source) }, signal,
+});
 let runtimeReadSequence = 0;
-export async function fetchRuntimeSessions() {
+export async function fetchRuntimeSessions({ signal } = {}) {
   const sequence = ++runtimeReadSequence;
-  const snapshot = await getJSON('/api/runtime-sessions');
+  const snapshot = await getJSON('/api/runtime-sessions', undefined, { signal });
   // Local ordering only; never sent to backend or displayed. Resource counts
   // have no backend revision, so views must reject delayed earlier readbacks.
   if (snapshot && typeof snapshot === 'object') Object.defineProperty(snapshot, '_runtimeReadSequence', { value: sequence });
@@ -323,7 +326,7 @@ export const fetchPiUpdate = (force = false) => getJSON('/api/pi-update' + (forc
 
 /** 启动 Pi 更新（写操作）。
  *
- *  body 只认这四个键（后端忽略其余一切，所以这里也**只发**这四个）：
+ *  更新确认只传动作、确认标志、版本和后端签发的 confirmationId。
  *  `action:'update'` / `confirm:true` / 两个 expected 版本号。`__expectedCwd`
  *  是「工作区没在切」的守卫（与 mcp-native 的 staleGuard 同一套）——
  *  点按钮那一刻的 cwd 带上去，切了项目就让后端拒掉，而不是去替换正在换的 runtime。
@@ -348,7 +351,7 @@ export const postPiUpdate = (body) =>
 export const fetchEnvironment = (force = false) =>
   getJSON('/api/environment' + (force ? '?recheck=1' : ''));
 
-/** 用户主动点「重新检查」—— 清缓存后重新探测（只读，不写盘、不联网）。 */
+/** 用户主动点「重新检查」时清缓存并在本地探测，由后端清理已失效的推迟记录。 */
 export const recheckEnvironment = () => sendJSON('/api/environment/recheck', { applicationScoped: true });
 
 /** 启动安装任务。`planId` 是检测时报告给出的计划指纹：环境在确认期间变了，
@@ -371,9 +374,9 @@ export const cancelEnvironmentInstall = (id) =>
 export const setEnvironmentPiPath = (path) =>
   sendJSON('/api/environment/pi-path', { applicationScoped: true, body: { path } });
 
-/** 记下向导已完成（仅必需项就绪时后端才接受），避免下次启动重复弹向导。 */
-export const ackEnvironmentSetup = ({ completed = false, skippedOptional = false } = {}) =>
-  sendJSON('/api/environment/ack', { applicationScoped: true, body: { completed, skippedOptional } });
+/** 推迟独立于完成记录，只有完成向导才要求必需项就绪。 */
+export const ackEnvironmentSetup = ({ completed = false, skippedOptional = false, deferKey } = {}) =>
+  sendJSON('/api/environment/ack', { applicationScoped: true, body: deferKey ? { deferKey } : { completed, skippedOptional } });
 
 export const createProject = (path, name) => sendJSON('/api/projects', { body: { path, name } });
 export const deleteProject = (path) => sendJSON('/api/projects?path=' + encodeURIComponent(path), { method: 'DELETE' });

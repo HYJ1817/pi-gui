@@ -28,8 +28,8 @@ import { projectRuntimeMessageImages } from './message-image-references.js';
 import { captureNativeSessionBaseline, verifyFrozenFileStampSync, MAX_LIVE_DELTA_BYTES } from './runtime-message-images.js';
 import { scrubInternalEnv } from './child-env.js';
 import { safeToolName, usageProjection } from '../public/runtime-timeline.js';
-import { normalizeSelectOptions } from '../public/approval-model.js';
-import { safeFallbackFailure } from '../lib/model-fallback.js';
+import { normalizeSelectOptions } from '../lib/approval-model.js';
+import { classifyGenerationError, safeFallbackFailure } from '../lib/model-fallback.js';
 import { createHtmlRenderBridge } from './html-render-bridge.js';
 import { projectHtmlArtifacts, projectHtmlToolResult } from './html-artifact-projection.js';
 import { htmlArtifactFromToolResult } from '../public/html-artifact-model.js';
@@ -272,8 +272,20 @@ const ID = /^[A-Za-z0-9_.:/#-]{1,160}$/;
 const validWireId = value => typeof value === 'string' && ID.test(value);
 function projectedGenerationResult(result) {
   if (!validWireId(result?.requestId) || !['success', 'failed', 'unknown'].includes(result.outcome)) return null;
-  return { requestId: result.requestId, outcome: result.outcome, hasVisibleOutput: result.hasVisibleOutput === true,
+  return { requestId: result.requestId, outcome: result.outcome,
+    ...(typeof result.hasVisibleOutput === 'boolean' ? { hasVisibleOutput: result.hasVisibleOutput } : {}),
     ...(result.outcome === 'failed' ? { failure: safeFallbackFailure(result.failure) } : {}) };
+}
+
+function compactionFailure(event) {
+  const raw = event.errorMessage || event.error;
+  if (!raw && event.success !== false) return {};
+  const message = typeof raw === 'string' ? raw.replace(/^Compaction failed: /, '') : '';
+  if (message === 'Nothing to compact (session too small)') return { compactionCode: 'too_small' };
+  if (message === 'Already compacted') return { compactionCode: 'already_compacted' };
+  if (message === 'Compaction cancelled') return { aborted: true };
+  const failure = classifyGenerationError({ message, source: 'pi-assistant' });
+  return { errorMessage: '上下文压缩失败', ...(failure.class !== 'unknown' ? { failure } : {}) };
 }
 function projectedMessage(msg) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg) || !MESSAGE_ROLES.has(msg.role)) return null;
@@ -419,10 +431,17 @@ export function projectRuntimeEvent(event, activity = null) {
   }
   if (['compaction_start', 'compaction_end'].includes(event?.type)) {
     const type = event.type, reason = ['manual', 'threshold', 'overflow'].includes(event.reason) ? event.reason : undefined;
-    return { type, reason, bridgeRun: event.bridgeRun, ...(activity ? { activity } : {}),
-      ...(type === 'compaction_end' ? { aborted: event.aborted === true, willRetry: event.willRetry === true,
-        ...(typeof event.success === 'boolean' ? { success: event.success } : {}),
-        ...(event.errorMessage || event.error ? { errorMessage: '上下文压缩失败' } : {}) } : {}) };
+    const out = { type, reason, bridgeRun: event.bridgeRun, ...(activity ? { activity } : {}) };
+    if (type === 'compaction_start') return out;
+    const success = event.success ?? (typeof event.result?.summary === 'string' ? true : undefined);
+    return { ...out, aborted: event.aborted === true, willRetry: event.willRetry === true,
+      ...(typeof success === 'boolean' ? { success } : {}), ...compactionFailure(event) };
+  }
+  if (event?.type === 'response' && event.command === 'compact') {
+    // The native response duplicates the entire summary and extension details.
+    return { type: 'response', command: 'compact', bridgeRun: event.bridgeRun,
+      ...(validWireId(event.id) || Number.isSafeInteger(event.id) ? { id: event.id } : {}),
+      ...(typeof event.success === 'boolean' ? { success: event.success } : {}), ...compactionFailure(event) };
   }
   const out = { ...event };
   /* Older nested envelopes did not pass through the same tool-aware map. */
@@ -449,7 +468,7 @@ export function projectRuntimeEvent(event, activity = null) {
 export async function createSessionRuntime({ context, emit, executionProfile = undefined, subagentLaunch = null,
   withParentStop = null, createSubagentParent = null, parentToolPolicy = null,
   createSubagentToolPolicy = null, bindToolPolicy = null, probeSubagentModelSelection = null, resolveToolCoordination = null,
-  piBin = 'pi', env = process.env, dataDir,
+  piBin = 'pi', piLaunch = null, env = process.env, dataDir,
   guiPort = () => null, browser = null, processAdmission = () => true, readModelsConfig = () => null,
   sessionDir = null, extraArgs = [], supervisorFactory = createPiSupervisor, createChanges = null, mutationAdmission = null, toolScheduler = null, candidateAudit = null,
   captureProviderLaunch = null, htmlArtifactStore = null, htmlPublication = null, previewHtml = null, prepareHtml = null, logEvent = null,
@@ -465,7 +484,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     if (['PI_PROVIDER','PI_MODEL','PI_THINKING','PI_NO_SESSION'].includes(key.toUpperCase())) delete runtimeEnv[key];
   }
   const runtime = createRuntime({ initialCwd: context.cwd });
-  const launch = createPiLaunch({ piBin, env: runtimeEnv, getCwd: () => context.cwd });
+  const launch = piLaunch ?? createPiLaunch({ piBin, env: runtimeEnv, getCwd: () => context.cwd });
   const entry = launch.cliEntry();
   if (!entry?.ok || entry.kind !== 'node' || !fs.statSync(entry.entryPath).isFile()) throw fail('pi_entry_unproven');
   // SEA is not a Node script runner. Resolve the same Node executable the npm
@@ -643,17 +662,23 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       if (current()) emit(projectRuntimeEvent(event));
     }
   }
-  rpc = createRpcBridge({ runtime, launch: { ...launch, bin: node }, piBin: node, isWin: false,
+  // Supervisor 直接托管 Node。入口和扩展均属于构造时的安装，重启时仍须核对。
+  const supervisedLaunch = {
+    bin: node,
+    identityKey: () => launch.identityKey() === entry.identityKey ? entry.identityKey : null,
+    launcher(args) {
+      spawnedLaunchKey = sinceProbeCacheKey(launch, node, entry);
+      return { command: node, spawnArgs: [...entry.baseArgs, ...args], shell: false };
+    },
+  };
+  rpc = createRpcBridge({ runtime, launch: supervisedLaunch, isWin: false,
     autoRestart: false,
     env: { ...runtimeEnv, ELECTRON_RUN_AS_NODE: '1', PI_NO_CONTINUE: '1' }, projectLaunch: launchOptions,
     browserLaunch: runtimeBrowser && { ...runtimeBrowser, prepare: () => runtimeBrowser.prepare(context.getOwner?.()) },
     processLaunch: restricted ? null : managed,
     sessionChangeLaunch: restricted ? null : changes, toolLaunch, planLaunch: planBridge,
     editLaunch, htmlLaunch: htmlBridge, subagentLaunch: restricted ? null : subagentLaunch || nativeParent,
-    spawnProcess: (_command, args, opts) => {
-      spawnedLaunchKey = sinceProbeCacheKey(launch, node, entry);
-      return supervisor.spawnProcess(node, [...entry.baseArgs, ...args], { ...opts, shell: false });
-    },
+    spawnProcess: supervisor.spawnProcess,
     killProcessTree: supervisor.killProcessTree,
     captureProviderLaunch: captureProviderLaunch && (scope => captureProviderLaunch(scope, launch, entry)),
     publish(event) {
@@ -705,8 +730,11 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
         void publishReadyAfterPreferences(native).catch(() => {});
         return;
       }
-      emit(projectRuntimeEvent(generation.observe(sanitizeModelEvent(native,
-        event.type === 'response' && ['get_state', 'get_available_models', 'set_model', 'cycle_model'].includes(event.command) ? readModelsConfig() : null)), executionTools.observe(event)));
+      // Compaction has its own allowlist. Its two no-op reasons would otherwise
+      // be lost to generic normalization of the assistant's errorMessage.
+      const observed = native.type === 'compaction_end' ? native : generation.observe(sanitizeModelEvent(native,
+        event.type === 'response' && ['get_state', 'get_available_models', 'set_model', 'cycle_model'].includes(event.command) ? readModelsConfig() : null));
+      emit(projectRuntimeEvent(observed, executionTools.observe(event)));
     },
   });
   function parentStop(cmd = {}) {
@@ -914,11 +942,12 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       }
       return rpc.request({ type: 'get_entries', since }, { timeoutMs: 3000, strict: true, maxResponseBytes });
     },
-    getState: rpc.getState, request: async cmd => {
+    confirmCompactionStop: rpc.confirmCompactionStop, retireCompaction: rpc.retireCompaction,
+    getState: rpc.getState, request: async (cmd, options) => {
       if (disposed || !context.isCurrent()) throw fail('stale_runtime');
       if (cmd?.type === 'abort') return parentStop(cmd);
       assertTaskCommand(cmd);
-      const result = await rpc.request(cmd);
+      const result = await rpc.request(cmd, options);
       if (disposed || !context.isCurrent()) throw fail('stale_runtime');
       if (!result) throw fail('pi_request_unconfirmed');
       // Private RPC requests encode native failure as __error. Never turn that

@@ -157,7 +157,8 @@ export function verificationItems(report) {
       required: true,
       ok: Boolean(pi.rpc && pi.rpc.state === 'ready'),
       value: pi.rpc && pi.rpc.state === 'ready' ? '正常' : '未通过',
-      detail: pi.rpc && Number.isInteger(pi.rpc.ms) ? `${pi.rpc.ms} ms` : '',
+      detail: pi.rpc?.code === 'unsupported-no-mcp' ? pi.detail
+        : Number.isInteger(pi.rpc?.ms) ? `${pi.rpc.ms} ms` : '',
     },
     {
       id: 'git',
@@ -174,7 +175,17 @@ export function verificationItems(report) {
 export function shouldAutoOpen(report) {
   if (!report) return false;
   if (report.install && report.install.busy) return true;
-  return !report.requiredReady;
+  return !report.requiredReady && report.setup?.deferred !== true;
+}
+
+/** 推迟只针对当前必需项。略过可选组件、检查时间和路径等随请求变化的信息。 */
+export function deferredSetupKey(report) {
+  if (!report || report.requiredReady || report.install?.busy) return null;
+  const { node = {}, pi = {} } = report.components || {};
+  return JSON.stringify([
+    node.status, node.version, node.source, pi.status, pi.version, pi.source,
+    pi.rpc?.state, pi.rpc?.code, Boolean(report.install?.interrupted),
+  ]);
 }
 
 /** 后端报告的组件 → 一行摘要（测试与设置页共用）。 */

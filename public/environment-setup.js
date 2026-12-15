@@ -1,7 +1,7 @@
 /* 首次启动环境向导 —— 检查 → 确认 → 安装 → 验证。
  *
  * 它只消费两个后端真相：
- *   - `GET /api/environment` 的检测报告（只读，含脱敏路径）；
+ *   - `GET /api/environment` 的检测报告（含脱敏路径和推迟状态）；
  *   - SSE `environment_job` / `GET /api/environment/job` 的安装任务。
  *
  * 前端**不执行任何系统命令**，也不拼安装参数：按钮只送组件 id 与后端给的
@@ -24,10 +24,39 @@ import {
   cancelEnvironmentInstall, setEnvironmentPiPath, ackEnvironmentSetup,
 } from './api.js';
 import {
-  ENV_PHASES, defaultSelection, formatBytes, isJobActive, isJobTerminal,
+  ENV_PHASES, defaultSelection, deferredSetupKey, formatBytes, isJobActive, isJobTerminal,
   jobPercent, kindLabel, nextPhaseAfterJob, phaseLabel, selectableComponents, selectionError,
   shouldAutoOpen, statusLabel, verificationItems,
 } from './environment-setup-model.js';
+
+const DEFERRED_SETUP = 'pi-gui:environment-deferred:v1';
+let pendingReport = null;
+
+// The latest detection owns the badge even when the user has closed the
+// wizard. A new request (including a reopen) supersedes its predecessor.
+function beginReport() {
+  pendingReport = Symbol('environment-report');
+  return pendingReport;
+}
+
+function acceptReport(request, result) {
+  if (pendingReport !== request) return false;
+  pendingReport = null;
+  if (result?.environment) applyReport(result.environment);
+  return true;
+}
+
+function readDeferral() {
+  try { return window.sessionStorage.getItem(DEFERRED_SETUP); } catch { return null; }
+}
+
+function setDeferral(key) {
+  state.deferred = key;
+  try {
+    if (key) window.sessionStorage.setItem(DEFERRED_SETUP, key);
+    else window.sessionStorage.removeItem(DEFERRED_SETUP);
+  } catch { /* 存储被禁用时仍记住当前页面上的选择。 */ }
+}
 
 const state = {
   report: null,
@@ -39,7 +68,7 @@ const state = {
   skippedOptional: false,
   verifying: false,
   fromSettings: false,
-  dismissed: false,
+  deferred: readDeferral(),
   openedOnce: false,
   pollTimer: null,
   handledJob: null,
@@ -95,6 +124,7 @@ function syncBadge(requiredReady) {
 
 function applyReport(report) {
   if (!report || typeof report !== 'object') return;
+  if (state.deferred && (report.setup?.deferKey || state.deferred !== deferredSetupKey(report))) setDeferral(null);
   state.report = report;
   if (!state.job && report.install && report.install.job) state.job = report.install.job;
   if (report.install && report.install.busy && report.install.job) state.job = report.install.job;
@@ -114,6 +144,8 @@ function setBusyCard(busy) {
 }
 
 function clearModal() {
+  // 关闭时仍接收当前复检的报告和提示点。若先重开，丢弃检查前的报告并发起新请求。
+  if (pendingReport) state.report = null;
   stopPolling();
   state.root = null;
   state.body = null;
@@ -150,7 +182,6 @@ function openWizard({ fromSettings = false, job = null } = {}) {
   }, () => {
     clearModal();
     if (!state.report || !state.report.requiredReady) {
-      state.dismissed = true;
       if (!fromSettings) toast('可以随时在 设置 → 环境与依赖 中继续。', 'info');
     }
   }, {
@@ -172,6 +203,23 @@ function openWizard({ fromSettings = false, job = null } = {}) {
 
 function handleModalCancel() {
   if ([ENV_PHASES.INSTALLING, ENV_PHASES.VERIFYING].includes(state.phase)) return;
+  closeModal();
+}
+
+async function deferSetup(event) {
+  const report = state.report;
+  const deferKey = report?.setup?.deferKey;
+  if (!deferKey) {
+    setDeferral(deferredSetupKey(report));
+    closeModal();
+    return;
+  }
+  const button = event.currentTarget;
+  button.disabled = true;
+  const result = await ackEnvironmentSetup({ deferKey });
+  if (!button.isConnected || report !== state.report) return;
+  if (result?.code === 'environment-changed') return refreshReport({ force: true });
+  if (!result?.ok) toast('未能保存推迟设置的选择，下次启动时可能再次提示。', 'warn');
   closeModal();
 }
 
@@ -226,10 +274,15 @@ function setPhase(phase) {
 
 function render() {
   if (!state.body || !state.footer) return;
+  // 重绘会移除当前控件。先把焦点交还弹层，让 Tab 继续在向导内导航。
+  if (state.root.contains(document.activeElement)) modalCard()?.focus({ preventScroll: true });
   updateSteps();
   state.body.replaceChildren();
   state.footer.replaceChildren();
   setBusyCard([ENV_PHASES.INSTALLING, ENV_PHASES.VERIFYING].includes(state.phase));
+  if (state.report?.setup?.deferralClearFailed && [ENV_PHASES.CHECK, ENV_PHASES.VERIFIED].includes(state.phase)) {
+    state.body.append(errorBox('未能清除上次推迟设置的记录。请确认数据目录可写后重新检查。'));
+  }
   if (state.phase === ENV_PHASES.CHECKING) renderChecking();
   else if (state.phase === ENV_PHASES.CHECK) renderCheck();
   else if (state.phase === ENV_PHASES.CONFIRM) renderConfirm();
@@ -324,7 +377,7 @@ function renderCheck() {
   }
   state.footer.append(secondaryButton('重新检查', () => refreshReport({ force: true })));
   if (!state.fromSettings) {
-    state.footer.append(textButton('稍后设置', () => closeModal()));
+    state.footer.append(textButton('稍后设置', deferSetup));
   }
 }
 
@@ -378,11 +431,11 @@ function appendManualPi(report) {
       const value = input.value.trim();
       if (!desktop && !value) return;
       submit.disabled = true;
+      const request = beginReport();
       const result = desktop ? await desktop.choosePi().catch(() => ({})) : await setEnvironmentPiPath(value);
       submit.disabled = false;
-      if (result.cancelled) return;
+      if (!acceptReport(request, result) || !state.root || result.cancelled) return;
       if (result.ok) {
-        applyReport(result.environment);
         state.notice = '已更新 Pi 路径。';
         setPhase(ENV_PHASES.CHECK);
       } else {
@@ -395,10 +448,10 @@ function appendManualPi(report) {
     details.append(form);
     if (report.setup && report.setup.piBinOverride) {
       details.append(textButton('清除手动指定', async () => {
+        const request = beginReport();
         const result = desktop ? await desktop.clearPi().catch(() => ({})) : await setEnvironmentPiPath(null);
-        if (result.cancelled) return;
+        if (!acceptReport(request, result) || !state.root || result.cancelled) return;
         if (result.ok) {
-          applyReport(result.environment);
           state.notice = '已清除手动指定的 Pi 路径。';
           setPhase(ENV_PHASES.CHECK);
         } else {
@@ -592,7 +645,7 @@ function renderError() {
   }));
   state.footer.append(secondaryButton('重新检查', () => { state.error = null; refreshReport({ force: true }); }));
   state.footer.append(textButton('打开日志与诊断', openDiagnosticsFromWizard));
-  if (!state.fromSettings) state.footer.append(textButton('稍后设置', () => closeModal()));
+  if (!state.fromSettings) state.footer.append(textButton('稍后设置', deferSetup));
 }
 
 function noticeBox(text) {
@@ -630,20 +683,21 @@ function openDiagnosticsFromWizard() {
 /* ---------- 动作 ---------- */
 
 async function refreshReport({ force = false, verifying = false } = {}) {
+  const request = beginReport();
   state.error = null;
   state.verifying = Boolean(verifying);
   state.phase = verifying ? ENV_PHASES.VERIFYING : (state.report ? ENV_PHASES.CHECK : ENV_PHASES.CHECKING);
   render();
   const result = force ? await recheckEnvironment() : await fetchEnvironment();
+  if (!acceptReport(request, result)) return;
+  state.verifying = false;
+  if (!state.root) return;
   if (!result || result.ok === false || !result.environment) {
-    state.verifying = false;
     state.error = result?.error || '无法读取环境状态，请重试。';
     state.phase = ENV_PHASES.ERROR;
     render();
     return;
   }
-  applyReport(result.environment);
-  state.verifying = false;
   const job = state.job || (result.environment.install && result.environment.install.job);
   if (job && isJobActive(job)) {
     state.job = job;
@@ -679,15 +733,15 @@ async function startInstall() {
 
   // Web consent records this explicit UI action. Desktop uses the native bridge.
   const desktop = window.piGuiDesktop?.environmentSetup;
+  const request = beginReport();
   let result;
   try {
     result = desktop
       ? await desktop.install(report.plan.planId, ids)
       : await startEnvironmentInstall({ planId: report.plan.planId, components: ids, consent: true });
   } catch { /* Bridge unavailable. Use the same inline error as a failed start. */ }
-  if (result?.cancelled) return;
+  if (!acceptReport(request, result) || result?.cancelled || !state.root) return;
   if (!result || result.ok !== true) {
-    if (result && result.environment) applyReport(result.environment);
     if (result && result.code === 'stale-plan') {
       state.notice = '环境在确认期间发生了变化，已经重新检查。';
       await refreshReport({ force: true });
@@ -767,8 +821,15 @@ function onJob(job) {
 
 async function finish() {
   if (!state.report || !state.report.requiredReady) return;
+  const request = beginReport();
   const result = await ackEnvironmentSetup({ completed: true, skippedOptional: state.skippedOptional });
-  if (result && result.environment) applyReport(result.environment);
+  if (!acceptReport(request, result) || !state.root) return;
+  if (result?.code === 'environment-changed') return refreshReport({ force: true });
+  if (result?.environment?.requiredReady === false) {
+    state.notice = '环境已变化，请检查当前缺失的必需项。';
+    setPhase(ENV_PHASES.CHECK);
+    return;
+  }
   closeModal();
   if (!result || result.ok !== true) toast('环境已就绪，但向导状态没有保存；下次启动会再次检查。', 'warn');
   else toast('环境已就绪。', 'info');
@@ -789,21 +850,29 @@ export function observeEnvironmentEvent(evt) {
 
 export async function initEnvironmentSetup() {
   document.addEventListener('pi-gui:open-environment', () => openEnvironmentSettings());
+  const request = beginReport();
   const result = await fetchEnvironment();
+  if (!acceptReport(request, result)) return;
   if (!result || result.ok === false || !result.environment) return;
-  applyReport(result.environment);
   if (result.environment.install && result.environment.install.busy && result.environment.install.job) {
     state.job = result.environment.install.job;
     state.phase = ENV_PHASES.INSTALLING;
     openWizard({ job: state.job });
     return;
   }
-  if (result.environment.firstRun && result.environment.requiredReady) {
-    // 环境本来就齐：静默记一次完成，不弹向导。
-    void ackEnvironmentSetup({ completed: true }).then((ack) => {
-      if (ack && ack.environment) applyReport(ack.environment);
-    }).catch(() => {});
+  if (result.environment.requiredReady && result.environment.setup?.deferralClearFailed) {
+    toast('未能清除上次推迟设置的记录。请在设置中重新检查环境。', 'warn');
     return;
   }
-  if (shouldAutoOpen(result.environment) && !state.dismissed) openWizard();
+  if (result.environment.requiredReady && (result.environment.firstRun || result.environment.setup?.hasDeferral)) {
+    // 首次就绪时确认完成。兼容仍需通过 ack 清除推迟的旧服务。
+    const confirmation = beginReport();
+    void ackEnvironmentSetup({ completed: true }).then((ack) => {
+      if (!acceptReport(confirmation, ack) || !ack?.environment) return;
+      if (state.root && state.phase === ENV_PHASES.CHECK) render();
+      else if (!state.openedOnce && shouldAutoOpen(ack.environment) && !state.deferred) openWizard();
+    }).catch(() => acceptReport(confirmation));
+    return;
+  }
+  if (shouldAutoOpen(result.environment) && !state.deferred) openWizard();
 }

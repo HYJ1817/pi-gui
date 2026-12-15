@@ -18,8 +18,8 @@ export function normalizeCommand(item) {
   }
   return {
     id: item.id,
-    title: item.title || item.id,
-    group: item.group || '通用',
+    get title() { return typeof item.title === 'function' ? item.title() : item.title || item.id; },
+    get group() { return typeof item.group === 'function' ? item.group() : item.group || '通用'; },
     keywords: typeof item.keywords === 'string' ? item.keywords : '',
     hint: typeof item.hint === 'string' ? item.hint : '',
     // 有 shortcutId 时提示由快捷键注册表实时解析（禁用显示「未绑定」），
