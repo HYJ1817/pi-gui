@@ -52,6 +52,7 @@ import { samePath } from './lib/git-worktree.js';
 import { createProjectConfig, createProjectConfigScope } from './server/project-config.js';
 import { createSpecs } from './server/specs.js';
 import { createFiles } from './server/files.js';
+import { createFileEditor } from './server/file-editor.js';
 import { createExternalGrants, projectExternalGrantError } from './server/external-grants.js';
 import { createTerminal } from './server/terminal.js';
 import { createProviders } from './server/providers.js';
@@ -155,6 +156,7 @@ import { createApprovalProbe } from './server/approval-probe.js';
 import { createSessions } from './server/sessions.js';
 import { createSessionSearch, createRuntimeSearchCandidates } from './server/session-search.js';
 import { createSessionTitleStore } from './server/session-title-store.js';
+import { createToolApprovalSettings } from './server/tool-approval-settings.js';
 import { createSessionTitleSdk } from './server/session-title-sdk.js';
 import { createSessionTitles } from './server/session-titles.js';
 import { createPiCompat } from './server/pi-compat.js';
@@ -255,6 +257,7 @@ const DATA_DIR = resolveDataDir({
     } catch {}
   },
 });
+const toolApprovalSettings = createToolApprovalSettings({ dataDir: DATA_DIR });
 
 /* 首次环境安装的持久状态与受管运行时目录。
  *
@@ -623,7 +626,7 @@ const primaryToolGuard = createSessionToolBridge({scheduler:toolScheduler,launch
   isCurrent:primaryToolCurrent,
   canRevalidate:(previous,witness) => primaryToolAdvance(previous,witness) && primaryToolCurrent(witness),
   isInitializing:(previous,witness) => primaryToolAdvance(previous,witness) && primaryToolCurrent(witness,true) && rpc.providerSessionPending(),
-  onEvent:publishClassicExecution});
+  onEvent:publishClassicExecution,requireToolApproval:toolApprovalSettings.requireApproval});
 const primaryNativeParent = createSubagentParent({launch:piLaunch,kind:'classic',
   capture:sessionId=>{const state=rpc.getState(),sessionEpoch=rpc.providerSessionEpoch();return {owner:primaryToolOwner(sessionEpoch),sessionId,
     cwd:runtime.getCurrentCwd(),sessionEpoch,bridgeInstance:state.bridgeInstance,bridgeRun:state.bridgeRun,pid:state.pid};},
@@ -984,11 +987,35 @@ const externalGrants = desktopEnvironment
       },
     })
   : null;
+const fileEditor = createFileEditor({
+  protectedRoots: [uploads.uploadDir, DATA_DIR, path.dirname(MODELS_JSON)],
+  withScope: async (req, workspace, action) => {
+    const conversationId = req.headers?.['x-pi-gui-conversation'];
+    if (typeof conversationId === 'string' && conversationId) {
+      const identity = runtimeRegistryRef?.workspaceIdentityOf?.(conversationId);
+      if (!identity) throw Object.assign(Error(), { code: 'unknown_conversation' });
+      return withWorkspaceIdentity(identity, async current => {
+        if (!samePath(current.cwd, workspace.root)) throw Object.assign(Error(), { code: 'workspace_changed' });
+        const target = runtimeRegistryRef?.historyTarget?.(conversationId);
+        if (target?.restricted) throw Object.assign(Error(), { code: 'edit_forbidden' });
+        if (candidateRunsRef?.busy?.()) throw Object.assign(Error(), { code: 'tool_coordination_active' });
+        const release = externalMutationAdmission.enterWriter(current.cwd);
+        try { return await action(); } finally { release(); }
+      });
+    }
+    const current = runtime.getCurrentCwd();
+    if (!current || !samePath(current, workspace.root)) throw Object.assign(Error(), { code: 'workspace_changed' });
+    if (candidateRunsRef?.busy?.()) throw Object.assign(Error(), { code: 'tool_coordination_active' });
+    const release = externalMutationAdmission.enterWriter(current);
+    try { return await action(); } finally { release(); }
+  },
+});
 const files = createFiles({
   scopeForRequest: workspaceScopeForRequest,
   protectedRoots: [uploads.uploadDir],
   grants: externalGrants,
   mainOwnedPersistence: Boolean(desktopEnvironment),
+  editor: fileEditor,
   publish: event => sse.publish(event),
 });
 /* The desktop build has a token (auth.isDevMode is false), so the terminal is
@@ -1739,6 +1766,7 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
     let adapter;
     try { adapter = await createSessionRuntime({ context, emit, piBin: effectivePiBin, env: process.env, dataDir: DATA_DIR,
       guiPort: () => server.address()?.port, browser, processAdmission, readModelsConfig: providers.readModelsConfig, mutationAdmission, toolScheduler,
+      requireToolApproval: () => toolApprovalSettings.requireApproval(),
       parentToolPolicy:nativeParentPolicy,createSubagentToolPolicy,bindToolPolicy:bindRuntimeToolPolicy,probeSubagentModelSelection,
       resolveToolCoordination: context.executionProfile
         ? ()=>nativeConversationsRef?.toolOptions(context.executionProfile.taskId,context.getOwner())
@@ -2103,6 +2131,7 @@ const messageEditRoutes = createMessageEditRoutes({
   isolateForRecovery: isolateClassicEdit,
 });
 const route = createRouter({
+  toolApprovalSettings,
   systemStorage: createSystemStorage({ dataDir: DATA_DIR, piAgentDir: path.dirname(MODELS_JSON), env: process.env,
     executionMode: process.env.PI_GUI_DESKTOP === '1' ? 'electron' : runningInSea ? 'portable-sea' : 'source-web',
     artifactStats: () => htmlArtifactStore.stats() }),

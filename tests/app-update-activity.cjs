@@ -5,7 +5,8 @@ const tick=()=>new Promise(r=>setImmediate(r));
 test('classic bridge tracks pending approvals, commands and RPC before update',async()=>{
   const {createRpcBridge}=await import('../server/rpc-bridge.js'),{createRuntime}=await import('../server/runtime.js');
   const runtime=createRuntime({initialCwd:os.tmpdir()});const child=new EventEmitter();child.stdin=new PassThrough();child.stdout=new PassThrough();child.stderr=new PassThrough();child.kill=()=>{};
-  const rpc=createRpcBridge({runtime,publish:()=>{},piBin:'fake',isWin:false,env:{},autoRestart:false,spawnProcess:()=>child});
+  const events=[];
+  const rpc=createRpcBridge({runtime,publish:event=>events.push(event),piBin:'fake',isWin:false,env:{},autoRestart:false,spawnProcess:()=>child});
   rpc.start();child.emit('spawn');await tick();
   const emit=event=>child.stdout.write(JSON.stringify(event)+'\n');
   // Finish any readiness probes, using the real wire shape.
@@ -14,6 +15,23 @@ test('classic bridge tracks pending approvals, commands and RPC before update',a
   await tick();
   emit({type:'extension_ui_request',method:'confirm',id:'approval-1',title:'fixture'});assert.equal(rpc.updateBusy(),true);
   rpc.send({type:'extension_ui_response',id:'approval-1',confirmed:false});assert.equal(rpc.updateBusy(),false);
+  emit({type:'extension_ui_request',method:'confirm',id:'approval-timeout',title:'fixture',timeout:35});
+  await new Promise(resolve=>setTimeout(resolve,70));
+  assert.throws(()=>rpc.send({type:'extension_ui_response',id:'approval-timeout',confirmed:true}),error=>error.code==='stale_approval');
+  assert.equal((child.stdin.read()?.toString()||'').includes('approval-timeout'),false,'an expired approval response never reaches Pi stdin');
+  assert.equal(rpc.updateBusy(),false,'an expired approval no longer blocks Runtime updates');
+  const reused = { type: 'extension_ui_request', method: 'confirm', id: 'approval-timeout', title: 'next', timeout: 10000 };
+  const oldDeadline = events.find(event => event.type === 'extension_ui_expired' && event.id === reused.id).approvalDeadline;
+  emit(reused);
+  const newDeadline = events.findLast(event => event.type === 'extension_ui_request' && event.id === reused.id).approvalDeadline;
+  const decision = { type: 'extension_ui_response', id: reused.id, cancelled: true };
+  assert.throws(() => rpc.send({ ...decision, approvalDeadline: oldDeadline }), error => error.code === 'stale_approval');
+  assert.throws(() => rpc.send(decision), error => error.code === 'stale_approval');
+  assert.equal(rpc.updateBusy(), true);
+  assert.equal(child.stdin.read(), null);
+  rpc.send({ ...decision, approvalDeadline: newDeadline });
+  assert.deepEqual(JSON.parse(child.stdin.read().toString()), decision, 'the internal deadline never enters Pi stdin');
+  assert.equal(rpc.updateBusy(), false);
   rpc.send({type:'set_session_name',id:'command-1',name:'fixture'});assert.equal(rpc.updateBusy(),true);
   emit({type:'response',id:'command-1',command:'set_session_name',success:true});await tick();assert.equal(rpc.updateBusy(),false);
   const request=rpc.request({type:'get_state'});assert.equal(rpc.updateBusy(),true);

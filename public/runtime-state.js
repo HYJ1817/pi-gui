@@ -14,6 +14,22 @@ import { observeRuntimeExecution, retireRuntimeExecution, runtimeExecutionFallba
 
 export const runtimeStore = createRuntimeStore();
 
+/* SSE 传输不是 Runtime 会话生命周期。连接短暂中断时，后端可能仍在执行，
+ * 所以 Runtime 视图必须把发送与停止锁住，并明确显示“状态未知”。这份状态
+ * 由 app.js 的 EventSource 生命周期更新，视图只读并订阅同一个广播。 */
+const runtimeTransport = { online: true, recovering: false, epoch: 0 };
+export function getRuntimeTransport() { return { ...runtimeTransport }; }
+export function setRuntimeTransport({ online, recovering } = {}) {
+  const nextOnline = online !== false;
+  const nextRecovering = recovering === true;
+  if (runtimeTransport.online === nextOnline && runtimeTransport.recovering === nextRecovering) return false;
+  runtimeTransport.online = nextOnline;
+  runtimeTransport.recovering = nextRecovering;
+  runtimeTransport.epoch++;
+  broadcast({ type: 'runtime_transport', online: nextOnline, recovering: nextRecovering, epoch: runtimeTransport.epoch });
+  return true;
+}
+
 /* 变化广播放在**这里**（store 旁边），而不是某个视图模块里：
  * 侧栏与独立会话面板都是同一份 store 的视图，谁都不该依赖对方。
  * 谁 apply 谁广播一次，视图只订阅、不自己 apply（各自 apply 会把
@@ -24,20 +40,25 @@ const lifecycleListeners = new Set();
 export function onRuntimeLifecycle(fn) { lifecycleListeners.add(fn); return () => lifecycleListeners.delete(fn); }
 export function setRuntimeStoreRejectObserver(fn) { runtimeStore.setRejectObserver(fn); }
 function broadcast(frame) { for (const fn of [...listeners]) fn(frame); }
+runtimeStore.setApprovalExpiredObserver(({ owner, id, approvalDeadline }) => {
+  broadcast({ type: 'runtime_approval_expired', owner, id, approvalDeadline });
+});
 // 共享待提交状态，防止中央/弹窗同时提交同一审批。后端仍是权限校验的唯一裁决者。
 export async function respondToRuntimeApproval(owner, approval, send) {
-  if (!runtimeStore.beginApproval(owner, approval)) return null;
+  if (!runtimeStore.beginApproval(owner, approval)) { broadcast(); return null; }
   broadcast();
   let result;
   try { result = await send(); return result; }
   finally { runtimeStore.finishApproval(owner, approval, result?.ok === true); broadcast(); }
 }
 export function seedRuntimeSnapshot(snapshot) {
-  if (!runtimeStore.seed(snapshot)) return;
+  const accepted = runtimeStore.seed(snapshot);
+  if (!accepted) return false;
   try {
     for (const item of snapshot.items || []) seedRuntimeExecution(runtimeStore.get(item.conversationId)?.item);
   } catch { /* The shadow projection cannot gate the existing store. */ }
   broadcast();
+  return true;
 }
 export function refreshRuntimeViews() { broadcast(); }
 

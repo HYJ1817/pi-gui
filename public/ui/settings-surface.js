@@ -3,6 +3,7 @@ import { iconMarkup } from './icons.js';
  * each detail has its own card and disposal, separate from the global modal. */
 import { $ } from '../state.js';
 import { openWorkSurface, showChat, workspaceView } from './workspace-surface.js';
+import { registerUiText } from '../ui-language.js';
 
 /* 保留历史目的地的归属解析，不保留隐藏导航按钮或第二份页面。
  * 组合根仍负责选择正确的 builder；alias 本身不创建页面或后台服务。 */
@@ -66,15 +67,20 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
 
   function open() {
     if (sidebar.hidden) $('btnSidebarExpand').click();
-    openWorkSurface('settings', host => {
+    openWorkSurface('settings', (host, life) => {
       host.classList.add('settings-surface');
+      const disposers = [];
+      const register = (node, chinese, english) => {
+        if (node) disposers.push(registerUiText(node, chinese, english));
+        return node;
+      };
 
       const head = document.createElement('div');
       head.className = 'settings-surface-head';
-      const heading = document.createElement('h2'); heading.textContent = '设置';
+      const heading = document.createElement('h2'); register(heading, '设置', 'Settings');
       const description = document.createElement('p');
       description.className = 'settings-description';
-      description.textContent = '管理工作区、AI 模型与应用偏好。';
+      register(description, '管理工作区、AI 模型与应用偏好。', 'Manage workspace, AI model, and app preferences.');
       head.append(heading, description);
       host.append(head);
 
@@ -83,21 +89,26 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
 
       for (const section of menu.querySelectorAll('section')) {
         const group = document.createElement('section'); group.className = 'settings-section ds-settings-card';
-        const title = document.createElement('h3'); title.textContent = section.querySelector('h3').textContent;
+        const title = document.createElement('h3');
+        const sourceTitle = section.querySelector('h3');
+        register(title, sourceTitle?.dataset.uiZh || sourceTitle?.textContent || '设置', sourceTitle?.dataset.uiEn || sourceTitle?.textContent || 'Settings');
         group.append(title);
         for (const target of section.querySelectorAll('button')) {
           const button = document.createElement('button');
           button.type = 'button';
           button.className = 'settings-overview-item';
-          const label = target.querySelector('span')?.textContent || target.childNodes[0]?.textContent || target.textContent;
+          const labelNode = target.querySelector('[data-ui-zh][data-ui-en]') || target.querySelector('span');
+          const label = labelNode?.textContent || target.childNodes[0]?.textContent || target.textContent;
           const svg = target.querySelector('svg')?.outerHTML || '';
-          button.innerHTML = `<div class="settings-overview-item-lead"><span class="settings-overview-item-icon">${svg}</span><span class="settings-overview-item-label">${label}</span></div>${iconMarkup('chevronRight').replace('<svg ', '<svg class="settings-overview-item-arrow" ')}`;
+          button.innerHTML = `<div class="settings-overview-item-lead"><span class="settings-overview-item-icon">${svg}</span><span class="settings-overview-item-label"></span></div>${iconMarkup('chevronRight').replace('<svg ', '<svg class="settings-overview-item-arrow" ')}`;
+          register(button.querySelector('.settings-overview-item-label'), labelNode?.dataset.uiZh || label, labelNode?.dataset.uiEn || label);
           button.onclick = () => { target.focus(); target.click(); };
           group.append(button);
         }
         grid.append(group);
       }
       host.append(grid);
+      life.onDispose(() => disposers.splice(0).forEach(dispose => dispose()));
     });
     sync();
     const search = $('settingsSearchInput');

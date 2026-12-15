@@ -41,13 +41,30 @@ export const APPROVAL_STATUSES = Object.freeze(['pending', 'allowed', 'denied', 
 const TITLE_MAX = 200;
 const MESSAGE_MAX = 600;
 const OPTION_MAX = 80;
-const OPTION_COUNT_MAX = 20;
+const OPTION_COUNT_MAX = 100;
+const OPTION_VALUE_MAX = 4096;
+const OPTION_TOTAL_MAX_BYTES = 256 * 1024;
 const VALUE_MAX = 2000;
+
+export { OPTION_COUNT_MAX, OPTION_VALUE_MAX, OPTION_TOTAL_MAX_BYTES };
 
 /** 单行化 + 截断。控制字符一律去掉：它们是终端/日志注入面，不是内容。 */
 function line(v, max) {
   if (typeof v !== 'string') return '';
   return v.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+function utf8Bytes(value) {
+  if (typeof TextEncoder === 'function') return new TextEncoder().encode(value).byteLength;
+  /* Keep a conservative fallback for the small offline harnesses that omit
+   * TextEncoder. `for…of` combines surrogate pairs and counts lone surrogates
+   * as their UTF-8 replacement byte sequence without throwing on input. */
+  let bytes = 0;
+  for (const char of value) {
+    const codePoint = char.codePointAt(0);
+    bytes += codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
+  }
+  return bytes;
 }
 
 /** 多行文本：保留换行，但去控制字符、限长。扩展给的 message 是给人读的正文。 */
@@ -56,18 +73,59 @@ function block(v, max) {
   return v.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').slice(0, max);
 }
 
-/** 只保留字符串选项，去重、限量、限长。非字符串一律丢掉（不 JSON.stringify）。 */
-function options(v) {
-  if (!Array.isArray(v)) return [];
-  const out = [];
+/**
+ * 只保留字符串选项，限量、限值大小、限显示长度。`optionValues` 保留原始协议值，
+ * 因为 Pi 1.10 会用 response.value 与原选项精确匹配。显示 label 单独截断并消除碰撞，
+ * 不能因为展示处理丢掉对应的合法值。
+ */
+function disambiguatedLabel(value, initial, used) {
+  if (!line(value, OPTION_MAX)) {
+    const blank = `（空白值${value.length ? `，${Array.from(value).length} 字符` : ''}）`;
+    if (!used.has(blank)) return blank;
+    for (let ordinal = 2; ; ordinal += 1) {
+      const suffix = ` [${ordinal}]`;
+      const numbered = `${blank.slice(0, OPTION_MAX - suffix.length)}${suffix}`;
+      if (!used.has(numbered)) return numbered;
+    }
+  }
+  if (!used.has(initial)) return initial;
+  const tail = line(value.slice(-24), 24);
+  const headLimit = Math.max(1, OPTION_MAX - tail.length - 3);
+  const head = line(value.slice(0, headLimit), headLimit);
+  const candidate = `${head} … ${tail}`.slice(0, OPTION_MAX);
+  if (!used.has(candidate)) return candidate;
+  for (let ordinal = 2; ; ordinal += 1) {
+    const suffix = ` [${ordinal}]`;
+    const numbered = `${line(value, OPTION_MAX - suffix.length)}${suffix}`;
+    if (!used.has(numbered)) return numbered;
+  }
+}
+
+export function labelSelectOptions(values) {
+  const labels = [], usedLabels = new Set();
+  for (const value of Array.isArray(values) ? values : []) {
+    if (typeof value !== 'string') continue;
+    const initial = line(value, OPTION_MAX) || '（空白值）';
+    const label = disambiguatedLabel(value, initial, usedLabels);
+    labels.push(label);
+    usedLabels.add(label);
+  }
+  return labels;
+}
+
+export function normalizeSelectOptions(v, { dedupe = false } = {}) {
+  if (!Array.isArray(v)) return { labels: [], values: [] };
+  const values = [];
+  let totalBytes = 0;
   for (const item of v) {
     if (typeof item !== 'string') continue;
-    const s = line(item, OPTION_MAX);
-    if (!s || out.includes(s)) continue;
-    out.push(s);
-    if (out.length >= OPTION_COUNT_MAX) break;
+    const itemBytes = utf8Bytes(item);
+    if (item.length > OPTION_VALUE_MAX || (dedupe && values.includes(item)) || totalBytes + itemBytes > OPTION_TOTAL_MAX_BYTES) continue;
+    values.push(item);
+    totalBytes += itemBytes;
+    if (values.length >= OPTION_COUNT_MAX) break;
   }
-  return out;
+  return { labels: labelSelectOptions(values), values };
 }
 
 /** 这条事件是不是等待应答的 approval 请求。 */
@@ -89,8 +147,13 @@ export function normalizeApprovalRequest(evt, scope = {}) {
   const kind = evt.method;
   const title = line(evt.title, TITLE_MAX);
   const message = block(evt.message, MESSAGE_MAX);
+  const selectOptions = kind === 'select' ? normalizeSelectOptions(evt.options, { dedupe: true }) : { labels: [], values: [] };
   /* timeout 只作为「Pi 会自己按默认值处理」的事实展示，GUI 不据此替 Pi 决定。 */
-  const timeout = Number.isFinite(evt.timeout) && evt.timeout > 0 ? Math.floor(evt.timeout) : null;
+  const timeout = Number.isFinite(evt.timeout) && evt.timeout > 0
+    ? Math.min(Math.floor(evt.timeout), 24 * 60 * 60 * 1000) : null;
+  const approvalDeadline = Number.isSafeInteger(evt.approvalDeadline) && evt.approvalDeadline > 0
+    ? evt.approvalDeadline
+    : evt._replay === true ? null : timeout === null ? null : Date.now() + timeout;
   return {
     requestId,
     kind,
@@ -102,10 +165,12 @@ export function normalizeApprovalRequest(evt, scope = {}) {
     source: 'pi-extension',
     title,
     message,
-    options: kind === 'select' ? options(evt.options) : [],
+    options: selectOptions.labels,
+    optionValues: selectOptions.values,
     placeholder: line(evt.placeholder, TITLE_MAX),
     prefill: kind === 'editor' ? block(evt.prefill, VALUE_MAX) : '',
     timeout,
+    approvalDeadline,
     status: 'pending',
     /* 同一 SSE 重放不会重复弹窗：身份就是 Pi 给的 id。 */
     requestedAt: Date.now(),
@@ -123,8 +188,20 @@ export function normalizeApprovalRequest(evt, scope = {}) {
 export function decidePayload(kind, decision, value) {
   if (decision === 'cancel') return { cancelled: true };
   if (kind === 'confirm') return { confirmed: decision === 'allow' };
+  if (kind === 'select') return typeof value === 'string' && value.length <= OPTION_VALUE_MAX ? { value } : { cancelled: true };
   const text = typeof value === 'string' ? value.slice(0, VALUE_MAX) : '';
   return { value: text };
+}
+
+/** Keep the bridge's absolute deadline attached to the decision so the server
+ * can distinguish a late response from a later request that reused the ID. */
+export function approvalResponseCommand(request, response) {
+  return {
+    type: 'extension_ui_response',
+    id: request?.requestId ?? request?.id,
+    ...response,
+    ...(Number.isSafeInteger(request?.approvalDeadline) ? { approvalDeadline: request.approvalDeadline } : {}),
+  };
 }
 
 /** 决定对应的终态。 */

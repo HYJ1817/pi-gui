@@ -19,8 +19,13 @@ function check(name, fn) { fn(); count++; console.log('  ok  ' + name); }
   /* 捕获出站 RPC 命令：allow/deny 必须是明确的 extension_ui_response，
    * 不是「发一条普通聊天文本」。 */
   const commands = [];
+  let failNextCommand = false;
   const fetchStub = async (url, opts) => {
     if (String(url).endsWith('/api/command')) {
+      if (failNextCommand) {
+        failNextCommand = false;
+        throw new Error('fixture network failure');
+      }
       /* sendJSON 的 body 就是那条 RPC 命令本身（api.js 里 opts.body = JSON.stringify(body)）。 */
       try { commands.push(JSON.parse(opts.body)); } catch { /* 忽略 */ }
       return { json: async () => ({ ok: true }) };
@@ -80,6 +85,14 @@ function check(name, fn) { fn(); count++; console.log('  ok  ' + name); }
   check('options are strings only, deduped and bounded', () => {
     const n = model.normalizeApprovalRequest(request({ id: 'n3', method: 'select', options: ['Allow', 'Allow', 'Block', 42, { a: 1 }, 'X'.repeat(500)] }), S);
     assert.deepEqual(n.options, ['Allow', 'Block', 'X'.repeat(80)]);
+    assert.deepEqual(n.optionValues, ['Allow', 'Block', 'X'.repeat(500)]);
+  });
+  check('blank select values are retained with visible distinct labels', () => {
+    const n = model.normalizeApprovalRequest(request({ id: 'n3-blank', method: 'select', options: ['', '   ', '\t'] }), S);
+    assert.deepEqual(n.optionValues, ['', '   ', '\t']);
+    assert.equal(n.options.length, 3);
+    assert.ok(n.options.every(label => label.length > 0));
+    assert.equal(new Set(n.options).size, 3);
   });
   check('non-select keeps no options', () => assert.deepEqual(model.normalizeApprovalRequest(request({ id: 'n4', options: ['Allow'] }), S).options, []));
   check('timeout must be a positive finite number', () => assert.equal(model.normalizeApprovalRequest(request({ id: 'n5', timeout: 'soon' }), S).timeout, null));
@@ -119,6 +132,7 @@ function check(name, fn) { fn(); count++; console.log('  ok  ' + name); }
   buttonByText(card(), '允许一次').click();
   await tick();
   check('allow goes out as extension_ui_response', () => assertCommand('c1', { confirmed: true }));
+  check('untimed extension responses retain their original shape', () => assert.equal('approvalDeadline' in lastCommand(), false));
   check('allow settles the request', () => {
     const snap = approval.approvalSnapshot();
     assert.equal(snap.pending.length, 0);
@@ -190,6 +204,63 @@ function check(name, fn) { fn(); count++; console.log('  ok  ' + name); }
   });
   check('timeout sends no answer (Pi already resolved it)', () => assert.equal(commands.length, beforeTimeout));
   check('timeout removes the card', () => assert.equal(layer().hidden, true));
+  const replayDeadline = Date.now() - 20;
+  approval.observeApprovalEvent({ ...request({ id: 'replay-expired', timeout: 40, approvalDeadline: replayDeadline,
+    _replay: true, bridgeRun: 1 }) }, S);
+  check('Classic replay does not reopen a request past its absolute deadline', () => {
+    assert.equal(approval.approvalSnapshot().pending.some(item => item.requestId === 'replay-expired'), false);
+    assert.equal(layer().hidden, true);
+  });
+  approval.observeApprovalEvent({ type: 'extension_ui_expired', id: 'replay-expired', approvalDeadline: replayDeadline, bridgeRun: 1 }, S);
+  approval.observeApprovalEvent(request({ id: 'replay-expired', timeout: 40, approvalDeadline: replayDeadline + 5000, bridgeRun: 1 }), S);
+  check('a new same-ID request with a different deadline is independent', () => {
+    assert.equal(approval.approvalSnapshot().pending.find(item => item.requestId === 'replay-expired')?.approvalDeadline, replayDeadline + 5000);
+  });
+  buttonByText(card(), '允许一次').click();
+  await tick();
+  check('Classic decision carries the original deadline through delivery', () => {
+    assertCommand('replay-expired', { confirmed: true, approvalDeadline: replayDeadline + 5000 });
+  });
+
+  const reusedId = 'same-id-after-unknown';
+  const firstDeadline = Date.now() + 10000;
+  const replacementDeadline = firstDeadline + 5000;
+  failNextCommand = true;
+  approval.observeApprovalEvent(request({ id: reusedId, title: 'First approval', timeout: 10000,
+    approvalDeadline: firstDeadline, bridgeRun: 1 }), S);
+  buttonByText(card(), '允许一次').click();
+  await tick();
+  check('network failure leaves the first same-ID decision delivery unknown', () => {
+    assert.equal(approval.approvalSnapshot().deliveries.find(item => item.requestId === reusedId)?.outcome, 'unknown');
+    assert.equal(layer().hidden, false);
+  });
+  approval.observeApprovalEvent(request({ id: reusedId, title: 'Replacement approval', timeout: 15000,
+    approvalDeadline: replacementDeadline, bridgeRun: 1 }), S);
+  check('new deadline replaces the unknown same-ID request', () => {
+    assert.equal(approval.approvalSnapshot().pending.find(item => item.requestId === reusedId)?.approvalDeadline, replacementDeadline);
+    assert.ok(card().textContent.includes('Replacement approval'));
+  });
+  await Promise.resolve();
+  check('old confirm close microtask cannot delete the replacement approval', () => {
+    assert.equal(approval.approvalSnapshot().pending.find(item => item.requestId === reusedId)?.approvalDeadline, replacementDeadline);
+    assert.ok(card().textContent.includes('Replacement approval'));
+  });
+  const beforeReplacementDecision = commands.length;
+  buttonByText(card(), '允许一次').click();
+  await tick();
+  check('replacement same-ID approval can still be answered once', () => {
+    assert.equal(commands.length, beforeReplacementDecision + 1);
+    assertCommand(reusedId, { confirmed: true, approvalDeadline: replacementDeadline });
+    assert.equal(approval.approvalSnapshot().pending.some(item => item.requestId === reusedId), false);
+  });
+
+  approval.observeApprovalEvent(request({ id: 'timed-stop', timeout: 5000, approvalDeadline: replayDeadline + 6000 }), S);
+  approval.cancelPendingApprovals();
+  await tick();
+  check('Classic Stop cancellation carries the original deadline', () => {
+    assertCommand('timed-stop', { cancelled: true, approvalDeadline: replayDeadline + 6000 });
+  });
+  approval.expireAll('fixture-cleanup');
 
   /* ---------- select / input / editor ---------- */
   approval.observeApprovalEvent(request({ id: 'sel1', method: 'select', title: 'Pick', options: ['Allow', 'Block'] }), S);
@@ -201,6 +272,33 @@ function check(name, fn) { fn(); count++; console.log('  ok  ' + name); }
   await tick();
   check('select answers with the chosen value', () => assertCommand('sel1', { value: 'Allow' }));
   check('select settles as answered', () => assert.equal(approval.approvalSnapshot().settled.find((s) => s.requestId === 'sel1').status, 'answered'));
+
+  const prefix = 'x'.repeat(80);
+  const rawChoice = prefix + 'B'.repeat(2100);
+  const options = [prefix + '000', rawChoice, ...Array.from({ length: 98 }, (_, i) => prefix + String(i + 1).padStart(3, '0'))];
+  approval.observeApprovalEvent(request({ id: 'sel-100', method: 'select', options }), S);
+  const choices = modalCard().querySelectorAll('.modal-list .modal-item');
+  check('select keeps 100 labels and distinguishes colliding prefixes', () => {
+    assert.equal(choices.length, 100);
+    assert.equal(new Set([...choices].map(el => el.textContent)).size, 100);
+    assert.notEqual(choices[0].textContent, choices[1].textContent);
+  });
+  choices[99].click();
+  await tick();
+  check('select answers with the 100th exact option', () => assertCommand('sel-100', { value: options[99] }));
+  approval.observeApprovalEvent(request({ id: 'sel-long', method: 'select', options }), S);
+  modalCard().querySelectorAll('.modal-list .modal-item')[1].click();
+  await tick();
+  check('select answers with a long exact option beyond the label limit', () => assertCommand('sel-long', { value: rawChoice }));
+  approval.observeApprovalEvent(request({ id: 'sel-blank', method: 'select', options: ['', '   '] }), S);
+  const blankChoices = modalCard().querySelectorAll('.modal-list .modal-item');
+  blankChoices[0].click();
+  await tick();
+  check('select answers with the exact empty option value', () => assertCommand('sel-blank', { value: '' }));
+  approval.observeApprovalEvent(request({ id: 'sel-blank-space', method: 'select', options: ['', '   '] }), S);
+  modalCard().querySelectorAll('.modal-list .modal-item')[1].click();
+  await tick();
+  check('select answers with the exact whitespace option value', () => assertCommand('sel-blank-space', { value: '   ' }));
 
   approval.observeApprovalEvent(request({ id: 'in1', method: 'input', title: 'Value?', placeholder: 'type…' }), S);
   check('input keeps the placeholder', () => assert.equal(modalCard().querySelector('input').placeholder, 'type…'));

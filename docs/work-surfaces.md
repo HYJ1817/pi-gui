@@ -14,7 +14,9 @@
 - 导航scope与瞬时owner identity分开。backend/epoch/runtime身份变化令旧实例和异步结果失效；恢复描述符不等于恢复授权。Browser/Terminal描述符不得隐式导航或创建PTY，空后端必须等用户显式动作。
 - Changes/Specs/Browser split 只借用既有 singleton host，不重复 mount；首次进入也经完整业务open动作准备头部和权限。退出/关闭split归还仍活着的子工具。
 - 公共最大化覆盖聊天**可用工作区**，不覆盖既有项目侧栏，不是OS全屏。聊天DOM保留但变为inert，移出被覆盖区域焦点；还原/隐藏恢复原inert与正常宽度，不把临时最大宽度写入偏好。Files无私有fullscreen owner。
-- Files树在预览右侧，左侧分隔条向左拖/ArrowLeft增宽；窄于620px用overlay与Escape焦点返回。只读语义保留在ARIA和具体状态，不重复常驻说明。格式低频复制、编码、公式等进入公共阅读菜单；不存在为旧测试保留的隐藏controls。
+- Files 树在预览右侧，左侧分隔条向左拖或按 ArrowLeft 增宽，窄于 620px 用 overlay 与 Escape 焦点返回。复制、编码、公式等低频动作进入公共阅读菜单。
+- 工作区内符合条件的文本和 Markdown 可从预览工具栏进入「编辑」。打开失败时保留原预览。保存需确认覆盖的相对路径，成功后在原标签刷新内容和文件身份。外部授权文件、附件及压缩包成员只读。
+- 临时编辑草稿仅驻留内存，按工作区、代次、会话和相对路径隔离。文件身份或签名版本变化后，旧草稿只供查看、复制，确认载入磁盘版本后才能继续编辑。详见[编辑契约](unified-file-viewer-contract.md#工作区文本编辑)。
 
 参考T3 Code精确SHA `c925b9ab198099f67de862ed01701bd1d8809f2b`，仅借鉴交互机制，不复制其品牌、React/Zustand store、host-path权限、可写文件能力或所有资源关闭策略。T3的`+`实际是类型菜单、文件位于同层Surface；Pi按本任务明确要求改为独立空Launcher，并保留既有Files双层结构。研究调用链与差异见[最终整改参考](surface-final-reference.md)，当前测试与产物资格见[最终整改验收](surface-final-acceptance.md)。
 
@@ -27,7 +29,7 @@ PI-Desktop 阶段 E 将原空白 `rp-titlebar` 与 `#workPanelNav` 合为同一�
 终端与文件是右栏里的两个真实 surface，入口按钮、快捷键和起始页卡片走同一条 `openSecondarySurface` 生命周期：
 
 - **终端**：工作区级多会话 PTY（node-pty，Windows 走 ConPTY），前端为多个 xterm 标签。Windows 默认绝对路径 PowerShell，缺失时回退绝对路径 CMD；POSIX 用 `$SHELL`，统一以 `TERM=xterm-256color` 启动。只有桌面版（本地令牌边界）或显式 `PI_GUI_ENABLE_TERMINAL=1` 时启用；cwd 来自聚焦会话的 workspace identity，Renderer 不传 shell、cwd、参数或环境变量。`create` / `list` / `start` / `read` / `input` / `resize` / `stop` / `close` 全部按 workspace 校验，跨工作区返回 409；`list` 只返回当前工作区的会话。输入拒绝 NUL 与超长、按原始字节写入且不追加换行；输出保留 ANSI/CR 原文、只在内存保留上限内的尾部、不写日志；`cols` / `rows` 有范围校验。每工作区最多 6 个未关闭终端，全局最多 12 个，达到上限时显式拒绝而不是杀掉用户其它终端。关闭面板只销毁 xterm 前端，后端继续运行并在重开时重放缓冲；只有显式 `stop` / `close`、所属会话确认失效、空闲超时或服务关闭才结束整棵进程树。Windows 的停止先按 spawn 时抓取的 `(pid, 创建时间, 映像路径)` 复查身份，匹配才 `taskkill /T`；不匹配/查询失败不杀，且不再回退 `pty.kill()`（P3-B）。源码运行与打包产物都必须带 node-pty 原生模块（`resources/app/node_modules/node-pty` / `build/node_modules/node-pty`）。
-- **文件**：只读项目文件树与文本预览；按目录懒加载，跳过符号链接/junction 与隐藏项（除非用户显式显示），正文上限 256 KiB，二进制只标注不预览。没有写入、删除、重命名或上传入口。
+- **文件**在该阶段仅提供项目文件树与文本预览，按目录懒加载，跳过符号链接/junction 与隐藏项（除非用户显式显示），正文上限 256 KiB，二进制只标注不预览。当前编辑范围见上方右栏工作区。
 
 ### 多终端与工作区隔离（2026-11 P2）
 

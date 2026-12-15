@@ -5,6 +5,7 @@ import { relativeRequest } from './relative.js';
 import { node, button, loadStyle, shortError, formatBytes } from './common.js';
 import { openActionMenu, closeActionMenu } from '../ui/action-menu.js';
 import { copyRelativePath, copyAbsolutePath, openInSystemProgram, openInExternalEditor, revealInFileManager } from '../file-actions.js';
+import { registerUiText, uiText } from '../ui-language.js';
 
 export const PREVIEW_REGISTRY = Object.freeze({
   text: { load: () => import('./text.js') },
@@ -50,6 +51,25 @@ export function mountFilePreview(host, source, options = {}) {
       { label: '复制完整路径', onClick: () => void copyAbsolutePath(concrete) },
     ]), { icon: 'more' });
     more.classList.add('fp-file-menu'); actionAnchor = more; toolbar.append(more);
+  }
+  function appendEditor(current, own, context) {
+    if (!metadata?.editWorkspace || request.source || request.external || !request.path) return;
+    const label = uiText('编辑', 'Edit');
+    const edit = button(label, () => {
+      if (!current()) return;
+      void import('./editor.js').then(module => {
+        if (current()) return module.openFileEditor({ ...context, resources: { ...context.resources, isCurrent: current } }, metadata);
+      }).catch(() => { if (current()) reportEditorError(uiText('无法打开编辑器，请重试。', 'Unable to open the editor. Try again.')); });
+    });
+    const updateLabel = registerUiText(edit, '编辑', 'Edit');
+    edit.classList.add('fp-file-edit'); toolbar.append(edit); own(updateLabel);
+  }
+  function reportEditorError(message) {
+    if (disposed) return;
+    toolbar.querySelector('.fp-editor-error')?.remove();
+    const summary = node('p', 'files-preview-note fp-editor-error', message || uiText('无法打开编辑器，请重试。', 'Unable to open the editor. Try again.'));
+    summary.setAttribute('role', 'alert');
+    toolbar.append(summary);
   }
   function fallback(message) {
     if (disposed) return;
@@ -121,8 +141,10 @@ export function mountFilePreview(host, source, options = {}) {
           },
         },
         open: value => current() ? options.onOpen?.(value) : undefined,
-        error: message => { if (current()) fallback(message); },
+        onSaved: file => current() ? options.onSaved?.(file) : undefined,
+        error: message => { if (current()) reportEditorError(message); },
       };
+      appendEditor(current, own, ctx);
       const mounted = await plugin.mount(ctx);
       if (!current()) { quietly(() => mounted?.dispose?.()); return; }
       run.engine = mounted || {};

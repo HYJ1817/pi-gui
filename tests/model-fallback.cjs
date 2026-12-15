@@ -98,16 +98,17 @@ async function uiChecks(){
   const {JSDOM}=require('jsdom'),{bundle}=require('./esm-bundle.cjs');
   const pub=path.resolve(__dirname,'../public');
   const dom=new JSDOM(fs.readFileSync(path.join(pub,'index.html'),'utf8'),{url:'http://localhost:7788',runScripts:'outside-only',pretendToBeVisual:true});
-  const w=dom.window,calls=[];let emit;
+  const w=dom.window,calls=[];let emit,eventSource,holdProjectConfig=false,releaseProjectConfig=null;
   w.matchMedia=()=>({matches:false,addEventListener(){}});w.ResizeObserver=class{observe(){}};w.HTMLElement.prototype.scrollIntoView=()=>{};
-  w.EventSource=class{constructor(){emit=e=>this.onmessage?.({data:JSON.stringify(e)});}close(){}};
+  w.EventSource=class{constructor(){eventSource=this;emit=e=>this.onmessage?.({data:JSON.stringify(e)});}close(){}};
   let cfg={fallback:{enabled:true,chain:[B,C]}};
   w.fetch=async(url,opts={})=>{if(url==='/api/command')calls.push(JSON.parse(opts.body));
+    if(url==='/api/project-config'&&holdProjectConfig)return new Promise(resolve=>{releaseProjectConfig=()=>resolve({ok:true,json:async()=>({ok:true,hasProject:true,cwd:'fixture',config:cfg,defaults:{},thinkingLevels:[]})});});
     return {ok:true,json:async()=>url==='/api/project-config'?{ok:true,hasProject:true,cwd:'fixture',config:cfg,defaults:{},thinkingLevels:[]}:({ok:true,items:[],sessions:[]})};};
   w.eval(bundle(path.join(pub,'app.js')).code);await new Promise(r=>setTimeout(r,30));
   const tick=()=>new Promise(r=>setTimeout(r,5));
   const reset=()=>{w.cancelFallback?.('test');w.S.hasProject=true;w.S.switching=false;w.S.bridgeState='ready';w.S.bridgeRun=1;w.S.cwd='fixture';w.S.streaming=false;w.S.modelSwitchPending=false;
-    w.onModels({models:[A,B,C]});w.applyState({model:A,sessionId:'session',thinkingLevel:'off'});w.onThinkingLevels({levels:[]});calls.length=0;w.el.input.value='original';w.S.attachments=[];cfg={fallback:{enabled:true,chain:[B,C]}};};
+    w.S.transportOnline=true;w.S.transportRecovering=false;w.onModels({models:[A,B,C]});w.applyState({model:A,sessionId:'session',thinkingLevel:'off'});w.onThinkingLevels({levels:[]});calls.length=0;w.el.input.value='original';w.S.attachments=[];cfg={fallback:{enabled:true,chain:[B,C]}};};
   const begin=async()=>{reset();await w.submit();await tick();return calls.find(c=>c.type==='prompt');};
   const failed=async(id,cls='rate_limited',visible=false)=>{emit({type:'agent_settled',bridgeRun:1,generationResult:{requestId:id,outcome:'failed',hasVisibleOutput:visible,failure:{class:cls,retryable:['rate_limited','provider_unavailable'].includes(cls),source:'pi-assistant',statusCode:429}}});await tick();};
   const confirm=async(model)=>{const set=calls.filter(c=>c.type==='set_model').at(-1);w.onResponse({command:'set_model',id:set.id,success:true,data:{provider:model.providerId,id:model.modelId}});
@@ -132,6 +133,13 @@ async function uiChecks(){
     } finally { w.matchMedia = matchMedia; delete plane.animate; delete plane.getAnimations; }
   });
   await check('fallback coordinator wired into submit',async()=>{const cmd=await begin();assert.equal(w.S.fallbackActive,true);assert.ok(cmd.id);assert.equal(w.el.input.value,'original');});
+  await check('SSE disconnect during fallback config read cancels the suspended prompt intent',async()=>{
+    reset();holdProjectConfig=true;w.el.input.value='keep after disconnect';
+    const sending=w.submit();await tick();assert.equal(typeof releaseProjectConfig,'function');
+    eventSource.onerror();await tick();releaseProjectConfig();await sending;await tick();holdProjectConfig=false;releaseProjectConfig=null;
+    assert.equal(w.S.transportOnline,false);assert.equal(w.S.fallbackActive,false);assert.equal(calls.filter(c=>c.type==='prompt').length,0);
+    assert.equal(w.el.input.value,'keep after disconnect');
+  });
   if(typeof w.cancelFallback!=='function'){dom.window.close();return;}
   await check('A -> B confirmed success preserves B and cleans once',async()=>{const cmd=await begin();w.S.attachments=[{kind:'text',name:'later',text:'keep'}];await failed(cmd.id);assert.equal(calls.filter(c=>c.type==='set_model').length,1);await confirm(B);const replay=calls.filter(c=>c.type==='prompt').at(-1);assert.equal(replay.message,cmd.message);assert.equal(replay.__fallbackOwner,cmd.id);
     emit({type:'agent_settled',bridgeRun:1,generationResult:{requestId:replay.id,outcome:'success',hasVisibleOutput:true}});await tick();assert.equal(w.el.input.value,'');assert.equal(w.S.attachments.length,1);assert.equal(w.S.state.model.providerId,'b');assert.equal(w.S.fallbackRuntime.phase,'completed');});

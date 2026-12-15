@@ -460,6 +460,10 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       if (!live.approvals.has(event.id) && live.approvals.size >= 32) live.approvals.delete(live.approvals.keys().next().value);
       live.approvals.set(event.id, event);
     }
+    if (event.type === 'extension_ui_expired') {
+      const approval = live.approvals.get(event.id);
+      if (approval && (event.approvalDeadline == null || approval.approvalDeadline === event.approvalDeadline)) live.approvals.delete(event.id);
+    }
     if (event.type === 'bridge_status' && event.state !== 'ready') live.approvals.clear();
     if (event.type === 'extension_ui_request' || event.type === 'extension_error') live.attention = true;
     /* prompt preflight 失败没有 agent_start/agent_settled，但同一条 response
@@ -1035,6 +1039,19 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       }
     }
     requireActiveTurn();
+    let approvalResponse = null;
+    function requirePendingApproval(expected = null) {
+      const approval = live.approvals.get(cmd.id);
+      if (!approval || expected && approval !== expected
+        || (approval.approvalDeadline ?? null) !== (cmd.approvalDeadline ?? null)) throw fail('stale_approval');
+      if (Number.isSafeInteger(approval.approvalDeadline) && Date.now() >= approval.approvalDeadline) {
+        emit(live, { type: 'extension_ui_expired', id: cmd.id, approvalDeadline: approval.approvalDeadline,
+          bridgeRun: live.bridgeRun });
+        throw fail('stale_approval');
+      }
+      return approval;
+    }
+    if (cmd.type === 'extension_ui_response') approvalResponse = requirePendingApproval();
     // An abandoned turn or automatic switch must not become a delayed native
     // write. Stop is still honored when its caller loses the HTTP connection.
     const admittedConnection = TURNS.has(cmd.type) || cmd.__fallbackOwner ? requestConnected : () => true;
@@ -1047,6 +1064,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     const admissionGuard = live.adapter.captureCommandGuard?.(cmd);
     if (cmd.type !== 'abort') { await validateWorkspace(live.record.workspace); live = resolve(expected); }
     admissionGuard?.();
+    if (cmd.type === 'extension_ui_response') requirePendingApproval(approvalResponse);
     if (!admittedConnection()) throw fail('cancelled');
     const blocked = beforeCommand(cmd, live); if (blocked && cmd.type !== 'abort') {
       safeLog('runtime.owner_rejected', { operation: 'command', reason: 'before_command' });
@@ -1118,6 +1136,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         });
       }
       if (!admittedConnection()) throw fail('cancelled');
+      if (cmd.type === 'extension_ui_response') requirePendingApproval(approvalResponse);
       // Adapter admission awaits tool/config proofs. A session refresh may
       // fail during that wait; recheck immediately before the actual send.
       if (live.lifecycle !== 'ready' || live.sessionRefreshBlocked) throw fail('runtime_not_ready');
@@ -1135,7 +1154,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         if (failure) throw fail(failure);
       }
       resolve(expected);
-      if (cmd.type === 'extension_ui_response') live.approvals.delete(cmd.id);
+      if (cmd.type === 'extension_ui_response' && live.approvals.get(cmd.id) === approvalResponse) live.approvals.delete(cmd.id);
     }
     catch (error) {
       if (belongs(live) && TURNS.has(cmd.type) && !isLocalCommand(cmd)) {
@@ -1270,7 +1289,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     return { ok: true, owner: owner(live), cursor: live.sequence, bytes: live.bytes,
       historyRequired: live.historyRequired || (live.events.length > 0 && cursor < live.events[0].frame.eventSequence - 1),
       events: live.events.filter(e => e.frame.eventSequence > cursor).map(e => e.frame),
-      approvals: [...live.approvals.values()], item: summary(live.record) };
+      approvals: [...live.approvals.values()].filter(approval => !Number.isSafeInteger(approval.approvalDeadline)
+        || approval.approvalDeadline > Date.now()), item: summary(live.record) };
   }
   /* ---------- 历史用户消息编辑 ----------
    *

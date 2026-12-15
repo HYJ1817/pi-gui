@@ -125,9 +125,12 @@ export function createFontPicker({
     inputEl.setAttribute('aria-controls', listId);
     const applyInput = () => {
       query = inputEl.value;
-      // A filtered list is a new result set: Enter must take its first match,
-      // not whatever index the previous, larger list happened to highlight.
-      highlight = 0;
+      // Prefer an exact family label when a broader substring match also
+      // exists, such as "Georgia" matching "Noto Sans Georgian".
+      const filtered = filteredOptions();
+      const exactMatch = filtered.findIndex((option) =>
+        option.label.trim().toLocaleLowerCase() === query.trim().toLocaleLowerCase());
+      highlight = exactMatch >= 0 ? exactMatch : 0;
       refreshOptions({ resetScroll: true });
       if (menu.isOpen()) menu.reposition();
     };

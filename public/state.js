@@ -72,6 +72,11 @@ export const S = {
   desiredCwd: '',
   bridgeRun: null,
   bridgeState: 'starting',
+  /* EventSource connectivity is separate from Pi's lifecycle. A ready bridge
+   * with a lost stream cannot safely accept send or stop until the next
+   * authoritative snapshot has been observed. */
+  transportOnline: true,
+  transportRecovering: false,
   syncPending: null,
   streaming: false,
   /* 「正在停止」是**独立于 streaming 的第三态**（P30 Stop 语义）。

@@ -67,7 +67,10 @@ async function fixture(t) {
       }
       if (body.action === 'read') return json({ ok: true, data: body.command?.type === 'get_state'
         ? { sessionId: body.owner.sessionId, model: { provider: 'fixture', id: 'fixture', input: ['text'] } }
-        : body.command?.type === 'get_messages' ? { messages: [] } : { models: [] } });
+        : body.command?.type === 'get_messages' ? { messages: [] }
+          : body.command?.type === 'get_available_thinking_levels' ? { levels: [] }
+            : body.command?.type === 'get_available_models' ? { models: [{ provider: 'fixture', id: 'fixture' }] }
+              : { models: [] } });
       return json({ ok: true });
     }
     if (url.pathname === '/api/session-titles') return json({ ok: true, settings: { enabled: false }, capability: { supported: false } });
@@ -88,6 +91,142 @@ async function fixture(t) {
     update(id, patch) { items = items.map(entry => entry.conversationId === ids[id] ? { ...entry, ...patch, revision: entry.revision + 1 } : entry); seed(); },
   };
 }
+
+function composer(f, runtime = true) {
+  const input = f.d.querySelector(runtime ? '.rtc-composer textarea' : '#input');
+  return {
+    input,
+    set(text, caret = text.length) {
+      input.focus();
+      input.value = text;
+      input.setSelectionRange(caret, caret);
+      input.dispatchEvent(new f.w.Event('input', { bubbles: true }));
+    },
+    key(key, init = {}) {
+      return input.dispatchEvent(new f.w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }));
+    },
+    menu: () => f.d.querySelector('.ui3-inline-menu:not([hidden])'),
+    send: () => f.d.querySelector(runtime ? '.rtc-send' : '#btnSend').click(),
+    prompts: () => f.calls.filter(call => ['prompt', 'steer'].includes(call.body?.command?.type || call.body?.type)),
+  };
+}
+
+for (const runtime of [true, false]) {
+  const name = runtime ? 'Runtime' : 'Classic';
+  test(`${name} /help is local on Enter, pointer and send, including a restored draft`, async t => {
+    const f = await fixture(t);
+    if (runtime) f.select('B');
+    else { f.w.S.bridgeState = 'ready'; f.w.applyProjectState(); }
+    await tick();
+    const c = composer(f, runtime);
+    c.set('/help'); c.key('Enter'); await tick();
+    assert.equal(c.prompts().length, 0, '/help must never reach a model');
+    assert.match(f.d.querySelector('#modalCard').textContent, /输入帮助/);
+    assert.equal(c.input.value, ''); f.w.closeModal();
+    c.set('草稿\n/help');
+    c.menu().querySelector('[data-command-id="app.help"]').dispatchEvent(new f.w.MouseEvent('mousedown', { bubbles: true }));
+    assert.equal(c.input.value, '草稿\n'); assert.equal(f.d.querySelector('#modal').hidden, false); f.w.closeModal();
+    c.set('/help'); c.key('Escape'); c.key('Enter'); await tick();
+    assert.equal(c.prompts().length, 0); assert.equal(f.d.querySelector('#modal').hidden, false); f.w.closeModal();
+    c.set('/help'); c.key('Escape'); c.send(); await tick();
+    assert.equal(c.prompts().length, 0); assert.equal(f.d.querySelector('#modal').hidden, false); f.w.closeModal();
+    c.set('/'); assert.ok(c.menu()); c.set('/co'); assert.match(c.menu().textContent, /\/compact/);
+    c.key('Escape'); assert.equal(c.input.value, '/co'); assert.equal(c.menu(), null);
+    c.set('/fork'); c.key('Enter'); await tick();
+    assert.ok(f.surface()); assert.equal(c.prompts().length, 0);
+    const user = f.surface().querySelector('.tree-node');
+    assert.match(user.textContent, /分叉/);
+    assert.equal(user.tagName, 'BUTTON');
+    assert.equal(f.surface().querySelectorAll('button.tree-node').length, 1);
+    user.click(); await tick();
+    const fork = f.treeCalls().find(call => (call.body?.command || call.body)?.type === 'fork');
+    assert.equal((fork.body.command || fork.body).entryId, 'user-1');
+    if (runtime) assert.deepEqual(fork.body.owner, owner('B'));
+    else assert.equal(fork.path, '/api/command');
+  });
+}
+
+test('Classic Escape closes a fuzzy @ or slash menu and sends the full ordinary draft once', async t => {
+    const f = await fixture(t);
+    f.w.S.bridgeState = 'ready'; f.w.applyProjectState();
+    await tick();
+    const c = composer(f, false);
+    const text = '参考路径\n/home';
+    c.set(text);
+    assert.ok(c.menu(), 'typing the slash suffix opens the normal fuzzy menu');
+    c.key('Escape');
+    assert.equal(c.menu(), null, 'Escape dismisses only the candidate menu');
+    c.key('Enter');
+    await tick();
+    const prompts = c.prompts();
+    assert.equal(prompts.length, 1, `the ordinary draft is submitted once (${JSON.stringify({ calls: f.calls.filter(call => call.body?.action === 'read').map(call => call.body), notice: f.d.querySelector('.rtc-notice')?.textContent })})`);
+    const prompt = prompts[0].body.command || prompts[0].body;
+    assert.equal(prompt.type, 'prompt');
+    assert.equal(prompt.message, text);
+
+    c.set(text);
+    assert.ok(c.menu());
+    c.key('Escape');
+    c.send();
+    await tick();
+    const afterClick = c.prompts();
+    assert.equal(afterClick.length, 2, 'clicking Send submits once after Escape');
+    const clicked = afterClick[1].body.command || afterClick[1].body;
+    assert.equal(clicked.type, 'prompt');
+    assert.equal(clicked.message, text);
+});
+
+for (const runtime of [true, false]) {
+  const name = runtime ? 'Runtime' : 'Classic';
+  test(`${name} Send treats an exact /fork with whitespace as a local command`, async t => {
+    const f = await fixture(t);
+    if (runtime) f.select('B');
+    else { f.w.S.bridgeState = 'ready'; f.w.applyProjectState(); }
+    await tick();
+    const c = composer(f, runtime);
+    c.set('/fork ', 0);
+    c.send();
+    await tick();
+    assert.equal(c.prompts().length, 0, 'a standalone command is not sent as a prompt');
+    assert.ok(f.surface(), 'the local fork picker opens');
+    f.d.querySelector('.work-surface-tab[data-surface="tree"] .work-surface-tab-close').click();
+    c.set('/fork ', '/fork '.length);
+    c.send();
+    await tick();
+    assert.equal(c.prompts().length, 0, 'trailing whitespace remains a local command at the end of the field');
+  });
+}
+
+for (const runtime of [true, false]) {
+  const name = runtime ? 'Runtime' : 'Classic';
+  test(`${name} closing an @ file menu before Send does not issue a stale second query`, async t => {
+    const f = await fixture(t);
+    if (runtime) f.select('B');
+    else { f.w.S.bridgeState = 'ready'; f.w.applyProjectState(); }
+    await tick();
+    const c = composer(f, runtime);
+    c.set('@docs/i');
+    await tick();
+    assert.ok(c.menu(), 'the @ file candidate menu opens');
+    const before = f.calls.filter(call => call.path.startsWith('/api/files')).length;
+    c.key('Escape');
+    assert.equal(c.menu(), null);
+    c.send();
+    await tick();
+    assert.equal(f.calls.filter(call => call.path.startsWith('/api/files')).length, before,
+      'Send must close stale menu state without refreshing the old file query');
+    assert.equal(c.menu(), null);
+  });
+}
+
+test('More opens the branch picker for the selected conversation', async t => {
+  const f = await fixture(t); f.select('B'); await tick();
+  f.d.getElementById('btnMore').click();
+  const action = [...f.d.querySelectorAll('#modalCard button')].find(button => button.textContent.includes('分叉'));
+  assert.ok(action); action.click(); await tick();
+  assert.match(f.surface().textContent, /Runtime B message/);
+  assert.equal(f.treeCalls().length, 1);
+});
 
 test('app tree launcher reads selected B with full Runtime owner, never Classic cache or command', async t => {
   const f = await fixture(t); f.select('B'); await tick(); f.open(); await tick();

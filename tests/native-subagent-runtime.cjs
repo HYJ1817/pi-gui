@@ -70,7 +70,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   ]);
   const worlds = new Set();
   async function fixture({ restricted = true, withParentStop = null, subagentLaunch = null, env = {}, modelProbe = null,
-    bindToolPolicyImpl = null, workspaceId = 'project-fixture', browser = null, instructions = null } = {}) {
+    bindToolPolicyImpl = null, workspaceId = 'project-fixture', browser = null, instructions = null,
+    requireToolApproval = () => false } = {}) {
     const world = fs.mkdtempSync(path.join(os.tmpdir(), 'native-subagent-runtime-')); worlds.add(world);
     const cwd = path.join(world, 'workspace'), dataDir = path.join(world, 'data'), traceFile = path.join(world, 'pi-trace.jsonl');
     const packageDir = path.join(world, 'node_modules', '@earendil-works', 'pi-coding-agent');
@@ -121,6 +122,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       context: { cwd, workspace: { root: cwd, workspaceId }, requestId, executionProfile: profile,
         owner, getOwner: () => ({ ...owner }), isCurrent: () => current },
       emit: event => events.push(event), executionProfile: profile, withParentStop, subagentLaunch,
+      requireToolApproval,
       createSubagentToolPolicy: () => Object.freeze({}),
       bindToolPolicy: bindToolPolicyImpl || (() => ({ role: 'child', access: 'read', current: () => true,
         args: ['--no-extensions','--no-mcp','--tools','read,ls,find,grep'], classify: () => ({ readOnly: true, kind: 'read' }) })),
@@ -177,6 +179,26 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         assert.equal(fs.existsSync(path.join(f.cwd, '.pi-gui', 'instructions.generated.md')), false);
       } finally { await f.close(); }
       assert.equal(fs.existsSync(promptPath), false);
+    });
+
+    await check('restricted Runtime ignores the enabled ordinary tool-approval preference', async () => {
+      const f = await fixture({ requireToolApproval: () => true });
+      try {
+        await f.start();
+        const spec = await f.adapter.toolGuard.prepare();
+        const { installToolGuard } = await import('../extensions/pi-gui-tool-guard/index.js');
+        const hooks = new Map();
+        const extension = installToolGuard({
+          on: (type, handler) => hooks.set(type, handler),
+          getAllTools: () => [{ name: 'read', sourceInfo: { source: 'builtin', path: 'builtin:read', scope: 'temporary', origin: 'top-level' } }],
+        }, { url: spec.env.PI_GUI_TOOL_URL, token: spec.env.PI_GUI_TOOL_TOKEN, policyProof: spec.env.PI_GUI_TOOL_POLICY_PROOF });
+        const ctx = { cwd: f.cwd, sessionManager: { getSessionId: () => f.owner.sessionId } };
+        try {
+          const result = await hooks.get('tool_call')({ toolName: 'read', toolCallId: 'restricted-read', input: { path: 'fixture.txt' } }, ctx);
+          assert.equal(result, undefined, 'no approval UI is present in restricted Runtime');
+          await hooks.get('tool_execution_end')({ toolCallId: 'restricted-read' });
+        } finally { extension.dispose(); }
+      } finally { await f.close(); }
     });
 
     let parentHookCalls = 0;

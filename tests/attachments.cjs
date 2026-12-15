@@ -198,6 +198,17 @@ async function main() {
       assert.equal(w.attachmentImages()[0].mimeType, 'image/png');
       assert.ok(tray.querySelector('.att-preview'));
     });
+    await check('clipboardData.items exposes pasted image files when files is empty', () => {
+      const image = file('pasted.png', 'image/png', tinyPng());
+      const text = { kind: 'string', getAsFile: () => null };
+      const imageItem = { kind: 'file', getAsFile: () => image };
+      const fromItems = Array.from(w.filesFromDataTransfer({ files: [], items: [text, imageItem] }));
+      const fromFiles = Array.from(w.filesFromDataTransfer({ files: [image], items: [] }));
+      const empty = Array.from(w.filesFromDataTransfer({ files: [], items: [{ kind: 'string' }] }));
+      assert.equal(fromItems.length, 1); assert.equal(fromItems[0], image);
+      assert.equal(fromFiles.length, 1); assert.equal(fromFiles[0], image);
+      assert.deepEqual(empty, []);
+    });
     await check('shared Files preview handles Escape, releases its controller and restores work-panel focus without sending', async () => {
       const button = tray.querySelector('.att-preview'), original = w.S.attachments[0].file;
       const draft = [...w.S.attachments], text = input.value;
@@ -283,6 +294,31 @@ async function main() {
       assert.equal(w.imageInputBlocked(), true); assert.equal(send.disabled, false);
       assert.ok(w.buildMessage('').includes('C:/temp/read-fail.png'));
     });
+    for (const switchDuringRead of [false, true]) {
+      const when = switchDuringRead ? 'during image read' : 'at paste';
+      await check(`items-only clipboard image rejected ${when} shows feedback without uploading`, async () => {
+        const image = file('pasted.png', 'image/png', tinyPng());
+        const files = w.filesFromDataTransfer({ files: [], items: [{ kind: 'file', type: image.type, getAsFile: () => image }] });
+        const before = d.querySelectorAll('#toasts [role="status"]').length;
+        let uploads = 0;
+        w.fetch = async () => { uploads++; return { json: async () => ({ ok: false }) }; };
+        w.S.attachments = [];
+        w.S.state.model = { input: switchDuringRead ? ['text', 'image'] : ['text'] };
+        try {
+          if (switchDuringRead) w.setUiLanguage('en');
+          const pending = w.handleFiles(files);
+          if (switchDuringRead) w.S.state.model = { input: ['text'] };
+          await pending;
+          assert.equal(uploads, 0);
+          assert.equal(w.S.attachments.length, 0);
+          assert.equal(tray.querySelector('.att'), null);
+          const notices = d.querySelectorAll('#toasts [role="status"]');
+          assert.equal(notices.length, before + 1);
+          assert.match(notices[before].textContent, switchDuringRead
+            ? /Image not added.*does not support images/ : /图片未添加.*不支持图片/);
+        } finally { w.setUiLanguage('zh-CN'); }
+      });
+    }
     await check('pagehide invalidates in-flight intake and marks incomplete items as real failures', async () => {
       w.S.attachments = []; w.S.state.model = { input: ['text', 'image'] }; let finish, calls = 0;
       w.fetch = () => { calls++; return new Promise(resolve => { finish = payload => resolve({ json: async () => payload }); }); };

@@ -2009,6 +2009,9 @@ const server = http.createServer(async (req, res) => {
       }],
     });
   }
+  if (p === '/api/runtime-sessions' && req.method === 'GET') {
+    return json(res, 200, { ok: true, backendInstance: 'visual-harness', items: [], liveCount: 0, totalCount: 0 });
+  }
   if (p === '/api/sessions') {
     if (url.searchParams.get('project') === 'C:\\work\\fermenter-notes') return json(res, 200, {
       ok: true, hasProject: true, currentId: null, diagnostics: [], sessions: [

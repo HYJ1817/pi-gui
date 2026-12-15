@@ -11,20 +11,34 @@ import { projectDisplayName } from './util.js';
 import { updateSendState, renderModelControls } from './composer.js';
 import { toast } from './ui/toast.js';
 import { setApplicationNotice } from './ui/application-notices.js';
+import { onUiLanguageChange, uiText } from './ui-language.js';
+
+const maintenanceEnglish = Object.freeze({
+  'capability-install': { label: 'Pi is installing an extension (brief pause)', busy: 'Pi is installing an extension. You can continue when it finishes…' },
+  'extension-remove': { label: 'Pi is removing an extension (brief pause)', busy: 'Pi is removing an extension. You can continue when it finishes…' },
+  'extension-update': { label: 'Pi is updating an extension (brief pause)', busy: 'Pi is updating an extension. You can continue when it finishes…' },
+  'pi-update': { label: 'Pi is updating (brief pause)', busy: 'Pi is updating. You can continue when it finishes…' },
+  default: { label: 'Pi is under maintenance (brief pause)', busy: 'Pi is under maintenance. You can continue when it finishes…' },
+});
+function maintenanceText(reason, field) {
+  return uiText(maintenanceCopy(reason)[field], maintenanceEnglish[reason]?.[field] || maintenanceEnglish.default[field]);
+}
 
 export function setConn(kind, text) {
   el.conn.className = 'conn' + (kind ? ' ' + kind : '');
   el.connText.textContent = text;
 }
 
-export function setTransportOnline(online) {
-  S.transportOnline = online;
+export function setTransportOnline(online, recovering = false) {
+  S.transportOnline = online !== false;
+  S.transportRecovering = recovering === true;
   setApplicationNotice('transport', online === false);
   setBridgeState(S.bridgeState);
 }
 
 let bridgeReconciler = null;
 export function setBridgeReconciler(fn) { bridgeReconciler = fn; }
+let bridgeDetail = '';
 
 export function setStatus(text) {
   el.statusText.textContent = text || '';
@@ -37,22 +51,23 @@ export function setStatus(text) {
  * 不传就沿用当前记住的那个原因 —— ready / starting 等状态会把它清掉。 */
 export function setBridgeState(state, detail = '', maintenanceReason = null) {
   S.bridgeState = state;
+  bridgeDetail = detail || '';
   S.maintenanceReason = state === 'maintenance' ? (maintenanceReason || S.maintenanceReason) : null;
   const labels = {
-    'no-project': ['', '未选择项目'],
-    'environment-required': ['', '等待安装运行环境'],
-    starting: ['busy', '正在启动 pi…'],
-    ready: ['ok', '已连接'],
-    restarting: ['busy', '正在重启 pi…'],
-    exited: ['bad', detail || 'pi 已退出'],
-    error: ['bad', 'pi 启动失败'],
+    'no-project': ['', uiText('未选择项目', 'No project selected')],
+    'environment-required': ['', uiText('等待安装运行环境', 'Waiting to install the runtime')],
+    starting: ['busy', uiText('正在启动 pi…', 'Starting pi…')],
+    ready: ['ok', uiText('已连接', 'Connected')],
+    restarting: ['busy', uiText('正在重启 pi…', 'Restarting pi…')],
+    exited: ['bad', detail || uiText('pi 已退出', 'pi has exited')],
+    error: ['bad', uiText('pi 启动失败', 'pi failed to start')],
     /* 短时维护态（Pi 自更新 / Capability 安装）。用 busy 而不是 bad：
      * 这是**计划内**的停机，进程是 GUI 自己停的，完成后会自动重启 ——
      * 标成红色会让人以为 pi 崩了，进而去点「重启 Pi」，反而打断维护。 */
-    maintenance: ['busy', maintenanceCopy(S.maintenanceReason).label],
+    maintenance: ['busy', maintenanceText(S.maintenanceReason, 'label')],
   };
   const [kind, label] = labels[state] || ['', detail];
-  if (S.transportOnline === false) setConn('bad', '与 Pi GUI 后端连接断开');
+  if (S.transportOnline === false) setConn('bad', uiText('与 Pi GUI 后端连接断开', 'Disconnected from the Pi GUI backend'));
   else setConn(kind, label);
   applyProjectState();
 }
@@ -111,19 +126,24 @@ export function applyProjectState() {
   el.composerBox.classList.toggle('is-locked', !canUse);
   el.input.disabled = !canUse;
   el.input.placeholder = !ready
-    ? '先添加一个文件夹'
+    ? uiText('先添加一个文件夹', 'Add a folder first')
     : S.switching
-      ? '正在切换项目…'
+      ? uiText('正在切换项目…', 'Switching projects…')
       : maintenance
-        ? maintenanceCopy(S.maintenanceReason).busy
+        ? maintenanceText(S.maintenanceReason, 'busy')
         : canUse
-          ? '随心输入'
-          : '等待 pi 就绪…';
+          ? uiText('随心输入', 'Type a message')
+          : uiText('等待 pi 就绪…', 'Waiting for pi…');
   el.btnAttach.disabled = !canUse;
   el.btnModel.disabled = !canUse;
   renderModelControls();
   updateSendState();
 }
+
+onUiLanguageChange(() => {
+  if (S.transportOnline === false) setConn('bad', uiText('与 Pi GUI 后端连接断开', 'Disconnected from the Pi GUI backend'));
+  else setBridgeState(S.bridgeState, bridgeDetail, S.maintenanceReason);
+});
 
 /* 核心能力不可用时给**一次**明显提示。
  *

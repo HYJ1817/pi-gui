@@ -21,7 +21,8 @@ rl.on('line',line=>{const c=JSON.parse(line);
   const message={role:'assistant',content:[{type:'text',text:'output-'+name}],usage:{input:name==='A'?11:22,output:1,totalTokens:name==='A'?12:23}};
   append(message);send({type:'message_end',message});
   send({type:'tool_execution_start',toolCallId:'shared-tool',toolName:'read'});
-  send({type:'extension_ui_request',id:'shared-approval',method:'confirm',title:'permission-'+name});
+  send({type:'extension_ui_request',id:'shared-approval',method:'confirm',title:'permission-'+name,
+   ...(c.message==='expiring-approval'?{timeout:65}:{})});
  }
  if(c.type==='extension_ui_response'&&c.id==='shared-approval'){
   append({role:'assistant',content:[{type:'text',text:'finished-'+name}]});
@@ -114,6 +115,13 @@ rl.on('line',line=>{const c=JSON.parse(line);
     await check('A 权威 Stop 后 B仍streaming', async () => { assert.equal(result.ok, true); assert.equal((await a.request({ type: 'get_state' })).isStreaming, false); assert.equal((await b.request({ type: 'get_state' })).isStreaming, true); });
     await check('Stop A 使旧审批失效而 B 的同 ID 审批仍可独立完成', async () => {
       await assert.rejects(() => a.send({ type: 'extension_ui_response', id: 'shared-approval', confirmed: true }), e => e.code === 'stale_approval');
+      await a.send({ type: 'prompt', id: 'expiring-prompt', message: 'expiring-approval' });
+      await until(() => aEvents.some(e => e.type === 'extension_ui_request' && e.title === 'permission-A' && Number.isSafeInteger(e.approvalDeadline)));
+      const timed = aEvents.findLast(e => e.type === 'extension_ui_request' && e.title === 'permission-A' && Number.isSafeInteger(e.approvalDeadline));
+      assert.ok(timed.approvalDeadline <= Date.now() + timed.timeout);
+      await until(() => aEvents.some(e => e.type === 'extension_ui_expired' && e.approvalDeadline === timed.approvalDeadline));
+      await assert.rejects(() => a.send({ type: 'extension_ui_response', id: 'shared-approval', confirmed: true }), e => e.code === 'stale_approval');
+      assert.equal((await a.request({ type: 'get_messages' })).messages.some(m => m.content?.some(p => p.text === 'finished-A')), false);
       await b.send({ type: 'extension_ui_response', id: 'shared-approval', confirmed: true });
       await until(() => bEvents.some(e => e.type === 'agent_settled'));
       assert.equal((await b.request({ type: 'get_state' })).isStreaming, false);

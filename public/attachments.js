@@ -6,6 +6,7 @@ import { fmt, esc } from './util.js';
 import { uploadFile } from './api.js';
 import { updateSendState, imageInputBlocked } from './composer.js';
 import { toast } from './ui/toast.js';
+import { uiText } from './ui-language.js';
 import { logRendererEvent } from './log-client.js';
 import { attachmentMimeType, attachmentFileType, nativeImageMime, sniffImageMime, imageContent, attachmentSendBlocked } from './attachment-types.js';
 import { prepareAttachmentPreview, releaseAttachmentPreview, reconcileAttachmentPreviews } from './attachment-preview.js';
@@ -66,6 +67,33 @@ export function handleFiles(fileList) {
   });
 }
 
+/**
+ * Chromium exposes pasted images through DataTransferItemList on some
+ * clipboard providers while leaving `clipboardData.files` empty. Keep the
+ * extraction in one place so Classic and Runtime consume the same file-only
+ * projection and never turn pasted text into an attachment.
+ */
+export function filesFromDataTransfer(dataTransfer) {
+  if (!dataTransfer) return [];
+  const files = dataTransfer.files;
+  if (files?.length) return [...files];
+  const items = dataTransfer.items;
+  if (!items?.length) return [];
+  const result = [];
+  for (const item of [...items]) {
+    if (item?.kind !== 'file' || typeof item.getAsFile !== 'function') continue;
+    const file = item.getAsFile();
+    if (file) result.push(file);
+  }
+  return result;
+}
+
+function notifyImageRejected(notify) {
+  const message = uiText('图片未添加。当前模型不支持图片，仍可添加普通文件。',
+    'Image not added. This model does not support images. You can still attach other files.');
+  notify(message, 'info', { important: true });
+}
+
 // The caller owns the draft list and its authority. Selection need not be
 // current for intake to finish, only for its projection to redraw.
 export async function intakeAttachments(fileList, { attachments, owned, contains = attachment => attachments.includes(attachment),
@@ -87,7 +115,7 @@ export async function intakeAttachments(fileList, { attachments, owned, contains
     attachments.push(attachment);
     pending.push({ file, attachment, nativeImage });
   }
-  if (rejectedImages) notify('当前模型不支持图片，仍可添加普通文件。', 'info');
+  if (rejectedImages) notifyImageRejected(notify);
   redraw({ animateLayout: true });
   const current = attachment => owned() && contains(attachment);
 
@@ -124,7 +152,7 @@ export async function intakeAttachments(fileList, { attachments, owned, contains
     }
     if (!current(attachment)) continue;
     if (nativeImage && imageBlocked()) {
-      notify('当前模型不支持图片，仍可添加普通文件。', 'info');
+      notifyImageRejected(notify);
       remove(attachment.id);
       continue;
     }

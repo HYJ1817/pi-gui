@@ -1,6 +1,6 @@
 # 统一文件查看器：实施契约
 
-初始阶段基线 `032b96659faee5d2a1252fbb744b2da4c5f3ef3d`；2026-11-25 最终整改比较基线为 `78ca4dcb9dd3e4293e9dcb0f7507a0a6d51d7d5d`。本文件协调模块边界，不另立授权系统。第一阶段 `file-links.md` 的授权、对象身份、撤销与外部打开策略保持权威。只读，不保存/删除/重命名文件。当前 Surface 合同见 [work-surfaces.md](work-surfaces.md#当前右栏工作区2026-11-25-最终整改)，证据与未验证边界见 [最终整改验收](surface-final-acceptance.md)。
+初始阶段基线 `032b96659faee5d2a1252fbb744b2da4c5f3ef3d`；2026-11-25 最终整改比较基线为 `78ca4dcb9dd3e4293e9dcb0f7507a0a6d51d7d5d`。本文件协调模块边界，不另立授权系统。第一阶段 `file-links.md` 的授权、对象身份、撤销与外部打开策略保持权威。预览默认只读。应用内保存仅限下文约定的工作区文本编辑。当前 Surface 合同见 [work-surfaces.md](work-surfaces.md#当前右栏工作区2026-11-25-最终整改)，证据与未验证边界见 [最终整改验收](surface-final-acceptance.md)。
 
 ## 状态与入口
 
@@ -8,9 +8,19 @@
 
 入口统一调用 `openFileReference(request)`，请求沿用 `{path,name,cwd,conversationId,fileId,workspace,generation,external,grantId,line,column,endLine,endColumn,bytes}`。附件额外允许 `{source:'attachment',file:File,name,size,attachmentId}`，只读取该 File；禁止将附件绝对 path 当成授权工作区文件。附件业务/视觉不重构。
 
+### 工作区文本编辑
+
+工作区 `text` / `markdown` 文件的元数据含 `editWorkspace` 时，预览工具栏显示「编辑」。外部授权文件、附件和压缩包成员只读。`POST /api/files/edit` 按原会话、工作区、代次、相对路径和 `fileId` 重新校验，返回正文、签名版本 `revision` 和 `maxBytes`。打开失败时保留原预览。平台和路径限制见[文件面板安全边界](security.md#文件面板与工作区文本编辑)。
+
+原文件与保存后字节均限 256 KiB，含 UTF-8 BOM 和换行。严格解码 UTF-8，仅把首个 BOM 视为编码标记，后续 BOM 作为正文保留。编辑框统一用 LF，保存恢复原 BOM 和 LF 或 CRLF，无换行的文件新增换行时用 LF。末尾是否换行由草稿决定。读取拒绝混合换行和孤立 CR，提交拒绝 CR 和未配对的代理字符，读写均拒绝 NUL。
+
+点击「保存」或按 Ctrl/Cmd+S 后，用户确认覆盖目标，编辑器才向 `POST /api/files/save` 提交原身份、`revision`、`content` 和 `confirmed: true`。成功后 `onSaved(file)` 更新原标签的文件身份、大小及预览。失败时保留草稿和错误提示，保存结果未知时先核对磁盘内容。
+
+草稿只在内存中按工作区、代次、会话和相对路径隔离。放弃未保存的更改须确认。发生冲突或重开时 `fileId`、`revision` 任一变化，旧草稿只供查看和复制。用户确认「载入磁盘版本」并成功重读元数据和正文后，才能基于新版本编辑。
+
 ## 预览接口（所有实现共同遵守）
 
-`mountFilePreview(host, request, options={})` 从 `public/file-preview/index.js` 导出，**同步**返回 `{ready:Promise, dispose(), getState()}`。options 包括 `{toolbar:HTMLElement, state:Object, transport:Object, onMetadata(file), onOpen(request)}`。面板切换前通过 getState 保存，再 dispose，过期 ready 不得写回。
+`mountFilePreview(host, request, options={})` 从 `public/file-preview/index.js` 导出，**同步**返回 `{ready:Promise, dispose(), getState()}`。options 包括 `{toolbar:HTMLElement, state:Object, transport:Object, onMetadata(file), onOpen(request), onSaved(file)}`。面板切换前通过 getState 保存，再 dispose，过期 ready 不得写回。
 
 注册表按扩展名选择懒加载插件，但实际字节头/格式校验是独立门控，不把扩展名当真。插件 `export async function mount(ctx)` 返回 `{dispose?(),getState?()}`。
 

@@ -289,6 +289,7 @@ async function main() {
     createSessionExport: () => null,
     runtime: { getCurrentCwd: () => cwd },
     sessionChanges: { assertReady: async () => { if (captureGate) { admissionEntered = true; await captureGate; } }, disable: async () => ({ ok: true }) },
+    toolApprovalSettings: { requireApproval: () => false },
     piLaunch: { packageDir: () => null },
   };
   for (const name of ['providers', 'projects', 'projectConfig', 'skills', 'mcp', 'mcpNative', 'mcpManager',

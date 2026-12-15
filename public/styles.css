@@ -1417,12 +1417,14 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .tree{display:flex;flex-direction:column;gap:1px}
 .tree-node{
   display:flex;align-items:flex-start;gap:6px;padding:6px 8px;border-radius:6px;
+  width:100%;border:0;background:transparent;text-align:left;font:inherit;
   cursor:pointer;font-size:12px;color:var(--t2);line-height:1.5;
   transition:background .12s,color .12s;
 }
 .tree-node:hover{background:var(--hover);color:var(--t1)}
 /* 没有 id 的节点点不了（pi 的树理论上都有，但别让它看着能点） */
 .tree-node.static{cursor:default}
+.tree-fork-action{order:4;flex:0 0 auto;color:var(--t3);font-size:10px;align-self:center}
 .tree-text{flex:1;min-width:0;word-break:break-word}
 .tree-label{font-size:10px;color:var(--t2);margin-left:5px}
 /* 分叉点标记。缩进阶梯去掉之后，这里是唯一还能看出「结构」的地方。 */

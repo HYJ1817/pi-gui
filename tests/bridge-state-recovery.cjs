@@ -734,6 +734,44 @@ async function main() {
   check(!empty.hidden && list.hidden && !bell.hasAttribute('data-connection-issue'), 'recovery withdraws the application alert without leaving stale text');
   await new Promise(r => setTimeout(r, 20));
   b.dom.window.close();
+  {
+    const active = await browser('ready', { status: { classicRunActive: true, legacyOwner: owner } });
+    active.w.events.emit({ type: 'agent_start', bridgeRun: 5, _seq: 1, legacyOwner: owner });
+    check(active.w.S.streaming, 'active Classic execution starts its timer');
+    active.w.el.input.value = 'keep this draft';
+    active.w.el.input.dispatchEvent(new active.w.Event('input', { bubbles: true }));
+    const commandCount = () => active.calls.filter(([url]) => url === '/api/command').length;
+    const beforeDisconnect = commandCount();
+    active.w.events.onerror();
+    check(active.w.S.streaming && active.w.el.input.value === 'keep this draft'
+      && active.w.el.btnSend.disabled && active.w.el.btnStop.disabled
+      && active.w.document.querySelector('#stageNotice')?.textContent.includes('执行状态未知'),
+    'Classic transport loss keeps the draft, locks send and stop, and reports unknown execution');
+    active.w.el.btnSend.click(); active.w.el.btnStop.click();
+    check(commandCount() === beforeDisconnect, 'Classic direct submit and stop handlers cannot write while disconnected');
+    active.w.events.onopen();
+    await new Promise(resolve => setImmediate(resolve));
+    active.w.events.emit({ type: 'bridge_snapshot', bridgeState: 'ready', cwd: 'C:\\fixture', hasProject: true,
+      bridgeInstance: 'fixture-server-1', bridgeRun: 5, bridgeRevision: 11, classicRunActive: true, legacyOwner: owner });
+    check(active.w.S.streaming && !active.w.document.querySelector('#stageNotice')?.textContent.includes('执行状态未知'),
+      'authoritative live snapshot clears uncertainty and keeps the active Classic timer running');
+    active.w.events.emit({ type: 'bridge_snapshot', bridgeState: 'ready', cwd: 'C:\\fixture', hasProject: true,
+      bridgeInstance: 'fixture-server-1', bridgeRun: 5, bridgeRevision: 12, classicRunActive: false, legacyOwner: owner });
+    check(!active.w.S.streaming && active.w.document.querySelector('#stageNotice')?.textContent.includes('执行状态未同步'),
+      'authoritative idle snapshot ends a stale Classic run without inventing an interruption result');
+    await new Promise(resolve => setImmediate(resolve));
+    active.dom.window.close();
+  }
+  {
+    const active = await browser('ready', { status: { classicRunActive: true, legacyOwner: owner } });
+    active.w.events.emit({ type: 'agent_start', bridgeRun: 5, _seq: 1, legacyOwner: owner });
+    active.w.events.emit({ type: 'bridge_snapshot', bridgeState: 'ready', cwd: 'C:\\fixture', hasProject: true,
+      bridgeInstance: 'fixture-server-2', bridgeRun: 1, bridgeRevision: 1, classicRunActive: false });
+    check(!active.w.S.streaming && active.w.document.querySelector('#stageNotice')?.textContent.includes('执行已中断'),
+      'replacement backend confirms the prior Classic execution was interrupted');
+    await new Promise(resolve => setImmediate(resolve));
+    active.dom.window.close();
+  }
   const delayedBrowser = await browser('starting');
   delayedBrowser.recoveryTimers[0](); await new Promise(r => setTimeout(r, 20));
   check(delayedBrowser.w.document.querySelector('#stageNotice').textContent.includes('Pi 状态同步时间过长'), 'overdue notice is visible in real Renderer state machine');

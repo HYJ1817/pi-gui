@@ -282,6 +282,15 @@ export function mountFilesPanel(host, view, options = {}) {
           }
           persistSoon();
         },
+        onSaved(file) {
+          if (!current() || !file) return;
+          tab.request.fileId = file.fileId || tab.request.fileId;
+          tab.request.bytes = Number.isFinite(file.bytes) ? file.bytes : tab.request.bytes;
+          updatePath(tab);
+          persistSoon();
+          if (controllerTab === tab) mountPreview(tab);
+          host.dispatchEvent(new CustomEvent('pi-gui:files-refresh', { bubbles: true, detail: { path: file.path } }));
+        },
         onOpen(request) {
           if (current()) void openFromReference(request?.source === 'archive' ? { ...request, parent: parentDescription(tab.request) } : request);
         },

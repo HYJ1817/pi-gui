@@ -16,8 +16,8 @@
  * (`/api/files/external/*`). Grants are created only through the trusted
  * Electron parent channel; this module merely verifies them.
  *
- * This surface has no write, delete, rename or upload action. Those need a
- * separate design and explicit authorization.
+ * The optional editor is a separately gated, workspace-only UTF-8 text writer.
+ * External grants, attachments and archive members never enter that path.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -232,11 +232,15 @@ export function createFiles({
   limits = FILE_LIMITS,
   protectedRoots = [],
   grants = null,
+  editor = null,
   publish = () => {},
 } = {}) {
   if (typeof scopeForRequest !== 'function') throw new TypeError('scopeForRequest must be a function');
   const findCache = new Map();
   const resolveScope = (req) => scopeForRequest(requestForFileScope(req));
+  const editorScope = (req, workspace, action) => typeof editor?.withScope === 'function'
+    ? editor.withScope(req, workspace, action)
+    : action();
   // An app data directory can be nested inside a registered workspace.
   // Upload originals and receipts are only accessible through the upload API.
   const protectedPath = candidate => protectedRoots.some(root => isInside(root, candidate));
@@ -431,6 +435,67 @@ export function createFiles({
     return json(res, status, { ok: false, code, error: message });
   };
 
+  const editorError = (res, error) => {
+    if (!editor?.error) return false;
+    const projected = editor.error(error);
+    if (!projected) return false;
+    return json(res, projected.status || 409, { ok: false, code: projected.code, error: projected.error });
+  };
+
+  function editBinding(workspace, body) {
+    if (!body || typeof body !== 'object' || typeof body.path !== 'string'
+      || typeof body.workspace !== 'string' || body.workspace.length > 128
+      || body.generation === undefined || body.generation === null) throw fail('invalid_request');
+    if (path.isAbsolute(body.path) || path.win32.isAbsolute(body.path)
+      || /^[\\/]{2}/.test(body.path)
+      || body.path.replace(/\\/g, '/').split('/').some(part => !part || part === '.' || part === '..')) throw fail('unsafe_path');
+    validateWorkspaceIdentity(workspace, body.workspace, body.generation, true);
+    const guarded = guardWorkspaceFile(workspace, body.path, { expectedFileId: body.fileId, requireFileId: true });
+    if (guarded.code) throw fail(guarded.code);
+    return guarded;
+  }
+
+  async function edit(req, res) {
+    if (!editor?.supported) return json(res, 403, { ok: false, code: 'edit_unsupported', error: '当前平台不支持应用内编辑。' });
+    try {
+      const body = parseJsonObject(await readBody(req, 1024 * 1024), { allowEmpty: false });
+      const workspace = workspaceFor(await resolveScope(req));
+      if (!workspace) throw fail('workspace_unavailable');
+      const guarded = editBinding(workspace, body);
+      if (!editor.isEditable(workspace, guarded)) throw fail('edit_unsupported');
+      const result = await editorScope(req, workspace, () => editor.open(workspace, guarded, () => assertWorkspaceCurrent(req, workspace)));
+      res.setHeader('Cache-Control', 'no-store');
+      return json(res, 200, { ok: true, content: result.content, revision: result.revision, maxBytes: result.maxBytes,
+        file: { path: guarded.path, name: path.basename(guarded.abs), fileId: guarded.fileId, bytes: guarded.stat.size } });
+    } catch (error) {
+      if (editorError(res, error)) return;
+      if (error?.code) return guardError(res, error.code);
+      return workspaceError(res, error);
+    }
+  }
+
+  async function saveEdit(req, res) {
+    if (!editor?.supported) return json(res, 403, { ok: false, code: 'edit_unsupported', error: '当前平台不支持应用内编辑。' });
+    try {
+      const body = parseJsonObject(await readBody(req, 1024 * 1024), { allowEmpty: false });
+      if (body.confirmed !== true || typeof body.content !== 'string' || typeof body.revision !== 'string'
+        || body.revision.length < 16 || body.revision.length > 128 || Object.hasOwn(body, 'grant')) throw fail('invalid_request');
+      const workspace = workspaceFor(await resolveScope(req));
+      if (!workspace) throw fail('workspace_unavailable');
+      const guarded = editBinding(workspace, body);
+      if (!editor.isEditable(workspace, guarded)) throw fail('edit_unsupported');
+      await editorScope(req, workspace, () => editor.save(workspace, guarded, body, () => assertWorkspaceCurrent(req, workspace)));
+      const current = guardWorkspaceFile(workspace, guarded.path, { requireFileId: false });
+      if (current.code) throw fail(current.code);
+      res.setHeader('Cache-Control', 'no-store');
+      return json(res, 200, { ok: true, file: { path: current.path, name: path.basename(current.abs), fileId: current.fileId, bytes: current.stat.size } });
+    } catch (error) {
+      if (editorError(res, error)) return;
+      if (error?.code) return guardError(res, error.code);
+      return workspaceError(res, error);
+    }
+  }
+
   async function metadata(req, res, url) {
     const requested = String(url.searchParams.get('path') || '');
     const scope = await resolveScope(req);
@@ -453,6 +518,7 @@ export function createFiles({
         image: Boolean(IMAGE_TYPES[ext]),
         fileId: guarded.fileId,
         ...previewMetadata(guarded.abs),
+        ...(editor?.supported && editor.isEditable(workspace, guarded) ? { editWorkspace: publicWorkspace(workspace) } : {}),
       },
     });
   }
@@ -1018,6 +1084,14 @@ export function createFiles({
       if (url.pathname === '/api/files/external/open-target') {
         if (req.method !== 'POST') return json(res, 405, { ok: false, code: 'method_not_allowed', error: 'Method not allowed' });
         return await externalOpenTarget(req, res);
+      }
+      if (url.pathname === '/api/files/edit') {
+        if (req.method !== 'POST') return json(res, 405, { ok: false, code: 'method_not_allowed', error: 'Method not allowed' });
+        return await edit(req, res);
+      }
+      if (url.pathname === '/api/files/save') {
+        if (req.method !== 'POST') return json(res, 405, { ok: false, code: 'method_not_allowed', error: 'Method not allowed' });
+        return await saveEdit(req, res);
       }
       if (req.method !== 'GET') return json(res, 405, { ok: false, code: 'method_not_allowed', error: 'Method not allowed' });
       if (url.pathname === '/api/files') return await list(req, res, url);

@@ -82,9 +82,13 @@ export function installToolGuard(pi, connection) {
         for (let attempt = 0; attempt < 3 && Date.now() < deadline; attempt++) {
           check(s,ctx);
           try {
-            await post(s,'hello',{}, {signal:s.controller.signal,timeoutMs:Math.max(1,deadline-Date.now())});
+            const result = await post(s,'hello',{}, {signal:s.controller.signal,timeoutMs:Math.max(1,deadline-Date.now())});
             check(s,ctx); if (Date.now() >= deadline) throw failure('tool_guard_unavailable');
-            s.verified = true; return;
+            // The real private transport must carry the server's explicit
+            // policy bit. Test/in-process adapters from older callers may omit
+            // it and retain the historical disabled default.
+            if (!connection.post && typeof result.approvalRequired !== 'boolean') throw failure('tool_guard_unavailable');
+            s.verified = true; return result.approvalRequired === true;
           } catch (error) {
             if (!valid(s,ctx)) throw failure('stale_runtime');
             if (['stale_runtime','invalid_request','unauthorized','tool_wait_cancelled'].includes(error?.code)) {
@@ -99,8 +103,8 @@ export function installToolGuard(pi, connection) {
         throw failure('tool_guard_unavailable');
       })().finally(() => { s.pending = null; });
     }
-    await s.pending; check(s,ctx);
-    return s;
+    const approvalRequired = await s.pending; check(s,ctx);
+    return { state:s, approvalRequired };
   }
   pi.on('session_start',(_event,ctx) => {
     const s = start(ctx);
@@ -110,7 +114,7 @@ export function installToolGuard(pi, connection) {
   });
   pi.on('session_shutdown',() => { state?.controller.abort(); });
   pi.on('tool_call',async(event,ctx) => {
-    const s = await hello(ctx); check(s,ctx);
+    const { state:s, approvalRequired } = await hello(ctx); check(s,ctx);
     if (ctx.signal?.aborted) throw failure('tool_wait_cancelled');
     if (leases.has(event.toolCallId)) throw failure('invalid_request');
     const snapshot = () => {
@@ -125,9 +129,30 @@ export function installToolGuard(pi, connection) {
     // previous builtin/control classification.
     const observed = snapshot(), source = observed.source, sourceIdentity = observed.identity;
     const readOnly = ['read','ls','find','grep'].includes(event.toolName) && source?.source === 'builtin';
-    const lease = {id:randomUUID(),state:s,submitted:false}; leases.set(event.toolCallId,lease);
+    const { toolCallId } = event;
+    const input = approvalRequired ? JSON.stringify(event.input) : null;
+    const lease = {id:randomUUID(),state:s,submitted:false}; leases.set(toolCallId,lease);
+    const signal = ctx.signal ? AbortSignal.any([s.controller.signal,ctx.signal]) : s.controller.signal;
+    function checkCall() {
+      check(s,ctx);
+      if (signal.aborted || leases.get(toolCallId) !== lease || event.toolCallId !== toolCallId
+        || snapshot().identity !== sourceIdentity || approvalRequired && JSON.stringify(event.input) !== input) throw failure('stale_runtime');
+    }
     let audit;
     try {
+      let approvalApproved = false;
+      if (approvalRequired) {
+        const name = /^[A-Za-z0-9_.:-]{1,80}$/.test(event.toolName) ? event.toolName : 'tool';
+        if (typeof ctx.ui?.confirm !== 'function') return {block:true,reason:'Tool approval is unavailable.'};
+        try {
+          approvalApproved = await ctx.ui.confirm('Confirm tool execution',
+            `The model requested ${name}. Tool input is not shown. Allow this call to run?`, {signal,timeout:120000}) === true;
+        } catch {
+          return {block:true,reason:'Tool approval is unavailable.'};
+        }
+        if (!approvalApproved || signal.aborted) return {block:true,reason:'Tool call was not approved.'};
+        checkCall();
+      }
       if (connection.audit) {
         audit = {kind:readOnly?'read':'unknown',path:null,expectedHash:null};
         const normalize = v => { let p = String(v||''); try { if (p.startsWith('file:')) p = fileURLToPath(p); } catch { return ''; } p = p.replaceAll('\\','/'); return process.platform === 'win32' ? p.toLowerCase() : p; };
@@ -148,9 +173,7 @@ export function installToolGuard(pi, connection) {
           }
         }
       }
-      check(s,ctx);
-      if (snapshot().identity !== sourceIdentity) throw failure('stale_runtime');
-      const signal = ctx.signal ? AbortSignal.any([s.controller.signal,ctx.signal]) : s.controller.signal;
+      checkCall();
       const captureRegistry = () => connection.policyProof && event.toolName === 'gui_subagent_spawn'
         ? pi.getActiveTools().filter(name => ['read','ls','find','grep','edit','write','bash'].includes(name)).sort().map(name => {
           const matches = pi.getAllTools().filter(tool => tool.name === name);
@@ -161,13 +184,12 @@ export function installToolGuard(pi, connection) {
         }) : undefined;
       const registry = captureRegistry(), registryIdentity = JSON.stringify(registry);
       lease.submitted = true;
-      await post(s,'begin',{callId:lease.id,toolCallId:event.toolCallId,readOnly,
+      await post(s,'begin',{callId:lease.id,toolCallId,readOnly,approvalApproved,
         ...(connection.policyProof?{launchProof:connection.policyProof,evidence:observed.evidence,...(registry?{registry}:{})}:{}),...(audit?{audit}:{})},{signal});
-      check(s,ctx);
-      if (snapshot().identity !== sourceIdentity || JSON.stringify(captureRegistry()) !== registryIdentity || ctx.signal?.aborted) throw failure('stale_runtime');
-    } catch (error) {
-      if (!lease.submitted && leases.get(event.toolCallId) === lease) leases.delete(event.toolCallId);
-      throw error;
+      checkCall();
+      if (JSON.stringify(captureRegistry()) !== registryIdentity) throw failure('stale_runtime');
+    } finally {
+      if (!lease.submitted && leases.get(toolCallId) === lease) leases.delete(toolCallId);
     }
   });
   const end = async id => {

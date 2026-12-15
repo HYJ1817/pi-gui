@@ -95,7 +95,7 @@ import {
   beginUsageTurn, onAssistantMessageStart, onAssistantMessageEnd, onTurnThroughputSettled,
 } from './usage.js';
 import { requestSessionStats } from './session-stats.js';
-import { handleFiles, renderAttachments } from './attachments.js';
+import { filesFromDataTransfer, handleFiles, renderAttachments } from './attachments.js';
 import { loadProjects, openDirPicker, setSessionsSlot, setProjectSessionActions, flushProjectSessionAction, registeredProject, expandConversationProject, projectForConversation, setConversationProject } from './projects.js';
 import { loadProviders, openProvidersPanel, openProviderAuthPanel, setProviderModelPicker, restartPi as restartClassicPi } from './providers.js';
 import { applyProjectPreferences, openProjectSettings, hasProjectSettingsTarget } from './project-config.js';
@@ -125,13 +125,13 @@ import { openSubagentConversation, observeSubagentConversation } from './subagen
 import { nativeSubagentStore } from './subagent-model.js';
 import { createRuntimeSecondary } from './runtime-secondary.js';
 import { openBrowserSettings } from './browser-settings.js';
-import { setGitConversationScope, gitConversationScope } from './api.js';
+import { setGitConversationScope, gitConversationScope, fetchFiles, searchWorkspaceFiles } from './api.js';
 import { setRuntimeFocusHandler } from './runtime-nav.js';
 import { refreshRuntimeResources, launchRuntimeSession, runtimeActionNotice, runRuntimeLifecycleAction } from './runtime-resources.js';
 import { createRuntimeModels } from './runtime-models.js';
 import { createRuntimeFallback } from './runtime-fallback.js';
 import { createRuntimeRecovery } from './runtime-recovery.js';
-import { onRuntimeChange, runtimeStore, setRuntimeStoreRejectObserver, seedRuntimeSnapshot, observeRuntimeFrame, refreshRuntimeViews } from './runtime-state.js';
+import { onRuntimeChange, runtimeStore, setRuntimeStoreRejectObserver, seedRuntimeSnapshot, observeRuntimeFrame, refreshRuntimeViews, setRuntimeTransport } from './runtime-state.js';
 /* P24：日常使用面 —— 命令注册表、快捷键、草稿恢复、状态条。
  * 全部由这一层装配：它们要调的动作都在别的模块里，装配层是唯一同时认识
  * 「谁提供动作」与「谁需要动作」的地方。 */
@@ -139,6 +139,7 @@ import { registerShortcut, installShortcuts, assertNoConflicts, loadShortcutOver
 import { openShortcutHelp } from './ui/shortcut-help.js';
 import { defineCommands, setDynamicCommands } from './palette-model.js';
 import { initDraft, draftSync, clearDraft } from './draft.js';
+import { onUiLanguageChange, shouldSendOnEnter, uiText } from './ui-language.js';
 import { startupNotice, NOTICE_ACTIONS } from './status-copy.js';
 import { showNotice, hideNotice } from './ui/notice.js';
 import { knownSessions, switchToSessionById } from './sessions.js';
@@ -462,6 +463,9 @@ document.addEventListener('pi-gui:open-split-workbench', (event) => {
 
 let sseWasDown = false;
 let sseDownAt = 0;
+let runtimeRecoveryEpoch = 0;
+let runtimeRecoveryRetryTimer = null;
+let runtimeRecoveryRetryAttempt = 0;
 const toolReplay = createToolReplay();
 function observeCapabilities(evt) {
   observeWebEvent(evt);
@@ -475,15 +479,48 @@ const recoverRuntimes = createRuntimeRecovery({ readSnapshot: fetchRuntimeSessio
   seed: seedRuntimeSnapshot, store: runtimeStore, observe: observeRuntimeFrame, changed: refreshRuntimeViews,
   executionCursor: runtimeExecutionCursor, executionReplay: acknowledgeRuntimeExecutionReplay,
   failed: () => logRendererEvent('ui.action_failed', { action: 'runtime_resync', reason: 'read_failed' }) });
+function cancelRuntimeRecoveryRetry() {
+  if (runtimeRecoveryRetryTimer !== null) clearTimeout(runtimeRecoveryRetryTimer);
+  runtimeRecoveryRetryTimer = null;
+}
+function scheduleRuntimeRecoveryRetry(epoch) {
+  if (epoch !== runtimeRecoveryEpoch || runtimeRecoveryRetryTimer !== null) return;
+  const delay = Math.min(10000, 500 * (2 ** Math.min(runtimeRecoveryRetryAttempt++, 4)));
+  runtimeRecoveryRetryTimer = setTimeout(() => {
+    runtimeRecoveryRetryTimer = null;
+    if (epoch !== runtimeRecoveryEpoch) return;
+    void recoverRuntimes(epoch).then(ok => {
+      if (epoch !== runtimeRecoveryEpoch) return;
+      if (ok === true) {
+        runtimeRecoveryRetryAttempt = 0;
+        setRuntimeTransport({ online: true, recovering: false });
+        setTransportOnline(true, false);
+      } else scheduleRuntimeRecoveryRetry(epoch);
+    });
+  }, delay);
+}
 function connect() {
   const es = new EventSource('/api/events');
   es.onopen = () => {
     toolReplay.clear();
-    void recoverRuntimes();
+    cancelRuntimeRecoveryRetry();
+    runtimeRecoveryRetryAttempt = 0;
+    const recoveryEpoch = ++runtimeRecoveryEpoch;
+    /* EventSource 已连接只代表 SSE 通道可读，Runtime 的 owner/状态还要等
+     * 权威快照和历史裁决完成。恢复期间继续锁住 Runtime 的发送/停止。 */
+    setRuntimeTransport({ online: false, recovering: true });
+    setTransportOnline(true, true);
+    void recoverRuntimes(recoveryEpoch).then(ok => {
+      if (ok === true && recoveryEpoch === runtimeRecoveryEpoch) {
+        setRuntimeTransport({ online: true, recovering: false });
+        setTransportOnline(true, false);
+      } else if (ok !== true && recoveryEpoch === runtimeRecoveryEpoch) scheduleRuntimeRecoveryRetry(recoveryEpoch);
+    });
     syncClassicSubagentTasks();
     void classicSubagentTasks.refresh();
     void runtimeConversation.refreshSubagents();
-    setTransportOnline(true);
+    /* Runtime recovery is still authoritative work. Keep Classic send/stop
+     * behind the same connection gate until that work has settled. */
     if (sseWasDown) {
       logRendererEvent('network.sse_reconnect', {}, { durationMs: Date.now() - sseDownAt });
       sseWasDown = false;
@@ -492,12 +529,21 @@ function connect() {
   };
   es.onerror = () => {
     toolReplay.clear();
-    setTransportOnline(false);
+    runtimeRecoveryEpoch++;
+    cancelRuntimeRecoveryRetry();
+    recoverRuntimes.invalidate(runtimeRecoveryEpoch);
+    setTransportOnline(false, false);
+    setRuntimeTransport({ online: false, recovering: false });
+    /* A Classic submit may be suspended while its fallback configuration is
+     * read. Invalidate that intent before the read can resume and dispatch. */
+    cancelFallback('transport-loss');
     if (!sseWasDown) {
       runtimeFallback.cancelAll();
       sseWasDown = true;
       sseDownAt = Date.now();
       try { markClassicExecutionDisconnected(); } catch { /* observation only */ }
+      if (S.streaming) classicExecutionOutcome = 'transport-unknown';
+      syncNotice();
       logRendererEvent('network.sse_disconnect', { reason: 'error' });
     }
   };
@@ -691,6 +737,7 @@ function handleEvent(evt, frameLength) {
        * run = 真正的新任务；运行中重试/压缩也会重发 agent_start，但此时
        * S.streaming 仍为 true，不得重置计划。回放事件不参与。 */
       if (!evt._replay && !S.streaming) {
+        classicExecutionOutcome = '';
         if (!S.stopping && el.statusText.textContent === '已停止') setStatus('');
         beginPlanTaskBoundary();
         beginTurn();
@@ -802,16 +849,31 @@ function noticeActions(ids) {
 }
 
 function syncNotice() {
-  const model = startupNotice({
-    bridgeState: S.bridgeState,
-    bridgeError: bridgeErrorText,
-    bridgeHint: bridgeHintText,
-    hasProject: S.hasProject,
-    compat: S.compat,
-    /* 维护态说哪一句话由 reason 决定（Pi 自更新 vs 正在安装扩展）。 */
-    maintenanceReason: S.maintenanceReason,
-    recoveryOverdue,
-  });
+  const model = classicExecutionOutcome && S.bridgeState === 'ready'
+    ? {
+      id: classicExecutionOutcome === 'interrupted' ? 'classic-execution-interrupted'
+        : classicExecutionOutcome === 'transport-unknown' ? 'classic-execution-transport-unknown' : 'classic-execution-ended-unknown',
+      tone: 'warn',
+      title: classicExecutionOutcome === 'interrupted' ? uiText('执行已中断', 'Execution interrupted')
+        : classicExecutionOutcome === 'transport-unknown' ? uiText('连接中断，执行状态未知', 'Connection interrupted. Execution status unknown.')
+          : uiText('执行状态未同步', 'Execution state not synchronized'),
+      detail: classicExecutionOutcome === 'interrupted'
+        ? uiText('Pi 后端在执行期间退出或重启，这一轮没有继续执行。可以重新发送。', 'The Pi backend exited or restarted during execution. This turn did not continue. You can send again.')
+        : classicExecutionOutcome === 'transport-unknown'
+          ? uiText('正在恢复连接，尚未确认这一轮是否结束。恢复后请查看会话历史，再决定是否重试。', 'The connection is recovering. This turn’s completion is unconfirmed. Check session history before retrying.')
+          : uiText('连接中断时任务已不再运行，但没有收到结束状态。请查看会话历史确认结果，再决定是否重试。', 'The task stopped during the connection loss, but no completion result arrived. Check session history before retrying.'),
+      actions: [],
+    }
+    : startupNotice({
+      bridgeState: S.bridgeState,
+      bridgeError: bridgeErrorText,
+      bridgeHint: bridgeHintText,
+      hasProject: S.hasProject,
+      compat: S.compat,
+      /* 维护态说哪一句话由 reason 决定（Pi 自更新 vs 正在安装扩展）。 */
+      maintenanceReason: S.maintenanceReason,
+      recoveryOverdue,
+    });
   if (!model) {
     hideNotice();
     return false;
@@ -819,9 +881,16 @@ function syncNotice() {
   showNotice({ ...model, actions: noticeActions(model.actions) });
   return true;
 }
+onUiLanguageChange(() => { if (classicExecutionOutcome) syncNotice(); });
 
 let recoveryOverdue = false;
 let lastReadyRun;
+/* SSE 断线期间无法判断本轮是否收尾。下次权威 ready 快照明确报告
+ * classicRunActive=false 时，不能继续把旧的「执行中」计时器留在页面上。 */
+let classicExecutionOutcome = '';
+for (const name of ['pi-gui:session-switch', 'pi-gui:workspace-generation']) {
+  document.addEventListener(name, () => { classicExecutionOutcome = ''; syncNotice(); });
+}
 const bridgeRecovery = createBridgeRecovery({
   readStatus: () => loadStatus(),
   reconcile: snapshot => reconcileBridgeSnapshot(snapshot),
@@ -868,6 +937,8 @@ async function resumeClassicPendingEdit() {
 document.addEventListener('pi-gui:reload-classic-history', () => { boot(); });
 
 export function reconcileBridgeSnapshot(snapshot) {
+  const classicOwnerChanged = Boolean(snapshot.bridgeInstance && S.bridgeInstance && snapshot.bridgeInstance !== S.bridgeInstance)
+    || Number.isInteger(snapshot.bridgeRun) && Number.isInteger(S.bridgeRun) && snapshot.bridgeRun !== S.bridgeRun;
   if (snapshot.bridgeInstance && S.bridgeInstance && snapshot.bridgeInstance !== S.bridgeInstance
     || Number.isInteger(snapshot.bridgeRun) && Number.isInteger(S.bridgeRun) && snapshot.bridgeRun !== S.bridgeRun
     || ['starting', 'restarting', 'exited', 'error', 'no-project', 'maintenance', 'environment-required'].includes(snapshot.bridgeState || snapshot.state)) {
@@ -930,6 +1001,11 @@ export function reconcileBridgeSnapshot(snapshot) {
       setBridgeState('starting');
       return syncNotice();
     case 'ready':
+      if (snapshot.classicRunActive === false && (S.streaming || classicExecutionOutcome === 'transport-unknown')) {
+        classicExecutionOutcome = classicOwnerChanged ? 'interrupted' : 'unknown-ended';
+        if (S.streaming) interruptActive();
+      }
+      if (snapshot.classicRunActive === true) classicExecutionOutcome = '';
       if (lastReadyRun === S.bridgeRun && (Number.isInteger(S.bridgeRun) || S.bridgeState === 'ready')) {
         setBridgeState('ready');
         return syncNotice();
@@ -945,7 +1021,7 @@ export function reconcileBridgeSnapshot(snapshot) {
       setStatus('');
       setBridgeState('ready');
       document.dispatchEvent(new CustomEvent('pi-gui:capability-bridge-ready'));
-      hideNotice();
+      syncNotice();
       /* pi 起来了 → 会话身份可能刚变（新 cwd / 新会话），草稿要对齐。
        * 这个调用与「会话 id 变化时」那一条是同一个函数，重复调用无副作用。 */
       draftSync();
@@ -974,6 +1050,7 @@ export function reconcileBridgeSnapshot(snapshot) {
       }
       return;
     case 'exited':
+      if (S.streaming) classicExecutionOutcome = 'interrupted';
       setBridgeState('exited', `pi 已退出 (${evt.code ?? evt.signal ?? '?'})`);
       interruptActive();
       return syncNotice();
@@ -1217,7 +1294,10 @@ async function restartSelectedRuntime(target = selectedRuntimeActionTarget()) {
   });
 }
 
+function transportReady() { return S.transportOnline !== false && S.transportRecovering !== true; }
+
 function dispatchSessionCommand(type, target = selectedRuntimeActionTarget()) {
+  if (!transportReady()) return toast('后端连接中，恢复同步后再试。', 'warn');
   if (!target) return type === 'abort' ? stop() : compactNow();
   if (!currentActionOwner(target)) return toast('会话未运行或已变化。请恢复会话后重试。', 'warn');
   return runtimeSessionAction({ action: 'command', owner: target.owner, command: { type } }).then(result => {
@@ -1341,6 +1421,7 @@ function openMoreMenu() {
     list.className = 'modal-list';
 
     const entries = [
+      ['从消息分叉', () => openBranchPanel(target)],
       ['本会话变更', () => openSessionChangesPanel()],
       ['开发进程', openProcessPanel],
       ['重命名会话', () => renameSession(target)],
@@ -1375,6 +1456,57 @@ function openMoreMenu() {
   });
 }
 
+function openInputHelp() {
+  openModal((card, close) => {
+    card.classList.add('wide');
+    const title = document.createElement('h3');
+    title.textContent = uiText('输入帮助', 'Input help');
+    card.appendChild(title);
+    const body = document.createElement('div');
+    body.className = 'modal-copy';
+    body.textContent = uiText(
+      '在行首输入 / 可打开可用命令，输入 @ 后可搜索当前项目文件。方向键选择，Enter 或 Tab 接受，Esc 关闭菜单。',
+      'Type / at the start of a line to open commands, or @ to search project files. Use arrow keys to choose, Enter or Tab to accept, and Esc to close.',
+    );
+    card.appendChild(body);
+    const actions = document.createElement('div');
+    actions.className = 'modal-actions';
+    const done = document.createElement('button');
+    done.type = 'button';
+    done.className = 'btn';
+    done.textContent = uiText('关闭', 'Close');
+    done.onclick = close;
+    actions.appendChild(done);
+    card.appendChild(actions);
+  });
+}
+
+async function classicFileCandidates({ query, signal, contextKey }) {
+  if (workspaceView() !== 'chat' || !S.hasProject || !String(query || '').trim()) return [];
+  const conversationId = null;
+  const currentKey = () => JSON.stringify([workspaceView(), S.cwd || '', S.workspaceGeneration, S.bridgeInstance || '', S.bridgeRun || '']);
+  if (currentKey() !== contextKey) return [];
+  try {
+    const listed = await fetchFiles('', { conversationId, signal });
+    if (signal?.aborted || currentKey() !== contextKey) return [];
+    if (!listed?.ok || !listed.workspace) return { ok: false };
+    const result = await searchWorkspaceFiles(query, conversationId, {
+      workspace: listed.workspace, generation: listed.workspace.generation, signal,
+    });
+    if (signal?.aborted || currentKey() !== contextKey) return [];
+    if (!result?.ok) return { ok: false };
+    return { ok: true, matches: (Array.isArray(result.matches) ? result.matches : []).map(file => ({
+      path: file.path, title: file.path, hint: file.type === 'dir' ? uiText('目录', 'Directory') : uiText('文件', 'File'),
+    })), truncated: result.truncated === true };
+  } catch {
+    return signal?.aborted || currentKey() !== contextKey ? [] : { ok: false };
+  }
+}
+
+function classicInputContext() {
+  return { mode: 'classic', contextKey: JSON.stringify([workspaceView(), S.cwd || '', S.workspaceGeneration, S.bridgeInstance || '', S.bridgeRun || '']) };
+}
+
 /* ---------- 事件绑定 ---------- */
 
 el.input.addEventListener('input', () => {
@@ -1384,10 +1516,11 @@ el.input.addEventListener('input', () => {
 
 el.input.addEventListener('keydown', (e) => {
   if (inlineCommandMenu?.handleKeydown(e)) return;
+  if (e.defaultPrevented) return;
   if (e.isComposing || e.keyCode === 229 || inlineCommandMenu?.isComposing()) return;
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+  if (shouldSendOnEnter(e)) {
     e.preventDefault();
-    submit();
+    if (!inlineCommandMenu?.acceptSendCommand()) submit();
   } else if (e.key === 'Escape') {
     // 浮层开着时 Esc 先关浮层，别把正在跑的对话也停掉
     if (popVisible()) {
@@ -1399,7 +1532,12 @@ el.input.addEventListener('keydown', (e) => {
 });
 
 // 输入区
-el.btnSend.onclick = submit;
+el.btnSend.onclick = () => {
+  /* `/help`、`/fork` 等内置动作必须在发送按钮路径上也被本地消费。
+   * acceptSendCommand() 仅消费独立且精确匹配的命令，普通正文继续走 submit。 */
+  if (inlineCommandMenu?.acceptSendCommand()) return;
+  submit();
+};
 /* Stop 之前先把还挂着的 approval 对话框按 fail-closed 取消掉：
  * 用户按了「停止」就不该留一张永远等的卡片，Pi 侧也要收到明确的取消
  *（confirm 的取消被 rpc-mode 解析成 false，也就是拒绝）。 */
@@ -1468,7 +1606,7 @@ el.composerBox.addEventListener('drop', (e) => {
 
 // 粘贴图片：剪贴板里是文件才拦，纯文本照常交给 textarea
 document.addEventListener('paste', (e) => {
-  const files = e.clipboardData?.files;
+  const files = filesFromDataTransfer(e.clipboardData);
   if (!e.defaultPrevented && workspaceView() === 'chat' && files?.length) {
     e.preventDefault();
     handleFiles(files);
@@ -1707,9 +1845,9 @@ export { restartClassicPi as restartPi };
 /** 弹层开着时不要抢键位（弹层有自己的 Esc / Tab 处理）。 */
 const noOverlay = () => el.modal.hidden && el.confirmLayer.hidden;
 const canRun = () => noOverlay();
-const canPrompt = () => S.hasProject && !S.switching && S.bridgeState === 'ready';
+const canPrompt = () => S.hasProject && !S.switching && S.bridgeState === 'ready' && transportReady();
 const canUseLiveSession = () => workspaceView() === 'runtime'
-  ? Boolean(selectedRuntimeActionTarget()?.owner?.sessionId) : canPrompt();
+  ? transportReady() && Boolean(selectedRuntimeActionTarget()?.owner?.sessionId) : canPrompt();
 
 /* 明确要求「打开搜索」的路径（命令 / 快捷键 / 项目菜单）只开不关，
  * 因此不会被 toggle 逻辑误关；聚焦前先把侧栏、项目分组和会话列表展开。 */
@@ -1763,12 +1901,16 @@ defineCommands([
     details.querySelector('summary')?.focus();
   } },
   { id: 'session.new', title: '新对话', group: '会话', keywords: 'new session 新会话', when: () => Boolean(selectedProject()) || canPrompt(), run: () => newSession() },
+  { id: 'app.help', title: '输入帮助', group: '全局', keywords: 'help input slash at command 文件 补全', run: openInputHelp },
+  { id: 'session.fork', title: '从消息分叉', group: '会话', keywords: 'fork branch 分叉 分支',
+    when: () => workspaceView() === 'runtime' ? Boolean(selectedRuntimeActionTarget()?.owner) : Boolean(S.hasProject),
+    run: () => openBranchPanel(selectedRuntimeActionTarget()) },
   { id: 'session.search', title: '搜索会话', group: '会话', keywords: 'search session 查找 历史', run: openSessionSearch },
   { id: 'session.stats', title: '会话统计', group: '会话', keywords: 'stats 统计 token 成本', when: canUseLiveSession, run: () => openStatsPanel() },
   { id: 'session.rename', title: '重命名会话', group: '会话', keywords: 'rename 改名 标题', when: () => workspaceView() === 'runtime' || S.hasProject, run: () => renameSession() },
   { id: 'session.export', title: '导出会话为 HTML', group: '会话', keywords: 'export share 导出 分享', when: canUseLiveSession, run: () => exportSelectedSession() },
   { id: 'run.stop', title: '停止生成', group: '执行', keywords: 'stop abort 中断 取消',
-    when: () => workspaceView() === 'runtime' ? runtimeStore.get(sessionSelection.selected)?.item?.activity === 'running' : workspaceView() === 'chat' && S.streaming,
+    when: () => transportReady() && (workspaceView() === 'runtime' ? runtimeStore.get(sessionSelection.selected)?.item?.activity === 'running' : workspaceView() === 'chat' && S.streaming),
     run: () => dispatchSessionCommand('abort') },
   { id: 'run.compact', title: '压缩上下文', group: '执行', keywords: 'compact 压缩 context', when: canUseLiveSession, run: () => dispatchSessionCommand('compact') },
   { id: 'session.restart', title: '重启会话', group: '会话', keywords: 'restart conversation 重启恢复', when: () => workspaceView() === 'runtime' && Boolean(selectedRuntimeActionTarget()?.owner), run: () => restartSelectedRuntime() },
@@ -1807,6 +1949,8 @@ setDynamicCommands((ctx = {}) => {
 initDraft();
 inlineCommandMenu = createInlineCommandMenu({
   input: el.input, injectStyles: false,
+  getContext: () => classicInputContext(),
+  getFileCandidates: classicFileCandidates,
   onError: () => toast('命令执行失败，请重试。', 'error'),
 });
 inlineCommandMenu.attach();

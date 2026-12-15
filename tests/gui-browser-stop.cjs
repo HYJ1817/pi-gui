@@ -226,6 +226,7 @@ async function main() {
     serveClassicExecutionHistory() { assert.fail('Stop test routed to execution history'); },
     createSessionExport: () => null,
     runtime: { getCurrentCwd: () => os.tmpdir() }, piLaunch: { packageDir: () => null },
+    toolApprovalSettings: { requireApproval: () => false },
   };
   for (const name of ['providers', 'projects', 'projectConfig', 'skills', 'mcp', 'mcpNative', 'mcpManager',
     'approvalProbe', 'extensions', 'sessions', 'sessionSearch', 'sessionTitles', 'planner', 'gitRoutes',

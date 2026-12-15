@@ -3,15 +3,30 @@
  * DOM rows or infer completed cleanup from an individual item. */
 import { fetchRuntimeSessions, runtimeSessionAction } from './api.js';
 import { runtimeStore, seedRuntimeSnapshot, onRuntimeLifecycle } from './runtime-state.js';
+import { uiText } from './ui-language.js';
 
 export function resourceText(resources = runtimeStore.resources()) {
-  if (!Number.isInteger(resources?.totalCount) || resources.totalCount < 0) return '运行数量暂不可用';
-  return `${resources.totalCount} 个会话正在运行`;
+  if (!Number.isInteger(resources?.totalCount) || resources.totalCount < 0) {
+    return uiText('运行数量暂不可用', 'Running count unavailable');
+  }
+  return uiText(`${resources.totalCount} 个会话正在运行`, `${resources.totalCount} sessions running`);
 }
 export function runtimeActionNotice(result) {
-  if (result?.code === 'runtime_busy') return '此会话已有任务正在执行，草稿已保留；可以切到其它会话继续。';
-  if (result?.code === 'tool_guard_unavailable') return '工具写入协调未能就绪，输入已保留；请等待任务结束后，手动重启受影响会话再试。';
-  if (result?.code === 'cleanup_pending') return '清理未完成。请等待清理完成后再试。';
+  if (result?.code === 'runtime_busy') {
+    return uiText(
+      '此会话已有任务正在执行，草稿已保留；可以切到其它会话继续。',
+      'This session already has a task running. The draft was kept, so you can switch to another session.',
+    );
+  }
+  if (result?.code === 'tool_guard_unavailable') {
+    return uiText(
+      '工具写入协调未能就绪，输入已保留；请等待任务结束后，手动重启受影响会话再试。',
+      'Tool-write coordination is unavailable. The input was kept. Wait for the task to finish, then restart the affected session and try again.',
+    );
+  }
+  if (result?.code === 'cleanup_pending') {
+    return uiText('清理未完成。请等待清理完成后再试。', 'Cleanup is still in progress. Wait for it to finish, then try again.');
+  }
   return null;
 }
 

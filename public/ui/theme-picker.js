@@ -1,11 +1,12 @@
 /* Searchable anchored theme picker. Theme persistence stays in theme.js. */
 import { createIcon } from './icons.js';
 import { createAnchoredMenu } from './anchored-menu.js';
+import { onUiLanguageChange, uiText } from '../ui-language.js';
 
 const THEME_OPTIONS = Object.freeze([
-  { value: 'system', label: '跟随系统' },
-  { value: 'light', label: '浅色' },
-  { value: 'dark', label: '深色' }
+  { value: 'system', zh: '跟随系统', en: 'System' },
+  { value: 'light', zh: '浅色', en: 'Light' },
+  { value: 'dark', zh: '深色', en: 'Dark' }
 ]);
 
 export function createThemePicker({
@@ -35,15 +36,29 @@ export function createThemePicker({
   let emptyEl = null;
   let destroyed = false;
   let composing = false;
+  const languageStop = onUiLanguageChange(() => {
+    if (destroyed) return;
+    trigger.setAttribute('aria-label', uiText('界面主题', 'Interface theme'));
+    if (inputEl) {
+      inputEl.placeholder = uiText('搜索主题…', 'Search themes…');
+      inputEl.setAttribute('aria-label', uiText('搜索主题', 'Search themes'));
+    }
+    if (listEl) listEl.setAttribute('aria-label', uiText('可用主题', 'Available themes'));
+    if (emptyEl) emptyEl.textContent = uiText('没有匹配的主题', 'No matching themes');
+    paintTrigger();
+    renderOptions();
+  });
+
+  const optionLabel = option => uiText(option.zh, option.en);
 
   function paintTrigger() {
-    triggerLabel.textContent = THEME_OPTIONS.find((option) => option.value === current)?.label || current;
+    triggerLabel.textContent = optionLabel(THEME_OPTIONS.find((option) => option.value === current) || { zh: current, en: current });
   }
 
   function visibleOptions() {
     const needle = query.trim().toLocaleLowerCase();
     if (!needle) return THEME_OPTIONS;
-    return THEME_OPTIONS.filter((option) => option.label.toLocaleLowerCase().includes(needle));
+    return THEME_OPTIONS.filter((option) => optionLabel(option).toLocaleLowerCase().includes(needle));
   }
 
   function paintActive() {
@@ -74,7 +89,7 @@ export function createThemePicker({
       if (option.value === active) button.classList.add('is-active');
       const text = document.createElement('span');
       text.className = 'settings-theme-option-label';
-      text.textContent = option.label;
+      text.textContent = optionLabel(option);
       button.appendChild(text);
       if (option.value === current) button.appendChild(createIcon('check', { className: 'settings-theme-check' }));
       button.addEventListener('mouseenter', () => {
@@ -144,8 +159,8 @@ export function createThemePicker({
     search.append(createIcon('search', { className: 'settings-theme-search-icon' }));
     inputEl = document.createElement('input');
     inputEl.type = 'text';
-    inputEl.placeholder = '搜索主题…';
-    inputEl.setAttribute('aria-label', '搜索主题');
+    inputEl.placeholder = uiText('搜索主题…', 'Search themes…');
+    inputEl.setAttribute('aria-label', uiText('搜索主题', 'Search themes'));
     inputEl.setAttribute('role', 'combobox');
     inputEl.setAttribute('aria-autocomplete', 'list');
     search.appendChild(inputEl);
@@ -153,11 +168,11 @@ export function createThemePicker({
     listEl = document.createElement('div');
     listEl.className = 'settings-theme-list';
     listEl.setAttribute('role', 'listbox');
-    listEl.setAttribute('aria-label', '可用主题');
+    listEl.setAttribute('aria-label', uiText('可用主题', 'Available themes'));
 
     emptyEl = document.createElement('div');
     emptyEl.className = 'settings-theme-empty';
-    emptyEl.textContent = '没有匹配的主题';
+    emptyEl.textContent = uiText('没有匹配的主题', 'No matching themes');
     emptyEl.hidden = true;
 
     menuEl.append(search, listEl, emptyEl);
@@ -229,6 +244,7 @@ export function createThemePicker({
     focus() { trigger.focus(); },
     destroy() {
       destroyed = true;
+      languageStop();
       menu.destroy();
       root.remove();
     },
