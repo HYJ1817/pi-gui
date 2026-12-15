@@ -196,15 +196,15 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     }
     if (target === '/api/mcp/servers' && method === 'POST') return ok({ ok: true, action: body?.action, name: body?.name });
     if (pathOnly === '/api/mcp/config' && method === 'POST') {
-      const action = body?.action;
-      if (action === 'save') return ok({ ok: true, scope: body.scope, name: body.name, revision: 'rev-next', revisions: { user: 'rev-next', project: 'rev-project' }, backup: null });
-      if (action === 'test') return ok(testResponse || { ok: true, connected: true, loaded: null, server: { name: body.name, tools: 3 }, code: '', revisions: { user: 'rev-user', project: 'rev-project' } });
-      if (action === 'set-project-trust') {
+      if (body?.action === 'set-project-trust') {
         summary.trust = { trusted: body.trusted, requiresTrust: true };
         summary.runtime = null;
         trustPreview = { trusted: body.trusted, token: 'revoked-token' };
         return ok({ ok: true, trusted: body.trusted });
       }
+      const action = body?.action;
+      if (action === 'save') return ok({ ok: true, scope: body.scope, name: body.name, revision: 'rev-next', revisions: { user: 'rev-next', project: 'rev-project' }, backup: null });
+      if (action === 'test') return ok(testResponse || { ok: true, connected: true, loaded: null, server: { name: body.name, tools: 3 }, code: '', revisions: { user: 'rev-user', project: 'rev-project' } });
       if (action === 'set-enabled') {
         const server = summary.servers.find((s) => s.name === body.name);
         if (server) server.enabled = body.enabled;

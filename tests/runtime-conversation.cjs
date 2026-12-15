@@ -1483,7 +1483,11 @@ const { JSDOM } = require('jsdom');
     observeRuntimeFrame({ type: 'runtime_state', owner: bound.owner, item: bound }); await settle();
     ok('原生身份绑定时立即保存已经上传的附件，无需再编辑草稿', !btn('发送').disabled
       && JSON.parse(localStorage.getItem(attachKey(firstBind))).items[0]?.serverId === hex + '_新附件.txt');
+    p2View.dispose();
+    for (const key of ['RA', 'RB', 'RC', 'RD', 'RE', target, peer, late, firstBind]) localStorage.removeItem(attachKey(key));
 
+    seedRuntimeSnapshot({ backendInstance: 'backend', items: [ready(target), ready(peer)] });
+    const pickerView = createRuntimeConversation({ host, onNotice: () => {} });
     // File selection can emit change without an earlier button click. It must
     // use the visible draft. A dialog already opened in A still belongs to A.
     const picker = host.querySelector('.rtc-composer input[type=file]');
@@ -1492,7 +1496,7 @@ const { JSDOM } = require('jsdom');
       Object.defineProperty(picker, 'files', { configurable: true, value: [file] });
       picker.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
     };
-    p2View.show(peer); typeDraft('图片是什么？');
+    pickerView.show(peer); typeDraft('图片是什么？');
     selectPng('photo.png'); await settle();
     ok('直接选择 ASCII PNG 即在当前会话显示就绪预览，只上传到该工作区一次',
       !tray().hidden && tray().querySelector('.att-preview')?.title.includes('photo.png')
@@ -1510,18 +1514,18 @@ const { JSDOM } = require('jsdom');
       && last.command.images[0].data === TINY_PNG_BASE64 && last.command.message.includes('图片是什么？')
       && !JSON.stringify(last.command).includes('C:/fixture') && tray().hidden);
     host.querySelector('.rtc-attach').click();
-    p2View.show(target); selectPng('late.png'); await settle();
+    pickerView.show(target); selectPng('late.png'); await settle();
     ok('选择文件期间切到另一会话，迟到结果仍按打开时归属上传且不出现在新会话',
       tray().hidden && pickedImages.length === 2 && pickedImages[1].scope.conversationId === peer);
-    p2View.show(peer);
+    pickerView.show(peer);
     ok('返回原会话才显示迟到图片', !tray().hidden && tray().querySelector('.att-preview')?.title.includes('late.png'));
     host.querySelector('.rtc-attach').click();
     seedRuntimeSnapshot({ backendInstance: 'replacement', items: [{ ...ready(target),
       owner: { ...owner(target), backendInstance: 'replacement' } }] });
-    p2View.show(target); selectPng('retired.png'); await settle();
+    pickerView.show(target); selectPng('retired.png'); await settle();
     ok('选择器原会话已退出 Registry 时丢弃结果，不得转投当前会话', pickedImages.length === 2 && tray().hidden);
-    p2View.dispose();
-    for (const key of ['RA', 'RB', 'RC', 'RD', 'RE', target, peer, late, firstBind]) localStorage.removeItem(attachKey(key));
+    pickerView.dispose();
+    for (const key of [target, peer]) localStorage.removeItem(attachKey(key));
   }
 
   const pristineId = '00000000-0000-4000-8000-000000000099';
