@@ -291,6 +291,7 @@ const RUNTIME_NOTICE_TEXT = new Map([
   ['新消息未发送，草稿已保留。', 'The new message was not sent. Your draft was kept.'],
   ['当前模型触发限流', 'The current model reached its rate limit'],
   ['当前模型额度已耗尽', 'The current model has exhausted its quota'],
+  ['模型连接中断，未自动重发。请先核对执行结果', 'The model connection was interrupted. Check what ran before resending. No automatic resend was made.'],
   ['模型服务暂时不可用', 'The model service is temporarily unavailable'],
   ['模型服务端暂时出错', 'The model service encountered a temporary error'],
   ['当前模型不可用', 'The current model is unavailable'],

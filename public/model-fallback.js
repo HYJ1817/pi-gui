@@ -19,6 +19,7 @@ const REASONS={
   provider_unavailable:'模型服务暂时不可用',retryable_provider_error:'模型服务端暂时出错',
   model_unavailable:'当前模型不可用',auth_error:'当前模型认证失败，自动备用未执行',
   request_incompatible:'请求与模型不兼容，自动备用未执行',context_overflow:'上下文超出上限，自动备用未执行',
+  transport_interrupted:'模型连接中断，未自动重发。请先核对执行结果',
   user_cancelled:'请求已取消',unknown:'模型请求失败，无法确认可安全重试',
 };
 const RETRYABLE=new Set(['rate_limited','quota_exhausted','provider_unavailable','retryable_provider_error','model_unavailable']);
@@ -47,6 +48,10 @@ export function classifyGenerationError({message='',source='unknown',stopReason}
   else if(statusCode>=500 && statusCode<=599) cls='retryable_provider_error';
   else if(statusCode===404 && ['model_not_found','model_unavailable'].includes(code)) cls='model_unavailable';
   else if(['Connection error.','Request timed out.','fetch failed','Provider finish_reason: network_error'].includes(raw)) cls='provider_unavailable';
+  // A stream may have broken after the provider accepted work. Surface the
+  // exact transport evidence, but never grant an automatic replay for it.
+  else if(statusCode===null && (code==='UND_ERR_SOCKET'
+    || ['UND_ERR_SOCKET','terminated','TypeError: terminated'].includes(raw))) cls='transport_interrupted';
   return {class:cls,retryable:trusted && RETRYABLE.has(cls),reason:REASONS[cls],source:trusted?source:'unknown',statusCode};
 }
 export function safeFallbackFailure(value) {
