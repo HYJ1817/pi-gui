@@ -627,7 +627,7 @@ function mkNative(over = {}) {
     assert.ok(!blob.includes(PROJ), '项目绝对路径不能出报告');
     assert.ok(!blob.includes('MCP-CLI-PRIVATE'));
     assert.deepEqual(r.errors, ['Pi 报告一条 MCP 配置错误。']);
-    assert.match(r.note, /信任状态/);
+    assert.equal(r.note, 'Pi 附有一条 MCP 状态说明，原文已隐藏。');
     assert.equal(r.servers[0].state, 'needs-auth');
     assert.ok(r.ok);
     assert.equal(r.exitCode, 1);
@@ -692,7 +692,7 @@ function mkNative(over = {}) {
     assert.deepEqual(s.toolExposure, { read_file: 'direct' });
     assert.equal(s.state, 'connected');
     assert.ok(!JSON.stringify(j).includes(PROJ), 'note 必须脱敏');
-    assert.match(j.note, /信任状态/);
+    assert.equal(j.note, 'Pi 附有一条 MCP 状态说明，原文已隐藏。');
   });
   await checkAsync('D7. `pi mcp add --description` 支持（非凭据字段），且**必须在 `--` 之前**', async () => {
     const { mod, calls } = withCreate({ cwd: PROJ, resolvePackageDir: () => mkPkg('d7') });

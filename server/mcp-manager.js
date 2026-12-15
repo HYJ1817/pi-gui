@@ -176,7 +176,7 @@ export function createMcpManager({ runtime, mcpNative, configStore, market, impo
       return {
         ok: false,
         code: 'not-loaded',
-        error: '本次 pi mcp list 没有返回这台 server，无法确认连接状态；请确认项目信任状态，或在重启 Pi 会话后重试。',
+        error: '本次 pi mcp list 未返回此范围的服务，无法确认连接状态。',
         configured,
         connected: null,
         loaded: null,

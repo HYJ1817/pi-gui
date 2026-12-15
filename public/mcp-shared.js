@@ -27,7 +27,7 @@ const RUNTIME_LABELS = {
 /** 闭集外的运行状态显示「状态未知」，同时记一条 schema 漂移（只记来源 / 字段 / 类型，不记值）。
  *  这条上报原在旧「Skills 与扩展 › MCP」标签里，标签移除后由管理页承接。 */
 export function runtimeLabel(state) {
-  if (RUNTIME_LABELS[state]) return RUNTIME_LABELS[state];
+  if (Object.hasOwn(RUNTIME_LABELS, state)) return RUNTIME_LABELS[state];
   if (state) noteUnknownEnum('mcp-runtime', 'server.state', state);
   return '状态未知';
 }
@@ -106,13 +106,60 @@ export function iconNames() {
 
 /* ---------- 状态推导 ---------- */
 
-/** 在运行时报告里找一台 server。scope 双方都已知时优先精确匹配。 */
+/** 在运行时报告里找一台 server。不能用同名的其他范围或范围不明的行代答。 */
 export function runtimeServerFor(runtime, name, scope) {
   if (!runtime || !Array.isArray(runtime.servers)) return null;
-  const rows = runtime.servers.filter((s) => s && s.name === name);
-  if (!rows.length) return null;
-  const wanted = scope === 'project' ? 'project' : scope === 'user' ? 'user' : '';
-  return rows.find((s) => !wanted || !s.scope || s.scope === wanted) || rows[0];
+  return runtime.servers.find(s => s && s.name === name
+    && (s.scope === scope || scope === 'user' && s.scope === 'global')) || null;
+}
+
+/** 只根据稳定的动作码定位失败阶段，不能从 Pi 的人类文本推测原因。 */
+export function runtimeFailureHint(result) {
+  if (!result || result.network) return '本地请求未完成，请确认 Pi GUI 后端可用后重试。';
+  switch (result.code) {
+    case 'workspace-stale': return '工作区或 Pi 已切换，请在当前项目重新测试。';
+    case 'no-proven-entry': return '无法确认当前 Pi 的入口，请先检查 Pi 运行状态。';
+    case 'no-runner': case 'not-wired': return '本地执行器不可用，请检查 Pi 运行环境。';
+    case 'spawn-failed': return '未能启动 Pi 连接检查，请确认 Pi 可用后重试。';
+    case 'list-timeout': return '等待 pi mcp list 返回超时，请稍后重试。';
+    case 'bad-json': case 'bad-shape': return '无法解析 Pi 的服务列表，请核对 Pi 版本。';
+    case 'pi-error': return 'pi mcp list 执行失败，请检查 Pi 运行状态后重试。';
+    case 'config-changed': return '配置已经变化，请重新测试。';
+    case 'not-configured': return '当前范围的配置已不存在，请刷新列表。';
+    case 'not-loaded': return '列表未返回此范围的服务，请核对配置与启用状态。';
+    default: return '未取得有效的 Pi 服务列表，请重试。';
+  }
+}
+
+function connectionHint(server) {
+  if (server.transportType === 'http') return '请在“编辑”中核对服务地址和访问配置后重试。';
+  if (server.transportType === 'stdio') return '请在“编辑”中核对启动命令、参数和本地依赖后重试。';
+  return '请核对该服务的配置后重试。';
+}
+
+/** 独立测试只回答所点的那行；不把未查询到、查询失败或会话加载当成连接失败。 */
+export function connectionTestStatus(server, result, context) {
+  const unknown = detail => ({ tone: 'warn', label: '连接状态未知', detail, state: 'unknown' });
+  const config = serverStatus(server, null, context);
+  if (config.state !== 'untested') return config;
+  const entry = runtimeServerFor({ servers: [result?.server] }, server.name, server.scope);
+  if (!entry) return unknown(result?.server ? '测试结果与所选服务或范围不符，请刷新后重试。' : runtimeFailureHint(result));
+  const state = entry.state;
+  if (result.state && result.state !== state) return unknown('测试结果不一致，请重新测试。');
+  if (result.connected === true && result.ok === true && state === 'connected') {
+    const count = Number.isSafeInteger(entry.tools) && entry.tools >= 0 ? `${entry.tools} 个工具。` : '';
+    return { tone: 'ok', label: '已连接', detail: count + '连接来自独立的 pi mcp list，不代表会话已加载。', state };
+  }
+  if (result.connected === false && (state === 'failed' || state === 'error')) {
+    return { tone: 'err', label: '连接失败', detail: connectionHint(server), state: 'failed' };
+  }
+  if ((result.connected === false && ['needs-auth', 'disabled', 'disconnected'].includes(state))
+      || (result.connected == null && ['closed', 'connecting'].includes(state))) {
+    const { tone, label, detail } = serverStatus(server, { ok: true, servers: [entry] }, context);
+    return { tone, label, detail, state };
+  }
+  return unknown(state === 'unknown' && result.code === 'state-unknown'
+    ? 'Pi 未给出可确认的状态，请稍后重新测试。' : runtimeFailureHint(result));
 }
 
 /**
@@ -169,7 +216,7 @@ export function serverStatus(server, runtime, { trust, nativeState = null } = {}
     return {
       tone: 'warn',
       label: '未加载',
-      detail: '配置存在，但最近一次 pi mcp list 没有返回它；可能是项目未信任或会话尚未重载',
+      detail: '本次 pi mcp list 未返回此范围的服务，连接状态未知',
       state: 'not-loaded',
     };
   }
@@ -188,13 +235,13 @@ export function serverStatus(server, runtime, { trust, nativeState = null } = {}
     return { tone: 'warn', label: '需要授权', detail: '需要完成 OAuth 登录后才会连接', state, entry };
   }
   if (state === 'failed') {
-    return { tone: 'err', label: '连接失败', detail: entry.error || 'pi 报告连接失败', state, entry };
+    return { tone: 'err', label: '连接失败', detail: connectionHint(server), state, entry };
   }
   if (state === 'disabled') {
     return { tone: 'dim', label: '已停用', detail: '运行时没有启动它', state, entry };
   }
   if (state === 'closed' || state === 'disconnected') {
-    return { tone: 'err', label: runtimeLabel(state), detail: entry.error || '没有活动的连接', state, entry };
+    return { tone: 'err', label: runtimeLabel(state), detail: '当前没有活动连接，请重新测试。', state, entry };
   }
   // 闭集外的值经 runtimeLabel：仍显示「状态未知」，同时留一条漂移记录（不回显上游原文）。
   return { tone: 'dim', label: runtimeLabel(state), detail: '', state, entry };

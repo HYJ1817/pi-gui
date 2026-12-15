@@ -1035,7 +1035,7 @@ export function createMcpNative({
       ? parsed.errors.filter((x) => typeof x === 'string').slice(0, 20).map(() => 'Pi 报告一条 MCP 配置错误。')
       : [];
     const note = typeof parsed.note === 'string' && parsed.note
-      ? 'Pi 报告一条 MCP 状态提示，请检查项目配置与信任状态。'
+      ? 'Pi 附有一条 MCP 状态说明，原文已隐藏。'
       : '';
     return { ok: true, code: '', error: '', servers, errors, note, exitCode: Number.isSafeInteger(r.exitCode) ? r.exitCode : null };
   }

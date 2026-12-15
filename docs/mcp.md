@@ -18,7 +18,7 @@ unknown，不猜。
 
 | 来源 | 内容 | 什么时候跑 |
 |---|---|---|
-| `pi mcp list --json` | 每台 server 的 state / tools / resources / error（官方结构化输出） | 只在 MCP 页点「刷新状态」时跑一次，60s TTL 缓存，**绝不轮询** |
+| `pi mcp list --json` | 每台 server 的 state / tools / resources / error（官方结构化输出） | 显式「刷新状态」使用 60s TTL 缓存，「测试连接」强制查询一次，**绝不轮询** |
 | 两处 `mcp.json` 的安全结构解析 | 名 / scope / enabled / exposure / description / transport 类型 / toolExposure 键 | 随摘要自动读（只取结构） |
 | 内置 probe + `get_commands` + settings | `builtin:mcp` 在不在包里、有没有扩展注册 `/mcp`、有没有 `-builtin:mcp` | 随摘要自动读 |
 
@@ -28,6 +28,11 @@ RPC 命令面在 0.99.1 与 0.99.2 上**逐字节相同**（`dist/modes/rpc/rpc-
 
 注意：`list --json` **会启动你配置的 stdio servers**（远端还会联网）——
 这正是它只在用户手势时跑的原因。自动返回的永远是轻量摘要。
+
+测试反馈只落在所选工作区内的同名、同范围服务行和详情。查询未完成、Pi 启动异常、
+列表超时、报告无法解析或缺少目标行均不等同于该服务连接失败；只有明确的连接状态才用于
+给出地址、命令或授权等排查方向。横幅的「定位服务」只恢复目标行和焦点，绝不启动测试。
+任意 CLI 附注只报告存在，不从原文猜测项目信任或要求重启；信任状态仍来自独立的结构化判断。
 
 ### `list --json` 的实测形状（0.99.2）
 
@@ -499,8 +504,8 @@ npm run test:mcp
 # tests/mcp-market.cjs     72 条（内置目录 / Registry 完整目录与游标分页 / cursor 特殊字符、4096 上限与空白 cursor 语义 / 去重与 latest / 搜索分类本地筛选 / 内存与磁盘缓存 / 过期后台刷新与退避 / 启动预取 / 边加载边显示（partial 快照与失败重试）/ 加载进度 / 页码与每页大小边界 / 页数 / 条数 / 总时限守卫 / Registry schema 适配 / 第三方源 / 安装 / SSRF / DNS 固定 / 直连与代理线路 / unknown 失败关闭 / 环境变量代理冲突 / fake-IP / NO_PROXY / 重定向 / 非法状态码 / 覆盖安装凭据）
 # tests/mcp-market-network.cjs 19 条（代理线路分类 / 地址分类 / 主进程代理桥 / 后端 IPC 客户端 / 凭据脱敏）
 # tests/mcp-import.cjs     14 条（只读扫描 / 脱敏 / 冲突结构差异 / 导入）
-# tests/mcp-management-ui.cjs 41 条（管理页 / 表单 / exposure / 详情 / keepUrl / 市场分页与筛选重置 / 页码窗口边界（1/2/7/8/9/20 页）/ 完整目录加载进度 / 后台刷新状态行 / 刷新完成自动更新 / 刷新失败保留旧列表 / 本地请求失败不误报 Registry / 缩页后焦点回退 / 翻页与切源竞态 / 销毁清理轮询 / 搜索竞态 / 市场 scope / 已配置状态 / 连续安装 revision / 命令预览 / Escape 焦点 / 导入 / 项目信任 / 连接未知态 / 摘要读取失败时的页尾能力报告）
-# tests/mcp-native.cjs     202 条（Pi 契约 / 运行时投影 / 状态机 / 缓存）
+# tests/mcp-management-ui.cjs 47 条（范围隔离 / 连接测试定位、脱敏与过期回执 / 管理页 / 表单 / exposure / 详情 / keepUrl / 市场分页与筛选重置 / 页码窗口边界（1/2/7/8/9/20 页）/ 完整目录加载进度 / 后台刷新状态行 / 刷新完成自动更新 / 刷新失败保留旧列表 / 本地请求失败不误报 Registry / 缩页后焦点回退 / 翻页与切源竞态 / 销毁清理轮询 / 搜索竞态 / 市场 scope / 已配置状态 / 连续安装 revision / 命令预览 / Escape 焦点 / 导入 / 项目信任 / 连接未知态 / 摘要读取失败时的页尾能力报告）
+# tests/mcp-native.cjs     206 条（Pi 契约 / 运行时投影 / 状态机 / 缓存）
 ```
 
 覆盖：**上游 validateMcpServerConfig 逐条对拍**（接受集合 ⊆ Pi 接受集合）、
