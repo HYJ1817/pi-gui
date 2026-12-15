@@ -1046,8 +1046,10 @@ writer；读取不完整或 witness 失配时拒绝部分保存。显式私有 i
 **做法**：工作区树、metadata、find、search 和 document 只返回工作区相对路径。
 asset 和 content 返回受控字节。后端按会话归属和 workspace identity 定位，
 经 `lib/safe-path.js`、相对路径与文件身份守卫核验。显式传入失效的根目录时，
-有效 workspace token 也不会把请求改绑到当前项目。目录逐级懒加载并跳过符号链接
-及 junction。文本预览用 `O_NOFOLLOW` 打开并复核 inode，受 256 KiB 预算约束。
+有效 workspace token 也不会把请求改绑到当前项目。目录逐级懒加载；文件面板显式请求
+`links=metadata` 时，仅把符号链接及 junction 列为不可展开的叶节点。查看时先核对父目录与链接
+自身身份，仅读取链接记录；可显示的目标限非受保护的项目内相对路径文字，不访问目标或核实其存在。
+链接标识不等于文件读取或原生打开凭据。文本预览用 `O_NOFOLLOW` 打开并复核 inode，受 256 KiB 预算约束。
 经过授权的 `POST /api/files/open-target` 才返回原生打开、编辑、定位或显式复制
 完整路径所需的 canonical `absolutePath`。逐接口证据见 [P4 验收](audit-evidence/pi-gui-2026-12/p4-credential-privacy-acceptance.md)。
 

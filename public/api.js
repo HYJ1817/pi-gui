@@ -499,6 +499,7 @@ export const fetchSpecDocument = (id, workspace, generation) => getJSON(
 export const fetchFiles = (dir = '', { workspace, generation, hidden = false } = {}) => getJSON(
   '/api/files?' + new URLSearchParams({
     dir,
+    links: 'metadata',
     workspace: workspace?.id || '',
     generation: String(generation ?? ''),
     hidden: hidden ? '1' : '0',
@@ -538,10 +539,11 @@ const fileLinkHeaders = (conversationId) => (typeof conversationId === 'string' 
 export const fetchFileMetadata = (
   filePath,
   conversationId,
-  { root = '', fileId = '', workspace, generation, signal } = {},
+  { root = '', fileId = '', workspace, generation, includeLinks = false, signal } = {},
 ) => getJSON(
   '/api/files/metadata?' + new URLSearchParams({
     path: filePath,
+    ...(includeLinks ? { links: 'metadata' } : {}),
     ...(root ? { root } : {}),
     ...(fileId ? { fileId } : {}),
     ...(workspace?.id ? { workspace: workspace.id } : {}),
@@ -685,7 +687,8 @@ export function filePreviewMediaUrl(request) {
   return `/api/files/${external ? 'external/' : ''}content?${query}`;
 }
 export const searchWorkspaceFiles = (q, conversationId, { workspace, generation, hidden = false, signal } = {}) => getJSON(
-  '/api/files/search?' + new URLSearchParams({ q: String(q || '').slice(0, 200), workspace: workspace?.id || '', generation: String(generation ?? ''), hidden: hidden ? '1' : '0' }),
+  '/api/files/search?' + new URLSearchParams({ q: String(q || '').slice(0, 200), links: 'metadata',
+    workspace: workspace?.id || '', generation: String(generation ?? ''), hidden: hidden ? '1' : '0' }),
   fileLinkHeaders(conversationId), { signal },
 );
 

@@ -42,6 +42,8 @@ PPTX 已移除 `pptx-preview@1.0.7` 及其独占依赖/预打包代码，改由�
 文件树搜索：新增 `/api/files/search?q=...`，复用workspace身份/有界遍历，不扫外部授权目录，不无界递归；最多4000条、深度8、结果100。隐藏项显式控制。
 兼容字段 `truncated` 表示搜索不完整或结果超出上限；仅当有界扫描确实遇到第 101 个匹配项才置 `moreMatches` 并提示只显示前 100 项。深度、扫描预算或目录不可读导致的部分搜索按已显示的匹配数提示，未找到不等于确认零结果。
 
+文件面板对 list、search、metadata 显式传 `links=metadata`。列表和搜索中的 `type: 'symlink'` 只表示链接本身，没有目标字节、目录展开或目标授权。由同一 metadata 入口校验链接；Files 显示非交互的链接提示，只有链接自身的对象标识可随标签恢复，目标路径不持久化。详见[文件面板只读边界](security.md#文件面板只读)。
+
 后端实施代理拥有 server/files.js、新增 lib/file-preview-*.js 叶子、相关专用tests；不改api.js/package.json/构建脚本（交主代理）。可不修改第一阶段grant账本；需要时报告接口原因。
 
 ## 分工与集成约束

@@ -1,5 +1,6 @@
 import { createIcon } from './ui/icons.js';
 import { createFileIcon } from './ui/file-icons.js';
+import { createBadge } from './ui/primitives.js';
 import { iconButton } from './files-layout.js';
 import { pathKey } from './files-state.js';
 
@@ -12,7 +13,10 @@ const node = (tag, cls, text) => {
 };
 const safePath = (path) => typeof path === 'string' && path.length <= 4096 && !/[\x00-\x1f]/.test(path)
   && !/^(?:[\\/]|[a-z]:)/i.test(path) && !path.split(/[\\/]/).includes('..');
-const normalize = (entries, budget) => (Array.isArray(entries) ? entries : []).slice(0, budget).filter((entry) => safePath(entry?.path) && ['dir', 'file'].includes(entry.type)).map((entry) => ({ name: String(entry.name || entry.path.split('/').pop()).slice(0, 512), path: entry.path, type: entry.type, bytes: Number.isFinite(entry.bytes) ? entry.bytes : null }));
+const normalize = (entries, budget) => (Array.isArray(entries) ? entries : []).slice(0, budget)
+  .filter((entry) => safePath(entry?.path) && ['dir', 'file', 'symlink'].includes(entry.type))
+  .map((entry) => ({ name: String(entry.name || entry.path.split('/').pop()).slice(0, 512),
+    path: entry.path, type: entry.type, bytes: Number.isFinite(entry.bytes) ? entry.bytes : null }));
 
 /* Workspace-only, directory-at-a-time tree. Search is a bounded server query,
  * never a recursive renderer walk, and never uses external grants. */
@@ -168,6 +172,7 @@ export function createFilesTree(sidebar, { transport, getIdentity, isCurrent, st
       row.onclick = () => { focused = entry.path; onOpen(entry); };
     }
     row.append(node('span', 'files-entry-name', result ? entry.path : entry.name));
+    if (entry.type === 'symlink') row.append(createBadge({ text: '符号链接' }));
     return row;
   }
   tree.onkeydown = (event) => {

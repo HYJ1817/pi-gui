@@ -248,12 +248,13 @@ export function mountFilesPanel(host, view, options = {}) {
       if (typeof transport.metadata !== 'function') return { ok: !restore, request };
       const result = await transport.metadata(request.path, request.conversationId, {
         root: request.cwd || '', workspace: tree?.workspace, generation: tree?.workspace?.generation,
-        ...(restore ? { fileId: request.fileId } : {}), signal: abort.signal,
+        includeLinks: true, ...(restore ? { fileId: request.fileId } : {}), signal: abort.signal,
       });
       if (!result?.ok) return result;
       if (request.fileId && result.file?.fileId && request.fileId !== result.file.fileId) return { ok: false, code: 'file_changed' };
       if (restore && (!request.fileId || result.file?.fileId !== request.fileId)) return { ok: false, code: 'file_changed' };
-      return { ok: true, request: { ...request, fileId: result.file?.fileId || request.fileId || '', bytes: result.file?.bytes, name: result.file?.name || request.name } };
+      const link = result.file?.type === 'symlink' ? { target: result.file.target } : null;
+      return { ok: true, request: { ...request, link, fileId: result.file?.fileId || request.fileId || '', bytes: result.file?.bytes, name: result.file?.name || request.name } };
     } catch { return { ok: false, code: abort.signal.aborted ? 'aborted' : 'unavailable' }; }
     finally { metadataRequests.delete(abort); }
   }
@@ -324,7 +325,18 @@ export function mountFilesPanel(host, view, options = {}) {
       if (result.request && tab.request.source !== 'archive') tab.request = result.request;
       tab.needsValidation = false;
     }
-    mountPreview(tab); persistSoon();
+    if (tab.request.link) {
+      // This is a workspace entry, not a document: no format plugin, content
+      // request, native-open menu or automatic navigation to the target.
+      const note = node('p', 'files-preview-note', '符号链接，未打开目标。');
+      note.setAttribute('role', 'status');
+      if (tab.request.link.target) {
+        note.append(node('br'), '记录的目标路径：', node('bdi', 'files-link-target', tab.request.link.target));
+      }
+      preview.replaceChildren(note);
+      tab.needsValidation = true;
+    } else mountPreview(tab);
+    persistSoon();
   }
   function closeTabs(keys, { focus = false } = {}) {
     if (!keys.length) return;
@@ -433,7 +445,9 @@ export function mountFilesPanel(host, view, options = {}) {
     request = { ...request, cwd: request.external ? '' : request.cwd || identity.cwd, conversationId: wanted, name: String(request.name || request.path.split(/[\\/]/).pop()).slice(0, 512) };
     const result = await metadata(request);
     if (!scopeCurrent(run) || sequence !== openSequence) return;
-    if (!result?.ok) { toast('文件不存在、已变化或当前无法读取。', 'warn'); return; }
+    if (!result?.ok || (source.type === 'symlink' && !result.request.link)) {
+      toast('文件不存在、已变化或当前无法读取。', 'warn'); return;
+    }
     openTab(result.request);
   }
   /* Restoration is a merge, never an overwrite. By the time the deferred file
