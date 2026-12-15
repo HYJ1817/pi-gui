@@ -38,7 +38,7 @@ function prepare(source) {
   const slot = value => `${prefix}${slots.push(value) - 1}`;
   let safe = source.replace(/(^|\n)(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n\2[^\S\n]*(?=\n|$)|$)/g, block => `${prefix}C${codes.push(block) - 1}`);
   const protect = inline => `${prefix}C${codes.push(inline) - 1}`;
-  safe = safe.replace(/^[^`\n]*`[^\n]*/gm, line => replaceInlineCode(line, protect, { preserveEscapes: true }));
+  safe = safe.replace(/(?:^|\n)[^`\n]*`[^\n]*/g, line => replaceInlineCode(line, protect, { preserveEscapes: true }));
   let imageCount = 0, mathCount = 0;
   safe = safe.replace(/!\[([^\]]*)\]\((?:<([^>\n]+)>|([^\s)]+))\)/g, (all, alt, angled, plain) => {
     const href = angled || plain;
