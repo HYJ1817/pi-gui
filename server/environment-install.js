@@ -27,9 +27,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createServer } from 'node:net';
-import { resolveExecutable } from './pi-launch.js';
+import { inspectPiEntry, resolveExecutable } from './pi-launch.js';
+import { parseVersionOutput } from './pi-version.js';
 import {
-  PI_PACKAGE, PI_MIN_NODE, NODE_LTS, GIT_MINIGIT, DOWNLOAD_HOSTS,
+  PI_PACKAGE, NODE_LTS, GIT_MINIGIT, DOWNLOAD_HOSTS,
 } from './environment-store.js';
 import { findNpmCli } from './environment-setup.js';
 import {
@@ -110,30 +111,6 @@ function parseVersion(raw) {
   if (typeof raw !== 'string') return null;
   const m = VERSION_RE.exec(raw.trim().slice(0, 4096));
   return m ? m[1] : null;
-}
-
-function readPackage(packageDir) {
-  try {
-    const file = path.join(packageDir, 'package.json');
-    const st = fs.statSync(file);
-    if (!st.isFile() || st.size > 256 * 1024) return null;
-    const pkg = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
-    return pkg && typeof pkg === 'object' ? pkg : null;
-  } catch {
-    return null;
-  }
-}
-
-function piEntryFromPackage(packageDir) {
-  const pkg = readPackage(packageDir);
-  if (!pkg || pkg.name !== PI_PACKAGE) return null;
-  const bin = pkg.bin;
-  const rel = typeof bin === 'string' ? bin : (bin && typeof bin.pi === 'string' ? bin.pi : null);
-  if (!rel) return null;
-  const entry = path.resolve(packageDir, rel);
-  const prefix = packageDir.endsWith(path.sep) ? packageDir : packageDir + path.sep;
-  if (!entry.startsWith(prefix) || !/\.(?:js|mjs|cjs)$/i.test(entry) || !isFile(entry)) return null;
-  return { entry, version: parseVersion(pkg.version), name: pkg.name };
 }
 
 function makeToken() {
@@ -267,17 +244,17 @@ export function createEnvironmentInstall({
     publish();
   }
 
-  async function runVersion(exe, args, signal, timeoutMs = 12_000) {
+  async function runVersion(exe, args, signal, parse = parseVersion) {
     const res = await runCli({
       entry: { ok: true, cmd: exe, baseArgs: [] },
       args,
       cwd: path.dirname(exe),
-      timeoutMs,
+      timeoutMs: 12_000,
       maxStdoutBytes: 4096,
       signal,
     });
     if (!res || !res.ok) return null;
-    return parseVersion(`${res.stdout || ''}\n${res.stderr || ''}`);
+    return parse(`${res.stdout || ''}\n${res.stderr || ''}`);
   }
 
   async function ensureNodeRuntime(signal) {
@@ -391,6 +368,23 @@ export function createEnvironmentInstall({
     wire.removeTree(extractDir, fsApi);
   }
 
+  async function verifyPi(prefix, node, signal, expectedVersion = null) {
+    const bin = path.join(prefix, 'pi.cmd');
+    const { entry, fingerprint } = inspectPiEntry(bin);
+    if (!entry?.version) throw fail('install-incomplete');
+    if (expectedVersion && entry.version !== expectedVersion) throw fail('verify-failed');
+    const version = await runVersion(node, [entry.entryPath, '--version'], signal, text => parseVersionOutput(text).value);
+    if (signal.aborted) throw fail('cancelled');
+    if (version !== entry.version || inspectPiEntry(bin).fingerprint !== fingerprint) throw fail('verify-failed');
+    return { bin, fingerprint, version };
+  }
+
+  function invalidatePi() {
+    piLaunch?.reset?.();
+    piVersion?.reset?.();
+    setup.invalidate();
+  }
+
   async function installPi(job, comp, internal) {
     const signal = internal.controller.signal;
     const node = await ensureNodeRuntime(signal);
@@ -401,7 +395,8 @@ export function createEnvironmentInstall({
     const paths = store.paths();
     const staging = path.join(internal.tempDir, 'pi-prefix');
     fsApi.mkdirSync(staging, { mode: 0o700 });
-    const backup = path.join(internal.tempDir, 'pi-backup');
+    // 恢复失败时保留原目录，避免任务收尾及下次启动的临时清理删除备份。
+    const backup = path.join(paths.root, `.pi-backup-${makeToken()}`);
     const target = paths.piPrefix;
 
     comp.phase = 'installing';
@@ -447,35 +442,18 @@ export function createEnvironmentInstall({
 
     comp.phase = 'verifying';
     publish();
-    const packageDir = path.join(staging, 'node_modules', ...PI_PACKAGE.split('/'));
-    const info = piEntryFromPackage(packageDir);
-    if (!info || !info.version) throw fail('install-incomplete');
-    const packageVersion = await runVersion(node.exe, [info.entry, '--version'], signal);
-    if (!packageVersion) throw fail('verify-failed');
-    const binFile = path.join(staging, isWin ? 'pi.cmd' : 'pi');
-    if (!isFile(binFile)) throw fail('install-incomplete');
+    const staged = await verifyPi(staging, node.exe, signal);
 
     comp.phase = 'installing';
     publish();
-    const swap = wire.swapDirectory({ staging, target, backup, fsApi });
-    try {
-      /* 位置换了之后**再验一次**：staging 里能跑不等于最终目录能跑。
-       * 这里失败就恢复旧目录，绝不留下一个「看起来装好了」的半成品。 */
-      const finalPackageDir = path.join(target, 'node_modules', ...PI_PACKAGE.split('/'));
-      const finalInfo = piEntryFromPackage(finalPackageDir);
-      if (!finalInfo || !isFile(path.join(target, isWin ? 'pi.cmd' : 'pi'))) throw fail('install-incomplete');
-      const finalVersion = await runVersion(node.exe, [finalInfo.entry, '--version'], signal);
-      if (!finalVersion) throw fail('verify-failed');
-      if (!store.recordManaged({ piVersion: finalVersion })) throw fail('config-write-failed');
-      if (piLaunch && typeof piLaunch.reset === 'function') piLaunch.reset();
-      if (piVersion && typeof piVersion.reset === 'function') piVersion.reset();
-      setup.invalidate();
-      swap.commit();
-      comp.version = finalVersion;
-    } catch (err) {
-      swap.restore();
-      throw err;
-    }
+    // 最终目录的 CLI 与 RPC 均验证通过后再提交备份与版本记录。
+    internal.piBackup = backup;
+    try { internal.piVerification = store.beginPiVerification(staging); }
+    catch { throw fail('swap-failed'); }
+    internal.piSwap = wire.swapDirectory({ staging, target, backup, fsApi });
+    internal.verifiedPi = await verifyPi(target, node.exe, signal, staged.version);
+    comp.version = internal.verifiedPi.version;
+    invalidatePi();
   }
 
   async function installGit(job, comp, internal) {
@@ -607,6 +585,21 @@ export function createEnvironmentInstall({
         warnings: job.warnings.slice(),
       };
       if (!report.requiredReady) throw fail('verify-failed');
+      if (internal.piSwap) {
+        const { bin, fingerprint, version } = internal.verifiedPi;
+        if (report.components.pi.version !== version || inspectPiEntry(bin).fingerprint !== fingerprint) throw fail('verify-failed');
+        const previous = store.read().managed.piVersion;
+        if (!store.recordManaged({ piVersion: version })) throw fail('config-write-failed');
+        try { internal.piVerification.commit(); }
+        catch {
+          store.recordManaged({ piVersion: previous });
+          throw fail('swap-failed');
+        }
+        internal.piSwap.commit();
+        internal.piSwap = null;
+        try { internal.piVerification.discardPrevious(internal.piBackup); }
+        catch { /* 已删除的旧目录不再参与入口选择 */ }
+      }
       job.state = 'succeeded';
       job.phase = 'done';
       job.errorCode = null;
@@ -617,7 +610,21 @@ export function createEnvironmentInstall({
         try { await onInstalled(snapshot(job)); } catch { /* 不改变安装结论 */ }
       }
     } catch (err) {
-      const code = signal.aborted || (err && err.code === 'cancelled') ? 'cancelled' : (err && err.code ? err.code : 'failed');
+      let code = signal.aborted || (err && err.code === 'cancelled') ? 'cancelled' : (err && err.code ? err.code : 'failed');
+      if (internal.piVerification) {
+        const restored = !internal.piSwap || internal.piSwap.restore();
+        try { internal.piVerification.rollback(restored); }
+        catch { code = 'swap-failed'; }
+        if (!restored) code = 'swap-failed';
+        store.clearRolledBackPiSelection();
+        invalidatePi();
+        const pi = component(job, 'pi');
+        if (pi.status === 'done') job.completedSteps--;
+        job.current = 'pi';
+        pi.status = 'failed';
+        pi.version = null;
+        job.result = null;
+      }
       if (job.current) {
         const comp = component(job, job.current);
         if (comp && comp.status !== 'done') {

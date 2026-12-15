@@ -38,10 +38,15 @@ import { json } from './http-utils.js';
 const GITHUB_REPO = 'HYJ1817/pi-gui';
 const RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 /** 拼「查看 Release」兜底链接用。tag 会经 encodeURIComponent，不直接进 URL。 */
-const RELEASE_TAG_BASE = `https://github.com/${GITHUB_REPO}/releases/tag/`;
+const RELEASE_BASE = `https://github.com/${GITHUB_REPO}/releases/`;
+const RELEASE_TAG_BASE = RELEASE_BASE + 'tag/';
+const ASSET_HOSTS = new Set(['release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
 
 const DEFAULT_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_TIMEOUT_MS = 8000;
+const MAX_ERROR_BYTES = 8192;
+const DEFAULT_BACKOFF_MS = 60_000;
+const MAX_BACKOFF_MS = 24 * 60 * 60_000;
 /** Release Notes 的最大展示长度。GitHub 的 body 是不可信外部 Markdown，不设上限
  *  等于把一整篇文档塞进弹层（还可能带上几万个链接）。 */
 const MAX_NOTES_CHARS = 4000;
@@ -230,6 +235,71 @@ function headerValue(res, name) {
   return null;
 }
 
+function retryAfterMs(value, at) {
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  // 代理有时给出 HTTP 日期。避免将负数或其他任意字符串解析为日期。
+  if (/^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(value)) {
+    const time = Date.parse(value);
+    if (time >= at) return time - at;
+  }
+  return null;
+}
+
+function rateHeaders(res, at) {
+  const exhausted = headerValue(res, 'x-ratelimit-remaining') === '0';
+  const reset = headerValue(res, 'x-ratelimit-reset');
+  const resetMs = exhausted && /^\d+$/.test(reset) ? Math.max(0, Number(reset) * 1000 - at) : 0;
+  const retryMs = retryAfterMs(headerValue(res, 'retry-after'), at);
+  const delay = Math.max(retryMs ?? 0, resetMs) || DEFAULT_BACKOFF_MS;
+  return { exhausted, limited: res.status === 429 || exhausted || retryMs !== null, delay: Math.min(MAX_BACKOFF_MS, delay) };
+}
+
+// 有些传输层在 abort 后仍挂起读取或清理。超时必须能释放 single-flight。
+async function untilAbort(signal, operation) {
+  if (signal.aborted) throw failure('timeout');
+  let onAbort;
+  const aborted = new Promise((_, reject) => {
+    onAbort = () => reject(failure('timeout'));
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([operation(), aborted]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+function cancelBody(stream) {
+  try { stream?.cancel?.()?.catch(() => {}); } catch { /* 释放响应流无需等待网络 */ }
+}
+
+// 次级限流可以只带 JSON message。只对没有明确限流头的 403 读取有界正文。
+async function hasRateLimitMessage(res, signal) {
+  let reader = null;
+  try {
+    const body = await untilAbort(signal, async () => {
+      if (!res.body) return res.json();
+      reader = res.body.getReader();
+      const chunks = [];
+      let bytes = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > MAX_ERROR_BYTES) return null;
+        chunks.push(value);
+      }
+      return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    });
+    return typeof body?.message === 'string' && /\b(?:(?:primary|secondary) rate limit|API rate limit exceeded)\b/i.test(body.message);
+  } catch (err) {
+    if (err?.code === 'timeout') throw err;
+    return false;
+  } finally {
+    cancelBody(reader);
+  }
+}
+
 /** 只留下「能给用户看」的字段。**外部响应的任何原始字段都不许直接透传。** */
 function sanitizeRelease(body, tag) {
   const rawAssets = Array.isArray(body.assets) ? body.assets : [];
@@ -310,6 +380,10 @@ export function createUpdateCheck({
   let cache = null; // { at, payload }
   /** single-flight：同一个 Promise 被并发请求复用。 */
   let inflight = null;
+  // 手动检查可绕过结果缓存，API 的限流时限仍有效。冷却期只查官方 Release HEAD。
+  let apiRetryAt = 0;
+  let headRetryAt = 0;
+  let backoffMs = 0;
 
   function buildSuccess(release, { cached }) {
     const latest = parseVersion(release.tag);
@@ -330,42 +404,61 @@ export function createUpdateCheck({
     return { ok: false, error: err.userText || '暂时无法检查更新', code: err.code || 'unknown' };
   }
 
-  async function requestLatest() {
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  const userAgent = `pi-gui/${currentText}`;
+
+  async function checkApiStatus(res, signal) {
+    const at = now();
+    const { exhausted, limited, delay } = rateHeaders(res, at);
+    if (res.status >= 200 && res.status < 300) {
+      // 最后一个成功请求也可能已经耗尽配额。
+      backoffMs = 0;
+      apiRetryAt = exhausted ? at + delay : 0;
+      return;
+    }
+
+    try {
+      if (res.status === 404) throw failure('no-release');
+      if (res.status !== 403 && res.status !== 429) throw failure('github-error');
+      if (!limited && !(await hasRateLimitMessage(res, signal))) {
+        throw failure('github-error');
+      }
+      // 仅在配额耗尽时采信 reset。次级限流可能还有剩余配额，连续命中时指数退避。
+      const waitMs = Math.min(MAX_BACKOFF_MS, exhausted ? delay : Math.max(delay, backoffMs * 2));
+      backoffMs = exhausted ? 0 : waitMs;
+      apiRetryAt = at + waitMs;
+      throw failure('rate-limit');
+    } finally {
+      if (!res.bodyUsed) cancelBody(res.body);
+    }
+  }
+
+  async function requestLatest(signal) {
+    if (now() < apiRetryAt) throw failure('rate-limit');
     let res;
     try {
-      res = await doFetch(RELEASE_API, {
-        signal: ctl.signal,
+      res = await untilAbort(signal, () => doFetch(RELEASE_API, {
+        signal,
+        redirect: 'error',
         /* 只有公开 GitHub API 必需的两项。没有 Authorization、没有 Cookie、
          * 没有 X-Pi-Gui-Token、没有任何自定义标识。 */
         headers: {
-          'User-Agent': `pi-gui/${currentText}`,
+          'User-Agent': userAgent,
           Accept: 'application/vnd.github+json',
         },
-      });
+      }));
     } catch (err) {
-      throw failure(err && err.name === 'AbortError' ? 'timeout' : 'network');
-    } finally {
-      clearTimeout(timer);
+      throw failure(signal.aborted || err?.name === 'AbortError' ? 'timeout' : 'network');
     }
 
     if (!res || typeof res.status !== 'number') throw failure('network');
 
-    if (res.status === 404) throw failure('no-release');
-    if (res.status === 403 || res.status === 429) {
-      /* 403 既可能是「限流」也可能是「被拒」。用 x-ratelimit-remaining 区分 ——
-       * 但**只用来选错误类型**，header 本身绝不进响应。 */
-      const remaining = headerValue(res, 'x-ratelimit-remaining');
-      throw failure(remaining === '0' ? 'rate-limit' : 'github-error');
-    }
-    if (res.status < 200 || res.status >= 300) throw failure('github-error');
+    await checkApiStatus(res, signal);
 
     let body;
     try {
-      body = await res.json();
+      body = await untilAbort(signal, () => res.json());
     } catch {
-      throw failure('invalid-response');
+      throw failure(signal.aborted ? 'timeout' : 'invalid-response');
     }
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw failure('invalid-response');
 
@@ -374,6 +467,70 @@ export function createUpdateCheck({
     if (!parseVersion(tag)) throw failure('invalid-response');
 
     return sanitizeRelease(body, tag);
+  }
+
+  // 匿名 API 额度可能已被同一出口的其他客户端用完。GitHub 网页的 latest
+  // 直接指向该仓库正式 tag。只读响应头，不解析 HTML 或下载文件正文。
+  async function requestReleaseHeaders(signal) {
+    async function head(url) {
+      if (now() < headRetryAt) throw failure('rate-limit');
+      const res = await untilAbort(signal, () => doFetch(url, {
+        method: 'HEAD', redirect: 'manual', signal, headers: { 'User-Agent': userAgent },
+      }));
+      const at = now();
+      const { limited, delay } = rateHeaders(res, at);
+      if (limited) headRetryAt = Math.max(headRetryAt, at + delay);
+      return res;
+    }
+    const latest = await head(RELEASE_BASE + 'latest');
+    const location = headerValue(latest, 'location');
+    if (latest.status !== 302 || !location?.startsWith(RELEASE_TAG_BASE)) return null;
+    const tag = location.slice(RELEASE_TAG_BASE.length);
+    if (!/^v\d+\.\d+\.\d+$/.test(tag) || tag.length > 64) return null;
+    const release = sanitizeRelease({}, tag);
+    if (!isUpdateAvailable(current, parseVersion(tag))) return release;
+
+    async function asset(name) {
+      const url = `${RELEASE_BASE}download/${tag}/${name}`;
+      let res = await head(url);
+      if (res.status === 302) {
+        const target = new URL(headerValue(res, 'location'));
+        if (target.protocol !== 'https:' || target.username || target.password || target.port ||
+            target.hash || !ASSET_HOSTS.has(target.hostname)) return null;
+        res = await head(target.href);
+      }
+      const size = Number(headerValue(res, 'content-length'));
+      if (res.status !== 200 || !Number.isSafeInteger(size) || size < 1) return null;
+      return { name, size, url, kind: classifyAsset(name) };
+    }
+
+    const version = tag.slice(1);
+    const names = [`Pi-GUI-Setup-${version}.exe`, `Pi-GUI-${version}-portable.zip`, 'SHA256SUMS.txt'];
+    const assets = await Promise.all(names.map(name => asset(name).catch(() => null)));
+    release.assets = assets.filter(Boolean);
+    if (release.assets.length !== names.length) release.partial = true;
+    return release;
+  }
+
+  async function timedRequest(request) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await request(controller.signal);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function discoverRelease() {
+    try {
+      return await timedRequest(requestLatest);
+    } catch (err) {
+      if (!['rate-limit', 'network', 'timeout'].includes(err.code)) throw err;
+      const release = await timedRequest(requestReleaseHeaders).catch(() => null);
+      if (!release) throw err;
+      return release;
+    }
   }
 
   /**
@@ -385,16 +542,16 @@ export function createUpdateCheck({
    *   三个并发的 `force=1` 只真正请求 GitHub 一次。
    */
   async function readUpdate({ force = false } = {}) {
+    if (inflight) return inflight;
     if (!force && cache && now() - cache.at < ttlMs) {
       return { ...cache.payload, cached: true };
     }
-    if (inflight) return inflight;
 
     inflight = (async () => {
       try {
-        const release = await requestLatest();
+        const release = await discoverRelease();
         const payload = buildSuccess(release, { cached: false });
-        cache = { at: now(), payload };
+        cache = release.partial ? null : { at: now(), payload };
         return payload;
       } catch (err) {
         /* 失败不写缓存、不抛 —— 调用方永远拿到一个结构化结果。 */

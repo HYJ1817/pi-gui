@@ -49,7 +49,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { scrubInternalEnv } from './child-env.js';
 
 /** 版本形状：`0.99.1`，允许 prerelease / build 后缀。 */
 const VERSION_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
@@ -82,6 +83,7 @@ export function parseVersionOutput(raw) {
 /**
  * @param resolvePackageDir 返回本机 pi 包目录（找不到回 null）。注入是为了单测。
  * @param probeVersion      兜底探测，返回原始输出字符串或 null。注入是为了单测。
+ * @param probeVersionAsync 异步兜底探测，接受 { signal }。更新检查使用 readAsync。
  * @param now               时间源（单测固定时间用）。
  * @param ttlMs             缓存时长；探测有成本，不要在每次请求里重来一遍。
  * @param identityKey       launch identity 的内部 key（`() => string`，如
@@ -95,25 +97,36 @@ export function parseVersionOutput(raw) {
  */
 export function createPiVersion({
   resolvePackageDir = null,
+  resolveIdentity = null,
   probeVersion = null,
+  probeVersionAsync = null,
   now = () => Date.now(),
   ttlMs = 30_000,
   identityKey = null,
   matrix = null,
 } = {}) {
   let cache = null; // { key, value, source, status, at }
+  let inflight = null;
+  let preparingSnapshot = false;
 
-  function currentKey() {
-    if (typeof identityKey !== 'function') return '';
+  function currentIdentity() {
+    let identity;
     try {
-      const k = identityKey();
-      return typeof k === 'string' ? k : String(k ?? '');
+      identity = resolveIdentity ? resolveIdentity() : { key: String(identityKey?.() ?? '') };
     } catch {
-      return '';
+      reset();
+      return null;
     }
+    if ((cache && cache.key !== identity.key) || (inflight && inflight.key !== identity.key)) reset();
+    return identity;
   }
 
-  function fromPackage() {
+  function fromPackage(identity) {
+    if (resolveIdentity) {
+      // 入口和原始版本来自同一次清单读取，避免在两次解析之间混用安装。
+      const parsed = parsePiVersion(identity.version);
+      return parsed.status === 'unknown' ? null : { ...parsed, source: 'package.json' };
+    }
     if (typeof resolvePackageDir !== 'function') return null;
     let dir = null;
     try {
@@ -135,32 +148,25 @@ export function createPiVersion({
     if (!pkg || typeof pkg !== 'object') return null;
     const parsed = parsePiVersion(pkg.version);
     // 包读到了、但 version 字段畸形 —— 这是**有信息**的畸形，别退回兜底探测
-    return { ...parsed, source: 'package.json' };
+    return parsed.status === 'unknown' ? null : { ...parsed, source: 'package.json' };
   }
 
-  function fromProbe() {
-    if (typeof probeVersion !== 'function') return null;
-    let out = null;
-    try {
-      out = probeVersion();
-    } catch {
-      out = null;
-    }
-    if (typeof out !== 'string' || !out.trim()) return null;
+  function fromOutput(out) {
     const parsed = parseVersionOutput(out);
-    return { ...parsed, source: 'pi --version' };
+    return { ...parsed, source: parsed.status === 'unknown' ? 'none' : 'pi --version' };
   }
 
-  function compute() {
-    const viaPackage = fromPackage();
-    if (viaPackage && viaPackage.status !== 'unknown') {
-      return { ...viaPackage, at: now() };
-    }
-    const viaProbe = fromProbe();
-    if (viaProbe && viaProbe.status !== 'unknown') {
-      return { ...viaProbe, at: now() };
-    }
-    return { value: null, source: 'none', status: 'unknown', at: now() };
+  function format({ value, source, status, at = now() }) {
+    return { value, source, status, ...verificationOf(value), updatedAt: new Date(at).toISOString() };
+  }
+
+  function save(key, result) {
+    cache = { key, ...result, at: now() };
+    return format(cache);
+  }
+
+  function fresh() {
+    return cache && now() - cache.at < ttlMs;
   }
 
   /**
@@ -197,29 +203,93 @@ export function createPiVersion({
 
   /** 取规范状态。同一 identity 内带 TTL 缓存；identity 一变就立即重算。`force` 用于显式刷新。 */
   function read({ force = false } = {}) {
-    const t = now();
-    const key = currentKey();
-    if (force || !cache || cache.key !== key || t - cache.at >= ttlMs) {
-      cache = { key, ...compute() };
+    const identity = currentIdentity();
+    if (!force && fresh()) return format(cache);
+    // 诊断等同步调用方不能在异步探测期间再阻塞等一次 CLI。
+    if (!identity || inflight) return format(fromOutput(null));
+    const { key } = identity;
+    const pkg = fromPackage(identity);
+    if (pkg) return save(key, pkg);
+    if (preparingSnapshot) return format(fromOutput(null));
+    let output;
+    try { output = probeVersion?.(); } catch { /* unknown */ }
+    return save(key, fromOutput(output));
+  }
+
+  /**
+   * 异步读取规范版本状态。
+   *
+   * package.json 仍然直接读取，因为这是可证明安装身份后的低成本路径。
+   * 只有 package.json 不能证明时才运行异步 CLI 探测。相同 launch identity
+   * 的并发请求共享同一个 Promise，旧 identity 的迟到结果不会写入新缓存。
+   */
+  function readAsync({ force = false } = {}) {
+    const identity = currentIdentity();
+    if (!identity) return Promise.resolve(format(fromOutput(null)));
+    const { key } = identity;
+    if (inflight) return inflight.promise;
+    if (!force && fresh()) return Promise.resolve(format(cache));
+    const pkg = fromPackage(identity);
+    if (pkg) return Promise.resolve(save(key, pkg));
+    if (!probeVersionAsync) return Promise.resolve(format(fromOutput(null)));
+    const flight = { key, controller: new AbortController() };
+    inflight = flight;
+    flight.promise = probeCli(flight);
+    return flight.promise;
+  }
+
+  async function probeCli(flight) {
+    let output;
+    try { output = await probeVersionAsync({ signal: flight.controller.signal }); } catch { /* unknown */ }
+    // reset 或 A → B → A 后，即使 key 相同，也只有当前这次探测能写回。
+    if (inflight !== flight || currentIdentity()?.key !== flight.key) return format(fromOutput(null));
+    inflight = null;
+    return save(flight.key, fromOutput(output));
+  }
+
+  // 诊断快照嵌套调用 MCP 和兼容性模块。预读期间安装变化时，所有同步消费者
+  // 均保留 unknown，下一次请求再异步核对。标志只覆盖同步取快照的调用栈。
+  async function withPreparedVersion(readSnapshot) {
+    await readAsync();
+    preparingSnapshot = true;
+    try {
+      return readSnapshot();
+    } finally {
+      preparingSnapshot = false;
     }
-    const { at, ...rest } = cache;
-    const { key: _k, ...out } = rest;
-    return { ...out, ...verificationOf(out.value), updatedAt: new Date(at).toISOString() };
   }
 
   /** 不触发探测，只看当前缓存（给「顺手带上」的路径用）。内部 key 不出去。 */
   function peek() {
-    if (!cache) return null;
-    const { at, key: _k, ...rest } = cache;
-    return { ...rest, ...verificationOf(rest.value), updatedAt: new Date(at).toISOString() };
+    currentIdentity();
+    return fresh() ? format(cache) : null;
   }
 
-  /** 给测试用：清缓存。 */
+  /** 安装或身份变化时，废弃当前探测并撤销它对缓存的写入权。 */
   function reset() {
+    const previous = inflight;
     cache = null;
+    inflight = null;
+    previous?.controller.abort();
   }
 
-  return { read, peek, reset, _internals: { parsePiVersion, parseVersionOutput } };
+  return { read, readAsync, withPreparedVersion, peek, reset, _internals: { parsePiVersion, parseVersionOutput } };
+}
+
+function versionLaunchSpec(launcher, resolveEntry) {
+  try {
+    if (typeof launcher === 'function') {
+      const spec = launcher(['--version']);
+      if (!spec?.command || typeof spec.command !== 'string' || !Array.isArray(spec.spawnArgs)) return null;
+      return spec;
+    }
+    const entry = resolveEntry?.();
+    if (!entry?.cmd || typeof entry.cmd !== 'string') return null;
+    const baseArgs = Array.isArray(entry.baseArgs) ? entry.baseArgs : [];
+    return { command: entry.cmd, spawnArgs: [...baseArgs, '--version'], shell: false };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -252,30 +322,11 @@ export function createPiVersionProbe({
   maxOutputChars = 4096,
 } = {}) {
   return () => {
-    let spec = null;
-    if (typeof launcher === 'function') {
-      try {
-        spec = launcher(['--version']) || null;
-      } catch {
-        return null;
-      }
-      if (!spec || typeof spec.command !== 'string' || !spec.command) return null;
-      if (!Array.isArray(spec.spawnArgs)) return null;
-    } else {
-      if (typeof resolveEntry !== 'function') return null;
-      let entry = null;
-      try {
-        entry = resolveEntry();
-      } catch {
-        return null;
-      }
-      if (!entry || typeof entry.cmd !== 'string' || !entry.cmd) return null;
-      const baseArgs = Array.isArray(entry.baseArgs) ? entry.baseArgs : [];
-      spec = { command: entry.cmd, spawnArgs: [...baseArgs, '--version'], shell: false };
-    }
+    const spec = versionLaunchSpec(launcher, resolveEntry);
+    if (!spec) return null;
     try {
       const opts = {
-        env,
+        env: scrubInternalEnv(env),
         encoding: 'utf8',
         timeout: timeoutMs,
         windowsHide: true,
@@ -283,11 +334,81 @@ export function createPiVersionProbe({
       };
       if (spec.shell) opts.shell = true;
       const res = run(spec.command, spec.spawnArgs, opts);
-      if (!res || res.error) return null;
+      if (!res || res.error || res.signal || (res.status != null && res.status !== 0)) return null;
       const out = `${res.stdout || ''}`.trim() || `${res.stderr || ''}`.trim();
       return out ? out.slice(0, maxOutputChars) : null;
     } catch {
       return null;
     }
   };
+}
+
+/**
+ * 异步版本探测。与同步探测共享 launch spec，但使用事件驱动的 spawn，
+ * 通过超时和输出上限收口，不会在 Node 主事件循环中等待 CLI。
+ */
+export function createPiVersionProbeAsync({
+  launcher = null,
+  resolveEntry = null,
+  env = process.env,
+  timeoutMs = 8000,
+  maxOutputChars = 4096,
+  maxOutputBytes = 16 * 1024,
+  spawnProcess = spawn,
+  killProcess = child => child.kill('SIGKILL'),
+} = {}) {
+  return ({ signal } = {}) => new Promise((resolve) => {
+    const spec = versionLaunchSpec(launcher, resolveEntry);
+    if (!spec || signal?.aborted) return resolve(null);
+    let child;
+    try {
+      child = spawnProcess(spec.command, spec.spawnArgs, {
+        env: scrubInternalEnv(env),
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+        shell: Boolean(spec.shell),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch {
+      return resolve(null);
+    }
+    let settled = false;
+    const timer = setTimeout(stop, timeoutMs);
+    const output = { stdout: '', stderr: '' };
+    const outputLimit = Math.max(1, Number(maxOutputChars) || 4096);
+    let outputBytes = 0;
+
+    function finish(value) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
+      resolve(value);
+    }
+
+    function stop() {
+      if (settled) return;
+      finish(null);
+      try { killProcess(child, { signal: 'SIGKILL' }); } catch { /* 已退出 */ }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    }
+
+    signal?.addEventListener('abort', stop, { once: true });
+    child.once('error', stop);
+    for (const stream of ['stdout', 'stderr']) {
+      child[stream].once('error', stop);
+      child[stream].setEncoding('utf8');
+      child[stream].on('data', chunk => {
+        if (settled) return;
+        outputBytes += Buffer.byteLength(chunk);
+        if (outputBytes > maxOutputBytes) return stop();
+        output[stream] = (output[stream] + chunk).slice(-outputLimit);
+      });
+    }
+    child.once('close', code => {
+      const text = output.stdout.trim() || output.stderr.trim();
+      finish(code === 0 && text ? text : null);
+    });
+  });
 }

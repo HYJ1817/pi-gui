@@ -9,6 +9,7 @@ const VERSION = /^\d+\.\d+\.\d+$/;
 const fail = code => Object.assign(new Error(code), {code});
 const TEXT = {
   unsupported:'此运行形态只支持检查更新或手动安装。', invalid_asset:'官方 Release 的版本、安装包名称或大小不匹配，请使用 Release 页面。',
+  metadata_unavailable:'暂时无法获取完整的 GitHub 发布信息，请稍后重试。',
   untrusted:'已拒绝不可信的更新请求。', checksum:'安装包 SHA256 校验失败，请重新下载。', network:'下载失败，请检查网络后重试，或打开 Release 页面手动安装。',
   busy:'仍有任务、审批或后台操作未结束，请等待完成，或先在对应会话安全停止任务。',
   cache:'更新缓存不可用，请重新下载。', install:'无法准备安装，应用和用户数据已保留，请重试或手动安装。',
@@ -30,6 +31,7 @@ function selectAsset(info, portable=false) {
   if(!info?.ok||!info.updateAvailable||!VERSION.test(v)||info.release?.tag!==`v${v}`)throw fail('invalid_asset');
   const name=portable?`Pi-GUI-${v}-portable.zip`:`Pi-GUI-Setup-${v}.exe`;
   const assets=info.release.assets.filter(a=>a.name===name);
+  if (!assets.length && info.release.partial) throw fail('metadata_unavailable');
   if(assets.length!==1)throw fail('invalid_asset');
   const a=assets[0];
   if(a.url!==`${REPO}v${v}/${name}`||!allowedDownload(a.url)||!Number.isSafeInteger(a.size)||a.size<1||a.size>1024*1024*1024)throw fail('invalid_asset');
@@ -79,6 +81,13 @@ function createAppUpdate({directory,version,mode,readUpdate,fetchImpl=globalThis
   const view=()=>({...state});
   function set(next){state={...state,...next};for(const cb of listeners)cb(view());}
   function error(e,fallback='network'){const code=e?.code||fallback;return {ok:false,code,error:TEXT[code]||TEXT.install};}
+  async function readRelease() {
+    let info;
+    try { info = await readUpdate({ force: true }); }
+    catch { throw fail('metadata_unavailable'); }
+    if (!info || info.ok === false) throw fail('metadata_unavailable');
+    return info;
+  }
   async function response(url,signal) {
     for(let i=0;i<5;i++) {
       if(!allowedDownload(url,i>0))throw fail('untrusted');
@@ -101,6 +110,7 @@ function createAppUpdate({directory,version,mode,readUpdate,fetchImpl=globalThis
   async function trustedDigest(info,a,signal) {
     if(a.digest)return a.digest;
     const sums=info.release.assets.filter(x=>x.name==='SHA256SUMS.txt');
+    if (!sums.length && info.release.partial) throw fail('metadata_unavailable');
     if(sums.length!==1||sums[0].url!==`${REPO}v${a.version}/SHA256SUMS.txt`)throw fail('invalid_asset');
     const r=await response(sums[0].url,signal);let text='';
     try {
@@ -145,7 +155,7 @@ function createAppUpdate({directory,version,mode,readUpdate,fetchImpl=globalThis
     job=(async()=>{
       let part=null,timer=setTimeout(()=>ctl?.abort(),30*60*1000);
       try {
-        const info=await readUpdate({force:true});
+        const info=await readRelease();
         // 元数据读取期间可能已经被取消/替换。迟到的响应不能继续启动下载。
         if(signal.aborted)throw fail('cancelled');
         const a=selectAsset(info,mode==='portable');
@@ -215,7 +225,7 @@ function createAppUpdate({directory,version,mode,readUpdate,fetchImpl=globalThis
       // 预检与下载校验之间用户可能改回手动、忽略或取消。每个异步步骤后
       // 都重新确认资格。真正的最终检查在 quit() 写入 armed 之前同步执行。
       if(!stillAuthorized())throw fail('revoked');
-      const info=await readUpdate({force:true});const fresh=selectAsset(info);
+      const info=await readRelease();const fresh=selectAsset(info);
       if(fresh.version!==asset.version||fresh.size!==asset.size)throw fail('invalid_asset');
       if(await trustedDigest(info,fresh,AbortSignal.timeout(15000))!==asset.sha256)throw fail('checksum');
       if(!stillAuthorized())throw fail('revoked');

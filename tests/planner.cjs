@@ -243,7 +243,7 @@ async function mkProject(name) {
 
     const { createPiLaunch } = await import('../server/pi-launch.js');
     const shim = path.join(appdata, 'npm', 'pi.cmd');
-    fs.writeFileSync(shim, '@rem fixture');
+    fs.writeFileSync(shim, require('./fixtures/pi-npm-shim.cjs').npmShim());
     const piLaunch = createPiLaunch({ piBin: shim, env: emptyEnv });
     const reg = createAgentRegistry({ env: { ...emptyEnv, APPDATA: appdata }, piLaunch, sessionDir: path.join(TMP, 'sess') });
     const list = reg.list();
@@ -259,7 +259,7 @@ async function mkProject(name) {
       const broken = fs.mkdtempSync(path.join(TMP, 'appdata-broken-'));
       makeGlobalPkg(broken, '@earendil-works/pi-coding-agent', { version: '9.9.9', binName: 'pi', binRel: 'dist/bundle/cli.js', withEntry: false });
       const brokenShim = path.join(broken, 'npm', 'pi.cmd');
-      fs.writeFileSync(brokenShim, '@rem fixture');
+      fs.writeFileSync(brokenShim, require('./fixtures/pi-npm-shim.cjs').npmShim());
       const pi = createAgentRegistry({ env: { ...emptyEnv, APPDATA: broken }, piLaunch: createPiLaunch({ piBin: brokenShim, env: emptyEnv }) }).list().find((a) => a.id === 'pi');
       return (pi && !pi.available && pi.reason === 'entry-missing' && pi.version === '9.9.9') || JSON.stringify(pi);
     });

@@ -256,15 +256,13 @@ function check(name, fn) { fn(); count++; console.log('  ok  ' + name); }
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-approval-'));
   const pkgDir = path.join(root, 'npm', 'node_modules', '@earendil-works', 'pi-coding-agent');
   const write = (rel, text) => { const f = path.join(pkgDir, ...rel.split('/')); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
-  write('package.json', JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '0.87.0' }));
+  write('package.json', JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '0.87.0', bin: { pi: 'cli.js' } }));
   write('docs/rpc.md', '# RPC\nDialog methods … emit an `extension_ui_request` and block until the client sends back an `extension_ui_response` with the matching `id`.\n');
   write('docs/extensions.md', '# Extensions\nFired after `tool_execution_start`, before the tool executes. **Can block.**\n');
   write('docs/usage.md', 'It intentionally does not include built-in MCP, sub-agents, permission popups, plan mode.\n');
   write('dist/modes/rpc/rpc-mode.js', 'async custom() {\n // Custom UI not supported in RPC mode\n return undefined;\n}\n');
   write('dist/core/extensions/types.d.ts', 'export interface ToolCallEventResult {\n  block?: boolean;\n}\n');
-  /* 真正的入口文件 —— 与 npm 装出来的形状一致（`<prefix>/bin/pi`）。 */
-  const binFile = path.join(root, 'npm', 'bin', 'pi');
-  fs.mkdirSync(path.dirname(binFile), { recursive: true });
+  const binFile = path.join(pkgDir, 'cli.js');
   fs.writeFileSync(binFile, '#!/usr/bin/env node\n', 'utf8');
   const report = probeApprovalSupport({ env: { PATH: '' }, piBin: binFile });
   check('probe finds the tool_call block contract', () => { assert.equal(report.checks.toolCallHook.supported, true); assert.ok(report.checks.toolCallHook.evidence.includes('types.d.ts')); });

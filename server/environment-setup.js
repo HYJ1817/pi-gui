@@ -135,7 +135,7 @@ function readPiMinNode(packageDir, fsApi) {
  * 与 bridge 共用 `formatLaunch()` 的 launch spec；参数固定、无用户输入；
  * 12 秒超时；进程树由注入的 `killTree` 收掉；不记录 stdout / stderr 原文。
  */
-export function probePiRpc({ bin, env, isWin, killTree = (child) => child.kill(), timeoutMs = RPC_TIMEOUT_MS }) {
+export function probePiRpc({ bin, launcher, env, isWin, killTree = (child) => child.kill(), timeoutMs = RPC_TIMEOUT_MS }) {
   return new Promise((resolve) => {
     const startedAt = Date.now();
     let child = null;
@@ -157,7 +157,8 @@ export function probePiRpc({ bin, env, isWin, killTree = (child) => child.kill()
     };
 
     try {
-      const spec = formatLaunch(bin, RPC_ARGS, isWin);
+      const spec = launcher ? launcher(RPC_ARGS) : formatLaunch(bin, RPC_ARGS, isWin);
+      if (!spec) return finish({ ok: false, code: 'missing-entry' });
       child = spawn(spec.command, spec.spawnArgs, {
         cwd: os.tmpdir(),
         env: safeEnv(env),
@@ -369,28 +370,12 @@ export function createEnvironmentSetup({
     return { source, exe, version, runnable: info.ok };
   }
 
-  function currentPiRpc(identityKnown, force) {
-    if (!identityKnown) return { state: 'skipped', code: null, checkedAt: null, ms: null };
-    const key = (() => {
-      try {
-        return piLaunch && typeof piLaunch.identityKey === 'function' ? piLaunch.identityKey() : '';
-      } catch {
-        return '';
-      }
-    })();
-    const t = now();
-    if (!force && rpcCache && rpcCache.key === key && t - rpcCache.at < rpcTtlMs) return { ...rpcCache.result, cached: true };
-    return null; // 由 async check() 填充
+  function launchKey() {
+    try { return piLaunch?.identityKey?.() ?? ''; } catch { return null; }
   }
 
   async function runPiRpcOnce(bin, force) {
-    const key = (() => {
-      try {
-        return piLaunch && typeof piLaunch.identityKey === 'function' ? piLaunch.identityKey() : '';
-      } catch {
-        return '';
-      }
-    })();
+    const key = launchKey();
     const t = now();
     if (!force && rpcCache && rpcCache.key === key && t - rpcCache.at < rpcTtlMs) {
       return { ...rpcCache.result, cached: true };
@@ -400,13 +385,14 @@ export function createEnvironmentSetup({
       : (args) => probePiRpc({ ...args, killTree: killTree || ((child) => child.kill()) });
     let result;
     try {
-      const raw = await probe({ bin, env: rpcEnv(), isWin, timeoutMs: RPC_TIMEOUT_MS });
+      const raw = await probe({ bin, launcher: piLaunch?.launcher, env: rpcEnv(), isWin, timeoutMs: RPC_TIMEOUT_MS });
       result = raw && raw.ok
         ? { state: 'ready', code: null, checkedAt: new Date(now()).toISOString(), ms: Number.isInteger(raw.ms) ? raw.ms : null }
         : { state: 'failed', code: (raw && typeof raw.code === 'string') ? raw.code : 'failed', checkedAt: new Date(now()).toISOString(), ms: Number.isInteger(raw && raw.ms) ? raw.ms : null };
     } catch {
       result = { state: 'failed', code: 'probe-error', checkedAt: new Date(now()).toISOString(), ms: null };
     }
+    if (key === null || key !== launchKey()) throw new Error('identity-changed');
     rpcCache = { key, at: now(), result };
     return result;
   }
@@ -509,15 +495,12 @@ export function createEnvironmentSetup({
     const present = Boolean(identity.entryKnown);
     /* 入口都没解析到就不要去跑 `pi --version`：那会执行一个不存在/错误的
      * 路径，得到的错误文本还会被当成「畸形版本」。缺失就是未知，不猜。 */
-    const state = !present
-      ? { value: null, source: 'none', status: 'unknown', verification: 'unchecked', verifiedAgainst: null, relative: 'unknown' }
-      : (() => {
-        try {
-          return piVersion && typeof piVersion.read === 'function' ? piVersion.read({ force }) : null;
-        } catch {
-          return null;
-        }
-      })() || { value: null, source: 'none', status: 'unknown', verification: 'unchecked', verifiedAgainst: null, relative: 'unknown' };
+    let state;
+    if (present) {
+      const read = piVersion?.readAsync ?? piVersion?.read;
+      try { state = await read?.({ force }); } catch { /* 未知 */ }
+    }
+    state ??= { value: null, status: 'unknown' };
     const version = state.value;
     const compat = {
       status: state.verification || 'unchecked',
@@ -526,17 +509,14 @@ export function createEnvironmentSetup({
     };
     let rpc = { state: 'skipped', code: null, checkedAt: null, ms: null };
     if (present && nodeReady) {
-      const cached = currentPiRpc(true, force);
-      rpc = cached || await runPiRpcOnce(identity.bin, force);
+      rpc = await runPiRpcOnce(identity.bin, force);
     }
 
     /* `pi-launch` 把「显式路径」统一叫 env（它只关心启动方式）；对用户
      * 展示的来源要区分 PI_BIN / 手动覆盖 / 受管目录，所以以 store 为准。 */
     const effective = store.effectivePiBin();
     const locked = Boolean(effective.locked);
-    const source = present
-      ? (effective.source === 'path' ? identity.source : effective.source)
-      : (locked ? 'locked' : 'none');
+    const source = present ? effective.source : (locked ? 'locked' : 'none');
     const baseline = oldestBaseline();
     const belowOldest = Boolean(version && baseline && compareVersions(version, baseline.version) < 0);
     const malformed = state.status === 'malformed';
@@ -548,7 +528,7 @@ export function createEnvironmentSetup({
     if (!present) {
       status = 'needs-install';
       action = locked ? 'manual' : 'install-pi';
-      detail = locked
+      detail = locked && effective.bin === null ? '已选定的 Pi 入口发生变化，请修复原安装或手动选择路径。' : locked
         ? '已通过 PI_BIN 或手动路径指定 Pi，但这个入口不可用。请修正路径，或清除指定后由向导安装。'
         : '尚未找到 Pi。向导可以把它安装到当前用户目录，不会覆盖系统里已有的安装。';
     } else if (malformed) {
@@ -663,7 +643,8 @@ export function createEnvironmentSetup({
 
   async function check({ force = false } = {}) {
     const t = now();
-    if (!force && reportCache && t - reportCache.at < reportTtlMs) return reportCache.report;
+    const key = launchKey();
+    if (!force && reportCache?.key === key && t - reportCache.at < reportTtlMs) return reportCache.report;
 
     const minNode = readPiMinNode(piLaunchPackageDir(), fsApi) || PI_MIN_NODE;
     let node;
@@ -694,6 +675,9 @@ export function createEnvironmentSetup({
         warnings: [], detail: 'Pi 检测没有完成。可以重试，或在诊断中查看脱敏信息。',
       };
     }
+
+    // 版本或 RPC 等待期间入口可能改变，旧结果不能参与后续配置与计划计算。
+    if (key === null || key !== launchKey()) throw new Error('identity-changed');
 
     let git;
     try {
@@ -748,12 +732,13 @@ export function createEnvironmentSetup({
         scope: 'user',
       },
       notes: [
-        pi.locked ? '已检测到 PI_BIN 或手动 Pi 路径，向导不会覆盖它。' : null,
+        pi.locked && store.effectivePiBin().bin ? '已检测到 PI_BIN 或手动 Pi 路径，向导不会覆盖它。' : null,
         node.npm.present ? null : 'npm 未找到；安装 Pi 前需要先补齐 Node.js 自带的 npm。',
         isWin ? null : '当前平台只提供检测；自动安装目前仅支持 Windows。',
       ].filter(Boolean),
     };
-    reportCache = { at: t, report };
+    if (key === null || key !== launchKey()) throw new Error('identity-changed');
+    reportCache = { key, at: t, report };
     return report;
   }
 
@@ -774,7 +759,7 @@ export function createEnvironmentSetup({
         source: c.source || 'none',
       }])),
     });
-    if (reportCache) return build(reportCache.report);
+    if (reportCache && reportCache.key === launchKey()) return build(reportCache.report);
     return {
       ready: null,
       firstRun: null,

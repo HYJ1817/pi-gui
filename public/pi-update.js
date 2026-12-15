@@ -72,6 +72,8 @@ const ERROR_TEXT = {
   timeout: '检查超时',
   'invalid-response': '检查响应不是预期的形状',
   'foreign-package': '官方版本接口报的是另一个包，已忽略',
+  'identity-changed': 'Pi 安装入口已变化，请重新检查。',
+  'version-unknown': '读不到本机 Pi 的版本号，请重新检查。',
 };
 /** 未验收警告。**必须与确认框里那句一字不差** —— 两处说的是同一件事。
  *  它不是拦截条件：未知能力是**安全降级**，不是不能用。 */
@@ -86,6 +88,8 @@ let latestVersion = '';
 let updateAvailable = false;
 let verification = 'unchecked'; // verified | unverified | unknown | unchecked
 let canUpdate = false;
+// 只供当前确认流程使用，不写入 UI 快照。
+let confirmationId = '';
 let reason = null; // 'latest' | 'version-unknown' | 'no-proven-entry' | null
 let errorCode = '';
 let errorText = '';
@@ -142,6 +146,7 @@ export function resetPiUpdate() {
   updateAvailable = false;
   verification = 'unchecked';
   canUpdate = false;
+  confirmationId = '';
   reason = null;
   errorCode = '';
   errorText = '';
@@ -212,7 +217,10 @@ function setState(next) {
   if ('errorCode' in next) errorCode = str(next.errorCode);
   if ('error' in next) errorText = str(next.error);
   applyPiUpdateDot();
-  if (mounted && mounted.isConnected) paint(mounted);
+  if (mounted?.box.isConnected) {
+    paint(mounted.box);
+    if (next.currentVersion && !running) mounted.onVersion?.(currentVersion);
+  }
 }
 
 /** 吸收一份 `GET /api/pi-update` 的载荷。字段缺失一律保留原值，不清零。 */
@@ -226,6 +234,7 @@ function absorbStatus(j) {
    * displayPhase()（它看 running）。顺序反过来，最后一次「更新已经结束」的
    * 重画会拿着旧的 running=true 画成「更新中…」，然后永远停在那里。 */
   running = stillRunning;
+  confirmationId = j.canUpdate === true ? str(j.confirmationId) : '';
   if (!running) cancelPoll();
   setState({
     phase: serverPhase || fallback,
@@ -244,27 +253,25 @@ function absorbStatus(j) {
 
 async function runCheck({ auto = false, force = false } = {}) {
   /* 已经在检查就直接返回：连点不会打出一串请求。后端还有单飞，两层各自有效。 */
-  if (checking) return getPiUpdateState();
+  if (checking || running) return getPiUpdateState();
 
   const my = ++seq;
   checking = true;
+  confirmationId = '';
   failedKind = '';
   setState({ phase: 'checking', error: '', errorCode: '' });
 
   const j = await fetchPiUpdate(force);
 
   // 旧请求回来得比新请求晚 —— 直接丢弃，绝不拿它去覆盖更新的状态
-  if (my !== seq) {
-    checking = false;
-    return getPiUpdateState();
-  }
+  if (my !== seq) return getPiUpdateState();
   checking = false;
 
   if (!j || j.ok === false) {
     /* 自动检查失败**完全静默**，并且回到 idle（不留一个用户没请求过的错误态）。
      * 手动检查则明确说失败 —— 绝不能显示成「已是最新版本」。 */
     if (auto) {
-      setState({ phase: 'idle', error: '', errorCode: '' });
+      setState({ phase: 'idle', latestVersion: '', error: '', errorCode: '', updateAvailable: false, canUpdate: false, reason: null });
       return getPiUpdateState();
     }
     failedKind = 'check';
@@ -272,12 +279,18 @@ async function runCheck({ auto = false, force = false } = {}) {
       phase: 'failed',
       error: str(j && j.error) || ERROR_TEXT[str(j && j.errorCode)] || '暂时无法检查 Pi 更新',
       errorCode: str(j && j.errorCode),
+      updateAvailable: false,
+      canUpdate: false,
+      reason: null,
     });
     return getPiUpdateState();
   }
 
   absorbStatus(j);
-  if (auto && j.updateAvailable) notifyOnce(j.latestVersion);
+  if (running) {
+    pollTicks = 0;
+    schedulePoll();
+  } else if (auto && j.updateAvailable) notifyOnce(j.latestVersion);
   return getPiUpdateState();
 }
 
@@ -359,6 +372,7 @@ async function pollOnce() {
       if (!running) return;
     } else if (j.running === false || serverPhase === 'failed' || serverPhase === 'latest') {
       /* 终态：吸收它（absorbStatus 会把 running 置 false 并停掉轮询）。 */
+      failedKind = 'update';
       absorbStatus(j);
       return;
     }
@@ -382,6 +396,7 @@ export async function runPiUpdate() {
     confirm: true,
     expectedCurrentVersion: before.currentVersion || '',
     expectedLatestVersion: before.latestVersion || '',
+    ...(confirmationId ? { confirmationId } : {}),
   });
 
   if (my !== seq) return getPiUpdateState();
@@ -394,12 +409,16 @@ export async function runPiUpdate() {
     failedKind = 'update';
     const next = {
       phase: 'failed',
-      error: str(j && j.error) || 'Pi 更新没有开始',
+      error: str(j && j.error) || ERROR_TEXT[code] || 'Pi 更新没有开始',
       errorCode: code,
     };
-    /* 拒绝可能带来新的事实（stale-current / stale-target 会回它认定的版本号）。
-     * **只在真有值时才覆盖** —— 无条件写空串会把「更新到 1.1.0」这个按钮
-     * 连同目标版本一起抹掉，用户就再也没有重试入口了。 */
+    // 入口或版本变化后必须重新检查。忙碌等临时拒绝仍可重试同一目标。
+    if (['stale-current', 'stale-target', 'no-update', 'unsupported', 'identity-changed', 'version-unknown'].includes(code)) {
+      confirmationId = '';
+      next.updateAvailable = false;
+      next.canUpdate = false;
+      next.reason = null;
+    }
     if (str(j && j.currentVersion)) next.currentVersion = j.currentVersion;
     if (str(j && j.latestVersion)) next.latestVersion = j.latestVersion;
     setState(next);
@@ -438,7 +457,11 @@ function reasonText(s) {
  *  POST 是同一份，否则用户确认的是一个版本、更新的是另一个。
  *  只有 `=== true`（点了「更新」）才发；遮罩关闭 / Esc / 「取消」都算取消。 */
 export async function confirmAndRunPiUpdate() {
-  const s = getPiUpdateState();
+  if (isBusy()) return getPiUpdateState();
+  // 普通 GET 会重读本机版本，同时复用仍有效的远端版本。
+  const s = await runCheck();
+  const checkedConfirmationId = confirmationId;
+  if (s.busy || s.phase === 'failed') return s;
   if (!s.canUpdate || !s.latestVersion) {
     /* 按钮本来只在 canUpdate 时出现；走到这里说明状态在两次点击之间变了
      * （后端刚发现入口证明不了 / 目标变了）。不去更新，但要说清为什么。 */
@@ -463,22 +486,50 @@ export async function confirmAndRunPiUpdate() {
     cancelText: '取消',
   });
   if (answer !== true) return getPiUpdateState();
+  if (isBusy() || !canUpdate || currentVersion !== s.currentVersion || latestVersion !== s.latestVersion ||
+      confirmationId !== checkedConfirmationId) {
+    return getPiUpdateState();
+  }
   return runPiUpdate();
 }
 
 /* ---------- 渲染 ---------- */
+
+/** 信息页重开时，本机可能已经被外部升级。先撤销旧确认，再按需复核远端缓存。 */
+export function reconcilePiVersion(version) {
+  if (running) return;
+  if (!str(version)) {
+    // 入口已移除或身份无法核实时，旧版本、提示点和确认一起失效。
+    // 保留失败文案和在途检查，后续 GET 仍能带回恢复后的版本。
+    confirmationId = '';
+    fallbackVersionText = '';
+    setState({
+      phase: checking || phase === 'failed' ? phase : 'idle',
+      currentVersion: '', latestVersion: '', updateAvailable: false, canUpdate: false,
+      verification: 'unchecked', reason: 'version-unknown',
+    });
+    return;
+  }
+  if (version === currentVersion) return;
+  const recheck = phase === 'available' || phase === 'latest';
+  confirmationId = '';
+  fallbackVersionText = version;
+  setState({ currentVersion: version, latestVersion: '', updateAvailable: false, canUpdate: false, reason: null });
+  // 保留显式检查的错误和重试入口。正在检查时由已有请求给出最终结果。
+  if (recheck) return runCheck();
+}
 
 /** 把 Pi 运行时区块画进给定容器。诊断面板每次重绘都会调它。
  *
  *  `fallbackCurrentVersion` 是诊断快照里的 `pi.version`：这一块与「版本真值」
  *  说的是同一个东西，取不到接口数据时也该显示得出来。
  *  `heading: false` 供信息页使用（该页卡片自带标题），诊断页行为不变。 */
-export function renderPiUpdateSection(container, fallbackCurrentVersion = '', { heading = true } = {}) {
+export function renderPiUpdateSection(container, fallbackCurrentVersion = '', { heading = true, onVersion } = {}) {
   if (fallbackCurrentVersion) fallbackVersionText = str(fallbackCurrentVersion);
   if (heading) container.appendChild(node('div', 'ext-sec-head', 'Pi'));
   const box = node('div', 'update-sec');
   container.appendChild(box);
-  mounted = box;
+  mounted = { box, onVersion };
   paint(box, fallbackVersionText);
   /* 面板打开时如果还什么都没查过，静默补一次 —— 否则用户看到的是一个
    * 没有结论的空区块。失败静默（force:false 就是自动那一条路径）。 */
@@ -546,6 +597,7 @@ function paint(box, fallbackVersion = fallbackVersionText) {
   if (failed) {
     box.appendChild(node('div', 'update-hint warn', failedKind === 'update' ? 'Pi 更新没有成功' : '暂时无法检查 Pi 更新'));
     if (errorText) box.appendChild(node('div', 'diag-note', errorText));
+    if (failedKind === 'update' && !canUpdate) return;
     box.appendChild(
       node(
         'div',
