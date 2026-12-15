@@ -55,7 +55,7 @@ import {
   captureClassicBootReplay,
   compactNow,
   exportHtml,
-  forkFrom,
+  forkFrom, cloneCurrentBranch,
   newSession,
   setNewSessionNavigator,
   onResponse,
@@ -185,7 +185,7 @@ const surfacePreferencesOwner = initSurfacePreferences();
 
 // tree.js 的节点点击要触发分叉，但 tree.js 不能 import rpc.js（会成环），
 // 所以在这里把回调递进去。
-setForkHandler(forkFrom);
+setForkHandler(forkFrom, cloneCurrentBranch);
 
 /* 会话列表挂在当前项目那一行下面（参考 Codex，不单开窗口）。
  * projects.js 不 import sessions.js，由这里把渲染函数递进去。 */
@@ -304,7 +304,7 @@ setRuntimeFocusHandler(id => sessionSelection.select(id));
 setRuntimeForkHandler(sourceId => {
   const current = sessionSelection.captureIntent();
   return id => {
-    if (current() && workspaceView() === 'runtime' && sessionSelection.selected === sourceId) sessionSelection.select(id);
+    if (current() && workspaceView() === 'runtime' && sessionSelection.selected === sourceId) return sessionSelection.select(id);
   };
 });
 setRuntimeHistoryHandler((locator, match) => {

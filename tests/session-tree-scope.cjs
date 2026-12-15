@@ -39,6 +39,7 @@ const tick = async () => { for (let i = 0; i < 12; i++) await new Promise(resolv
 async function fixture(t) {
   const calls = [], errors = [], pending = [];
   let items = [item('A'), item('B')], delayed = false, failure = false, malformed = false;
+  let branchCode, readbackFailure = false, sameNative = false, releaseBranch;
   const vc = new VirtualConsole(); vc.on('jsdomError', error => errors.push(error.message));
   const dom = new JSDOM(html, { url: 'http://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: vc });
   const w = dom.window, d = w.document;
@@ -54,7 +55,7 @@ async function fixture(t) {
     if (url.pathname === '/api/status') return json({ ok: true, cwd: '', hasProject: false });
     if (url.pathname === '/api/projects') return json({ ok: true, active: '', items: [] });
     if (url.pathname === '/api/runtime-sessions') {
-      if (!body) return json({ ok: true, backendInstance: 'fixture-backend', items });
+      if (!body) return json(readbackFailure ? { ok: false } : { ok: true, backendInstance: 'fixture-backend', items });
       if (body.command?.type === 'get_tree') {
         const value = failure ? { ok: false, code: 'pi_request_failed' } : { ok: true,
           data: malformed ? {} : tree(body.owner.conversationId === ids.A ? 'Runtime A message' : 'Runtime B message') };
@@ -62,8 +63,13 @@ async function fixture(t) {
         return json(value);
       }
       if (body.action === 'branch') {
-        items = [...items.filter(entry => entry.conversationId !== ids.C), item('C')];
-        return json({ ok: true, conversationId: ids.C });
+        if (branchCode) return json({ ok: false, code: branchCode });
+        const copy = { ...item('C'), workspace: item('B').workspace, owner: null, lifecycle: 'dormant',
+          hasHistory: true, nativeSessionId: sameNative ? native.B : native.C };
+        items = [...items.filter(entry => entry.conversationId !== ids.C), copy];
+        const result = json({ ok: true, conversationId: ids.C, item: copy });
+        if (releaseBranch) return new Promise(resolve => { releaseBranch = () => resolve(result); });
+        return result;
       }
       if (body.action === 'read') return json({ ok: true, data: body.command?.type === 'get_state'
         ? { sessionId: body.owner.sessionId, model: { provider: 'fixture', id: 'fixture', input: ['text'] } }
@@ -84,6 +90,8 @@ async function fixture(t) {
     surface: () => d.querySelector('#rightPane .tree-surface'),
     button: text => [...d.querySelectorAll('#rightPane .tree-surface button')].find(button => button.textContent === text),
     treeCalls: () => calls.filter(call => ['get_tree', 'clone', 'fork'].includes(call.body?.command?.type || call.body?.type)),
+    branchError(code) { branchCode = code; }, failReadback() { readbackFailure = true; }, sameNative() { sameNative = true; },
+    holdBranch() { releaseBranch = () => { throw Error('branch has not started'); }; }, release() { releaseBranch(); },
     delay(value = true) { delayed = value; }, fail(value = true) { failure = value; }, malformed(value = true) { malformed = value; },
     update(id, patch) { items = items.map(entry => entry.conversationId === ids[id] ? { ...entry, ...patch, revision: entry.revision + 1 } : entry); seed(); },
   };
@@ -123,6 +131,35 @@ test('Runtime clone and node fork capture B and open the returned conversation w
   ]);
   assert.equal(f.treeCalls().filter(call => call.path === '/api/command').length, 0);
   assert.equal(f.d.querySelector('.runtime-conversation')?.dataset.conversationId, ids.C);
+});
+
+test('Runtime can select the confirmed dormant copy even when the following list refresh fails', async t => {
+  const f = await fixture(t); f.select('B'); await tick(); f.open(); await tick();
+  f.failReadback(); f.button('复制当前分支').click(); await tick();
+  assert.equal(f.d.querySelector('.runtime-conversation')?.dataset.conversationId, ids.C);
+  assert.equal(f.w.runtimeStore.get(ids.C)?.item.nativeSessionId, native.C);
+  assert.equal(f.w.runtimeStore.get(ids.B)?.item.nativeSessionId, native.B);
+  assert.equal(f.treeCalls().filter(c => c.body.action === 'branch').length, 1);
+});
+
+test('Runtime denied, busy and same-native clone stay visible without success or silent Classic fallback', async t => {
+  const f = await fixture(t); f.select('B'); await tick(); f.open(); await tick();
+  for (const [code, reason] of [['session_unavailable', /历史/], ['runtime_busy', /正忙|执行/], [null, /未.*确认/]]) {
+    f.branchError(code); if (!code) f.sameNative();
+    f.button('复制当前分支').click(); await tick();
+    assert.equal(f.d.querySelector('.runtime-conversation')?.dataset.conversationId, ids.B);
+    assert.match(f.surface().textContent, reason);
+    assert.equal(f.button('刷新').disabled, false);
+    assert.equal(f.button('复制当前分支').disabled, false);
+  }
+  assert.equal(f.treeCalls().filter(c => c.path === '/api/command').length, 0);
+});
+
+test('Runtime copy arriving after a different selection cannot steal the view', async t => {
+  const f = await fixture(t); f.select('B'); await tick(); f.open(); await tick();
+  f.holdBranch(); f.button('复制当前分支').click(); await tick();
+  f.select('A'); await tick(); f.release(); await tick();
+  assert.equal(f.d.querySelector('.runtime-conversation')?.dataset.conversationId, ids.A);
 });
 
 test('late B read cannot replace A tree or revive its retired Surface', async t => {
@@ -202,11 +239,61 @@ test('Classic cache, Refresh, clone and node fork retain the existing Classic ow
   assert.ok(f.surface().textContent.includes('CLASSIC A PRIVATE MESSAGE'));
   f.button('刷新').click(); await tick(); f.button('复制当前分支').click(); await tick();
   assert.equal(f.treeCalls().filter(call => call.body?.type === 'clone').length, 1);
+  // HTTP dispatch no longer closes the panel. Cancel in Pi, then explicitly
+  // reopen to verify that node fork still belongs to the original owner.
+  f.w.onResponse({ type: 'response', id: f.treeCalls().at(-1).body.id, command: 'clone',
+    success: true, data: { cancelled: true } }); await tick();
+  f.d.querySelector('.work-surface-tab[data-surface="tree"] .work-surface-tab-close').click();
   f.open(); await tick(); f.surface().querySelector('.tree-node').click(); await tick();
   assert.equal(f.treeCalls().filter(call => call.body?.type === 'get_tree').length, 3);
   assert.equal(f.treeCalls().filter(call => call.body?.type === 'fork').length, 1, JSON.stringify(f.calls.map(call => [call.path, call.body])));
   for (const call of f.treeCalls()) {
     assert.equal(call.path, '/api/command'); assert.deepEqual(JSON.parse(call.headers['X-Pi-Gui-Owner']), JSON.parse(JSON.stringify(f.w.S.legacyOwner)));
+  }
+});
+
+test('Classic waits for its own Pi clone reply and a distinct native identity before rebuilding the session', async t => {
+  const f = await fixture(t); f.open(); await tick();
+  const switches = [];
+  f.d.addEventListener('pi-gui:session-switch', e => switches.push(e.detail));
+  const clone = f.button('复制当前分支'); clone.click(); await tick();
+  assert.equal(clone.disabled, true); assert.ok(f.surface()); assert.equal(switches.length, 0);
+  clone.click(); f.surface().querySelector('.tree-node').click(); await tick();
+  assert.equal(f.treeCalls().filter(c => c.body.type === 'clone').length, 1);
+  assert.equal(f.treeCalls().filter(c => c.body.type === 'fork').length, 0);
+  const id = f.treeCalls().find(c => c.body.type === 'clone').body.id;
+  const response = { type: 'response', id, command: 'clone', success: true, data: { cancelled: false } };
+  const states = () => f.calls.filter(c => c.body?.type === 'get_state');
+  const count = states().length;
+  f.w.onResponse({ ...response, _replay: true }); f.w.onResponse({ ...response, id: 'not-mine' });
+  await tick(); assert.equal(states().length, count);
+  f.w.onResponse(response); await tick();
+  assert.equal(switches.length, 0); assert.equal(states().length, count + 1);
+  const legacyOwner = { ...f.w.S.legacyOwner, sessionId: native.A };
+  f.w.S.legacyOwner = legacyOwner;
+  f.w.onResponse({ type: 'response', command: 'get_state', id: states().at(-1).body.id, success: true, legacyOwner,
+    data: { sessionId: native.A, sessionName: 'Copied session' } });
+  await tick();
+  assert.equal(switches.length, 1); assert.equal(switches[0].newSession, true);
+  assert.equal(switches[0].title, 'Copied session'); assert.equal(f.surface(), null);
+  f.w.onResponse(response); await tick(); assert.equal(switches.length, 1);
+});
+
+test('Classic clone failure, cancellation and unchanged identity never clear the original session', async t => {
+  const f = await fixture(t); f.open(); await tick();
+  let switches = 0; f.d.addEventListener('pi-gui:session-switch', () => switches++);
+  for (const reply of [{ success: false }, { success: true, data: { cancelled: true } }, { success: true }]) {
+    f.button('复制当前分支').click(); await tick();
+    const id = f.treeCalls().at(-1).body.id;
+    f.w.onResponse({ type: 'response', id, command: 'clone', ...reply }); await tick();
+    if (reply.success && !reply.data) {
+      const state = f.calls.findLast(c => c.body?.type === 'get_state');
+      f.w.onResponse({ type: 'response', command: 'get_state', id: state.body.id, success: true,
+        data: { sessionId: native.C }, legacyOwner: f.w.S.legacyOwner }); await tick();
+    }
+    assert.equal(switches, 0); assert.ok(f.surface());
+    if (!reply.data) assert.match(f.surface().textContent, /复制.*(失败|未.*确认)/);
+    assert.equal(f.button('复制当前分支').disabled, false);
   }
 });
 

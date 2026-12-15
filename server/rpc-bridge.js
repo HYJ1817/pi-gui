@@ -302,7 +302,7 @@ export function createRpcBridge({
   /* 拉起 pi 子进程。 */
   let providerLaunch = null;
   let providerSessionEpoch = 0;
-  const sessionMutation = type => ['new_session', 'switch_session', 'fork'].includes(type);
+  const sessionMutation = type => ['new_session', 'switch_session', 'fork', 'clone'].includes(type);
   function spawnPi(target, args, browser = null, witness = null) {
     /* 把访问令牌从 pi 的环境里摘掉。
      *

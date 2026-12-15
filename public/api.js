@@ -91,7 +91,7 @@ export async function getJSON(url, headers, { signal } = {}) {
 /** POST / DELETE 一个 JSON 接口。网络层失败同样返回结构化结果，不抛。 */
 export async function sendJSON(url, { method = 'POST', body, contentType, headers, applicationScoped = false, signal } = {}) {
   if (url === '/api/restart' || url === '/api/sessions/switch' || url.includes('/open-session')
-    || (url === '/api/command' && ['abort', 'new_session', 'fork', 'switch_session', 'steer', 'follow_up'].includes(body?.type))) S.cancelFallback?.('user-operation');
+    || (url === '/api/command' && ['abort', 'new_session', 'fork', 'clone', 'switch_session', 'steer', 'follow_up'].includes(body?.type))) S.cancelFallback?.('user-operation');
   const opts = { method };
   if (signal) opts.signal = signal;
   if (contentType) {

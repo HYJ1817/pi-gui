@@ -34,7 +34,7 @@ export function createModelGeneration() {
       replayOwner=null;
       owner=typeof cmd.id==='string' && !cmd.message?.trimStart().startsWith('/')?{id:cmd.id,started:false,visible:false,last:null}:null;
       busy=true;
-    } else if(['steer','follow_up','abort','new_session','switch_session','fork','set_model'].includes(cmd.type)) {
+    } else if(['steer','follow_up','abort','new_session','switch_session','fork','clone','set_model'].includes(cmd.type)) {
       if(cmd.type==='set_model' && cmd.__fallbackOwner===replayOwner && replayOwner) return;
       reset();
     }
@@ -43,7 +43,7 @@ export function createModelGeneration() {
     let out={...event};
     if(event.type==='bridge_status' && event.state!=='ready'){reset();busy=false;}
     if(event.type==='agent_start'){busy=true;if(!owner)replayOwner=null;}
-    if(event.type==='response' && ['new_session','fork','switch_session'].includes(event.command) && event.success){reset();busy=false;}
+    if(event.type==='response' && ['new_session','fork','clone','switch_session'].includes(event.command) && event.success){reset();busy=false;}
     if(owner && TURN_EVENTS.has(event.type)) out.generationRequestId=owner.id;
     if(event.type==='message_update') {
       const ae=event.assistantMessageEvent;

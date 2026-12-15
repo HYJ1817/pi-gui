@@ -266,6 +266,21 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     assert.equal(reopened.conversationId,opened.conversationId);
     assert.ok(reopened.owner,'a failed branch cleanup must not wedge the workspace lease');
    });
+   await check('confirmed clone registers a distinct, resumable copy and preserves the original identity',async()=>{
+    await tick();
+    const source=branched.snapshot().items.find(item=>item.nativeSessionId==='native-branch-source');
+    const copy=await branched.branch(source.owner,{type:'clone'});await tick();
+    assert.equal(copy.ok,true);
+    assert.notEqual(copy.conversationId,source.conversationId);
+    assert.equal(copy.item.nativeSessionId,'native-branch-copy');
+    assert.equal(copy.item.lifecycle,'dormant');
+    assert.equal(copy.item.hasHistory,true);
+    assert.deepEqual(copy.item.workspace,source.workspace);
+    await branched.resume(copy.conversationId);await tick();
+    assert.equal(branched.getOwner(copy.conversationId).sessionId,'native-branch-copy');
+    assert.equal(branched.getOwner(source.conversationId).sessionId,'native-branch-source');
+    await branched.close(branched.getOwner(copy.conversationId));
+   });
    await check('unflushed branch proof lives in a side-car, keeping the manifest shape rollback-compatible',async()=>{
     cleanupConfirmed=true;
     const uuid='123e4567-e89b-42d3-a456-426614174000';

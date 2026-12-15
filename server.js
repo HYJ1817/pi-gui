@@ -748,7 +748,7 @@ const rpc = createRpcBridge({
     try { messageEditService.observe(event, primaryNativeSession); } catch { /* observation only */ }
     providerAuthRef?.observeRuntime(event);
     if (event.type === 'bridge_status' || event.type === 'agent_settled' ||
-        event.type === 'response' && ['get_state','new_session','switch_session','fork'].includes(event.command)) providerConfigSync.observe();
+        event.type === 'response' && ['get_state','new_session','switch_session','fork','clone'].includes(event.command)) providerConfigSync.observe();
     // Only the generation coordinator may author these fields.
     const { generationRequestId: _requestId, generationResult: _result, ...observed } = event;
     const projected = modelGeneration.observe(event?.type === 'extension_error'
@@ -2191,7 +2191,7 @@ const route = createRouter({
     ...rpc,
     getState: () => ({ ...rpc.getState(), legacyOwner: primaryOwner(), classicRunActive: piActivity.state().runActive }),
     send: (cmd) => {
-      if (['new_session', 'switch_session', 'fork'].includes(cmd.type) && (piActivity.busy() || rpc.stopState()?.pending || cmd.type==='switch_session'&&runtimeRegistry.liveCount())) throw new Error('session_running');
+      if (['new_session', 'switch_session', 'fork', 'clone'].includes(cmd.type) && (piActivity.busy() || rpc.stopState()?.pending || cmd.type==='switch_session'&&runtimeRegistry.liveCount())) throw new Error('session_running');
       /* 编辑事务在飞时不允许任何会改变目标历史、owner 或 bridge 代次的命令。
        * 事务自己的导航 / prompt 走 `rpc.request`，不经过这里。读取、Stop 与
        * 审批应答显式放行；前端 disabled 之外的这层保护同样重要：双击、旧标签页、

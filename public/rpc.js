@@ -23,7 +23,7 @@ import { autoGrow, updateSendState, renderModelControls, imageInputBlocked, play
 import { attachmentImages, buildMessage, renderAttachments } from './attachments.js';
 import { attachmentSendBlocked } from './attachment-types.js';
 import { clearChanges } from './changes.js';
-import { showChat } from './ui/workspace-surface.js';
+import { showChat, workspaceView } from './ui/workspace-surface.js';
 import { clearDraft, draftSync } from './draft.js';
 import { closePop, currentAnchor } from './ui/popover.js';
 import { thinkingAvailability } from './thinking-availability.js';
@@ -608,6 +608,12 @@ function acceptModelResponse(evt) {
 }
 
 export function onResponse(evt) {
+  // Clone and its identity readback are a single operation. Late/replayed
+  // readbacks must not apply state to a newer session.
+  if (typeof evt.id === 'string' && evt.id.startsWith('classic-clone-')) {
+    if (!evt._replay && evt.id === cloneReply?.id && evt.command === cloneReply.type) cloneReply.finish(evt);
+    return;
+  }
   // Replayed mutation acknowledgements must not initiate another session rebuild.
   if (evt._replay && ['new_session', 'fork', 'set_model', 'compact'].includes(evt.command)) return;
   const modelHandled = acceptModelResponse(evt);
@@ -882,7 +888,7 @@ export function afterSessionSwitch(previousSessionId = classicThreadSessionId(),
   activeThinkingSwitch = null;
   S.modelWriteUnconfirmed = false;
   queuedModelSwitch = null;
-  showChat({ focusComposer: true });
+  if (!options.background) showChat({ focusComposer: true });
   clearThread();
   // 换了一条工作线，上一段的文件变更记录不再适用。
   // 注意 fork 也不清：分叉不改磁盘，之前改过的文件依然处于改动状态。
@@ -898,6 +904,47 @@ export function afterSessionSwitch(previousSessionId = classicThreadSessionId(),
     sessionBootTimer = null;
     if (workspace === S.workspaceGeneration) boot();
   }, 250);
+}
+
+// POST /api/command only confirms dispatch, not whether Pi actually cloned.
+// Install each waiter before sending: SSE can beat the HTTP response.
+let cloneReply = null, cloneSequence = 0;
+function cloneStep(type) {
+  const id = `classic-clone-${pageId}-${++cloneSequence}`;
+  return new Promise(resolve => {
+    const finish = event => {
+      if (cloneReply?.id !== id) return;
+      clearTimeout(timer);
+      cloneReply = null;
+      resolve(event);
+    };
+    const timer = setTimeout(() => finish(null), 12000);
+    cloneReply = { id, type, finish };
+    void sendCommand({ type, id }, { notify: false }).then(result => {
+      if (!result?.ok && !result?.network) finish({ success: false });
+    }, () => finish(null));
+  });
+}
+
+export async function cloneCurrentBranch() {
+  if (cloneReply || S.streaming || S.stopping || S.switching) return { ok: false, code: 'runtime_busy' };
+  const owner = { ...S.legacyOwner };
+  if (!owner.sessionId) return { ok: false, code: 'session_unavailable' };
+  const workspace = S.workspaceGeneration, run = S.bridgeRun, instance = S.bridgeInstance;
+  const current = () => !S.switching && S.workspaceGeneration === workspace && S.bridgeRun === run && S.bridgeInstance === instance;
+  const result = await cloneStep('clone');
+  if (!current() || !sameOwner(owner, S.legacyOwner)) return { ok: false, code: 'stale_session' };
+  if (result?.success !== true) return { ok: false, code: result ? 'pi_request_failed' : 'branch_unconfirmed' };
+  if (result.data?.cancelled) return { ok: false, code: 'cancelled' };
+  const receipt = await cloneStep('get_state');
+  const sessionId = receipt?.data?.sessionId;
+  if (!current() || receipt?.success !== true || typeof sessionId !== 'string' || !sessionId || sessionId === owner.sessionId
+      || !sameOwner({ ...owner, sessionId }, receipt.legacyOwner) || !sameOwner(receipt.legacyOwner, S.legacyOwner)) {
+    return { ok: false, code: 'branch_unconfirmed' };
+  }
+  afterSessionSwitch(owner.sessionId, { title: receipt.data.sessionName || '新会话',
+    newSession: true, background: workspaceView() !== 'chat' });
+  return { ok: true };
 }
 
 export const forkFrom = (entryId) => sendCommand({ type: 'fork', entryId });

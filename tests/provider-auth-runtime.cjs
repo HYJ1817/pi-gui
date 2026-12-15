@@ -470,7 +470,7 @@ async function mutationLedgerCases() {
       assert.equal(rpc.updateBusy(), true); reply(bash.child, bash.cmd);
       assert.equal(rpc.updateBusy(), false);
     }));
-    for (const type of ['switch_session', 'new_session', 'fork']) {
+    for (const type of ['switch_session', 'new_session', 'fork', 'clone']) {
       rpc.send({ id: 'extra-command-' + type, type, command: 'get_state', sessionPath: 'fixture-session' });
       const mutation = writes.at(-1), sentEpoch = rpc.providerSessionEpoch();
       reply(mutation.child, mutation.cmd, { command: 'get_state' });

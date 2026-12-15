@@ -53,7 +53,7 @@ export function createProcessBridge({runtime,launch,getRpcState=()=>({}),guiPort
   return {manager,available:()=>supported,report:()=>({bundled:true,configured:supported,bridgeReady:Boolean(token)}),
     async prepare(){if(!supported||disposed)return null;await invalidate({revoke:true});await ensureServer();token=randomUUID();return {args:['--extension',path.join(processAssets(),'index.js')],env:{PI_GUI_PROCESS_URL:url,PI_GUI_PROCESS_TOKEN:token}};},
     invalidate,
-    observe(event){if(event?.type==='response'&&event.success===true&&['new_session','switch_session','fork'].includes(event.command)){session++;void manager.invalidate().catch(()=>{});}},
+    observe(event){if(event?.type==='response'&&event.success===true&&['new_session','switch_session','fork','clone'].includes(event.command)){session++;void manager.invalidate().catch(()=>{});}},
     async handle(req,res,parsed){
       try{
         if(req.method==='GET'){
