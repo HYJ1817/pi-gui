@@ -1,5 +1,6 @@
 import { resourceEl as node } from './ui/resource-dom.js';
 import { createIcon } from './ui/icons.js';
+import { uiText } from './ui-language.js';
 /* 会话搜索：输入框 + 范围筛选 + 结果视图。
  *
  * ---------- 它挂在哪 ----------
@@ -79,7 +80,8 @@ let resultsQuery = '';
 // A newer same-owner request does not invalidate still-usable old results.
 let resultsOwner = null;
 // The backend can still return verified Runtime matches without a native file reader.
-export const nativeHistoryWarning = '当前平台不支持安全读取原生历史，请在 Windows 端查看。';
+export const nativeHistoryWarning = () => uiText('当前平台不支持安全读取原生历史，请在 Windows 端查看。',
+  'This platform cannot safely read native session history. Use Pi GUI on Windows to view it.');
 const invalidatedIds = new Set();
 const resultMotions = new WeakMap();
 /** 范围按钮同样只建一次；复位范围时要更新这份 DOM，不能等下一次重建。 */
@@ -578,14 +580,14 @@ function paintSearchResults(container, onPick) {
     return;
   }
   if (!results.length) {
-    render([statusLine(resultsOwner?.nativeUnavailable ? nativeHistoryWarning : '没有找到相关会话')]);
+    render([statusLine(resultsOwner?.nativeUnavailable ? nativeHistoryWarning() : '没有找到相关会话')]);
     return;
   }
 
   const existing = new Map([...container.querySelectorAll(':scope > .pj-sr')].map(box => [box.dataset.rowKey, box]));
   const n = results.reduce((a, r) => a + ((r.matches || []).length || 0), 0);
   const rows = [node('div', 'pj-sess-hint', `找到 ${results.length} 个会话、${n} 处命中`)];
-  if (resultsOwner?.nativeUnavailable) rows.push(statusLine(nativeHistoryWarning));
+  if (resultsOwner?.nativeUnavailable) rows.push(statusLine(nativeHistoryWarning()));
   for (const r of results) {
     const key = r.locator?.conversationId || r.id;
     rows.push(updateResult(existing.get(key) || node('div', 'pj-sr'), r, onPick));

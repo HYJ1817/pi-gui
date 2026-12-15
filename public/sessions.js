@@ -751,7 +751,7 @@ function paintOrdinaryRows(area) {
   /* 空项目也要有可展开的内容：显示空态而不是空白，否则收起 / 展开
    * 看起来都像没反应。并行会话也是内容，不能把它们判成空。 */
   if (!all.length) {
-    const empty = dataRef?.nativeHistoryIssue === 'secure_files_unsupported' ? nativeHistoryWarning : '还没有会话';
+    const empty = dataRef?.nativeHistoryIssue === 'secure_files_unsupported' ? nativeHistoryWarning() : '还没有会话';
     area.replaceChildren(el('div', 'pj-sess-hint', empty));
     searchRowCaches.delete(area);
     return;
@@ -912,7 +912,7 @@ export function renderProjectPreviewRows(area, sessions, project, pick, worktree
     const rows = sessionsForProject.filter(session => !session.withoutHistory).map(render);
     rows.push(...rowsWithoutHistory(area, sessionsForProject.filter(session => session.withoutHistory), project,
       () => renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh, { nativeUnavailable }), render));
-    reconcileRows(area, rows.length ? rows : [el('div', 'pj-sess-hint', nativeUnavailable ? nativeHistoryWarning : '还没有会话')]);
+    reconcileRows(area, rows.length ? rows : [el('div', 'pj-sess-hint', nativeUnavailable ? nativeHistoryWarning() : '还没有会话')]);
   }, { animate, animateExits: animate });
 }
 

@@ -38,6 +38,7 @@ import { createFallbackSettings } from './ui/fallback-settings.js';
 import { modelIdentity } from './model-capabilities.js';
 import { pickerProviderEnabled, pickerProvidersNotice, retryPickerProviders } from './provider-management/picker-visibility.js';
 import { whenModels } from './usage.js';
+import { uiText } from './ui-language.js';
 
 /** 已经提示过「模型不可用」的那个「项目 + 模型」，避免每次重启都弹一遍。
  *
@@ -255,7 +256,12 @@ export async function openProjectSettings() {
 
     // 配置读不出来的原因（非法 JSON、版本不认识、权限…）—— 用户必须看到，
     // 否则他只会觉得「我明明设过，怎么没了」。
-    for (const w of j.warnings || []) card.appendChild(note(w, 'warn'));
+    if (j.configReadIssue === 'secure_files_unsupported') {
+      card.appendChild(note(uiText('当前平台不支持安全读取项目配置，已使用默认值。请在 Windows 端管理项目设置。',
+        'This platform cannot safely read project configuration. Defaults are in use. Manage project settings in Pi GUI on Windows.'), 'warn'));
+    } else {
+      for (const w of j.warnings || []) card.appendChild(note(w, 'warn'));
+    }
 
     // 环境变量把某个开关钉住了：说了比不说好，否则改完没反应最难查
     if (j.env && j.env.model) card.appendChild(note('环境变量已固定模型（PI_MODEL / PI_PROVIDER），这里的模型不会生效。', 'dim'));

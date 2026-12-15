@@ -82,6 +82,7 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
   let holdSearch = false;
   let heldSearch = null;
   let hideLong = false;
+  let unsupportedConfig = false;
   let nativeHistoryUnsupported = false;
   let openFailure = null;
   let registerRuntimeRows = false;
@@ -93,6 +94,10 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
   w.fetch = async (url, opts = {}) => {
     const u = new URL(String(url), 'http://localhost');
     if (u.pathname === '/api/status') return json({ ok: true, cwd: active, hasProject: true });
+    if (u.pathname === '/api/project-config' && unsupportedConfig) {
+      return json({ ok: true, hasProject: true, config: { thinking: null, instructions: '', ignore: [], commands: [] },
+        configReadIssue: 'secure_files_unsupported', warnings: ['当前平台不支持安全读取项目配置，已使用默认值。请在 Windows 端管理项目设置。'] });
+    }
     if (u.pathname === '/api/projects' && (!opts.method || opts.method === 'GET')) {
       return json({ ok: true, active, items: projects().filter((p) => !(hideLong && p.path === LONG)) });
     }
@@ -215,6 +220,23 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
       assert.equal(activations.length, 0);
       assert.equal(active, A);
     } finally { openFailure = null; w.S.bridgeState = 'ready'; w.S.bridgeRun = originalRun; }
+  });
+
+  await check('BUG-V100-04: 项目配置平台警告跟随界面语言', async () => {
+    unsupportedConfig = true;
+    const card = $('modalCard');
+    try {
+      for (const [locale, pattern] of [['zh-CN', /当前平台.*项目配置.*Windows/],
+        ['en', /platform.*project configuration.*Windows/i]]) {
+        w.setUiLanguage(locale);
+        await w.openProjectSettings();
+        assert.match(card.textContent, pattern);
+        if (locale === 'en') assert.doesNotMatch(card.textContent, /当前平台.*项目配置/);
+        w.closeModal();
+      }
+    } finally {
+      unsupportedConfig = false; w.setUiLanguage('zh-CN'); w.closeModal();
+    }
   });
 
   await check('每个项目行都有加号与三点，标题区域只有一个语义按钮', () => {
@@ -539,8 +561,21 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
       assert.equal(activeBox().querySelector('.pj-sess-list').dataset.view, 'search');
       assert.match(activeBox().textContent, /当前平台.*原生历史/);
       assert.doesNotMatch(activeBox().textContent, /没有找到相关会话/);
+      w.setUiLanguage('en');
+      click($('navSearch'));
+      await w.refreshSidebarSessions();
+      await tick(80);
+      assert.match(activeBox().textContent, /platform.*native session history.*Windows/i);
+      assert.doesNotMatch(activeBox().textContent, /当前平台.*原生历史/);
+      click($('navSearch')); await tick(40);
+      const englishSearch = activeBox().querySelector('.pj-search-input');
+      englishSearch.value = 'native history'; englishSearch.dispatchEvent(new w.Event('input', { bubbles: true }));
+      await tick(360);
+      assert.match(activeBox().textContent, /platform.*native session history.*Windows/i);
+      assert.doesNotMatch(activeBox().textContent, /当前平台.*原生历史/);
     } finally {
       nativeHistoryUnsupported = false;
+      w.setUiLanguage('zh-CN');
       if ($('navSearch').getAttribute('aria-expanded') === 'true') click($('navSearch'));
       await w.refreshSidebarSessions(); await tick(80);
     }

@@ -50,6 +50,13 @@ const {JSDOM}=require('jsdom');
   ok('BUG-V100-15: failed plan shows the same safe message and never submits restore-all',
     document.querySelector('#confirmLayer').hidden&&!feedback().includes('PRIVATE_DETAIL')
       &&requests.filter(r=>String(r.url).endsWith('restore-all')).length===prior+1);
+  const {setUiLanguage}=await import('../public/ui-language.js');
+  setUiLanguage('en');
+  [...document.querySelectorAll('.chg-head button')].find(b=>b.textContent==='全部撤销').click();await tick();
+  ok('BUG-V100-15: English UI gets English guidance for an unsupported restore',
+    /platform.*safely revert.*Windows/i.test(document.querySelector('#toasts .ui4-feedback-toast:last-child').textContent)
+      &&!feedback().includes('PRIVATE_DETAIL'));
+  setUiLanguage('zh-CN');
   unsupported=false;
   setGitConversationScope('A');pendingStatus=true;const old=refreshGitNow();await tick();setGitConversationScope('B');await refreshGitNow();
   pendingStatus({ok:true,isRepo:true,files:[{path:'OLD_A.txt'}]});await old;

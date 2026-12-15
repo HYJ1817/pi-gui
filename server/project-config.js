@@ -490,7 +490,7 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
       securityFailure = err?.code !== 'secure_files_not_found';
       if (err?.code === 'secure_files_unsupported') {
         warnings.push('当前平台不支持安全读取项目配置，已使用默认值。请在 Windows 端管理项目设置。');
-        return { public: { hasProject: true, cwd, path: file, exists: false, config: defaultConfig(), warnings },
+        return { public: { hasProject: true, cwd, path: file, exists: false, config: defaultConfig(), warnings, configReadIssue: 'secure_files_unsupported' },
           auth: null, securityFailure: true, securityCode: 'secure_files_unsupported' };
       }
       if (securityFailure) warnings.push(`读取 ${DIR_NAME}/${FILE_NAME} 失败（${err.code || err.message}），已按默认值处理`);

@@ -36,6 +36,7 @@ import {
 } from './api.js';
 import { listChanges, onChanges } from './changes.js';
 import { toast } from './ui/toast.js';
+import { uiText } from './ui-language.js';
 import { confirmModal, openModal } from './ui/modal.js';
 import { openSecondarySurface, readPaneState, writePaneState, clearPaneState } from './ui/secondary-surface.js';
 import { allHunksOpen, bindDiffToggles, countDiffLines, diffHtml, setAllHunks } from './diff.js';
@@ -1998,7 +1999,8 @@ async function restoreFile(f) {
 
 function restoreFailureText(result, fallback) {
   if (result.code === 'secure_files_unsupported' && !result.partial) {
-    return '当前平台不支持安全撤销，请在 Windows 端操作。';
+    return uiText('当前平台不支持安全撤销，请在 Windows 端操作。',
+      'This platform cannot safely revert changes. Use Pi GUI on Windows to revert them.');
   }
   return result.error || fallback;
 }
