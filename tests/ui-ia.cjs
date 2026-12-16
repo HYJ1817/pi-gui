@@ -68,6 +68,23 @@ const tick = () => new Promise(r => setTimeout(r, 40));
     assert.ok($('workPanelTabs')?.matches('[role="tablist"]'));
     assert.ok($('workPanelNew') && $('workPanelMaximize'));
   });
+  await check('Appearance is available in Settings without a duplicate sidebar shortcut', async () => {
+    assert.equal($('btnTheme'), null);
+    const footer = d.querySelector('#projectSidebar .sidebar-preferences');
+    assert.ok(footer.contains($('navGlobalMore')));
+    assert.ok(footer.contains($('sidebarAppUpdate')) && $('sidebarAppUpdate').querySelector('.sidebar-update-ring'));
+    assert.ok(footer.contains($('sidebarNotifications')));
+    try {
+      $('navGlobalMore').click();
+      const appearance = $('navAppearance');
+      assert.ok($('globalMoreMenu').contains(appearance));
+      appearance.click(); await tick();
+      assert.equal(appearance.getAttribute('aria-current'), 'page');
+      assert.ok(d.querySelector('#workSurface .appearance-theme-row .settings-theme-trigger'));
+    } finally {
+      if (!$('globalMoreMenu').hidden) $('settingsReturn').click();
+    }
+  });
   await check('Settings has all seven logical groups, none empty, and bound actions', () => {
     $('navGlobalMore').click();
     const labels = [...d.querySelectorAll('#globalMoreMenu h3')].map(n => n.textContent);

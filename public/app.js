@@ -1905,7 +1905,6 @@ $('navInfo').onclick = () => openAboutSettings({
   openLogs: openLogSettings,
 });
 $('navEnvironment').onclick = () => openEnvironmentSettings();
-$('btnTheme').onclick = () => $('navAppearance').click();
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !projectMenu.hidden) {
     projectMenu.hidden = true;
