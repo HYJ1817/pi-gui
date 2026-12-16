@@ -1,3 +1,5 @@
+import { uiText } from './ui-language.js';
+import { sessionSelectionKey } from './session-selection.js';
 import { iconMarkup } from './ui/icons.js';
 /* 项目（= pi 的工作目录）管理 + 目录选择器。
  *
@@ -7,7 +9,7 @@ import { iconMarkup } from './ui/icons.js';
 
 import { el, S, beginWorkspaceSwitch, ownsWorkspace } from './state.js';
 import { showChat } from './ui/workspace-surface.js';
-import { samePath } from './util.js';
+import { sameProjectPath as samePath } from './util.js';
 import {
   activateProject as apiActivateProject,
   createProject,
@@ -34,6 +36,7 @@ let projectData = { active: '', items: [] };
 let activationQueue = Promise.resolve();
 let projectLoadState = 'loading';
 let projectLoadOrder = 0;
+let projectLoadError = '';
 let pendingProjectAction = null;
 let conversationProjectPath = '';
 const previewPainters = new Set();
@@ -44,6 +47,10 @@ const projectMotion = createLayoutMotion(el.projects, {
 document.addEventListener('pi-gui:session-rows', event => {
   for (const paint of previewPainters) paint({ motionProjects: event.detail?.motionProjects || [] });
 });
+
+export function registeredProjects() {
+  return projectLoadState === 'content' ? projectData.items.slice() : [];
+}
 
 export function registeredProject(path) {
   return projectData.items.find(project => samePath(project.path, path)) || null;
@@ -136,7 +143,7 @@ function attachPreview(item, p, controls) {
   let loading = false;
   let loaded = false;
   let sessions = [];
-  let nativeUnavailable = false;
+  let nativeUnavailable = false, runtimeHistory = [];
   const trigger = item.querySelector('.pj-select');
   paintProjectDisclosure(box, trigger, projectExpanded(p.path));
   function status(text) {
@@ -164,7 +171,7 @@ function attachPreview(item, p, controls) {
   function draw({ animate = false, motionProjects = [] } = {}) {
     if (!loaded || !box.isConnected) return;
     animate ||= motionProjects.some(project => samePath(project, p.path));
-    if (sessionActions.renderPreviewRows) sessionActions.renderPreviewRows(box, sessions, p.path, pick, p.worktreeProjectId, load, { animate, nativeUnavailable });
+    if (sessionActions.renderPreviewRows) sessionActions.renderPreviewRows(box, sessions, p.path, pick, p.worktreeProjectId, load, { animate, nativeUnavailable, runtimeHistory });
     else {
       const rows = sessions.filter(session => !session.archived);
       box.replaceChildren(...(rows.length
@@ -184,6 +191,7 @@ function attachPreview(item, p, controls) {
       if (!box.isConnected || token !== request) return;
       if (!result || result.ok !== true) throw new Error();
       sessions = result.sessions || [];
+      runtimeHistory = result.runtimeHistory || [];
       nativeUnavailable = result.nativeHistoryIssue === 'secure_files_unsupported';
       loaded = true;
       draw({ animate });
@@ -228,12 +236,20 @@ export async function loadProjects(generation = S.workspaceGeneration, { animate
   renderProjects();
   const j = await fetchProjects();
   if (!ownsWorkspace(generation) || order !== projectLoadOrder) return;
+  const hadProjects = projectData.items.length > 0;
+  let hadSelection = false;
+  try { hadSelection = Boolean(localStorage.getItem(sessionSelectionKey)); } catch { /* optional */ }
+  projectLoadError = '';
   if (j && j.ok !== false) {
     projectData = { active: j.active || '', items: j.items || [] };
-    projectLoadState = 'content';
+    if (j.manifestMissing && (hadProjects || hadSelection)) {
+      projectLoadError = uiText('未找到原来的项目清单。请检查数据目录，或重新添加项目文件夹。', 'Project list missing. Check the data directory or add the folder again.');
+    }
   } else {
-    projectLoadState = 'error';
+    projectLoadError = j?.code === 'projects_corrupt'
+      ? uiText('项目清单损坏。请从备份恢复 projects.json 后重试。', 'The project list is damaged. Restore projects.json from a backup.') : '项目列表加载失败。';
   }
+  projectLoadState = projectLoadError ? 'error' : 'content';
   renderProjects({ animate });
 }
 
@@ -253,7 +269,8 @@ function renderProjectsNow() {
   if (projectLoadState === 'error') {
     const notice = document.createElement('div');
     notice.className = 'hint-empty';
-    notice.textContent = '项目列表加载失败。';
+    notice.textContent = projectLoadError;
+    notice.setAttribute('role', 'alert');
     const retry = document.createElement('button');
     retry.type = 'button';
     retry.className = 'btn';
@@ -263,6 +280,16 @@ function renderProjectsNow() {
     prefix.push(notice);
   }
 
+  if (el.welcomeNoProj) {
+    let hint = el.welcomeNoProj.querySelector('.pj-restore-hint');
+    if (!hint) {
+      hint = document.createElement('p');
+      hint.className = 'pj-restore-hint';
+      el.welcomeNoProj.querySelector('button')?.before(hint);
+    }
+    hint.textContent = uiText('已有项目？在左侧展开项目选择会话，或点项目旁的 + 新建对话。', 'Expand a project in the sidebar to pick a conversation, or use + to start a new one.');
+    hint.hidden = !projectData.items.length;
+  }
   if (!projectData.items.length) {
     if (projectLoadState !== 'error') {
       const hint = document.createElement('div'); hint.className = 'hint-empty'; hint.textContent = '还没有项目，点下面的「添加文件夹」。';
@@ -312,7 +339,7 @@ function renderProjectsNow() {
     /* 图标与名称都不含路径，所以把路径补进无障碍名字里 ——
      * 视觉上的副标题去掉之后，读屏仍能拿到完整路径。 */
     const ariaPath = p.name && p.path && p.path !== p.name ? `（${p.path}）` : '';
-    select.setAttribute('aria-label', `${isActive ? '当前项目' : '项目'}：${label}${ariaPath}，展开或收起会话`);
+    select.setAttribute('aria-label', `${showsList ? '当前项目' : '项目'}：${label}${ariaPath}，展开或收起会话`);
     select.setAttribute('aria-controls', controls);
     select.setAttribute('aria-expanded', String(projectExpanded(p.path, isActive)));
     if (showsList) select.setAttribute('aria-current', 'true');

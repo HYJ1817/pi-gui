@@ -674,19 +674,23 @@ function openServerForm({
 
     const renderStdioSection = () => {
       const sec = formSection('启动命令');
-      const choice = node('select', 'mcp-input ds-input mcp-select');
-      choice.dataset.field = 'command-choice';
-      for (const [value, label] of [['npx', 'npx（Node 包）'], ['uvx', 'uvx（Python 包）'], ['custom', '自定义可执行文件']]) {
-        const o = node('option', '', label);
-        o.value = value;
-        choice.appendChild(o);
-      }
-      choice.value = draft.commandChoice;
-      choice.onchange = () => {
-        draft.commandChoice = choice.value;
-        renderForm(choice.value === 'custom' ? 'command-custom' : '');
-      };
-      sec.appendChild(labeledField('命令来源', choice,
+      const choice = createPicker({
+        label: '命令来源', field: 'command-choice', value: draft.commandChoice,
+        options: [
+          { value: 'npx', label: 'npx（Node 包）' },
+          { value: 'uvx', label: 'uvx（Python 包）' },
+          { value: 'custom', label: '自定义可执行文件' },
+        ],
+        className: 'mcp-picker', triggerClassName: 'mcp-picker-trigger', menuClassName: 'mcp-picker-menu',
+        align: 'start', tabBehavior: 'advance',
+        onSelect(next) {
+          if (saving || !isCurrent() || !card.contains(sec)) return false;
+          draft.commandChoice = next;
+          renderForm(next === 'custom' ? 'command-custom' : 'command-choice');
+        },
+      });
+      formPickers.add(choice);
+      sec.appendChild(labeledField('命令来源', choice.element,
         '切换来源会保留参数，请核对后再保存。npx / uvx 离线或未安装时可能无法启动。'));
 
       if (draft.commandChoice === 'custom') {

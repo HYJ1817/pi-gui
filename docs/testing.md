@@ -33,6 +33,11 @@
 
 ## 多会话并行专项验证
 
+离线 POSIX 退出专项：准备项目已有依赖与预览资源后运行
+`node tests/fixtures/owned-shutdown-posix.cjs`。在临时目录启动实际后端和夹具 Pi，分别验证
+SIGTERM、拒绝停止、桌面父子握手后再收到信号。观察同组命令、单独分组命令和无关对照进程；
+不代替 Windows 真机退出验证。跨平台停止屏障和 Runtime 并发用例仍走原有默认套件。
+
 模型加载与执行动效的离线回归由 `npm run test:model-session-motion` 纳入既有 `test:motion` 链，覆盖草稿目录与偏好、执行步骤原位浮字和真实运行侧栏双星。可选真实环境驱动在 canonical 中只运行 `--check-driver`，不加载本机 Pi、Chrome、Electron 或模型配置。
 
 `PI_GUI_MODEL_MOTION_REAL=1 node tests/model-session-motion-electron.cjs` 是独立 Windows 正常沙箱打包专项；先重建 `dist-app`，再将包复制到唯一 TEMP，用观察 bootstrap 加载生产 main/backend/renderer。它使用真实 Pi、隔离 agent/project/data 与确定性回环模型服务，通过公开扩展 hook 保持实际工具步骤可观测，并记录原速视频、RPC 时序及身份清理结果。`MODEL_MOTION_ROOT` 可显式选择基线产物；`MODEL_MOTION_BASELINE=1` 运行基线比较。它不使用真实账号、外部付费模型或用户项目；模拟模型服务、真实 Pi 工具执行、正常沙箱和包内 UI 分别记录，不据此声称外部供应商性能。`node tests/fixtures/model-loading-measure.cjs` 另测真实 Pi stdio 控制面读取，零 prompt；其亚毫秒结果不能代替 Electron 交互耗时。

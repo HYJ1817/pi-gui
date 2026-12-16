@@ -235,7 +235,9 @@ const pub = path.join(root, 'public');
     });
 
     check('setting labels and aliases match only the intended navigation destinations', () => {
-      for (const q of ['字体', '主题', '语言', '毛玻璃', 'font', 'Theme', 'appearance', '审批', '工具审批', 'tool approval']) {
+      for (const q of ['字体', '主题', '语言', '毛玻璃', 'font', 'Theme', 'appearance', '审批', '工具审批', 'tool approval',
+        '字体大小', '界面字体', '编程字体', '终端字体', '发送', '发送快捷键', '标题', '会话标题', '标题生成模型',
+        '自动生成会话标题', '毛玻璃不透明度', '执行工具前确认', 'Font size', 'Send shortcut', 'Title generation model']) {
         searchInput.value = q;
         searchInput.oninput();
         assert.deepEqual([...menu.querySelectorAll('section button:not([hidden])')].map(btn => btn.id), ['navAppearance'], q);

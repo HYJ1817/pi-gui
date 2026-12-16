@@ -192,7 +192,7 @@ async function fixture(t,{kind='classic',prepareGate=null,prepareFails=false,clo
     assert.deepEqual(fs.readFileSync(settings),settingsBytes);
     fs.rmSync(world,{recursive:true,force:true});
   });
-  return {world,store,engine,registry,conversations,parent,makeParent,frames,releases,preparing,trace,tasks,adapters,cli,settings,settingsBytes,agentDir,
+  return {world,workspace,store,engine,registry,conversations,parent,makeParent,frames,releases,preparing,trace,tasks,adapters,cli,settings,settingsBytes,agentDir,
     allowClose:()=>{currentCloseFails=false;},
     emitChild:(task,event)=>{emitters.get(task.childConversationId)(event);return frames.at(-1);},
     finish:async task=>{
@@ -226,6 +226,21 @@ test('default delegation launches with the parent native write tools and explici
     assert.equal(launch.args[launch.args.indexOf('--tools')+1],tools);
   }
 });
+
+for (const target of ['running','completed']) {
+  test('three guarded siblings keep independent startup proofs through '+target,async t=>{
+    const f=await fixture(t);
+    const receipt=await f.parent.spawn(['first','second','third'].map(key=>input(key,target==='running'?undefined:'DONE-'+key)));
+    const rows=()=>receipt.tasks.map(row=>getTask(f,row.taskId));
+    const prompts=()=>f.trace().filter(row=>row.type==='prompt');
+    await until(()=>rows().every(task=>[target,'failed'].includes(task.state))
+      && (rows().some(task=>task.state==='failed') || prompts().length>=3));
+    assert.deepEqual(rows().map(task=>task.errorCode||task.state),[target,target,target]);
+    assert.equal(new Set(rows().map(task=>task.childConversationId)).size,3);
+    assert.equal(new Set(prompts().map(row=>row.sessionId)).size,3);
+    assert.equal(prompts().length,3);
+  });
+}
 
 test('write continuation resumes the same native session through Registry and RPC',async t=>{
   const f=await fixture(t,{withConversations:true,parentBuiltins:['read','bash','write']});
@@ -366,6 +381,45 @@ test('parent Stop freezes wake before all children cleanup and late stale-owner 
   assert.equal(f.frames.filter(frame=>frame.type==='subagent_task').at(-1).task.capabilities.cancel,false);
   assert.equal(f.engine.canCancelTask(task),false);
   await assert.rejects(()=>f.engine.cancelFromUi(task.parentAnchor,[task.taskId]),{code:'stale_parent_scope'});
+});
+
+test('backend shutdown aborts active turns once without replay or interrupting idle owners',async t=>{
+  const f=await fixture(t);
+  const open=async()=>{
+    const {conversationId}=await f.registry.openProjectSession({workspace:f.workspace});
+    await until(()=>f.registry.getOwner(conversationId)?.sessionId);
+    return f.registry.getOwner(conversationId);
+  };
+  const active=await open(), idle=await open();
+  await f.registry.command(active,{type:'prompt',message:'HOLD-shutdown'});
+  await until(()=>f.trace().some(row=>row.message==='HOLD-shutdown'));
+  assert.deepEqual(await Promise.all([f.registry.prepareShutdown(),f.registry.prepareShutdown()]),[true,true]);
+  const trace=f.trace().filter(row=>['prompt','clear_queue','abort'].includes(row.type));
+  assert.deepEqual(trace.map(row=>row.type),['prompt','clear_queue','abort']);
+  assert.ok(trace.every(row=>row.sessionId===active.sessionId));
+  assert.deepEqual(f.registry.getOwner(idle.conversationId),idle);
+  await assert.rejects(()=>f.registry.command(idle,{type:'prompt',message:'HOLD-late'}),{code:'stale_runtime'});
+});
+
+test('an exited ordinary Pi releases only its own guard after cleanup, without prompt replay',async t=>{
+  const f=await fixture(t);
+  const open=async()=>{
+    const {conversationId}=await f.registry.openProjectSession({workspace:f.workspace});
+    await until(()=>f.registry.getOwner(conversationId)?.sessionId);
+    return f.registry.getOwner(conversationId);
+  };
+  const crashed=await open(),healthy=await open();
+  await f.registry.command(crashed,{type:'prompt',message:'CRASH-ordinary'});
+  await until(()=>f.frames.some(row=>row.owner?.runtimeId===crashed.runtimeId&&row.event?.state==='exited'));
+  const fresh=await open();
+  await f.registry.command(fresh,{type:'prompt',message:'HOLD-fresh'});
+  await until(()=>f.trace().some(row=>row.message==='HOLD-fresh'));
+  assert.equal(f.registry.getOwner(crashed.conversationId),null);
+  assert.deepEqual(f.registry.getOwner(healthy.conversationId),healthy);
+  assert.equal(f.registry.snapshot().items.find(row=>row.conversationId===crashed.conversationId).nativeSessionId,crashed.sessionId);
+  assert.deepEqual(f.trace().filter(row=>row.type==='prompt').map(row=>row.message),['CRASH-ordinary','HOLD-fresh']);
+  assert.ok(f.adapters[0].cleanupConfirmed());
+  assert.ok(f.frames.some(row=>row.owner?.runtimeId===crashed.runtimeId&&row.item?.outcome?.kind==='interrupted'));
 });
 
 test('one process crash fails only its task; sibling and parent retain their source and requested model',async t=>{

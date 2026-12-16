@@ -23,6 +23,8 @@ unknown，不猜。
 | 内置 probe + `get_commands` + settings | `builtin:mcp` 在不在包里、有没有扩展注册 `/mcp`、有没有 `-builtin:mcp` | 随摘要自动读 |
 
 `pi mcp list` 的裸人类输出与 `/mcp` TUI 文本**绝不解析** —— 文案不是 API。
+
+显式测试失败可附 `listExitCode`（安全整数），只代表本次 `pi mcp list` 进程，不代表任一服务进程。界面不给出原始 stderr、命令参数或环境变量。命令来源切换为自定义时聚焦可执行文件输入框；切回预设保留尚未提交的自定义值，保存仅写当前选项。
 RPC 命令面在 0.99.1 与 0.99.2 上**逐字节相同**（`dist/modes/rpc/rpc-types.d.ts`
 两版 diff 为空），仍然没有任何 MCP 管理/状态接口，所以也没有 RPC 路可走。
 

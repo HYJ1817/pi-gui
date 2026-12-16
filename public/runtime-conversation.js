@@ -65,7 +65,7 @@ import { userBody } from './ui/user-message-body.js';
 import { createMessageImagePreviews } from './ui/message-image-preview.js';
 import { messageImageReferences, messageImageText } from './message-image-model.js';
 import { openMessageEditor, closeMessageEditor, messageEditErrorText, messageEditRequestId, messageEditorBusy, resolveEditAcceptance, rememberPendingMessageEdit, retainMessageEditDraft, clearPendingMessageEdit, readPendingMessageEdit, resumePendingMessageEdit, isEditInProgress, offerCleanupRetry } from './ui/message-edit.js';
-import { confirmModal } from './ui/modal.js';
+import { confirmModal, openModal } from './ui/modal.js';
 import { toast } from './ui/toast.js';
 import { md, renderVizCardHtml, updateMessageMarkdown } from './markdown.js';
 import { createRuntimeModelPicker } from './runtime-picker.js';
@@ -110,6 +110,7 @@ import {
   clearRuntimeDraft,
   createRuntimeDraftCoordinator, textDraftKey, onRuntimeTextChange, editRuntimeText, writeRuntimeText,
   captureRuntimeTextDraft, textDraftPromoted,
+  markPendingRun, settlePendingRun, interruptedRuns, dismissInterruptedRuns,
   DRAFT_MAX_CHARS,
 } from './runtime-draft.js';
 import { isMemoryOnlyDraft } from './draft.js';
@@ -296,6 +297,10 @@ function el(tag, cls, text) {
   return node;
 }
 const same = (a, b) => a && b && Object.keys(a).every(k => a[k] === b[k]);
+const runnerRecoveryNotice = () => uiText('会话进程已退出，未自动重发。请核对工作区，再恢复会话。',
+  'The session process exited. No input was replayed. Check the workspace, then recover the session.');
+const runnerRecoveryRequired = record => !record?.owner && record?.item?.lifecycle === 'dormant'
+  && record.item.error === 'runtime_unavailable';
 const EMPTY = { pending: false, notice: '', locateNotice: '', history: null, pendingHistory: false, historyToken: 0, draftRestored: false, autoResuming: false, autoResumeFailed: false, autoResumeFlight: null, autoResumeNotice: '' };
 const HISTORY_TARGET_TRIMMED = '搜索命中位于已裁剪的只读历史之外，当前仅保留最近内容，无法定位。';
 const HISTORY_TARGET_MISSING = '当前只读历史中找不到这次搜索命中的内容（可能已被改写或删除）。';
@@ -354,7 +359,7 @@ const RUNTIME_NOTICE_TEXT = new Map([
   ['发送未获确认，草稿已保留。', 'Send was not confirmed. The draft was kept.'],
   ['操作未完成', 'Operation was not completed'],
   ['暂时无法读取子会话历史，请刷新记录重试。', 'Unable to read sub-session history. Refresh the record and try again.'],
-  ['这条会话没有可读的历史（原生记录已失效），只能新建会话。', 'This session has no readable history because its native record expired. Create a new session.'],
+  ['暂时读不到原生历史。请重试恢复，或新建对话。', 'Native history could not be read. Retry recovery or start a new chat.'],
   ['读取历史失败。', 'Failed to read history.'],
   ['草稿超过本地恢复上限，刷新前请复制完整文本。', 'This draft exceeds the local recovery limit. Copy the full text before refreshing.'],
   ['草稿仅在本次窗口保留，刷新前请复制完整文本。', 'This draft is kept only in this window. Copy the full text before refreshing.'],
@@ -510,6 +515,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
     }
     if (!channel && frame?.type === 'runtime_event') {
+      const source = store.get(frame.owner?.conversationId);
+      if (source?.item.kind === 'project' && same(frame.owner, source.owner) && same(source.owner, frame.owner)) {
+        if (frame.event?.type === 'agent_start' || frame.event?.type === 'extension_ui_request') markPendingRun(source);
+        if (frame.event?.type === 'agent_settled') {
+          settlePendingRun(source);
+          const sending = views.get(frame.owner.conversationId)?.submission;
+          if (sending) sending.settled = true;
+        }
+      }
       const delta = frame.event?.type === 'message_update' && frame.event.assistantMessageEvent;
       if (delta?.type === 'text_delta' || delta?.type === 'thinking_delta') {
         if (!active || frame.owner?.conversationId !== id || updateStreamingTail(delta.type)) return;
@@ -527,6 +541,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           stale.release();
         }
         const latest = store.get(target);
+        if (view.autoResuming && latest?.owner?.sessionId && latest.item.lifecycle === 'ready') {
+          view.autoResumeSawBoundReady = true;
+        }
+        if (latest?.owner && latest.item.lifecycle === 'ready' && latest.item.hasHistory && !latest.needsNativeHistory
+          && view.autoHistoryOrdinary && view.notice === HISTORY_READ_NOTICES[1]) view.notice = '';
         if (latest?.owner && latest.item.lifecycle === 'ready' && (view.autoResumeFailed || view.autoResumeNotice)) {
           view.autoResumeFailed = false;
           view.autoResumeNotice = '';
@@ -1242,7 +1261,39 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   draftReviewButton.type = 'button';
   draftReviewButton.hidden = true;
   draftReviewButton.onclick = reviewProjectDraftSend;
-  composerActions.append(draftReviewButton, stop, send); composerBar.append(modelRow, composerActions);
+  const runReview = el('button', 'btn ghost tiny rtc-run-review');
+  runReview.type = 'button';
+  runReview.hidden = true;
+  runReview.onclick = () => {
+    const review = interruptedRuns(store.get(id), store.backendInstance());
+    if (!review) return;
+    openModal((card, close) => {
+      const heading = el('h3', '', uiText('上轮执行结果待核对', 'Check the previous run'));
+      heading.id = 'runtimeRunReviewTitle';
+      card.append(heading,
+        el('p', 'modal-desc', uiText('旧审批已失效，输入不会自动重发。外部命令可能仍在运行，请先核对历史与工作区。', 'Previous approvals expired. Nothing will be resent. External commands may still be running. Check history and the workspace.')));
+      if (review.texts.length) {
+        const field = el('textarea', 'ds-input');
+        field.readOnly = true;
+        field.rows = 6;
+        field.setAttribute('aria-label', uiText('待核对的原输入', 'Original input to review'));
+        field.value = review.texts.join('\n\n');
+        card.append(field);
+      }
+      const later = el('button', 'btn', uiText('稍后核对', 'Later'));
+      later.onclick = close;
+      const done = el('button', 'btn primary', uiText('已核对，清除记录', 'Checked, clear record'));
+      done.onclick = () => {
+        if (!dismissInterruptedRuns(review)) return;
+        close();
+        if (alive && active) draw();
+      };
+      const actions = el('div', 'modal-actions');
+      actions.append(later, done);
+      card.append(actions);
+    }, null, { labelledBy: 'runtimeRunReviewTitle' });
+  };
+  composerActions.append(draftReviewButton, runReview, stop, send); composerBar.append(modelRow, composerActions);
   /* P1 自动备用的按会话状态：与 Classic 的 fallbackStatus 同一个交互形状
    * （details/summary + 转移明细），但数据源是逐会话协调器的快照。 */
   const fallbackStatus = el('details', 'rtc-fallback fallback-status'); fallbackStatus.hidden = true;
@@ -1458,20 +1509,32 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const transport = getRuntimeTransport();
     if (!transport.online || transport.recovering) return null;
     const record = store.get(target);
-    if (!record || record.owner || record.item.lifecycle !== 'dormant' || record.item.provisional === true
-      || record.item.error === 'cleanup_pending') return null;
+    if (!record || record.owner || record.item.lifecycle !== 'dormant' || record.item.error === 'cleanup_pending'
+      || (record.item.provisional === true && !(force && runnerRecoveryRequired(record)))) return null;
     const workspace = resumeWorkspace(record.item);
     if (!workspace) return null;
     const view = viewOf(target);
-    if (!force && view.historyOnly) return null;
+    if (!force && (view.historyOnly || runnerRecoveryRequired(record))) return null;
     if (view.autoResumeFlight) return view.autoResumeFlight;
     if (!force && view.autoResumeAttemptRecord === record && view.autoResumeAttemptEpoch === focusEpoch) return null;
     const locator = extractStableLocator(record.item, null);
     const controller = new AbortController();
+    const backendEpoch = store.backendEpoch();
+    const attemptCurrent = () => alive && !controller.signal.aborted && store.backendEpoch() === backendEpoch
+      && view.autoResumeController === controller;
+    const mayShowFailure = () => {
+      const latest = store.get(target);
+      // A successful native binding supersedes the old failure even after
+      // that owner closes. A failed startup's revisions are not such proof.
+      return attemptCurrent() && !view.autoResumeSawBoundReady && latest?.item.lifecycle === 'dormant' && !latest.owner
+        && resumeWorkspace(latest.item) === workspace
+        && (!locator || sameStableLocator(locator, extractStableLocator(latest.item, null)));
+    };
     view.autoResumeController = controller;
     view.autoResumeAttemptRecord = record;
     view.autoResumeAttemptEpoch = focusEpoch;
     view.autoResuming = true;
+    view.autoResumeSawBoundReady = false;
     view.autoResumeFailed = false;
     view.autoResumeNotice = '';
     if (alive && id === target) draw();
@@ -1482,10 +1545,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         // re-evaluating whether this conversation still needs auto-resume.
         if (runtimeLifecyclePending(target)) {
           await runRuntimeLifecycleAction(target, () => {});
-          if (!alive || controller.signal.aborted) return { ok: false, owner: null };
+          if (!attemptCurrent()) return { ok: false, owner: null };
         }
         const currentRecord = store.get(target);
-        if (!alive || controller.signal.aborted || !currentRecord || resumeWorkspace(currentRecord.item) !== workspace
+        if (!attemptCurrent() || !currentRecord || resumeWorkspace(currentRecord.item) !== workspace
           || (locator && !sameStableLocator(locator, extractStableLocator(currentRecord.item, currentRecord.owner)))) {
           return { ok: false, owner: null };
         }
@@ -1500,22 +1563,37 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           }
           return { ok: false, owner: null };
         }
-        if (currentRecord.item.lifecycle !== 'dormant') return { ok: false, owner: null };
+        if (currentRecord.item.lifecycle !== 'dormant' || !force && runnerRecoveryRequired(currentRecord)) {
+          return { ok: false, owner: null };
+        }
         // Only the short HTTP resume + readback holds runRuntimeLifecycleAction;
         // waitForReadyOwner runs outside so explicit close/restart stay responsive.
-        const result = await runRuntimeLifecycleAction(target, () =>
-          launchRuntimeSession({ action: 'resume', conversationId: target }, { signal: controller.signal }));
-        if (!alive || controller.signal.aborted) return { ok: false, owner: null };
+        const skipped = Symbol('resume-now-stale');
+        const result = await runRuntimeLifecycleAction(target, () => {
+          const next = store.get(target);
+          // Recheck inside the serialized callback: an exit may have arrived
+          // while the old attempt waited for a sidebar action or its turn.
+          if (!attemptCurrent() || next?.owner || next?.item.lifecycle !== 'dormant'
+            || (!force && runnerRecoveryRequired(next)) || resumeWorkspace(next.item) !== workspace
+            || (next.item.provisional === true && !(force && runnerRecoveryRequired(next)))
+            || (locator && !sameStableLocator(locator, extractStableLocator(next.item, null)))) return skipped;
+          return launchRuntimeSession({ action: 'resume', conversationId: target, ...(force ? {} : { args: { automatic: true } }) },
+            { signal: controller.signal });
+        });
+        if (result === skipped || !attemptCurrent()) return { ok: false, owner: null };
         if (result?.ok !== true) {
-          view.autoResumeFailed = true;
-          view.autoResumeNotice = autoResumeFailureNotice(result);
+          // A 409 is a refusal, not a new exit marker. The launcher's snapshot
+          // readback alone can show the current exit and offer a manual retry.
+          if (result?.code !== 'runtime_recovery_required' && mayShowFailure()) {
+            view.autoResumeFailed = true;
+            view.autoResumeNotice = autoResumeFailureNotice(result);
+          }
           return { ok: false, result, owner: null };
         }
         const readyOwner = await waitForReadyOwner(target, result.owner, workspace, locator, view);
-        if (!alive || controller.signal.aborted) return { ok: false, owner: null };
+        if (!attemptCurrent()) return { ok: false, owner: null };
         if (!readyOwner) {
-          const latest = store.get(target);
-          if (!latest?.owner || latest.item.lifecycle !== 'ready') {
+          if (mayShowFailure()) {
             view.autoResumeFailed = true;
             view.autoResumeNotice = AUTO_RESUME_NOTICES[3];
           }
@@ -1534,7 +1612,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         ensureModels(target);
         return { ok: true, owner: readyOwner };
       } catch {
-        if (alive && !controller.signal.aborted) {
+        if (mayShowFailure()) {
           view.autoResumeFailed = true;
           view.autoResumeNotice = AUTO_RESUME_NOTICES[2];
         }
@@ -1740,6 +1818,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       fallback?.submissionResult?.(target, armedId, result?.ok === true);
       armedId = undefined;
       if (result.ok) {
+        if (!lease.settled && currentRecord.item.kind === 'project' && (steer || !currentRecord.item.hasHistory)
+          && !markPendingRun(currentRecord, draft)) {
+          view.notice = uiText('已提交，但暂存失败。请在重启前核对会话记录。', 'Submitted. Could not save a review copy. Check history before restarting.');
+        }
         clearSubmittedDraft(target, owner, submittedLocator, draft, revision);
         if (firstProjectSend) {
           clearRuntimeDraft(firstProjectSend, draft);
@@ -1889,7 +1971,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
    * 不许碰别的功能（附件恢复、发送纪律）写下的 notice。 */
   const HISTORY_READ_NOTICES = [
     '暂时无法读取子会话历史，请刷新记录重试。',
-    '这条会话没有可读的历史（原生记录已失效），只能新建会话。',
+    '暂时读不到原生历史。请重试恢复，或新建对话。',
     '读取历史失败。',
     '会话历史身份已变化，请重新搜索。',
   ];
@@ -1919,7 +2001,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (result?.ok === false) {
         if (store.backendEpoch() !== backendEpoch) return;
         if (channel) view.notice = '暂时无法读取子会话历史，请刷新记录重试。';
-        else view.notice = result.code === 'history_unavailable' ? '这条会话没有可读的历史（原生记录已失效），只能新建会话。' : '读取历史失败。';
+        else view.notice = result.code === 'history_unavailable' ? '暂时读不到原生历史。请重试恢复，或新建对话。' : '读取历史失败。';
         return;
       }
       if (expectedLocator && (!matchesLocator(latest.item, expectedLocator)
@@ -1975,10 +2057,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
 
   function drawSubmissionNotice(record, view, childNotice = '') {
     const transport = getRuntimeTransport();
+    const review = !channel && interruptedRuns(record, store.backendInstance());
+    runReview.hidden = !review;
+    if (review) runReview.textContent = uiText('核对上轮', 'Review previous run');
     const messages = [
       transport.recovering ? uiText('正在重连并同步会话，执行状态未知。', 'Reconnecting and syncing sessions. Execution status is unknown.')
         : !transport.online ? uiText('与后端断开，正在重连，执行状态未知。', 'Disconnected from the backend. Reconnecting. Execution status is unknown.') : '',
-      record?.runtimeUncertain ? uiText('后端已重启，上轮执行状态未确认。', 'The backend restarted. The previous run is unconfirmed.') : '',
+      review || record?.runtimeUncertain
+        ? uiText('后端已重启，旧审批失效，输入未自动重发。外部命令可能仍在运行，请核对工作区。', 'Backend restarted. Old approvals expired; no input was replayed. External commands may still be running. Check the workspace.') : '',
       !view.pending && runtimeSubmissionPending(id)
         ? uiText('正在确认消息发送，草稿仍可编辑。', 'Confirming the send. You can keep editing the draft.') : '',
       view.filesDeferred ? uiText('附件未添加。请等发送结果确认后重新添加。', 'Files were not added. Add them again after sending is confirmed.') : '',
@@ -1986,6 +2072,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       runtimeNoticeText(view.unsent),
       runtimeNoticeText(view.notice) || (view.pendingSteer ? uiText('正在确认追加指令…', 'Confirming follow-up instruction…') : ''),
       !record?.owner ? runtimeNoticeText(view.autoResumeNotice) : '',
+      !channel && runnerRecoveryRequired(record) && !view.autoResuming && !view.autoResumeNotice
+        ? runnerRecoveryNotice() : '',
       childNotice,
     ].filter(Boolean);
     if (!messages.length && !channel && !view.pending && pendingDraftFor(record)) {
@@ -3713,7 +3801,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const awaitingDraftReview = !channel && Boolean(pendingDraftFor(r));
     drawSubmissionNotice(r, view, child.notice);
     if (retryResume) {
-      retryResume.hidden = !view.autoResumeFailed || Boolean(r?.owner) || view.autoResuming;
+      retryResume.hidden = !(view.autoResumeFailed || runnerRecoveryRequired(r)) || Boolean(r?.owner) || view.autoResuming;
       retryResume.disabled = !active || view.autoResuming || transportBlocked;
     }
     if (composerNote) {

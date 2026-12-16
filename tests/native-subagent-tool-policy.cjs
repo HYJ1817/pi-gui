@@ -256,6 +256,28 @@ async function run() {
         assert.throws(()=>bridge.captureParentBuiltins('old'),error('tool_policy_unproven'));
         assert.equal((await begin(next,'snapshot','old-token',spawn,{registry,launchProof:spec.env.PI_GUI_TOOL_POLICY_PROOF})).ok,false);
       }));
+      await check('spawn approval applies once per parent call, not once per child, and never carries over',async()=>{
+        let enabled=true,approved=true,confirms=0;
+        await fixture('spawn-approval',{toolPolicy:parent(),requireToolApproval:()=>enabled},async(bridge,spec)=>{
+          const hooks=new Map(),spawn=control('gui_subagent_spawn',f.control);
+          const installed=installToolGuard({on:(type,fn)=>hooks.set(type,fn),getActiveTools:()=>['read',spawn.name],
+            getAllTools:()=>[spawn,builtin('read')].map(({name,source})=>({name,sourceInfo:source}))},
+            {policyProof:spec.env.PI_GUI_TOOL_POLICY_PROOF,url:spec.env.PI_GUI_TOOL_URL,token:spec.env.PI_GUI_TOOL_TOKEN});
+          const ctx={cwd:world,sessionManager:{getSessionId:()=> 'spawn-approval'},ui:{confirm:async()=>{confirms++;return approved;}}};
+          const call=toolCallId=>hooks.get('tool_call')({toolName:spawn.name,toolCallId,
+            input:{tasks:['a','b','c'].map(key=>({key,task:key}))}},ctx);
+          try {
+            assert.equal(await call('batch'),undefined);
+            assert.deepEqual(bridge.captureParentBuiltins('batch'),['read']);
+            assert.equal(confirms,1);await hooks.get('tool_execution_end')({toolCallId:'batch'});
+            approved=false;assert.equal((await call('denied')).block,true);
+            assert.throws(()=>bridge.captureParentBuiltins('denied'),error('tool_policy_unproven'));
+            assert.equal(confirms,2);
+            enabled=false;assert.equal(await call('optional'),undefined);
+            assert.equal(confirms,2);await hooks.get('tool_execution_end')({toolCallId:'optional'});
+          } finally {installed.dispose();}
+        });
+      });
       await check('guard captures only active builtins and refuses registry drift after grant',()=>fixture('registry-guard',{toolPolicy:parent()},async(bridge,spec)=>{
         const hooks=new Map(), spawn=control('gui_subagent_spawn',f.control);
         let active=['read','gui_subagent_spawn'], drift=false;

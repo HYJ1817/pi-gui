@@ -489,10 +489,12 @@ export function setRuntimeUsageScope(owner, refresh = false) {
   if (!owner || !changed && !refresh) return;
   const revision = ++scope.statsRequest;
   void runtimeSessionAction({ action: 'read', owner, command: { type: 'get_session_stats' } }).then(result => {
-    if (runtimeUsage !== scope || scope.statsRequest !== revision || !result.ok
-      || result.data?.sessionId !== owner.sessionId) return;
-    scope.stats = result.data;
+    if (runtimeUsage !== scope || scope.statsRequest !== revision) return;
+    // 最新统计未能读取或身份不符时，旧轮次的数值不再代表当前窗口。
+    const verified = result.ok && result.data?.sessionId === owner.sessionId;
+    scope.stats = verified ? result.data : null;
     paintUsageTotals(nativeContextUsage(scope.stats), scope.stats);
+    if (!verified && el.uNote) el.uNote.textContent = '上下文统计读取失败';
   });
   if (changed && document.getElementById('usageDetails')?.open) void loadRuntimeQuota();
 }

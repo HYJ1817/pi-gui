@@ -42,6 +42,7 @@ import { openModal, confirmModal } from './ui/modal.js';
 import { toast } from './ui/toast.js';
 import { sessionDisplayTitle } from './session-title.js';
 import { S, ownsWorkspace } from './state.js';
+import { runtimeStore } from './runtime-state.js';
 import { afterSessionSwitch } from './rpc.js';
 import { classicThreadSessionId } from './messages.js';
 import { openChangesPanel } from './git.js';
@@ -428,6 +429,23 @@ export async function loadPlannerBadge(conversationId = gitConversationScope()) 
 
 /* ---------- 主面板 ---------- */
 
+// 仅记住工作区内的导航偏好。Runtime 的工作区可被重新创建，不能只凭路径
+// 或会话 id 恢复；Classic 的 workspaceId 是项目摘要，切换代次不作为长期偏好。
+function plannerSelectionKey(conversationId) {
+  const workspace = conversationId ? runtimeStore.get(conversationId)?.item.workspace
+    : S.hasProject && !S.switching && S.legacyOwner;
+  const parts = [workspace?.projectId, workspace?.workspaceId];
+  if (conversationId) parts.push(workspace?.workspaceEpoch);
+  if (!parts.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id))) return null;
+  return 'pi-gui.selected-plan.v1:' + parts.join(':');
+}
+
+function emptyTaskInstruction(task) {
+  if (!['ready', 'pending', 'blocked'].includes(task.status) || String(task.description ?? '').trim()) return false;
+  const title = String(task.title ?? '').trim();
+  return !title || (task.id === 'task-1' && title === '第一个任务') || (/^task-\d+$/.test(task.id) && title === task.id);
+}
+
 /**
  * 打开 Planner 面板。
  *
@@ -436,6 +454,7 @@ export async function loadPlannerBadge(conversationId = gitConversationScope()) 
  */
 export function openPlanner(focus = null) {
   const conversationId = focus?.conversationId || gitConversationScope();
+  const selectionKey = plannerSelectionKey(conversationId);
   let plans = [];
   let agents = [];
   let current = null; // 当前选中的 plan（完整对象）
@@ -601,8 +620,14 @@ export function openPlanner(focus = null) {
 
     plansPane.append(bar, split);
 
-    function selectPlan(plan) {
+    function selectPlan(plan, remember = true) {
       current = plan;
+      if (remember && selectionKey && selectionKey === plannerSelectionKey(conversationId)) {
+        try {
+          if (!plan) localStorage.removeItem(selectionKey);
+          else if (/^[A-Za-z0-9_-]{1,80}$/.test(plan.id)) localStorage.setItem(selectionKey, plan.id);
+        } catch { /* 偏好不可用不影响当前操作 */ }
+      }
       edits.clear();
       added.clear();
       liveEvents.clear();
@@ -627,16 +652,18 @@ export function openPlanner(focus = null) {
 
     const validDetail = (r, id = r?.plan?.id) => r?.ok && id && r.plan?.id === id && Array.isArray(r.plan.tasks);
 
-    async function loadSelection(id) {
+    async function loadSelection(id, restore = false) {
       const owns = await beginSelection();
-      if (!owns?.()) return false;
+      const currentSelection = () => owns?.() && (!restore || (selectionKey === plannerSelectionKey(conversationId)
+        && plans.some(plan => plan.id === id)));
+      if (!currentSelection()) return false;
       const r = await fetchPlan(id, conversationId);
-      if (!owns()) return false;
+      if (!currentSelection()) return false;
       if (!validDetail(r, id)) {
         toast(r?.error || '读取计划失败，请重试', 'warn');
         return false;
       }
-      selectPlan(r.plan);
+      selectPlan(r.plan, !restore);
       return true;
     }
 
@@ -2165,6 +2192,29 @@ export function openPlanner(focus = null) {
 
     /* ================= 动作 ================= */
 
+    // 手工模板不是指令。只在尝试执行时就地提示，允许保存未填完的草稿；
+    // 已经结束的历史任务、只用标题写清任务的旧计划都不受影响。
+    function needsTaskInstruction(plan) {
+      const task = plan.tasks.find(emptyTaskInstruction);
+      if (!task) return false;
+      const card = [...detailWrap.querySelectorAll('.planner-task')].find(node => node.dataset.taskId === task.id);
+      const desc = card?.querySelector('.planner-task-desc');
+      if (!desc) { toast('任务已变化，请刷新后核对。', 'warn'); return true; }
+      if (!card.querySelector('.planner-instruction')) {
+        const note = el('div', 'planner-task-err planner-instruction', '请写明任务描述，或把默认标题改成具体任务。');
+        note.setAttribute('role', 'alert');
+        desc.after(note);
+        const clear = () => {
+          if (emptyTaskInstruction(task)) return;
+          note.remove();
+          card.removeEventListener('input', clear);
+        };
+        card.addEventListener('input', clear);
+      }
+      desc.focus();
+      return true;
+    }
+
     // 两个启动入口与「保存修改」共用一次提交。确认、PUT、列表刷新之间
     // 都可能发生切换或再次编辑；绝不在 await 后从 current 重新取操作目标。
     async function submitPlan(plan, start) {
@@ -2176,7 +2226,7 @@ export function openPlanner(focus = null) {
       const owns = () => plannerAlive() && navigation === nav && current === expected;
       const unchanged = () => owns() && run === runGeneration && editVersion === version && !current.executionActive
         && current.status !== 'running' && !current.verificationActive;
-      if (!unchanged()) return;
+      if (!unchanged() || (start && needsTaskInstruction(plan))) return;
       pendingPlans.add(id);
       try {
         if (!start || edits.size) {
@@ -2209,6 +2259,7 @@ export function openPlanner(focus = null) {
           }
         }
 
+        if (expected !== plan && needsTaskInstruction(expected)) return;
         const r = await startPlan(id, conversationId);
         if (!owns()) return;
         if (!r.ok) {
@@ -2605,8 +2656,17 @@ export function openPlanner(focus = null) {
 
     loadAgents();
     renderDetail();
-    reload().then(async () => {
-      if (!focus?.planId || !plannerAlive() || navigation) return;
+    reload().then(async loaded => {
+      if (!plannerAlive() || navigation) return;
+      if (!focus?.planId) {
+        if (!loaded || !selectionKey) return;
+        let saved;
+        try { saved = localStorage.getItem(selectionKey); } catch { return; }
+        if (saved && /^[A-Za-z0-9_-]{1,80}$/.test(saved) && plans.some(plan => plan.id === saved)) {
+          await loadSelection(saved, true);
+        }
+        return;
+      }
       if (!(await loadSelection(focus.planId)) || !plannerAlive() || current?.id !== focus.planId) return;
       /* P13 §八：focus 带 attempt 时**先站住那条再渲染** —— 否则「跳回上次那一次」
        * 会被「默认只展开最新一条」的规则重新收起（Blocker 4）。记的是显式选择，

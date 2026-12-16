@@ -92,10 +92,10 @@ async function main() {
   check(pinned[pinned.indexOf('--session') + 1] === sessionFile, 'trusted pinned restart still passes the real locator to Pi');
   check(!JSON.stringify([events, rpc.getState()]).includes(privateLabel), 'pinned restart events and status contain no locator');
   shutdown = true; child.emit('exit', 0, null);
-  function outputFixture(limit) {
+  function outputFixture(limit, stopTimeoutMs) {
     let worker, stopped = 0;
     const observed = [], bridge = createRpcBridge({ runtime: { getCurrentCwd: () => 'fixture', isShuttingDown: () => false },
-      publish: e => observed.push(e), piBin: 'fixture', isWin: false, autoRestart: false,
+      publish: e => observed.push(e), piBin: 'fixture', isWin: false, autoRestart: false, stopTimeoutMs,
       ...(limit === undefined ? {} : { maxOutputLineBytes: limit }),
       spawnProcess() {
         worker = new EventEmitter();worker.stdout = new EventEmitter();worker.stderr = new EventEmitter();
@@ -107,6 +107,31 @@ async function main() {
     worker.stdout.emit('data', JSON.stringify({ type: 'response', id: worker.command.id, command: 'get_state', success: true, data: {} }) + '\n');
     return { bridge, worker, observed, stopped: () => stopped };
   }
+  const dying = outputFixture(256, 60), independent = outputFixture(256);
+  const receipt = dying.bridge.prepareShutdown();
+  const reply = ({id, type}) => dying.worker.stdout.emit('data', JSON.stringify({ type: 'response', id, command: type, success: true, data: {} }) + '\n');
+  check(receipt === dying.bridge.prepareShutdown() && dying.worker.command.type === 'clear_queue', 'shutdown is coalesced and attempts queue cancellation first');
+  reply(dying.worker.command);
+  await new Promise(resolve => setImmediate(resolve));
+  const late = dying.worker.command;
+  check(late.type === 'abort' && await receipt === false && dying.bridge.stopState()?.pending, 'a missing abort reply is not a stop receipt');
+  reply(late);
+  dying.bridge.restart();
+  assert.throws(() => dying.bridge.send({type:'prompt',message:'unused'}), {code:'stale_runtime'});
+  check(await dying.bridge.prepareShutdown() === false && !dying.stopped(), 'late reply cannot reopen or restart a shutting-down generation');
+  await dying.bridge.stop();
+  check(dying.stopped() === 1 && !independent.stopped() && !independent.bridge.stopState(), 'shutdown leaves independent bridge and worker alone');
+  await independent.bridge.stop();
+  const stalled = outputFixture(256);
+  const existing = stalled.bridge.abortAndWait(), queueId = stalled.worker.command.id;
+  const draining = stalled.bridge.prepareShutdown();
+  const limit = Date.now() + 1500;
+  while (stalled.worker.command.id === queueId && Date.now() < limit) await new Promise(resolve => setTimeout(resolve, 10));
+  try {
+    check(stalled.worker.command.type === 'abort', 'on exit, an unanswered clear_queue cannot prevent the same turn from being aborted');
+    stalled.worker.stdout.emit('data', JSON.stringify({ type: 'response', id: stalled.worker.command.id, command: 'abort', success: true, data: {} }) + '\n');
+    check(!await draining && !(await existing).ok, 'an unconfirmed queue cannot be reported as a complete shutdown');
+  } finally { await stalled.bridge.stop(); }
   const packed = outputFixture(256);
   packed.worker.stdout.emit('data', Array.from({ length: 6 }, (_, i) => JSON.stringify({ type: 'fixture_output', i, text: '中🙂'.repeat(5) }) + '\n').join(''));
   check(packed.stopped() === 0 && packed.observed.filter(e => e.type === 'fixture_output').length === 6, 'stdout limit applies per line, not aggregate transport chunk');packed.bridge.stop();

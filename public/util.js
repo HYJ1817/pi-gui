@@ -69,6 +69,14 @@ export function samePath(a, b) {
   return norm(a) === norm(b);
 }
 
+// Registered POSIX folders can differ only in case. Do not reuse the
+// legacy case-folded comparison for Runtime selection or sidebar ownership.
+export function sameProjectPath(a, b) {
+  if (!a || !b) return false;
+  if (String(a).startsWith('/') || String(b).startsWith('/')) return a === b;
+  return samePath(a, b);
+}
+
 export function projectDisplayName(path) {
   if (!path) return '';
   const row = [...document.querySelectorAll('#projects .project')]

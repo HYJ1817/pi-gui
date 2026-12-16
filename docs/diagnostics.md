@@ -25,7 +25,7 @@ Pi GUI 把诊断与日志收敛在同一个设置页 **「日志与诊断」**�
 - Node.js 版本
 - 当前是否选择项目，以及项目目录的 basename
 - 项目目录与 Pi GUI 数据目录是否可读 / 可写
-- pi bridge 是否运行、bridgeRun、启动参数
+- 经典会话的 pi bridge 是否运行、bridgeRun、启动参数；独立会话进程汇总 `pi.runtimeRunning` 与全局 `pi.running` 均为三态。有进程即运行，全部明确停止才显示未运行，未知不报停。此汇总不返回 Runtime 的目录、会话 ID 或参数。
 - pi 是否可用及版本（**优先取规范版本状态** `pi.version.source`：`package.json` /
   `pi --version` / `none`）
 - **版本核对状态**（P23）：`pi.verification` —— 这个版本在不在兼容矩阵里

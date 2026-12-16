@@ -131,6 +131,8 @@ export function createMcpManager({ runtime, mcpNative, configStore, market, impo
         loaded: null,
       };
     }
+    // list 会检查多台服务；其进程退出码不能当成某一台 stdio 服务的退出码。
+    const listExitCode = Number.isSafeInteger(refresh.exitCode) ? refresh.exitCode : null;
     const rows = Array.isArray(refresh.servers) ? refresh.servers : [];
     /* mcpNative 把 Pi 运行时报告里的 `global` 归一成 `user`（与配置层
      * 的 scope 词汇一致）；旧夹具 / 旧投影仍可能给 `global`，两种都接受。 */
@@ -149,6 +151,7 @@ export function createMcpManager({ runtime, mcpNative, configStore, market, impo
       return {
         ok: false,
         code: refresh.code || 'refresh-failed',
+        listExitCode,
         error: refresh.error || 'pi mcp list 没有成功返回',
         /* 运行时有这一行，不代表配置层一定读到了它；configured 只由
          * configStore 的读取结果决定，这里的 CLI 投影不参与。 */
@@ -202,6 +205,7 @@ export function createMcpManager({ runtime, mcpNative, configStore, market, impo
     return {
       ok: connected === true,
       code,
+      listExitCode,
       error: connected === true
         ? ''
         : (server.error || (state === 'needs-auth'

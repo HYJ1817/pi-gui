@@ -23,6 +23,7 @@ import { openProviderOAuthLogin } from './oauth-login.js';
 import { openProviderAccountDialog } from './oauth-account-dialog.js';
 import {
   authenticateCatalog,
+  hasServiceNameCollision,
   isOAuth,
   normalizeCatalog,
   oauthAvailability,
@@ -43,6 +44,7 @@ import {
   reduceDraft,
   toDraftPayload,
   validateDraft,
+  validateDraftFields,
 } from './state.js';
 import { renderServiceChooser } from './service-chooser.js';
 import { renderConnectionFields } from './connection-fields.js';
@@ -118,13 +120,22 @@ function catalogForDraft(snapshot, draft) {
     .find(item => item.id === (draft?.catalogId || '')) || null;
 }
 
+const VALIDATION_FIELDS = [
+  ['displayName', '[aria-label="服务名称"]', 'setup'],
+  ['providerId', '.pm-provider-id', 'advanced'],
+  ['connection', '[data-connection-base-url]', 'setup'],
+  ['connectionApi', '[data-connection-base-url]', 'setup'],
+  ['modelsUrl', '[data-advanced-field="modelsUrl"]', 'advanced'],
+  ['envReference', '.pm-env-input', 'advanced'],
+  ['piRegistrationReference', '[data-advanced-field="piRegistrationReference"]', 'advanced'],
+];
+
+function firstValidationField(errors) {
+  return VALIDATION_FIELDS.find(([key]) => errors[key]);
+}
+
 function firstFieldSelector(errors) {
-  if (errors.displayName) return '[aria-label="服务名称"], [data-advanced-field="displayName"]';
-  if (errors.providerId) return '.pm-provider-id';
-  if (errors.connection || errors.connectionApi) return '[data-connection-base-url]';
-  if (errors.envReference) return '.pm-env-input';
-  if (errors.piRegistrationReference) return '[data-advanced-field="piRegistrationReference"]';
-  return '';
+  return firstValidationField(errors)?.[1] || '';
 }
 
 export function openProviderDialog({
@@ -196,11 +207,13 @@ export function openProviderDialog({
   let capabilityRefresh = null;
   let desktopCapabilitiesReady = false;
   let snapshotFetch = null;
+  let pendingCredentialReadback = null;
+  let credentialReadFlight = null;
   let connectionActionFlight = null;
   // P5：受限窗控制器与目标指纹。任何目标/认证来源变化都要撤销服务端暂存与授权。
   const credentials = legacy ? null : createCredentialController();
   let credentialBusy = false;
-  const keyInputState = { value: '', revealed: false, busy: false };
+  const keyInputState = { value: '', revealed: false, busy: false, committing: false };
   let stagingInlineKey = false;
   let storageRepairBusy = false;
   const repairActionStates = new Map();
@@ -397,13 +410,18 @@ export function openProviderDialog({
     if (advancedButton) advancedButton.hidden = false;
     if (saveButton) {
       saveButton.hidden = false;
-      saveButton.disabled = saving || credentialBusy || storageRepairBusy || draft.readOnly;
+      saveButton.disabled = saving || credentialBusy || storageRepairBusy || draft.readOnly || !!pendingCredentialReadback;
       saveButton.textContent = saving ? '保存中…' : '保存服务';
-      saveButton.title = draft.readOnly ? '该服务由 Pi 内置配置管理，只读' : '';
+      saveButton.title = draft.readOnly ? '该服务由 Pi 内置配置管理，只读'
+        : pendingCredentialReadback ? '请先重新读取配置' : '';
     }
+    const duplicate = hasServiceNameCollision(snapshotState, draft.displayName,
+      draft.mode === 'update' ? draft.sourceServiceId : null);
+    const label = duplicate ? `同名服务 · ${draft.providerId} · ${draft.displayName}` : draft.displayName;
+    subtitleNode.title = duplicate ? label : '';
     if (view === 'advanced') {
       titleNode.textContent = '高级设置';
-      subtitleNode.textContent = `${draft.displayName || draft.providerId} · ${MODE_LABEL[draft.mode] || '服务配置'}`;
+      subtitleNode.textContent = `${label || draft.providerId} · ${MODE_LABEL[draft.mode] || '服务配置'}`;
       if (advancedButton) advancedButton.textContent = '返回配置';
       return;
     }
@@ -411,7 +429,7 @@ export function openProviderDialog({
       : draft.mode === 'clone' ? '复制 AI 服务' : '添加 AI 服务';
     const dirty = draft.dirty ? ' · 未保存' : '';
     const count = `${draft.order.length} 个已选模型`;
-    subtitleNode.textContent = `${draft.displayName || '未命名服务'}${dirty} · ${count}`;
+    subtitleNode.textContent = `${label || '未命名服务'}${dirty} · ${count}`;
     if (advancedButton) advancedButton.textContent = '高级设置';
   };
 
@@ -627,7 +645,7 @@ export function openProviderDialog({
 
   function pullModels() {
     return runConnectionAction('models', async () => {
-      if (saving || credentialBusy || storageRepairBusy || !discovery || !discoverySupported(snapshotState)) return;
+      if (saving || credentialBusy || storageRepairBusy || pendingCredentialReadback || !discovery || !discoverySupported(snapshotState)) return;
       errorState = null;
       renderStatus();
       if (!await stageInlineKeyIfNeeded()) return;
@@ -637,7 +655,7 @@ export function openProviderDialog({
 
   function testConnection(modelId = null) {
     return runConnectionAction(`test:${modelId || ''}`, async () => {
-      if (saving || credentialBusy || storageRepairBusy || !discovery || !discoverySupported(snapshotState)) return;
+      if (saving || credentialBusy || storageRepairBusy || pendingCredentialReadback || !discovery || !discoverySupported(snapshotState)) return;
       if (!await stageInlineKeyIfNeeded()) return;
       await discovery.test({ modelId });
     });
@@ -663,7 +681,7 @@ export function openProviderDialog({
   }
 
   async function stageInlineCredential(action) {
-    if (disposed || !draft || draft.readOnly || credentialBusy || storageRepairBusy) return false;
+    if (disposed || !draft || draft.readOnly || credentialBusy || storageRepairBusy || pendingCredentialReadback) return false;
     const capabilities = snapshotState?.capabilities || {};
     if (legacy || capabilities.privateDesktopBridge !== true || capabilities.keyStaging !== true ||
         credentials?.getState().keyStaging !== true) {
@@ -770,7 +788,8 @@ export function openProviderDialog({
       cancelText: '保留',
       danger: true,
     });
-    if (!ok || disposed || lifecycleEpoch !== startingEpoch || draft?.nativeStage !== stage) return;
+    if (!ok || disposed || saving || credentialBusy || storageRepairBusy ||
+        lifecycleEpoch !== startingEpoch || draft?.nativeStage !== stage) return;
     credentialBusy = true;
     const epoch = lifecycleEpoch;
     try {
@@ -957,7 +976,7 @@ export function openProviderDialog({
     disposeDiscovery();
     if (successState?.title !== '已放弃暂存凭据') successState = null;
     conflictState = null;
-    currentErrors = { errors: {}, modelErrors: {} };
+    if (!errorState?.validation) currentErrors = { errors: {}, modelErrors: {} };
     connectionView?.dispose?.();
     panes?.destroy?.();
     bodyHost.innerHTML = '';
@@ -1029,6 +1048,9 @@ export function openProviderDialog({
   }
 
   function openDraft(nextDraft) {
+    pendingCredentialReadback = null;
+    credentialReadFlight = null;
+    errorState = null;
     keyInputState.value = '';
     keyInputState.revealed = false;
     // 换草稿前先撤销上一个草稿的暂存批准与授权；它们不能跨草稿复用。
@@ -1093,6 +1115,9 @@ export function openProviderDialog({
           if (view === 'setup') rebuildConnection();
           renderStatus();
         }
+      }
+      if (errorState?.validation && ['field', 'connection-field', 'env-reference'].includes(action?.type)) {
+        refreshFieldErrors(state);
       }
       refreshHeader();
       if (discovery && view === 'setup') configureDiscovery(discovery);
@@ -1240,7 +1265,7 @@ export function openProviderDialog({
   }
 
   function clearCredential(intent = {}) {
-    if (!draft || draft.readOnly || saving || credentialBusy || storageRepairBusy) return;
+    if (!draft || draft.readOnly || saving || credentialBusy || storageRepairBusy || pendingCredentialReadback) return;
     if (legacy) {
       toast('兼容模式不会写入清除操作；请开启管理接口或在 Pi 配置中处理该凭据。', 'warn', { important: true });
       return;
@@ -1262,7 +1287,7 @@ export function openProviderDialog({
       cancelText: '保留',
       danger: true,
     }).then(ok => {
-      if (!ok || disposed || lifecycleEpoch !== epoch) return;
+      if (!ok || disposed || saving || credentialBusy || storageRepairBusy || lifecycleEpoch !== epoch) return;
       if (support.native) { void stageInlineCredential('clear'); return; }
       draftStore.dispatch({ type: 'clear-credential' });
       rebuildConnection();
@@ -1287,23 +1312,52 @@ export function openProviderDialog({
     });
   }
 
+  function validationBanner() {
+    const messages = Object.values(currentErrors.errors);
+    const count = messages.length + Object.keys(currentErrors.modelErrors).length;
+    return count ? { validation: true, title: '请先修正配置',
+      message: `还有 ${count} 处需要处理。${messages[0] || ''}` } : null;
+  }
+
+  // 在输入框原地移除已修正的错误，不重建输入节点、不丢焦点或重置键入位置。
+  function refreshFieldErrors(state) {
+    const fields = validateDraftFields(state);
+    let changed = false;
+    for (const key of ['connection', 'modelsUrl', 'displayName', 'providerId', 'envReference', 'piRegistrationReference']) {
+      if (!currentErrors.errors[key] || fields[key]) continue;
+      delete currentErrors.errors[key];
+      changed = true;
+      const control = bodyHost.querySelector(firstFieldSelector({ [key]: true }));
+      const error = control?.closest('.pm-field')?.querySelector('.pm-field-error');
+      if (!error) continue;
+      const ids = (control.getAttribute('aria-describedby') || '').split(/\s+/).filter(id => id && id !== error.id);
+      if (ids.length) control.setAttribute('aria-describedby', ids.join(' '));
+      else control.removeAttribute('aria-describedby');
+      control.removeAttribute('aria-invalid');
+      error.remove();
+    }
+    if (changed) { errorState = validationBanner(); renderStatus(); }
+  }
+
   function validationFailure(validation) {
     currentErrors = validation;
-    refreshHeader();
-    if (panes) panes.setErrors(validation.modelErrors);
-    rebuildConnection();
-    const modelCount = Object.keys(validation.modelErrors || {}).length;
-    const fieldCount = Object.keys(validation.errors || {}).length;
-    errorState = {
-      title: '请先修正配置',
-      message: `还有 ${fieldCount + modelCount} 处需要处理。${Object.values(validation.errors || {})[0] || ''}`,
-    };
-    renderStatus();
+    errorState = validationBanner();
+    const destination = firstValidationField(validation.errors)?.[2];
+    if (destination === 'advanced') {
+      showAdvanced();
+    } else if (view !== 'setup') {
+      renderSetup(draft);
+    } else {
+      refreshHeader();
+      panes?.setErrors(validation.modelErrors);
+      rebuildConnection();
+      renderStatus();
+    }
     focusAfterValidation();
   }
 
   async function save() {
-    if (disposed || !draft || saving || credentialBusy || storageRepairBusy) return;
+    if (disposed || !draft || saving || credentialBusy || storageRepairBusy || pendingCredentialReadback) return;
     if (draft.readOnly) return;
     saving = true;
     errorState = null;
@@ -1381,6 +1435,7 @@ export function openProviderDialog({
       } catch {
         saving = false;
         dialogCard?.removeAttribute('aria-busy');
+        refreshHeader();
         errorState = { title: '配置不完整', message: '请检查 Base URL、服务名称与模型参数。' };
         renderStatus();
         return;
@@ -1403,8 +1458,18 @@ export function openProviderDialog({
       }
       // 从提交请求发出到响应返回期间，目标/认证来源仍可能变化。旧回调不能
       // 把结果标到新目标上，也不能关闭用户正在编辑的新草稿。
+      // 目标没变也可能改过名称或模型：不提交旧内容，也不让旧回执关闭新草稿。
+      if (keyInputState.value || JSON.stringify(toDraftPayload(draft)) !== handle.payloadSignature) {
+        saving = false;
+        dialogCard?.removeAttribute('aria-busy');
+        refreshHeader();
+        errorState = { title: '配置已变化', message: '准备草稿期间内容有修改，尚未提交。请检查后重新保存。' };
+        renderStatus();
+        return;
+      }
       const commitEpoch = lifecycleEpoch;
       const commitTarget = targetSignature;
+      const commitRevision = draft.revision;
       const commitBody = {
         action,
         expectedRevision: snapshotState.revision,
@@ -1417,15 +1482,22 @@ export function openProviderDialog({
         requestId: ensureRequestId(draft, 'commit', JSON.stringify(commitBody)),
         ...commitBody,
       };
-      const result = await managementApi.commitProviderDraft(request);
+      let result;
+      keyInputState.committing = true;
+      if (view === 'setup') rebuildConnection({ credentialsOnly: true });
+      try { result = await managementApi.commitProviderDraft(request); }
+      finally {
+        keyInputState.committing = false;
+        if (!disposed && view === 'setup') rebuildConnection({ credentialsOnly: true });
+      }
       if (disposed) return;
-      if (lifecycleEpoch !== commitEpoch || targetSignature !== commitTarget) {
+      if (lifecycleEpoch !== commitEpoch || targetSignature !== commitTarget || draft.revision !== commitRevision) {
         saving = false;
         dialogCard?.removeAttribute('aria-busy');
         refreshHeader();
         errorState = {
           title: '保存结果未应用到当前草稿',
-          message: '提交期间目标或认证来源发生了变化；刚才的请求可能已经落盘。请重新读取配置，确认当前服务状态后再操作。',
+          message: '提交期间配置发生了变化；刚才的请求可能已经落盘。请重新读取配置，确认当前服务状态后再操作。',
         };
         renderStatus();
         return;
@@ -1483,48 +1555,19 @@ export function openProviderDialog({
     // 提交已经消费了服务端草稿；本地句柄不能再被关闭或复用。
     if (draftHandle?.draftId) releaseLiveDraft(draftHandle.draftId);
     draftHandle = null;
-    await readLatestSnapshot();
-    if (disposed) return;
-    const savedService = serviceId ? serviceFromSnapshot(snapshotState, serviceId) : null;
-    const observed = savedService?.credentialState?.state === 'saved'
-      ? clearing
-        ? 'Pi 当前仍报告有凭据，本次清除没有完成。'
-        : 'Pi 当前仍报告有凭据；这不能证明本次输入的新密钥已经写入，可能是操作前的旧凭据。'
-      : savedService?.credentialState?.state === 'none'
-        ? 'Pi 当前没有读到该服务的本机凭据。'
-        : 'Pi 当前的凭据状态无法确认。';
-    // mark-saved 会清掉 nativeStage，订阅者可能补一条「已放弃暂存」提示；
-    // 本次保存已有明确的错误/待确认结论，不能再叠一条成功语气横幅。
+    // 先发布已有的配置回执；补读只细化凭据观察，不能阻塞部分成功反馈。
+    const readback = { serviceId, unconfirmed, clearing };
+    pendingCredentialReadback = readback;
     successState = null;
-    errorState = {
-      title: unconfirmed
-        ? '配置已保存，凭据结果待确认'
-        : clearing ? '配置已保存，但凭据清除失败' : '配置已保存，但凭据没有保存',
-      message: unconfirmed
-        ? `配置事务已提交；凭据写入结果无法确认。${observed}为避免重复写入，GUI 不会自动重试。请稍后重新读取状态，或明确重新输入 API Key。`
-        : `配置事务已提交；凭据部分失败。${observed}草稿已保留为对该服务的更新，请重新输入 API Key后再保存。`,
-      actions: [
-        button('重新读取状态', 'pm-btn pm-btn-small', () => refreshCredentialOutcome(serviceId, unconfirmed, clearing)),
-        button(clearing ? '重新清除凭据' : '重新配置凭据', 'pm-btn pm-btn-small', () => {
-          if (clearing) clearCredential({ native: true });
-          else focusCredentialInput();
-        }),
-      ],
-    };
-    renderStatus();
+    showCredentialOutcome(readback, null, false, true);
     refreshHeader();
     onSaved?.(result);
+    void refreshCredentialOutcome(readback, false);
   }
 
-  async function refreshCredentialOutcome(serviceId, unconfirmed, clearing = false) {
-    if (disposed) return;
-    successState = null;
-    const latest = await readLatestSnapshot();
-    if (disposed) return;
-    const service = latest && serviceId ? serviceFromSnapshot(latest, serviceId) : null;
+  function showCredentialOutcome(readback, service, manual, reading = false) {
+    const { unconfirmed, clearing } = readback;
     const state = service?.credentialState?.state;
-    // 快照只能说明「当前是否有凭据」，不能证明这次写入/清除已经生效：
-    // 失败后旧凭据仍在时，快照同样是 saved。
     const observed = state === 'saved'
       ? clearing
         ? 'Pi 当前仍报告有凭据，本次清除没有完成。'
@@ -1532,17 +1575,45 @@ export function openProviderDialog({
       : state === 'none'
         ? 'Pi 当前没有读到该服务的本机凭据。'
         : 'Pi 当前的凭据状态无法确认。';
+    const ready = Boolean(service);
     errorState = {
-      title: unconfirmed ? '凭据结果仍未确认' : clearing ? '凭据清除失败' : '凭据仍未保存',
-      message: `${observed}${unconfirmed ? '本次保存的凭据结果仍无法确认。' : ''}没有凭据写入成功的回执；GUI 不会自动重复写入。`,
+      title: manual && ready
+        ? unconfirmed ? '凭据结果仍未确认' : clearing ? '凭据清除失败' : '凭据仍未保存'
+        : unconfirmed ? '配置已保存，凭据结果待确认'
+          : clearing ? '配置已保存，但凭据清除失败' : '配置已保存，但凭据没有保存',
+      message: observed + '没有凭据写入成功的回执；GUI 不会自动重复写入。'
+        + (reading ? '正在重新读取配置…' : !ready ? '未读到最新服务配置，请重试读取后再保存。' : ''),
       actions: [
-        button(clearing ? '重新清除凭据' : '重新配置凭据', 'pm-btn pm-btn-small', () => {
-          if (clearing) clearCredential({ native: true });
-          else focusCredentialInput();
-        }),
+        button('重新读取状态', 'pm-btn pm-btn-small', () => refreshCredentialOutcome(readback)),
+        ...(ready ? [
+          button(clearing ? '重新清除凭据' : '重新配置凭据', 'pm-btn pm-btn-small', () => {
+            if (clearing) clearCredential({ native: true });
+            else focusCredentialInput();
+          }),
+        ] : []),
       ],
     };
     renderStatus();
+  }
+
+  async function refreshCredentialOutcome(readback, manual = true) {
+    if (disposed || credentialReadFlight || draft?.sourceServiceId !== readback.serviceId) return;
+    const store = draftStore;
+    const epoch = lifecycleEpoch;
+    const banner = errorState;
+    const current = () => !disposed && !saving && draftStore === store && lifecycleEpoch === epoch
+      && errorState === banner && draft?.sourceServiceId === readback.serviceId;
+    const flight = {};
+    credentialReadFlight = flight;
+    successState = null;
+    try {
+      const latest = await readLatestSnapshot(current, { fresh: !manual });
+      if (!current()) return;
+      const service = serviceFromSnapshot(latest, readback.serviceId);
+      if (service && pendingCredentialReadback === readback) pendingCredentialReadback = null;
+      showCredentialOutcome(readback, service, manual);
+      refreshHeader();
+    } finally { if (credentialReadFlight === flight) credentialReadFlight = null; }
   }
 
   async function handleFailure(result, phase) {
@@ -1588,7 +1659,9 @@ export function openProviderDialog({
       return;
     }
     if (result?.network) {
-      errorState = { title: '网络连接失败', message: '草稿没有丢失，可以重试。' };
+      errorState = phase === 'commit' && result.aborted
+        ? { title: '保存结果待确认', message: '等待提交回执超时，服务可能已保存。草稿仍在，请先重新读取配置核对，未自动重试。' }
+        : { title: '网络连接失败', message: '草稿没有丢失，可以重试。' };
       renderStatus();
       return;
     }
@@ -1600,10 +1673,10 @@ export function openProviderDialog({
     renderStatus();
   }
 
-  async function readLatestSnapshot(current = () => true) {
+  async function readLatestSnapshot(current = () => true, options) {
     const attempt = ++snapshotReadAttempt;
     try {
-      const result = await fetchSnapshot();
+      const result = await fetchSnapshot(options);
       if (disposed || attempt !== snapshotReadAttempt || !current()) return null;
       if (result?.ok && typeof result.revision === 'string' && result.revision) {
         snapshotState = applyDesktopCapabilities(result);
@@ -1852,10 +1925,20 @@ export function openProviderDialog({
     });
   }
 
-  function fetchSnapshot() {
-    if (!snapshotFetch) snapshotFetch = Promise.resolve().then(() => managementApi.fetchProviderManagement())
-      .finally(() => { snapshotFetch = null; });
-    return snapshotFetch;
+  function fetchSnapshot({ fresh = false } = {}) {
+    if (snapshotFetch && !fresh) return snapshotFetch;
+    const controller = new AbortController();
+    const request = Promise.resolve().then(() => managementApi.fetchProviderManagement({ signal: controller.signal }));
+    let timer;
+    const deadline = new Promise(resolve => {
+      timer = setTimeout(() => { resolve(null); controller.abort(); }, 15000);
+    });
+    const flight = Promise.race([request, deadline]).finally(() => {
+      clearTimeout(timer);
+      if (snapshotFetch === flight) snapshotFetch = null;
+    });
+    snapshotFetch = flight;
+    return flight;
   }
 
   function applyDesktopCapabilities(value) {

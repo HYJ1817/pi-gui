@@ -206,8 +206,14 @@ export function catalogItemDisplayName(item, fallback = '') {
 }
 
 export function serviceDisplayName(service, snapshot) {
-  const item = catalogItemByService(snapshot, service);
-  return service?.displayName || item?.name || service?.providerId || '';
+  return service?.displayName || catalogItemByService(snapshot, service)?.name || service?.providerId || service?.serviceId || '';
+}
+
+// 名称是可编辑的展示信息，不是保存/导入使用的身份。只在重名时展示各自的稳定标识。
+export function hasServiceNameCollision(snapshot, name, exceptId) {
+  const key = String(name || '').trim().toLowerCase();
+  return !!key && (snapshot?.services || []).some(service =>
+    service.serviceId !== exceptId && serviceDisplayName(service, snapshot).trim().toLowerCase() === key);
 }
 
 export function suggestProviderId(name, existingIds = [], fallback = 'provider') {

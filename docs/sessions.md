@@ -502,6 +502,15 @@ pi-GUI 不设会话总量、独立 Runtime 或并行模型任务的数量上限�
   工具等待可以发生在 B，而 A/C 的模型请求、流式状态和独立项目工具继续推进。
 - Stop/退出仅处置目标 owner 的资源；未确认清理不能提前释放活动写租约。重启恢复 dormant
   身份和历史，不复用旧进程、审批或迟到事件，也不自动续调模型。
+- 可协商的后端退出（SIGINT/SIGTERM、桌面正常退出的父子握手）在拆管道前按当前代次并行
+  请求 Pi 清队列和中止；与已发起的 Stop 合并，最多等待两秒。Runtime 仍由 guardian 收尾；
+  Classic 在 POSIX 上只终止自己创建的进程组，Windows 桌面沿用父进程身份核验后的整树收尾。
+  Pi 的中止应答不证明所有外部命令已退出。拒绝、超时或清理失败时记录未确认；脱组进程、
+  后端被强制结束和断电不在保证内，恢复后应核对工作区，不自动重发。
+- 普通会话的 Pi 子进程意外退出后，由桥接层对原进程和代次确认退出，再清理对应实例。
+  收尾完成后保留历史和本次后端内的退出提示，可按原会话身份显式恢复，不后台重启或重发；
+  新实例就绪清除旧提示，清理失败仍保留租约。单纯断网、状态读回失败、
+  仍存活的错误实例和主动重启不走这条路径，受限子任务仍由任务引擎处置。
 - 普通项目的显式 restart/resume 重新走普通项目权限，而非 Worktree 身份解析；项目登记、
   目录 epoch、工具守卫和预算仍需通过。若 Classic 已续接同一个原生 session，独立 Runtime
   必须拒绝 `session_in_use`，不能让两个 child 同时写同一 Pi JSONL；恢复成功使用新的 owner。
@@ -558,3 +567,9 @@ pi-GUI 不设会话总量、独立 Runtime 或并行模型任务的数量上限�
    - 每次 ready/settled 刷新捕获唯一 token 与完整 owner；`get_state`、locator 各次等待后均要求 token 最新、owner（含 generation）不变、实例仍归属当前 Registry、非 branching 且 adapter 仍 ready。同 generation 乱序、bridge 换代、退役/恢复后的旧成功、null 或异常均不改变当前状态。
    - 当前读取未确认时保留已有绑定、child、slot 和 workspace lease，lifecycle 进入 error 并拒绝新 prompt；无其他错误时发布 `session_state_unconfirmed` 与 attention。重复 ready 在新证明 pending 时仍不解除保护；adapter 工具/配置准入等待后，最终 `rpc.send` 前的同步 `beforeSend` 再检查 lifecycle ready 且无 `sessionRefreshBlocked`。Stop 保持独立路径，同 owner 且 adapter 仍 ready 时可继续停止已运行回合。
    - 后续当前证明成功后恢复保护前 lifecycle，仅清除 `session_state_unconfirmed`，保留独立的生成失败等错误；显式 restart/close 仍可清理与释放资源。该规则只处理未完成读取，已证实的 session mismatch、占用或文件身份替换继续走原有拒绝/关闭路径。
+
+### 服务重启后的项目与待核对输入
+
+- Classic 的工作目录与普通 Runtime 选择相互独立。重启后优先恢复仍登记的会话；已过期的临时草稿仅在原项目登记标识唯一匹配时重新登记只读草稿，不猜首个项目、不切换 Classic。正文仍需 workspace epoch 匹配。项目清单失踪且曾有选择，或清单损坏时，侧栏提供就地提示和重试。
+- Linux Web 的普通 Runtime 按自己的 UUID、精确 cwd、后端管理的会话根和文件身份核对已落盘的 Pi JSONL。侧栏仅以原工作区、已登记文件与原身份原样匹配的记录补足入口；归档/删除账本存在或无法核准时不补。此通道不开放全局历史扫描、写入、Classic 或子代理能力。文件从未落盘时不能还原完整历史。
+- 未落盘的首发、已接收的追加输入暂存原始输入框纯文本（每个稳定会话合计至多 131072 个 UTF-16 码元）；不保存附件、命令载荷、审批参数。当前执行实例正常收尾即清理，后端换代后仅提供显式的「核对上轮」只读入口，关闭窗口不代表确认。旧审批不复活，不自动重发，也不能据此断言外部命令已停止。

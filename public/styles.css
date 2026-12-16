@@ -4281,6 +4281,15 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   box-shadow:var(--ui-shadow-panel);
 }
 
+/* The overlay may cover the conversation, never the active composer.
+ * Anchor to the real box so drafts, attachments and zoom resize the native
+ * Browser's containing viewport too. Maximizing deliberately covers chat. */
+#chatComposer:not([hidden]),
+#runtimeView:not([hidden]) > .runtime-conversation > .rtc-composer{anchor-name:--rp-composer}
+.right-pane[data-mode="overlay"]:not([data-maximized="true"]){
+  bottom:anchor(--rp-composer top,0px);
+}
+
 .rp-titlebar{background:var(--titlebar);height:46px;flex:0 0 46px;-webkit-app-region:drag}
 
 .rp-resizer{

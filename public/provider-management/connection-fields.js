@@ -95,7 +95,9 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, keyI
   const inputBlockedReason = !capability.available ? capability.reason
     : configOwned ? '请先清除现有配置凭据并保存；环境变量引用可在高级设置修改。'
     : unknownSource ? '凭据来源未知，无法安全替换；请先检查 Pi 中的认证来源。' : '';
-  const inputDisabled = Boolean(inputBlockedReason) || draft.readOnly === true || keyInputState?.busy === true;
+  const committing = keyInputState?.committing === true;
+  const waitingNote = '等待保存结果，完成后可继续编辑密钥。';
+  const inputDisabled = Boolean(inputBlockedReason) || draft.readOnly === true || keyInputState?.busy === true || committing;
   const repairAvailable = !legacy && !persistenceReady && credentialStatus?.storageRepairAvailable === true;
   const problemText = credentialStatus?.storageRepairError || (credentialStatus?.reasonCode === 'storage_unqualified'
     ? '凭据存储权限需要修复' : 'API Key 输入暂不可用');
@@ -109,10 +111,11 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, keyI
     'aria-describedby': 'pmCredentialNote',
     'data-provider-api-key': 'true',
     placeholder: inputDisabled ? (inputBlockedReason || 'API Key') : hasCredential || staged ? '输入新的 API Key' : '输入 API Key',
-    title: inputBlockedReason,
+    title: committing ? waitingNote : inputBlockedReason,
   });
   keyInput.value = String(key.value || '');
   keyInput.addEventListener('input', () => {
+    if (keyInput.disabled || !keyInput.isConnected) { keyInput.value = String(key.value || ''); return; }
     onKeyInput?.(keyInput.value);
     reveal.disabled = inputDisabled || !keyInput.value;
     cancelInput.hidden = !keyInput.value;
@@ -155,12 +158,12 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, keyI
       h('div', { class: 'pm-credential-actions' },
         cancelInput,
         draft.nativeStage && !legacy
-          ? button('放弃暂存', 'pm-btn-ghost pm-btn-small pm-discard-stage', () => onDiscardStage?.())
+          ? button('放弃暂存', 'pm-btn-ghost pm-btn-small pm-discard-stage', () => onDiscardStage?.(), { disabled: committing })
           : null,
         hasCredential && !clearing
           ? button(clearLabel, 'pm-btn-ghost pm-btn-small pm-clear-credential', () => onClearCredential?.({ native: clear.native === true }), {
-            disabled: !canClear,
-            title: clearReason,
+            disabled: !canClear || committing,
+            title: committing ? waitingNote : clearReason,
           })
           : null,
       ),
@@ -174,8 +177,10 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, keyI
         h('span', { text: clearReason })),
       )
       : null,
-    capability.available && !repairAvailable
-      ? h('span', { id: 'pmCredentialNote', class: 'pm-field-hint', text: '本地无密钥服务可留空。' })
+    committing
+      ? h('span', { id: 'pmCredentialNote', class: 'pm-field-hint', role: 'status', text: waitingNote })
+      : capability.available && !repairAvailable
+        ? h('span', { id: 'pmCredentialNote', class: 'pm-field-hint', text: '本地无密钥服务可留空。' })
       : [h('div', { class: 'pm-credential-recovery' },
         h('span', { class: 'pm-credential-problem', role: 'status', text: problemText }),
         repairAvailable ? button('修复存储权限', 'pm-btn pm-btn-small pm-credential-repair', () => onRepairCredentials?.()) : null),

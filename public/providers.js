@@ -36,6 +36,7 @@ import {
   oauthAccountLabel,
   oauthCredentialStored,
   serviceDisplayName,
+  hasServiceNameCollision,
   serviceModelCount,
   serviceSelectable,
 } from './provider-management/catalog.js';
@@ -729,6 +730,12 @@ async function commitServiceAction(action, service, draft = null) {
   return commitProviderDraft(request);
 }
 
+function visibleServiceName(service) {
+  const name = serviceDisplayName(service, managementSnapshot);
+  return hasServiceNameCollision(managementSnapshot, name, service.serviceId)
+    ? `${name}（${service.providerId || service.serviceId}）` : name;
+}
+
 async function toggleService(service) {
   if (managementRefresh) await settleManagement();
   if (!managementSnapshot) return;
@@ -736,7 +743,7 @@ async function toggleService(service) {
   if (service.enabled !== false) {
     const ok = await confirmModal({
       title: '停用服务？',
-      message: `停用后 ${service.displayName || service.serviceId} 的模型不会出现在选择器里。已选模型不会自动切换，配置和凭据都保留。`,
+      message: `停用后 ${visibleServiceName(service)} 的模型不会出现在选择器里。已选模型不会自动切换，配置和凭据都保留。`,
       okText: '停用',
       cancelText: '取消',
     });
@@ -769,7 +776,7 @@ async function removeService(service) {
   if (managementRefresh) await settleManagement();
   if (!managementSnapshot) return;
   service = latestService(service);
-  const name = service.displayName || service.serviceId;
+  const name = visibleServiceName(service);
   const ok = await confirmModal({
     title: service.readOnly ? '停用只读服务？' : '删除服务？',
     message: service.readOnly
@@ -930,12 +937,13 @@ async function openLegacyEdit(name) {
 }
 
 function managementRow(service) {
+  const name = visibleServiceName(service);
   const row = h('div', {
     class: `prov pm-service-row${service.enabled === false ? ' is-disabled' : ''}${service.readOnly ? ' is-readonly' : ''}`,
     'data-service-id': service.serviceId,
     role: 'button',
     tabindex: '0',
-    'aria-label': `${service.authMode === 'oauth' ? '管理账户' : '编辑服务'} ${serviceDisplayName(service, managementSnapshot)}`,
+    'aria-label': `${service.authMode === 'oauth' ? '管理账户' : '编辑服务'} ${name}`,
   });
   const canTest = connectionTestSupported(managementSnapshot) && service.authMode !== 'oauth';
   const menu = serviceMenu(service, {
@@ -953,7 +961,7 @@ function managementRow(service) {
   const more = h('button', {
     type: 'button',
     class: 'pm-row-more',
-    'aria-label': `更多操作 ${service.displayName || service.serviceId}`,
+    'aria-label': `更多操作 ${name}`,
     'aria-haspopup': 'menu',
     'aria-expanded': 'false',
     on: { click: event => {
@@ -967,7 +975,7 @@ function managementRow(service) {
     h('span', { class: 'prov-avatar pm-service-monogram', 'aria-hidden': 'true', text: monogram({ id: service.catalogId || service.providerId, name: service.displayName }) }),
     h('span', { class: 'prov-main pm-service-main' },
       h('span', { class: 'prov-title-row' },
-        h('span', { class: 'prov-name', text: serviceDisplayName(service, managementSnapshot) }),
+        h('span', { class: 'prov-name', text: name, title: name }),
         ...serviceBadges(service).map(badge => h('span', { class: `pm-badge${badge.tone ? ` is-${badge.tone}` : ''}`, text: badge.text })),
       ),
       h('span', { class: 'prov-meta', text: serviceMeta(service) }),

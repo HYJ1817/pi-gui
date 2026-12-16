@@ -14,6 +14,7 @@ import { createProjectConfig, THINKING_LEVELS } from './project-config.js';
 import { createProcessBridge } from './process-bridge.js';
 import { createPiActivity } from './pi-activity.js';
 import { createModelGeneration } from './model-generation.js';
+import { currentLinuxHistory, resolveLinuxRuntimeHistory } from './runtime-history-source.js';
 import { createSessions } from './sessions.js';
 import { nativeHistoryLines, readSessionTextAsync } from './session-history.js';
 import { sanitizeModelEvent } from './provider-auth-sdk.js';
@@ -510,7 +511,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   let taskSelectionReady = !restricted, taskSelectionWitness = null, taskSelectionRevision = 0;
   /* 迟到确认编辑 prompt 时恢复 toolGuard 的命令守卫：绑定发送时的 stopSeq/bridge，
    * 一旦中途触发过 Stop 或本轮已 settled / bridge 非 ready，立即作废，绝不解开 Stop 暂停。 */
-  let lateEditAcceptGuard = null;
+  let lateEditAcceptGuard = null, pendingEditAcceptance = null;
   const ownerSnapshot = () => ({ ...(context.getOwner?.() || context.owner || {}) });
   const sameOwner = (a, b) => Object.keys(a).length === Object.keys(b).length
     && Object.entries(a).every(([key, value]) => b[key] === value);
@@ -520,9 +521,12 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       sessionEpoch:rpc.providerSessionEpoch()};
   }
   function guardCurrent(witness, changing = false) {
+    return guardOwnerMatches(witness, changing) && !rpc.getState().stop?.pending;
+  }
+  function guardOwnerMatches(witness, changing = false) {
     if (!witness || disposed || !context.isCurrent() || witness.cwd !== context.cwd) return false;
     const state = rpc.getState(), owner = context.getOwner();
-    return ['starting','ready'].includes(state.state) && state.piRunning && !state.stop?.pending && rpc.providerSessionChanging() === changing
+    return ['starting','ready'].includes(state.state) && state.piRunning && rpc.providerSessionChanging() === changing
       && state.bridgeInstance === witness.bridgeInstance && state.bridgeRun === witness.bridgeRun && state.pid === witness.pid && rpc.providerSessionEpoch() === witness.sessionEpoch
       && (owner.sessionId === null || owner.sessionId === witness.sessionId)
       && Object.entries(witness.owner).every(([key,value]) => key === 'sessionId' && value === null
@@ -547,6 +551,8 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     canRevalidate:(previous,witness) => guardAdvance(previous,witness) && guardCurrent(witness),onEvent:emit,audit:restricted ? null : candidateAudit,
     resolveCoordination:restrictedPolicy || nativeParentPolicy ? resolveToolCoordination : null,
     requireToolApproval:restricted ? () => false : requireToolApproval,
+    getPendingEditAcceptance: () => pendingEditAcceptance?.promise,
+    isStoppingEdit: witness => rpc.getState().stop?.pending && guardOwnerMatches(witness),
     ...(restrictedPolicy ? { toolPolicy: restrictedPolicy.toolPolicy, bindToolPolicy: restrictedPolicy.bindToolPolicy }
       : nativeParentPolicy ? {toolPolicy:nativeParentPolicy,bindToolPolicy} : {})}) : null;
   const nativeParent = !restricted && typeof createSubagentParent === 'function' ? createSubagentParent({
@@ -596,16 +602,28 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   let verifiedBaseline = null;
   let spawnedLaunchKey = null;
   let verifiedLaunchKey = null;
-  const resumeCurrent = async file => (await readSessionTextAsync(file, { expected: context, maxBytes: 0 })).ok;
+  const linuxProject = process.platform === 'linux' && !restricted && context.workspace?.workspaceId?.startsWith('project-');
+  let resumeIdentity = context.sessionIdentity;
+  const resolveNative = async (sessionId, file, requireComplete = false) => {
+    if (!linuxProject) return sessions.resolveByUuidAsync(sessionId, context.cwd, { requireComplete });
+    const bound = sessionId === context.sessionId;
+    return resolveLinuxRuntimeHistory({ root: sessionDir || sessions.artifactSessionRoots()[0], cwd: context.cwd, sessionId,
+      file: file || (bound && (context.sessionLocator || resumeFile)) || null, sessionIdentity: bound ? resumeIdentity : null });
+  };
+  const resumeCurrent = async file => (await readSessionTextAsync(file, {
+    expected: { ...context, sessionIdentity: resumeIdentity }, maxBytes: 0,
+  })).ok;
   if (context.sessionId) {
     try {
-      const target = await sessions.resolveByUuidAsync(context.sessionId);
+      const target = await resolveNative(context.sessionId, context.sessionLocator);
+      if (linuxProject && target) resumeIdentity = target.sessionIdentity;
       if (!target && context.unflushedBranch && !context.sessionLocator && !context.sessionIdentity
         && context.workspace?.workspaceId?.startsWith('project-')
         && /^[a-f\d-]{36}$/i.test(context.sessionId)) {
         unflushedSessionId = context.sessionId;
       } else {
         if (!target || !await resumeCurrent(target.file) || !context.isCurrent()
+          || linuxProject && !currentLinuxHistory(target.file, target.sessionIdentity)
           || (context.sessionLocator && fs.realpathSync(target.file) !== context.sessionLocator)) throw fail('session_unavailable');
         resumeFile = target.file;
       }
@@ -700,6 +718,8 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       }
       if (event.type === 'agent_settled' || event.type === 'stop_state' || event.type === 'bridge_status' && event.state !== 'ready') {
         lateEditAcceptGuard = null;
+        pendingEditAcceptance?.resolve(false);
+        pendingEditAcceptance = null;
       }
       if (event.type === 'agent_settled' || event.type === 'bridge_status' && event.state !== 'ready') approvals.clear();
       if (event.type === 'bridge_status') {
@@ -892,7 +912,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       if (resumeFile) {
         if (!context.isCurrent() || !await resumeCurrent(resumeFile) || !context.isCurrent()) throw fail('session_unavailable');
         preSpawnBaseline = await captureNativeSessionBaseline(resumeFile, {
-          sessionId: context.sessionId, cwd: context.cwd, sessionIdentity: context.sessionIdentity,
+          sessionId: context.sessionId, cwd: context.cwd, sessionIdentity: resumeIdentity,
         });
         if (!context.isCurrent()) { preSpawnBaseline = null; throw fail('session_unavailable'); }
         return rpc.restart({ sessionPath: resumeFile });
@@ -948,6 +968,11 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       return rpc.request({ type: 'get_entries', since }, { timeoutMs: 3000, strict: true, maxResponseBytes });
     },
     confirmCompactionStop: rpc.confirmCompactionStop, retireCompaction: rpc.retireCompaction,
+    prepareShutdown(active) {
+      runtime.setShuttingDown(true);
+      return rpc.prepareShutdown(active || Boolean(activity.busy()) || rpc.updateBusy());
+    },
+    lostRunner: rpc.lostRunner,
     getState: rpc.getState, request: async (cmd, options) => {
       if (disposed || !context.isCurrent()) throw fail('stale_runtime');
       if (cmd?.type === 'abort') return parentStop(cmd);
@@ -1086,26 +1111,36 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       /* 重发 prompt 在真实 Pi 1.8 里会执行 auth 校验与 before_agent_start 钩子，
        * 给足 30s 超时（与 collab 生成一致），避免正常冷认证误超时进入 acceptance_unknown。 */
       const timeoutMs = !nav && wire?.type === 'prompt' ? 30000 : undefined;
-      const result = await rpc.request(wire, timeoutMs ? { timeoutMs } : undefined);
-      if (disposed || !context.isCurrent()) return { ok: false, code: 'stale_runtime', unknown: true };
-      if (result === null) return { ok: false, code: 'pi_timeout', unknown: true };
-      if (Object.hasOwn(result, '__error')) {
-        if (lateEditAcceptGuard?.requestId === executionEdit?.requestId) lateEditAcceptGuard = null;
-        return { ok: false, code: result.__code || 'pi_request_failed', unknown: false };
-      }
-      if (!nav && wire?.type === 'prompt' && result.disposition === 'started') {
-        if (lateEditAcceptGuard?.requestId === executionEdit?.requestId) lateEditAcceptGuard = null;
-        const submission = executionSubmission({ ...wire, id: executionEdit?.requestId }, executionEdit?.targetEntryId);
-        if (submission) emit({ ...submission, bridgeRun: rpc.getState().bridgeRun });
-        generation.noteCommandAccepted(wire);
-        activity.noteCommandAccepted(wire);
-        if (!rpc.getState().stop?.pending) {
-          try { admissionGuard?.(); toolGuard?.resume(); } catch { /* Stop occurred during prompt reply */ }
+      const ack = timeoutMs && guardProof ? Promise.withResolvers() : null;
+      if (ack) pendingEditAcceptance = ack;
+      try {
+        const result = await rpc.request(wire, timeoutMs ? { timeoutMs } : undefined);
+        if (disposed || !context.isCurrent()) return { ok: false, code: 'stale_runtime', unknown: true };
+        if (result === null) return { ok: false, code: 'pi_timeout', unknown: true };
+        if (Object.hasOwn(result, '__error')) {
+          if (lateEditAcceptGuard?.requestId === executionEdit?.requestId) lateEditAcceptGuard = null;
+          return { ok: false, code: result.__code || 'pi_request_failed', unknown: false };
         }
+        if (!nav && wire?.type === 'prompt' && result.disposition === 'started') {
+          if (lateEditAcceptGuard?.requestId === executionEdit?.requestId) lateEditAcceptGuard = null;
+          const submission = executionSubmission({ ...wire, id: executionEdit?.requestId }, executionEdit?.targetEntryId);
+          if (submission) emit({ ...submission, bridgeRun: rpc.getState().bridgeRun });
+          generation.noteCommandAccepted(wire);
+          activity.noteCommandAccepted(wire);
+          if (!rpc.getState().stop?.pending && (!ack || pendingEditAcceptance === ack)) {
+            try {
+              admissionGuard?.();
+              if ((!guardProof || guardProof()) && toolGuard?.resume()) ack?.resolve(true);
+            } catch { /* Stop occurred during prompt reply */ }
+          }
+        }
+        return { ok: true, data: result };
+      } finally {
+        if (pendingEditAcceptance === ack) pendingEditAcceptance = null;
+        ack?.resolve(false);
       }
-      return { ok: true, data: result };
     },
-    async sessionLocator(state, { requireExisting = false } = {}) {
+    async sessionLocator(state, { requireExisting = false, onIdentity = null } = {}) {
       // Registry intentionally revokes ordinary commands while it owns a native
       // branch. Locate that branch under its own proof, without allowing a
       // normal lookup already waiting on I/O to acquire branch authority.
@@ -1116,9 +1151,16 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
         && Object.entries(expectedOwner).every(([key, value]) => (context.getOwner?.() || context.owner)?.[key] === value);
       if (!current()) return null;
       const { sessionId, sessionFile } = state;
-      const target = await sessions.resolveByUuidAsync(sessionId, context.cwd, { requireComplete: true });
+      const target = await resolveNative(sessionId, sessionFile, true);
       if (!current()) return null;
-      const file = target && (!sessionFile || path.resolve(target.file) === path.resolve(sessionFile)) ? fs.realpathSync(target.file) : null;
+      let file = null;
+      if (target && (!sessionFile || path.resolve(target.file) === path.resolve(sessionFile))) {
+        if (linuxProject) {
+          if (!currentLinuxHistory(target.file, target.sessionIdentity)) throw fail('session_unavailable');
+          onIdentity?.(target.sessionIdentity);
+          file = target.file;
+        } else file = fs.realpathSync(target.file);
+      }
       // Normal binding can precede Pi's first flush. Explicit restart cannot
       // abandon the current child if the next launch would require a file.
       if (requireExisting && !file) throw fail('session_unavailable');

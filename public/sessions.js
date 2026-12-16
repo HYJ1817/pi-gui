@@ -43,7 +43,7 @@ import { afterSessionSwitch } from './rpc.js';
 import { S, ownsWorkspace } from './state.js';
 import { setTitleText } from './shell.js';
 import { isNewSessionEntry, projectSessionTitle, sessionDisplayTitle } from './session-title.js';
-import { fmtTime, samePath } from './util.js';
+import { fmtTime, sameProjectPath as samePath } from './util.js';
 import { feedbackContext, toast } from './ui/toast.js';
 import { confirmModal } from './ui/modal.js';
 import { openActionMenu, MENU_ICONS } from './ui/action-menu.js';
@@ -53,7 +53,7 @@ import { clearSessionPlans, refreshSessionPlans } from './session-plans.js';
 import { projectExpanded, setProjectExpanded, paintProjectDisclosure } from './sidebar-expansion.js';
 import { showChat } from './ui/workspace-surface.js';
 import { runtimeSubmissionPending, runtimeStore, onRuntimeChange } from './runtime-state.js';
-import { extractStableLocator, pendingProjectDraftSend, restoreRuntimeDraft, runtimeDraftKey } from './runtime-draft.js';
+import { extractStableLocator, interruptedRuns, pendingProjectDraftSend, restoreRuntimeDraft, runtimeDraftKey } from './runtime-draft.js';
 import {
   generateAiTitle,
   isTitleGenerating,
@@ -269,7 +269,7 @@ setAfterHistoryRendered(sessionId => {
  * 这里把已经渲染出来的那份数据（`dataRef`）只读地暴露出去，命令拿到的就是
  * 用户此刻在侧栏看到的那几条。 */
 function currentProjectRows() {
-  return projectSessionRows(dataRef?.sessions, currentProject.path, currentProject.worktreeProjectId);
+  return projectSessionRows(dataRef?.sessions, currentProject.path, currentProject.worktreeProjectId, dataRef?.runtimeHistory);
 }
 export function knownSessions() {
   return currentProjectRows().map((s) => ({
@@ -808,10 +808,12 @@ function rowsWithoutHistory(area, sessions, project, redraw, render) {
 export function belongsToWithoutHistory(record) {
   return record?.item?.unstartedProjectSession === true && !record.owner && !record.draft?.trim()
     && record.item.titleRevision === 0 && record.item.hasHistory !== true
+    && !interruptedRuns(record, runtimeStore.backendInstance())
     && pendingProjectDraftSend(record.item) !== record.item.conversationId && !restoreRuntimeDraft(runtimeDraftKey(extractStableLocator(record.item, null))).trim();
 }
 
-export function projectSessionRows(sessions, project, worktreeProjectId = null) {
+export function projectSessionRows(sessions, project, worktreeProjectId = null, runtimeHistory = []) {
+  const verified = new Map(runtimeHistory.map(row => [row.conversationId, row.nativeSessionId]));
   const managed = runtimeStore.values().filter(({ item }) => item.kind === 'project'
     ? samePath(item.workspace?.cwd, project)
     : item.kind === 'worktree' && (worktreeProjectId ? item.workspace?.projectId === worktreeProjectId : samePath(item.workspace?.cwd, project)));
@@ -843,7 +845,8 @@ export function projectSessionRows(sessions, project, worktreeProjectId = null) 
     // stays with that listing. Keep unsaved and active records visible immediately.
     if (listed.has(item.nativeSessionId)) continue;
     const selected = item.conversationId === selectedConversation;
-    if (record.owner || !item.hasHistory || item.kind === 'worktree' || selected) rows.push(projectRow(record, null));
+    const recovered = item.nativeSessionId && verified.get(item.conversationId) === item.nativeSessionId;
+    if (record.owner || !item.hasHistory || item.kind === 'worktree' || selected || recovered) rows.push(projectRow(record, null));
   }
   return rows.sort((a, b) => (Date.parse(b.createdAt) || b.updatedAt || 0) - (Date.parse(a.createdAt) || a.updatedAt || 0));
 }
@@ -905,14 +908,14 @@ function reconcileRows(area, rows) {
   }
 }
 
-export function renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh = null, { animate = false, nativeUnavailable = false } = {}) {
+export function renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh = null, { animate = false, nativeUnavailable = false, runtimeHistory = [] } = {}) {
   return listMotion(area).update(() => {
-    const sessionsForProject = projectSessionRows(sessions, project, worktreeProjectId).filter(session => !session.archived);
+    const sessionsForProject = projectSessionRows(sessions, project, worktreeProjectId, runtimeHistory).filter(session => !session.archived);
     const existingRows = new Map([...area.children].map(row => [row.dataset.rowKey, row]));
     const render = session => cachedRow(area, existingRows, session, pick, project, refresh);
     const rows = sessionsForProject.filter(session => !session.withoutHistory).map(render);
     rows.push(...rowsWithoutHistory(area, sessionsForProject.filter(session => session.withoutHistory), project,
-      () => renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh, { nativeUnavailable }), render));
+      () => renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh, { nativeUnavailable, runtimeHistory }), render));
     reconcileRows(area, rows.length ? rows : [el('div', 'pj-sess-hint', nativeUnavailable ? nativeHistoryWarning() : '还没有会话')]);
   }, { animate, animateExits: animate });
 }

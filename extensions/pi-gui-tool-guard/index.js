@@ -32,7 +32,7 @@ export function toolTransport(connection, action, body, {signal,timeoutMs = acti
         try {
           const value = JSON.parse(Buffer.concat(chunks));
           if (res.statusCode !== 200 || value.ok !== true) {
-            const code = ['stale_runtime','tool_guard_initializing','invalid_request','tool_wait_cancelled','unauthorized','tool_policy_denied','tool_lease_upgrade','tool_approval_required'].includes(value.code) ? value.code : 'tool_guard_unavailable';
+            const code = ['stale_runtime','tool_edit_interrupted','tool_guard_initializing','invalid_request','tool_wait_cancelled','unauthorized','tool_policy_denied','tool_lease_upgrade','tool_approval_required'].includes(value.code) ? value.code : 'tool_guard_unavailable';
             finish(failure(code)); return;
           }
           finish(null,value);
@@ -93,6 +93,9 @@ export function installToolGuard(pi, connection) {
             s.verified = true; return result.approvalRequired === true;
           } catch (error) {
             if (!valid(s,ctx)) throw failure('stale_runtime');
+            // Do not turn a cancelled edit into a permanent /fault, or
+            // automatically retry its tool in a subsequently resumed turn.
+            if (s.verified && error?.code === 'tool_edit_interrupted') throw error;
             if (['stale_runtime','invalid_request','unauthorized','tool_wait_cancelled'].includes(error?.code)) {
               await markFailed(s); throw failure(error.code);
             }
@@ -116,7 +119,13 @@ export function installToolGuard(pi, connection) {
   });
   pi.on('session_shutdown',() => { state?.controller.abort(); });
   pi.on('tool_call',async(event,ctx) => {
-    const { state:s, approvalRequired } = await hello(ctx); check(s,ctx);
+    let proof;
+    try { proof = await hello(ctx); }
+    catch (error) {
+      if (error?.code === 'tool_edit_interrupted') return {block:true,reason:'Edit confirmation interrupted. This tool did not run.'};
+      throw error;
+    }
+    const { state:s, approvalRequired } = proof; check(s,ctx);
     if (ctx.signal?.aborted) throw failure('tool_wait_cancelled');
     if (leases.has(event.toolCallId)) throw failure('invalid_request');
     const snapshot = () => {

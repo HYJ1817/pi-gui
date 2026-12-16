@@ -8,6 +8,61 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
  sessionTitle:{resolve:(record,options)=>{titleCalls.push({name:record.sessionName||'',confirmed:options?.nativeConfirmed===true,source:record.nameSource});return {title:record.sessionName||'并行会话',source:'manual',revision:0};}},
  factory:async(context,emit)=>{let disposed=false;const child={context,emit,commands:[],start(){emit({type:'bridge_status',state:'ready',bridgeRun:1});},request:async()=>({sessionId:context.sessionId||'native-new',sessionName:nativeNameForGetState}),getState:()=>({state:'ready'}),send(cmd){child.commands.push(cmd);},abortAndWait:async()=>({ok:true}),dispose:async()=>{disposed=true;},cleanupConfirmed:()=>disposed};children.push(child);return child;}});
  try{
+  if (process.platform === 'linux') await check('D4-1: recover a late native flush only inside the exact project and identity', async () => {
+    const { resolveLinuxRuntimeHistory } = await import('../server/runtime-history-source.js');
+    const root = path.join(world, 'sessions'), bucket = path.join(root, 'pi-bucket');
+    const sessionId = require('node:crypto').randomUUID();
+    const file = path.join(bucket, '2026-12-16_' + sessionId + '.jsonl');
+    const payload = (cwd = world, id = sessionId) => JSON.stringify({ type: 'session', version: 3, id, cwd }) + '\n';
+    const read = (extra = {}) => resolveLinuxRuntimeHistory({ root, sessionId, cwd: world, ...extra });
+    fs.mkdirSync(bucket, { recursive: true });
+    assert.equal(await read(), null, 'no fake history before a flush');
+    fs.writeFileSync(file, payload());
+    const bound = await read();
+    assert.equal(bound.file, file);
+    assert.equal(bound.sessionIdentity.ino, fs.statSync(file).ino);
+    const { createSessions } = await import('../server/sessions.js');
+    const dataDir = path.join(world, 'data');
+    const target = { cwd: world, sessionId, sessionLocator: file, sessionIdentity: bound.sessionIdentity, conversationId: 'first' };
+    const listing = createSessions({ runtime: { getCurrentCwd: () => null }, dataDir,
+      env: { PI_CODING_AGENT_DIR: world }, getProjects: () => [{ path: world }],
+      runtimeHistoryTargets: () => [target, { ...target, conversationId: 'peer', cwd: world.toUpperCase() }] });
+    const listed = () => listing.list(world);
+    const visible = await listed();
+    assert.deepEqual(visible.runtimeHistory, [{ conversationId: 'first', nativeSessionId: sessionId }]);
+    assert.equal(visible.nativeHistoryIssue, 'secure_files_unsupported');
+    assert.deepEqual(visible.sessions, [], 'never a Classic or mutable history row');
+    assert.equal(JSON.stringify(visible).includes(file), false);
+    const flags = path.join(dataDir, 'session-flags.json');
+    fs.writeFileSync(flags, JSON.stringify({ archived: [sessionId] }));
+    assert.deepEqual((await listed()).runtimeHistory, []);
+    fs.writeFileSync(flags, '{');
+    assert.deepEqual((await listed()).runtimeHistory, []);
+    fs.unlinkSync(flags);
+    assert.equal(await read({ file: path.join(world, 'outside.jsonl') }), null);
+    assert.equal(await read({ sessionIdentity: { ...bound.sessionIdentity, ino: -1 }, file }), null);
+    fs.writeFileSync(file, payload(path.join(world, 'peer')));
+    assert.equal(await read(), null);
+    fs.writeFileSync(file, payload(world, require('node:crypto').randomUUID()));
+    assert.equal(await read(), null);
+    fs.writeFileSync(file, payload());
+    const other = path.join(root, path.basename(file));
+    fs.copyFileSync(file, other);
+    await assert.rejects(read, { code: 'session_lookup_unconfirmed' });
+    fs.unlinkSync(other);
+    fs.renameSync(file, other);
+    fs.symlinkSync(other, file);
+    assert.deepEqual((await listed()).runtimeHistory, []);
+    assert.equal(await read({ file }), null);
+    fs.unlinkSync(file);
+    fs.linkSync(other, file);
+    assert.equal(await read({ file }), null);
+    fs.unlinkSync(file);
+    fs.renameSync(other, file);
+    fs.renameSync(bucket, path.join(world, 'external'));
+    fs.symlinkSync(path.join(world, 'external'), bucket, 'dir');
+    assert.equal(await read({ file }), null);
+  });
   assert.equal(typeof registry.openProjectSession,'function','ordinary sessions require owner-scoped runtime binding');
   const a=await registry.openProjectSession({workspace,sessionId:'native-A',sessionLocator:null,sessionName:'A'});await tick();
   const b=await registry.openProjectSession({workspace,sessionId:'native-B',sessionLocator:null,sessionName:'B'});await tick();
@@ -432,6 +487,40 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     assert.equal(items.every(item=>item.provisional===false),true);
    });
   }finally{await drafts.dispose();}
+  await check('authenticated runner exit keeps old writers fenced until cleanup and enables explicit history resume',async()=>{
+    const {assertSharedSessionTools}=await import('../server/ordinary-sessions.js');
+    const disposed=Promise.withResolvers(), launched=[], sent=[];
+    const guard=createRuntimeRegistry({dataDir:path.join(world,'runner-exit'),validateWorkspace:async()=>{},
+      sharedAdmission:assertSharedSessionTools,factory:async(context,emit)=>{
+        let state={state:'ready',piRunning:true,bridgeRun:1},clean=false;
+        const index=launched.length;
+        const child={start:()=>emit({type:'bridge_status',...state}),getState:()=>state,
+          request:async()=>({sessionId:context.sessionId}),send:cmd=>sent.push(cmd.message),
+          lostRunner:run=>state.state==='exited'&&!state.piRunning&&state.bridgeRun===run,
+          exit:()=>{state={state:'exited',piRunning:false,bridgeRun:1};emit({type:'bridge_status',...state});},
+          assertToolGuardReady:async()=>()=>context.isCurrent()&&state.piRunning,
+          async dispose(){if(!index)await disposed.promise;clean=true;},cleanupConfirmed:()=>clean};
+        launched.push(child);return child;
+      }});
+    try {
+      const lost=await guard.openProjectSession({workspace,sessionId:'lost-native'});await tick();
+      const old=guard.getOwner(lost.conversationId);
+      await guard.command(old,{type:'prompt',message:'only-once'});
+      launched[0].exit();await tick();
+      assert.equal(guard.inUse(workspace.root),true);
+      assert.equal(guard.snapshot().items[0].cleanupState,'cleaning');
+      assert.equal(launched.length,1);
+      disposed.resolve();await tick();
+      assert.equal(guard.getOwner(lost.conversationId),null);
+      assert.equal(guard.inUse(workspace.root),false);
+      await guard.resume(lost.conversationId);await tick();
+      const fresh=guard.getOwner(lost.conversationId);
+      assert.notEqual(fresh.runtimeId,old.runtimeId);assert.equal(fresh.sessionId,old.sessionId);
+      await assert.rejects(()=>guard.command(old,{type:'prompt',message:'late'}),{code:'stale_runtime'});
+      await guard.command(fresh,{type:'prompt',message:'new-turn'});
+      assert.deepEqual(sent,['only-once','new-turn']);
+    } finally { disposed.resolve();await guard.dispose(); }
+  });
   await check('ten parallel ordinary sessions launch and execute without any concurrency cap', async () => {
     const capRoot = path.join(world, 'cap-ten'); fs.mkdirSync(capRoot);
     const capWs = { ...workspace, projectId: 'cap-project', workspaceId: 'project-cap-project', cwd: capRoot, root: capRoot };

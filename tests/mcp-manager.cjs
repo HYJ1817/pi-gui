@@ -214,7 +214,7 @@ function res() {
       mcpNative: {
         reset() {},
         refresh: async () => ({
-          ok: true, at: '2026-01-01T00:00:00.000Z',
+          ok: true, at: '2026-01-01T00:00:00.000Z', exitCode: 17, stderr: 'PRIVATE_STDERR',
           servers: [
             { name: 'down', scope: 'global', state: 'failed', error: 'crash' },
             { name: 'off', scope: 'project', state: 'disabled' },
@@ -226,6 +226,8 @@ function res() {
     const down = await states._internals.testConnection({ name: 'down' });
     assert.equal(down.connected, false);
     assert.equal(down.code, 'connect-failed');
+    assert.equal(down.listExitCode, 17);
+    assert.doesNotMatch(JSON.stringify(down), /PRIVATE_STDERR/);
     const off = await states._internals.testConnection({ name: 'off', scope: 'project' });
     assert.equal(off.connected, false);
     assert.equal(off.code, 'state-disabled');
@@ -233,6 +235,16 @@ function res() {
     assert.equal(weird.connected, null, '未知状态不能当成连接失败');
     assert.equal(weird.loaded, null);
     assert.equal(weird.code, 'state-starting-up');
+  });
+  await checkAsync('B·列表命令失败只带可信整数退出码，不暴露 stderr 或伪造单服务失败', async () => {
+    for (const exitCode of [2, 'PRIVATE', 3.5]) {
+      const mgr = createMcpManager({ runtime: { getCurrentCwd: () => CWD }, configStore, market, importer,
+        mcpNative: { refresh: async () => ({ ok: false, code: 'pi-error', exitCode, stderr: 'PRIVATE_STDERR' }) } });
+      const result = await mgr._internals.testConnection({ name: 'memory', scope: 'user' });
+      assert.equal(result.connected, null);
+      assert.equal(result.listExitCode, exitCode === 2 ? 2 : null);
+      assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+    }
   });
   await checkAsync('B·refresh 抛错 → connected=null（不是 false）', async () => {
     const bad = createMcpManager({

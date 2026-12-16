@@ -160,6 +160,56 @@ const item = id => ({ conversationId: ids[id] || id, kind: 'project', title: 'Ti
       assert.ok(!w.el.uQuota.textContent.includes('876.54'), 'sidebar does not borrow Classic quota');
       find('关闭').click();
     });
+    await check('Runtime refreshes authoritative context on settlement and successful reconnect; stale or failed reads are not current', async () => {
+      select('A'); await tick();
+      const fetch = w.fetch;
+      let stats, reads = 0;
+      const settle = () => w.observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'),
+        eventSequence: w.runtimeStore.get(ids.A).cursor + 1, event: { type: 'agent_settled' } });
+      w.fetch = async (url, opts) => {
+        if (url === '/api/runtime-sessions' && opts?.body && JSON.parse(opts.body).command?.type === 'get_session_stats') {
+          reads++;
+          return stats;
+        }
+        return fetch(url, opts);
+      };
+      const sample = tokens => json({ ok: true, data: { sessionId: 'native-A', contextUsage: { tokens, contextWindow: 100000 } } });
+      try {
+        stats = sample(7000);
+        settle(); await tick();
+        assert.equal(w.el.uPct.textContent, '7%');
+        const late = Promise.withResolvers();
+        stats = late.promise; settle(); await tick();
+        stats = json({ ok: false, network: true });
+        settle(); await tick();
+        assert.equal(w.el.uPct.textContent, '—');
+        assert.match(w.el.uNote.textContent, /读取失败/);
+        assert.equal(w.el.uTok.textContent, '—');
+        stats = sample(31000);
+        w.setRuntimeTransport({ online: false, recovering: true }); await tick();
+        assert.equal(reads, 3);
+        w.setRuntimeTransport({ online: true, recovering: false }); await tick();
+        assert.equal(reads, 4);
+        assert.equal(w.el.uPct.textContent, '31%');
+        late.resolve(json({ ok: false })); await tick();
+        assert.equal(w.el.uPct.textContent, '31%', 'late failed read cannot clear a newer result');
+        for (const sessionId of [undefined, 'native-B']) {
+          stats = json({ ok: true, data: { sessionId, contextUsage: { tokens: 91000, contextWindow: 100000 }, cost: 909 } });
+          settle(); await tick();
+          assert.equal(w.el.uPct.textContent, '—', 'unverified stats must neither replace nor preserve the previous percentage');
+          assert.equal(w.el.uCost.textContent, '—');
+          assert.match(w.el.uNote.textContent, /读取失败/);
+          stats = sample(31000); settle(); await tick();
+          assert.equal(w.el.uPct.textContent, '31%');
+        }
+        const foreign = Promise.withResolvers();
+        stats = foreign.promise; settle(); await tick();
+        w.fetch = fetch;
+        select('B'); await tick();
+        foreign.resolve(json({ ok: false })); await tick();
+        assert.match(w.el.uTok.textContent, /104.*105/, 'late A failure cannot clear B');
+      } finally { w.fetch = fetch; }
+    });
     await check('command and sidebar restart share one lifecycle flight in both directions', async () => {
       select('A'); await tick(); deferRestarts = true;
       const restart = w.registeredCommands().find(command => command.id === 'session.restart');
@@ -202,6 +252,79 @@ const item = id => ({ conversationId: ids[id] || id, kind: 'project', title: 'Ti
       assert.ok(plannerCalls.every(call => !call.headers?.['X-Pi-Gui-Planner-Conversation']),
         'classic planner must never carry a runtime conversation scope');
       w.S.cwd = ''; w.S.hasProject = false; w.showChat(); await tick();
+    });
+    await check('Planner restores listed selections per workspace and blocks only incomplete task placeholders', async () => {
+      const fetch = w.fetch, panel = d.getElementById('workSurface');
+      const field = selector => panel.querySelector(selector);
+      const selected = () => field('.planner-title')?.value;
+      const task = { id: 'task-1', title: '第一个任务', description: '　 ', status: 'ready', attempt: 0,
+        agent: 'auto', workingDirectory: '.', dependsOn: [], attempts: [] };
+      const plan = id => ({ id, title: id, status: 'ready', tasks: [{ ...task }] });
+      const a = plan('plan-a'), b = plan('plan-b');
+      const plans = [a, b], requests = [];
+      const open = async (focus = {}) => { w.openPlanner({ conversationId: ids.A, ...focus }); await tick(); };
+      const click = selector => field(selector).click();
+      const edit = (selector, value) => {
+        const input = field(selector);
+        input.value = value;
+        input.dispatchEvent(new w.Event('input', { bubbles: true }));
+      };
+      w.fetch = async (url, opts = {}) => {
+        if (!String(url).startsWith('/api/plans') || String(url).includes('/relations')) return fetch(url, opts);
+        const [, , , id, action] = String(url).split('/');
+        const method = opts.method || 'GET';
+        requests.push({ method, id, action, scope: opts.headers?.['X-Pi-Gui-Planner-Conversation'] });
+        const found = plans.find(entry => entry.id === id);
+        if (method === 'PUT') Object.assign(found, JSON.parse(opts.body));
+        return json(structuredClone(id ? { ok: true, plan: found } : { ok: true, plans }));
+      };
+      try {
+        await open();
+        click('.planner-list .ext-item:last-child'); await tick();
+        assert.equal(selected(), b.title);
+        edit('.planner-title', 'not saved');
+        await open({ conversationId: ids.B });
+        assert.equal(selected(), b.title, 'same workspace, fresh server detail');
+        assert.equal(requests.at(-1).scope, ids.B);
+        await open({ planId: a.id });
+        assert.equal(selected(), a.title, 'explicit focus wins');
+        assert.ok(requests.every(r => r.method === 'GET'));
+        const other = item('33333333-3333-4333-8333-333333333333');
+        other.workspace.workspaceEpoch = other.owner.workspaceEpoch = 'epoch-2';
+        w.seedRuntimeSnapshot({ backendInstance: 'app-fixture', items: [...items, other] });
+        requests.length = 0;
+        await open({ conversationId: other.conversationId });
+        assert.equal(selected(), undefined);
+        assert.ok(!requests.some(r => r.id), 'different workspace cannot consume prior selection');
+        plans.shift();
+        await open();
+        assert.equal(selected(), undefined);
+        assert.ok(!requests.some(r => r.id), 'missing plan is not fetched');
+        assert.ok(requests.every(r => r.method === 'GET'));
+
+        await open({ planId: b.id });
+        requests.length = 0;
+        const start = '.planner-detail .ext-acts button';
+        for (const selector of [start, '.planner-next button']) {
+          click(selector); await tick();
+          assert.equal(d.activeElement, field('.planner-task-desc'));
+          assert.match(field('.planner-instruction').textContent, /任务描述/);
+          assert.ok(requests.every(r => r.method === 'GET'));
+        }
+        edit('.planner-task-title', '检查示例数据');
+        assert.equal(field('.planner-instruction'), null);
+        click('.planner-detail .ext-acts button:nth-child(2)'); await tick();
+        click('.planner-detail > .btn.ghost'); await tick();
+        click(start); await tick();
+        assert.equal(d.activeElement, panel.querySelectorAll('.planner-task-desc')[1], 'new placeholder');
+        assert.ok(!requests.some(r => r.action === 'start'));
+        click('.planner-detail .ext-acts button:nth-child(2)'); await tick();
+        assert.equal(b.tasks.length, 2, 'draft can still be saved');
+        edit('.planner-task:last-child .planner-task-desc', '整理示例');
+        click('.planner-detail .ext-acts button:nth-child(2)'); await tick();
+        click(start); await tick();
+        assert.equal(requests.filter(r => r.action === 'start' && r.method === 'POST').length, 1, 'title or description is sufficient');
+      } finally { w.fetch = fetch; w.showChat(); }
     });
     await check('planner opened from runtime keeps its scope while the surface is open', async () => {
       select('A'); await tick();

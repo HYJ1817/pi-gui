@@ -74,6 +74,7 @@ function safeBasename(p) {
  */
 export function createDiagnostics({
   runtime,
+  runtimePiRunning = null,
   rpc,
   agentRegistry,
   mcp,
@@ -141,6 +142,14 @@ export function createDiagnostics({
 
   function readSnapshot() {    const cwd = runtime?.getCurrentCwd?.() || null;
     const bridge = rpc?.getState?.() || {};
+    // 经典桥与独立 Runtime 分别取证。诊断只接收布尔值，不导出会话和项目身份。
+    let runtimeRunning = null;
+    try {
+      const value = runtimePiRunning ? runtimePiRunning() : false;
+      if (typeof value === 'boolean') runtimeRunning = value;
+    } catch { /* 读取失败不是“已停止”。 */ }
+    const running = bridge.piRunning === true || runtimeRunning === true ? true
+      : bridge.piRunning === false && runtimeRunning === false ? false : null;
     const agentsRaw = agentRegistry?.list?.() || [];
     const agents = agentsRaw.map((a) => ({
       id: a.id,
@@ -360,6 +369,8 @@ export function createDiagnostics({
           : null,
       },
       pi: {
+        running,
+        runtimeRunning,
         configuredBin: safeBasename(env.PI_BIN || 'pi'),
         available: piAgent ? piAgent.available : null,
         version: canon ? canon.value ?? null : piAgent?.version || mcpReport.piVersion || null,
@@ -403,7 +414,7 @@ export function createDiagnostics({
         { id: 'data-writable', ok: dataWritable },
         { id: 'project-readable', ok: cwd ? projectReadable : null },
         { id: 'project-writable', ok: cwd ? projectWritable : null },
-        { id: 'pi-running', ok: cwd ? Boolean(bridge.piRunning) : null },
+        { id: 'pi-running', ok: cwd || running === true ? running : null },
       ],
       compatibility: compatBlock(),
       privacy: {

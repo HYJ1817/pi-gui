@@ -1057,6 +1057,111 @@ test('a staged key is committed through apply-staged and closes only on a confir
   assert.equal(JSON.stringify(api.calls.commits).includes('P5_INLINE_KEY_SENTINEL'), false);
 });
 
+test('a credential entered during draft preparation is not lost or silently ignored', async () => {
+  const snapshot = p5Snapshot();
+  const service = plainService(snapshot);
+  const prepared = deferred();
+  const api = dialogApi({ snapshot });
+  const saveDraft = api.saveProviderDraft;
+  api.saveProviderDraft = async request => { await prepared.promise; return saveDraft(request); };
+  const { window, card, dom } = openDialog({ snapshot, api, bridge: fakeCredentialBridge(), service });
+  try {
+    const key = await enterInlineKey(window, card, '');
+    const save = card.querySelector('.pm-dialog-actions .pm-primary');
+    save.click();
+    assert.ok(await waitFor(() => card.getAttribute('aria-busy') === 'true'));
+    key.value = 'SYNTHETIC_KEY_DURING_PREPARE';
+    key.dispatchEvent(new window.Event('input', { bubbles: true }));
+    prepared.resolve();
+    assert.ok(await waitFor(() => card.querySelector('.pm-status-banner')?.textContent.includes('尚未提交')));
+    assert.equal(card.querySelector('[data-provider-api-key]').value, 'SYNTHETIC_KEY_DURING_PREPARE');
+    assert.equal(api.calls.stages.length, 0);
+    assert.equal(api.calls.commits.length, 0);
+    assert.doesNotMatch(JSON.stringify(api.calls.drafts), /SYNTHETIC_KEY_DURING_PREPARE/);
+    assert.equal(save.disabled, false);
+  } finally { dom.window.close(); }
+});
+
+test('credential input and controls pause only until the final commit response', async () => {
+  const snapshot = p5Snapshot();
+  const service = plainService(snapshot);
+  const commit = deferred();
+  const api = dialogApi({ snapshot, commit: () => commit.promise });
+  const { window, card, dom } = openDialog({ snapshot, api, bridge: fakeCredentialBridge(), service });
+  const key = () => card.querySelector('[data-provider-api-key]');
+  try {
+    await stageInlineFromPull(window, card, api);
+    assert.equal(key().disabled, false, 'finished staging permits editing before committing');
+    const save = card.querySelector('.pm-dialog-actions .pm-primary');
+    save.click();
+    assert.ok(await waitFor(() => api.calls.commits.length === 1));
+    assert.equal(key().disabled, true, 'a new input must not be accepted and lost by an earlier successful commit');
+    assert.ok(card.querySelector('.pm-discard-stage').disabled);
+    assert.match(card.querySelector('#pmCredentialNote').textContent, /等待保存结果/);
+    key().value = 'SYNTHETIC_LATE_INPUT';
+    key().dispatchEvent(new window.Event('input', { bubbles: true }));
+    assert.equal(key().value, '');
+    save.click();
+    assert.equal(api.calls.commits.length, 1);
+    commit.resolve({ ok: false, network: true, aborted: true });
+    assert.ok(await waitFor(() => card.querySelector('.pm-status-banner')?.textContent.includes('保存结果待确认')));
+    assert.equal(key().disabled, false);
+    assert.equal(key().value, '');
+    assert.equal(api.calls.stages.length, 1, 'no second staging request is sent');
+    assert.equal(api.calls.commits.length, 1, 'no replacement or timed-out request is resent');
+  } finally { dom.window.close(); }
+});
+
+test('partial save is immediately visible and stays honest while readback stalls', async () => {
+  const snapshot = p5Snapshot();
+  const service = plainService(snapshot);
+  const firstRead = deferred();
+  let reads = 0, timeoutRead, stall = false;
+  const api = dialogApi({ snapshot, commit: async request => ({
+    ok: false, saved: true, serviceId: request.serviceId, credentialSaved: null,
+    credentialState: 'credential-unconfirmed', revision: 'config-rev-2',
+  }) });
+  api.calls.readbackSignals = [];
+  api.fetchProviderManagement = async ({ signal } = {}) => {
+    if (!stall) return clone(snapshot);
+    api.calls.readbackSignals.push(signal);
+    if (++reads === 1) return firstRead.promise;
+    return { ...clone(snapshot), revision: 'config-rev-2' };
+  };
+  const { window, card, saved, dom } = openDialog({ snapshot, api, bridge: fakeCredentialBridge(), service });
+  const timer = window.setTimeout;
+  try {
+    await stageInlineFromPull(window, card, api);
+    stall = true;
+    window.setTimeout = (fn, ms, ...args) => {
+      if (ms === 15000) { timeoutRead = fn; return 0; }
+      return timer(fn, ms, ...args);
+    };
+    const save = card.querySelector('.pm-dialog-actions .pm-primary');
+    const banner = () => card.querySelector('.pm-status-banner')?.textContent || '';
+    save.click();
+    assert.ok(await waitFor(() => reads === 1));
+    assert.match(banner(), /配置已保存，凭据结果待确认/);
+    assert.equal(saved.length, 1, 'configuration success is published without waiting for credential readback');
+    assert.equal(card.hasAttribute('aria-busy'), false, 'a GET is not a pending save');
+    assert.equal(save.disabled, true, 'a second save requires a new readback');
+    assert.equal(api.calls.commits.length, 1);
+    assert.equal(typeof timeoutRead, 'function');
+    timeoutRead(); await tick(20);
+    assert.ok(api.calls.readbackSignals[0]?.aborted);
+    assert.match(banner(), /配置已保存，凭据结果待确认/);
+    assert.ok(findButton(card, '重新读取状态'));
+    findButton(card, '重新读取状态').click();
+    assert.ok(await waitFor(() => banner().includes('凭据结果仍未确认')));
+    assert.equal(save.disabled, false);
+    const afterRetry = banner();
+    firstRead.resolve({ ...clone(snapshot), revision: 'stale-revision' }); await tick();
+    assert.equal(banner(), afterRetry);
+    assert.equal(api.calls.commits.length, 1);
+    assert.equal(saved.length, 1);
+  } finally { window.setTimeout = timer; dom.window.close(); }
+});
+
 test('config saved with an unconfirmed credential keeps the draft, blocks auto retry, and retries as update', async () => {
   const snapshot = p5Snapshot();
   const service = plainService(snapshot);

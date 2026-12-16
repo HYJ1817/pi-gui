@@ -1292,6 +1292,181 @@ test('custom model add rejects duplicates and exposes advanced parameters', asyn
   assert.ok(card.querySelector('[data-model-advanced=custom-model]'));
 });
 
+test('duplicate names retain their identity in the service list, row menu and delete confirmation', async () => {
+  const snapshot = clone(fixture.live.snapshot);
+  snapshot.services = ['relay', 'relay-2', 'relay-3'].map(id => ({
+    ...snapshot.services[0], displayName: '我的服务', serviceId: id, providerId: id,
+  }));
+  const { window, dom, calls } = boot({ snapshot });
+  try {
+    window.openProvidersPanel();
+    await tick(20);
+    const rows = [...window.document.querySelectorAll('.prov.pm-service-row')];
+    assert.equal(rows.length, 3);
+    assert.equal(new Set(rows.map(row => row.textContent)).size, 3);
+    for (const row of rows) {
+      const id = row.dataset.serviceId;
+      assert.ok(row.textContent.includes(id));
+      assert.ok(row.getAttribute('aria-label').includes(id));
+      assert.ok(row.querySelector('.pm-row-more').getAttribute('aria-label').includes(id));
+    }
+    const row = rows.find(r => r.dataset.serviceId === 'relay-3');
+    row.querySelector('.pm-row-more').click();
+    row.querySelector('[data-service-action="删除"]').click(); await tick();
+    assert.match(window.document.getElementById('confirmCard').textContent, /我的服务.*relay-3/);
+    assert.equal(calls.commits.length, 0);
+  } finally { dom.window.close(); }
+});
+
+test('correcting Base URL clears only the resolved error and keeps focus, draft and submission intact', async () => {
+  const { window, snapshot, api, calls, dom } = boot();
+  try {
+    const { card } = openCreate(window, snapshot, api);
+    pick(window, card, 'custom');
+    addCustom(card, 'kept');
+    const input = (field, value) => {
+      field.focus(); field.value = value;
+      field.dispatchEvent(new window.Event('input', { bubbles: true }));
+    };
+    input(card.querySelector('[aria-label="服务名称"]'), '');
+    input(card.querySelector('[data-connection-base-url]'), 'bad');
+    const save = card.querySelector('.pm-dialog-actions .pm-primary');
+    save.click(); await tick();
+    const url = card.querySelector('[data-connection-base-url]');
+    assert.equal(url.getAttribute('aria-invalid'), 'true');
+    input(url, 'https://user:pass@bad.test');
+    assert.equal(url.getAttribute('aria-invalid'), 'true');
+    input(url, 'https://fixed.invalid/v1');
+    assert.equal(window.document.activeElement, url);
+    assert.equal(url.hasAttribute('aria-invalid'), false);
+    assert.equal(url.hasAttribute('aria-describedby'), false);
+    assert.doesNotMatch(card.textContent, /Base URL 必须/);
+    assert.match(card.querySelector('.pm-status-banner').textContent, /1 处.*服务名称/);
+    input(card.querySelector('[aria-label="服务名称"]'), snapshot.services[0].displayName);
+    assert.doesNotMatch(card.textContent, /请先修正配置/);
+    assert.match(card.querySelector('.pm-dialog-subtitle').textContent, /同名/);
+    assert.equal(save.disabled, false);
+    assert.equal(calls.drafts.length, 0);
+    save.click(); await tick(20);
+    assert.equal(calls.drafts[0].draft.connection.baseUrl, 'https://fixed.invalid/v1');
+    assert.equal(calls.drafts[0].draft.displayName, snapshot.services[0].displayName);
+    assert.notEqual(calls.drafts[0].draft.providerId, snapshot.services[0].providerId);
+    assert.deepEqual(calls.drafts[0].draft.selectedModelIds, ['kept']);
+    assert.equal(calls.commits.length, 1);
+  } finally { dom.window.close(); }
+});
+
+test('save reveals and focuses the invalid advanced provider identifier', async () => {
+  const { window, snapshot, api, calls, dom } = boot();
+  try {
+    const { card } = openCreate(window, snapshot, api);
+    pick(window, card, 'deepseek');
+    addCustom(card, 'kept');
+    const invalid = advancedField(card, '.pm-provider-id');
+    invalid.value = 'bad id!';
+    invalid.dispatchEvent(new window.Event('input', { bubbles: true }));
+    backToConfiguration(card);
+    card.querySelector('.pm-dialog-actions .pm-primary').click(); await tick();
+    const control = card.querySelector('.pm-provider-id');
+    assert.equal(control?.getAttribute('aria-invalid'), 'true');
+    assert.equal(window.document.activeElement, control);
+    assert.equal(calls.drafts.length, 0);
+    control.value = 'my-unique-provider';
+    control.dispatchEvent(new window.Event('input', { bubbles: true }));
+    assert.equal(window.document.activeElement, control);
+    assert.equal(control.hasAttribute('aria-invalid'), false);
+    assert.doesNotMatch(card.textContent, /请先修正配置/);
+  } finally { dom.window.close(); }
+});
+
+test('advanced Models URL reports its own error and keeps its hint after correction', async () => {
+  const { window, snapshot, api, calls, dom } = boot();
+  try {
+    const { card } = openCreate(window, snapshot, api);
+    pick(window, card, 'deepseek');
+    addCustom(card, 'kept');
+    const selector = '[data-advanced-field="modelsUrl"]';
+    const invalid = advancedField(card, selector);
+    invalid.value = 'bad';
+    invalid.dispatchEvent(new window.Event('input', { bubbles: true }));
+    backToConfiguration(card);
+    card.querySelector('.pm-dialog-actions .pm-primary').click(); await tick();
+    const url = card.querySelector(selector);
+    assert.equal(url?.getAttribute('aria-invalid'), 'true');
+    assert.equal(window.document.activeElement, url);
+    assert.doesNotMatch(card.textContent, /Base URL 必须/);
+    url.value = 'https://fixed.invalid/models';
+    url.dispatchEvent(new window.Event('input', { bubbles: true }));
+    assert.equal(url.hasAttribute('aria-invalid'), false);
+    assert.match(window.document.getElementById(url.getAttribute('aria-describedby')).textContent, /独立目录地址/);
+    assert.doesNotMatch(card.textContent, /请先修正配置/);
+    assert.equal(calls.drafts.length, 0);
+  } finally { dom.window.close(); }
+});
+
+test('late commit cannot close a draft renamed while waiting for the receipt', async () => {
+  const { window, snapshot, api, dom } = boot();
+  try {
+    let finish;
+    api.commitProviderDraft = () => new Promise(resolve => { finish = resolve; });
+    const { card } = openCreate(window, snapshot, api);
+    pick(window, card, 'deepseek');
+    addCustom(card, 'kept');
+    card.querySelector('.pm-dialog-actions .pm-primary').click(); await tick();
+    const name = card.querySelector('[aria-label="服务名称"]');
+    name.value = 'Newer draft';
+    name.dispatchEvent(new window.Event('input', { bubbles: true }));
+    finish({ ok: true, saved: true, serviceId: 'fixture' }); await tick();
+    assert.equal(card.isConnected, true);
+    assert.equal(name.value, 'Newer draft');
+    assert.match(card.textContent, /保存结果未应用/);
+    assert.equal(card.hasAttribute('aria-busy'), false);
+  } finally { dom.window.close(); }
+});
+
+test('a stalled save releases the UI, marks the commit unconfirmed and never automatically resends', async () => {
+  const { window, snapshot, api, dom } = boot();
+  const nativeTimer = window.setTimeout;
+  let expire, signal, late, writes = 0;
+  try {
+    window.setTimeout = (fn, ms, ...args) => {
+      if (ms === 45000) { expire = fn; return -1; }
+      return nativeTimer(fn, ms, ...args);
+    };
+    window.fetch = (url, options) => {
+      assert.equal(url, '/api/provider-management/commit');
+      writes++;
+      signal = options.signal;
+      // Simulate a transport that delivers an old response despite cancellation.
+      return new Promise(resolve => { late = resolve; });
+    };
+    delete api.commitProviderDraft;
+    const { card } = openCreate(window, snapshot, api);
+    pick(window, card, 'deepseek');
+    addCustom(card, 'kept');
+    const save = card.querySelector('.pm-dialog-actions .pm-primary');
+    save.click(); await tick(20);
+    assert.equal(save.textContent, '保存中…');
+    assert.equal(writes, 1);
+    assert.equal(typeof expire, 'function');
+    expire(); await tick(20);
+    assert.equal(signal.aborted, true);
+    assert.equal(save.textContent, '保存服务');
+    assert.equal(save.disabled, false);
+    assert.equal(card.hasAttribute('aria-busy'), false);
+    assert.match(card.textContent, /保存结果待确认/);
+    const name = card.querySelector('[aria-label="服务名称"]');
+    name.value = 'Still editing';
+    name.dispatchEvent(new window.Event('input', { bubbles: true }));
+    late({ ok: true, json: async () => ({ ok: true, saved: true, serviceId: 'fixture' }) });
+    await tick();
+    assert.equal(card.isConnected, true);
+    assert.equal(name.value, 'Still editing');
+    assert.equal(card.querySelector('[data-chosen-model]').dataset.chosenModel, 'kept');
+    assert.equal(writes, 1);
+  } finally { window.setTimeout = nativeTimer; dom.window.close(); }
+});
+
 test('custom service fields preserve the typed name and endpoint', async () => {
   const { window, snapshot, api } = boot();
   const { card } = openCreate(window, snapshot, api);
@@ -1705,6 +1880,10 @@ test('raw key in the env field is blocked before any write', async () => {
   assert.equal(retry.textContent, '保存服务');
   assert.equal(retry.disabled, false);
   assert.equal(card.hasAttribute('aria-busy'), false);
+  const reference = card.querySelector('.pm-env-input');
+  assert.equal(reference?.getAttribute('aria-invalid'), 'true');
+  assert.equal(window.document.activeElement, reference);
+  backToConfiguration(card);
   assert.equal(card.querySelector('[data-provider-api-key]').value, '');
 });
 

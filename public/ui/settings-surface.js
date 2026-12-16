@@ -194,7 +194,8 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
       let hasMatch = false;
       for (const btn of section.querySelectorAll('button')) {
         const searchable = `${btn.dataset.search || ''} ${btn.textContent}`.toLowerCase();
-        btn.hidden = !!q && !searchable.includes(q);
+        // 行标题可按前缀查找，避免“发送快捷键”抢走“快捷”对快捷键帮助的精确导航。
+        btn.hidden = !!q && !searchable.includes(q) && !btn.dataset.searchPrefix?.toLowerCase().startsWith(q);
         const item = overview?.mirrors.get(btn);
         if (item) item.hidden = btn.hidden;
         if (!btn.hidden) hasMatch = true;

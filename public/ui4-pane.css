@@ -771,8 +771,9 @@ body.workbench-resizing{cursor:row-resize;user-select:none}
 .files-surface .files-sidebar{display:flex;flex-direction:column;flex:0 0 var(--files-tree-width,220px);width:var(--files-tree-width,220px);min-height:0;min-width:0;background:var(--ds-bg-secondary)}
 .files-surface .files-sidebar[hidden],.files-surface .files-tree-resizer[hidden],.files-surface .files-tree-backdrop[hidden]{display:none}
 .files-surface .files-main{display:flex;flex-direction:column;flex:1 1 auto;min-width:0;min-height:0;overflow:hidden}
-.files-surface .files-tree-controls{display:flex;align-items:center;gap:var(--ui-space-1);padding:var(--ui-space-2);flex:none}
-.files-surface .files-tree-search{position:relative;display:flex;align-items:center;flex:1 1 auto;min-width:0}
+.files-surface .files-tree-controls{display:flex;flex-wrap:wrap;align-items:center;gap:var(--ui-space-1);padding:var(--ui-space-2);flex:none}
+.files-surface .files-collapse-all[hidden]{display:none}
+.files-surface .files-tree-search{position:relative;display:flex;align-items:center;flex:1 1 108px;min-width:0}
 .files-surface .files-tree-search>svg{position:absolute;left:var(--ui-space-2);width:14px;height:14px;pointer-events:none;color:var(--ds-text-muted)}
 .files-surface .files-search-input{min-width:0;width:100%;padding-inline-start:28px}
 .files-surface .files-tree{flex:1 1 auto;min-width:0;min-height:0;padding:0 var(--ui-space-1) var(--ui-space-2);overflow:auto;overscroll-behavior:contain}

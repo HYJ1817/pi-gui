@@ -462,9 +462,8 @@ export function toDraftPayload(draft) {
   return payload;
 }
 
-export function validateDraft(draft) {
+export function validateDraftFields(draft) {
   const errors = {};
-  const modelErrors = {};
   const displayName = String(draft.displayName || '').trim();
   if (!displayName) errors.displayName = '请填写服务名称';
   else if (displayName.length > 200) errors.displayName = '服务名称不能超过 200 个字符';
@@ -479,8 +478,9 @@ export function validateDraft(draft) {
         api: draft.connection?.api || 'openai-completions',
         ...(String(draft.connection?.modelsUrl || '').trim() ? { modelsUrl: draft.connection.modelsUrl.trim() } : {}),
       });
-    } catch {
-      errors.connection = 'Base URL 必须是 http(s) 地址，且不能包含凭据、查询参数或片段';
+    } catch (error) {
+      if (error.fieldErrors?.modelsUrl) errors.modelsUrl = 'Models URL 必须是 http(s) 地址，且不能包含凭据、查询参数或片段';
+      else errors.connection = 'Base URL 必须是 http(s) 地址，且不能包含凭据、查询参数或片段';
     }
     if (!PROVIDER_API_TYPES.includes(draft.connection?.api)) errors.connectionApi = '请选择受支持的 API 类型';
   }
@@ -499,6 +499,12 @@ export function validateDraft(draft) {
       } catch { errors.piRegistrationReference = '请先填写有效的 Base URL'; }
     }
   }
+  return errors;
+}
+
+export function validateDraft(draft) {
+  const errors = validateDraftFields(draft);
+  const modelErrors = {};
   const seen = new Set();
   for (const model of draft.models) {
     const modelError = {};

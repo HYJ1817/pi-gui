@@ -3059,6 +3059,8 @@ staticCheck();
         credentialStatus: { available: true, keyStaging: true, nativePersistence: true }, keyInputState: inputState,
         onKeyInput: value => { inputState.value = value; },
       });
+      // A mounted form accepts input; an obsolete, unmounted control must not.
+      window.document.body.append(fields);
       const input = fields.querySelector('[data-provider-api-key]');
       const reveal = fields.querySelector('[data-toggle-api-key-visibility]');
       const sentinel = 'SMOKE_INLINE_KEY_SENTINEL';
@@ -3071,7 +3073,7 @@ staticCheck();
       return shown && input.getAttribute('type') === 'password' && input.value === sentinel &&
         JSON.stringify(fixtureDraft) === original && !JSON.stringify(window.toDraftPayload(fixtureDraft)).includes(sentinel) &&
         !fields.innerHTML.includes(sentinel);
-    } finally { fields?.dispose?.(); window.piGuiDesktop = previousDesktop; }
+    } finally { fields?.dispose?.(); fields?.remove(); window.piGuiDesktop = previousDesktop; }
   });
   const customInput = dialog.querySelector('[data-custom-model-input]');
   setInput(customInput, 'smoke-model');
@@ -3086,9 +3088,12 @@ staticCheck();
   check('高级设置中的原文密钥仍被表单拦截，不发送配置写请求', () => providerManagementCalls.length === beforeRawKey && providerConfigCalls.length === beforeLegacyWrites);
   check('校验失败明确要求环境变量引用，不显示虚假的凭据保存成功', () =>
     dialog.querySelector('.pm-status-banner').textContent.includes('环境变量引用') && !dialog.textContent.includes('API Key 已保存'));
-  // 校验失败会重画连接字段，必须重新进入高级设置并取当前输入节点再输入。
-  enterAdvanced();
-  setInput(dialog.querySelector('.pm-env-input'), '$NEW_KEY');
+  // 校验失败已替用户回到对应高级设置；用重画后的实际输入节点验证下一步。
+  const invalidEnvInput = dialog.querySelector('[data-advanced-view] .pm-env-input');
+  check('高级设置校验失败会重新打开对应页面并聚焦环境变量输入', () =>
+    Boolean(invalidEnvInput && invalidEnvInput.getAttribute('aria-invalid') === 'true'
+      && window.document.activeElement === invalidEnvInput));
+  setInput(invalidEnvInput, '$NEW_KEY');
   leaveAdvanced();
   dialog.querySelector('.pm-dialog-actions .pm-primary').click();
   await new Promise((r) => setTimeout(r, 40));

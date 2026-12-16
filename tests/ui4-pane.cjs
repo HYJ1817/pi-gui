@@ -110,6 +110,11 @@ async function run() {
     const nav=pane.querySelector('.work-panel-nav');
     const hide=pane.querySelector('#workPanelClose');
     const surfaceName=pane.dataset.surface||'';
+    const coveredActions=[...document.querySelectorAll('#btnModel,#btnSend,#btnStop,#runtimeView .rtc-models button,#runtimeView .rtc-send')]
+      .filter(el=>{
+        const b=el.getBoundingClientRect();
+        return b.width>0&&b.height>0&&pane.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+      }).map(el=>el.id||el.className);
     const surfaces=[...pane.querySelectorAll('.rp-body > .rp-surface')];
     const visibleSurface=surfaces.find(s=>!s.hidden)||null;
     /* The active surface's own head: prefer a head inside the visible host,
@@ -121,7 +126,7 @@ async function run() {
     })();
     const cs=getComputedStyle(document.documentElement);
     return {
-      hidden:pane.hidden, surface:pane.dataset.surface||null, mode:pane.dataset.mode||null,
+      hidden:pane.hidden, surface:pane.dataset.surface||null, mode:pane.dataset.mode||null, coveredActions,
       left:r.left, right:r.right, width:r.width, scrollWidth:pane.scrollWidth, clientWidth:pane.clientWidth,
       cssWidth:Number.parseFloat(cs.getPropertyValue('--rp-width'))||0,
       headHeight:nav?nav.getBoundingClientRect().height:0,
@@ -651,6 +656,7 @@ async function run() {
           const factsHere = await paneFacts();
           const label = `${theme}-${width}-${name}`;
           matrix.push({ label, ...factsHere });
+          check(factsHere.coveredActions.length === 0, `工作面板不遮住输入区操作 ${label}`, factsHere);
           check(!factsHere.pageOverflow, `页面无横向溢出 ${label}`, factsHere);
           check(factsHere.left >= -1 && factsHere.right <= width + 1, `右栏完整落在视口内 ${label}`, factsHere);
           check(factsHere.scrollWidth <= factsHere.clientWidth + 1, `右栏内容不横向溢出 ${label}`, factsHere);

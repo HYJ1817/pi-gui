@@ -98,6 +98,18 @@ test('runtime UI: reads only the injected diagnostic snapshot, preserves tri-sta
   assert.equal(reads, 2); assert.equal(desktopReads, 1, 'refresh is diagnostic read, not native re-detection');
 });
 
+test('runtime UI: an active independent Pi is not shown as a stopped project', async t => {
+  for (const [running, status] of [[true, '运行中'], [false, '未运行'], [null, '未知']]) {
+    const p = page(t, { readDiagnostics: async () => ({ ok: true, diagnostics: {
+      project: { selected: true }, pi: { running }, bridge: { piRunning: false },
+    } }) });
+    await until(() => p.card.querySelector('#system-runtime-summary').textContent.includes('Pi 运行状态'));
+    assert.match(p.card.querySelector('#system-runtime-summary').textContent, new RegExp('Pi 运行状态' + status));
+    assert.equal(p.card.querySelector('#system-runtime-alert').hidden, running !== false);
+    p.close();
+  }
+});
+
 test('runtime UI: loading is deduplicated, failure is fixed and retryable, late reads do not repaint a closed page', async t => {
   let finish, reads = 0;
   const p = page(t, { readDiagnostics: () => { reads++; return new Promise(resolve => { finish = resolve; }); } });
