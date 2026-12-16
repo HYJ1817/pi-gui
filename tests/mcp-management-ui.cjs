@@ -2148,6 +2148,8 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     const runs = () => postBodies('/api/mcp/status').length + postBodies('/api/mcp/config').filter(b => b.action === 'test').length;
     const before = runs();
     const approve = clickText(page(), 'button', '信任此项目…');
+    assert.ok(approve.closest('.mcp-project-picker'));
+    assert.doesNotMatch(page().querySelector('.mcp-banners').textContent, /当前项目未被信任/);
     await tick(30);
     assert.equal($('ui4ConfirmContext').textContent, 'C:\\workspace');
     assert.match($('confirmCard').textContent, /子目录/);

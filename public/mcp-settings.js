@@ -1491,18 +1491,6 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
      * disabled / unsupported 意味着这里的配置不会加载，保留一条真实警告。 */
     if (native?.state === 'disabled') add('warn', '内置 MCP 已在 Pi 设置里停用，这里的配置不会被加载。');
     else if (native?.state === 'unsupported') add('warn', '当前安装的 pi 不带原生 MCP，这里的配置不会被加载。');
-    /* 信任三值：服务端拿不到信任状态时整个字段是 null（server/mcp-native.js 的摘要），
-     * 不是 {trusted:null}。两种形状都按未确证说明（fail closed）；没有打开项目时
-     * 没有项目级配置可言，不出这条提示。旧「Skills 与扩展 › MCP」标签移除后由本页承接。 */
-    const tr = state.data?.trust;
-    const hasProject = Boolean(state.data?.files?.project) || state.data?.files === undefined;
-    if (hasProject && trust() !== true) {
-      const text = tr?.trusted === false
-        ? '当前项目未被信任：Pi 的 MCP 命令会忽略 .pi/mcp.json，项目级写入也会被拒绝。仅重启不会改变信任决定。'
-        : '读不到当前项目的信任状态，已禁止写入项目配置。';
-      const approve = trustButton(true);
-      add('warn', approve ? text : text + ' 请在项目目录中运行 pi，使用 /trust 后重新打开此页。', approve ? [approve] : []);
-    }
     const invalid = Array.isArray(state.data?.configInvalid) ? state.data.configInvalid : [];
     if (invalid.length) {
       add('warn', `有 ${invalid.length} 条配置未通过 Pi 的校验（不会加载）：${invalid.slice(0, 3).join('；')}`);
@@ -1639,6 +1627,18 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     toolbarPicker = projectPicker;
     projectPicker.trigger.dataset.focusKey = 'project';
     projectField.appendChild(projectPicker.element);
+    // Trust belongs to the selected project, including projects without servers.
+    if (currentProject && state.data && trust() !== true) {
+      const approve = trustButton(true);
+      const detail = node('details', 'settings-inline-status mcp-project-trust');
+      detail.appendChild(node('summary', '', trust() === false ? '当前项目未被信任' : '信任状态未知'));
+      const reason = trust() === false
+        ? 'Pi 的 MCP 命令会忽略 .pi/mcp.json，项目级写入也会被拒绝。仅重启不会改变信任决定。'
+        : '读不到当前项目的信任状态，已禁止写入项目配置。';
+      detail.appendChild(node('p', '', approve ? reason : reason + ' 请在项目目录中运行 Pi，使用 /trust 后重新打开此页。'));
+      projectField.appendChild(detail);
+      if (approve) projectField.appendChild(approve);
+    }
     bar.appendChild(projectField);
 
     const scan = button('btn ghost', '');
