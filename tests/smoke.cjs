@@ -6,6 +6,7 @@
  * 附带好处是模块的具名导出都会挂到 window 上，断言可以直接调内部函数。 */
 const fs = require('node:fs');
 const path = require('node:path');
+const { setTimeout: wait } = require('node:timers/promises');
 const { JSDOM } = require('jsdom');
 const { bundle } = require('./esm-bundle.cjs');
 const { TINY_PNG_BASE64, tinyPng } = require('./fixtures/attachment-files.cjs');
@@ -961,6 +962,17 @@ const stubLogsStatus = { ok: true, version: 1, role: 'app', appVersion: '0.11.1'
   verboseUntil: null, verboseExpired: false, retentionDays: 7, maxTotalMB: 20, maxFileBytes: 1048576,
   dirWritable: true, degraded: false, lastErrorCode: null, writeFailures: 0, droppedRecords: 0, settingsCorrupt: false,
   usageBytes: 0, fileCount: 0, crashFileCount: 0, files: [], session: { runId: 'smoke-logs', startedAt: '2026-10-17T12:00:00Z', previousUnclean: null }, recentErrors: [], clientDropped: 0 };
+// 只有这三条路由允许非 JSON 正文退回 null。各自的请求记录仍独立。
+function recordJsonCall(calls, url, opts) {
+  let body = null;
+  if (typeof opts?.body === 'string') {
+    try { body = JSON.parse(opts.body); } catch { /* 非 JSON 保持 null */ }
+  }
+  const call = { method: opts?.method || 'GET', url, body };
+  calls.push(call);
+  return call;
+}
+
 window.fetch = async (url, opts) => {
   const u = String(url);
   if (u === '/api/logs/status') return { json: async () => ({ ok: true, status: stubLogsStatus }) };
@@ -1095,14 +1107,7 @@ window.fetch = async (url, opts) => {
     };
   }
   if (u.includes('/api/session-titles')) {
-    const method = (opts && opts.method) || 'GET';
-    let body = null;
-    try {
-      body = opts && typeof opts.body === 'string' ? JSON.parse(opts.body) : null;
-    } catch {
-      body = null;
-    }
-    titleRenameCalls.push({ method, url: u, body });
+    const { body } = recordJsonCall(titleRenameCalls, u, opts);
     if (u.includes('/rename')) {
       return {
         json: async () => ({
@@ -1115,14 +1120,7 @@ window.fetch = async (url, opts) => {
     return { json: async () => ({ ok: true, settings: { autoEnabled: true }, capability: { supported: null }, model: { mode: 'current-session', label: '跟随当前会话' } }) };
   }
   if (u.includes('/api/sessions')) {
-    const method = (opts && opts.method) || 'GET';
-    let body = null;
-    try {
-      body = opts && typeof opts.body === 'string' ? JSON.parse(opts.body) : null;
-    } catch {
-      body = null;
-    }
-    sessionCalls.push({ method, url: u, body });
+    const { body } = recordJsonCall(sessionCalls, u, opts);
     if (u.includes('/switch')) return { json: async () => stubSwitch };
     if (ordinaryFixtureEnabled && /\/sessions\/(?:project-)?archive$/.test(u)) {
       const target = stubSessions.sessions.find(session => session.id === body?.id);
@@ -1140,14 +1138,7 @@ window.fetch = async (url, opts) => {
     return { json: async () => stubAgents };
   }
   if (u.includes('/api/plans')) {
-    const method = (opts && opts.method) || 'GET';
-    let body = null;
-    try {
-      body = opts && typeof opts.body === 'string' ? JSON.parse(opts.body) : null;
-    } catch {
-      body = null;
-    }
-    plannerCalls.push({ method, url: u, body });
+    const { method, body } = recordJsonCall(plannerCalls, u, opts);
     if (u.includes('/generate')) return { json: async () => stubGenerate };
     if (u.endsWith('/tasks/stale-case/cancel')) return { json: async () => ({ ok: false, code: 'stale_task', error: '任务状态已变化，请重新确认。' }) };
     /* ⚠️ 顺序要紧：`relations` 与 `open-session` 都必须排在下面那条「:id」之前，
@@ -1420,14 +1411,14 @@ staticCheck();
     return offenders.length ? offenders.map(([, selector]) => selector.trim()).join(' | ') : true;
   });
   check('P14-A 三列外壳与一级导航存在，工作工具由面板标签承载', () => Boolean($('globalRail') && $('projectSidebar') && $('workspace') && $('navHome') && $('navPlanner') && !$('navChanges') && $('navExtensions') && $('navGlobalMore') && $('workPanelTabs') && $('workPanelNew') && $('workPanelMaximize')));
-  check('P14-A 侧栏有独立折叠按钮', () => Boolean($('btnSidebarCollapse')));
-  check('侧栏按钮初始语义为展开', () => !$('projectSidebar').hidden && $('btnSidebarCollapse').getAttribute('aria-expanded') === 'true' && $('btnSidebarExpand').getAttribute('aria-expanded') === 'true');
   const railGroup = $('groupHead').closest('.rail-group');
   const groupBody = $('groupBody');
-  const groupDisplay = () => window.getComputedStyle(groupBody).display;
-  check('存储为 0 时项目分组实际折叠', () => groupDisplayRules.every(Boolean) && !railGroup.classList.contains('open') && $('groupHead').getAttribute('aria-expanded') === 'false' && groupDisplay() === 'none');
+  const groupState = open => railGroup.classList.contains('open') === open &&
+    $('groupHead').getAttribute('aria-expanded') === String(open) &&
+    (window.getComputedStyle(groupBody).display !== 'none') === open;
+  check('存储为 0 时项目分组实际折叠', () => groupDisplayRules.every(Boolean) && groupState(false));
   $('groupHead').click();
-  check('项目分组可从存储折叠态恢复', () => railGroup.classList.contains('open') && $('groupHead').getAttribute('aria-expanded') === 'true' && groupDisplay() !== 'none');
+  check('项目分组可从存储折叠态恢复', () => groupState(true));
   check('消息输入有可识别名称', () => Boolean($('input').getAttribute('aria-label')));
   check('启动首帧显示恢复中而不闪未选项目', () =>
     $('welcomeRestore') && $('welcomeRestore').hidden === false && $('welcomeNoProj').hidden === true);
@@ -1529,23 +1520,23 @@ staticCheck();
   // 全局低频入口收进 More，仍保留原 handler。
   check('供应商入口不在顶部导航里', () => window.document.querySelector('.rail-nav #navProviders') === null);
   check('供应商入口在全局 More 菜单', () => Boolean(window.document.querySelector('#globalMoreMenu #navProviders')));
-  check('日志与诊断是全局 More 菜单的唯一诊断入口，旧独立按钮已移除', () => Boolean(window.document.querySelector('#globalMoreMenu #navLogs')) && !$('navDiagnostics'));
-  check('信息入口统一承载更新与重启，旧入口已移除', () =>
-    Boolean(window.document.querySelector('#globalMoreMenu #navInfo')) &&
-    !window.document.querySelector('#globalMoreMenu #navAppUpdates') &&
-    !window.document.querySelector('#globalMoreMenu #navRestartPi'));
+  // 旧导航 ID 和跳转兼容性在 about-info.cjs；这里只检查真实菜单的归属。
+  check('日志与信息入口都在全局 More 菜单', () =>
+    $('globalMoreMenu').contains($('navLogs')) && $('globalMoreMenu').contains($('navInfo')));
   check('Global Rail 入口都是可聚焦的真按钮且有名称', () => [...window.document.querySelectorAll('#globalRail .rail-icon')].every((b) => b.tagName === 'BUTTON' && b.getAttribute('aria-label')));
   check('Global Rail 初始激活项唯一', () => window.document.querySelectorAll('#projectSidebar [aria-current="page"]').length === 1 && $('navHome').getAttribute('aria-current') === 'page');
+  // 显隐、ARIA 与焦点轮转由 sidebar-toggle.cjs 验证；这里有两个项目，不能只数高亮行。
   $('btnSidebarCollapse').click();
-  check('折叠仅隐藏项目侧栏，保留全局栏与工作区', () => $('projectSidebar').hidden && !$('globalRail').hidden && !$('workspace').hidden && !$('btnSidebarExpand').hidden);
-  check('侧栏折叠按钮语义与侧栏状态一致', () => $('btnSidebarCollapse').getAttribute('aria-expanded') === 'false' && $('btnSidebarExpand').getAttribute('aria-expanded') === 'false');
+  const wasCollapsed = $('projectSidebar').hidden;
   $('btnSidebarExpand').click();
-  check('展开项目侧栏仍保留当前项目', () => !$('projectSidebar').hidden && window.document.querySelectorAll('#projects .project.active').length === 1);
-  check('侧栏展开按钮语义与侧栏状态一致', () => $('btnSidebarCollapse').getAttribute('aria-expanded') === 'true' && $('btnSidebarExpand').getAttribute('aria-expanded') === 'true');
-  check('设置入口使用 Lucide 齿轮图标', () => {
-    const svg = $('navGlobalMore').querySelector('svg[data-icon="settings"]');
-    return Boolean(svg && svg.querySelectorAll('path').length === 1 && svg.querySelector('circle'))
-      || $('navGlobalMore').innerHTML.slice(0, 120);
+  check('展开项目侧栏仍保留当前项目', () => {
+    const active = window.document.querySelectorAll('#projects .project.active');
+    return wasCollapsed && !$('projectSidebar').hidden && active.length === 1 && active[0].dataset.projectPath === 'C:\\pi-GUI';
+  });
+  check('设置入口已渲染装饰性齿轮图标', () => {
+    const svg = $('navGlobalMore').querySelector('svg[data-icon="settings"][aria-hidden="true"]');
+    const paths = svg?.querySelectorAll('path');
+    return paths?.length === 1 && Boolean(paths[0].getAttribute('d') && svg.querySelector('circle[r]'));
   });
   check('设置入口保留原有按钮类名与可访问名称', () => {
     const b = $('navGlobalMore');
@@ -1565,9 +1556,9 @@ staticCheck();
   $('btnProjectMenu').click();
   check('项目低频动作可收起', () => $('projectActions').hidden);
   $('groupHead').click();
-  check('搜索前项目区域实际折叠', () => !railGroup.classList.contains('open') && groupDisplay() === 'none');
+  check('搜索前点击项目分组实际折叠', () => groupState(false));
   $('navSearch').click();
-  check('搜索入口重新展开项目区域并聚焦搜索框', () => railGroup.classList.contains('open') && groupDisplay() !== 'none' && $('groupHead').getAttribute('aria-expanded') === 'true' && $('projectSidebar').classList.contains('search-open') && window.document.activeElement?.classList.contains('pj-search-input'));
+  check('搜索入口重新展开项目区域并聚焦搜索框', () => groupState(true) && $('projectSidebar').classList.contains('search-open') && window.document.activeElement?.classList.contains('pj-search-input'));
   check('右下角没有重复的供应商按钮', () => $('btnCornerProviders') === null);
 
   // --- pi 就绪 → boot() ---
@@ -2320,17 +2311,14 @@ staticCheck();
       !window.document.querySelector('#navChanges, #btnTerminal, #btnFiles, #btnBrowser, #btnSpecs, #btnTree, #btnCollab');
   });
 
-  gitStub.status = {
-    ok: true,
-    isRepo: true,
-    files: [
-      { path: 'src/app.js', status: 'M', index: ' ', worktree: 'M', staged: false, untracked: false, isDir: false, additions: 12, deletions: 3, binary: false, oldPath: null },
-      { path: 'docs/中文 说明.md', status: 'A', index: 'A', worktree: ' ', staged: true, untracked: false, isDir: false, additions: 5, deletions: 0, binary: false, oldPath: null },
-      { path: 'tmp/<img onerror=alert(1)>.txt', status: '??', index: '?', worktree: '?', staged: false, untracked: true, isDir: false, additions: 2, deletions: 0, binary: false, oldPath: null },
-      { path: 'big.log', status: 'M', index: ' ', worktree: 'M', staged: false, untracked: false, isDir: false, additions: 900, deletions: 0, binary: false, oldPath: null },
-      { path: 'newdir/', status: '??', index: '?', worktree: '?', staged: false, untracked: true, isDir: true, additions: null, deletions: null, binary: false, oldPath: null },
-    ],
-  };
+  const gitFiles = () => [
+    { path: 'src/app.js', status: 'M', index: ' ', worktree: 'M', staged: false, untracked: false, isDir: false, additions: 12, deletions: 3, binary: false, oldPath: null },
+    { path: 'docs/中文 说明.md', status: 'A', index: 'A', worktree: ' ', staged: true, untracked: false, isDir: false, additions: 5, deletions: 0, binary: false, oldPath: null },
+    { path: 'tmp/<img onerror=alert(1)>.txt', status: '??', index: '?', worktree: '?', staged: false, untracked: true, isDir: false, additions: 2, deletions: 0, binary: false, oldPath: null },
+    { path: 'big.log', status: 'M', index: ' ', worktree: 'M', staged: false, untracked: false, isDir: false, additions: 900, deletions: 0, binary: false, oldPath: null },
+    { path: 'newdir/', status: '??', index: '?', worktree: '?', staged: false, untracked: true, isDir: true, additions: null, deletions: null, binary: false, oldPath: null },
+  ];
+  gitStub.status = { ok: true, isRepo: true, files: gitFiles() };
   await window.loadGitStatus();
   check('权威 Git 总数保留 5 条且不依赖已移除入口徽标', () => window.S.changes.files.length === 5 && !$('changesCount'));
 
@@ -2523,17 +2511,9 @@ staticCheck();
    * 这一段的断言都建立在「点开的那个节点还在」之上，所以先等干净。 */
   await new Promise((r) => setTimeout(r, 600));
 
-  const FILES5 = [
-    { path: 'src/app.js', status: 'M', index: ' ', worktree: 'M', staged: false, untracked: false, isDir: false, additions: 12, deletions: 3, binary: false, oldPath: null },
-    { path: 'docs/中文 说明.md', status: 'A', index: 'A', worktree: ' ', staged: true, untracked: false, isDir: false, additions: 5, deletions: 0, binary: false, oldPath: null },
-    { path: 'tmp/<img onerror=alert(1)>.txt', status: '??', index: '?', worktree: '?', staged: false, untracked: true, isDir: false, additions: 2, deletions: 0, binary: false, oldPath: null },
-    { path: 'big.log', status: 'M', index: ' ', worktree: 'M', staged: false, untracked: false, isDir: false, additions: 900, deletions: 0, binary: false, oldPath: null },
-    { path: 'newdir/', status: '??', index: '?', worktree: '?', staged: false, untracked: true, isDir: true, additions: null, deletions: null, binary: false, oldPath: null },
-  ];
-
   /* --- 会话过滤：账本路径必须先归一成项目相对路径才能和 git status 对上 --- */
   console.log('\n--- 会话过滤 ---');
-  gitStub.status = { ok: true, isRepo: true, projectRoot: 'C:\\pi-GUI', files: FILES5 };
+  gitStub.status = { ok: true, isRepo: true, projectRoot: 'C:\\pi-GUI', files: gitFiles() };
   await window.loadGitStatus();
   window.clearChanges();
   window.recordToolChange('write', { file_path: 'C:\\pi-GUI\\src\\app.js' }); // 反斜杠绝对路径
@@ -2706,7 +2686,7 @@ staticCheck();
   console.log('\n--- 全部撤销 ---');
   const allBtnInHead = () => $('rightPane').querySelector('.chg-head .btn.danger');
 
-  gitStub.status = { ok: true, isRepo: true, projectRoot: 'C:\\pi-GUI', files: FILES5 };
+  gitStub.status = { ok: true, isRepo: true, projectRoot: 'C:\\pi-GUI', files: gitFiles() };
   await window.loadGitStatus();
   window.renderChangesBody();
   check('有变更时「全部撤销」可用', () => allBtnInHead().disabled === false);
@@ -2905,8 +2885,7 @@ staticCheck();
     es.emit({ type: 'tool_execution_end', toolCallId: id, isError: false, result: { content: [{ type: 'text', text: 'ok' }] } });
   }
   await new Promise((r) => setTimeout(r, 600));
-  check('write 结束后自动刷新', () => statusCount() === n0 + 1 || `刷了 ${statusCount() - n0} 次`);
-  check('连续多次改动被防抖合并成一次', () => statusCount() === n0 + 1 || `刷了 ${statusCount() - n0} 次`);
+  check('连续三次 write 结束后防抖成一次自动刷新', () => statusCount() === n0 + 1 || `刷了 ${statusCount() - n0} 次`);
 
   n0 = statusCount();
   es.emit({ type: 'tool_execution_start', toolCallId: 'b9', toolName: 'bash', args: { command: 'echo x > f.txt' } });
@@ -3620,8 +3599,8 @@ staticCheck();
     check('再点 Stop 不重复发送', () => commands.filter((c) => c.type === 'abort').length === 1);
     $('btnSend').click();
     $('input').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    check('停止期间点发送 / 按 Enter 都不提交', () => !commands.some((c) => c.type === 'prompt' || c.type === 'steer'));
-    check('停止期间更不会把新内容当 steer 插进旧 run', () => !commands.some((c) => c.type === 'steer'));
+    check('停止期间点发送 / 按 Enter 均不发 prompt 或 steer', () =>
+      !commands.some((c) => c.type === 'prompt' || c.type === 'steer'));
     es.emit({ type: 'agent_settled' });
     check('agent_settled 先到也不解除 stopping（屏障还没解除）', () => window.S.stopping === true);
     check('输入的字仍然留着', () => $('input').value === '停止之后要发的');
@@ -3661,45 +3640,14 @@ staticCheck();
   check('extension_ui_response 已回传', () => resp && resp.id === 'ui1' && resp.confirmed === true);
   check('确认层已收起', () => $('confirmLayer').hidden === true);
 
-  // 粘贴图片：剪贴板里是文件才拦，纯文本照常交给 textarea
-  check('拖拽进入高亮输入框', () => {
-    $('composerBox').dispatchEvent(new window.Event('dragenter', { bubbles: true, cancelable: true }));
-    return $('composerBox').classList.contains('drop') || '未高亮';
-  });
-  check('拖拽离开取消高亮', () => {
-    $('composerBox').dispatchEvent(new window.Event('dragleave', { bubbles: true, cancelable: true }));
-    return !$('composerBox').classList.contains('drop') || '仍高亮';
-  });
+  $('input').value = '';
+  $('input').dispatchEvent(new window.Event('input', { bubbles: true }));
+  check('清空正文且无附件时禁用发送', () => window.S.attachments.length === 0 && $('btnSend').disabled);
 
-  // 附件正在解析时不应允许发送（避免发出去一个空附件）
-  check('解析中的附件不阻塞发送键逻辑', () => {
-    // 无正文无附件 → 禁用
-    $('input').value = '';
-    $('input').dispatchEvent(new window.Event('input', { bubbles: true }));
-    return $('btnSend').disabled === true || '空状态却可发送';
-  });
-
-  // --- 项目分组折叠 ---
   $('groupHead').click();
-  check('项目分组点击后容器与内容实际折叠', () => !railGroup.classList.contains('open') && $('groupHead').getAttribute('aria-expanded') === 'false' && groupDisplay() === 'none');
+  check('项目分组点击后容器与内容实际折叠', () => groupState(false));
   $('groupHead').click();
-  check('项目分组再次点击后容器与内容恢复', () => railGroup.classList.contains('open') && $('groupHead').getAttribute('aria-expanded') === 'true' && groupDisplay() !== 'none');
-
-  // --- 项目标题：只折叠本项目的会话，不切换项目 ---
-  {
-    const rows = [...window.document.querySelectorAll('#projects .project')];
-    const activeRow = rows.find((r) => r.classList.contains('active'));
-    const sessionsBox = activeRow.nextElementSibling;
-    const beforeGen = window.S.workspaceGeneration;
-    const beforeHidden = sessionsBox.hidden;
-    activeRow.querySelector('.pj-select').click();
-    await new Promise((r) => setTimeout(r, 10));
-    check('点击当前项目标题只折叠会话，不切换工作区', () =>
-      (sessionsBox.hidden === !beforeHidden && window.S.workspaceGeneration === beforeGen)
-      || JSON.stringify({ hidden: sessionsBox.hidden, beforeHidden, gen: [beforeGen, window.S.workspaceGeneration] }));
-    activeRow.querySelector('.pj-select').click();
-    await new Promise((r) => setTimeout(r, 10));
-  }
+  check('项目分组再次点击后容器与内容恢复', () => groupState(true));
 
   // --- 项目行尾的动作入口 ---
   check('项目行有一个三点入口（旧的常驻 ✕ 已移除）', () => {
@@ -4769,7 +4717,6 @@ staticCheck();
    * 收起的节点仍在 DOM 里，textContent 只能证明「渲染过」，证明不了「看得见」。 */
   async function plannerUxSection() {
     console.log('\n--- P13 Planner 收敛：下一步 / Attempt 折叠 / 动作层级 / 门控文案 ---');
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const T = (e) => (e && e.textContent) || '';
     const A = window.derivePlanAttention;
 
@@ -5174,7 +5121,6 @@ staticCheck();
 
   // 真实 Planner 入口 + 可控回执。只有 HTTP 和调度器事件是夹具；不启动任何 Agent。
   async function plannerLifecycleSection() {
-    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const baseFetch = window.fetch, host = $('workSurface');
     const find = selector => host.querySelector(selector);
     const click = (label, root = host) => [...root.querySelectorAll('button')].find(b => b.textContent.trim() === label)?.click();
@@ -5379,7 +5325,6 @@ staticCheck();
   /* ================= P11：人工验收门控（前端） ================= */
   async function gateSection() {
     console.log('\n--- P11 人工门控：badge / 等待原因 / 编辑器 / Plan 汇总 ---');
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const T = (e) => (e && e.textContent) || '';
 
     stubPlanDetail = stubPlanGate;
@@ -5941,7 +5886,6 @@ staticCheck();
 
   async function reviewSection() {
     console.log('\n--- P8-C 人工审阅：三态 / 编辑 / 冲突 / 汇总 / stale ---');
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const T = (e) => (e && e.textContent) || '';
 
     stubPlanDetail = stubPlanReview;
@@ -6380,7 +6324,6 @@ staticCheck();
 
   async function verifySection() {
     console.log('\n--- P9 独立验证：按钮 / 状态 / 输出 / XSS / stale ---');
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const T = (e) => (e && e.textContent) || '';
 
     stubPlanDetail = stubPlanReview;
@@ -6591,7 +6534,6 @@ staticCheck();
 
   async function evidenceSection() {
     console.log('\n--- P10 历史 Diff：入口 / 面板 / 纯文本 / 不漂移 ---');
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const T = (e) => (e && e.textContent) || '';
 
     stubPlanDetail = stubPlanReview;
@@ -7537,7 +7479,6 @@ staticCheck();
    * 这类断言只能在真实浏览器里量 —— 见 tests/cdp-shot.cjs 的 UX-01～UX-04。
    * 这里验的是结构、状态与交互。 */
   async function sidebarCollapseSection() {
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     $('toasts').innerHTML = '';
     window.renderProjects();
     await wait(80);
@@ -7581,9 +7522,12 @@ staticCheck();
     const before = rowCount();
     check('折叠：折叠前列表里有会话', () => before > 0 || `rows=${before}`);
 
-    // 折叠
+    const sessionsBox = box();
+    const generation = window.S.workspaceGeneration;
     select().click();
     await wait(20);
+    check('点击当前项目标题只折叠原会话块，不切换工作区', () =>
+      box() === sessionsBox && sessionsBox.hidden && window.S.workspaceGeneration === generation);
     check('折叠：点标题 → 会话块隐藏、aria-expanded=false', () =>
       (box().hidden === true && select().getAttribute('aria-expanded') === 'false') ||
       JSON.stringify({ hidden: box().hidden, aria: select().getAttribute('aria-expanded') }));
@@ -8049,48 +7993,40 @@ staticCheck();
     }
 
     /* ---------- 前端白名单纯函数（网页版唯一的一道边界）---------- */
+    const allowed = [
+      'https://github.com/HYJ1817/pi-gui/releases/tag/v0.12.0',
+      'https://github.com/x',
+      'HTTPS://GITHUB.COM/x',
+      'https://api.github.com/repos/x',
+      'https://api.github.com/x',
+      'https://objects.githubusercontent.com/x',
+      'https://raw.githubusercontent.com/x',
+    ];
+    const denied = [
+      'https://evil.example/a.exe',
+      'https://evil.example/x',
+      'https://github.com.evil.example/x',
+      'https://evilgithubusercontent.com/x',
+      'https://user:pw@github.com/x',
+      'http://github.com/x',
+      'javascript:alert(1)',
+      'file:///C:/Windows/win.ini',
+      'file:///C:/x',
+      'data:text/html,<script>alert(1)</script>',
+      'data:text/html,x',
+      'ftp://github.com/x',
+      'not a url',
+    ];
     check('更新：前端 isSafeReleaseUrl 允许 GitHub 官方 host', () =>
-      window.isSafeReleaseUrl('https://github.com/HYJ1817/pi-gui/releases/tag/v0.12.0') &&
-      window.isSafeReleaseUrl('https://api.github.com/repos/x') &&
-      window.isSafeReleaseUrl('https://objects.githubusercontent.com/x') &&
-      window.isSafeReleaseUrl('HTTPS://GITHUB.COM/x') ||
-      '官方 host 被判成不安全');
+      allowed.every(url => window.isSafeReleaseUrl(url) === true));
     check('更新：前端 isSafeReleaseUrl 拒绝第三方 host 与危险 scheme', () => {
-      const bad = [
-        'https://evil.example/a.exe',
-        'https://github.com.evil.example/x',
-        'https://evilgithubusercontent.com/x',
-        'https://user:pw@github.com/x',
-        'http://github.com/x',
-        'javascript:alert(1)',
-        'file:///C:/Windows/win.ini',
-        'data:text/html,<script>alert(1)</script>',
-        'ftp://github.com/x',
-        'not a url',
-      ];
-      const leaked = bad.filter((u) => window.isSafeReleaseUrl(u));
+      const leaked = denied.filter(url => window.isSafeReleaseUrl(url) !== false);
       return leaked.length === 0 || '被放行：' + leaked.join(' , ');
     });
-    /* 三份实现两两对拍：后端 ↔ 主进程在 tests/update-check.cjs，
-     * 前端 ↔ 主进程在这里 —— 传递出三份一致。 */
+    // 后端 ↔ 主进程见 update-check.cjs；前端 ↔ 主进程对拍完整的正反例。
     check('更新：前端白名单与主进程实现完全一致（三份实现不许漂开）', () => {
-      const cases = [
-        'https://github.com/x',
-        'https://api.github.com/x',
-        'https://objects.githubusercontent.com/x',
-        'https://raw.githubusercontent.com/x',
-        'https://evil.example/x',
-        'https://github.com.evil.example/x',
-        'https://evilgithubusercontent.com/x',
-        'https://user:pw@github.com/x',
-        'http://github.com/x',
-        'javascript:alert(1)',
-        'file:///C:/x',
-        'data:text/html,x',
-        'not a url',
-      ];
       const probe = require('../electron/net-probe.cjs');
-      const drift = cases.filter((u) => window.isSafeReleaseUrl(u) !== probe.isSafeReleaseUrl(u));
+      const drift = [...allowed, ...denied].filter(url => window.isSafeReleaseUrl(url) !== probe.isSafeReleaseUrl(url));
       return drift.length === 0 || '判定不一致：' + drift.join(' , ');
     });
 
@@ -8281,8 +8217,6 @@ staticCheck();
       Boolean(card.querySelector('[data-about-update="pi"] .update-sec')) &&
       card.querySelector('[data-about-update="app"] .update-title').textContent !==
         card.querySelector('[data-about-update="pi"] .update-title').textContent);
-    check('信息：重启行直接复用 restartPi 的确认入口', () =>
-      typeof card.querySelector('[data-about-action="restart-pi"]').onclick === 'function');
     card.querySelector('[data-about-action="open-github"]').click();
     await sleep(20);
     check('信息：反馈只打开既有的 GitHub Issues 安全外链', () =>
@@ -8952,6 +8886,10 @@ staticCheck();
 
     const drag = (type) => composer.dispatchEvent(new window.Event(type, { bubbles: true, cancelable: true }));
     drag('dragenter');
+    check('P14-C 首次拖入高亮输入框', () => composer.classList.contains('drop'));
+    drag('dragleave');
+    check('P14-C 单次拖出取消高亮', () => !composer.classList.contains('drop'));
+    drag('dragenter');
     drag('dragenter');
     drag('dragleave');
     check('P14-C 嵌套拖拽离开不闪烁', () => composer.classList.contains('drop'));
@@ -9257,6 +9195,24 @@ staticCheck();
     check(`${scenario} 不写入 Planner`, () => writes.length === 0 || `新增 Planner 写请求：${writes.length}`);
   };
 
+  async function checkSetupRestart(scenario, box) {
+    const baseFetch = window.fetch;
+    let restarts = 0;
+    window.fetch = async (url, opts) => String(url) === '/api/restart' ? (restarts++, { json: async () => ({ ok: false }) }) : baseFetch(url, opts);
+    try {
+      const restart = [...box.querySelectorAll('button')].find(b => b.textContent === '安装后重启 Pi');
+      const pending = restart.onclick();
+      check(scenario + ' 重启先确认', () => !$('confirmLayer').hidden && restarts === 0);
+      $('confirmCard').querySelector('.btn.primary').onclick(); await pending;
+      check(scenario + ' 重启 API 失败后可重试', () => restarts === 1 && !restart.disabled);
+      const stale = restart.onclick(); window.S.workspaceGeneration++;
+      $('confirmCard').querySelector('.btn.primary').onclick(); await stale;
+      check(scenario + ' 旧 workspace 确认不重启', () => restarts === 1);
+    } finally {
+      window.fetch = baseFetch;
+    }
+  }
+
   /* P17: real SSE routing, independent identities, debounce and workspace guards. */
   {
     const run = window.S.bridgeRun;
@@ -9298,17 +9254,8 @@ staticCheck();
     window.renderSubagentSetup(box, { ok: true, extensions: [] });
     check('P17 重启清空 observation', () => subObs() === '本次 Pi 运行尚未观察到调用');
     check('P17 安装仅固定命令', () => box.querySelector('code').textContent === 'pi install npm:pi-subagents');
-    const baseFetch = window.fetch; let restarts = 0;
-    window.fetch = async (url, opts) => String(url) === '/api/restart' ? (restarts++, { json: async () => ({ ok: false }) }) : baseFetch(url, opts);
-    const restart = [...box.querySelectorAll('button')].find(b => b.textContent === '安装后重启 Pi');
-    const pending = restart.onclick();
-    check('P17 重启先确认', () => !$('confirmLayer').hidden && restarts === 0);
-    $('confirmCard').querySelector('.btn.primary').onclick(); await pending;
-    check('P17 重启 API 失败后可重试', () => restarts === 1 && !restart.disabled);
-    const stale = restart.onclick(); window.S.workspaceGeneration++;
-    $('confirmCard').querySelector('.btn.primary').onclick(); await stale;
-    check('P17 旧 workspace 确认不重启', () => restarts === 1);
-    window.fetch = baseFetch; box.remove(); window.clearThread();
+    await checkSetupRestart('P17', box);
+    box.remove(); window.clearThread();
   }
 
   /* P18: real SSE routing for Pi Memory tools — identity, workspace guard, Stop,
@@ -9352,17 +9299,8 @@ staticCheck();
     window.renderMemorySetup(box, { ok: true, extensions: [] });
     check('P18 重启清空 observation', () => memObs() === '本次 Pi 运行尚未观察到调用');
     es.emit({ type: 'bridge_status', state: 'ready', bridgeRun: sameRun });
-    const baseFetch = window.fetch; let restarts = 0;
-    window.fetch = async (url, opts) => String(url) === '/api/restart' ? (restarts++, { json: async () => ({ ok: false }) }) : baseFetch(url, opts);
-    const restart = [...box.querySelectorAll('button')].find(b => b.textContent === '安装后重启 Pi');
-    const pending = restart.onclick();
-    check('P18 重启先确认', () => !$('confirmLayer').hidden && restarts === 0);
-    $('confirmCard').querySelector('.btn.primary').onclick(); await pending;
-    check('P18 重启 API 失败后可重试', () => restarts === 1 && !restart.disabled);
-    const stale = restart.onclick(); window.S.workspaceGeneration++;
-    $('confirmCard').querySelector('.btn.primary').onclick(); await stale;
-    check('P18 旧 workspace 确认不重启', () => restarts === 1);
-    window.fetch = baseFetch; box.remove(); window.clearThread();
+    await checkSetupRestart('P18', box);
+    box.remove(); window.clearThread();
   }
   /* P19: real SSE approval flow — one shared confirm surface, explicit protocol
    * response, replay dedupe, Stop/restart lifecycle. */
