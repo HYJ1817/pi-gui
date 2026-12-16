@@ -15,6 +15,46 @@ function page(file) {
   dom.window.eval(bundle(path.join(pub, 'provider-management', file)).code);
   return dom;
 }
+test('service chooser uses repository-local brand marks and neutral icons without changing labels', () => {
+  const dom = page('service-chooser.js');
+  try {
+    const names = [
+      ['openai-api', 'openai', 'OpenAI'], ['anthropic', 'anthropic', 'Anthropic'],
+      ['github-copilot', 'githubcopilot', 'GitHub Copilot'], ['kimi-coding', 'kimi', 'Kimi For Coding'],
+      ['meta', 'meta', 'Meta'], ['openai-codex', 'codex', 'OpenAI Codex'],
+      ['xai', 'xai', 'xAI'], ['google-antigravity', 'gemini', 'Google AI Ultra plan'],
+      ['openrouter', 'openrouter', 'OpenRouter'], ['google', 'gemini', 'Google Gemini'],
+      ['deepseek', 'deepseek', 'DeepSeek'], ['ollama', 'ollama', 'Ollama'],
+      ['moonshotai-cn', 'moonshot', 'Moonshot 中国'], ['siliconflow', 'siliconcloud', '硅基流动'],
+      ['zhipu', 'zhipu', '智谱 GLM'], ['dashscope', 'alibabacloud', '阿里百炼'],
+      ['radius', null, 'Radius'], ['custom', null, '自定义端点'],
+      ['unrecognized', null, 'OpenAI'], ['https://fixture.invalid/untrusted.svg', null, '其他服务'],
+    ];
+    const catalog = names.map(([providerId, , name], index) => ({
+      providerId, name, id: [2, 3, 4, 5, 6, 7, 8, 16].includes(index) ? providerId + '-oauth' : providerId,
+      authMode: [2, 3, 4, 5, 6, 7, 8, 16].includes(index) ? 'oauth' : 'none',
+      connection: { baseUrl: 'https://fixture.invalid/v1', api: 'openai-responses' },
+    }));
+    const { node: view } = dom.window.renderServiceChooser({ snapshot: { ...snapshot, catalog } });
+    const asset = new dom.window.DOMParser().parseFromString(fs.readFileSync(path.join(pub, 'provider-icons/catalog.svg'), 'utf8'), 'image/svg+xml');
+    assert.equal(asset.querySelector('script, foreignObject, image, link'), null);
+    for (const [index, [, brand, name]] of names.entries()) {
+      const tile = [...view.querySelectorAll('[data-service-id]')].find(node => node.dataset.serviceId === catalog[index].id);
+      assert.ok(tile, name);
+      assert.equal(tile.querySelector('.pm-service-name').textContent, name);
+      const badge = tile.querySelector('.pm-service-monogram');
+      assert.equal(badge.getAttribute('aria-hidden'), 'true');
+      assert.ok(badge.querySelector('svg'), name);
+      assert.equal(badge.textContent, '');
+      const use = badge.querySelector('use');
+      if (brand) {
+        assert.equal(use.getAttribute('href'), './provider-icons/catalog.svg#' + brand);
+        assert.ok(asset.querySelector('symbol#' + brand + ' > path'), brand);
+      } else assert.equal(use, null, name);
+    }
+  } finally { dom.window.close(); }
+});
+
 test('Models URL survives editing and draft serialization without changing inference URL', async () => {
   const s = await load('state.js');
   const connection = { baseUrl: 'https://relay.example/v1', api: 'openai-responses', modelsUrl: 'https://catalog.example/models' };

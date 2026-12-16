@@ -9,12 +9,12 @@ import {
   groupCatalog,
   isOAuth,
   isSubscription,
-  monogram,
   normalizeCatalog,
   oauthAvailability,
   oauthCredentialStored,
 } from './catalog.js';
 import { h, icon, isComposing } from './dom.js';
+import { createProviderCatalogIcon } from './brand-icon.js';
 import { t as defaultTranslate } from '../provider-auth-copy.js';
 
 function tile(item, snapshot, { selectedId, onPick, onUnavailable, t }) {
@@ -33,7 +33,7 @@ function tile(item, snapshot, { selectedId, onPick, onUnavailable, t }) {
     'aria-disabled': availability.available ? 'false' : 'true',
     title: availability.available ? `${item.name} · ${catalogEndpointText(item, t)}` : `${item.name} · ${availability.reason}`,
   },
-  h('span', { class: `pm-service-monogram${subscription ? ' is-subscription' : ''}`, 'aria-hidden': 'true', text: monogram(item) }),
+  h('span', { class: `pm-service-monogram${subscription ? ' is-subscription' : ''}`, 'aria-hidden': 'true' }, createProviderCatalogIcon(item)),
   h('span', { class: 'pm-service-copy' },
     h('span', { class: 'pm-service-name-row' },
       h('span', { class: 'pm-service-name', text: item.name || item.id }),
