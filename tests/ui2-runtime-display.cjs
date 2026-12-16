@@ -436,6 +436,7 @@ const { JSDOM } = require('jsdom');
   const closedFrame = { type: 'runtime_closed', backendInstance: 'backend', conversationId: 'I', owner: owner('I'), item: item('I', { owner: null, lifecycle: 'closed' }) };
   if (isolatedStore.apply(closedFrame)) accepted(closedFrame);
   ok('集成：原位关闭仍保留本次已观察展示', isolatedDisplay.thinkingOf('I')?.text === 'old backend thinking');
+  ok('换代前原位关闭记录确实含旧用量', isolatedDisplay.usageOf('I')?.output === 3);
   const beforeHandoff = isolatedStore.get('I');
   isolatedStore.seed({ backendInstance: 'replacement', items: [item('I', { owner: null, lifecycle: 'closed' })] });
   ok('换代保留同一恢复记录，但广播之前读取也不能看到旧用量',
@@ -444,6 +445,8 @@ const { JSDOM } = require('jsdom');
   ok('集成：后端换代同id dormant不继承旧thinking或usage', isolatedDisplay.thinkingOf('I') === null && isolatedDisplay.usageOf('I') === null);
   isolatedStore.seed({ backendInstance: 'backend', items: [item('I')] });
   if (isolatedStore.apply(isolatedFrame)) accepted(isolatedFrame);
+  ok('移除记录前确实已重新观察到思考和用量',
+    isolatedDisplay.thinkingOf('I')?.text === 'old backend thinking' && isolatedDisplay.usageOf('I')?.output === 3);
   isolatedStore.seed({ backendInstance: 'empty-backend', items: [] });
   ok('集成：当前store记录已移除时读取不能返回残留展示', isolatedDisplay.thinkingOf('I') === null && isolatedDisplay.usageOf('I') === null);
   isolatedDisplay.dispose();

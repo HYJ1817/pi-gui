@@ -20,6 +20,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { hit } = require('./fixtures/planner-http.cjs');
 
 let pass = 0;
 let fail = 0;
@@ -61,39 +62,6 @@ function cleanup() {
   }
 }
 
-/* ---------- HTTP 小工具（走 planner.handle，与 reviews.cjs 同一套） ---------- */
-
-function mkReq(method, urlStr, body) {
-  const chunks = body === undefined ? [] : [Buffer.from(JSON.stringify(body))];
-  return {
-    method,
-    url: urlStr,
-    headers: {},
-    on(ev, fn) {
-      if (ev === 'data') for (const c of chunks) fn(c);
-      else if (ev === 'end') fn();
-      return this;
-    },
-  };
-}
-async function hit(planner, method, urlStr, body) {
-  const out = { status: 0, body: null };
-  const res = {
-    writeHead(code) {
-      out.status = code;
-      return this;
-    },
-    end(chunk) {
-      try {
-        out.body = JSON.parse(String(chunk));
-      } catch {
-        out.body = String(chunk);
-      }
-    },
-  };
-  await planner.handle(mkReq(method, urlStr, body), res, new URL('http://127.0.0.1' + urlStr));
-  return out;
-}
 const verifyUrl = (planId, taskId, attempt) =>
   `/api/plans/${encodeURIComponent(planId)}/tasks/${encodeURIComponent(taskId)}/attempts/${attempt}/verify`;
 const reviewUrl = (planId, taskId, attempt) =>

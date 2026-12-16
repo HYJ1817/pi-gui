@@ -1355,12 +1355,15 @@ function run() {
 }
 
 const results = [];
-function check(name, fn) {
+// Predicates must explicitly pass. A missing node/request can return undefined;
+// it is a failed check, not an assertion that completed without throwing.
+function check(name, predicate) {
   try {
-    const r = fn();
-    const st = r === true || r === undefined ? 'PASS' : 'FAIL';
-    if (process.env.SMOKE_LIVE) console.error(`${st === 'PASS' ? '  ok  ' : ' FAIL '} ${name}${st === 'FAIL' ? '  → ' + r : ''}`);
-    results.push([st, name, r === true || r === undefined ? '' : String(r)]);
+    const result = predicate();
+    const passed = result === true;
+    const detail = passed ? '' : String(result);
+    if (process.env.SMOKE_LIVE) console.error(`${passed ? '  ok  ' : ' FAIL '} ${name}${passed ? '' : '  → ' + detail}`);
+    results.push([passed ? 'PASS' : 'FAIL', name, detail]);
   } catch (e) {
     if (process.env.SMOKE_LIVE) console.error(' FAIL ' + name + '  → ' + e.message);
     results.push(['FAIL', name, e.message]);
@@ -1858,6 +1861,10 @@ staticCheck();
   const tlItem = (id) => window.document.querySelector(`.tl-item[data-id="${id}"]`);
   const tlPart = (id, sel) => tlItem(id)?.querySelector(sel) ?? null;
   const tlText = (id, sel) => tlPart(id, sel)?.textContent ?? '(缺少节点)';
+  const commandHasStatus = (id, label) =>
+    Boolean(tlPart(id, '.tl-dot svg[data-icon="terminal"]'))
+    && tlPart(id, '.tl-dot')?.title === label
+    && tlText(id, '.tl-status') === label;
   /* 工具输出的批量重画窗口是 150ms（tools.js 的 PAINT_MS），
    * 断言 DOM 之前必须让它落地，否则拿到的是上一帧的内容。 */
   const settle = (ms = 220) => new Promise((r) => setTimeout(r, ms));
@@ -1878,10 +1885,7 @@ staticCheck();
     const t = tlText('t1', '.tl-arg');
     return t === 'ls -la' || t;
   });
-  check('running 的图标是实心圆（不是对勾）', () => {
-    const d = tlPart('t1', '.tl-dot');
-    return (d?.title === '运行中' && !d.innerHTML.includes('polyline')) || d?.title;
-  });
+  check('命令运行中保留终端图标并显示运行中', () => commandHasStatus('t1', '运行中'));
 
   /* --- update：partialResult 是累积值 --- */
   es.emit({ type: 'tool_execution_update', toolCallId: 't1', partialResult: { content: [{ type: 'text', text: 'a\nb\n' }] } });
@@ -1912,7 +1916,7 @@ staticCheck();
     const t = tlText('t1', '.tl-out');
     return t === 'done' || JSON.stringify(t);
   });
-  check('成功后图标换成对勾', () => tlPart('t1', '.tl-dot')?.title === '成功' || tlPart('t1', '.tl-dot')?.title);
+  check('命令成功后保留终端图标并显示成功', () => commandHasStatus('t1', '成功'));
   check('成功后给出时长（0.1s 精度）', () => {
     const t = tlText('t1', '.tl-time');
     return /^\d+\.\d+s$/.test(t) || t;
@@ -1926,7 +1930,7 @@ staticCheck();
   es.emit({ type: 'tool_execution_start', toolCallId: 't2', toolName: 'bash', args: { command: 'npm test' } });
   es.emit({ type: 'tool_execution_end', toolCallId: 't2', isError: true, result: { content: [{ type: 'text', text: '1 failing\nCommand exited with code 1' }] } });
   check('失败的工具转 error 状态', () => tlItem('t2').dataset.status === 'error' || tlItem('t2').dataset.status);
-  check('失败图标是叉', () => tlPart('t2', '.tl-dot')?.title === '失败' || tlPart('t2', '.tl-dot')?.title);
+  check('命令失败后保留终端图标并显示失败', () => commandHasStatus('t2', '失败'));
   /* 协议里**没有**结构化的 exitCode（bash 的 details 只有 truncation /
    * fullOutputPath），只能从输出文本里解析 pi 自己拼的那句话。 */
   check('从输出文本里解析出 exit code', () => {
@@ -1944,13 +1948,13 @@ staticCheck();
   const LONG = Array.from({ length: 60 }, (_, i) => 'line ' + i).join('\n');
   es.emit({ type: 'tool_execution_start', toolCallId: 't4', toolName: 'read', args: { path: 'big.txt' } });
   es.emit({ type: 'tool_execution_end', toolCallId: 't4', isError: false, result: { content: [{ type: 'text', text: LONG }] } });
-  check('长输出默认折叠', () => tlPart('t4', '.tl-more')?.hidden === true || tlPart('t4', '.tl-more')?.hidden);
+  check('长输出默认折叠', () => tlPart('t4', '.tl-more')?.hidden === true);
   check('折叠时不在时间线上铺全文', () => !tlText('t4', '.tl-result').includes('line 59'));
   check('read 的结果行报行数而不是贴内容', () => {
     const t = tlText('t4', '.tl-result');
     return t === '60 行' || t;
   });
-  check('有输出时展开按钮可见', () => tlPart('t4', '.tl-toggle')?.hidden === false || tlPart('t4', '.tl-toggle')?.hidden);
+  check('有输出时展开按钮可见', () => tlPart('t4', '.tl-toggle')?.hidden === false);
   check('折叠状态下悬停能看到输出', () => Boolean(tlItem('t4').title));
   tlPart('t4', '.tl-toggle').click();
   check('展开后显示完整输出', () => {
@@ -1960,7 +1964,7 @@ staticCheck();
   });
   check('展开后按钮文案变成「收起」', () => tlText('t4', '.tl-toggle') === '收起' || tlText('t4', '.tl-toggle'));
   tlPart('t4', '.tl-toggle').click();
-  check('可以再收起', () => tlPart('t4', '.tl-more').hidden === true || tlPart('t4', '.tl-more').hidden);
+  check('可以再收起', () => tlPart('t4', '.tl-more')?.hidden === true);
 
   /* --- 未知工具（扩展注册的 / 以后新加的）不能把时间线搞崩 --- */
   es.emit({ type: 'tool_execution_start', toolCallId: 't5', toolName: 'mcp_docs_search', args: { q: 'x' } });
@@ -3449,7 +3453,12 @@ staticCheck();
 
   await window.handleFiles([mkFile('archive.zzz', 'BINDATA', 'application/octet-stream')]);
   await new Promise((r) => setTimeout(r, 20));
-  check('未提取的二进制保留有效引用，不伪造读取能力或错误', () => window.S.attachments.find(a => a.name === 'archive.zzz')?.path && !!window.document.querySelector('#attachTray [data-state="reference"]') && !$('attachTray').textContent.includes('pi 读不了'));
+  check('未提取的二进制保留有效引用，不伪造读取能力或错误', () => {
+    const attachment = window.S.attachments.find(a => a.name === 'archive.zzz');
+    const reference = window.document.querySelector('#attachTray [data-state="reference"]');
+    return Boolean(attachment?.path) && reference?.textContent.includes('archive.zzz') === true
+      && !$('attachTray').textContent.includes('pi 读不了');
+  });
 
   // 组装消息（在移除之前做，才能覆盖到无法解析的那条）
   const built = window.buildMessage('请看一下这几个文件');
@@ -3543,83 +3552,17 @@ staticCheck();
   check('重建后图片显示缩略图', () => window.document.querySelectorAll('.msg.user .msg-att-chip').length === 1);
   check('缩略图 src 是 data URL', () => window.document.querySelector('.msg-att-chip img').src.startsWith('data:image/png;base64,'));
 
-  // --- markdown 块级渲染 ---
-  const md = window.md;
-  check('空行切成两个段落', () => (md('甲\n\n乙').match(/<p>/g) || []).length === 2);
-  check('段内换行保留为 br', () => md('甲\n乙').includes('<br>'));
-  check('代码块不被 br 包裹', () => md('前\n\n```\nx = 1\n```\n\n后').includes('<br><pre') === false);
-  check('代码块前后无多余空行', () => /<\/pre><br>/.test(md('前\n\n```\nx = 1\n```\n\n后')) === false);
-  check('无序列表渲染成 ul', () => md('- 甲\n- 乙') === '<ul><li>甲</li><li>乙</li></ul>');
-  check('有序列表渲染成 ol', () => md('1. 甲\n2. 乙') === '<ol><li>甲</li><li>乙</li></ol>');
-  check('列表后接段落正确收尾', () => md('- 甲\n\n乙') === '<ul><li>甲</li></ul><p>乙</p>');
-  check('标题渲染成 h4', () => md('## 小标题').includes('<h4>小标题</h4>'));
-  check('行内代码仍然生效', () => md('看 `x` 这里').includes('<code>x</code>'));
-  check('加粗仍然生效', () => md('**粗**').includes('<strong>粗</strong>'));
-  check('HTML 被转义', () => md('<img src=x>').includes('&lt;img'));
-
-  // --- markdown 安全：模型输出是不可信输入，危险内容不得变成可执行 HTML ---
-  // 这里断言的是「结构性防护」：原文先整体转义，尖括号只可能来自渲染器自身。
-  // 所以判断标准不是「某几个向量被过滤」，而是「渲染结果里不存在非白名单活标签」。
-  const noLiveTag = (html) => !/<\s*(script|img|iframe|svg|object|embed|style|link|meta|form|input|base)\b/i.test(html);
-  check('原始 script 标签被转义', () => noLiveTag(md('<script>alert(1)</script>')) && md('<script>alert(1)</script>').includes('&lt;script'));
-  check('img + onerror 不产生活标签', () => noLiveTag(md('<img src=x onerror=alert(1)>')));
-  check('iframe 被转义', () => noLiveTag(md('<iframe src="https://evil.example"></iframe>')));
-  check('svg/onload 被转义', () => noLiveTag(md('<svg onload=alert(1)></svg>')));
-  check('不生成任何 on* 事件属性', () => !/<[a-z][^>]*\son\w+\s*=/i.test(md('<a href="#" onclick="alert(1)">x</a>')));
-  check('危险 scheme 一律不产生链接', () => {
-    const payloads = [
-      '[x](javascript:alert(1))',
-      '[x](JaVaScRiPt:alert(1))',
-      '[x](vbscript:msgbox(1))',
-      '[x](data:text/html;base64,PHNjcmlwdD4=)',
-      '[x](file:///etc/passwd)',
-      '[x](blob:https://a/b)',
-    ];
-    return payloads.every((p) => md(p).includes('<a') === false);
-  });
-  check('javascript: 链接退化成可读纯文本', () => {
-    const h = md('[点我](javascript:alert(1))');
-    return !h.includes('<a') && h.includes('点我') && h.includes('javascript:');
-  });
-  check('图片不产生远程加载', () => md('![x](https://evil.example/p.png)').includes('<img') === false);
-  check('http(s) 链接正常放行且带 noopener', () => {
-    const h = md('[官网](https://example.com/a?b=1)');
-    return h.includes('href="https://example.com/a?b=1"') && h.includes('rel="noopener noreferrer"');
-  });
-  check('相对链接放行', () => md('[本地](/docs/x)').includes('href="/docs/x"'));
-  check('混合脏输入不产生活标签', () => {
-    const dirty = [
-      '<div onclick="x">a</div>',
-      '<body onload=alert(1)>',
-      '<math><mtext><table><mglyph><style><img src=x onerror=alert(1)>',
-      '<a href="javascript:alert(1)">go</a>',
-      '"><script>alert(1)</script>',
-    ];
-    // 注意：转义后的原文里 on* 仍以**字面文本**存在（无害），
-    // 所以只检测「真实标签内部」的事件属性，即 <tag ... on*= 。
-    return dirty.every((d) => noLiveTag(md(d)) && !/<[a-z][^>]*\son\w+\s*=/i.test(md(d)));
-  });
-
-  // --- markdown 新增能力 ---
-  check('表格渲染成 table', () => {
-    const h = md('| 名 | 值 |\n| --- | --- |\n| 甲 | 1 |');
-    return h.includes('<table>') && h.includes('<th>名</th>') && h.includes('<td>甲</td>');
-  });
-  check('表格对齐方式生效', () => md('| 左 | 右 |\n| :-- | --: |\n| a | b |').includes('text-align:right'));
-  check('正文里的竖线不误判成表格', () => md('a | b').includes('<table>') === false);
-  check('引用渲染成 blockquote', () => md('> 引用一行').includes('<blockquote>'));
-  check('分隔线渲染成 hr', () => md('---').includes('<hr>'));
-  check('一级标题也渲染成 h4', () => md('# 大标题').includes('<h4>大标题</h4>'));
-  check('嵌套列表塞进父 li 内', () => md('- 甲\n  - 甲一').includes('<li>甲<ul><li>甲一</li></ul></li>'));
-  check('任务列表未勾选', () => md('- [ ] 待办').includes('<span class="md-task"></span>待办'));
-  check('任务列表已勾选', () => md('- [x] 完成').includes('<span class="md-task on"></span>完成'));
-  check('删除线渲染成 del', () => md('~~旧~~').includes('<del>旧</del>'));
-  check('斜体渲染成 em', () => md('这是 *强调* 词').includes('<em>强调</em>'));
-  check('snake_case 不被当成斜体', () => md('变量 some_name_here 保持原样').includes('<em>') === false);
-  check('代码块带语言标签', () => md('```js\nlet a = 1\n```').includes('data-lang="js"'));
-  check('diff 代码块逐行着色', () => {
-    const h = md('```diff\n@@ -1 +1 @@\n-旧\n+新\n 不变\n```');
-    return h.includes('class="d-hunk"') && h.includes('class="d-del"') && h.includes('class="d-add"');
+  // Markdown syntax and input boundaries are covered in file-preview-core.cjs.
+  // Keep one check exercising the assistant message renderer in the app bundle.
+  check('助手历史正文接通 Markdown 渲染', () => {
+    const body = window.document.createElement('div');
+    const rendered = window.rebuildAssistant(body, {
+      role: 'assistant',
+      content: [{ type: 'text', text: '## 历史回复\n\n**已恢复**' }],
+    });
+    return rendered === true
+      && body.querySelector('.assistant-text h4')?.textContent === '历史回复'
+      && body.querySelector('.assistant-text p > strong')?.textContent === '已恢复';
   });
 
   // --- 发送 ---
@@ -6832,6 +6775,7 @@ staticCheck();
   async function sessionSection() {
     sessionCalls.length = 0;
     ordinaryCalls.length = 0;
+    const classicSwitchRpcStart = commands.length;
     ordinaryFixtureEnabled = true;
     const originalSessions = structuredClone(stubSessions.sessions);
     $('toasts').innerHTML = '';
@@ -6878,13 +6822,17 @@ staticCheck();
     // 普通历史只读注册，不再通过 Classic switch_session 交接执行线。
     {
       const other = proj.querySelector('[data-session-id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]');
+      const ordinaryStart = ordinaryCalls.length;
       other.querySelector('.pj-sess-primary').click();
       await settleSmokeUI();
-      const hit = ordinaryCalls.find(call => call.body?.action === 'open-session' && call.body.args?.session === 'bbbbbbbbbbbbbbbb');
-      check('会话：点历史通过 Registry 只读注册，传稳定 ID 而不是路径', () =>
-        Boolean(hit && hit.body.args.project === 'C:\\pi-GUI' && hit.body.args.readOnly === true
-          && !('path' in hit.body.args) && !('file' in hit.body.args)
-          && !sessionCalls.some(call => /\/switch/.test(call.url))) || JSON.stringify(hit?.body));
+      const opens = ordinaryCalls.slice(ordinaryStart).filter(call => call.body?.action === 'open-session');
+      check('会话：点历史通过 Registry 只读注册，传稳定 ID 而不是路径', () => {
+        if (opens.length !== 1) return `本次点击应有一条历史注册请求，实际 ${opens.length}`;
+        const { method, body: { args } } = opens[0];
+        return method === 'POST' && args?.session === 'bbbbbbbbbbbbbbbb'
+          && args.project === 'C:\\pi-GUI' && args.readOnly === true
+          && !('path' in args) && !('file' in args);
+      });
       check('会话：历史切换后顶栏立即显示列表里的历史标题', () =>
         $('title').textContent === '帮我写个登录功能' || $('title').textContent);
 
@@ -6897,6 +6845,9 @@ staticCheck();
         ordinaryCalls.filter(call => call.body?.action === 'open-session').length === before
         && ordinaryCalls.some(call => call.body?.action === 'resume' && call.body?.conversationId === ordinaryId('bbbbbbbbbbbbbbbb'))
         && !ordinaryCalls.some(call => ['restart', 'prompt'].includes(call.body?.action) || call.body?.command?.type === 'prompt'));
+      check('会话：首次、重复和往返选择都不走 Classic 切换', () =>
+        !sessionCalls.some(call => /\/switch/.test(call.url))
+        && !commands.slice(classicSwitchRpcStart).some(call => call.type === 'switch_session'));
     }
 
     /* P1 回归：用户确认 / 改过的标题是权威。随后到达的旧 get_state.sessionName
@@ -8915,7 +8866,9 @@ staticCheck();
       entry.status = status;
       entry.resultLine = status === 'error' ? 'exit code 1' : '';
       window.updateEntry(tool, entry);
-      check(`P14-B ${status} 工具状态有图标和文字`, () => tool.dataset.status === status && tool.querySelector('.tl-dot svg') && tool.querySelector('.tl-status')?.textContent.includes(expected));
+      check(`P14-B ${status} 工具状态有图标和文字`, () =>
+        tool.dataset.status === status && Boolean(tool.querySelector('.tl-dot svg'))
+        && tool.querySelector('.tl-status')?.textContent.includes(expected) === true);
     }
   }
 
@@ -9293,14 +9246,24 @@ staticCheck();
     box.remove();
   }
 
+  // Sample each tool scenario independently. The mock records Planner writes
+  // and ordinary RPC in separate ledgers; Git status refreshes are read-only.
+  const snapshotToolSideEffects = () => ({ git: gitCalls.length, rpc: commands.length, planner: plannerCalls.length });
+  const checkToolSideEffects = (scenario, before, expectedGitRefreshes) => {
+    const refreshes = gitCalls.slice(before.git).filter(call => call.kind === 'status').length;
+    const writes = plannerCalls.slice(before.planner).filter(call => !['GET', 'HEAD', 'OPTIONS'].includes(call.method));
+    check(`${scenario} Git 状态刷新次数正确`, () => refreshes === expectedGitRefreshes || `预期 ${expectedGitRefreshes}，实际 ${refreshes}`);
+    check(`${scenario} 不调用 RPC`, () => commands.length === before.rpc || `新增 RPC：${commands.length - before.rpc}`);
+    check(`${scenario} 不写入 Planner`, () => writes.length === 0 || `新增 Planner 写请求：${writes.length}`);
+  };
+
   /* P17: real SSE routing, independent identities, debounce and workspace guards. */
   {
     const run = window.S.bridgeRun;
     window.S.hasProject = true; window.S.switching = false;
     window.clearThread();
     await new Promise(r => setTimeout(r, 600));
-    const beforeGit = gitCalls.filter(c => c.kind === 'status').length;
-    const beforeCommands = commands.length;
+    const beforeEffects = snapshotToolSideEffects();
     const beforeLedger = JSON.stringify(window.listChanges());
     const child = agent => ({ index: 0, agent, task: 'Review', exitCode: 0, model: 'actual/model' });
     for (const id of ['p17-a', 'p17-b']) es.emit({ type: 'tool_execution_start', bridgeRun: run, toolCallId: id, toolName: 'subagent', args: { agent: id, task: 'Review', async: false } });
@@ -9311,9 +9274,8 @@ staticCheck();
     for (const id of ['p17-b', 'p17-a']) es.emit({ type: 'tool_execution_end', bridgeRun: run, toolCallId: id, result: { content: [], details: { mode: 'single', runId: id, results: [child(id)] } }, isError: false });
     check('P17 SSE 逆序完成保持两个独立节点', () => first === window.document.querySelector('[data-id="p17-a"]') && window.document.querySelectorAll('[data-id^="p17-"]').length === 2 && first.dataset.status === 'success');
     await new Promise(r => setTimeout(r, 600));
-    check('P17 两次完成只刷新一次 Git', () => gitCalls.filter(c => c.kind === 'status').length === beforeGit + 1);
+    checkToolSideEffects('P17', beforeEffects, 1); // Two finishes coalesce into one refresh.
     check('P17 不把 child 输出加入 Changes 账本', () => JSON.stringify(window.listChanges()) === beforeLedger);
-    check('P17 不创建 Planner 任务或调用 RPC', () => commands.length === beforeCommands);
     const box = window.document.createElement('section'); window.document.body.appendChild(box);
     window.renderSubagentSetup(box, { ok: true, extensions: [] });
     const subObs = () => box.querySelector('.cap-rows [data-k="运行观察"] .ext-row-v')?.textContent || '';
@@ -9356,8 +9318,7 @@ staticCheck();
     window.S.hasProject = true; window.S.switching = false;
     window.clearThread();
     await new Promise(r => setTimeout(r, 600));
-    const beforeGit = gitCalls.filter(c => c.kind === 'status').length;
-    const beforeCommands = commands.length;
+    const beforeEffects = snapshotToolSideEffects();
     const beforeLedger = JSON.stringify(window.listChanges());
     const PRIVATE_MEMORY = 'PRIVATE_MEMORY_TEXT';
     for (const id of ['p18-a', 'p18-b']) es.emit({ type: 'tool_execution_start', bridgeRun: run, toolCallId: id, toolName: 'memory_search', args: { query: id } });
@@ -9369,9 +9330,8 @@ staticCheck();
     check('P18 SSE 逆序完成保持两个独立节点', () => first === window.document.querySelector('[data-id="p18-a"]') && window.document.querySelectorAll('[data-id^="p18-"]').length === 2 && first.dataset.status === 'success');
     check('P18 时间线不显示 raw args/details', () => first.querySelector('.tl-args').textContent === '' && !first.outerHTML.includes('p18user') && !first.outerHTML.includes(PRIVATE_MEMORY));
     await new Promise(r => setTimeout(r, 600));
-    check('P18 不额外刷新 Git', () => gitCalls.filter(c => c.kind === 'status').length === beforeGit);
+    checkToolSideEffects('P18', beforeEffects, 0);
     check('P18 不进入 Changes 账本', () => JSON.stringify(window.listChanges()) === beforeLedger);
-    check('P18 不创建 Planner 任务或调用 RPC', () => commands.length === beforeCommands);
     const box = window.document.createElement('section'); window.document.body.appendChild(box);
     window.renderMemorySetup(box, { ok: true, extensions: [] });
     const memObs = () => box.querySelector('.cap-rows [data-k="运行观察"] .ext-row-v')?.textContent || '';
@@ -9451,8 +9411,7 @@ staticCheck();
     window.S.bridgeRun = run; window.S.hasProject = true; window.S.switching = false;
     window.clearThread();
     await new Promise(r => setTimeout(r, 600));
-    const beforeGit = gitCalls.filter(c => c.kind === 'status').length;
-    const beforeCommands = commands.length;
+    const beforeEffects = snapshotToolSideEffects();
     const SECRET = 'PRIVATE_TYPED_SECRET';
     for (const id of ['p20-a', 'p20-b']) es.emit({ type: 'tool_execution_start', bridgeRun: run, toolCallId: id, toolName: 'browser_fill', args: { ref: id, value: SECRET } });
     const first = window.document.querySelector('[data-id="p20-a"]');
@@ -9470,8 +9429,7 @@ staticCheck();
     check('P20 页面标题不进入 DOM', () => !nav.outerHTML.includes('PRIVATE_PAGE_TITLE'));
     check('P20 只给安全的可点击来源', () => nav.querySelector('.web-source') && nav.querySelector('.web-source').href === 'https://example.com/');
     await new Promise(r => setTimeout(r, 600));
-    check('P20 不额外刷新 Git', () => gitCalls.filter(c => c.kind === 'status').length === beforeGit);
-    check('P20 不创建 Planner 任务或调用 RPC', () => commands.length === beforeCommands);
+    checkToolSideEffects('P20', beforeEffects, 0);
     const box = window.document.createElement('section'); window.document.body.appendChild(box);
     window.renderBrowserSetup(box, { ok: true, extensions: [] });
     const brObs = () => box.querySelector('.cap-rows [data-k="运行观察"] .ext-row-v')?.textContent || '';
