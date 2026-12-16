@@ -1,4 +1,4 @@
-/* Plugin-only chrome follows shared primitives. White paper/slide/cell surfaces
+/* Plugin-only chrome follows shared primitives. White paper/slide and explicitly colored cells
  * below represent authored Office content, not a second application theme. */
 .office-view,
 .office-grid-view,
@@ -30,7 +30,7 @@
 .office-document img { max-width: 100%; height: auto; object-fit: contain; }
 .office-document mark { background: #ffe58f; color: #202124; }
 .office-document :focus-visible { outline: 2px solid var(--ds-focus); outline-offset: 2px; }
-.office-grid-viewport { min-height: 0; flex: 1; overflow: auto; position: relative; background: #fff; color: #202124; font-size: var(--text-sm-plus); font-variant-numeric: tabular-nums; }
+.office-grid-viewport { min-height: 0; flex: 1; overflow: auto; position: relative; background: var(--ds-bg-primary); color: var(--ds-text-primary); font-size: var(--text-sm-plus); font-variant-numeric: tabular-nums; }
 .office-grid-viewport:focus-visible { outline: 2px solid var(--ds-focus); outline-offset: -2px; }
 .office-grid-canvas { position: relative; min-width: 100%; min-height: 100%; isolation: isolate; }
 .office-grid-header { position: sticky; height: 28px; top: 0; z-index: 4; background: var(--ds-bg-secondary); color: var(--ds-text-primary); }
@@ -39,7 +39,8 @@
 .office-grid-corner { position: sticky; left: 0; width: 48px; z-index: 5; background: var(--ds-bg-secondary); }
 .office-grid-row { position: absolute; left: 0; right: 0; height: 28px; }
 .office-grid-row-label { position: sticky; left: 0; width: 48px; height: 28px; line-height: 28px; text-align: center; box-sizing: border-box; border-right: 1px solid var(--ds-border-default); border-bottom: 1px solid var(--ds-border-default); background: var(--ds-bg-secondary); color: var(--ds-text-secondary); z-index: 3; }
-.office-grid-cell { position: absolute; top: 0; box-sizing: border-box; min-width: 0; overflow: hidden; white-space: pre; text-overflow: ellipsis; line-height: 27px; padding: 0 var(--ui-space-2); border-right: 1px solid #dadce0; border-bottom: 1px solid #dadce0; background: #fff; cursor: cell; }
+.office-grid-cell { position: absolute; top: 0; box-sizing: border-box; min-width: 0; overflow: hidden; white-space: pre; text-overflow: ellipsis; line-height: 27px; padding: 0 var(--ui-space-2); border-right: 1px solid var(--ds-border-default); border-bottom: 1px solid var(--ds-border-default); background: var(--ds-bg-primary); cursor: cell; }
+.office-grid-cell.is-colored { color: #202124; background: #fff; }
 .office-grid-cell.is-numeric { text-align: right; }
 .office-grid-cell[aria-selected="true"] { outline: 2px solid var(--ds-focus); outline-offset: -2px; z-index: 2; }
 .office-grid-empty { padding: var(--ui-space-5); color: var(--ds-text-secondary); background: var(--ds-bg-primary); }

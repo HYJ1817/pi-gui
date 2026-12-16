@@ -161,3 +161,23 @@ test('title-only history intent is distinct from normal and explicit composer se
   assert.deepEqual(visible, [{ id: 'a', userIndex: null, history: true }, { id: 'a', userIndex: null },
     { id: 'a', userIndex: null, focusComposer: true }]);
 });
+
+test('an expired provisional selection restores only its registered project draft, never Classic or an unrelated folder', async () => {
+  const { rememberProjectView, rememberedProjectDraft } = await load();
+  const values = new Map();
+  const storage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
+  const a = { path: '/private/project-a', skillsProjectId: 'aa11aa11aa11aa11' };
+  const b = { path: '/private/project-b', skillsProjectId: 'bb22bb22bb22bb22' };
+  const draft = { kind: 'project', projectDraft: true, conversationId: 'ephemeral' };
+  rememberProjectView(storage, draft, b);
+  assert.equal(rememberedProjectDraft(storage, [a, b]), b);
+  assert.equal(rememberedProjectDraft(storage, [a]), null);
+  assert.equal(rememberedProjectDraft(storage, [b, { ...b }]), null);
+  assert.ok(!JSON.stringify([...values]).includes('/private/'));
+  storage.setItem('pi-gui.selected-conversation.v1', 'other-window');
+  assert.equal(rememberedProjectDraft(storage, [a,b]), null);
+  rememberProjectView(storage, { kind: 'project', conversationId: 'durable' }, a);
+  assert.equal(rememberedProjectDraft(storage, [a,b]), null);
+  assert.equal(storage.getItem('pi-gui.selected-conversation.v1'), 'durable');
+  assert.equal(rememberedProjectDraft({ getItem() { throw Error(); } }, [b]), null);
+});

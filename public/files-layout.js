@@ -1,10 +1,11 @@
 /* Files-only geometry. Never changes right-pane's remembered width or mode. */
 import { createIcon } from './ui/icons.js';
-export function createFilesLayout(host, { state = {}, onChange = () => {} } = {}) {
+export function createFilesLayout(host, { state = {}, onChange = () => {}, onTreeVisibility = () => {} } = {}) {
   let treeWidth = Math.max(140, Math.min(Number(state.treeWidth) || 220, 480));
   let treeVisible = state.treeVisible !== false;
   let narrow = false;
   let overlay = false;
+  let lastShown;
   let endDrag = null;
   let alive = true;
   const layout = document.createElement('div');
@@ -45,6 +46,9 @@ export function createFilesLayout(host, { state = {}, onChange = () => {} } = {}
     treeButton.setAttribute('aria-pressed', String(shown));
     divider.setAttribute('aria-valuenow', String(Math.round(treeWidth)));
     host.style.setProperty('--files-tree-width', `${treeWidth}px`);
+    const changed = lastShown !== undefined && lastShown !== shown;
+    lastShown = shown;
+    if (changed) onTreeVisibility(shown);
   }
   function measure() {
     if (!alive) return;

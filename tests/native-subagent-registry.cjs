@@ -301,6 +301,74 @@ async function within(promise) {
       } finally { gate.resolve(); await pending; }
       assert.equal(slow.children.length, 2);
     });
+    await check('关闭等待同根启动证明的 B 不阻塞其他项目 C，也不提前释放 A', async () => {
+      const { assertSharedSessionTools } = await import('../server/ordinary-sessions.js');
+      const f = fixture('cancel-shared-wait', { sharedAdmission: assertSharedSessionTools });
+      const reserve = name => f.registry.reserveInternal({ requestId: createSubagentRequestId(), workspace: f.workspace(name) });
+      const launch = ({ requestId, conversationId }) => f.registry.launchReserved({ requestId, conversationId });
+      const a = await reserve('project-A'), b = await reserve('project-A'), c = await reserve('project-B');
+      const gate = Promise.withResolvers();
+      f.factoryGates.set('project-A', gate.promise);
+      const first = launch(a);
+      await tick();
+      const waiting = rejects(() => launch(b), 'stale_runtime');
+      await tick();
+      try {
+        const closing = f.registry.close(f.registry.getOwner(b.conversationId));
+        const third = await within(launch(c));
+        await within(closing);
+        await within(waiting);
+        assert.ok(f.registry.getOwner(third.conversationId));
+        assert.ok(f.registry.getOwner(a.conversationId));
+        assert.equal(f.registry.getOwner(b.conversationId), null);
+        assert.equal(f.registry.inUse(f.workspace('project-A').root), true);
+        assert.equal(f.children[0].startCalls, 0);
+      } finally { gate.resolve(); await first; await waiting; }
+      await tick();
+      assert.deepEqual(f.children.map(child => child.context.requestId), [a.requestId, c.requestId]);
+      assert.equal(f.children[0].startCalls, 1);
+    });
+
+    await check('后端开始退出后迟到的 factory 只回收，不启动或提前释放租约', async () => {
+      const f = fixture('factory-during-shutdown');
+      const a = await f.registry.reserveInternal({ requestId: createSubagentRequestId(), workspace: f.workspace('project-A') });
+      const gate = Promise.withResolvers();
+      f.factoryGates.set('project-A', gate.promise);
+      const pending = rejects(() => f.registry.launchReserved({ conversationId: a.conversationId, requestId: a.requestId }), 'stale_runtime');
+      try {
+        await tick();
+        assert.equal(f.children.length, 1);
+        await within(f.registry.prepareShutdown());
+        assert.equal(f.registry.inUse(f.workspace('project-A').root), true);
+      } finally { gate.resolve(); await pending; }
+      assert.equal(f.children[0].startCalls, 0);
+      assert.equal(f.children[0].disposeCalls, 1);
+      assert.equal(f.registry.inUse(f.workspace('project-A').root), false);
+    });
+
+    await check('共享凭据失效后，只有原实例清理完成且无替代实例才可继续启动', async () => {
+      const { assertSharedSessionTools } = await import('../server/ordinary-sessions.js');
+      const blocked = fixture('shared-cleanup', { sharedAdmission: assertSharedSessionTools });
+      const workspace = blocked.workspace('project-A');
+      const launch = async () => {
+        const { conversationId, requestId } = await blocked.registry.reserveInternal({ requestId: createSubagentRequestId(), workspace });
+        return blocked.registry.launchReserved({ conversationId, requestId });
+      };
+      const a = await launch();
+      const gate = Promise.withResolvers();
+      blocked.children[0].assertToolGuardReady = async () => () => blocked.children[0].context.isCurrent();
+      blocked.factoryGates.set('project-A', gate.promise);
+      const b = rejects(launch, 'tool_guard_unavailable');
+      try {
+        await tick();
+        assert.equal(blocked.children.length, 2);
+        blocked.failCleanup = true;
+        await rejects(() => blocked.registry.close(blocked.registry.getOwner(a.conversationId)), 'cleanup_pending');
+      } finally { blocked.failCleanup = false; gate.resolve(); await b; }
+      assert.equal(blocked.children[1].startCalls, 0);
+      assert.equal(blocked.registry.inUse(workspace.root), true);
+    });
+
     await check('shared-admission 等待后失效的启动证明拒绝 factory，保留 reservation', async () => {
       const entered = Promise.withResolvers(), gate = Promise.withResolvers();
       let current = true;

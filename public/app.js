@@ -48,7 +48,7 @@ import { closePop, currentAnchor, openPop, pop, popItem, popTitle, popVisible } 
 import { closeModal, openModal } from './ui/modal.js';
 import { applyProjectState, loadStatus, setBridgeState, setBridgeReconciler, setTransportOnline, setStatus, setTitleText, setRuntimeTitle } from './shell.js';
 import { createBridgeRecovery } from './bridge-recovery.js';
-import { samePath } from './util.js';
+import { samePath, sameProjectPath } from './util.js';
 import { autoGrow, initComposerLayout, setModelControlsHook, updateSendState } from './composer.js';
 import {
   boot,
@@ -97,7 +97,7 @@ import {
 } from './usage.js';
 import { requestSessionStats } from './session-stats.js';
 import { bindClassicAttachmentPicker, filesFromDataTransfer, handleFiles, renderAttachments } from './attachments.js';
-import { loadProjects, openDirPicker, setSessionsSlot, setProjectSessionActions, flushProjectSessionAction, registeredProject, expandConversationProject, projectForConversation, setConversationProject } from './projects.js';
+import { loadProjects, openDirPicker, setSessionsSlot, setProjectSessionActions, flushProjectSessionAction, registeredProject, registeredProjects, expandConversationProject, projectForConversation, setConversationProject } from './projects.js';
 import { loadProviders, openProvidersPanel, openProviderAuthPanel, setProviderModelPicker, restartPi as restartClassicPi } from './providers.js';
 import { applyProjectPreferences, openProjectSettings, hasProjectSettingsTarget } from './project-config.js';
 import { loadGitStatus, openChangesPanel, refreshGitNow } from './git.js';
@@ -110,7 +110,7 @@ import { clearSessionPlans, mountSessionPlans, refreshSessionPlans } from './ses
 import { renderSidebarSessions, refreshSidebarSessions, renderProjectPreviewRows, currentSessionTitle, renameCurrentSession, expandSidebarSessions, createSidebarPreviewRow, openSidebarPreviewSession, setRuntimeHistoryHandler, setSessionOpenHandler, setSelectedSession, withSidebarSessionMotion } from './sessions.js';
 import { handleSessionTitleEvent, loadSessionTitleSettings, renameSessionTitle } from './session-titles.js';
 import { createSessionNavigation } from './session-navigation.js';
-import { createSessionFocus, createSessionSelection } from './session-selection.js';
+import { createSessionFocus, createSessionSelection, sessionSelectionKey, rememberProjectView, rememberedProjectDraft } from './session-selection.js';
 import { initSidebarSearch, openSessionSearch as openSessionSearchEntry, toggleSessionSearch, closeSessionSearch } from './sidebar-search.js';
 import { initConversationNav } from './conversation-nav.js';
 import { createScrollButton } from './scroll-button.js';
@@ -239,7 +239,7 @@ configureFeedbackContext(() => {
 });
 onRuntimeChange(refreshFeedbackContext);
 const conversationScopeActive = () => Boolean(gitConversationScope());
-const sessionSelectionKey = 'pi-gui.selected-conversation.v1';
+
 const syncRuntimeFocus = createSessionFocus({
   focus: owner => runtimeSessionAction({ action: 'focus', owner }),
   blur: owner => runtimeSessionAction({ action: 'blur', owner }),
@@ -249,9 +249,11 @@ function syncSelectedFocus(frame) {
   const record = showingRuntime ? runtimeStore.get(sessionSelection.selected) : null;
   const owner = record?.owner;
   syncRuntimeFocus(owner?.sessionId ? owner : null);
-  setRuntimeUsageScope(showingRuntime ? (owner?.sessionId ? owner : null) : undefined,
-    frame?.type === 'runtime_event' && frame.owner?.conversationId === record?.item.conversationId
-      && ['agent_settled', 'compaction_end'].includes(frame.event?.type));
+  // 同一 owner 在离线期间也可能完成一轮，恢复快照不会重放全部收尾事件。
+  const recovered = frame?.type === 'runtime_transport' && frame.online && !frame.recovering;
+  const settled = frame?.type === 'runtime_event' && frame.owner?.conversationId === record?.item.conversationId
+    && ['agent_settled', 'compaction_end'].includes(frame.event?.type);
+  setRuntimeUsageScope(showingRuntime ? (owner?.sessionId ? owner : null) : undefined, recovered || settled);
   if (showingRuntime) {
     void refreshSessionPlans(record?.item.nativeSessionId, record?.item.conversationId);
   }
@@ -322,7 +324,7 @@ const sessionSelection = createSessionSelection({
     if (!item) return;
     const focusedSession = document.activeElement?.closest('.pj-sess-primary');
     if (item.kind === 'project') {
-      try { localStorage.setItem(sessionSelectionKey, target.id); } catch { /* preference only */ }
+      try { rememberProjectView(localStorage, item, projectForConversation(item)); } catch { /* preference only */ }
     }
     const changed = gitConversationScope() !== target.id;
     setGitConversationScope(target.id);
@@ -423,10 +425,10 @@ setProjectSessionActions({ newSession, search: openSessionSearch, renderPreviewR
 
 async function openProjectConversation(project) {
   const remembered = runtimeStore.get(sessionSelection.selected)?.item;
-  if (remembered?.kind === 'project' && samePath(remembered.workspace.cwd, project.path))
+  if (remembered?.kind === 'project' && sameProjectPath(remembered.workspace.cwd, project.path))
     return sessionSelection.select(remembered.conversationId);
   const blank = runtimeStore.values().find(({ item }) => item.kind === 'project' && item.projectDraft === true
-    && item.lifecycle === 'dormant' && samePath(item.workspace.cwd, project.path));
+    && item.lifecycle === 'dormant' && sameProjectPath(item.workspace.cwd, project.path));
   if (blank) return sessionSelection.select(blank.item.conversationId);
   return sessionSelection.openLatest(project, async () => {
     const listing = await fetchSessions(project.path);
@@ -553,6 +555,7 @@ function scheduleRuntimeRecoveryRetry(epoch) {
       if (epoch !== runtimeRecoveryEpoch) return;
       if (ok === true) {
         runtimeRecoveryRetryAttempt = 0;
+        void restoreStartupProject(epoch);
         setRuntimeTransport({ online: true, recovering: false });
         setTransportOnline(true, false);
       } else scheduleRuntimeRecoveryRetry(epoch);
@@ -599,6 +602,7 @@ function connect() {
       setTransportOnline(true, true);
       void recoverRuntimes(recoveryEpoch).then(ok => {
         if (ok === true && recoveryEpoch === runtimeRecoveryEpoch) {
+          void restoreStartupProject(recoveryEpoch);
           setRuntimeTransport({ online: true, recovering: false });
           setTransportOnline(true, false);
         } else if (ok !== true && recoveryEpoch === runtimeRecoveryEpoch) scheduleRuntimeRecoveryRetry(recoveryEpoch);
@@ -2191,6 +2195,8 @@ initComposerLayout();
 el.input.focus();
 
 // 先拿到 cwd 再连事件流，保证导出提示里的路径一开始就是绝对的
+let startupProjectPending = true;
+const startupSelectionCurrent = sessionSelection.captureIntent();
 loadStatus().then(async () => {
   /* 草稿与状态条都依赖 cwd / hasProject / compat，等状态回来再对齐一次。 */
   draftSync();
@@ -2198,21 +2204,39 @@ loadStatus().then(async () => {
   connect();
   void initEnvironmentSetup();
   await projectsLoaded;
-  await recoverRuntimes();
-  if (!sessionSelection.selected && !startedOrdinarySelection) {
+  if (!startupProjectPending) return;
+  const epoch = runtimeRecoveryEpoch;
+  if (await recoverRuntimes(epoch)) await restoreStartupProject(epoch);
+});
+
+// A failed or superseded snapshot is not proof the previous draft vanished.
+// The first current success (including SSE retry) may restore it exactly once.
+async function restoreStartupProject(epoch) {
+  await projectsLoaded;
+  if (!startupProjectPending || epoch !== runtimeRecoveryEpoch) return;
+  startupProjectPending = false;
+  if (startupSelectionCurrent() && !sessionSelection.selected && !startedOrdinarySelection) {
     let restored = null;
     try { restored = runtimeStore.get(localStorage.getItem(sessionSelectionKey)); } catch { /* preference only */ }
     if (restored?.item.kind === 'project' && registeredProject(restored.item.workspace.cwd)) {
       if (!sessionSelection.select(restored.item.conversationId)) return;
     } else {
-      const project = registeredProject(S.cwd);
-      if (project && ['ready', 'starting'].includes(S.bridgeState) && !await openProjectConversation(project)) return;
+      let draftProject = null;
+      try { draftProject = rememberedProjectDraft(localStorage, registeredProjects()); } catch { /* optional storage */ }
+      if (draftProject) {
+        // Reopen only the project draft. Never pick a different conversation
+        // or activate/restart Classic to restore a Runtime selection.
+        if (!await sessionSelection.openDraft(draftProject, false)) return;
+      } else {
+        const project = registeredProject(S.cwd);
+        if (project && ['ready', 'starting'].includes(S.bridgeState) && !await openProjectConversation(project)) return;
+      }
     }
     if (startedOrdinarySelection || rightPane?.isOpen()) return;
     const id = gitConversationScope();
     if (id ? workspaceView() === 'runtime' && sessionSelection.selected === id : S.hasProject) restoreOrdinaryPanel();
   }
-});
+}
 
 /* 版本检查：启动后**延迟**跑一次，不阻塞启动、不在启动瞬间请求
  * （那时 pi 桥接正在拉起，任何并发都只会互相干扰）。

@@ -299,6 +299,27 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
         assert.equal(f.events.at(-1).item.activity, 'idle');
       } finally { await f.instance.dispose(); }
     });
+    await check('Pi 诊断只认适配器的真实进程状态，不拿已注册或空闲会话数推断', async () => {
+      let running;
+      const f = controlled('pi-diagnostics', { adapterExtra: {
+        getState: () => {
+          if (running instanceof Error) throw running;
+          return { state: 'ready', stop: null, piRunning: running };
+        },
+      } });
+      try {
+        assert.equal(f.instance.piRunning(), false);
+        await f.instance.start({}); await tick();
+        assert.equal(f.instance.piRunning(), null);
+        running = true;
+        assert.equal(f.instance.piRunning(), true);
+        running = false;
+        assert.equal(f.instance.piRunning(), false);
+        running = new Error('adapter unavailable');
+        assert.equal(f.instance.piRunning(), null);
+        running = false;
+      } finally { await f.instance.dispose(); }
+    });
     const a = await start('A'); await tick(); const ao = registry.snapshot().items[0].owner;
     const b = await start('B'); await tick(); const bo = registry.snapshot().items.find(e => e.owner.workspaceId === 'B').owner;
     await check('A/B child 与 immutable cwd 独立', () => { assert.equal(spawnCount, 2); assert.notEqual(ao.runtimeId, bo.runtimeId); assert.notEqual(contexts.get(ao.conversationId).cwd, contexts.get(bo.conversationId).cwd); });

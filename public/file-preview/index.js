@@ -5,7 +5,7 @@ import { relativeRequest } from './relative.js';
 import { node, button, loadStyle, shortError, unavailableFileMessage, formatBytes } from './common.js';
 import { openActionMenu, closeActionMenu } from '../ui/action-menu.js';
 import { copyRelativePath, copyAbsolutePath, openInSystemProgram, openInExternalEditor, revealInFileManager } from '../file-actions.js';
-import { registerUiText, uiText } from '../ui-language.js';
+import { registerUiAttribute, registerUiText, uiText } from '../ui-language.js';
 
 export const PREVIEW_REGISTRY = Object.freeze({
   text: { load: () => import('./text.js') },
@@ -68,7 +68,15 @@ export function mountFilePreview(host, source, options = {}) {
     more.classList.add('fp-file-menu'); actionAnchor = more; toolbar.append(more);
   }
   function appendEditor(current, own) {
-    if (!metadata?.editWorkspace || request.source || request.external || !request.path) return;
+    if (!metadata?.editWorkspace || request.source || request.external || !request.path) {
+      const hint = node('span', 'fp-readonly');
+      own(registerUiText(hint, '只读预览', 'Read-only'));
+      own(registerUiAttribute(hint, 'title',
+        '应用内编辑仅限 Windows x64 上符合条件的项目文本和 Markdown 文件。',
+        'In-app editing is available for eligible workspace text and Markdown files on Windows x64.'));
+      toolbar.append(hint);
+      return;
+    }
     const label = uiText('编辑', 'Edit');
     const edit = button(label, () => {
       if (!current()) return;
@@ -90,6 +98,8 @@ export function mountFilePreview(host, source, options = {}) {
         }, metadata);
       }).catch(() => { if (current()) reportEditorError(uiText('无法打开编辑器，请重试。', 'Unable to open the editor. Try again.')); });
     });
+    own(registerUiAttribute(edit, 'aria-label', '编辑', 'Edit'));
+    own(registerUiAttribute(edit, 'title', '编辑', 'Edit'));
     const updateLabel = registerUiText(edit, '编辑', 'Edit');
     edit.classList.add('fp-file-edit'); toolbar.append(edit); own(updateLabel);
   }

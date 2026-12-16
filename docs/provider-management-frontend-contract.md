@@ -1,5 +1,7 @@
 # 供应商管理前端合同 v1
 
+服务名称不是主键。同名时列表、操作与删除确认用稳定标识区分，不覆盖、合并或改写导入的服务。表单修正错误时只清除已修正字段的提示，不重建当前输入框。草稿、凭据暂存和提交请求各等待本地端点至多 45 秒；停止等待不代表撤回写入。提交超时保留草稿，提示核对配置，不自动重试；未变更的手动重试沿用请求 ID。迟到回执不能覆盖更新的编辑。发出最终提交前如果又输入了本地密钥，保留该输入并等待用户再次明确保存；最终回执等待期间暂禁密钥编辑。配置已保存、凭据失败或不明时立即展示部分结果，后续配置读取最多 15 秒，可显式重读；在读取到已保存服务前不允许再次提交。
+
 HTTP 入口为 `/api/provider-management`。自 P6 起该入口默认开启；管理员可在启动后端前设置 `PI_GUI_PROVIDER_MANAGEMENT=0` 显式关闭。关闭时该路由返回 `unsupported`，旧路由继续使用同一仓储。请求通过 [public/api.js](../public/api.js)，校验和状态枚举见 [contract.js](../public/provider-management/contract.js)。页面使用应用级鉴权，无须传 Runtime owner，但仍受 token、Host、Origin 访问控制。示例包含供应商、模型、认证、冲突和降级状态。[非秘密 UI fixture](../tests/fixtures/provider-management-scenarios.json)
 
 2026-11-28 provider-auth 重构的[源码参考](provider-auth-rebuild-reference.md)与[验收材料](provider-auth-rebuild-acceptance.md)分别记录参考依据和实际证据。2026-12-07 供应商专项的当前源码映射、根因与验证限制见[重构方案的本次实现记录](provider-management-rebuild-plan.md#12-2026-12-07-供应商专项实现对照)。本合同说明 DTO/操作边界，不代表正常 Windows 沙箱、真实账户或完整 canonical 已通过；受控 socket 与 UI fixture 不能替代这些验证。

@@ -21,6 +21,11 @@ async function until(fn, timeout = 20000) {
     const read=require('node:readline').createInterface({input:process.stdin});
     console.error('stderr-only');
     read.on('line',line=>{const m=JSON.parse(line);
+      if(m.type==='exit-with-pipe'){
+        const tool=spawn(process.execPath,['-e',"const fs=require('fs');fs.writeFileSync(process.argv[1],'started');process.send('ready');setTimeout(()=>fs.appendFileSync(process.argv[1],'-finished'),1200)",m.file],
+          {stdio:['ignore','inherit','ignore','ipc']});
+        tool.once('message',()=>process.exit(m.code));return;
+      }
       if(m.type==='tree')spawn(process.execPath,['-e',"const fs=require('fs');setInterval(()=>fs.appendFileSync(process.argv[1],'x'),25)",m.file],{stdio:'ignore'});
       const leak=Object.keys(process.env).filter(k=>k.startsWith('PI_GUI_SUPERVISOR'));
       const wire=Buffer.from(JSON.stringify({id:m.id,unicode:'中文🙂',leak,...(m.type==='large'?{bytes:Buffer.byteLength(line),digest:require('node:crypto').createHash('sha256').update(line).digest('hex')}: {}),...(m.type==='echo'?{message:m.message}:{})})+'\\n');
@@ -75,6 +80,18 @@ async function until(fn, timeout = 20000) {
     let split='';a.stdout.on('data',c=>{split+=c.toString();});
     a.stdin.write(JSON.stringify({id:'split',type:'split'})+'\n');await until(()=>split.includes('\n'));
     ok(JSON.parse(split.trim()).unicode==='中文🙂');
+    // A failed runner's exit must not wait indefinitely on an owned command
+    // inheriting stdout. The guardian, not the renderer, owns that command.
+    for (const code of [0,23]) {
+      const inherited = path.join(fixture,'inherited-pipe-'+code);
+      const failed = supervisor.spawnProcess(process.execPath,[script],opts);
+      await once(failed,'spawn');
+      const lost = once(failed,'close');
+      failed.stdin.write(JSON.stringify({type:'exit-with-pipe',file:inherited,code})+'\n');
+      await lost;
+      assert.equal(fs.readFileSync(inherited,'utf8'),'started','runner exit '+code);
+      ok(failed.exitCode===code && a.exitCode===null && b.exitCode===null);
+    }
     const marker = path.join(fixture,'child-marker');
     a.stdin.write(JSON.stringify({id:'tree',type:'tree',file:marker})+'\n');
     await until(()=>fs.existsSync(marker)&&fs.statSync(marker).size>=3);

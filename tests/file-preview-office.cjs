@@ -368,6 +368,12 @@ async function unitTests() {
   check('DOCX dispose releases view and toolbar', () => assert.equal(host.childElementCount + toolbar.childElementCount, 0));
   const { mountGrid } = await load('office-grid.js');
   const grid = mountGrid(ctx, book);
+  check('authored cell fills retain their original ink pair while ordinary cells follow the theme', () => {
+    const filled = host.querySelector('.office-grid-cell[data-row="2"][data-column="2"]');
+    assert.ok(filled.classList.contains('is-colored'));
+    assert.equal(filled.style.backgroundColor, 'rgb(241, 246, 251)');
+    assert.ok(host.querySelector('.office-grid-cell:not(.is-colored)'));
+  });
   check('grid has accessible sheet tabs', () => assert.equal(toolbar.ownerDocument.querySelectorAll('[role="tab"]').length, 3));
   check('grid renders real cached value', () => assert.ok(host.textContent.includes('2469')));
   check('grid renders merged geometry', () => assert.ok(host.querySelector('[aria-colspan="2"][aria-rowspan="2"]')));

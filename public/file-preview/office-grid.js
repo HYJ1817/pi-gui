@@ -104,6 +104,9 @@ export function mountGrid(ctx, model, { onEncoding } = {}) {
       // These are closed values projected by the worker, not document CSS.
       if (/^#[\da-f]{6}$/i.test(style.color || '')) el.style.color = style.color;
       if (/^#[\da-f]{6}$/i.test(style.background || '')) el.style.backgroundColor = style.background;
+      // Preserve the original paper/ink counterpart for a single authored color.
+      // An unstyled cell, including a CSV field, follows the application theme.
+      if (el.style.color || el.style.backgroundColor) el.classList.add('is-colored');
       if (['left', 'center', 'right'].includes(style.align)) el.style.textAlign = style.align;
       el.title = cell.formula ? `${cell.text}\n${cell.formula}` : cell.text;
     }

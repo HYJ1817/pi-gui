@@ -173,7 +173,8 @@ export function createProjects({ projectsFile, runtime, restartPi, isWin, before
   const persisted = () => readManifest(projectsFile);
   function read() {
     const cfg = persisted(), cwd = runtime.getCurrentCwd();
-    return { active: (cfg.snapshot.target && getWorkspaceProject(cwd)) || cwd || '', items: cfg.items };
+    return { ...(!cfg.snapshot.target ? { manifestMissing: true } : {}),
+      active: (cfg.snapshot.target && getWorkspaceProject(cwd)) || cwd || '', items: cfg.items };
   }
 
   let mutations = Promise.resolve(), pendingMutations = 0;

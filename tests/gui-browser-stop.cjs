@@ -375,6 +375,22 @@ async function main() {
       assert.equal(await result, await lastSendResult, '包装层必须交回 bridge 的真实应答，不能伪造或吞掉');
       assert.deepEqual(writes.slice(before).map((c) => c.type), ['clear_queue', 'abort']);
     });
+    await check('退出时接管已等待浏览器的 Stop：仍发一次 abort，未确认不能变成成功', async () => {
+      ack = deferred(); entered = deferred();
+      const before = writes.length, turn = raw.abortAndWait();
+      await entered.promise;
+      try {
+        assert.equal(writes.length, before);
+        const first = raw.prepareShutdown(false);
+        assert.equal(first, raw.prepareShutdown(true));
+        assert.equal(await first, false);
+        assert.equal((await turn).ok, false);
+        assert.deepEqual(writes.slice(before).map(c => c.type), ['clear_queue', 'abort']);
+        assert.ok(raw.stopState()?.pending);
+      } finally { ack.resolve(); }
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(writes.length, before + 2);
+    });
   } finally {
     ack?.resolve(); stopped = true; raw.stop(); server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));

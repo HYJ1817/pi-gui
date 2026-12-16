@@ -80,6 +80,35 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
       guard.invalidate();assert.equal(guard.ready(),false);await assert.rejects(()=>guard.assertReady(),e=>e.code==='tool_guard_unavailable');
     }finally{await guard.dispose();guard.confirmCleanup();}
   });
+  await check('post-Stop edit hello waits for this exact acceptance; it cannot authorize a tool, another native, or a later Stop', async()=>{
+    const sessionId='native-edit';
+    let pending, entered, sameOwner=true;
+    const guard=createSessionToolBridge({ scheduler, launch:{}, getCwd:()=>world, supported:true, isCurrent:()=>sameOwner,
+      readState:async()=>({sessionId}), readTimeoutMs:5000, requireToolApproval:()=>true,
+      getPendingEditAcceptance:()=>{ entered.resolve(true); return pending.promise; } });
+    try {
+      const spec=await guard.prepare();
+      assert.equal((await send(spec,'hello',{sessionId})).ok,true);
+      for(const outcome of ['started','rejected','stopped','replaced']) {
+        guard.pause();
+        pending=Promise.withResolvers(); entered=Promise.withResolvers();
+        const hello=send(spec,'hello',{sessionId});
+        assert.equal(await Promise.race([entered.promise,hello.then(()=>false)]),true);
+        assert.equal((await send(spec,'hello',{sessionId:'other'})).code,'stale_runtime');
+        assert.equal((await send(spec,'begin',{sessionId,callId:'edit-id',toolCallId:'edit-tool',readOnly:false})).code,'tool_wait_cancelled');
+        if(outcome==='stopped') guard.pause();
+        // Even an unrelated resume cannot bless a rejected or revoked edit.
+        assert.equal(guard.resume(),true);
+        if(outcome==='replaced') sameOwner=false;
+        pending.resolve(outcome!=='rejected');
+        const result=await hello;
+        if(outcome==='started') {
+          assert.equal(result.ok,true); assert.equal(result.approvalRequired,true);
+          assert.equal((await send(spec,'begin',{sessionId,callId:'edit-id',toolCallId:'edit-tool',readOnly:false})).code,'tool_approval_required');
+        } else assert.equal(result.code,outcome==='replaced'?'stale_runtime':'tool_edit_interrupted');
+      }
+    } finally { pending?.resolve(false); await guard.dispose(); guard.confirmCleanup(); }
+  });
   await check('private endpoint refuses browser origins, foreign tokens and claimed paths',async()=>{
    assert.equal((await send(sa,'hello',{sessionId:'native-A'},'wrong')).status,403);
    assert.equal((await send(sa,'hello',{sessionId:'native-A'},undefined,'http://localhost')).status,403);
@@ -143,6 +172,55 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
   function extension(spec,post){const hooks=new Map();const installed=installToolGuard({on:(type,fn)=>hooks.set(type,fn),getAllTools:()=>[{name:'write',sourceInfo:{source:'builtin',path:'builtin:write',scope:'temporary',origin:'top-level'}}]},
     {url:spec.env.PI_GUI_TOOL_URL,token:spec.env.PI_GUI_TOOL_TOKEN,retryDelayMs:1,...(post?{post}:{})});
     const ctx={cwd:world,sessionManager:{getSessionId:()=> 'native-fixture'}};return{hooks,installed,ctx};}
+  await check('interrupted edit hello blocks one tool without poisoning the next explicit call or skipping its approval', async()=>{
+    let entered, acceptance, verifying, releaseRead, stopping = false;
+    const state = {sessionId:'native-fixture'};
+    await fixture({ requireToolApproval:()=>true,
+      readState:async()=>{ if(verifying){ verifying.resolve(true); await releaseRead.promise; } return state; },
+      isCurrent:()=>!stopping, isStoppingEdit:()=>stopping,
+      getPendingEditAcceptance:()=>{ entered.resolve(true); return acceptance.promise; },
+    },async(guard,spec)=>{
+      const actions=[];
+      const x=extension(spec,(action,body,options)=>{
+        actions.push(action);
+        return toolTransport({url:spec.env.PI_GUI_TOOL_URL,token:spec.env.PI_GUI_TOOL_TOKEN},action,body,options);
+      });
+      const call=toolCallId=>x.hooks.get('tool_call')({toolName:'write',toolCallId,input:{}},x.ctx);
+      let approvals=0;
+      x.ctx.ui={confirm:async()=>{ approvals++; return false; }};
+      try {
+        x.hooks.get('session_start')({},x.ctx);
+        await until(()=>x.installed.status().verified);
+        for(const outcome of ['stopped','rejected','timeout','stopped-during-proof']) {
+          guard.pause();
+          entered=Promise.withResolvers(); acceptance=Promise.withResolvers();
+          actions.length=0;
+          const blocked=call('blocked-'+outcome);
+          assert.equal(await Promise.race([entered.promise,blocked.then(()=>false)]),true);
+          if(outcome==='stopped-during-proof'){
+            verifying=Promise.withResolvers(); releaseRead=Promise.withResolvers();
+            assert.equal(guard.resume(),true);
+            acceptance.resolve(true);
+            assert.equal(await Promise.race([verifying.promise,blocked.then(()=>false)]),true);
+          }
+          if(outcome.startsWith('stopped')){ stopping=true; guard.pause(); }
+          if(outcome==='rejected') acceptance.resolve(false);
+          assert.equal((await blocked).block,true);
+          assert.deepEqual(actions,['hello']);
+          assert.equal(x.installed.status().failed,false);
+          assert.equal(x.installed.status().leases,0);
+          stopping=false;
+          releaseRead?.resolve(); verifying=null;
+          acceptance.resolve(true);
+          await guard.assertReady();
+          assert.equal(guard.resume(),true);
+          assert.equal((await call('explicit-next-'+outcome)).block,true);
+          assert.deepEqual(actions,['hello','hello']);
+        }
+        assert.equal(approvals,4);
+      } finally { releaseRead?.resolve(); acceptance?.resolve(false); x.installed.dispose(); }
+    });
+  });
   await check('tool approval is fail-closed when UI is unavailable or declines',()=>fixture({},async(guard,spec)=>{
     let begins=0;
     const x=extension(spec,async(action)=>{if(action==='begin')begins++;return action==='hello'?{ok:true,approvalRequired:true}:{ok:true};});

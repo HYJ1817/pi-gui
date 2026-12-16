@@ -131,6 +131,11 @@ export function runtimeFailureHint(result) {
   }
 }
 
+function listDiagnostic(result) {
+  return Number.isSafeInteger(result?.listExitCode)
+    ? `pi mcp list 退出码 ${result.listExitCode}（不是单个服务的退出码）。` : '';
+}
+
 function connectionHint(server) {
   if (server.transportType === 'http') return '请在“编辑”中核对服务地址和访问配置后重试。';
   if (server.transportType === 'stdio') return '请在“编辑”中核对启动命令、参数和本地依赖后重试。';
@@ -143,7 +148,8 @@ export function connectionTestStatus(server, result, context) {
   const config = serverStatus(server, null, context);
   if (config.state !== 'untested') return config;
   const entry = runtimeServerFor({ servers: [result?.server] }, server.name, server.scope);
-  if (!entry) return unknown(result?.server ? '测试结果与所选服务或范围不符，请刷新后重试。' : runtimeFailureHint(result));
+  if (!entry) return unknown(result?.server ? '测试结果与所选服务或范围不符，请刷新后重试。'
+    : runtimeFailureHint(result) + listDiagnostic(result));
   const state = entry.state;
   if (result.state && result.state !== state) return unknown('测试结果不一致，请重新测试。');
   if (result.connected === true && result.ok === true && state === 'connected') {
@@ -151,7 +157,7 @@ export function connectionTestStatus(server, result, context) {
     return { tone: 'ok', label: '已连接', detail: count + '连接来自独立的 pi mcp list，不代表会话已加载。', state };
   }
   if (result.connected === false && (state === 'failed' || state === 'error')) {
-    return { tone: 'err', label: '连接失败', detail: connectionHint(server), state: 'failed' };
+    return { tone: 'err', label: '连接失败', detail: listDiagnostic(result) + connectionHint(server), state: 'failed' };
   }
   if ((result.connected === false && ['needs-auth', 'disabled', 'disconnected'].includes(state))
       || (result.connected == null && ['closed', 'connecting'].includes(state))) {

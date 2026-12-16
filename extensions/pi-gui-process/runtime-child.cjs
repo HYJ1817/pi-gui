@@ -39,7 +39,17 @@ async function drain(){
       child.on('spawn',()=>send({type:'spawn'}));
       child.on('error',()=>send({type:'failure'}));child.stdin.on('error',()=>{});
       for(const type of ['stdout','stderr'])child[type].on('data',data=>forwardOutput(type,child[type],data));
-      child.on('close',code=>{void Promise.all([...pendingOutput]).then(()=>send({type:'exit',code:Number.isInteger(code)?code:1}),()=>socket.destroy());});
+      // Even exit(0) can leave a tool holding its stdout pipe. Waiting for
+      // 'close' alone then prevents the outer Job/group guardian from stopping
+      // that tool. Prefer normal drain, but bound the wait after every exit.
+      let reported=false,drainTimer;
+      const report=code=>{
+        if(reported)return;
+        reported=true;clearTimeout(drainTimer);
+        send({type:'exit',code:Number.isInteger(code)?code:1});
+      };
+      child.once('exit',code=>{drainTimer=setTimeout(()=>report(code),250);});
+      child.once('close',code=>{void Promise.all([...pendingOutput]).then(()=>report(code),()=>socket.destroy());});
     }else if(frame.type==='stdin'&&typeof frame.data==='string'&&frame.data.length<=LIMIT){
       const data=Buffer.from(frame.data,'base64');if(data.length>64*1024)return socket.destroy();
       await new Promise((resolve,reject)=>child.stdin.write(data,error=>error?reject(error):resolve()));

@@ -286,6 +286,21 @@ const path = require('node:path');
     assert.equal(bare.pi.version, '0.99.9'); // 退回 agent 报告
   });
 
+  ok('Pi 运行状态汇总 Classic 与 Runtime，不借用工作区/会话身份，无法读取时不报错停', () => {
+    for (const [classic, active, expected] of [
+      [false, true, true], [true, false, true], [false, false, false], [false, null, null],
+      [true, null, true], [false, 'PRIVATE', null],
+    ]) {
+      const result = createDiagnostics({ runtime, rpc: { getState: () => ({ piRunning: classic }) },
+        runtimePiRunning: () => { if (active === null) throw Error('PRIVATE'); return active; },
+        agentRegistry, mcp, dataDir, version: '0.10.0', env: {} }).readSnapshot();
+      assert.equal(result.bridge.piRunning, classic);
+      assert.equal(result.pi.running, expected);
+      assert.equal(result.checks.find(check => check.id === 'pi-running').ok, expected);
+      assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+    }
+  });
+
   const noProject = createDiagnostics({
     runtime: { getCurrentCwd: () => null },
     rpc: { getState: () => ({ piRunning: false, bridgeRun: 0, hasProject: false, argCount: 2 }) },

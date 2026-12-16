@@ -548,6 +548,30 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     assert.equal(searchCalls.length, before, 'debounced search fired after close');
   });
 
+  await check('D4-1: 仅列出同项目、已核实同一原生历史的休眠 Runtime，不授予 Classic 操作', async () => {
+    const item = { conversationId: 'recovered', kind: 'project', title: 'P', lifecycle: 'dormant',
+      owner: null, activity: 'idle', nativeSessionId: 'known', hasHistory: true, revision: 1,
+      workspace: { cwd: '/fixture/project', projectId: 'p', workspaceId: 'project-p', workspaceEpoch: 'e' } };
+    const proof = { conversationId: 'recovered', nativeSessionId: 'known' };
+    try {
+      w.seedRuntimeSnapshot({ ok: true, backendInstance: runtimeBackend, items: [...runtimeItems, item] });
+      const rows = (cwd, evidence) => api.projectSessionRows([], cwd, null, evidence);
+      assert.equal(rows('/fixture/project', [proof]).length, 1);
+      assert.equal(rows('/fixture/project', [proof])[0].nativeListed, false);
+      assert.equal(rows('/fixture/Project', [proof]).length, 0);
+      assert.equal(rows('/fixture/project', [{ ...proof, nativeSessionId: 'other' }]).length, 0);
+      assert.equal(rows('/fixture/project', []).length, 0);
+      assert.equal(api.sameProjectPath(A, A.toUpperCase()), true);
+      const pending = { item: { ...item, hasHistory: false, unstartedProjectSession: true, titleRevision: 0 } };
+      assert.equal(api.belongsToWithoutHistory(pending), true);
+      assert.equal(api.markPendingRun({ ...pending, owner: { conversationId: item.conversationId,
+        runtimeId: 'old-run', backendInstance: 'old', runtimeGeneration: 1 } }, 'review before sending'), true);
+      assert.equal(api.belongsToWithoutHistory(pending), false);
+      api.dismissInterruptedRuns(api.interruptedRuns(pending, runtimeBackend));
+      assert.equal(api.belongsToWithoutHistory(pending), true);
+    } finally { w.seedRuntimeSnapshot({ ok: true, backendInstance: runtimeBackend, items: runtimeItems }); }
+  });
+
   await check('BUG-V100-07: 不把不支持的原生历史读取误报成没有会话或没有匹配', async () => {
     nativeHistoryUnsupported = true;
     try {

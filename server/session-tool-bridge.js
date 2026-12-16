@@ -32,7 +32,7 @@ const gitMarker = root => {
 export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = getCwd, readState, supported, toolPolicy: defaultToolPolicy = null, bindToolPolicy = null,
   capture = () => null, isCurrent = () => true, canRevalidate = () => false, isInitializing = () => false, onEvent = () => {}, audit = null,
   initializationMs = 30000, readTimeoutMs = 1000, retryDelayMs = 50, resolveCoordination = null, allowLegacyPolicy = () => false,
-  requireToolApproval = () => false } = {}) {
+  requireToolApproval = () => false, getPendingEditAcceptance = () => null, isStoppingEdit = () => false } = {}) {
   let server = null, binding = null, disposed = false, preparing = null, preparingOptions = null, revision = 0;
   const bindings = new Set();
   const sourceKey = () => launch.identityKey?.() ?? launch.packageDir?.() ?? null;
@@ -163,6 +163,21 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
         // This is only a non-authorizing retry hint for an actual in-flight RPC
         // mutation. It must not bind a native, finish initialization or touch leases.
         if (changingNative && !b.paused && !b.calls.size && isInitializing(b.witness,witness)) fail('tool_guard_initializing');
+        // After Stop, the child's HTTP hello can overtake the RPC reply for
+        // an explicit edit. Wait for the owner to resume *this* submission.
+        // No /begin, changing native, approval or lease can use that wait.
+        const edit = b.paused && b.native === body.sessionId && isCurrent(witness) && getPendingEditAcceptance();
+        const rejectEdit = () => {
+          // A second Stop cancels the outstanding call, not the whole
+          // extension. A replaced owner or binding remains terminal.
+          if (valid(b) && b.native === body.sessionId && (isCurrent(witness) || isStoppingEdit(witness))) fail('tool_edit_interrupted');
+          fail('stale_runtime');
+        };
+        if (edit) {
+          check(b,witness,epoch);
+          if (await bounded(b,() => edit,readTimeoutMs) !== true || res.destroyed || b.epoch !== epoch) rejectEdit();
+          check(b,witness,epoch);
+        }
         if (b.paused || !isCurrent(witness)) fail('stale_runtime');
         const refreshing = revalidation(b,witness), previousNative = b.native;
         check(b,witness,epoch,refreshing);
@@ -177,7 +192,11 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
           check(b,witness,epoch,refreshing);
           if (b.paused || b.native !== previousNative && b.native !== body.sessionId) fail('stale_runtime');
           b.native = body.sessionId; b.witness = witness; b.finishInitial(true);
-        } catch (error) { if (changingNative && b.epoch === epoch) revoke(b); throw error; }
+        } catch (error) {
+          if (edit && b.epoch !== epoch) rejectEdit();
+          if (changingNative && b.epoch === epoch) revoke(b);
+          throw error;
+        }
         return json(res,200,{ok:true,approvalRequired:requireToolApproval() === true});
       }
       if (body.sessionId !== b.native || !text(b.native)) fail('stale_runtime');
@@ -228,7 +247,7 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
         throw error;
       } finally { res.off('close',disconnected); }
       return json(res,200,{ok:true});
-    } catch(e) { return json(res,409,{ok:false,code:['stale_runtime','tool_guard_initializing','invalid_request','tool_wait_cancelled','stale_workspace','workspace_revert_busy','tool_policy_denied','tool_lease_upgrade','tool_approval_required'].includes(e.code)?e.code:'tool_guard_unavailable'}); }
+    } catch(e) { return json(res,409,{ok:false,code:['stale_runtime','tool_edit_interrupted','tool_guard_initializing','invalid_request','tool_wait_cancelled','stale_workspace','workspace_revert_busy','tool_policy_denied','tool_lease_upgrade','tool_approval_required'].includes(e.code)?e.code:'tool_guard_unavailable'}); }
   }
   function controlCall(toolCallId, toolName) {
     const b = binding;

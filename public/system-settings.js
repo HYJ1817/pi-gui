@@ -347,7 +347,12 @@ function runtimeCard({ current, readDiagnostics }) {
     const os = [d.system?.os || d.system?.platform, d.system?.release, d.system?.arch].filter(Boolean).join(' · ') || '未知';
     row(summary, '操作系统与架构', os);
     row(summary, 'Node.js', d.system?.node || '未知');
-    row(summary, 'Pi 运行状态', tri(d.bridge?.piRunning, '运行中', '未运行'));
+    const running = Object.hasOwn(d.pi || {}, 'running') ? d.pi.running : d.bridge?.piRunning;
+    row(summary, 'Pi 运行状态', tri(running, '运行中', '未运行'));
+    if (Object.hasOwn(d.pi || {}, 'runtimeRunning')) {
+      row(diagnostics, '独立会话 Pi', tri(d.pi.runtimeRunning, '运行中', '未运行'));
+      row(diagnostics, '经典会话 Pi', tri(d.bridge?.piRunning, '运行中', '未运行'));
+    }
     row(diagnostics, 'Pi Bridge 运行标识', Number.isFinite(d.bridge?.bridgeRun) ? d.bridge.bridgeRun : '未知');
     row(diagnostics, '当前项目', tri(d.project?.selected, '已选择', '未选择'));
     const checks = d.checks || [];
@@ -356,7 +361,7 @@ function runtimeCard({ current, readDiagnostics }) {
     }
     const failures = checks.filter(check => check.ok === false && failedChecks[check.id]);
     const alerts = [...new Set(failures.map(check => failedChecks[check.id]))];
-    if (d.project?.selected === true && d.bridge?.piRunning === false) alerts.unshift('当前项目的 Pi 未运行。');
+    if (d.project?.selected === true && running === false) alerts.unshift('当前没有运行中的 Pi 会话。');
     if (!result.ok) alerts.push('系统诊断读取失败。');
     alert.textContent = [...new Set(alerts)].join(' ');
     alert.hidden = alerts.length === 0;

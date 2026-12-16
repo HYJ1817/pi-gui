@@ -15,7 +15,8 @@ async function checkRuntimeRestore(html, ok) {
   const owner = { backendInstance: 'backend', projectId: 'p', repoId: 'repo', workspaceId: 'project-ws', workspaceEpoch: 'epoch',
     conversationId: id, runtimeId: 'rt', runtimeGeneration: 'one', sessionId: '90243267-5c96-494b-805d-837647a745b1' };
   const item = { kind: 'project', conversationId: id, owner, nativeSessionId: owner.sessionId, workspace,
-    lifecycle: 'ready', activity: 'idle', revision: 1, hasHistory: true };
+    lifecycle: 'ready', activity: 'idle', revision: 1, hasHistory: true, eventSequence: 0,
+    execution: { startSequence: 0, branchEpoch: 0, observedAt: 1 } };
   const worktreeOwner = { ...owner, conversationId: '98e79ae3-cdac-4a4d-b388-93fe1faa6dc0', workspaceId: 'worktree-ws',
     runtimeId: 'worktree-rt', sessionId: 'a4657d77-8d1f-47a6-9110-be96833fae77' };
   const worktreeItem = { ...item, kind: 'worktree', conversationId: worktreeOwner.conversationId, owner: worktreeOwner,
@@ -23,9 +24,12 @@ async function checkRuntimeRestore(html, ok) {
   const key = 'pi-gui:secondary-tabs:v1';
   const scope = JSON.stringify([id, workspace.workspaceId, owner.sessionId]);
   const checkpoint = (view, target = scope) => JSON.stringify([[target, { tabs: [{ id: 'tab', view }], active: 'tab' }]]);
-  const launch = async (tabs, paneState = '', projects = [project]) => {
+  const registered = [item, worktreeItem];
+  const sameOwner = (a, b) => a && b && Object.keys(a).length === Object.keys(b).length
+    && Object.keys(b).every(key => Object.hasOwn(a, key) && a[key] === b[key]);
+  const launch = async (tabs, paneState = '', projects = [project], recovery = 'current') => {
     const { window: w } = new JSDOM(html, { url: 'http://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true });
-    const requests = [], restarts = [], writes = [];
+    const requests = [], restarts = [], writes = [], eventReads = [], historyReads = [];
     w.localStorage.setItem('pi-gui.selected-conversation.v1', id);
     w.sessionStorage.setItem(key, tabs);
     w.sessionStorage.setItem('pi-gui:secondary-pane-state:v2', paneState);
@@ -39,8 +43,25 @@ async function checkRuntimeRestore(html, ok) {
       if (url === '/api/status') return json({ cwd: '', hasProject: false, state: 'no-project', bridgeState: 'no-project' });
       if (url === '/api/projects') return json({ items: projects });
       if (url === '/api/runtime-sessions') {
-        if (!options.body) return json({ backendInstance: 'backend', items: [item, worktreeItem] });
+        if (!options.body) return json({ backendInstance: 'backend', items: registered });
         const body = JSON.parse(options.body);
+        if (body.action === 'events' || body.action === 'execution-history') {
+          const target = registered.find(row => sameOwner(body.owner, row.owner));
+          if (!target) return json({ ok: false, code: 'stale_runtime' });
+          if (body.action === 'events') {
+            eventReads.push(body);
+            const receiptOwner = target === item && recovery !== 'current'
+              ? recovery === 'foreign' ? worktreeOwner : undefined
+              : target.owner;
+            return json({ owner: receiptOwner, item: target, cursor: target.eventSequence,
+              bytes: 0, historyRequired: false, events: [], approvals: [] });
+          }
+          historyReads.push(body.owner);
+          const { conversationId, projectId, workspaceId, workspaceEpoch, sessionId } = target.owner;
+          return json({ owner: target.owner, sessionId, cursor: target.eventSequence,
+            branchEpoch: target.execution.branchEpoch, messages: [], execution: { timeline: [] },
+            locator: { conversationId, projectId, workspaceId, workspaceEpoch, nativeSessionId: sessionId } });
+        }
         if (body.action === 'restart') restarts.push(body.owner);
       }
       if (url.startsWith('/api/git/status')) return json({ isRepo: true, projectRoot: project.path,
@@ -61,14 +82,18 @@ async function checkRuntimeRestore(html, ok) {
     };
     w.eval(code);
     await new Promise(resolve => w.requestAnimationFrame(() => w.requestAnimationFrame(resolve)));
-    return { w, requests, restarts, writes, find: selector => w.document.querySelector(selector) };
+    return { w, requests, restarts, writes, eventReads, historyReads, find: selector => w.document.querySelector(selector) };
   };
 
   const state = JSON.stringify([[scope, { changes: { lastChangesListScroll: 600 } }]]);
-  const { w, find, requests } = await launch(checkpoint('changes'), state);
+  const { w, find, requests, eventReads, historyReads } = await launch(checkpoint('changes'), state);
   let closed;
   try {
-    ok('startup selects the saved Runtime', find('#workspace').dataset.workspaceView === 'runtime');
+    ok('startup selects the saved Runtime', find('#workspace').dataset.workspaceView === 'runtime'
+      && w.gitConversationScope() === id);
+    ok('startup recovered the registered owner and its history before restoring the panel',
+      eventReads.some(read => sameOwner(read.owner, owner) && read.cursor === item.eventSequence)
+      && historyReads.some(read => sameOwner(read, owner)));
     ok('startup reopens Changes for the recovered Runtime and restores scroll',
       !find('#rightPane').hidden && find('.chg-list')?.scrollTop === 600);
     const initial = w.secondarySurfaceInstance('changes');
@@ -95,6 +120,18 @@ async function checkRuntimeRestore(html, ok) {
     await new Promise(resolve => w.requestAnimationFrame(resolve));
     ok('Skills navigation sends the registered Skills id', requests.includes('/api/skills?project=' + project.skillsProjectId));
   } finally { w.close(); }
+
+  for (const recovery of ['missing', 'foreign']) {
+    const rejected = await launch(checkpoint('changes'), state, [project], recovery);
+    try {
+      ok('startup does not restore the Runtime or Changes when recovery owner is ' + recovery,
+        rejected.eventReads.some(read => sameOwner(read.owner, owner))
+        && !rejected.historyReads.some(read => sameOwner(read, owner))
+        && rejected.find('#workspace').dataset.workspaceView === 'chat'
+        && rejected.w.gitConversationScope() == null
+        && rejected.find('#rightPane').hidden && !rejected.find('.chg-list'));
+    } finally { rejected.w.close(); }
+  }
 
   for (const [reason, tabs] of [['user closed', closed], ['other session', checkpoint('changes', 'another')],
     ['terminal', checkpoint('terminal')], ['browser', checkpoint('browser')]]) {

@@ -108,6 +108,7 @@ export async function sendJSON(url, { method = 'POST', body, contentType, header
     const r = await fetch(url, opts);
     if (r.status >= 500) reportRequestFailure(url, r.status);
     const result = await r.json();
+    if (signal?.aborted) return { ok: false, network: true, aborted: true };
     if (r.ok !== false) observeModelCatalogResponse(url, result, true);
     return result;
   } catch (err) {
@@ -423,7 +424,20 @@ async function providerManagementPost(route, kind, body) {
   let safe;
   try { safe = validateProviderRequest(kind, body); }
   catch (error) { return providerContractError('invalid_request', error.fieldErrors); }
-  return sendJSON(providerManagementRoot + route, { body: safe, applicationScoped: true });
+  const options = { body: safe, applicationScoped: true };
+  if (!['drafts', 'credential-stage', 'commit'].includes(kind)) return sendJSON(providerManagementRoot + route, options);
+  // 只停止等待本地端点，不宣称取消写盘或重发提交；重试仍使用原 requestId。
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise(resolve => {
+    timer = setTimeout(() => {
+      resolve({ ok: false, network: true, aborted: true });
+      controller.abort();
+    }, 45000);
+  });
+  const request = sendJSON(providerManagementRoot + route, { ...options, signal: controller.signal });
+  try { return await Promise.race([request, deadline]); }
+  finally { clearTimeout(timer); }
 }
 /** 供应商管理快照。
  *
@@ -431,9 +445,9 @@ async function providerManagementPost(route, kind, body) {
  * 「管理功能明确未启用（422 unsupported）」与「服务器/权限/合同异常」。
  * 后者绝不能降级到旧 /api/providers 写入。失败原因只保留固定结构，
  * 不把响应正文或网络异常文本当成能力判断依据。 */
-export async function fetchProviderManagement() {
+export async function fetchProviderManagement({ signal } = {}) {
   try {
-    const response = await fetch(providerManagementRoot);
+    const response = await fetch(providerManagementRoot, signal ? { signal } : undefined);
     if (response.status >= 500) reportRequestFailure(providerManagementRoot, response.status);
     let body;
     try {
@@ -446,7 +460,7 @@ export async function fetchProviderManagement() {
     }
     return { ...body, status: response.status };
   } catch (err) {
-    reportRequestFailure(providerManagementRoot, 0);
+    if (!signal?.aborted) reportRequestFailure(providerManagementRoot, 0);
     return { ok: false, code: 'unavailable', message: '无法连接供应商管理接口。', error: err.message, network: true, status: 0 };
   }
 }

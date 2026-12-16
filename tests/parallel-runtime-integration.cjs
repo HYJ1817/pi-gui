@@ -167,6 +167,26 @@ rl.on('line',async line=>{
   const open = (cwd, id) => registry.openProjectSession({ workspace: workspace(cwd, id) });
   const owner = id => registry.getOwner(id);
   const events = (id, type) => frames.filter(frame => frame.owner?.conversationId === id && frame.event?.type === type);
+  async function expectRetiredProject(id, retired, exitCode, child) {
+    await until(() => frames.some(frame => frame.type === 'runtime_closed' && frame.conversationId === id));
+    const closed = frames.find(frame => frame.type === 'runtime_closed' && frame.conversationId === id);
+    const exactInstance = frame => frame.owner?.conversationId === id && frame.owner.runtimeId === retired.runtimeId
+      && frame.owner.runtimeGeneration === retired.runtimeGeneration;
+    assert.ok(exactInstance(closed), 'only the exact exited generation is retired');
+    const exit = events(id, 'bridge_status').find(frame => exactInstance(frame) && frame.event.code === exitCode);
+    const error = frames.find(frame => exactInstance(frame) && frame.type === 'runtime_state'
+      && frame.item.lifecycle === 'error' && frame.item.error === 'runtime_unavailable');
+    assert.ok(exit && error && frames.indexOf(exit) < frames.indexOf(error) && frames.indexOf(error) < frames.indexOf(closed),
+      'publish actual exit and classified failure before auto-retirement');
+    assert.equal(child.cleanupConfirmed(), true);
+    assert.equal(owner(id), null);
+    await assert.rejects(() => registry.command(retired, { type: 'prompt', message: 'after-crash' }), { code:'stale_runtime' });
+    const retained = registry.snapshot().items.find(item => item.conversationId === id);
+    assert.equal(retained.owner, null); assert.equal(retained.lifecycle, 'dormant'); assert.equal(retained.activity, 'idle');
+    assert.equal(retained.error, 'runtime_unavailable');
+    assert.deepEqual(closed.item, retained);
+    return retained;
+  }
   try {
     const a = await open(same, 'same');
     let b;
@@ -202,6 +222,16 @@ rl.on('line',async line=>{
       const metrics = await Promise.all(children.map(child => child.request({ type: 'fixture_metrics' })));
       assert.equal(new Set(metrics.map(value => value.fixturePid)).size, labels.length);
       assert.ok(metrics.every(value => Number.isInteger(value.fixturePid) && value.fixturePid !== process.pid));
+    });
+    await check('D4-1: all ten Runtime records have a bound native history before any restart', async () => {
+      await until(() => ids.every(id => registry.historyTarget(id)?.sessionIdentity));
+      for (const [i, id] of ids.entries()) {
+        const target = registry.historyTarget(id);
+        assert.equal(target.sessionLocator, fs.realpathSync(nativeFiles[i]));
+        assert.equal(target.sessionId, owners[i].sessionId);
+        assert.equal(target.cwd, roots[i]);
+        assert.equal(target.sessionIdentity.ino, fs.statSync(nativeFiles[i]).ino);
+      }
     });
     await check('third through tenth children start without confirmation or a replacement owner', () => {
       assert.equal(registry.snapshot().liveCount, labels.length); assert.equal(children.length, labels.length);
@@ -267,11 +297,14 @@ rl.on('line',async line=>{
       failNextStartup = true;
       const failed = await registry.openProjectSession({workspace:workspace(other,'other'),sessionId,sessionLocator,
         sessionIdentity:{dev:stat.dev,ino:stat.ino,birthtimeMs:stat.birthtimeMs}});
-      await until(() => registry.snapshot().items.find(item => item.conversationId === failed.conversationId)?.lifecycle === 'error');
+      const retained = await expectRetiredProject(failed.conversationId, failed.owner, 24, children.at(-1));
+      assert.equal(retained.hasHistory, true);
+      assert.equal(retained.nativeSessionId, sessionId);
+      assert.equal(retained.outcome, null, 'startup without a turn is not an interrupted run');
       const states = await Promise.all(owners.map(value => registry.read(value, { type: 'get_state' })));
       assert.ok(states.every((state, index) => state.isStreaming && state.sessionId === owners[index].sessionId));
-      await registry.close(owner(failed.conversationId));
-      assert.equal(children.at(-1).cleanupConfirmed(), true); assert.equal(registry.liveCount(), labels.length);
+      assert.deepEqual(ids.map(owner), owners);
+      assert.equal(registry.liveCount(), labels.length);
     });
     await check('actual unrelated extension_error on A does not revoke its guard or disturb B/C runs', async () => {
       await children[0].request({type:'fixture_error',kind:'unrelated'});assert.equal(children[0].toolGuard.ready(),true);
@@ -299,12 +332,15 @@ rl.on('line',async line=>{
     });
     await check('abnormal A Pi child exit does not end C or corrupt the ready B runtime', async () => {
       await registry.command(owners[0], { type: 'prompt', message: 'CRASH_FIXTURE_A' });
-      await until(() => registry.snapshot().items.find(item => item.conversationId === ids[0])?.lifecycle === 'error');
+      const retained = await expectRetiredProject(ids[0], owners[0], 23, children[0]);
       assert.equal((await registry.read(owners[2], { type: 'get_state' })).isStreaming, true);
       assert.equal((await registry.read(owners[1], { type: 'get_state' })).sessionId, owners[1].sessionId);
       assert.equal(children[0].toolGuard.ready(), false);
-      await assert.rejects(() => registry.command(owner(ids[0]), { type: 'prompt', message: 'after-crash' }), error => error.code === 'runtime_not_ready');
-      await registry.close(owner(ids[0])); assert.equal(children[0].cleanupConfirmed(), true);
+      assert.equal(retained.hasHistory, true);
+      assert.equal(retained.nativeSessionId, owners[0].sessionId);
+      assert.equal(retained.outcome?.kind, 'interrupted');
+      assert.equal(retained.outcome?.reason, 'runtime_unavailable');
+      assert.equal(children.length, labels.length + 1, 'crash does not spawn or replay into a replacement');
     });
     await Promise.all(owners.slice(2).map(value => registry.command(value, { type: 'extension_ui_response', id: 'same-approval', confirmed: true })));
     await until(() => ids.slice(2).every(id => events(id, 'agent_settled').length > 0));
@@ -354,8 +390,57 @@ rl.on('line',async line=>{
       for (const index of [5, 6, 7, 8, 9]) assert.equal((await registry.read(owners[index], { type: 'get_state' })).sessionId, owners[index].sessionId);
     });
     const resumedOwners = [];
+    await check('D4-4: explicit recovery of A clears its failure without replaying or replacing other owners', async () => {
+      const crash = registry.snapshot().items.find(item => item.conversationId === ids[0]);
+      assert.equal(crash.error, 'runtime_unavailable');
+      const { createRuntimeRoutes } = await import('../server/runtime-routes.js');
+      const routes = createRuntimeRoutes({ registry });
+      const server = require('node:http').createServer((req, res) => routes.handle(req, res));
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      const post = args => fetch('http://127.0.0.1:' + server.address().port, {method:'POST',
+        headers:{'content-type':'application/json'}, body:JSON.stringify({action:'resume',conversationId:ids[0],...(args ? {args} : {})})});
+      const count = children.length;
+      try {
+        const denied = await post({ automatic:true });
+        assert.equal(denied.status, 409); assert.equal((await denied.json()).code, 'runtime_recovery_required');
+        assert.equal(owner(ids[0]), null); assert.equal(children.length, count);
+        const invalid = await post({ automatic:false });
+        assert.equal(invalid.status, 400); assert.equal((await invalid.json()).code, 'invalid_request');
+        const explicit = await post();
+        assert.equal(explicit.status, 200); assert.equal((await explicit.json()).ok, true);
+      } finally {
+        server.closeAllConnections();
+        await new Promise(resolve => server.close(resolve));
+      }
+      await until(() => owner(ids[0])?.sessionId === owners[0].sessionId
+        && registry.snapshot().items.find(item => item.conversationId === ids[0])?.lifecycle === 'ready');
+      const recovered = owner(ids[0]), recoveredItem = registry.snapshot().items.find(item => item.conversationId === ids[0]);
+      assert.notEqual(recovered.runtimeGeneration, owners[0].runtimeGeneration);
+      assert.equal(recoveredItem.error, null); assert.equal(recoveredItem.outcome, null);
+      assert.equal((await children.at(-1).request({type:'fixture_metrics'})).fixturePrompts, 0);
+      assert.equal((await registry.read(recovered, {type:'get_messages'})).messages[0].content[0].text, 'A');
+      assert.ok((await registry.read(owners[4], {type:'get_state'})).isStreaming);
+      await registry.close(recovered);
+      assert.equal(registry.snapshot().items.find(item => item.conversationId === ids[0]).error, null, 'normal close does not create or revive a failure marker');
+    });
+    await check('D4-4: a draft whose Pi exits before native binding can be explicitly restored without sending', async () => {
+      const draftRoot = path.join(world,'fresh-draft'); fs.mkdirSync(draftRoot);
+      failNextStartup = true;
+      const failed = await open(draftRoot,'fresh-draft');
+      const draft = await expectRetiredProject(failed.conversationId, failed.owner, 24, children.at(-1));
+      assert.equal(draft.provisional, true);
+      assert.equal(draft.nativeSessionId, null);
+      assert.equal(draft.hasHistory, false);
+      await assert.rejects(() => registry.resume(draft.conversationId,{automatic:true}), {code:'runtime_recovery_required'});
+      await registry.resume(draft.conversationId);
+      await until(() => owner(draft.conversationId)?.sessionId);
+      const recovered = owner(draft.conversationId);
+      assert.notEqual(recovered.runtimeGeneration, failed.owner.runtimeGeneration);
+      assert.equal((await children.at(-1).request({type:'fixture_metrics'})).fixturePrompts, 0);
+      await registry.close(recovered);
+    });
     await check('resume and restart a persisted real native child while many other owners already exist', async () => {
-      await registry.resume(ids[1]);
+      await registry.resume(ids[1], {automatic:true});
       await until(() => registry.snapshot().items.find(item => item.conversationId === ids[1])?.lifecycle === 'ready'
         && registry.getOwner(ids[1])?.sessionId === owners[1].sessionId);
       const resumed = owner(ids[1]); resumedOwners.push(resumed);
@@ -381,6 +466,15 @@ rl.on('line',async line=>{
       const snapshot = registry.snapshot(); assert.equal(snapshot.liveCount, 0); assert.equal(snapshot.items.length, recordCount);
       assert.ok(ids.every(id => snapshot.items.some(item => item.conversationId === id)));
       assert.ok(snapshot.items.every(item => item.lifecycle === 'dormant' && item.owner === null));
+      if (process.platform === 'linux') {
+        const { createSessions } = await import('../server/sessions.js');
+        const listing = createSessions({ runtime: { getCurrentCwd: () => null }, dataDir: options.dataDir,
+          env: { PI_CODING_AGENT_DIR: world }, getProjects: () => [{ path: same }],
+          runtimeHistoryTargets: cwd => registry.projectHistoryTargets(cwd) });
+        const result = await listing.list(same);
+        assert.deepEqual(result.runtimeHistory.map(row => row.conversationId).sort(), ids.slice(0, 2).sort());
+        assert.deepEqual(result.sessions, [], 'no synthetic Classic rows');
+      }
       for (const previous of [...owners, ...resumedOwners]) await assert.rejects(() => registry.command(previous, { type: 'prompt', message: 'late' }), error => error.code === 'stale_runtime');
       assert.equal(children.length, createdBeforeRestart);
     });

@@ -189,7 +189,13 @@ export function mountFilesPanel(host, view, options = {}) {
     clearTimeout(persistTimer);
     persistTimer = setTimeout(() => { if (isCurrent()) persistNow(); }, 160);
   }
-  const geometry = createFilesLayout(host, { state: restored?.layout, onChange: persistSoon });
+  const geometry = createFilesLayout(host, {
+    state: restored?.layout, onChange: persistSoon,
+    onTreeVisibility(shown) {
+      if (shown) tree?.resumeRecheck();
+      else tree?.pauseRecheck();
+    },
+  });
   host.append(geometry.element);
   const head = node('div', 'files-preview-head');
   const path = node('span', 'files-preview-path');
@@ -541,6 +547,11 @@ export function mountFilesPanel(host, view, options = {}) {
     else { renderTabs(); finish(); }
     persistSoon();
   }
+  const treeVisible = () => !document.hidden && isVisible() && !geometry.sidebar.hidden && scopeCurrent(scopeEpoch);
+  function checkVisibleTree() {
+    if (!treeVisible()) tree?.pauseRecheck();
+    tree?.recheck(treeVisible);
+  }
   function installTree(treeState) {
     tree?.dispose(); geometry.sidebar.replaceChildren();
     tree = createFilesTree(geometry.sidebar, {
@@ -684,6 +695,9 @@ export function mountFilesPanel(host, view, options = {}) {
   const onPageHide = () => persistNow();
   window.addEventListener('pagehide', onPageHide);
   renderTabs(); empty(); installTree(restored?.tree);
+  window.addEventListener('focus', checkVisibleTree);
+  document.addEventListener('visibilitychange', checkVisibleTree);
+  geometry.treeButton.addEventListener('click', checkVisibleTree);
   activePanel = { isCurrent, open: openFromReference };
   const unsubscribeVisibility = view.onVisibility?.((shown) => {
     const next = typeof shown === 'boolean' ? shown : view.isVisible?.() !== false;
@@ -691,6 +705,7 @@ export function mountFilesPanel(host, view, options = {}) {
     visible = next;
     openSequence++; cancelMetadata();
     if (!next) {
+      tree?.pauseRecheck();
       disposePreview();
       for (const tab of tabs) tab.needsValidation = true;
       tabsUI.closeMenu(); geometry.hideOverlay();
@@ -701,6 +716,7 @@ export function mountFilesPanel(host, view, options = {}) {
     } else {
       const run = scopeEpoch;
       onContext(); geometry.measure();
+      tree?.resumeRecheck();
       if (run === scopeEpoch && activeTab()) void activate(activeKey, { resume: true });
     }
   });
@@ -714,6 +730,9 @@ export function mountFilesPanel(host, view, options = {}) {
     document.removeEventListener('pi-gui:external-grants', revoked);
     document.removeEventListener('pi-gui:attachment-revoked', attachmentRevoked);
     window.removeEventListener('pagehide', onPageHide);
+    window.removeEventListener('focus', checkVisibleTree);
+    document.removeEventListener('visibilitychange', checkVisibleTree);
+    geometry.treeButton.removeEventListener('click', checkVisibleTree);
     host.removeEventListener('keydown', onPanelKey);
     preview.removeEventListener('scroll', persistSoon, true);
     unsubscribeRuntime(); unsubscribeVisibility?.();

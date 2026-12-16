@@ -16,22 +16,33 @@ export const rootsOverlap = (a,b) => {
 // Shared project admission waits for the existing child's bounded startup
 // proof, not for its model turn. Non-overlapping projects never wait here.
 export async function assertSharedSessionTools(workspace, others, primary = null) {
-  const proofs = [];
+  const proofs = [], peers = [];
+  // A child can finish while the next sibling is starting. Collect overlapping
+  // adapters first; do not keep an early native proof across N serial startups.
   for (const other of others) if (rootsOverlap(other.workspace.root, workspace.root)) {
     if (!isProjectWorkspace(other.workspace)) fail('workspace_in_use');
-    let adapter = other.adapter;
-    if (other.waitForStart) {
-      try { adapter = await other.waitForStart(); }
-      catch (error) {
-        if (typeof other.isRetiredClean === 'function' && other.isRetiredClean()) continue;
-        throw error;
-      }
-      if (adapter === null && typeof other.isRetiredClean === 'function' && other.isRetiredClean()) continue;
+    const clean = () => other.isRetiredClean?.() === true;
+    try {
+      const adapter = other.waitForStart ? await other.waitForStart() : other.adapter;
+      peers.push({ adapter, clean });
+    } catch (error) {
+      if (!clean()) throw error;
+      proofs.push(clean);
     }
+  }
+  for (const { adapter, clean } of peers) {
+    if (clean()) { proofs.push(clean); continue; }
     if (!adapter?.assertToolGuardReady) fail('tool_guard_unavailable');
-    const proof = await adapter.assertToolGuardReady();
+    let proof;
+    try { proof = await adapter.assertToolGuardReady(); }
+    catch (error) {
+      if (clean()) { proofs.push(clean); continue; }
+      throw error;
+    }
     if (typeof proof !== 'function') fail('tool_guard_unavailable');
-    proofs.push(proof);
+    // A fully retired peer has neither an owner nor a writer. Merely closing
+    // its RPC, losing its handshake, or beginning cleanup is never sufficient.
+    proofs.push(() => clean() || proof());
   }
   if (primary) {
     const cwd = primary.getCwd(), expected = { ...primary.getOwner() }, sessionEpoch = primary.getSessionEpoch();

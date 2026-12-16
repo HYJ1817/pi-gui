@@ -38,10 +38,14 @@ async function fixture({ transport = {}, previewMount, width = 1000 } = {}) {
   const panel = mountFilesPanel(host, view, {
     getIdentity: () => identity, storage: localStorage,
     transport: {
-      async list(path) { calls.list.push(path); return { ok: true, workspace, entries: [{ path: 'a.txt', name: 'a.txt', type: 'file' }] }; },
       async metadata(path, conversation, options) { calls.metadata.push({ path, conversation, options }); return { ok: true, file: { name: path, fileId: tokens.get(path) || `id:${path}`, bytes: 32, absolutePath: `${identity.cwd}/${path}` } }; },
       async externalMetadata(path, grantId, conversation, options) { calls.metadata.push({ path, grantId, conversation, options }); return { ok: true, file: { name: 'external.txt', absolutePath: path, fileId: tokens.get(path) || 'external-id', bytes: 32 } }; },
       ...transport,
+      async list(path, options) {
+        calls.list.push(path);
+        return transport.list ? transport.list(path, options)
+          : { ok: true, workspace, entries: [{ path: 'a.txt', name: 'a.txt', type: 'file' }] };
+      },
     },
     previewMount: previewMount || ((target, request, options) => {
       const entry = { target, request, options, state: { ...options.state }, disposed: false };
@@ -530,5 +534,265 @@ test('message image preview click A then B with out-of-order response keeps B an
     f.dispose();
     URL.createObjectURL = origCreate;
     URL.revokeObjectURL = origRevoke;
+  }
+});
+
+test('window return rechecks the visible tree and expanded folders under the same workspace without remounting the reader', async () => {
+  const calls = [];
+  const workspace = { id: 'tree-token', generation: '3' };
+  let phase = 0;
+  const file = path => ({ path, type: 'file' });
+  const f = await fixture({ transport: {
+    async list(path, opts) {
+      calls.push({ path, ...opts });
+      return { ok: true, workspace, entries: path === ''
+        ? [{ path: 'dir', type: 'dir' }, file('a.txt'), ...(phase ? [file('new.txt')] : [])]
+        : [file(phase ? 'dir/after.txt' : 'dir/before.txt')] };
+    },
+  } });
+  try {
+    const row = path => f.host.querySelector('[data-file-path="' + path + '"]');
+    await f.open();
+    row('dir').click(); await tick(); assert.ok(row('dir/before.txt'));
+    row('a.txt').focus(); phase++;
+    window.dispatchEvent(new window.Event('focus'));
+    document.dispatchEvent(new window.Event('visibilitychange'));
+    await tick();
+    assert.deepEqual(calls.map(call => call.path), ['', 'dir', '', 'dir']);
+    for (const call of calls.slice(2)) {
+      assert.deepEqual(call.workspace, workspace); assert.equal(call.generation, '3');
+      assert.equal(call.conversationId, null); assert.equal(call.hidden, false);
+    }
+    assert.ok(row('new.txt')); assert.ok(row('dir/after.txt')); assert.equal(row('dir/before.txt'), null);
+    assert.equal(document.activeElement, row('a.txt'));
+    assert.equal(f.calls.preview.length, 1); assert.equal(f.calls.preview[0].disposed, false);
+    f.view.show(false);
+    window.dispatchEvent(new window.Event('focus')); await tick();
+    assert.equal(calls.length, 4, 'hidden Files must not do background IO');
+    f.view.show(true); await tick();
+    assert.equal(calls.length, 6, 'a missed focus is rechecked once when the tree becomes visible');
+  } finally { f.dispose(); }
+});
+
+test('failed or stale automatic listings cannot discard the reader or install an unrelated tree', async () => {
+  const workspace = { id: 'bound', generation: '3' }, waiting = deferred();
+  const file = path => ({ path, type: 'file' });
+  let requests = 0, signal;
+  const f = await fixture({ transport: {
+    async list(_, options) {
+      ++requests;
+      if (requests === 2) throw new Error('offline');
+      if (requests === 3) return { ok: true, workspace: { ...workspace, generation: '4' }, entries: [file('foreign.txt')] };
+      if (requests === 4) { signal = options.signal; return waiting.promise; }
+      return { ok: true, workspace, entries: [file('a.txt')] };
+    },
+  } });
+  try {
+    await f.open();
+    for (let i = 0; i < 3; i++) { window.dispatchEvent(new window.Event('focus')); await tick(); }
+    assert.equal(requests, 4); assert.equal(f.calls.preview[0].disposed, false);
+    assert.ok(f.host.querySelector('[data-file-path="a.txt"]'));
+    assert.equal(f.host.querySelector('[data-file-path="foreign.txt"]'), null);
+    f.host.querySelector('.files-refresh').click(); await tick();
+    assert.equal(signal.aborted, true);
+    waiting.resolve({ ok: true, workspace, entries: [file('late.txt')] }); await tick();
+    assert.ok(f.host.querySelector('[data-file-path="a.txt"]'));
+    assert.equal(f.host.querySelector('[data-file-path="late.txt"]'), null);
+    assert.equal(f.calls.preview[0].disposed, false);
+  } finally { f.dispose(); }
+});
+
+
+test('directory truncation does not qualify server search results and collapse all wins over a pending directory read', async () => {
+  const workspace = { id: 'tree-copy', generation: '1' }, sub = deferred();
+  const f = await fixture({ transport: {
+    async list(path) { return path ? sub.promise : { ok: true, workspace, entries: [{ path: 'dir', type: 'dir' }], truncated: true }; },
+    async search() { return { ok: true, workspace, matches: ['beyond.txt'] }; },
+  } });
+  try {
+    const banner = f.host.querySelector('.files-message'), search = f.host.querySelector('.files-search-input');
+    assert.match(banner.textContent, /目录.*搜索/); assert.match(search.title, /不搜.*内容/);
+    search.value = 'beyond'; search.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter' })); await tick();
+    assert.ok(f.host.querySelector('[data-file-path="beyond.txt"]')); assert.equal(banner.hidden, true);
+    search.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' })); assert.equal(banner.hidden, false);
+    f.host.querySelector('.files-entry-dir').click();
+    f.host.querySelector('.files-collapse-all').click();
+    sub.resolve({ ok: true, workspace, entries: [{ path: 'dir/late.txt', type: 'file' }] }); await tick();
+    assert.equal(f.host.querySelector('.files-entry-dir').getAttribute('aria-expanded'), 'false');
+    assert.equal(f.host.querySelector('[data-file-path="dir/late.txt"]'), null);
+  } finally { f.dispose(); }
+});
+
+test('a preview without edit authority explains read-only mode; a bound workspace retains the existing edit action', async () => {
+  const { mountFilePreview } = await import('../public/file-preview/index.js');
+  const f = await fixture({ previewMount: mountFilePreview, transport: {
+    async metadata(path) { return { ok: true, file: { path, name: path, fileId: 'id:' + path, bytes: 2,
+      ...(path === 'edit.txt' ? { editWorkspace: { id: 'bound', generation: '2' } } : {}) } }; },
+    async content() { return { ok: true, bytes: new TextEncoder().encode('ok') }; },
+  } });
+  try {
+    await f.open('read.txt'); await until(() => f.host.querySelector('.fp-text'));
+    const hint = f.host.querySelector('.fp-readonly');
+    assert.match(hint?.textContent || '', /只读/); assert.match(hint.title, /工作区|项目/);
+    assert.equal(f.host.querySelector('.fp-file-edit'), null);
+    await f.open('edit.txt'); await until(() => f.host.querySelector('.fp-text'));
+    assert.equal(f.host.querySelector('.fp-readonly'), null); assert.ok(f.host.querySelector('.fp-file-edit'));
+  } finally { f.dispose(); }
+});
+
+test('a focus check while the responsive drawer is hidden runs once when width makes the tree visible', async () => {
+  const scope = { id: 'responsive-surface', generation: '1' };
+  let file = 'before.txt';
+  const f = await fixture({ width: 480, transport: {
+    async list(path, options) {
+      if (options.workspace) assert.deepEqual(options.workspace, scope);
+      return { ok: true, workspace: scope, entries: [{ path: file, type: 'file' }] };
+    },
+  } });
+  try {
+    assert.equal(f.host.querySelector('.files-sidebar').hidden, true);
+    file = 'after.txt';
+    window.dispatchEvent(new window.Event('focus'));
+    window.dispatchEvent(new window.Event('focus'));
+    await tick(); assert.deepEqual(f.calls.list, ['']);
+    f.size.width = 840;
+    window.dispatchEvent(new window.Event('resize'));
+    await tick(); await tick();
+    assert.equal(f.host.querySelector('.files-sidebar').hidden, false);
+    assert.ok(f.host.querySelector('[data-file-path="after.txt"]'));
+    assert.deepEqual(f.calls.list, ['', '']);
+  } finally { f.dispose(); }
+});
+
+test('a focus check during an expanded folder read runs after it settles and keeps the latest expansion intent', async () => {
+  const scope = { id: 'busy-surface', generation: '1' }, gate = deferred();
+  const dir = { path: 'src', type: 'dir' };
+  let file = 'before.txt', dirCalls = 0;
+  const f = await fixture({ transport: {
+    async list(path, options) {
+      if (options.workspace) assert.deepEqual(options.workspace, scope);
+      if (path) {
+        if (++dirCalls === 1) return gate.promise;
+        return { ok: true, workspace: scope, entries: [{ path: 'src/after.txt', type: 'file' }] };
+      }
+      return { ok: true, workspace: scope, entries: [dir, { path: file, type: 'file' }] };
+    },
+  } });
+  try {
+    f.host.querySelector('[data-file-path="src"]').click();
+    await until(() => dirCalls === 1);
+    file = 'after.txt';
+    window.dispatchEvent(new window.Event('focus'));
+    window.dispatchEvent(new window.Event('focus'));
+    await tick(); assert.deepEqual(f.calls.list, ['', 'src']);
+    gate.resolve({ ok: true, workspace: scope, entries: [{ path: 'src/before.txt', type: 'file' }] });
+    await tick(); await tick();
+    assert.ok(f.host.querySelector('[data-file-path="after.txt"]'));
+    assert.ok(f.host.querySelector('[data-file-path="src/after.txt"]'));
+    assert.equal(f.host.querySelector('[data-file-path="src"]').getAttribute('aria-expanded'), 'true');
+    assert.deepEqual(f.calls.list, ['', 'src', '', 'src']);
+  } finally { f.dispose(); }
+});
+
+test('background re-search keeps focused results while awaiting a fresh exact query and after failure', async () => {
+  const scope = { id: 'searching-surface', generation: '1' }, success = deferred(), failure = deferred();
+  let requests = 0;
+  const f = await fixture({ transport: {
+    async list() { return { ok: true, workspace: scope, entries: [{ path: 'a.txt', type: 'file' }] }; },
+    async search(query, _owner, options) {
+      assert.equal(query, 'txt'); assert.deepEqual(options.workspace, scope);
+      const read = requests++;
+      if (read === 1) return success.promise;
+      if (read === 2) return failure.promise;
+      if (read === 3) return { ok: true, workspace: scope, matches: ['partial.txt'], truncated: true };
+      if (read === 4) return { ok: true, workspace: { ...scope, generation: 'superseded' }, matches: ['stale.txt'] };
+      return { ok: true, workspace: scope, matches: ['a.txt', 'b.txt'] };
+    },
+  } });
+  try {
+    const search = f.host.querySelector('.files-search-input');
+    const row = path => f.host.querySelector(`[data-file-path="${path}"]`);
+    const tree = f.host.querySelector('.files-tree');
+    search.value = 'txt';
+    search.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter' }));
+    await until(() => row('b.txt'));
+    const focused = row('b.txt'); focused.focus(); tree.scrollTop = 44;
+    window.dispatchEvent(new window.Event('focus'));
+    await until(() => requests === 2);
+    assert.equal(document.activeElement, focused);
+    assert.equal(tree.scrollTop, 44);
+    success.resolve({ ok: true, workspace: scope, matches: ['b.txt', 'c.txt'] });
+    await until(() => row('c.txt'));
+    assert.equal(document.activeElement, row('b.txt'));
+    assert.equal(tree.scrollTop, 44);
+    window.dispatchEvent(new window.Event('focus'));
+    await until(() => requests === 3);
+    failure.resolve({ ok: false }); await tick(); await tick();
+    assert.ok(row('b.txt')); assert.ok(row('c.txt'));
+    assert.equal(document.activeElement, row('b.txt'));
+    assert.equal(tree.scrollTop, 44);
+    assert.match(tree.textContent, /上次结果/);
+    window.dispatchEvent(new window.Event('focus'));
+    await until(() => requests === 4); await tick();
+    assert.match(tree.textContent, /只搜索了部分路径.*上次结果/);
+    assert.equal(row('partial.txt'), null);
+    window.dispatchEvent(new window.Event('focus'));
+    await until(() => requests === 5); await tick();
+    assert.equal(row('stale.txt'), null);
+    assert.equal(document.activeElement, row('b.txt'));
+    assert.equal(tree.scrollTop, 44);
+  } finally { f.dispose(); }
+});
+
+test('replacing a hidden tree owner drops the parked check and rejects the late prior workspace reply', async () => {
+  const old = { id: 'parked-old', generation: 'old-generation' }, next = { id: 'parked-new', generation: 'new-generation' };
+  const gate = deferred();
+  let signal, newOwner = false;
+  const f = await fixture({ transport: {
+    async list(path, options) {
+      if (options.workspace) { assert.deepEqual(options.workspace, old); signal = options.signal; return gate.promise; }
+      return { ok: true, workspace: newOwner ? next : old, entries: [{ path: newOwner ? 'current.txt' : 'previous.txt', type: 'file' }] };
+    },
+  } });
+  try {
+    window.dispatchEvent(new window.Event('focus'));
+    await until(() => signal);
+    f.size.width = 480; window.dispatchEvent(new window.Event('resize'));
+    assert.equal(signal.aborted, true);
+    newOwner = true;
+    f.change({ cwd: 'C:/fixture/new-owner', sessionId: 'different-owner', conversationId: 'different' });
+    await until(() => f.host.querySelector('[data-file-path="current.txt"]'));
+    f.size.width = 840; window.dispatchEvent(new window.Event('resize'));
+    gate.resolve({ ok: true, workspace: old, entries: [{ path: 'must-not-return.txt', type: 'file' }] });
+    await tick(); await tick();
+    assert.ok(f.host.querySelector('[data-file-path="current.txt"]'));
+    assert.equal(f.host.querySelector('[data-file-path="must-not-return.txt"]'), null);
+    assert.deepEqual(f.calls.list, ['', '', '']);
+  } finally { f.dispose(); }
+});
+
+test('a backgrounded document retains one soft refresh until its visibility event', async () => {
+  const scope = { id: 'background-surface', generation: '1' };
+  let file = 'before.txt';
+  const f = await fixture({ transport: {
+    async list() { return { ok: true, workspace: scope, entries: [{ path: file, type: 'file' }] }; },
+  } });
+  const before = Object.getOwnPropertyDescriptor(document, 'hidden');
+  try {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new window.Event('visibilitychange'));
+    file = 'after.txt';
+    window.dispatchEvent(new window.Event('focus'));
+    await tick();
+    assert.deepEqual(f.calls.list, ['']);
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    document.dispatchEvent(new window.Event('visibilitychange'));
+    await tick(); await tick();
+    assert.ok(f.host.querySelector('[data-file-path="after.txt"]'));
+    assert.deepEqual(f.calls.list, ['', '']);
+  } finally {
+    if (before) Object.defineProperty(document, 'hidden', before);
+    else delete document.hidden;
+    f.dispose();
   }
 });

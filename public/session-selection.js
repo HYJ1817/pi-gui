@@ -144,3 +144,26 @@ export function createSessionFocus({ focus, blur }) {
     return pending;
   };
 }
+
+// A provisional draft disappears from the registry on restart. Remember
+// the explicit view, not a path or a substitute Classic cwd.
+export const sessionSelectionKey = 'pi-gui.selected-conversation.v1';
+const draftProjectKey = 'pi-gui.selected-draft-project.v1';
+
+export function rememberProjectView(storage, item, project) {
+  if (item?.kind !== 'project' || !item.conversationId) return;
+  const projectKey = project?.skillsProjectId;
+  storage.setItem(sessionSelectionKey, item.conversationId);
+  storage.setItem(draftProjectKey, item.projectDraft === true && projectKey
+    ? JSON.stringify([item.conversationId, projectKey]) : '');
+}
+
+export function rememberedProjectDraft(storage, projects) {
+  try {
+    const saved = JSON.parse(storage.getItem(draftProjectKey));
+    if (!Array.isArray(saved) || saved.length !== 2 || !saved[0] || !saved[1]
+      || saved[0] !== storage.getItem(sessionSelectionKey)) return null;
+    const matches = projects.filter(project => project.skillsProjectId === saved[1]);
+    return matches.length === 1 ? matches[0] : null;
+  } catch { return null; }
+}

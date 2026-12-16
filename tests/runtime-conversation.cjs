@@ -874,6 +874,7 @@ const { JSDOM } = require('jsdom');
   btn('发送').click(); btn('发送').click(); await tick();
   ok('冷历史读取期间自动后台恢复已去重，且尚未提前提交 prompt（草稿保留）',
     coldCalls.filter(c => c.action === 'resume').length === 1
+    && coldCalls.find(c => c.action === 'resume').args?.automatic === true
     && !coldCalls.some(c => c.command?.type === 'prompt') && input().value === '显式继续冷会话');
   releaseColdHistory({ ok: true, locator: coldLocator, messages: [{ role: 'user', text: '冷恢复前的原生问题' }] });
   await tick();
@@ -887,6 +888,130 @@ const { JSDOM } = require('jsdom');
   ok('回读后的历史正文不因 dormant 前缀再次拼接而重复', output().textContent.split('冷恢复前的原生问题').length === 2 && output().textContent.includes('冷恢复前的原生回答'));
   ok('冷恢复 prompt ACK 才清除原草稿且不重发 resume', input().value === '' && coldCalls.filter(c => c.action === 'resume').length === 1);
   coldView.dispose();
+
+  // A proven Pi exit keeps a safe dormant failure marker, not a ghost
+  // Owner. This differs from normal cold history, which may auto-resume.
+  const crashId = 'PI-EXIT', crashOwner = owner(crashId), resumedCrashOwner = owner(crashId, 'recovered');
+  let crashItem = { conversationId: crashId, kind:'project', nativeSessionId: crashOwner.sessionId,
+    workspace: workspace(crashId), hasHistory: true, owner: crashOwner, lifecycle: 'ready', activity:'running', revision: 1 };
+  const crashCalls = [], beforeCrashFetch = global.fetch;
+  global.fetch = async (_url, opts = {}) => ({ json: async () => {
+    if (!opts.body) return {ok:true, backendInstance:'backend', items:[crashItem]};
+    const body = JSON.parse(opts.body); crashCalls.push(body);
+    if (body.action === 'resume') return {ok:true, conversationId:body.conversationId, owner:owner(body.conversationId,'recovered')};
+    return {ok:true, data:{messages:[]}};
+  } });
+  seedRuntimeSnapshot({ok:true, backendInstance:'backend', items:[crashItem]});
+  const crashedView = createRuntimeConversation({host});
+  crashedView.show(crashId);
+  input().value = '退出后的新草稿';
+  input().dispatchEvent(new dom.window.Event('input'));
+  crashItem = { ...crashItem, owner:null, lifecycle:'dormant', activity:'idle', error:'runtime_unavailable', revision:2 };
+  const closedCrashFrame = { type:'runtime_closed', backendInstance:'backend', owner:crashOwner, conversationId:crashId, item:crashItem };
+  observeRuntimeFrame(closedCrashFrame);
+  await tick();
+  ok('崩溃的 Runtime 保留可操作提示和草稿，只在用户显式请求后重新打开',
+    !crashCalls.some(c=>c.action==='resume'||c.command?.type==='prompt') && /会话进程已退出/.test(host.querySelector('.rtc-notice').textContent)
+    && btn('重试恢复').hidden === false && input().value === '退出后的新草稿');
+  btn('重试恢复').click();
+  await tick();
+  ok('恢复按钮只请求恢复自己的会话，不重发输入',
+    crashCalls.filter(c=>c.action==='resume' && c.conversationId===crashId && !c.args).length===1 && !crashCalls.some(c=>c.command?.type==='prompt'));
+  crashItem = { ...crashItem, owner:resumedCrashOwner, lifecycle:'ready', error:null, revision:3 };
+  observeRuntimeFrame({type:'runtime_state', owner:resumedCrashOwner, item:crashItem}); await tick();
+  assert.equal(observeRuntimeFrame(closedCrashFrame), false, 'late closure cannot replace the resumed generation');
+  ok('新实例就绪清除遗留错误，旧内容和新草稿不重发',
+    btn('重试恢复').hidden && !/会话进程已退出/.test(host.querySelector('.rtc-notice').textContent)
+    && input().value === '退出后的新草稿' && !crashCalls.some(c=>c.command?.type==='prompt'));
+  crashedView.dispose();
+  // An earlier ordinary auto-resume must recheck after a queued sidebar
+  // action. The same durable row may have failed in that meantime.
+  const { runRuntimeLifecycleAction: queueCrashLifecycle } = await import('../public/runtime-resources.js');
+  const queuedCrashId = 'PI-EXIT-DURING-RESUME', queuedCrashOwner = owner(queuedCrashId);
+  crashItem = { ...crashItem, conversationId:queuedCrashId, workspace:workspace(queuedCrashId), nativeSessionId:queuedCrashOwner.sessionId,
+    owner:null, lifecycle:'dormant', error:null, revision:1 };
+  seedRuntimeSnapshot({ok:true, backendInstance:'backend', items:[crashItem]});
+  const queuedCrashGate = Promise.withResolvers(), queuedCrashAction = queueCrashLifecycle(queuedCrashId, () => queuedCrashGate.promise);
+  const racedView = createRuntimeConversation({host});
+  racedView.show(queuedCrashId);
+  await tick();
+  crashItem = { ...crashItem, owner:queuedCrashOwner, lifecycle:'starting', revision:2 };
+  observeRuntimeFrame({type:'runtime_state', owner:queuedCrashOwner, item:crashItem});
+  crashItem = { ...crashItem, owner:null, lifecycle:'dormant', error:'runtime_unavailable', revision:3 };
+  observeRuntimeFrame({type:'runtime_closed', backendInstance:'backend', owner:queuedCrashOwner, conversationId:queuedCrashId, item:crashItem});
+  queuedCrashGate.resolve({ok:true}); await queuedCrashAction; await tick();
+  ok('已排队的后台恢复遇到新退出标记，不发请求且保留显式恢复入口',
+    !crashCalls.some(c=>c.action==='resume' && c.conversationId===queuedCrashId) && btn('重试恢复').hidden===false);
+  racedView.dispose();
+  // A delayed failure from an old window's automatic request cannot make
+  // a subsequently recovered and normally closed generation look crashed.
+  const delayedExitId='LATE-EXIT-409', otherWindowOwner=owner(delayedExitId,'other-window-ready');
+  crashItem={conversationId:delayedExitId, kind:'project', nativeSessionId:otherWindowOwner.sessionId,
+    workspace:workspace(delayedExitId), hasHistory:true, owner:null, lifecycle:'dormant', activity:'idle', error:null, revision:1};
+  const oldResponse=Promise.withResolvers(), oldDispatch=Promise.withResolvers(), crashFetch=global.fetch;
+  global.fetch=async (url,opts={})=>{
+    if (opts.body && JSON.parse(opts.body).action==='resume') {
+      oldDispatch.resolve();
+      return {ok:false,status:409,json:()=>oldResponse.promise};
+    }
+    return crashFetch(url,opts);
+  };
+  seedRuntimeSnapshot({ok:true, backendInstance:'backend', items:[crashItem]});
+  const delayedView=createRuntimeConversation({host});
+  delayedView.show(delayedExitId);
+  await oldDispatch.promise;
+  crashItem={...crashItem, owner:otherWindowOwner, lifecycle:'ready', revision:2};
+  observeRuntimeFrame({type:'runtime_state',owner:otherWindowOwner,item:crashItem});
+  oldResponse.resolve({ok:false,code:'runtime_recovery_required'}); await tick();
+  crashItem={...crashItem, owner:null, lifecycle:'dormant', error:null, revision:3};
+  observeRuntimeFrame({type:'runtime_closed',backendInstance:'backend',owner:otherWindowOwner,conversationId:delayedExitId,item:crashItem});
+  await tick();
+  ok('另一窗口恢复后迟到的退出回执，不会让之后正常关闭的新实例继承旧错误',
+    btn('重试恢复').hidden && !/会话进程已退出/.test(host.querySelector('.rtc-notice').textContent));
+  delayedView.dispose();
+  global.fetch=crashFetch;
+
+  const crashedDraftId = 'DRAFT-EXIT-BEFORE-BINDING';
+  crashItem = { conversationId:crashedDraftId, kind:'project', provisional:true, projectDraft:true, nativeSessionId:null,
+    workspace:workspace(crashedDraftId), hasHistory:false, owner:null, lifecycle:'dormant', activity:'idle',
+    error:'runtime_unavailable', revision:1 };
+  seedRuntimeSnapshot({ok:true, backendInstance:'backend', items:[crashItem]});
+  const failedDraftView = createRuntimeConversation({host});
+  failedDraftView.show(crashedDraftId);
+  input().value = '未绑定的输入';
+  input().dispatchEvent(new dom.window.Event('input'));
+  await tick();
+  btn('重试恢复').click(); await tick();
+  ok('原生身份绑定前崩溃的草稿，会话可以显式恢复而不会发送输入',
+    crashCalls.filter(c=>c.action==='resume'&&c.conversationId===crashedDraftId&&!c.args).length===1
+    && !crashCalls.some(c=>c.command?.type==='prompt') && input().value==='未绑定的输入');
+  failedDraftView.dispose();
+  // A failed startup of this very attempt can also advance the dormant
+  // revision. It never produced a healthy native owner, so show retry.
+  const ownFailureId='CURRENT-FACTORY-FAILURE', factoryOwner={...owner(ownFailureId),sessionId:null};
+  crashItem={conversationId:ownFailureId,kind:'project',nativeSessionId:'s-'+ownFailureId,
+    workspace:workspace(ownFailureId),hasHistory:true,owner:null,lifecycle:'dormant',activity:'idle',error:null,revision:1};
+  const factoryReply=Promise.withResolvers(), factoryDispatch=Promise.withResolvers();
+  global.fetch=async (url,opts={})=>{
+    if (opts.body && JSON.parse(opts.body).action==='resume') {
+      factoryDispatch.resolve();
+      return {ok:false,status:409,json:()=>factoryReply.promise};
+    }
+    return crashFetch(url,opts);
+  };
+  seedRuntimeSnapshot({ok:true,backendInstance:'backend',items:[crashItem]});
+  const failedFactoryView=createRuntimeConversation({host});
+  failedFactoryView.show(ownFailureId);
+  await factoryDispatch.promise;
+  crashItem={...crashItem,owner:factoryOwner,lifecycle:'starting',revision:2};
+  observeRuntimeFrame({type:'runtime_state',owner:factoryOwner,item:crashItem});
+  crashItem={...crashItem,owner:null,lifecycle:'dormant',error:null,revision:3};
+  observeRuntimeFrame({type:'runtime_closed',backendInstance:'backend',owner:factoryOwner,conversationId:ownFailureId,item:crashItem});
+  factoryReply.resolve({ok:false,code:'tool_guard_unavailable'}); await tick();
+  ok('本次启动未曾就绪就失败，即使修订号变化也保留真实失败及重试按钮',
+    !btn('重试恢复').hidden && /工具写入协调未能就绪/.test(host.querySelector('.rtc-notice').textContent));
+  failedFactoryView.dispose();
+  global.fetch = beforeCrashFetch;
 
   // Pi can report its bridge ready before the registry binds the native session.
   const freshId = 'FRESH-BIND', freshOwner = owner(freshId);
@@ -994,6 +1119,138 @@ const { JSDOM } = require('jsdom');
   ok('busy 状态按 Enter 不产生误发送', requests.length === 0);
 
   imeView.dispose();
+
+  // D4-1: a transport receipt does not certify a native flush. Losing the
+  // backend must preserve plain input for review, never a live approval.
+  {
+    const target = 'D4restart', old = owner(target);
+    const row = { conversationId: target, kind: 'project', workspace: workspace(target),
+      owner: old, nativeSessionId: old.sessionId, lifecycle: 'ready', activity: 'idle', hasHistory: false, revision: 1 };
+    runtimeStore.seed({ backendInstance: old.backendInstance, items: [row] });
+    const currentView = createRuntimeConversation({ host });
+    currentView.show(target);
+    requests.length = 0;
+    input().value = 'first input';
+    input().dispatchEvent(new dom.window.Event('input'));
+    btn('发送').click(); await tick();
+    const emit = (eventSequence, event) => observeRuntimeFrame({ type: 'runtime_event', owner: old, eventSequence, event });
+    emit(1, { type: 'agent_start' });
+    emit(2, { type: 'extension_ui_request', method: 'confirm', id: 'expired-secret', title: 'private confirmation' });
+    ok('D4-1 真实输入框发送，仅保留已提交的原文、不保存审批内容',
+      requests.filter(r => r.command?.type === 'prompt').length === 1
+      && !JSON.stringify(localStorage).includes('expired-secret') && !JSON.stringify(localStorage).includes('private confirmation'));
+    currentView.dispose();
+    const fresh = { ...old, backendInstance: 'new-backend', runtimeId: 'new-writer' };
+    runtimeStore.seed({ backendInstance: fresh.backendInstance, items: [{ ...row, owner: fresh }] });
+    requests.length = 0;
+    const restarted = createRuntimeConversation({ host });
+    restarted.show(target);
+    await tick();
+    const button = host.querySelector('.rtc-run-review');
+    ok('D4-1 重启后能主动核对，不执行待审批动作', !button.hidden && !host.querySelector('.rtc-approval')
+      && !requests.some(r => r.command?.type === 'extension_ui_response' || r.command?.type === 'prompt'));
+    button.click();
+    ok('D4-1 只读回看原输入，不自动填回、更不自动重发',
+      document.querySelector('#modalCard textarea[readonly]')?.value === 'first input' && !input().value);
+    closeModal();
+    restarted.dispose();
+  }
+
+  // Two local gates make the three stale-settlement windows deterministic.
+  // The transport may acknowledge before native persistence or after settlement.
+  {
+    const { interruptedRuns } = await import('../public/runtime-draft.js');
+    const previous = global.fetch;
+    const outcomes = {};
+    try {
+      for (const phase of ['prepare', 'dispatch', 'stored', 'early-done', 'done']) {
+        const target = 'D4lease-' + phase, old = owner(target), text = 'next-' + phase;
+        const row = { conversationId: target, kind: 'project', workspace: workspace(target),
+          owner: old, nativeSessionId: old.sessionId, lifecycle: 'ready', activity: 'idle', hasHistory: false, revision: 1 };
+        runtimeStore.seed({ backendInstance: old.backendInstance, items: [row] });
+        const commands = [];
+        let releaseModel, releaseHttp, seq = 0;
+        global.fetch = async (url, options = {}) => {
+          const command = options.body && JSON.parse(options.body).command;
+          if (!['prompt', 'steer'].includes(command?.type)) return previous(url, options);
+          commands.push(command);
+          return new Promise(resolve => { releaseHttp = () => resolve({ json: async () => ({ ok: true }) }); });
+        };
+        const models = { get: () => null, refresh: async () => true,
+          captureSendIntent: () => ({ current: () => true, confirm: () => new Promise(resolve => { releaseModel = resolve; }) }) };
+        const armed = phase === 'stored' ? { snapshot: () => null,
+          arm: async (_id, command) => ({ ...command, id: 'armed-prompt' }) } : null;
+        const current = createRuntimeConversation({ host, models, fallback: armed });
+        current.show(target);
+        const emit = event => assert.equal(observeRuntimeFrame({
+          type: 'runtime_event', owner: old, eventSequence: ++seq, event,
+        }), true);
+        const stale = () => emit({ type: 'agent_settled', generationRequestId: 'older', aborted: true });
+        input().value = text; input().dispatchEvent(new dom.window.Event('input')); btn('发送').click();
+        assert.equal(typeof releaseModel, 'function');
+        assert.equal(commands.length, 0);
+        if (phase === 'prepare') {
+          emit({ type: 'execution_submission', command: 'prompt', id: 'older' });
+          emit({ type: 'agent_start', generationRequestId: 'older' }); stale();
+        }
+        releaseModel(true); await tick();
+        assert.equal(commands.length, 1);
+        const id = commands[0].id;
+        if (phase === 'dispatch') {
+          stale();
+          emit({ type: 'execution_submission', command: 'prompt', id });
+          emit({ type: 'extension_ui_request', method: 'confirm', id: 'old-approval', title: 'other-window' });
+          assert.equal(interruptedRuns(runtimeStore.get(target), 'restarted'), null,
+            'an anonymous approval cannot activate a newer admitted prompt');
+          emit({ type: 'agent_settled' });
+        }
+        if (phase === 'early-done') emit({ type: 'agent_settled', generationRequestId: id });
+        releaseHttp(); await tick();
+        assert.equal(input().value, '');
+        if (phase !== 'early-done') {
+          if (phase !== 'dispatch') emit({ type: 'execution_submission', command: 'prompt', id });
+          emit({ type: 'agent_start', generationRequestId: id });
+          if (phase === 'stored') {
+            stale();
+            emit({ type: 'agent_settled' });
+            assert.deepEqual(interruptedRuns(runtimeStore.get(target), 'restarted')?.texts, [text],
+              'even an observed B start cannot identify a late anonymous A terminal');
+          }
+          if (phase === 'done') {
+            observeRuntimeFrame({ type: 'runtime_state', owner: old,
+              item: { ...row, revision: 2, eventSequence: seq, activity: 'running' } });
+            emit({ type: 'message_start', message: { role: 'user', content: text }, generationRequestId: id });
+            input().value = 'follow-up'; input().dispatchEvent(new dom.window.Event('input'));
+            host.querySelector('.rtc-send').click(); releaseModel(true); await tick();
+            assert.equal(commands[1]?.type, 'steer');
+            emit({ type: 'execution_submission', command: 'steer', id: 'native-steer' });
+            releaseHttp(); await tick();
+            assert.deepEqual(interruptedRuns(runtimeStore.get(target), 'restarted')?.texts, [text, 'follow-up']);
+            emit({ type: 'agent_settled' });
+            assert.deepEqual(interruptedRuns(runtimeStore.get(target), 'restarted')?.texts, [text, 'follow-up'],
+              'steering can revoke attribution; keep the original inputs for review');
+            emit({ type: 'agent_settled', generationRequestId: id }); // No UI failure detail required.
+          }
+        }
+        current.dispose();
+        const fresh = { ...old, backendInstance: 'restarted', runtimeId: 'fresh' };
+        runtimeStore.seed({ backendInstance: fresh.backendInstance, items: [{ ...row, owner: fresh }] });
+        const reopened = createRuntimeConversation({ host });
+        reopened.show(target); await tick();
+        const review = interruptedRuns(runtimeStore.get(target), fresh.backendInstance);
+        outcomes[phase] = review?.texts ?? null;
+        assert.equal(host.querySelector('.rtc-run-review').hidden, !review);
+        assert.equal(input().value, '');
+        assert.equal(commands.length, phase === 'done' ? 2 : 1, 'the new backend must not replay the accepted draft');
+        if (phase === 'stored') assert.equal(id, 'armed-prompt');
+        reopened.dispose();
+      }
+      assert.deepEqual(outcomes, { prepare: ['next-prepare'], dispatch: ['next-dispatch'], stored: ['next-stored'],
+        'early-done': null, done: null });
+      ok('D4-1 同 owner 旧终态不消费新提交或核对副本，只有本轮终态清理，换代不自动重发',
+        Object.values(outcomes).filter(Boolean).length === 3);
+    } finally { global.fetch = previous; }
+  }
 
   /* ---- R2: Runtime 未发送纯文本草稿持久化与安全恢复集成测试 ---- */
   localStorage.clear();

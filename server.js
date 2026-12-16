@@ -1355,6 +1355,7 @@ const sessions = createSessions({
   dataDir: DATA_DIR,
   compat: piCompat,
   extraSessionRoots: [PLANNER_SESSION_DIR],
+  runtimeHistoryTargets: cwd => runtimeRegistryRef?.projectHistoryTargets(cwd) || [],
   getProjects: () => projects.read().items,
   readHistory: (file, expected) => readSessionMessages(file, { expected }),
   switchBlocked: target => piActivity.busy() || rpc.stopState()?.pending || runtimeRegistryRef?.ownsNativeSession(target?.sessionId)
@@ -1500,6 +1501,7 @@ plannerRef = planner;
  * 输出还会在模块内部做路径与 secret 脱敏，适合后续直接用于故障报告。 */
 const diagnostics = createDiagnostics({
   runtime,
+  runtimePiRunning: () => runtimeRegistryRef?.piRunning(),
   rpc,
   agentRegistry,
   mcp,
@@ -2454,15 +2456,38 @@ if (process.send) process.on('message', async message => {
 
 // ---------- 生命周期 ----------
 
+// The Windows desktop asks for cleanup over its private parent pipe before
+// its existing identity-checked tree teardown. A concurrent signal shares the
+// same per-owner stop requests; neither path assumes an ACK proves OS cleanup.
+let pendingQuit = null, finalizing = false;
+function prepareToolShutdown() {
+  if (pendingQuit) return pendingQuit;
+  runtime.setShuttingDown(true);
+  async function cancel(action) {
+    try { if (await action() === true) return; } catch { /* unconfirmed */ }
+    console.warn('Pi 工具停止未获确认，外部命令可能仍在运行。');
+  }
+  pendingQuit = {
+    classic: cancel(() => rpc.prepareShutdown(Boolean(piActivity.busy()) || rpc.updateBusy())),
+    sessions: cancel(() => runtimeRegistry.prepareShutdown()),
+  };
+  return pendingQuit;
+}
+
 if (process.send) process.on('message', async message => {
   if (message?.type !== 'environment-cleanup-on-quit') return;
-  await environmentInstall.dispose();
+  const { classic, sessions } = prepareToolShutdown();
+  await Promise.all([environmentInstall.dispose(), classic, sessions]);
   if (process.connected) process.send({ type: 'environment-cleanup-complete' }, () => {});
 });
 
 async function shutdown() {
-  if(runtime.isShuttingDown())return;
-  runtime.setShuttingDown(true);
+  if (finalizing || (!pendingQuit && runtime.isShuttingDown())) return;
+  finalizing = true;
+  const { classic, sessions } = prepareToolShutdown();
+  // Don't leave Classic running while unrelated owners drain.
+  const classicCleanup = classic.then(() => rpc.stop()).catch(() => false);
+  await sessions;
   await nativeConversations.dispose();
   await nativeSubagents.dispose();
   await primaryNativeParent.dispose();
@@ -2482,7 +2507,7 @@ async function shutdown() {
   await sessionChanges.dispose();
   await primaryToolGuard.dispose();
   try { await candidateRuns.dispose(); } catch { /* pending cleanup remains fail-closed */ }
-  try { await runtimeRegistry.dispose(); } catch { /* Owned guardians also stop on backend EOF. */ }
+  try { await runtimeRegistry.dispose(); } catch { console.warn('会话清理未获确认，外部命令可能仍在运行。'); }
   worktrees.dispose();
   /* 有计划在跑就先收尾：abort 当前 Agent，并把 running 的 task 标成 interrupted
    * 再落盘。不这么做的话它们会以 running 留在盘上，下次启动才被恢复 ——
@@ -2501,7 +2526,7 @@ async function shutdown() {
     /* 同上：收尾失败不能挡住退出 */
   }
   sse.closeAll();
-  rpc.stop();
+  if (await classicCleanup === false) console.warn('Pi 进程树清理未获确认。');
   try { await managedProcesses.dispose(); } catch { /* Pipe EOF / Job close is also an exit cleanup boundary. */ }
   await closeNativeFiles();
   try { logging.dispose(); } catch { /* 日志收尾不能挡住退出 */ }

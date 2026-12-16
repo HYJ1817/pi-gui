@@ -13,6 +13,7 @@
 .files-surface .fp-fallback { margin: var(--ui-space-3); color: var(--ds-text-secondary); font-size: var(--text-base); line-height: var(--leading-body); }
 .files-surface .fp-fallback-meta { display: block; margin-top: var(--ui-space-2); color: var(--ds-text-muted); font-size: var(--text-sm); }
 .files-surface .fp-button { flex: none; }
+.files-surface .fp-readonly { color: var(--ds-text-secondary); font-size: var(--text-sm); white-space: nowrap; }
 .files-surface .fp-search { box-sizing: border-box; flex: 0 0 10em; width: 10em; min-width: 5em; max-width: 100%; height: var(--ds-control-size); }
 .files-surface .fp-line-input { box-sizing: border-box; width: 4.5em; min-width: 0; height: var(--ds-control-size); }
 .files-surface .fp-text-count,

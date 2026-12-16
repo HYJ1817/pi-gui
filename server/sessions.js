@@ -25,6 +25,8 @@
  * 与当前项目一致 —— 于是**不可能切到别的项目的会话上去**。
  */
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import { resolveLinuxRuntimeHistory } from './runtime-history-source.js';
 import os from 'node:os';
 import path from 'node:path';
 import { isSafeSessionId } from '../lib/session-id.js';
@@ -245,7 +247,7 @@ function compareCreation(a, b) {
 
 export function createSessions({
   runtime, rpc = null, env = process.env, homeDir = null, dataDir = null, compat = null,
-  extraSessionRoots = [], getProjects = () => [], readHistory = null,
+  extraSessionRoots = [], getProjects = () => [], readHistory = null, runtimeHistoryTargets = null,
   switchBlocked = () => false, mutationBlocked = () => false, runtimeMutationBlocked = () => false, titles = null,
 } = {}) {
   const HOME = homeDir || env.HOME || os.homedir();
@@ -691,6 +693,30 @@ export function createSessions({
     const key = normCwd(project);
     return getProjects().find(item => typeof item.path === 'string' && normCwd(item.path) === key)?.path || null;
   }
+  // A missing NTFS scanner is not proof of an empty project. Only return
+  // opaque row keys, never a synthetic native id/path or mutation capability.
+  // An existing or unreadable archive/deletion ledger must remain authoritative.
+  async function runtimeRows(cwd) {
+    const clearLedger = async () => {
+      if (await fs.realpath(DATA) !== path.resolve(DATA)) return false;
+      try { await fs.lstat(path.join(DATA, FLAGS_FILE)); return false; }
+      catch (error) { return error.code === 'ENOENT'; }
+    };
+    try {
+      if (!await clearLedger()) return [];
+      const rows = [];
+      for (const target of await runtimeHistoryTargets(cwd)) {
+        if (target.cwd !== cwd || !target.sessionIdentity || !target.sessionLocator) continue;
+        try {
+          if (await resolveLinuxRuntimeHistory({ root: ROOT, cwd, sessionId: target.sessionId,
+            file: target.sessionLocator, sessionIdentity: target.sessionIdentity })) {
+            rows.push({ conversationId: target.conversationId, nativeSessionId: target.sessionId });
+          }
+        } catch { /* An unconfirmed history never grants a row. */ }
+      }
+      return await clearLedger() ? rows : [];
+    } catch { return []; }
+  }
   async function list(project = null) {
     const registered = project === null ? null : registeredSessionProject(project);
     if (project !== null && !registered) {
@@ -762,6 +788,8 @@ export function createSessions({
       currentId,
       diagnostics,
       ...(nativeHistoryIssue ? { nativeHistoryIssue } : {}),
+      ...(nativeHistoryIssue && runtimeHistoryTargets && process.platform === 'linux'
+        ? { runtimeHistory: await runtimeRows(cwd) } : {}),
       sessions: sessions.map((s) => ({
         id: s.id,
         title: s.title,

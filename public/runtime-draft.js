@@ -315,3 +315,91 @@ export function createRuntimeDraftCoordinator({ onStatus } = {}) {
     },
   };
 }
+
+// A transport acknowledgement is not a durable Pi message. Keep only the
+// original composer text of an unflushed prompt / accepted steer until Pi
+// settles. No wire command, attachment metadata or approval content is stored.
+function runScope(record) {
+  const locator = extractStableLocator(record?.item, record?.owner);
+  const key = record?.item.kind === 'project' && runtimeDraftKey(locator);
+  return key ? key + ':unsettled' : null;
+}
+
+function runRows(key) {
+  try {
+    const raw = key && localStorage.getItem(key);
+    if (!raw || raw.length > DRAFT_MAX_CHARS * 6 + 4096) return [];
+    const rows = JSON.parse(raw);
+    return Array.isArray(rows) && rows.every(row => isValidIdentity(row?.backend)
+      && isValidIdentity(row?.writer) && Array.isArray(row.texts)
+      && row.texts.every(text => typeof text === 'string')) ? rows : [];
+  } catch { return []; }
+}
+
+function writeRuns(key, rows) {
+  try {
+    if (!key) return false;
+    if (!rows.length) localStorage.removeItem(key);
+    else {
+      if (rows.reduce((n, row) => n + row.texts.reduce((m, text) => m + text.length, 0), 0) > DRAFT_MAX_CHARS) return false;
+      const value = JSON.stringify(rows);
+      if (value.length > DRAFT_MAX_CHARS * 6 + 4096) return false;
+      localStorage.setItem(key, value);
+    }
+    return true;
+  } catch { return false; }
+}
+
+// The Registry accepts a caller ID for prompts and preserves it on
+// execution_submission. Non-secure LAN origins may not expose randomUUID.
+export function runtimePromptId() {
+  const random = globalThis.crypto;
+  if (random?.randomUUID) return random.randomUUID();
+  const bytes = random.getRandomValues(new Uint8Array(16));
+  return 'prompt-' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function runWriter(record, requestId) {
+  const owner = record?.owner;
+  if (!owner?.backendInstance || !owner?.runtimeId || !owner?.runtimeGeneration
+    || owner.conversationId !== record.item?.conversationId) return null;
+  const parts = [owner.backendInstance, owner.runtimeId, owner.runtimeGeneration];
+  // Keep old, untagged markers in a separate bucket. A previous request on
+  // the very same writer must never be able to remove a newer prompt.
+  if (requestId != null) {
+    if (typeof requestId !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/.test(requestId)) return null;
+    parts.push(requestId);
+  }
+  const writer = JSON.stringify(parts);
+  return isValidIdentity(writer) ? writer : null;
+}
+
+export function markPendingRun(record, text = '', requestId = null) {
+  const key = runScope(record), writer = runWriter(record, requestId);
+  if (!key || !writer) return false;
+  const rows = runRows(key);
+  let row = rows.find(entry => entry.writer === writer);
+  if (!row) rows.push(row = { backend: record.owner.backendInstance, writer, texts: [] });
+  if (text.trim()) row.texts.push(text);
+  return writeRuns(key, rows);
+}
+
+export function settlePendingRun(record, requestId = null) {
+  const key = runScope(record), writer = runWriter(record, requestId);
+  if (!key || !writer) return;
+  const rows = runRows(key);
+  if (rows.some(row => row.writer === writer)) writeRuns(key, rows.filter(row => row.writer !== writer));
+}
+
+export function interruptedRuns(record, backend) {
+  if (!backend) return null;
+  const key = runScope(record);
+  const rows = runRows(key).filter(row => row.backend !== backend);
+  return rows.length ? { key, rows, texts: rows.flatMap(row => row.texts) } : null;
+}
+
+export function dismissInterruptedRuns({ key, rows }) {
+  // A newer draft, or another window adding to this record, must survive.
+  const reviewed = new Set(rows.map(row => JSON.stringify(row)));
+  return writeRuns(key, runRows(key).filter(row => !reviewed.has(JSON.stringify(row))));
+}

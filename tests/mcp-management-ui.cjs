@@ -857,10 +857,23 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
       clickText(page(), 'button', '新增');
       await tick();
       set('name', 'manual');
-      set('command-choice', 'custom', 'change');
+      const choose = async value => {
+        const trigger = fieldTrigger(form(), 'command-choice');
+        assert.equal(trigger.getAttribute('aria-haspopup'), 'listbox');
+        const menu = await openFieldPicker(trigger);
+        menu.querySelector('[data-value="' + value + '"]').click();
+        await tick(10);
+        assert.equal(fieldTrigger(form(), 'command-choice').dataset.value, value);
+      };
+      await choose('custom');
+      assert.equal(d.activeElement, fieldTrigger(form(), 'command-custom'));
+      fieldTrigger(form(), 'save').click(); await tick(10);
+      assert.equal(writes.length, 0, '空的自定义路径不能悄悄保存为 npx');
+      assert.match(form().textContent, /请填写要启动的可执行文件/);
       set('command-custom', 'C:/tools/fixture.exe');
-      set('command-choice', 'uvx', 'change');
-      set('command-choice', 'custom', 'change');
+      await choose('uvx');
+      assert.equal(form().querySelector('[data-field="command-custom"]'), null);
+      await choose('custom');
       assert.equal(fieldTrigger(form(), 'command-custom').value, 'C:/tools/fixture.exe');
       const save = fieldTrigger(form(), 'save');
       save.click(); save.click();
@@ -1316,7 +1329,7 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
 
   const failure = (name = 'memory') => ({
     ok: false, configured: true, connected: false, loaded: null, code: 'connect-failed', state: 'failed', runtimeAt: new Date().toISOString(),
-    error: 'SECRET-TEST C:/private/secret',
+    listExitCode: 17, stderr: 'SECRET-TEST', error: 'SECRET-TEST C:/private/secret',
     server: { name, scope: 'user', state: 'failed', transport: name === 'memory' ? 'stdio' : 'http', error: 'SECRET-TEST' },
   });
   await check('连接失败定位到实际范围和服务，重试清旧结果，不碰聊天栏', async () => {
@@ -1337,6 +1350,8 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
       assert.equal(d.activeElement, memoryTest());
       assert.match(memoryRow().querySelector('.mcp-status-pill.is-err').textContent, /连接失败/);
       assert.match(memoryRow().querySelector('.mcp-server-status-text.is-err').textContent, /命令/);
+      assert.match(memoryRow().textContent, /pi mcp list 退出码 17/);
+      assert.match(memoryRow().textContent, /不是单个服务/);
       assert.doesNotMatch(memoryRow().textContent, /已连接/);
       assert.match(page().querySelector('.mcp-banner.is-err').textContent, /全局.*memory.*连接失败/);
       assert.doesNotMatch(page().querySelector('.mcp-banners').textContent, /重启|信任|reload|没有返回结果/);

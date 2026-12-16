@@ -58,6 +58,10 @@ const STOP_TIMEOUT_MS = 30000;
  *  它们失败只影响降级路径，不该把停止本身拖住。 */
 const STOP_ASSIST_TIMEOUT_MS = 5000;
 
+// Separate budget for backend exit, not a shorter interactive Stop.
+const SHUTDOWN_WAIT_MS = 2000, SHUTDOWN_QUEUE_MS = 350;
+const SHUTDOWN_TREE_MS = 5500; // Includes killTree's five-second group check.
+
 /** HTTP 层报告 stop_unconfirmed 的宽限：比 abort 应答的上限多留一点，
  *  让 RPC 层先给出明确原因（明确失败 / 超时），而不是两边同时到点。
  *  这段等待**只影响报告**，不影响屏障。 */
@@ -315,6 +319,9 @@ export function createRpcBridge({
   }
 
   /* 拉起 pi 子进程。 */
+  // Only an owned native POSIX launch gets a fresh group. Runtime uses its
+  // guardian; Windows desktop retains its identity-checked parent teardown.
+  const classicTree = !isWin && spawnProcess === spawn && typeof killProcessTree === 'function';
   let providerLaunch = null;
   let providerSessionEpoch = 0;
   const sessionMutation = type => ['new_session', 'switch_session', 'fork', 'clone'].includes(type);
@@ -331,6 +338,7 @@ export function createRpcBridge({
       cwd: runtime.getCurrentCwd(),
       env: childEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
+      ...(classicTree ? { detached: true } : {}),
       windowsHide: true,
     };
 
@@ -379,7 +387,7 @@ export function createRpcBridge({
     return pending;
   }
   async function start() {
-    if (runtime.isShuttingDown() || pi || starting) return;
+    if (shutdownStarted || runtime.isShuttingDown() || pi || starting) return;
     /* 维护中不拉起新 child —— resumeFromMaintenance() 才会。 */
     if (maintenance) return;
     if (restartTimer) {
@@ -725,7 +733,7 @@ export function createRpcBridge({
     const startedAt = Date.now();
     const onStopped = (code, signal) => {
       if (pi !== child) return;
-      const wasExpected = Boolean(maintenance || restartRequested || runtime.isShuttingDown());
+      const wasExpected = Boolean(shutdownStarted || maintenance || restartRequested || runtime.isShuttingDown());
       safeLog(wasExpected ? 'bridge.exit' : 'bridge.connection_lost', wasExpected
         ? { exitCode: Number.isFinite(code) ? code : undefined, signal: signal ? String(signal) : undefined, expected: true, uptimeMs: Date.now() - startedAt, bridgeRun: run }
         : { state: 'exited', bridgeRun: run });
@@ -737,7 +745,7 @@ export function createRpcBridge({
       editLaunch?.invalidate();
       htmlLaunch?.invalidate();
       invalidateSubagentLaunch();
-      lastTree = { child, confirmed: confirmedTrees.has(child) };
+      lastTree = { child, run, unexpected: !wasExpected, confirmed: confirmedTrees.has(child) };
       pi = null;
       /* 进程没了：旧 run 不可能还在跑，停止屏障随之作废
        * （否则一次没等到应答的停止会把界面永久锁死）。 */
@@ -764,7 +772,7 @@ export function createRpcBridge({
         }
         return;
       }
-      if (!runtime.isShuttingDown() && (autoRestart || restartRequested)) {
+      if (!shutdownStarted && !runtime.isShuttingDown() && (autoRestart || restartRequested)) {
         const deliberate = restartRequested;
         crashStreak = deliberate || Date.now() - startedAt >= 5000 ? 0 : crashStreak + 1;
         const delay = deliberate ? 0 : Math.min(restartDelayMs * 2 ** Math.max(0, crashStreak - 1), 30000);
@@ -967,6 +975,9 @@ export function createRpcBridge({
 
   /** 停止期间对「会开新 run 的命令」的唯一闸门。`send()` 与 `request()` 共用。 */
   function stopGuard(cmd) {
+    if (shutdownStarted && !['clear_queue','abort','get_state'].includes(cmd?.type)) {
+      throw Object.assign(Error('Pi 正在退出。'), { code: 'stale_runtime' });
+    }
     if (!STOP_BLOCKED_COMMANDS.has(cmd?.type)) return;
     if (!stopRun) return toolLaunch?.assertApprovalReady?.();
     const err = new Error('上一轮正在停止，等 Pi 确认停止后再发送。');
@@ -1011,6 +1022,12 @@ export function createRpcBridge({
   function releaseStop(evidence) {
     const run = stopRun;
     if (!run) return;
+    // During shutdown an auxiliary cancellation may still be unconfirmed even
+    // when Pi has replied. Preserve the barrier until the actual bridge reset.
+    if (shutdownStarted && run.unconfirmed && evidence !== 'bridge-reset') {
+      run.resolveDone(run.unconfirmed);
+      return;
+    }
     stopRun = null;
     // A verified readback can finish this Stop before its own response.
     // Retire only that private request so updates do not wait for its timeout.
@@ -1043,23 +1060,21 @@ export function createRpcBridge({
   async function runStop(run) {
     toolLaunch?.pause();
     htmlLaunch?.pause();
+    // Interactive Stop waits for these strict revocations in order. Only a
+    // backend exit can expire that wait; issue every revocation even then.
+    async function revoke(launch, code, error) {
+      try {
+        const ack = Promise.resolve(launch.invalidate({ strict: true })).then(() => true);
+        if (await Promise.race([ack, run.exitGrace.promise])) return;
+      } catch { /* fail closed, but still ask Pi to stop */ }
+      run.resolveReport({ ok: false, code, error });
+    }
     if (processLaunch?.available()) {
-      try { await processLaunch.invalidate({strict:true}); }
-      catch { run.resolveReport({ok:false,code:'process_cancel_unconfirmed',error:'Pi 已收到停止请求，但开发进程动作取消确认不可用。'}); }
+      await revoke(processLaunch, 'process_cancel_unconfirmed', 'Pi 已收到停止请求，但开发进程动作取消确认不可用。');
       if (stopRun !== run) return;
     }
-    /* 1. 浏览器自动动作先失效（P29）。失败**不谎报成功**（报告里带明确 code），
-     *    但仍然把 abort 送给 Pi —— 那是两件事，不能因为浏览器不可用就不停 Pi。 */
     if (browserLaunch?.available()) {
-      try {
-        await browserLaunch.invalidate({ strict: true });
-      } catch {
-        run.resolveReport({
-          ok: false,
-          code: 'browser_cancel_unconfirmed',
-          error: 'Pi 已收到停止请求，但内置浏览器取消确认不可用。',
-        });
-      }
+      await revoke(browserLaunch, 'browser_cancel_unconfirmed', 'Pi 已收到停止请求，但内置浏览器取消确认不可用。');
       if (stopRun !== run) return;
     }
 
@@ -1070,11 +1085,17 @@ export function createRpcBridge({
      *    `success:true` + `data:{steering,followUp}`；不认识的版本走 rpc-mode 的
      *    default 分支回 `Unknown command: clear_queue`。两种都如实记进 stopState，
      *    **不把失败静默当成功**。 */
-    const cleared = await request({ type: 'clear_queue' }, { timeoutMs: Math.min(STOP_ASSIST_TIMEOUT_MS, stopTimeoutMs) });
+    const cleared = await Promise.race([
+      request({ type: 'clear_queue' }, { timeoutMs: Math.min(STOP_ASSIST_TIMEOUT_MS, stopTimeoutMs) }),
+      run.exitGrace.promise,
+    ]);
     if (stopRun !== run) return;
     if (cleared && !cleared.__error) run.queue = 'cleared';
     else if (cleared && /unknown command/i.test(String(cleared.__error))) run.queue = 'unsupported';
     else run.queue = 'unknown';
+    if (shutdownStarted && run.queue === 'unknown') {
+      run.resolveReport({ ok: false, code: 'stop_unconfirmed', error: '队列清理未获确认。' });
+    }
 
     /* 3. abort —— 走 request() 的 id 配对，等的是 Pi 那条**权威应答**。
      *    stdin.write 成功不算数。官方语义保证应答发出时会话已经空闲。 */
@@ -1187,7 +1208,11 @@ export function createRpcBridge({
       abortError: '',
       report: new Promise((resolve) => { resolveReport = resolve; }),
       done: new Promise((resolve) => { resolveDone = resolve; }),
-      resolveReport: (value) => resolveReport(value),
+      exitGrace: Promise.withResolvers(),
+      resolveReport(value) {
+        if (!value.ok) run.unconfirmed ||= value;
+        resolveReport(value);
+      },
       resolveDone: (value) => resolveDone(value),
     };
     stopRun = run;
@@ -1206,7 +1231,9 @@ export function createRpcBridge({
       bridgeRun: run.run,
       cwd: runtime.getCurrentCwd(),
     });
-    runStop(run);
+    run.attempt = runStop(run).catch(() => {
+      run.resolveReport({ ok: false, code: 'stop_unconfirmed', error: '停止未获确认。' });
+    });
     return run;
   }
 
@@ -1230,6 +1257,7 @@ export function createRpcBridge({
 
   /** 重启 pi 子进程 —— 用于让它重新读取 ~/.pi/agent/models.json */
   function restart({ sessionPath = null } = {}) {
+    if (shutdownStarted || runtime.isShuttingDown()) return;
     launchGeneration++;
     starting = false;
     htmlLaunch?.invalidate();
@@ -1274,6 +1302,33 @@ export function createRpcBridge({
     }
   }
 
+  // Give Pi a chance to cancel its own tools, including separately grouped
+  // shells, while its private RPC pipe is still live. This does not claim OS
+  // cleanup; a timeout leaves the stop barrier in place until tree teardown.
+  let shutdownStarted = false, shutdownReceipt = null;
+  function prepareShutdown(active = true) {
+    if (shutdownReceipt) return shutdownReceipt;
+    shutdownStarted = true;
+    if (!active && !stopRun) return shutdownReceipt = Promise.resolve(true);
+    if (!pi) return shutdownReceipt = Promise.resolve(false);
+    const proof = abortAndWait({ __bridgeRun: bridgeRun }), stopping = stopRun;
+    // The same signal also advances an interactive Stop that was already
+    // waiting for a managed action, browser or queue reply before shutdown.
+    const grace = setTimeout(() => stopping?.exitGrace.resolve(null), SHUTDOWN_QUEUE_MS);
+    let timer;
+    const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(false), SHUTDOWN_WAIT_MS); });
+    shutdownReceipt = Promise.race([
+      proof.then(async result => {
+        // Revocation failure reports early. Keep this pipe until Pi has its
+        // own opportunity to reply, without turning a partial stop into OK.
+        if (!result?.ok) await stopping?.attempt;
+        return result?.ok === true;
+      }, () => false),
+      deadline,
+    ]).finally(() => { clearTimeout(timer); clearTimeout(grace); });
+    return shutdownReceipt;
+  }
+
   /** 收尾时关掉子进程。不触发自动重启（shuttingDown 由 runtime 表达）。 */
   function stop() {
     launchGeneration++;
@@ -1289,6 +1344,24 @@ export function createRpcBridge({
     if (restartTimer) {
       clearTimeout(restartTimer);
       restartTimer = null;
+    }
+    if (pi && classicTree) {
+      const child = pi;
+      // Acquire tree termination before stdin EOF can release the wrapper.
+      // A shutdown ACK or direct wrapper exit is not a tree-cleanup receipt.
+      const terminate = async () => {
+        let confirmed = false, timer;
+        const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(false), SHUTDOWN_TREE_MS); });
+        try { confirmed = await Promise.race([killProcessTree(child, { confirm: true, signal: 'SIGKILL' }), deadline]); }
+        catch { /* unconfirmed */ }
+        finally { clearTimeout(timer); }
+        if (confirmed !== true && pi === child && child.exitCode === null && !child.signalCode) {
+          try { child.kill(); } catch { /* never target a remembered PID */ }
+        }
+        return confirmed === true;
+      };
+      return Promise.allSettled([subagentCleanup, terminate()]).then(([resources, tree]) =>
+        resources.status === 'fulfilled' && tree.status === 'fulfilled' && tree.value === true);
     }
     if (pi) {
       try {
@@ -1520,7 +1593,10 @@ export function createRpcBridge({
   }
 
   return { start, send, request, abortAndWait, stopState, captureCommandGuard, confirmCompactionStop, retireCompaction,
-    restart, stop, getState, buildArgs, pauseForMaintenance, resumeFromMaintenance, maintenanceState,
+    restart, stop, prepareShutdown, getState, buildArgs, pauseForMaintenance, resumeFromMaintenance, maintenanceState,
+    // Backend-only proof: a projected bridge_status is not itself an exit receipt.
+    lostRunner: run => !pi && !maintenance && !restartRequested && !runtime.isShuttingDown()
+      && run === bridgeRun && lastTree?.run === run && lastTree.unexpected,
     providerLaunch: () => pi && pi !== retiringChild && providerLaunch?.bridgeRun === bridgeRun ? providerLaunch.witness : null,
     providerSessionEpoch: () => providerSessionEpoch,
     providerSessionChanging: () => [...updateCommands.values()].some(entry => sessionMutation(entry.command)),

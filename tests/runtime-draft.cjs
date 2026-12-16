@@ -170,6 +170,49 @@ const { JSDOM } = require('jsdom');
 
   coord.dispose();
 
+  const { runtimePromptId, markPendingRun, settlePendingRun, interruptedRuns, dismissInterruptedRuns } = await import('../public/runtime-draft.js');
+  const beforeReview = restoreRuntimeDraft(runtimeDraftKey(loc));
+  const old = { item: { ...validItem, kind: 'project' }, owner: validOwner };
+  const peer = { ...old, item: { ...old.item, workspace: { ...old.item.workspace, workspaceEpoch: 'other' } }, owner: null };
+  const dormant = { item: old.item, owner: null };
+  const next = { ...old, owner: { ...validOwner, backendInstance: 'backend-2' } };
+  ok('D4-1: save an unflushed prompt and queued text separately from the active draft',
+    markPendingRun(old, 'first input') && markPendingRun(old, 'queued one') && markPendingRun(old, 'queued two'));
+  ok('D4-1: same backend and different workspaces never see a recovery card',
+    !interruptedRuns(old, 'backend-1') && !interruptedRuns(peer, 'backend-2'));
+  const recovered = interruptedRuns(dormant, 'backend-2');
+  assert.deepEqual(recovered.texts, ['first input', 'queued one', 'queued two']);
+  ok('D4-1: an expired backend only offers text; no new composer draft or executable receipt',
+    restoreRuntimeDraft(runtimeDraftKey(loc)) === beforeReview && !JSON.stringify(recovered).includes('extension_ui_response'));
+  markPendingRun(next, 'other run');
+  settlePendingRun(next);
+  assert.deepEqual(interruptedRuns(dormant, 'backend-3')?.texts, recovered.texts);
+  dismissInterruptedRuns(recovered);
+  ok('D4-1: an explicit dismissal clears only the exact pending run', !interruptedRuns(dormant, 'backend-2'));
+  markPendingRun(old);
+  ok('D4-1: a pending approval leaves a notice but no approval payload', interruptedRuns(dormant, 'backend-2')?.texts.length === 0);
+  settlePendingRun(old);
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  try {
+    Object.defineProperty(globalThis, 'crypto', { configurable: true,
+      value: { getRandomValues: dom.window.crypto.getRandomValues.bind(dom.window.crypto) } });
+    const a = runtimePromptId(), b = runtimePromptId();
+    const { executionSubmission } = await import('../server/execution-timeline.js');
+    ok('D4-1: LAN HTTP produces two distinct IDs accepted by executionSubmission without randomUUID',
+      a !== b && [a, b].every(id => executionSubmission({ type: 'prompt', id })?.id === id));
+    assert.ok(markPendingRun(old, 'earlier', a) && markPendingRun(old, 'next', b) && markPendingRun(old, 'follow-up', b));
+    settlePendingRun(old, a);
+    settlePendingRun(old); // Untagged legacy settlements cannot consume tagged rows.
+    assert.deepEqual(interruptedRuns(dormant, 'backend-2').texts, ['next', 'follow-up']);
+    settlePendingRun(old, b);
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, 'crypto', descriptor);
+    else delete globalThis.crypto;
+  }
+  ok('D4-1: settlement retires a temporary marker without waiting for a restart', !interruptedRuns(dormant, 'backend-2'));
+  ok('D4-1: an interrupted unbound or oversize send is not truncated into recovery', !markPendingRun(old, 'z'.repeat(DRAFT_MAX_CHARS + 1)) && !markPendingRun(dormant, 'other'));
+
+
   console.log(`Runtime draft tests: ${checks}/${checks}`);
 })().catch(e => {
   console.error(e);

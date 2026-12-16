@@ -115,7 +115,10 @@ export function buildDiagnosticSummary(d, drift = [], logging = null) {
   push('项目', d.project && d.project.selected ? (d.project.name || '已选择') : '未选择');
 
   const bridge = d.bridge || {};
-  push('Bridge', d.project && d.project.selected
+  if (Object.hasOwn(d.pi || {}, 'runtimeRunning')) {
+    push('独立会话 Pi', d.pi.runtimeRunning === true ? '运行中' : d.pi.runtimeRunning === false ? '未运行' : '未知');
+  }
+  push('经典会话 Bridge', d.project && d.project.selected
     ? `${bridge.piRunning ? '运行中' : '未运行'} · bridgeRun ${bridge.bridgeRun ?? '?'} · 参数数量 ${bridge.argCount ?? '未知'}`
     : '未选择项目');
 

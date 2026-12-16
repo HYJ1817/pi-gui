@@ -122,17 +122,45 @@ test('preferences: aliases of the same directory are accepted, foreign realpaths
   const alias = directory + '-alias';
   await fs.symlink(directory, alias, process.platform === 'win32' ? 'junction' : 'dir');
   t.after(() => fs.unlink(alias).catch(() => {}));
+  const projectRealpath = target => async p => {
+    assert.equal(path.resolve(p), path.resolve(directory));
+    return target;
+  };
   /* Simulate an 8.3 short name / subst drive: realpath has a different spelling
    * but resolves to the same directory. The guard must accept it. */
   const aliased = await createSystemSettingsStore({ directory, io: { ...fs,
-    realpath: async p => p === directory ? alias : fs.realpath(p) } });
+    realpath: projectRealpath(alias) } });
   assert.equal(aliased.snapshot().status, 'default');
   assert.equal((await aliased.save(DEFAULTS)).ok, true);
   /* A realpath that points at another directory is still rejected. */
   const foreign = await createSystemSettingsStore({ directory, io: { ...fs,
-    realpath: async p => p === directory ? other : fs.realpath(p) } });
+    realpath: projectRealpath(other) } });
   assert.equal(foreign.snapshot().status, 'unavailable');
   assert.equal((await foreign.save(DEFAULTS)).ok, false);
+});
+test('preferences: directory identity uses full-width inode values', async t => {
+  const directory = path.resolve(await world(t)), other = path.resolve(await world(t));
+  const project = stat => async (file, options) => {
+    const value = await stat(file, options);
+    const target = path.resolve(file);
+    if (target !== directory && target !== other) return value;
+    const inode = BigInt.asIntN(64, (1n << 63n) + (target === directory ? 0n : 1n));
+    value.ino = options?.bigint ? inode : Number(inode);
+    value.birthtimeMs = options?.bigint ? 1n : 1;
+    if (options?.bigint) value.birthtimeNs = 1000000n;
+    return value;
+  };
+  const aliasCandidate = await createSystemSettingsStore({ directory, io: { ...fs,
+    lstat: project(fs.lstat), stat: project(fs.stat), realpath: async () => directory } });
+  assert.equal(aliasCandidate.snapshot().status, 'default');
+  assert.equal((await aliasCandidate.save(DEFAULTS)).ok, true);
+  const file = path.join(directory, 'system-settings.json'), original = await fs.readFile(file);
+  const foreign = await createSystemSettingsStore({ directory, io: { ...fs,
+    lstat: project(fs.lstat), stat: project(fs.stat), realpath: async () => other } });
+  assert.equal(foreign.snapshot().status, 'unavailable');
+  assert.equal((await foreign.save({ ...DEFAULTS, keepAwake: true })).ok, false);
+  assert.deepEqual(await fs.readFile(file), original);
+  assert.deepEqual(await fs.readdir(other), []);
 });
 test('power: independent IDs, repeated enable, priority and dispose', () => {
   const native = nativePower(), power = createSystemPower({ powerSaveBlocker: native });
