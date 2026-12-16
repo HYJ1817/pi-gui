@@ -110,7 +110,7 @@ import {
   clearRuntimeDraft,
   createRuntimeDraftCoordinator, textDraftKey, onRuntimeTextChange, editRuntimeText, writeRuntimeText,
   captureRuntimeTextDraft, textDraftPromoted,
-  markPendingRun, settlePendingRun, interruptedRuns, dismissInterruptedRuns,
+  runtimePromptId, markPendingRun, settlePendingRun, interruptedRuns, dismissInterruptedRuns,
   DRAFT_MAX_CHARS,
 } from './runtime-draft.js';
 import { isMemoryOnlyDraft } from './draft.js';
@@ -506,6 +506,39 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (toolFrame) window.cancelAnimationFrame(toolFrame);
     toolFrame = 0;
   }
+  // Follow the server-admitted prompt, not the selected view or the most
+  // recent HTTP call. Steers belong to that run; they do not start a new one.
+  const reviewRuns = new WeakMap();
+  function reviewRun(record) {
+    const run = reviewRuns.get(record);
+    return run && same(run.owner, record.owner) && same(record.owner, run.owner) ? run : null;
+  }
+  function trackReviewRun(record, event) {
+    if (!['execution_submission', 'agent_start', 'extension_ui_request', 'agent_settled'].includes(event.type)) return;
+    const run = reviewRun(record);
+    const sending = views.get(record.item.conversationId)?.submission;
+    if (event.type === 'execution_submission' && event.command === 'prompt') {
+      reviewRuns.set(record, { owner: record.owner, id: event.id, started: false });
+    } else if (event.type === 'agent_start' && event.generationRequestId) {
+      const id = event.generationRequestId;
+      if (run?.id && !run.started && run.id !== id) return;
+      reviewRuns.set(record, { owner: record.owner, id, started: true });
+      markPendingRun(record, '', id);
+    } else if (event.type === 'extension_ui_request' && !run?.id && !sending?.promptId) {
+      // A legacy approval may leave a generic warning, not a new tagged run.
+      markPendingRun(record);
+    } else if (event.type === 'agent_settled') {
+      const resultId = event.generationResult?.requestId;
+      if (resultId && event.generationRequestId && event.generationRequestId !== resultId) return;
+      // Steering and abort can revoke generation attribution. Even a known
+      // start cannot prove an anonymous terminal; keep its read-only copy.
+      const id = resultId ?? event.generationRequestId;
+      if (!id) return;
+      settlePendingRun(record, id);
+      if (run?.id === id) reviewRuns.delete(record);
+      if (sending?.current() && sending.promptId === id) sending.settled = true;
+    }
+  }
   const unsubscribe = onRuntimeChange(frame => {
     if (!alive) return;
     if (!channel && frame?.type === 'runtime_transport') {
@@ -517,12 +550,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!channel && frame?.type === 'runtime_event') {
       const source = store.get(frame.owner?.conversationId);
       if (source?.item.kind === 'project' && same(frame.owner, source.owner) && same(source.owner, frame.owner)) {
-        if (frame.event?.type === 'agent_start' || frame.event?.type === 'extension_ui_request') markPendingRun(source);
-        if (frame.event?.type === 'agent_settled') {
-          settlePendingRun(source);
-          const sending = views.get(frame.owner.conversationId)?.submission;
-          if (sending) sending.settled = true;
-        }
+        trackReviewRun(source, frame.event);
       }
       const delta = frame.event?.type === 'message_update' && frame.event.assistantMessageEvent;
       if (delta?.type === 'text_delta' || delta?.type === 'thinking_delta') {
@@ -1810,6 +1838,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       view.dispatching = true; view.attachmentRevision++;
       if (active && id === target) draw();
       if (!currentOwner() || !attached()) return;
+      if (currentRecord.item.kind === 'project') {
+        if (steer) {
+          const run = reviewRun(currentRecord);
+          lease.promptId = run?.started ? run.id : currentRecord.generationInputId;
+        } else {
+          if (!command.id) command = { ...command, id: runtimePromptId() };
+          lease.promptId = command.id; // Preserve an armed fallback's ID.
+        }
+      }
       const result = await runtimeSessionAction({ action: 'command', owner, command, ...(steer ? { cursor: steerCursor } : {}) },
         { signal: fallback?.signal?.(target, armedId) });
       // A receipt from a retired writer cannot consume the durable draft or attachments.
@@ -1819,7 +1856,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       armedId = undefined;
       if (result.ok) {
         if (!lease.settled && currentRecord.item.kind === 'project' && (steer || !currentRecord.item.hasHistory)
-          && !markPendingRun(currentRecord, draft)) {
+          && !markPendingRun(currentRecord, draft, lease.promptId)) {
           view.notice = uiText('已提交，但暂存失败。请在重启前核对会话记录。', 'Submitted. Could not save a review copy. Check history before restarting.');
         }
         clearSubmittedDraft(target, owner, submittedLocator, draft, revision);

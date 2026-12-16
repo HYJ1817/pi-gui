@@ -8,7 +8,13 @@ const { constants } = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const DEFAULTS = Object.freeze({ keepAwake: false, preventDisplaySleep: false, closeBehavior: 'quit' });
 const KEYS = Object.keys(DEFAULTS);
-const identity = stat => `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
+const BIG_STAT = { bigint: true };
+function identity(stat) {
+  // Node can expose the unsigned file ID through a signed 64-bit slot.
+  if (!stat || typeof stat.dev !== 'bigint' || typeof stat.ino !== 'bigint' || stat.ino === 0n
+    || typeof stat.birthtimeNs !== 'bigint') throw Error('settings_identity_unavailable');
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+}
 
 function validSetting(key, value) {
   return KEYS.includes(key) && (key === 'closeBehavior' ? ['quit', 'tray'].includes(value) : typeof value === 'boolean');
@@ -34,11 +40,14 @@ async function createSystemPreferenceFile({ directory, io = fs, fileName, defaul
   let settings = { ...defaults }, status = 'default', error = '', rootIdentity = null;
 
   async function guard() {
-    let current = root;
+    let current = root, checkedRootIdentity;
     while (true) {
-      const stat = await io.lstat(current);
+      const stat = await io.lstat(current, BIG_STAT);
       if (!stat.isDirectory() || stat.isSymbolicLink()) throw Error('unsafe_settings_path');
-      if (current === root && rootIdentity && rootIdentity !== identity(stat)) throw Error('settings_directory_changed');
+      if (current === root) {
+        checkedRootIdentity = identity(stat);
+        if (rootIdentity && rootIdentity !== checkedRootIdentity) throw Error('settings_directory_changed');
+      }
       const parent = path.dirname(current);
       if (parent === current) break;
       current = parent;
@@ -49,15 +58,16 @@ async function createSystemPreferenceFile({ directory, io = fs, fileName, defaul
      * per-component lstat above; compare the resolved directory's identity
      * instead, so aliases pass but a realpath pointing elsewhere still fails. */
     const real = await io.realpath(root);
-    const stat = await io.lstat(root);
-    if (identity(await io.stat(real)) !== identity(stat)) throw Error('unsafe_settings_path');
-    rootIdentity ??= identity(stat);
-    if (rootIdentity !== identity(stat)) throw Error('settings_directory_changed');
+    const resolved = await io.stat(real, BIG_STAT);
+    const stat = await io.lstat(root, BIG_STAT);
+    if (!resolved.isDirectory() || !stat.isDirectory() || stat.isSymbolicLink()
+      || identity(resolved) !== checkedRootIdentity || identity(stat) !== checkedRootIdentity) throw Error('unsafe_settings_path');
+    rootIdentity ??= checkedRootIdentity;
   }
   async function regularFile() {
     try {
-      const stat = await io.lstat(file);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > maxBytes) throw Error('unsafe_settings_file');
+      const stat = await io.lstat(file, BIG_STAT);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n || stat.size > BigInt(maxBytes)) throw Error('unsafe_settings_file');
       return stat;
     } catch (err) { if (err.code === 'ENOENT') return null; throw err; }
   }
@@ -68,7 +78,7 @@ async function createSystemPreferenceFile({ directory, io = fs, fileName, defaul
       const stat = await regularFile();
       if (!stat) { status = 'default'; return; }
       handle = await io.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
-      if (identity(await handle.stat()) !== identity(stat)) throw Error('settings_file_changed');
+      if (identity(await handle.stat(BIG_STAT)) !== identity(stat)) throw Error('settings_file_changed');
       const text = await handle.readFile('utf8');
       if (Buffer.byteLength(text) > maxBytes) throw Error('unsafe_settings_file');
       await guard();

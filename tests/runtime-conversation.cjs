@@ -1156,6 +1156,102 @@ const { JSDOM } = require('jsdom');
     restarted.dispose();
   }
 
+  // Two local gates make the three stale-settlement windows deterministic.
+  // The transport may acknowledge before native persistence or after settlement.
+  {
+    const { interruptedRuns } = await import('../public/runtime-draft.js');
+    const previous = global.fetch;
+    const outcomes = {};
+    try {
+      for (const phase of ['prepare', 'dispatch', 'stored', 'early-done', 'done']) {
+        const target = 'D4lease-' + phase, old = owner(target), text = 'next-' + phase;
+        const row = { conversationId: target, kind: 'project', workspace: workspace(target),
+          owner: old, nativeSessionId: old.sessionId, lifecycle: 'ready', activity: 'idle', hasHistory: false, revision: 1 };
+        runtimeStore.seed({ backendInstance: old.backendInstance, items: [row] });
+        const commands = [];
+        let releaseModel, releaseHttp, seq = 0;
+        global.fetch = async (url, options = {}) => {
+          const command = options.body && JSON.parse(options.body).command;
+          if (!['prompt', 'steer'].includes(command?.type)) return previous(url, options);
+          commands.push(command);
+          return new Promise(resolve => { releaseHttp = () => resolve({ json: async () => ({ ok: true }) }); });
+        };
+        const models = { get: () => null, refresh: async () => true,
+          captureSendIntent: () => ({ current: () => true, confirm: () => new Promise(resolve => { releaseModel = resolve; }) }) };
+        const armed = phase === 'stored' ? { snapshot: () => null,
+          arm: async (_id, command) => ({ ...command, id: 'armed-prompt' }) } : null;
+        const current = createRuntimeConversation({ host, models, fallback: armed });
+        current.show(target);
+        const emit = event => assert.equal(observeRuntimeFrame({
+          type: 'runtime_event', owner: old, eventSequence: ++seq, event,
+        }), true);
+        const stale = () => emit({ type: 'agent_settled', generationRequestId: 'older', aborted: true });
+        input().value = text; input().dispatchEvent(new dom.window.Event('input')); btn('发送').click();
+        assert.equal(typeof releaseModel, 'function');
+        assert.equal(commands.length, 0);
+        if (phase === 'prepare') {
+          emit({ type: 'execution_submission', command: 'prompt', id: 'older' });
+          emit({ type: 'agent_start', generationRequestId: 'older' }); stale();
+        }
+        releaseModel(true); await tick();
+        assert.equal(commands.length, 1);
+        const id = commands[0].id;
+        if (phase === 'dispatch') {
+          stale();
+          emit({ type: 'execution_submission', command: 'prompt', id });
+          emit({ type: 'extension_ui_request', method: 'confirm', id: 'old-approval', title: 'other-window' });
+          assert.equal(interruptedRuns(runtimeStore.get(target), 'restarted'), null,
+            'an anonymous approval cannot activate a newer admitted prompt');
+          emit({ type: 'agent_settled' });
+        }
+        if (phase === 'early-done') emit({ type: 'agent_settled', generationRequestId: id });
+        releaseHttp(); await tick();
+        assert.equal(input().value, '');
+        if (phase !== 'early-done') {
+          if (phase !== 'dispatch') emit({ type: 'execution_submission', command: 'prompt', id });
+          emit({ type: 'agent_start', generationRequestId: id });
+          if (phase === 'stored') {
+            stale();
+            emit({ type: 'agent_settled' });
+            assert.deepEqual(interruptedRuns(runtimeStore.get(target), 'restarted')?.texts, [text],
+              'even an observed B start cannot identify a late anonymous A terminal');
+          }
+          if (phase === 'done') {
+            observeRuntimeFrame({ type: 'runtime_state', owner: old,
+              item: { ...row, revision: 2, eventSequence: seq, activity: 'running' } });
+            emit({ type: 'message_start', message: { role: 'user', content: text }, generationRequestId: id });
+            input().value = 'follow-up'; input().dispatchEvent(new dom.window.Event('input'));
+            host.querySelector('.rtc-send').click(); releaseModel(true); await tick();
+            assert.equal(commands[1]?.type, 'steer');
+            emit({ type: 'execution_submission', command: 'steer', id: 'native-steer' });
+            releaseHttp(); await tick();
+            assert.deepEqual(interruptedRuns(runtimeStore.get(target), 'restarted')?.texts, [text, 'follow-up']);
+            emit({ type: 'agent_settled' });
+            assert.deepEqual(interruptedRuns(runtimeStore.get(target), 'restarted')?.texts, [text, 'follow-up'],
+              'steering can revoke attribution; keep the original inputs for review');
+            emit({ type: 'agent_settled', generationRequestId: id }); // No UI failure detail required.
+          }
+        }
+        current.dispose();
+        const fresh = { ...old, backendInstance: 'restarted', runtimeId: 'fresh' };
+        runtimeStore.seed({ backendInstance: fresh.backendInstance, items: [{ ...row, owner: fresh }] });
+        const reopened = createRuntimeConversation({ host });
+        reopened.show(target); await tick();
+        const review = interruptedRuns(runtimeStore.get(target), fresh.backendInstance);
+        outcomes[phase] = review?.texts ?? null;
+        assert.equal(host.querySelector('.rtc-run-review').hidden, !review);
+        assert.equal(input().value, '');
+        assert.equal(commands.length, phase === 'done' ? 2 : 1, 'the new backend must not replay the accepted draft');
+        if (phase === 'stored') assert.equal(id, 'armed-prompt');
+        reopened.dispose();
+      }
+      assert.deepEqual(outcomes, { prepare: ['next-prepare'], dispatch: ['next-dispatch'], stored: ['next-stored'],
+        'early-done': null, done: null });
+      ok('D4-1 同 owner 旧终态不消费新提交或核对副本，只有本轮终态清理，换代不自动重发',
+        Object.values(outcomes).filter(Boolean).length === 3);
+    } finally { global.fetch = previous; }
+  }
+
   /* ---- R2: Runtime 未发送纯文本草稿持久化与安全恢复集成测试 ---- */
   localStorage.clear();
   const draftView1 = createRuntimeConversation({ host });
