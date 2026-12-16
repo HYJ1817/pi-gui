@@ -6841,6 +6841,7 @@ staticCheck();
   async function sessionSection() {
     sessionCalls.length = 0;
     ordinaryCalls.length = 0;
+    const classicSwitchRpcStart = commands.length;
     ordinaryFixtureEnabled = true;
     const originalSessions = structuredClone(stubSessions.sessions);
     $('toasts').innerHTML = '';
@@ -6887,7 +6888,7 @@ staticCheck();
     // 普通历史只读注册，不再通过 Classic switch_session 交接执行线。
     {
       const other = proj.querySelector('[data-session-id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]');
-      const ordinaryStart = ordinaryCalls.length, sessionStart = sessionCalls.length, rpcStart = commands.length;
+      const ordinaryStart = ordinaryCalls.length;
       other.querySelector('.pj-sess-primary').click();
       await settleSmokeUI();
       const opens = ordinaryCalls.slice(ordinaryStart).filter(call => call.body?.action === 'open-session');
@@ -6896,9 +6897,7 @@ staticCheck();
         const { method, body: { args } } = opens[0];
         return method === 'POST' && args?.session === 'bbbbbbbbbbbbbbbb'
           && args.project === 'C:\\pi-GUI' && args.readOnly === true
-          && !('path' in args) && !('file' in args)
-          && !sessionCalls.slice(sessionStart).some(call => /\/switch/.test(call.url))
-          && !commands.slice(rpcStart).some(call => call.type === 'switch_session');
+          && !('path' in args) && !('file' in args);
       });
       check('会话：历史切换后顶栏立即显示列表里的历史标题', () =>
         $('title').textContent === '帮我写个登录功能' || $('title').textContent);
@@ -6912,6 +6911,9 @@ staticCheck();
         ordinaryCalls.filter(call => call.body?.action === 'open-session').length === before
         && ordinaryCalls.some(call => call.body?.action === 'resume' && call.body?.conversationId === ordinaryId('bbbbbbbbbbbbbbbb'))
         && !ordinaryCalls.some(call => ['restart', 'prompt'].includes(call.body?.action) || call.body?.command?.type === 'prompt'));
+      check('会话：首次、重复和往返选择都不走 Classic 切换', () =>
+        !sessionCalls.some(call => /\/switch/.test(call.url))
+        && !commands.slice(classicSwitchRpcStart).some(call => call.type === 'switch_session'));
     }
 
     /* P1 回归：用户确认 / 改过的标题是权威。随后到达的旧 get_state.sessionName
