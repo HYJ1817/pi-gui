@@ -1,7 +1,7 @@
 ﻿/* Inline credential desktop status and native storage repair controller.
  * Input values belong to the form; this module carries only capabilities and IDs. */
 export const CREDENTIAL_REASON = Object.freeze({
-  sdk_unqualified: '当前 Pi 版本不支持密钥暂存，请在环境设置中更新 Pi 后重试。',
+  sdk_unqualified: '无法确认当前 Pi 支持安全保存 API Key。请在环境设置确认 Pi 安装，再点重试。',
   storage_unqualified: '凭据存储权限需要修复。修复前会显示影响范围，并由你确认。',
   storage_repair_failed: '权限修复未完成，请重试。',
   web: 'API Key 输入仅在桌面版可用；网页版可在高级设置配置环境变量引用。',

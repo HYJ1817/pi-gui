@@ -66,16 +66,29 @@ export class ModelRuntime {
 `;
 const binding = { draftId: 'draft-a', providerId: 'fixture', connectionRevision: 1,
   connection: { baseUrl: 'https://fixture.invalid/v1', api: 'openai-completions' } };
-async function setup(t, { version = '1.5.0', sdkSource = fakeSdk, ...overrides } = {}) {
+// Default tests use offline fixture SDKs. Set this only for a separately installed
+// genuine SDK; the same worker and isolation assertions then run against it.
+const realPi110 = process.env.PI_GUI_TEST_PI_110_PACKAGE;
+const pi110Variants = [{ label: 'fixture Pi 1.10.0', version: '1.10.0' },
+  ...(realPi110 ? [{ label: 'real Pi 1.10.0', version: '1.10.0', realPackage: realPi110 }] : [])];
+
+async function setup(t, { version = '1.5.0', sdkSource = fakeSdk, realPackage, ...overrides } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-provider-sdk-'));
-  const pkg = path.join(root, 'pi');
-  fs.mkdirSync(pkg);
-  fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version, exports: { '.': { import: './sdk.mjs' } } }));
-  fs.writeFileSync(path.join(pkg, 'sdk.mjs'), sdkSource);
+  const pkg = realPackage ? path.resolve(realPackage) : path.join(root, 'pi');
+  if (realPackage) {
+    const manifest = JSON.parse(fs.readFileSync(path.join(pkg, 'package.json'), 'utf8'));
+    assert.equal(manifest.name, '@earendil-works/pi-coding-agent');
+    assert.equal(manifest.version, version);
+  } else {
+    fs.mkdirSync(pkg);
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version, exports: { '.': { import: './sdk.mjs' } } }));
+    fs.writeFileSync(path.join(pkg, 'sdk.mjs'), sdkSource);
+  }
   const authPath = path.join(root, 'auth.json');
   const { createProviderCredentialSdk } = await import('../server/provider-credential-sdk.js');
   const sdk = createProviderCredentialSdk({ resolvePackageDir: () => pkg, identityKey: () => 'fixture-install', authPath,
-    env: { ...process.env, PI_GUI_TOKEN: 'must-not-reach-worker' }, enabled: true, authorizeStorage: () => true, ...overrides });
+    env: { ...process.env, PI_GUI_TOKEN: 'must-not-reach-worker', ...(realPackage &&
+      { HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root, TEMP: root, TMP: root }) }, enabled: true, authorizeStorage: () => true, ...overrides });
   t.after(async () => { await sdk.dispose(); fs.rmSync(root, { recursive: true, force: true }); });
   return { sdk, authPath };
 }
@@ -117,11 +130,11 @@ test('Pi 1.6 private public contract qualifies and round-trips literal input wit
   assert.deepEqual(JSON.parse(fs.readFileSync(authPath)), { other });
 });
 
-test('reviewed Pi 1.8 credential contract supports staging, persistence and clear without exposing the key', async t => {
-  const { sdk, authPath } = await setup(t, { version: '1.8.0' });
+for (const version of ['1.8.0', '1.10.0']) test(`reviewed Pi ${version} credential contract supports staging, persistence and clear without exposing the key`, async t => {
+  const { sdk, authPath } = await setup(t, { version });
   assert.equal(await sdk.qualified(), true);
   assert.equal(fs.existsSync(authPath), false, 'qualification remains offline and does not create storage');
-  const sentinel = 'sk-provider-overhaul-fixture-180';
+  const sentinel = 'sk-provider-overhaul-fixture-key';
   const staged = await stage(sdk, sentinel);
   assert.equal(staged.credentialState, 'staged');
   assert.equal(fs.existsSync(authPath), false, 'staging must remain memory only');
@@ -129,13 +142,16 @@ test('reviewed Pi 1.8 credential contract supports staging, persistence and clea
   assert.equal(saved.credentialSaved, true);
   assert.equal(JSON.parse(fs.readFileSync(authPath)).fixture.key, sentinel);
   assert.equal(JSON.stringify([staged, saved, await sdk.inspect('fixture')]).includes(sentinel), false);
+  const discovery = await sdk.inspectDiscovery('fixture');
+  assert.equal(discovery.literal, true, 'stored discovery proves a custom literal without returning the key');
+  assert.ok(!JSON.stringify(discovery).includes(sentinel));
   const beforeClear = await sdk.inspect('fixture');
   const clear = await sdk.stageClear(binding, { confirmed: true, expectedCredentialRevision: beforeClear.credentialRevision });
   assert.equal((await sdk.clearNative(binding, clear.stagedRevision)).credentialState, 'cleared');
   assert.deepEqual(JSON.parse(fs.readFileSync(authPath)), {});
 });
 
-test('Pi 1.10.0 checks new custom IDs offline without granting key input, discovery or storage writes', async t => {
+test('Pi 1.10.0 checks custom IDs offline and keeps built-in model overrides separately guarded', async t => {
   const authorizeStorage = t.mock.fn(() => true);
   const { sdk, authPath } = await setup(t, { version: '1.10.0', authorizeStorage });
   const { createProviderConfigStore } = await import('../server/provider-config-store.js');
@@ -166,11 +182,8 @@ test('Pi 1.10.0 checks new custom IDs offline without granting key input, discov
   const empty = await sdk.inspect('r3fake');
   assert.equal(empty.present, false);
   assert.equal(empty.builtIn, false);
-  assert.equal(await sdk.qualified(), false, 'a cached inspection worker cannot be used for staging');
-  assert.equal((await sdk.inspectDiscovery('r3fake')).code, 'unsupported');
-  assert.equal((await stage(sdk, 'must-not-stage')).code, 'unsupported');
-  assert.equal((await sdk.persistNative(binding)).credentialSaved, false);
-  assert.equal((await sdk.clearNative(binding)).credentialSaved, false);
+  assert.equal(await sdk.qualified(), true, 'built-in model override eligibility does not gate the credential worker');
+  assert.equal((await sdk.inspectDiscovery('r3fake')).literal, false);
   assert.equal(authorizeStorage.mock.callCount(), 0);
   assert.equal(fs.readFileSync(authPath, 'utf8'), '{}');
 
@@ -277,7 +290,8 @@ test('private discovery worker preserves only the validated main proxy capabilit
   assert.equal(systemWorkerProxy({ PI_GUI_SYSTEM_PROXY: 'http://not-a-main-capability' }), undefined);
 });
 
-test('the private discovery worker admits no requester after revocation even if its cancel frame is delayed', async t => {
+for (const variant of [{ label: 'fixture Pi 1.5.0', version: '1.5.0' }, ...pi110Variants])
+test(`the private discovery worker admits no requester after revocation even if its cancel frame is delayed (${variant.label})`, async t => {
   const counts = new Int32Array(new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT));
   const testModule = String.raw`
 import dns from 'node:dns';
@@ -295,18 +309,22 @@ https.request = options => {
   Atomics.add(counts, 1, 1);
   if (options.headers.authorization === 'Bearer synthetic-private-discovery') Atomics.store(counts, 3, 1);
   const req = new EventEmitter();
-  req.end = () => queueMicrotask(() => {
+  req.end = body => queueMicrotask(() => {
     const res = new EventEmitter();
+    const reply = options.method === 'POST' && options.path === '/v1/chat/completions' &&
+      JSON.parse(body).model === 'fixture-model' && options.headers.authorization === 'Bearer synthetic-private-discovery'
+      ? {choices:[{message:{role:'assistant',content:'ok'}}]}
+      : {data:[{id:'fixture-model',object:'model',created:1,owned_by:'fixture'}]};
     Object.assign(res, { statusCode: 200, headers: {}, destroy() {} });
     req.emit('response', res);
-    res.emit('data', Buffer.from(JSON.stringify({data:[{id:'fixture-model',object:'model',created:1,owned_by:'fixture'}]})));
+    res.emit('data', Buffer.from(JSON.stringify(reply)));
     res.emit('end');
   });
   return req;
 };
 await import(workerEntry);
 `;
-  const { sdk, authPath } = await setup(t, { workerFactory(entry, options) {
+  const { sdk, authPath } = await setup(t, { ...variant, workerFactory(entry, options) {
     const worker = new Worker(new URL(`data:text/javascript;base64,${Buffer.from(testModule).toString('base64')}`),
       { ...options, workerData: { ...options.workerData, counts, workerEntry: entry.href } });
     const send = worker.postMessage.bind(worker);
@@ -362,6 +380,16 @@ await import(workerEntry);
   await sdk.dispose();
   assert.equal((await sdk.discoverNative(binding, storedGrant, { deadline: performance.now() + 5000 })).code, 'invalid_target');
   assert.equal(Atomics.load(counts, 1), 2);
+
+  const modelId = 'fixture-model';
+  const nextStage = await stage(sdk, 'synthetic-private-discovery');
+  const testPermit = consents.issue({ ...binding, draftRevision: 1, api: binding.connection.api, credentialSource: 'staged',
+    credentialRevision: nextStage.stagedRevision, workerEpoch: nextStage.workerEpoch, purpose: 'model-test', modelId });
+  assert.equal(testPermit.ok, true);
+  const verified = await sdk.discoverNative(binding, consents.get(testPermit.consentId),
+    { deadline: performance.now() + 5000, kind: 'model-test', modelId });
+  assert.deepEqual(verified, { ok: true, status: 200, inferenceVerified: true });
+  assert.equal(Atomics.load(counts, 1), 3);
 });
 
 test('commit can use only the exact private stage generation, including clear', async t => {
@@ -489,8 +517,14 @@ test('a cancelled native worker reports uncertainty before its matching stop pro
   assert.equal(fs.existsSync(authPath), false);
 });
 
-test('private bridge staging reaches config-first save and clear through the real SDK worker fixture', async t => {
-  const { sdk, authPath } = await setup(t);
+for (const variant of [{ label: 'fixture Pi 1.5.0', version: '1.5.0' }, ...pi110Variants])
+test(`OpenAI template saves selected model and key to its dedicated native slot (${variant.label})`, async t => {
+  const { sdk, authPath } = await setup(t, variant);
+  const id = 'openai-api', modelId = 'gpt-fixture-model';
+  const connection = { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses' };
+  const beforeBuiltIn = await sdk.inspect(variant.realPackage ? 'openai' : 'builtin-fixture');
+  assert.equal(beforeBuiltIn.builtIn, true);
+  assert.equal((await sdk.inspect(id)).builtIn, false);
   const { createProviderCredentialBridge } = await import('../server/provider-credential-bridge.js');
   const { createProviderManagement } = await import('../server/provider-management.js');
   const { createProviderConfigStore } = await import('../server/provider-config-store.js');
@@ -504,9 +538,10 @@ test('private bridge staging reaches config-first save and clear through the rea
     nativePersistence: () => true, enabled: true });
   const frame = { type: 'provider-credential', backendEpoch: bridge.epoch, requestId: 'fixture' };
   const post = (route, value) => managementPost(management, route, value);
-  const createDraft = (id, serviceId) => post('drafts', { requestId: id, expectedRevision: store.read().revision, serviceId,
-    draft: { providerId: 'fixture', authMode: 'pi-credential', displayName: 'Fixture', connection: binding.connection,
-      modelPatches: [], selectedModelIds: [], modelOrder: [], enabled: true } });
+  const createDraft = (requestId, serviceId) => post('drafts', { requestId, expectedRevision: store.read().revision, serviceId,
+    draft: { providerId: id, catalogId: 'openai', authMode: 'pi-credential', displayName: 'OpenAI', connection,
+      modelPatches: serviceId ? [] : [{ modelId, operation: 'upsert', set: {} }],
+      selectedModelIds: [modelId], modelOrder: [modelId], enabled: true } });
   await bridge.handle({ ...frame, action: 'capability' });
   const submit = (draft, payload) => bridge.stageInline({ draftId: draft.draftId, draftRevision: draft.draftRevision, ...payload });
   const commit = (draft, action, type, serviceId) => post('commit', { requestId: `commit-${type}`, action, serviceId,
@@ -520,16 +555,18 @@ test('private bridge staging reaches config-first save and clear through the rea
   const saved = await commit(created, 'create', 'apply-staged');
   assert.equal(saved.credentialSaved, true);
   assert.equal(saved.sync.state, 'pending');
-  assert.equal(JSON.parse(fs.readFileSync(authPath)).fixture.key, secret);
+  assert.equal(JSON.parse(fs.readFileSync(authPath))[id].key, secret);
+  assert.equal(JSON.parse(fs.readFileSync(modelsJson)).providers[id].models[0].id, modelId);
+  assert.equal((await sdk.inspect(variant.realPackage ? 'openai' : 'builtin-fixture')).present, false);
   assert.ok(!JSON.stringify(saved).includes(secret));
   for (const file of [modelsJson, metadataPath, modelsJson + '.pi-gui-operations.json']) assert.ok(!fs.readFileSync(file, 'utf8').includes(secret));
 
-  const clearDraft = await createDraft('clear-draft', 'fixture');
+  const clearDraft = await createDraft('clear-draft', id);
   assert.equal((await submit(clearDraft, { mode: 'clear' })).credentialState, 'clear-staged');
-  assert.equal(JSON.parse(fs.readFileSync(authPath)).fixture.key, secret);
-  const cleared = await commit(clearDraft, 'update', 'clear-native', 'fixture');
+  assert.equal(JSON.parse(fs.readFileSync(authPath))[id].key, secret);
+  const cleared = await commit(clearDraft, 'update', 'clear-native', id);
   assert.equal(cleared.credentialState, 'cleared');
-  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(authPath)), 'fixture'), false);
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(authPath)), id), false);
 });
 
 test('a cancelled replacement cannot take over the last accepted private stage', async t => {
