@@ -34,6 +34,7 @@
 .skills-search-icon { flex: 0 0 auto; }
 .skills-project {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-left: auto;

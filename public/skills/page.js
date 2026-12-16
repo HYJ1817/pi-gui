@@ -38,7 +38,7 @@ import {
 /** 全部视图里即使为空也要出现的分组（空分组显示空状态，说明「这里没有」而不是「没读到」）。 */
 const ALWAYS_SHOWN = Object.freeze(['user', 'project']);
 const TRUST_NOTE = '当前项目未被信任，pi 不会加载项目级技能，项目里的技能显示为「未加载（项目未信任）」。这是 pi 的默认行为，不是配置丢了。';
-const PI_SILENT_NOTE = 'pi 没有应答，加载状态无法确认，暂时显示为「状态未知」。';
+const PI_SILENT_NOTE = 'Pi 未应答 · 加载状态未知';
 const STALE_TEXT = '项目已切换，刷新后查看当前项目的技能。';
 const EMPTY_DIR = '此目录中没有技能';
 const EMPTY_NO_PROJECT = '还没有打开项目';
@@ -160,7 +160,10 @@ function createSkillsPage(card, { project, restart, canRestart }) {
   const marketButton = actionButton('市场', 'market', 'ghost', openMarket);
   const createButton = actionButton('新建', 'plus', 'primary', openCreate);
   const actionsBar = el('div', 'skills-actions-bar');
-  actionsBar.append(refresh, marketButton, createButton);
+  const runtimeStatus = el('span', 'settings-inline-status');
+  runtimeStatus.setAttribute('role', 'status');
+  runtimeStatus.hidden = true;
+  actionsBar.append(runtimeStatus, refresh, marketButton, createButton);
   head.append(el('h2', 'skills-title settings-page-title', '技能'), actionsBar);
 
   const toolbar = el('div', 'skills-toolbar');
@@ -194,7 +197,10 @@ function createSkillsPage(card, { project, restart, canRestart }) {
     disabled: true,
     onSelect: (value) => { void switchProject(value); return true; },
   });
-  projectField.append(projectPicker.element);
+  const projectTrust = el('details', 'settings-inline-status');
+  projectTrust.hidden = true;
+  projectTrust.append(el('summary', '', '项目未信任'), el('p', '', TRUST_NOTE));
+  projectField.append(projectPicker.element, projectTrust);
   const scanButton = actionButton('从其他工具扫描', 'scan', 'ghost skills-scan', openScan);
   toolbar.append(scopeControl.element, search, projectField, scanButton);
 
@@ -331,6 +337,12 @@ function createSkillsPage(card, { project, restart, canRestart }) {
 
   function renderNotes() {
     notes.replaceChildren();
+    const runtimeUnknown = !state.stale && state.data?.piReachable === false;
+    runtimeStatus.textContent = runtimeUnknown ? PI_SILENT_NOTE : '';
+    runtimeStatus.hidden = !runtimeUnknown;
+    const trust = state.data?.trust;
+    projectTrust.hidden = state.stale || !state.data?.hasProject || !trust?.requiresTrust || trust.trusted !== false;
+    if (projectTrust.hidden) projectTrust.open = false;
     /* 列表已过期时，旧项目的信任状态 / 诊断也不再代表任何东西。 */
     if (state.stale) return;
     const data = state.data;
@@ -338,9 +350,7 @@ function createSkillsPage(card, { project, restart, canRestart }) {
       for (const d of state.diagnostics) notes.append(note(d.message, 'warn'));
       return;
     }
-    if (data.piReachable === false) notes.append(note(PI_SILENT_NOTE, 'warn'));
     for (const d of data.diagnostics || []) notes.append(note(d.message, 'warn'));
-    if (data.trust && data.trust.requiresTrust && !data.trust.trusted) notes.append(note(TRUST_NOTE, 'warn'));
   }
 
   function renderBody(options = {}) {
