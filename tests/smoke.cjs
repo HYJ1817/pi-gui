@@ -9806,17 +9806,25 @@ staticCheck();
     const draftInput = $('input'), notice = $('classicDraftNotice');
     const typeDraft = text => { draftInput.value = text; draftInput.dispatchEvent(new window.Event('input')); };
     const limitText = 'x'.repeat(window.DRAFT_MAX_CHARS - 2) + '🌱';
-    const excessText = 'x'.repeat(51198) + '🌱';
+    const longDraft = '中文🌱'.repeat(12800);
+    const excessText = 'x'.repeat(window.DRAFT_MAX_CHARS - 1) + '🌱';
     const key = window.draftKey();
     typeDraft(limitText);
     window.flushDraft();
-    check('P24 草稿：草稿长度有上限（不会把 localStorage 撑爆），恰好 20000 完整保存', () => {
+    check('P24 草稿：草稿长度有上限（不会把 localStorage 撑爆），恰好上限完整保存', () => {
       const raw = JSON.parse(store.getItem(key));
       return raw.text.length === window.DRAFT_MAX_CHARS && raw.text === limitText;
     });
+    typeDraft(longDraft);
+    window.dispatchEvent(new window.Event('beforeunload'));
+    window.resetDraftState();
+    draftInput.value = '';
+    window.draftSync();
+    check('BUG-21 Classic：刷新后按原身份恢复 51200 UTF-16 码元的完整 Unicode 草稿', () =>
+      draftInput.value === longDraft && notice.hidden);
     typeDraft('防抖中的短草稿');
     typeDraft(excessText);
-    check('BUG-21 Classic：51200 字输入立即警告且完整保留，不残留旧持久副本', () =>
+    check('BUG-21 Classic：超限输入立即警告且完整保留，不残留旧持久副本', () =>
       draftInput.value === excessText && store.getItem(key) === null && !notice.hidden && notice.textContent.includes('超过本地恢复上限'));
     window.S.state = { sessionId: 'sess-beta' };
     window.draftSync();
@@ -9832,9 +9840,6 @@ staticCheck();
     window.draftSync();
     check('BUG-21 Classic：刷新后既不恢复前缀也不复活前一版，其他身份不受影响', () =>
       draftInput.value === '' && store.getItem(key) === null && JSON.parse(store.getItem(alphaKey)).text === 'alpha 的草稿');
-    typeDraft(limitText + '!');
-    window.flushDraft();
-    check('BUG-21 Classic：只超出一个字符也不落盘', () => store.getItem(key) === null && !notice.hidden);
     typeDraft(limitText);
     check('BUG-21 Classic：缩短后立即隐藏超限提示', () => notice.hidden);
     window.flushDraft();

@@ -394,12 +394,16 @@ async function isolated(run, initialTab = 'overview') {
     const preview = () => body(f).querySelector('.ui5-logs-preview').textContent;
     const submit = () => button(f, '确认导出 ZIP');
     const load = async () => { button(f, '预览摘要').click(); await until(() => !submit().disabled); };
-    type(f, problem, '连接失败 renderer-report-marker');
+    type(f, problem, '连接失败 renderer-report-marker\nwindow marker sk-abcdefghijklmnop');
     type(f, repro, '重复操作 abcdefghijklmnopqrstuvw');
     await load();
     assert.match(preview(), /问题描述.*脱敏/);
     assert.match(preview(), /复现步骤.*省略/);
-    assert.doesNotMatch(preview(), /renderer-report-marker|abcdefghijklmnopqrstuvw|重复操作|连接失败/);
+    assert.doesNotMatch(preview(), /renderer-report-marker|sk-abcdefghijklmnop|abcdefghijklmnopqrstuvw|重复操作/);
+    assert.deepEqual(
+      [...body(f).querySelectorAll('.ui5-logs-preview pre')].map(pre => pre.textContent),
+      ['连接失败 <redacted>\nwindow marker <redacted>'],
+    );
     assert.deepEqual(f.calls.find(c => c.url === '/api/logs/export/preview').body, { windowMinutes: 30 });
     type(f, repro, '重试');
     assert.equal(submit().disabled, true); assert.equal(preview(), '');

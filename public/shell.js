@@ -30,10 +30,19 @@ export function setConn(kind, text) {
 }
 
 export function setTransportOnline(online, recovering = false) {
+  const wasFrozen = S.transportFrozenAt;
+  const hadConnection = S.transportOnline || S.transportRecovering;
   S.transportOnline = online !== false;
   S.transportRecovering = recovering === true;
+  S.transportFrozenAt = S.transportOnline && !S.transportRecovering ? null : wasFrozen ?? Date.now();
+  if (hadConnection && !S.transportOnline && !S.transportRecovering) {
+    // A second cut can happen while the original clock is still frozen.
+    // Retire reconnect-only reads on every cut, not just the first freeze.
+    document.dispatchEvent(new window.Event('pi-gui:classic-transport-loss'));
+  }
   setApplicationNotice('transport', online === false);
   setBridgeState(S.bridgeState);
+  if (wasFrozen !== S.transportFrozenAt) document.dispatchEvent(new window.Event('pi-gui:classic-transport'));
 }
 
 let bridgeReconciler = null;

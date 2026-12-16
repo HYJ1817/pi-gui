@@ -148,7 +148,7 @@ async function main() {
     w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
     w.ResizeObserver = class { observe() {} disconnect() {} };
     w.HTMLElement.prototype.scrollIntoView = () => {};
-    w.EventSource = class { constructor() { w.events = this; } close() {} emit(e) { this.onmessage({ data: JSON.stringify(e) }); } };
+    w.EventSource = class { constructor() { w.events = this; } close() { this.closed = true; } emit(e) { this.onmessage({ data: JSON.stringify(e) }); } };
     w.fetch = async (url, opts = {}) => {
       calls.push([String(url), opts]);
       if (pendingHistory && url === '/api/command' && JSON.parse(opts.body).type === 'get_messages') await pendingHistory;
@@ -752,18 +752,44 @@ async function main() {
     const active = await browser('ready', { status: { classicRunActive: true, legacyOwner: owner } });
     active.w.events.emit({ type: 'agent_start', bridgeRun: 5, _seq: 1, legacyOwner: owner });
     check(active.w.S.streaming, 'active Classic execution starts its timer');
+    active.w.onToolStart({ type: 'tool_execution_start', toolCallId: 'synthetic-read',
+      toolName: 'read', args: { path: 'fixture.txt' } });
+    const tool = active.w.S.tools.get('synthetic-read');
+    check(tool?.node.dataset.status === 'running', 'Classic fixture initially presents the active tool as live');
     active.w.el.input.value = 'keep this draft';
     active.w.el.input.dispatchEvent(new active.w.Event('input', { bubbles: true }));
     const commandCount = () => active.calls.filter(([url]) => url === '/api/command').length;
     const beforeDisconnect = commandCount();
-    active.w.events.onerror();
+    const beforeOffline = active.w.events;
+    let online = false;
+    Object.defineProperty(active.w.navigator, 'onLine', { get: () => online });
+    active.w.dispatchEvent(new active.w.Event('offline')); // Existing SSE may not emit error.
+    check(beforeOffline.closed === true, 'browser offline explicitly retires an SSE socket kept open by Chromium');
+    beforeOffline.onopen?.();
+    beforeOffline.emit({ type: 'bridge_snapshot', bridgeState: 'exited', bridgeRun: 5, bridgeRevision: 11 });
+    check(active.w.S.bridgeState === 'ready' && active.w.S.transportOnline === false,
+      'late open and frames from the retired socket cannot reconcile state');
     check(active.w.S.streaming && active.w.el.input.value === 'keep this draft'
       && active.w.el.btnSend.disabled && active.w.el.btnStop.disabled
       && active.w.document.querySelector('#stageNotice')?.textContent.includes('执行状态未知'),
     'Classic transport loss keeps the draft, locks send and stop, and reports unknown execution');
     active.w.el.btnSend.click(); active.w.el.btnStop.click();
     check(commandCount() === beforeDisconnect, 'Classic direct submit and stop handlers cannot write while disconnected');
-    active.w.events.onopen();
+    const frozenAt = active.w.S.transportFrozenAt;
+    check(Number.isFinite(frozenAt), 'Classic live timing records a finite transport cutoff');
+    const frozenDuration = tool.node._tlEntry.durationMs;
+    check(tool.node.dataset.status === 'unknown' && tool.entry.status === 'running'
+      && frozenDuration === Math.max(0, frozenAt - tool.entry.startedAt),
+    'Classic tool projection freezes elapsed time without settling the underlying tool');
+    online = true;
+    active.w.dispatchEvent(new active.w.Event('online'));
+    check(active.w.events !== beforeOffline && active.w.el.btnSend.disabled && active.w.el.btnStop.disabled
+      && active.w.S.transportFrozenAt === frozenAt && tool.node._tlEntry.durationMs === frozenDuration,
+    'browser online does not create a second stream, unlock, or thaw execution');
+    const next = active.w.events;
+    active.w.dispatchEvent(new active.w.Event('online'));
+    check(next === active.w.events, 'duplicate browser online does not replace the new stream');
+    next.onopen();
     await new Promise(resolve => setImmediate(resolve));
     active.w.events.emit({ type: 'bridge_snapshot', bridgeState: 'ready', cwd: 'C:\\fixture', hasProject: true,
       bridgeInstance: 'fixture-server-1', bridgeRun: 5, bridgeRevision: 11, classicRunActive: true, legacyOwner: owner });

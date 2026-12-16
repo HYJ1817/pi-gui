@@ -37,7 +37,7 @@ import { onUiLanguageChange, uiText } from './ui-language.js';
 export const DRAFT_PREFIX = 'pi-gui.draft.';
 export const DRAFT_VERSION = 1;
 /** 持久化上限（UTF-16 码元）；只允许保存完整文本。 */
-export const DRAFT_MAX_CHARS = 20000;
+export const DRAFT_MAX_CHARS = 128 * 1024;
 // Classic 不限制输入或发送长度；仅兜底暂存与 Runtime 输入框同等长度的整稿。
 const DRAFT_WINDOW_MAX_CHARS = 256 * 1024;
 /** 防抖窗口。 */
@@ -170,9 +170,9 @@ function refreshClassicDraftNotice() {
   if (text.length > DRAFT_WINDOW_MAX_CHARS) {
     message = uiText('草稿超过窗口暂存上限，切换会话或刷新前请复制完整文本。', 'Draft too long to keep in this window. Copy it before switching sessions or refreshing.');
   } else if (text.length > DRAFT_MAX_CHARS) {
-    message = uiText('草稿超过本地恢复上限，请复制保存完整文本', 'Draft exceeds the local recovery limit. Copy it to keep the full text.');
+    message = uiText('草稿超过本地恢复上限，刷新前请复制完整文本。', 'This draft exceeds the local recovery limit. Copy the full text before refreshing.');
   } else if (isMemoryOnlyDraft(currentKey, text)) {
-    message = uiText('草稿仅在本次窗口保留', 'Draft is kept only in this window.');
+    message = uiText('草稿仅在本次窗口保留，刷新前请复制完整文本。', 'This draft is kept only in this window. Copy the full text before refreshing.');
   }
   if (notice.textContent !== message) notice.textContent = message;
   notice.hidden = !message;

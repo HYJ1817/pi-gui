@@ -609,13 +609,18 @@ let classicApprovalPending = false;
 let activeThinkingBlock = null;
 
 function syncClassicStepMotion() {
-  setThinkingFloatPaused(S.thread, !S.streaming || S.stopping || classicApprovalPending);
+  setThinkingFloatPaused(S.thread, !S.streaming || S.stopping || classicApprovalPending || S.transportFrozenAt !== null);
   for (const block of S.blocks.values()) {
     if (block.kind !== 'think' || !block.headEl) continue;
     updateThinkingFloatText(block.headEl, block.headEl.textContent,
       S.thinkingActive === true && block === activeThinkingBlock && block.node.dataset.state === 'streaming');
   }
 }
+
+document.addEventListener('pi-gui:classic-transport', () => {
+  syncClassicStepMotion();
+  refreshClassicConversationFlow();
+});
 
 document.addEventListener('pi-gui:classic-approval', event => {
   classicApprovalPending = event.detail?.pending === true;

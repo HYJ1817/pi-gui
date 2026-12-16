@@ -33,6 +33,16 @@ function submissionChanged(id) {
 export function runtimeSubmissionPending(id) {
   return submissions.get(id)?.current() === true;
 }
+// The reusable project draft and its first-send journal share a workspace
+// key. A new draft must wait for that submission to finish handing it off.
+export function projectDraftSubmission(projectPath) {
+  const epoch = runtimeStore.backendEpoch();
+  for (const lease of submissions.values()) {
+    if (lease.backendEpoch === epoch && lease.draftProject === projectPath) return lease.done;
+  }
+  return null;
+}
+
 export function runtimeSubmissionBlocksLifecycle(owner) {
   const id = owner?.conversationId;
   return Boolean(id && runtimeSubmissionPending(id)
@@ -52,8 +62,12 @@ export function beginRuntimeSubmission(id) {
         : (!initialOwner || ownerIdentity(latest.owner, { withoutSession: true }) === initialOwner)
           && (!nativeId || (latest.item.nativeSessionId || latest.owner?.sessionId) === nativeId)));
   }
+  let finish;
+  const done = new Promise(resolve => { finish = resolve; });
   const lease = {
-    current,
+    current, done, backendEpoch,
+    wakeDraftWaiters: finish,
+    draftProject: record.item.projectDraft === true ? record.item.workspace?.cwd : null,
     bind(owner) {
       // A dormant draft may acquire its first native owner while preparing the
       // send. The caller must still perform all ordinary owner/ready checks.
@@ -62,6 +76,7 @@ export function beginRuntimeSubmission(id) {
       return true;
     },
     release() {
+      finish();
       if (submissions.get(id) !== lease) return;
       submissions.delete(id);
       submissionChanged(id);
@@ -115,6 +130,13 @@ export async function respondToRuntimeApproval(owner, approval, send) {
 export function seedRuntimeSnapshot(snapshot) {
   const accepted = runtimeStore.seed(snapshot);
   if (!accepted) return false;
+  // A receipt from the previous backend is no longer authoritative, but its
+  // network promise may stay pending. Wake navigation waiters; do not finish
+  // the old submission, clear its journal, or treat its request as rejected.
+  const epoch = runtimeStore.backendEpoch();
+  for (const lease of submissions.values()) {
+    if (lease.backendEpoch !== epoch) lease.wakeDraftWaiters();
+  }
   try {
     for (const item of snapshot.items || []) seedRuntimeExecution(runtimeStore.get(item.conversationId)?.item);
   } catch { /* The shadow projection cannot gate the existing store. */ }

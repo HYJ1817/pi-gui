@@ -1,10 +1,23 @@
 ﻿/** A view selection is a renderer intent. An HTTP startup/focus receipt never
  * becomes a second selected session or changes the target of an earlier send. */
-export function createSessionSelection({ lookup, register, present, failed = () => {}, requestId = () => crypto.randomUUID() }) {
+export function createSessionSelection({ lookup, register, present, failed = () => {}, pendingDraftSubmission = () => null, onDraftWaiting = () => {}, requestId = () => crypto.randomUUID() }) {
   let intent = 0;
   let selected = null;
+  let waitingProject = null;
   const pendingDrafts = new Map();
   const pendingOpens = new Map();
+
+  function setDraftWaiting(path) {
+    if (waitingProject === path) return;
+    waitingProject = path;
+    onDraftWaiting(path !== null);
+  }
+
+  function nextIntent(keepWaitingFor = null) {
+    const token = ++intent;
+    if (waitingProject !== keepWaitingFor) setDraftWaiting(null);
+    return token;
+  }
 
   function show(id, userIndex = null, focusComposer = false, history = false) {
     selected = id;
@@ -40,14 +53,23 @@ export function createSessionSelection({ lookup, register, present, failed = () 
   }
 
   async function openDraft(project, focusComposer = true) {
-    const token = ++intent;
-    let pending = pendingDrafts.get(project.path);
-    if (!pending) {
-      pending = registerSession({ project: project.path, requestId: requestId(), readOnly: true, reuseDraft: true })
-        .finally(() => pendingDrafts.delete(project.path));
-      pendingDrafts.set(project.path, pending);
+    const token = nextIntent(project.path);
+    try {
+      for (let submitting; (submitting = pendingDraftSubmission(project.path));) {
+        setDraftWaiting(project.path);
+        await submitting;
+        if (token !== intent) return false;
+      }
+      let pending = pendingDrafts.get(project.path);
+      if (!pending) {
+        pending = registerSession({ project: project.path, requestId: requestId(), readOnly: true, reuseDraft: true })
+          .finally(() => pendingDrafts.delete(project.path));
+        pendingDrafts.set(project.path, pending);
+      }
+      return presentRegistered(await pending, null, token, focusComposer);
+    } finally {
+      if (token === intent) setDraftWaiting(null);
     }
-    return presentRegistered(await pending, null, token, focusComposer);
   }
 
   return {
@@ -56,22 +78,22 @@ export function createSessionSelection({ lookup, register, present, failed = () 
       const token = intent;
       return () => token === intent;
     },
-    cancelPending() { ++intent; },
+    cancelPending() { nextIntent(); },
     select(id, userIndex = null, { focusComposer = false, history = false } = {}) {
-      ++intent;
+      nextIntent();
       return lookup(id) ? show(id, userIndex, focusComposer, history) : false;
     },
     clear() {
-      ++intent;
+      nextIntent();
       selected = null;
       present(null);
     },
     open(project, session = null, userIndex = null) {
-      return open(project, session, userIndex, ++intent);
+      return open(project, session, userIndex, nextIntent());
     },
     openDraft,
     async openLatest(project, readLatest) {
-      const token = ++intent;
+      const token = nextIntent();
       let latest;
       try { latest = await readLatest(); }
       catch {

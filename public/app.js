@@ -135,7 +135,7 @@ import { createRuntimeModels } from './runtime-models.js';
 import { createRuntimeFallback } from './runtime-fallback.js';
 import { createRuntimeRecovery } from './runtime-recovery.js';
 import { extractStableLocator } from './runtime-draft.js';
-import { runtimeSubmissionBlocksLifecycle, onRuntimeChange, runtimeStore, setRuntimeStoreRejectObserver, seedRuntimeSnapshot, observeRuntimeFrame, refreshRuntimeViews, setRuntimeTransport } from './runtime-state.js';
+import { projectDraftSubmission, runtimeSubmissionBlocksLifecycle, onRuntimeChange, runtimeStore, setRuntimeStoreRejectObserver, seedRuntimeSnapshot, observeRuntimeFrame, refreshRuntimeViews, setRuntimeTransport } from './runtime-state.js';
 /* P24：日常使用面 —— 命令注册表、快捷键、草稿恢复、状态条。
  * 全部由这一层装配：它们要调的动作都在别的模块里，装配层是唯一同时认识
  * 「谁提供动作」与「谁需要动作」的地方。 */
@@ -263,8 +263,21 @@ function runtimeLocator(item) {
 }
 
 const sessionSetupNotice = Symbol('session-setup');
+let draftWaitingNotice = null;
 const sessionSelection = createSessionSelection({
   lookup: id => runtimeStore.get(id),
+  pendingDraftSubmission: projectDraftSubmission,
+  onDraftWaiting(waiting) {
+    if (!waiting) {
+      withdrawToast(draftWaitingNotice);
+      draftWaitingNotice = null;
+      return;
+    }
+    draftWaitingNotice = Symbol('project-draft-waiting');
+    toast(uiText('上一条消息提交后打开新对话…', 'Opening a new chat after the previous message is submitted…'), 'info', {
+      dedupeToken: draftWaitingNotice, important: true, persistent: true,
+    });
+  },
   register: args => launchRuntimeSession({ action: 'open-session', args }),
   failed(result) {
     const notice = runtimeActionNotice(result);
@@ -533,34 +546,10 @@ function scheduleRuntimeRecoveryRetry(epoch) {
   }, delay);
 }
 function connect() {
-  const es = new EventSource('/api/events');
-  es.onopen = () => {
-    toolReplay.clear();
-    cancelRuntimeRecoveryRetry();
-    runtimeRecoveryRetryAttempt = 0;
-    const recoveryEpoch = ++runtimeRecoveryEpoch;
-    /* EventSource 已连接只代表 SSE 通道可读，Runtime 的 owner/状态还要等
-     * 权威快照和历史裁决完成。恢复期间继续锁住 Runtime 的发送/停止。 */
-    setRuntimeTransport({ online: false, recovering: true });
-    setTransportOnline(true, true);
-    void recoverRuntimes(recoveryEpoch).then(ok => {
-      if (ok === true && recoveryEpoch === runtimeRecoveryEpoch) {
-        setRuntimeTransport({ online: true, recovering: false });
-        setTransportOnline(true, false);
-      } else if (ok !== true && recoveryEpoch === runtimeRecoveryEpoch) scheduleRuntimeRecoveryRetry(recoveryEpoch);
-    });
-    syncClassicSubagentTasks();
-    void classicSubagentTasks.refresh();
-    void runtimeConversation.refreshSubagents();
-    /* Runtime recovery is still authoritative work. Keep Classic send/stop
-     * behind the same connection gate until that work has settled. */
-    if (sseWasDown) {
-      logRendererEvent('network.sse_reconnect', {}, { durationMs: Date.now() - sseDownAt });
-      sseWasDown = false;
-      void recoverClassicExecutionHistory();
-    }
-  };
-  es.onerror = () => {
+  let source = null;
+
+  function markDisconnected() {
+    if (S.transportOnline === false && !S.transportRecovering) return;
     toolReplay.clear();
     runtimeRecoveryEpoch++;
     cancelRuntimeRecoveryRetry();
@@ -579,24 +568,83 @@ function connect() {
       syncNotice();
       logRendererEvent('network.sse_disconnect', { reason: 'error' });
     }
-  };
-  es.onmessage = (e) => {
-    let evt;
-    try {
-      evt = JSON.parse(e.data);
-    } catch {
-      return;
-    }
-    // 新后端的序号可能比旧序号小。观察等待快照确认，原消息仍按序号去重。
-    if (evt._replay) toolReplay.capture(evt, S);
-    // 断线重连时服务端会补发历史事件，用序号去重
-    if (typeof evt._seq === 'number') {
-      if (evt._seq <= S.seq) return;
-      S.seq = evt._seq;
-    }
-    handle(evt, e.data.length);
-    if (evt.type === 'bridge_snapshot') toolReplay.clear();
-  };
+  }
+
+  function openSource() {
+    if (source) return;
+    const es = source = new EventSource('/api/events');
+    es.onopen = () => {
+      if (source !== es) return;
+      toolReplay.clear();
+      cancelRuntimeRecoveryRetry();
+      runtimeRecoveryRetryAttempt = 0;
+      const recoveryEpoch = ++runtimeRecoveryEpoch;
+      /* EventSource 已连接只代表 SSE 通道可读，Runtime 的 owner/状态还要等
+       * 权威快照和历史裁决完成。恢复期间继续锁住 Runtime 的发送/停止。 */
+      setRuntimeTransport({ online: false, recovering: true });
+      setTransportOnline(true, true);
+      void recoverRuntimes(recoveryEpoch).then(ok => {
+        if (ok === true && recoveryEpoch === runtimeRecoveryEpoch) {
+          setRuntimeTransport({ online: true, recovering: false });
+          setTransportOnline(true, false);
+        } else if (ok !== true && recoveryEpoch === runtimeRecoveryEpoch) scheduleRuntimeRecoveryRetry(recoveryEpoch);
+      });
+      syncClassicSubagentTasks();
+      void classicSubagentTasks.refresh();
+      void runtimeConversation.refreshSubagents();
+      /* Runtime recovery is still authoritative work. Keep Classic send/stop
+       * behind the same connection gate until that work has settled. */
+      if (sseWasDown) {
+        logRendererEvent('network.sse_reconnect', {}, { durationMs: Date.now() - sseDownAt });
+        sseWasDown = false;
+        void recoverClassicExecutionHistory();
+      }
+    };
+    es.onerror = () => {
+      if (source === es) markDisconnected();
+    };
+    es.onmessage = (e) => {
+      if (source !== es) return;
+      let evt;
+      try {
+        evt = JSON.parse(e.data);
+      } catch {
+        return;
+      }
+      // 新后端的序号可能比旧序号小。观察等待快照确认，原消息仍按序号去重。
+      if (evt._replay) toolReplay.capture(evt, S);
+      // 断线重连时服务端会补发历史事件，用序号去重
+      if (typeof evt._seq === 'number') {
+        if (evt._seq <= S.seq) return;
+        S.seq = evt._seq;
+      }
+      handle(evt, e.data.length);
+      if (evt.type === 'bridge_snapshot') toolReplay.clear();
+    };
+  }
+
+  function browserOffline() {
+    // A browser can go offline without closing a previously established SSE
+    // socket. Retire that socket before changing state so queued callbacks
+    // cannot publish stale facts or complete an obsolete recovery.
+    const retired = source;
+    source = null;
+    retired?.close();
+    markDisconnected();
+    // A local backend can still be reachable with every network adapter
+    // offline. Only a real new connection and its snapshots may thaw the UI.
+    openSource();
+  }
+
+  window.addEventListener('offline', browserOffline);
+  // Browser "online" only permits a new handshake. It is not proof that the
+  // backend is reachable, and neither timers nor mutation gates resume yet.
+  window.addEventListener('online', () => {
+    if (source?.readyState === 2) source = null; // CLOSED cannot retry natively.
+    openSource();
+  });
+  if (navigator.onLine === false) browserOffline();
+  else openSource();
 }
 
 function handle(evt, frameLength) {

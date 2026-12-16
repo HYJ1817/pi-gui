@@ -109,17 +109,17 @@ const { JSDOM } = require('jsdom');
   ok('空文本返回 empty', resEmpty.status === 'empty');
   ok('空文本后持久副本已清除', restoreRuntimeDraft(testKey) === '');
 
-  // 4.3 边界测试：恰好 20000 字符
-  const text20000 = 'A'.repeat(DRAFT_MAX_CHARS);
-  const res20000 = saveRuntimeDraft(testKey, text20000);
-  ok('20000 字符正常保存', res20000.status === 'saved');
-  ok('20000 字符正常恢复', restoreRuntimeDraft(testKey) === text20000);
+  // 4.3 边界测试：恰好上限
+  const textAtLimit = 'A'.repeat(DRAFT_MAX_CHARS);
+  const resAtLimit = saveRuntimeDraft(testKey, textAtLimit);
+  ok('达到上限仍可正常保存', resAtLimit.status === 'saved');
+  ok('达到上限仍可完整恢复', restoreRuntimeDraft(testKey) === textAtLimit);
 
-  // 4.4 超限测试：20001 字符
+  // 4.4 超出上限一个 UTF-16 码元
   const text20001 = 'B'.repeat(DRAFT_MAX_CHARS + 1);
   const res20001 = saveRuntimeDraft(testKey, text20001);
   ok('超限返回 exceeded', res20001.status === 'exceeded' && res20001.notice.includes('超过本地恢复上限'));
-  ok('超限保留内存完整文本', res20001.text.length === 20001);
+  ok('超限保留内存完整文本', res20001.text === text20001);
   ok('超限清除了持久副本防止旧稿残留', restoreRuntimeDraft(testKey) === '');
 
   // 4.5 缩短文本后重新保存
@@ -146,7 +146,7 @@ const { JSDOM } = require('jsdom');
   ok('损坏 JSON 恢复为空字符串且不抛错', restoreRuntimeDraft(testKey) === '');
 
   // 6.2 异常的超大文本存储在 localStorage（外部篡改）
-  localStorage.setItem(testKey, JSON.stringify({ v: 1, text: 'X'.repeat(30000), at: Date.now() }));
+  localStorage.setItem(testKey, JSON.stringify({ v: 1, text: 'X'.repeat(DRAFT_MAX_CHARS + 1), at: Date.now() }));
   ok('恢复时若发现超长文本拒绝恢复并清除', restoreRuntimeDraft(testKey) === '');
 
   /* ---- 7. createRuntimeDraftCoordinator 防抖与生命周期 ---- */
