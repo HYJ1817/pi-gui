@@ -5,41 +5,17 @@
  * 原始错误保留与敏感字段不落地。真实排版见 tests/session-ux-phase4b-shots.cjs。
  */
 'use strict';
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
-const { pathToFileURL } = require('node:url');
-const { JSDOM } = require('jsdom');
 const { bundle } = require('./esm-bundle.cjs');
-
-const ROOT = path.resolve(__dirname, '..');
-const PUB = path.join(ROOT, 'public');
-const url = rel => pathToFileURL(path.join(PUB, rel)).href;
-const text = value => ({ type: 'text', text: value });
-
-let passed = 0;
-let failed = 0;
-function ok(label, value) {
-  try {
-    if (typeof value === 'function') value();
-    else assert.ok(value, label);
-    passed++;
-    console.log('  ok  ' + label);
-  } catch (error) {
-    failed++;
-    console.error('  FAIL ' + label + ': ' + error.message);
-  }
-}
-const equal = (a, b, label) => ok(label, () => assert.equal(a, b));
-const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
+const { PUB, url, text, tick: flush, runSessionSuite } = require('./fixtures/session-ux.cjs');
 
 const fail = (cls, statusCode, extra = {}) => ({
   class: cls, retryable: false, reason: '安全原因', source: 'pi-assistant', statusCode, ...extra,
 });
-const authFailure = (code = 401) => fail('auth_error', code);
+const authFailure = (code = 401, extra) => fail('auth_error', code, extra);
 const modelFailure = () => fail('model_unavailable', 404);
 
-(async () => {
+runSessionSuite(async ({ ok, equal, deep, stats, mountPage, openPage }) => {
   console.log('P4-B 恢复策略');
   const R = await import(url('error-recovery.js'));
   {
@@ -66,7 +42,11 @@ const modelFailure = () => fail('model_unavailable', 404);
     equal(R.recoveryForFailure({ ...authFailure(401), statusCode: 500 }), null, '类别与状态码不匹配不给动作');
     equal(R.recoveryForFailure({ ...modelFailure(), statusCode: 401 }), null, '模型错误缺少 404 证据不给动作');
     equal(R.recoveryForFailure({ class: 'auth_error', source: 'pi-assistant' }), null, '缺少状态码证据不给动作');
-    const secret = R.recoveryForFailure(authFailure(401, { apiKey: 'SECRET_KEY', message: 'SECRET_MESSAGE', raw: 'SECRET_RAW' }));
+    const secretInput = authFailure(401, { apiKey: 'SECRET_KEY', message: 'SECRET_MESSAGE', raw: 'SECRET_RAW' });
+    deep([secretInput.apiKey, secretInput.message, secretInput.raw], ['SECRET_KEY', 'SECRET_MESSAGE', 'SECRET_RAW'],
+      '恢复策略的输入确实包含敏感字段');
+    const secret = R.recoveryForFailure(secretInput);
+    equal(secret?.id, 'provider_auth', '额外字段不影响合法认证动作的识别');
     ok('动作对象不携带原始 payload', !JSON.stringify(secret).includes('SECRET'));
     const first = R.recoveryForFailure(authFailure(401));
     first.label = 'tampered';
@@ -96,29 +76,11 @@ const modelFailure = () => fail('model_unavailable', 404);
   }
 
   console.log('P4-B 错误块交互');
-  const dom = new JSDOM(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8'), {
-    url: 'http://fixture.invalid/', runScripts: 'outside-only', pretendToBeVisual: true,
-  });
-  const w = dom.window;
-  const d = w.document;
-  global.window = w;
-  global.document = d;
-  global.localStorage = w.localStorage;
-  global.HTMLElement = w.HTMLElement;
-  global.Event = w.Event;
-  global.CustomEvent = w.CustomEvent;
-  global.Node = w.Node;
-  global.MutationObserver = w.MutationObserver;
-  global.ResizeObserver = w.ResizeObserver;
-  global.requestAnimationFrame = w.requestAnimationFrame.bind(w);
-  global.cancelAnimationFrame = w.cancelAnimationFrame.bind(w);
-  w.HTMLElement.prototype.scrollIntoView = () => {};
-  w.fetch = async () => ({ ok: true, json: async () => ({ ok: true }) });
-  global.fetch = w.fetch;
+  const { d } = mountPage();
 
   const M = await import(url('messages.js'));
   const { S } = await import(url('state.js'));
-  const tick = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise(r => setImmediate(r)); };
+  const tick = (n = 4) => flush(n);
 
   const renderError = (message = '当前模型认证失败，自动备用未执行') => {
     M.clearThread();
@@ -199,16 +161,12 @@ const modelFailure = () => fail('model_unavailable', 404);
   }
 
   console.log('P4-B 装配层：真实设置入口与会话边界');
-  const appDom = new JSDOM(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8'), {
-    url: 'http://localhost:7791', runScripts: 'outside-only', pretendToBeVisual: true,
-  });
-  const aw = appDom.window;
+  const aw = openPage('http://localhost:7791');
   const ad = aw.document;
   let emit = null;
   const calls = [];
   aw.matchMedia = () => ({ matches: false, addEventListener() {} });
   aw.ResizeObserver = class { observe() {} disconnect() {} };
-  aw.HTMLElement.prototype.scrollIntoView = () => {};
   aw.EventSource = class {
     constructor() { emit = event => this.onmessage?.({ data: JSON.stringify(event) }); }
     close() {}
@@ -432,9 +390,7 @@ const modelFailure = () => fail('model_unavailable', 404);
     equal(ad.querySelectorAll('#stream .msg-err').length, 1, '历史错误原文仍然展示');
   }
 
+  await tick(); // 让历史重建触发的 MutationObserver 在装配页关闭前执行。
+  const { passed, failed } = stats();
   console.log(`\nSession UX P4-B: ${passed}/${passed + failed} 通过`);
-  process.exitCode = failed ? 1 : 0;
-})().catch(error => {
-  console.error(error);
-  process.exitCode = 1;
 });

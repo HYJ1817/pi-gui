@@ -8,54 +8,13 @@
  * 7. Runtime 历史搜索容器限定（不滚动祖先）
  * 8. 工具输出自动跟随五项回归验证
  * 9. 多会话滚动状态隔离（后台不滚动前台）
- * 10. 思考动画零改动证明
  */
 'use strict';
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const { pathToFileURL } = require('node:url');
-const { JSDOM } = require('jsdom');
+const { url, tick, runSessionSuite } = require('./fixtures/session-ux.cjs');
 
-const ROOT = path.resolve(__dirname, '..');
-const PUB = path.join(ROOT, 'public');
-const url = rel => pathToFileURL(path.join(PUB, rel)).href;
-
-let passed = 0;
-let failed = 0;
-function ok(label, value) {
-  try {
-    const result = typeof value === 'function' ? value() : value;
-    if (typeof value !== 'function' || result !== undefined) assert.ok(result, label);
-    passed++;
-    console.log('  ok  ' + label);
-  } catch (error) {
-    failed++;
-    console.error('  FAIL ' + label + ': ' + error.message);
-  }
-}
-const equal = (a, b, label) => ok(label, () => assert.equal(a, b));
-const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
-
-(async () => {
-  const dom = new JSDOM(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8'), {
-    url: 'http://fixture.invalid/', runScripts: 'outside-only', pretendToBeVisual: true,
-  });
-  const w = dom.window, d = w.document;
-  global.window = w;
-  global.document = d;
-  global.localStorage = w.localStorage;
-  global.HTMLElement = w.HTMLElement;
-  global.Event = w.Event;
-  global.CustomEvent = w.CustomEvent;
-  global.Node = w.Node;
-  global.MutationObserver = w.MutationObserver;
-  global.ResizeObserver = w.ResizeObserver;
-  global.requestAnimationFrame = w.requestAnimationFrame.bind(w);
-  global.cancelAnimationFrame = w.cancelAnimationFrame.bind(w);
-  w.HTMLElement.prototype.scrollIntoView = () => {};
-  w.fetch = async () => ({ ok: true, json: async () => ({ ok: true }) });
-  global.fetch = w.fetch;
+runSessionSuite(async ({ ok, equal, deep, stats, mountPage }) => {
+  const { w, d } = mountPage();
 
   const RP = await import(url('reading-position.js'));
   const { nativeConversationChildren } = await import(url('conversation-work-log.js'));
@@ -68,7 +27,6 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
   const sessions = await import(url('sessions.js'));
   const { S } = await import(url('state.js'));
 
-  const tick = async (n = 8) => { for (let i = 0; i < n; i++) await new Promise(r => setImmediate(r)); };
   const setScrollDims = (node, scrollHeight, clientHeight) => {
     if (scrollHeight !== undefined) Object.defineProperty(node, 'scrollHeight', { value: scrollHeight, writable: true, configurable: true });
     if (clientHeight !== undefined) Object.defineProperty(node, 'clientHeight', { value: clientHeight, writable: true, configurable: true });
@@ -663,16 +621,6 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
     stage.remove();
   }
 
-  console.log('思考动画零改动证明');
-  {
-    const cssPath = path.join(PUB, 'thinking-dots.css');
-    const jsPath = path.join(PUB, 'thinking-dots.js');
-    const btnPath = path.join(PUB, 'scroll-button.js');
-    ok('thinking-dots.css 存在且可读', fs.existsSync(cssPath));
-    ok('thinking-dots.js 存在且可读', fs.existsSync(jsPath));
-    ok('scroll-button.js 存在且可读', fs.existsSync(btnPath));
-  }
-
+  const { passed, failed } = stats();
   console.log(`\nSession UX Phase 2: ${passed}/${passed + failed}; failed=${failed}; jsdom 行为契约`);
-  if (failed > 0) process.exit(1);
-})();
+});

@@ -14,30 +14,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { JSDOM } = require('jsdom');
+const { ROOT, PUB, url, text, tick: flush, runSessionSuite } = require('./fixtures/session-ux.cjs');
 
-const ROOT = path.resolve(__dirname, '..');
-const PUB = path.join(ROOT, 'public');
-const url = rel => pathToFileURL(path.join(PUB, rel)).href;
 const serverUrl = rel => pathToFileURL(path.join(ROOT, rel)).href;
-const text = value => ({ type: 'text', text: value });
 
-let passed = 0, failed = 0;
-function ok(label, value) {
-  try {
-    if (typeof value === 'function') value();
-    else assert.ok(value, label);
-    passed++;
-    console.log('  ok  ' + label);
-  } catch (error) {
-    failed++;
-    console.error('  FAIL ' + label + ': ' + error.message);
-  }
-}
-const equal = (a, b, label) => ok(label, () => assert.equal(a, b));
-const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
-
-(async () => {
+runSessionSuite(async ({ ok, equal, deep, stats, mountPage }) => {
   const ext = await import(pathToFileURL(path.join(ROOT, 'extensions/pi-gui-plan/index.js')).href);
   const projection = await import(serverUrl('server/plan-projection.js'));
 
@@ -163,24 +144,13 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
       details: { version: 1, tool: 'gui_plan', error: 'invalid_plan' } }) === null);
 
   /* ================= 5. jsdom：Classic / Runtime / 按钮 ================= */
-  const dom = new JSDOM(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8'), {
-    url: 'http://fixture.invalid/', runScripts: 'outside-only', pretendToBeVisual: true,
-  });
-  const w = dom.window, d = w.document;
-  global.window = w; global.document = d; global.localStorage = w.localStorage;
-  global.HTMLElement = w.HTMLElement; global.Event = w.Event; global.CustomEvent = w.CustomEvent;
-  global.Node = w.Node; global.MutationObserver = w.MutationObserver; global.ResizeObserver = w.ResizeObserver;
-  global.requestAnimationFrame = w.requestAnimationFrame.bind(w);
-  global.cancelAnimationFrame = w.cancelAnimationFrame.bind(w);
-  w.HTMLElement.prototype.scrollIntoView = () => {};
-  w.fetch = async () => ({ ok: true, json: async () => ({ ok: true, files: [], isRepo: false }) });
-  global.fetch = w.fetch;
+  const { w, d } = mountPage(async () => ({ ok: true, files: [], isRepo: false }));
 
   const M = await import(url('messages.js'));
   const T = await import(url('tools.js'));
   const P = await import(url('plan-live.js'));
   const { S } = await import(url('state.js'));
-  const tick = async (n = 10) => { for (let i = 0; i < n; i++) await new Promise(r => setImmediate(r)); };
+  const tick = (n = 10) => flush(n);
 
   console.log('Classic 历史');
   const planCall = (id, value) => ({ type: 'toolCall', id, name: 'gui_plan', arguments: value });
@@ -1047,8 +1017,6 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
       loadingClass: pendingBCards[0].classList.contains('loading'), meta: pendingBCards[0].querySelector('.att-meta')?.textContent,
       sendDisabled: unifiedSend.disabled },
     { state: 'loading', busy: 'true', loadingClass: true, meta: '上传并解析中…', sendDisabled: true });
-    assert.equal(pendingBCards[0].getAttribute('aria-busy'), 'true');
-    assert.equal(unifiedSend.disabled, true, 'B 不能在附件未完成时发送');
     assert.ok(!unifiedHost.textContent.includes('A-owned.md'), 'A 的文件名不出现在 B');
   });
   unifiedView.show('UA'); await tick(20);
@@ -1192,6 +1160,6 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
   const html = fs.readFileSync(path.join(PUB, 'index.html'), 'utf8');
   ok('新样式在 thinking-dots 之后加载', html.indexOf('href="/agent-execution.css"') > html.indexOf('href="/thinking-dots.css"'));
 
+  const { passed, failed } = stats();
   console.log(`Agent execution UI: ${passed}/${passed + failed}; failed=${failed}; skipped=0; jsdom not pixel acceptance`);
-  process.exitCode = failed ? 1 : 0;
-})().catch(error => { console.error(error); process.exitCode = 1; });
+});
