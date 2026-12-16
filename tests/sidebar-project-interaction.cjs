@@ -881,6 +881,75 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     for (const animation of animations) if (!animation.cancelled) animation.onfinish?.();
   });
 
+  await check('新对话登记未返回时 Enter 不会发送到仍可见的旧对话', async () => {
+    w.showChat();
+    w.S.hasProject = true;
+    w.S.bridgeState = 'ready';
+    w.S.streaming = true;
+    w.S.switching = false;
+    w.S.submitting = false;
+    w.applyProjectState();
+    const input = $('input');
+    assert.ok(input && !input.disabled);
+    input.value = 'old conversation draft sentinel';
+    input.dispatchEvent(new w.Event('input', { bubbles: true }));
+    assert.equal($('btnSend').disabled, false, 'old scope may legitimately send before New Chat');
+    registerRuntimeRows = true;
+    holdRuntimePost = true;
+    heldRuntimePost = null;
+    const isMessage = command => ['prompt', 'steer', 'follow_up', 'abort'].includes(command.type);
+    const before = commands.filter(isMessage).length;
+    try {
+      click(plusOf(A));
+      await tick(0);
+      assert.equal(typeof heldRuntimePost, 'function', 'new registration response is held');
+      input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await tick(20);
+      assert.equal(commands.filter(isMessage).length, before, 'keyboard shortcuts must not target the old conversation');
+      assert.equal(w.S.streaming, true, 'the prior execution continues');
+      assert.equal($('btnStop').disabled, false, 'explicit Stop remains available');
+      assert.equal(input.value, 'old conversation draft sentinel', 'old draft is untouched during the transition');
+      assert.equal($('btnSend').disabled, true, 'send visibly disabled during the transition');
+      assert.match(d.querySelector('.ui4-feedback-toast[role="status"]:not([data-leaving="true"])')?.textContent || '', /正在打开新对话/);
+      heldRuntimePost();
+      heldRuntimePost = null;
+      await tick(40);
+      const composer = d.querySelector('.rtc-composer textarea');
+      assert.ok(composer && composer.value === '', 'new runtime does not inherit Classic text');
+      assert.equal(d.activeElement, composer, 'new composer receives focus');
+      assert.equal(commands.filter(isMessage).length, before, 'no deferred submission replays');
+
+      // Pending navigation is cancellable, not a de facto session cap. An
+      // HTTP receipt after "Stay" may update the list but never moves focus.
+      w.showChat();
+      holdRuntimePost = true;
+      click(plusOf(B));
+      await tick(0);
+      assert.equal(typeof heldRuntimePost, 'function');
+      const stay = [...d.querySelectorAll('.ui4-feedback-toast[role="status"]:not([data-leaving="true"]) button')]
+        .find(button => button.textContent === '留在当前对话');
+      click(stay);
+      assert.equal(d.activeElement, input);
+      assert.equal(input.value, 'old conversation draft sentinel');
+      assert.equal($('btnSend').disabled, false);
+      heldRuntimePost();
+      heldRuntimePost = null;
+      await tick(40);
+      assert.equal(w.workspaceView(), 'chat', 'late registration does not hijack cancelled navigation');
+      assert.equal(commands.filter(isMessage).length, before);
+    } finally {
+      heldRuntimePost?.();
+      heldRuntimePost = null;
+      registerRuntimeRows = false;
+      w.showChat();
+      w.S.streaming = false;
+      input.value = '';
+      input.dispatchEvent(new w.Event('input', { bubbles: true }));
+      await tick(20);
+    }
+  });
+
   await check('首发仍在准入时，新对话不能复用正在发送的项目草稿或阻塞别的项目', async () => {
     const a = 'fixture-pending-draft-a', b = 'fixture-pending-draft-b';
     const draft = (conversationId, cwd) => ({ conversationId, kind: 'project', projectDraft: true, provisional: true,

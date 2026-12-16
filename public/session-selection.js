@@ -1,21 +1,22 @@
 ﻿/** A view selection is a renderer intent. An HTTP startup/focus receipt never
  * becomes a second selected session or changes the target of an earlier send. */
-export function createSessionSelection({ lookup, register, present, failed = () => {}, pendingDraftSubmission = () => null, onDraftWaiting = () => {}, requestId = () => crypto.randomUUID() }) {
+export function createSessionSelection({ lookup, register, present, failed = () => {}, pendingDraftSubmission = () => null, onDraftOpening = () => {}, requestId = () => crypto.randomUUID() }) {
   let intent = 0;
   let selected = null;
-  let waitingProject = null;
+  let openingProject = null, openingPhase = null;
   const pendingDrafts = new Map();
   const pendingOpens = new Map();
 
-  function setDraftWaiting(path) {
-    if (waitingProject === path) return;
-    waitingProject = path;
-    onDraftWaiting(path !== null);
+  function setDraftOpening(path, phase = null) {
+    if (openingProject === path && openingPhase === phase) return;
+    openingProject = path;
+    openingPhase = phase;
+    onDraftOpening(phase);
   }
 
-  function nextIntent(keepWaitingFor = null) {
+  function nextIntent(keepOpeningFor = null) {
     const token = ++intent;
-    if (waitingProject !== keepWaitingFor) setDraftWaiting(null);
+    if (openingProject !== keepOpeningFor) setDraftOpening(null);
     return token;
   }
 
@@ -56,19 +57,24 @@ export function createSessionSelection({ lookup, register, present, failed = () 
     const token = nextIntent(project.path);
     try {
       for (let submitting; (submitting = pendingDraftSubmission(project.path));) {
-        setDraftWaiting(project.path);
+        if (focusComposer) setDraftOpening(project.path, 'waiting');
         await submitting;
         if (token !== intent) return false;
       }
+      if (focusComposer) setDraftOpening(project.path, 'opening');
       let pending = pendingDrafts.get(project.path);
       if (!pending) {
         pending = registerSession({ project: project.path, requestId: requestId(), readOnly: true, reuseDraft: true })
           .finally(() => pendingDrafts.delete(project.path));
         pendingDrafts.set(project.path, pending);
       }
-      return presentRegistered(await pending, null, token, focusComposer);
+      const result = await pending;
+      // The next view can focus its editable composer immediately. This is
+      // synchronous with presentation: no user event can hit the old target.
+      if (token === intent) setDraftOpening(null);
+      return presentRegistered(result, null, token, focusComposer);
     } finally {
-      if (token === intent) setDraftWaiting(null);
+      if (token === intent) setDraftOpening(null);
     }
   }
 

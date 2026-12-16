@@ -69,6 +69,7 @@ export const S = {
   workspaceGeneration: 0,
   restoring: true,
   switching: false,
+  openingRuntimeChat: false, // explicit new-chat intent has no composer target yet
   desiredCwd: '',
   bridgeRun: null,
   bridgeState: 'starting',

@@ -228,7 +228,7 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
         throw error;
       } finally { res.off('close',disconnected); }
       return json(res,200,{ok:true});
-    } catch(e) { return json(res,409,{ok:false,code:['stale_runtime','tool_guard_initializing','invalid_request','tool_wait_cancelled','stale_workspace','workspace_revert_busy','tool_policy_denied','tool_lease_upgrade'].includes(e.code)?e.code:'tool_guard_unavailable'}); }
+    } catch(e) { return json(res,409,{ok:false,code:['stale_runtime','tool_guard_initializing','invalid_request','tool_wait_cancelled','stale_workspace','workspace_revert_busy','tool_policy_denied','tool_lease_upgrade','tool_approval_required'].includes(e.code)?e.code:'tool_guard_unavailable'}); }
   }
   function controlCall(toolCallId, toolName) {
     const b = binding;

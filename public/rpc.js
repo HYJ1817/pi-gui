@@ -693,7 +693,7 @@ export function respond(id, payload) {
 }
 
 export async function submit() {
-  if (S.submitting || S.fallbackActive) return;
+  if (S.openingRuntimeChat || S.submitting || S.fallbackActive) return;
   if (S.transportOnline === false || S.transportRecovering) return;
   /* 停止中**一律不发**。这一条是 Stop 语义的核心：停止期间发出去的消息，
    * 会在下面被 `S.streaming` 判成 steer，排进那个还没停干净的旧 run

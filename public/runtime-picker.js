@@ -44,6 +44,7 @@ export function createRuntimeModelPicker({ getState, scope, onSelect, onSelectTh
         if (isCurrent() && openedScope === capturedScope) onOpenSettings?.();
       },
       onRefresh: () => { if (current()) render(true); },
+      onRetryCatalog: () => { if (current()) onOpen(); },
     });
   }
   function open() {

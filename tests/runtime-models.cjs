@@ -186,6 +186,7 @@ const assert = require('node:assert/strict');
   } });
   await Promise.all([draftController.prepareDraft('draft-A'), draftController.prepareDraft('draft-A')]);
   ok('new draft prepares one scoped directory without Runtime reads or writes', draftRequests.length === 1 && draftWrites.length === 0 && JSON.stringify(draftRequests[0]) === JSON.stringify(draftScope('draft-A')));
+  ok('draft catalog confirmation is separate from thinking availability', draftController.get('draft-A').catalogValid === true && draftController.get('draft-A').readStatus === 'unconfirmed');
   ok('new draft default is a preference without native levels', draftController.get('draft-A').preview === true && draftController.get('draft-A').model.id === 'a' && draftController.get('draft-A').levels === null && draftController.get('draft-A').thinkingLevel === null);
   ok('manual draft model selection needs no Pi and retains no fake native authority', await draftController.setModel('draft-A', { providerId: 'fixture', modelId: 'b' }) && draftWrites.length === 0 && draftController.get('draft-A').readStatus === 'unconfirmed');
   draftController.invalidate(); const preferenceGate = {}; draftGate = preferenceGate;

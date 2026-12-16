@@ -343,6 +343,8 @@ GUI 侧的判定因此不用「原始 JSON key 是否存在」，而用 `parseMc
 | 从其他工具导入 | `server/mcp-import.js` | 只读扫描 → 服务端按 ID 重新扫描并校验 → 原子批量写入 |
 | 市场 | `server/mcp-market.js` | 内置离线目录 + 官方 Registry + 受控第三方源；安装只接收 catalogId |
 
+测试时可在服务行或详情选择「停止等待」。这只结束当前页面等待，不保证已经启动的 Pi 检查被停止。页面最多等待 35 秒，超时后显示连接状态未知并可重试；迟到结果不会覆盖已经结束的这次等待。
+
 CLI 动作都经 `server/agents/cli.js` 的 `runCli`（`shell:false` + args 数组，
 server 名严格校验），入口从 launch identity 派生（与 bridge 同一份包）。
 

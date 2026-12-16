@@ -402,6 +402,10 @@ function multiBackend({ workspace = { id: 'w1', generation: '1' }, maxPerWorkspa
       assert.equal(host.querySelector('.rp-head-actions button:last-child').disabled, true);
       assert.equal(termView.disposed, false);
     });
+    ok('unavailable terminal points to the supported desktop app, not a nonexistent settings switch', () => {
+      assert.match(host.textContent, /桌面版.*工作区/);
+      assert.doesNotMatch(host.textContent, /显式启用/);
+    });
     view.dispose();
     host.replaceChildren();
   }
@@ -1943,6 +1947,43 @@ function multiBackend({ workspace = { id: 'w1', generation: '1' }, maxPerWorkspa
       assert.match(css, /\.terminal-tab-keep\[hidden\]\{display:none\}/);
       assert.match(css, /\.terminal-surface \.term-host \.term-view\{[^}]*position:absolute/s);
     });
+  }
+
+  {
+    let visible = true, notifyVisibility;
+    const view = fakeView();
+    view.isVisible = () => visible;
+    view.onVisibility = (callback) => { notifyVisibility = callback; };
+    host.getBoundingClientRect = () => ({ width: 375 });
+    const workspace = { id: 'w-narrow', generation: '1' };
+    const list = async () => ({ ok: true, workspace, entries: [
+      { name: 'README.md', path: 'README.md', type: 'file' },
+    ] });
+    mountFilesPanel(host, view, {
+      getIdentity: () => ({ cwd: '/synthetic/narrow-files', conversationId: 'narrow-files-case', sessionId: 'narrow-files-session' }),
+      storage: { getItem: () => null, setItem() {} },
+      transport: { list, search: async () => ({ ok: true, workspace, matches: [] }) },
+    });
+    await until(() => host.querySelector('.files-entry'));
+    ok('narrow empty preview contains a keyboard-usable file tree entry and clarifies search scope', () => {
+      const action = host.querySelector('.files-browse-action');
+      const search = host.querySelector('.files-search-input');
+      assert.equal(host.querySelector('.files-sidebar').hidden, true);
+      assert.equal(action?.textContent, '打开文件树');
+      action.click();
+      assert.equal(host.querySelector('.files-sidebar').hidden, false);
+      assert.equal(window.document.activeElement, search);
+      assert.match(search.getAttribute('aria-label'), /文件名.*路径/);
+    });
+    visible = false; notifyVisibility(false);
+    visible = true; notifyVisibility(true);
+    ok('return to Files with no tabs restores the actionable empty preview', () => {
+      assert.equal(host.querySelector('.files-empty-title')?.textContent, '选择文件预览');
+      assert.equal(host.querySelector('.files-browse-action')?.textContent, '打开文件树');
+    });
+    view.dispose();
+    host.replaceChildren();
+    delete host.getBoundingClientRect;
   }
 
   {

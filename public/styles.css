@@ -487,6 +487,12 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
   border:1px solid var(--line);border-radius:var(--ui-radius-card);padding:11px 13px;margin:11px 0;
   overflow-x:auto;color:var(--t2);max-width:100%;
 }
+/* Completed chat fences get one reachable icon; it stays fixed when the code scrolls. */
+.msg-code-block{position:relative}
+.msg-body .msg-code-block>pre.code{padding-top:var(--ui-space-6)}
+.msg-body .msg-code-block>pre.code[data-lang]::before{left:13px;right:auto}
+.msg-code-block>.msg-code-copy{position:absolute;inset-block-start:3px;inset-inline-end:4px;width:28px;height:28px;min-height:28px;padding:0}
+.msg-code-copy>svg{width:15px;height:15px;pointer-events:none}
 .msg-body pre.code code{background:none;border:0;padding:0;color:inherit;font-size:12px}
 /* 语言标签：用 data-lang + ::before 而不是额外包一层 DOM，
    这样 <pre class="code"> 的结构保持不变（既有样式和测试都不用动）。 */

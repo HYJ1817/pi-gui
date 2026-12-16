@@ -58,7 +58,14 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
     const view = workspaceView();
     const open = ['settings', 'planner'].includes(view);
     if (open && previousView === 'runtime') resumeRuntime = captureRuntimeReturn();
-    if (!open) returnView = view === 'runtime' ? 'runtime' : 'chat';
+    if (!open) {
+      returnView = view === 'runtime' ? 'runtime' : 'chat';
+      if (searchInput?.value && ['settings', 'planner'].includes(previousView)) {
+        composing = false;
+        searchInput.value = '';
+        filterSettings();
+      }
+    }
     previousView = view;
     menu.hidden = !open;
     sidebar.classList.toggle('settings-mode', open);

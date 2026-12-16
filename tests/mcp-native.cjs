@@ -1289,6 +1289,13 @@ function mkNative(over = {}) {
     });
     check('transport 类型只留面子', () => assert.deepEqual(r.servers.map((s) => s.transportType), ['stdio', 'http', 'stdio']));
     check('secret 面只记有无', () => assert.deepEqual(r.servers.map((s) => s.hasSecrets), [false, true, true]));
+    check('空凭据对象不标记为含凭据', () => {
+      const empty = parseMcpServers({ mcpServers: {
+        stdio: { command: 'demo', env: {} },
+        http: { url: 'https://example.com/mcp', headers: {}, oauth: {} },
+      } });
+      assert.deepEqual(empty.servers.map(s => [s.name, s.hasSecrets]), [['stdio', false], ['http', false]]);
+    });
     check('secret 值一个字节都不进报告', () => assert.ok(!JSON.stringify(r).includes('SECRET')));
     check('toolExposure 键值保留（枚举面）', () => assert.deepEqual(r.servers[2].toolExposure, { foo: 'direct', 'del_*': 'hidden' }));
   }

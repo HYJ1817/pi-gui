@@ -246,6 +246,20 @@ async function main() {
     assert.equal(railCounts()[0], '0');
     assert.equal(picked.length, before);
   });
+  await check('未知模型目录不显示假零，只有确认空目录显示零且提供可用下一步', () => {
+    let retried = 0;
+    openModels(null, [], { catalogValid: false, onRetryCatalog: () => retried++ });
+    assert.equal(pop().querySelector('.model-pane-count').textContent, '');
+    assert.match(pop().querySelector('.model-menu-empty').textContent, /模型列表未确认/);
+    pop().querySelector('.model-menu-empty button').click();
+    assert.equal(retried, 1);
+    const search = pop().querySelector('.ui3-model-search');
+    search.value = 'query'; search.dispatchEvent(new w.Event('input', { bubbles: true }));
+    assert.equal(pop().querySelectorAll('.model-rail-count').length, 0);
+    openModels(null, [], { catalogValid: true });
+    assert.equal(pop().querySelector('.model-pane-count').textContent, '0');
+  });
+
   await check('搜索框 ArrowDown 进入匹配项，Enter 不擅自选择', () => {
     openModels(currentModel);
     const search = pop().querySelector('.ui3-model-search');

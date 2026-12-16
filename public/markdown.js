@@ -28,6 +28,8 @@ import { parseVizData } from './viz-schema.js';
 import { fileLinkFromHref, fileLinkFromInlineCode, scanPlainTextPaths, fileLinkDisplayLabel, fileLinkAriaLabel } from './file-link-model.js';
 import { fileIconHtml } from './ui/file-icons.js';
 import { preserveTextSelection } from './ui/text-selection.js';
+import { toast } from './ui/toast.js';
+import { uiText } from './ui-language.js';
 
 /* ---------- 链接安全 ---------- */
 
@@ -553,6 +555,35 @@ export function md(src, { headingIds = false, documentHeadings = false, fileLink
 // 只保存流式正文的上一次绘制。终态即使内容相同也要释放渲染副本。
 const streamingMarkdown = new WeakMap();
 
+// Keep non-chat Markdown unchanged, and never place a control in partial output.
+function installCodeCopyControls(container) {
+  for (const pre of container.querySelectorAll('pre.code:not(.viz-raw-code)')) {
+    if (pre.parentElement?.classList.contains('msg-code-block')) continue;
+    const code = pre.querySelector(':scope > code');
+    if (!code) continue;
+    const doc = container.ownerDocument;
+    const wrap = doc.createElement('div');
+    wrap.className = 'msg-code-block';
+    const button = doc.createElement('button');
+    button.type = 'button';
+    button.className = 'btn ghost icon-only msg-code-copy';
+    const label = uiText('复制代码', 'Copy code');
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    button.innerHTML = iconMarkup('copy');
+    button.onclick = async () => {
+      try {
+        await doc.defaultView.navigator.clipboard.writeText(code.textContent);
+        toast(uiText('已复制代码', 'Code copied'), 'info');
+      } catch {
+        toast(uiText('复制失败，可手动选择代码。', 'Copy failed. You can select the code manually.'), 'warn');
+      }
+    };
+    pre.before(wrap);
+    wrap.append(pre, button);
+  }
+}
+
 export function updateMessageMarkdown(container, source, { fileLinks = null, streaming = false } = {}) {
   const text = String(source ?? '');
   const cached = streamingMarkdown.get(container);
@@ -560,7 +591,10 @@ export function updateMessageMarkdown(container, source, { fileLinks = null, str
   const previous = cached && cached.cwd === fileLinks?.cwd && cached.conversationId === fileLinks?.conversationId
     && cached.nodes.length === container.childNodes.length
     && cached.nodes.every((node, i) => node === container.childNodes[i]) ? cached : null;
-  if (previous?.text === text) return;
+  if (previous?.text === text) {
+    if (!streaming) installCodeCopyControls(container);
+    return;
+  }
 
   const blocks = renderBlocks(text.split(/\r?\n/), { fileLinks });
   // 比较转义后的渲染结果。候选文件可能已升级为链接，图表可能已展开，
@@ -575,6 +609,7 @@ export function updateMessageMarkdown(container, source, { fileLinks = null, str
     while (container.childNodes.length > keep) container.lastChild.remove();
     if (keep < blocks.length) container.insertAdjacentHTML('beforeend', blocks.slice(keep).join(''));
   });
+  if (!streaming) installCodeCopyControls(container);
   if (streaming && blocks.length === container.childNodes.length) {
     streamingMarkdown.set(container, {
       text, blocks, nodes: Array.from(container.childNodes), cwd: fileLinks?.cwd, conversationId: fileLinks?.conversationId,

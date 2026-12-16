@@ -24,7 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseMcpServers } from './mcp-native.js';
 import mcpEndpoints from '../lib/mcp-endpoint-permission.cjs';
-import { argsContainSecret, isMcpReference as isReference, isMcpHeaderReference as isHeaderReference,
+import { argsContainSecret, hasMcpCredentialFields, isMcpReference as isReference, isMcpHeaderReference as isHeaderReference,
   queryLooksSensitive, settingNeedsReference, unsupportedMcpCredential, urlLooksSensitive } from './mcp-secrets.js';
 
 export { argsContainSecret, queryLooksSensitive, settingNeedsReference };
@@ -275,7 +275,7 @@ function overrideDetail(baseRaw) {
     enabled: baseRaw.enabled === undefined ? true : baseRaw.enabled,
     envKeys: isRecord(baseRaw.env) ? Object.keys(baseRaw.env) : [],
     headerKeys: isRecord(baseRaw.headers) ? Object.keys(baseRaw.headers) : [],
-    hasSecrets: Boolean(isRecord(baseRaw.env) || isRecord(baseRaw.headers) || isRecord(baseRaw.oauth) || isRecord(baseRaw.auth)),
+    hasSecrets: hasMcpCredentialFields(baseRaw),
   };
 }
 

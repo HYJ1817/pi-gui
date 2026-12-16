@@ -226,6 +226,17 @@ export function mountFilesPanel(host, view, options = {}) {
     const section = node('section', 'files-empty');
     section.append(node('h4', 'files-empty-title', title));
     if (detail) section.append(node('p', 'files-empty-text', detail));
+    if (title === '选择文件预览') {
+      const browse = node('button', 'btn files-browse-action', '打开文件树');
+      browse.type = 'button';
+      browse.setAttribute('aria-controls', geometry.sidebar.id);
+      browse.onclick = () => {
+        if (!isVisible()) return;
+        if (geometry.sidebar.hidden) geometry.treeButton.click();
+        tree?.search?.focus();
+      };
+      section.append(browse);
+    }
     preview.append(section);
   }
   function failure(tab, text, { fileChanged = false } = {}) {
@@ -682,7 +693,10 @@ export function mountFilesPanel(host, view, options = {}) {
     if (!next) {
       disposePreview();
       for (const tab of tabs) tab.needsValidation = true;
-      tabsUI.closeMenu(); geometry.hideOverlay(); preview.replaceChildren();
+      tabsUI.closeMenu(); geometry.hideOverlay();
+      // An empty/status view carries no file bytes and has no active tab to
+      // remount it on return. Keep it so switching tools cannot leave a blank panel.
+      if (activeTab()) preview.replaceChildren();
       persistNow();
     } else {
       const run = scopeEpoch;

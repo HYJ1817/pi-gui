@@ -347,7 +347,8 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
       if (!entry) return null;
       const notice = entry.platformUnsupported ? uiText('当前平台不支持安全读取项目模型偏好，请在 Windows 端查看。',
         'This platform cannot safely read project model preferences. Use Pi GUI on Windows to view them.') : entry.value.notice;
-      return { ...entry.value, notice, writeUnconfirmed: Boolean(entry.blocked), catalogValid: entry.catalogValid,
+      return { ...entry.value, notice, writeUnconfirmed: Boolean(entry.blocked),
+        catalogValid: entry.value.preview ? entry.valid : entry.catalogValid,
         models: [...entry.value.models], levels: entry.value.levels && [...entry.value.levels], availability: thinkingAvailability(entry.value) };
     },
     refresh,

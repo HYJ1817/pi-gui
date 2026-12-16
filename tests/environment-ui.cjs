@@ -483,6 +483,17 @@ function makeJob(patch = {}) {
 
   // 重新加载模块分别覆盖后端持久化和旧报告的同标签页回退。
   const { closeModal } = await import('../public/ui/modal.js');
+  await check('从设置打开用依赖检查文案，可直接关闭且不保存首启状态', () => {
+    closeModal();
+    wizard.openEnvironmentSettings();
+    assert.equal(document.getElementById('modal').hidden, false);
+    assert.equal(document.getElementById('envTitle').textContent, '环境与依赖');
+    const close = document.querySelector('[aria-label="关闭环境与依赖"]');
+    assert.ok(close);
+    close.click();
+    assert.equal(document.getElementById('modal').hidden, true);
+  });
+
   let loadCount = 0;
   async function reloadWizard(report) {
     closeModal();

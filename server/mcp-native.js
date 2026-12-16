@@ -84,6 +84,7 @@
  * `docs/pi-compatibility.md`；RPC 命令面在两个版本上逐字节相同（仍无 MCP 管理接口）。
  */
 
+import { hasMcpCredentialFields } from './mcp-secrets.js';
 import fs from 'node:fs';
 import { isSea } from '../lib/assets.js';
 import { resolveExecutable } from './process-runner.js';
@@ -561,12 +562,7 @@ export function parseMcpServers(data, { scope = null, takenNames = null, knownBa
        * 属于配置原文，进详情接口按凭据规则单独脱敏，不进摘要。 */
       argsCount: transportType === 'stdio' && Array.isArray(raw.args) ? raw.args.length : 0,
       // secret 面：只记「有没有」，值一个字节都不留。
-      hasSecrets: Boolean(
-        (raw.env && typeof raw.env === 'object') ||
-        (raw.headers && typeof raw.headers === 'object') ||
-        (raw.oauth && typeof raw.oauth === 'object') ||
-        (raw.auth && typeof raw.auth === 'object'),
-      ),
+      hasSecrets: hasMcpCredentialFields(raw),
       toolExposure,
       /* 保留字段（前端结构约定）。上游对非法 toolExposure 是**整条拒绝**，
        * 所以这里不会再出现「部分丢弃」的说明，恒为 ''。 */

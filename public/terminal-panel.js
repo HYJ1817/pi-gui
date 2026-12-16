@@ -397,7 +397,7 @@ export function mountTerminalPanel(host, view, options = {}) {
     if (disabled) {
       showEmpty('disabled', {
         title: '终端不可用',
-        hint: '终端仅在桌面版可用，或需显式启用。',
+        hint: '当前连接没有启用终端。请在 Pi-GUI 桌面版打开同一工作区，再进入终端面板。',
       });
       return;
     }

@@ -35,6 +35,7 @@ import { createSurfaceMotion } from './ui/surface-motion.js';
 import { modelIdentity, modelCapability, modelCapabilitySummary } from './model-capabilities.js';
 import { thinkingAvailability as sharedThinkingAvailability } from './thinking-availability.js';
 import { pickerProviderEnabled, pickerProvidersNotice, retryPickerProviders } from './provider-management/picker-visibility.js';
+import { uiText } from './ui-language.js';
 
 /* Thinking 档位的说明文案。这是**展示文案**不是档位清单 —— 档位一律来自 Pi 的
  * get_available_thinking_levels；这里只是给已知的名字配一句人话，配不上就不配。 */
@@ -553,6 +554,8 @@ export function renderModelPicker({
   currentLevel = null,
   preview = false,
   preparing = false,
+  catalogValid = true,
+  onRetryCatalog = null,
   readStatus = 'success',
   onSelect = () => {},
   onSelectThinking = () => {},
@@ -597,7 +600,7 @@ export function renderModelPicker({
   if (thinkingBusy && !keepDragHold) clearThinkingBusy(false);
 
   activeMenuOptions = {
-    models, current, pending, levels, currentLevel, readStatus, preview, preparing,
+    models, current, pending, levels, currentLevel, readStatus, preview, preparing, catalogValid, onRetryCatalog,
     onSelect, onSelectThinking, onClose, onOpenSettings, onRefresh,
     capabilitySummary, title, anchor: targetAnchor, isCurrent,
   };
@@ -659,7 +662,7 @@ export function renderModelPicker({
   }
 
   const railEntries = [];
-  if (query) {
+  if (query && (list.length || catalogValid)) {
     railEntries.push({ section: 'search', label: '搜索结果', count: matches.length, active: true });
     for (const provider of providerIds) {
       const count = matchGroups.get(provider)?.length || 0;
@@ -783,22 +786,26 @@ export function renderModelPicker({
 
   if (!list.length) {
     paneTitle.textContent = '模型';
-    paneCount.textContent = preparing || pending ? '' : '0';
+    paneCount.textContent = preparing || pending || !catalogValid ? '' : '0';
     if (!preparing && !pending) {
       const empty = document.createElement('div');
       empty.className = 'model-menu-empty';
       const notice = pickerProvidersNotice();
-      empty.textContent = notice?.message || '还没有可用的模型';
-      // 目录为空不等于未配置服务。这里不猜登录状态、不发网络请求，只复用现有设置入口。
-      if (notice?.retryable || (!notice && typeof onOpenSettings === 'function')) {
+      empty.textContent = notice?.message || (catalogValid ? '还没有可用的模型'
+        : uiText('模型列表未确认', 'Model list is unconfirmed'));
+      // 目录为空不等于未配置服务，未知时也不把假零当作结论。
+      const retryCatalog = !catalogValid && typeof onRetryCatalog === 'function';
+      const retry = notice?.retryable || retryCatalog;
+      if (retry || (!notice && typeof onOpenSettings === 'function')) {
         const action = document.createElement('button');
         action.type = 'button';
         action.className = 'btn tiny';
-        action.textContent = notice?.retryable ? '重试' : '管理 AI 服务';
-        markFocusable(action, notice?.retryable ? 'providers-retry' : 'providers-manage');
+        action.textContent = retry ? uiText('重试', 'Retry') : '管理 AI 服务';
+        markFocusable(action, retry ? 'providers-retry' : 'providers-manage');
         action.onclick = () => {
           if (!menuCurrent()) return;
           if (notice?.retryable) retryPickerProviders();
+          else if (retryCatalog) onRetryCatalog();
           else searchRow.querySelector('.model-menu-settings').click();
         };
         empty.append(document.createElement('br'), action);

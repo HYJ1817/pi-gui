@@ -29,8 +29,15 @@
 /* ---------- 头部 ---------- */
 
 .env-head {
+  position: relative;
   flex: 0 0 auto;
   padding: 22px 24px 0;
+}
+
+.env-settings-close {
+  position: absolute;
+  inset-block-start: 12px;
+  inset-inline-end: 12px;
 }
 
 .env-eyebrow {

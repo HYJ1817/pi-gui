@@ -30,6 +30,9 @@ import { openMcpMarket } from './mcp-market.js';
 
 /* ---------- 输入校验（与 server/mcp-config.js 的同一套判据） ---------- */
 
+// Pi's own list process is bounded to 30s. Also bound the UI's wait for an
+// HTTP response, without treating its absence as a failed connection.
+const CONNECTION_TEST_WAIT_MS = 35000;
 const SENSITIVE_NAME_RE = /(^|[_-])(token|secret|password|passwd|credential|api[-_]?key|access[-_]?key|private[-_]?key|client[-_]?secret|auth)([_-]|$)/i;
 const SENSITIVE_HEADERS = new Set([
   'authorization', 'proxy-authorization', 'cookie', 'set-cookie',
@@ -1199,9 +1202,18 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
   };
   document.addEventListener('pi-gui:capability-bridge-ready', refreshAfterRestart);
   onDispose(() => document.removeEventListener('pi-gui:capability-bridge-ready', refreshAfterRestart));
+  const clearConnectionTests = () => {
+    for (const attempt of state.tests.values()) {
+      clearTimeout(attempt.timer);
+      if (attempt.pending) attempt.controller.abort();
+    }
+    state.tests.clear();
+    state.lastTest = null;
+  };
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    clearConnectionTests();
     closeForm?.();
     toolbarPicker?.destroy();
     toolbarPicker = null;
@@ -1223,10 +1235,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
 
   async function load({ silent = false, afterTest = false, fromRefresh = null } = {}) {
     if (!afterTest && fromRefresh === null) refreshOrder++;
-    if (!afterTest) {
-      state.tests.clear();
-      state.lastTest = null;
-    }
+    if (!afterTest) clearConnectionTests();
     const my = ++loadToken;
     if (!silent) { state.loading = true; state.error = ''; render(); }
     state.runtimeError = '';
@@ -1468,7 +1477,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
       add('info', state.reloadNotice, actions);
     }
     const latest = state.lastTest;
-    if (latest && !latest.pending && latest.status.tone !== 'ok') {
+    if (latest && !latest.pending && latest.status.tone !== 'ok' && latest.status.state !== 'cancelled') {
       const locate = button('btn tiny ghost', '定位服务');
       locate.dataset.focusKey = 'locate-test';
       locate.onclick = () => {
@@ -1727,6 +1736,20 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
   const statusFor = server => state.tests.get(testKey(server))?.status
     || serverStatus(server, state.data?.runtime, context());
 
+  function stopWaiting(server, attempt, reason) {
+    const key = testKey(server);
+    if (!attempt?.pending || !isCurrentWorkspace(attempt.workspace) || state.tests.get(key) !== attempt) return;
+    clearTimeout(attempt.timer);
+    attempt.pending = false;
+    attempt.controller.abort();
+    attempt.status = reason === 'timeout'
+      ? { state: 'unknown', tone: 'warn', label: '连接状态未知', detail: '等待连接测试结果超时，可以重新测试。' }
+      : { state: 'cancelled', tone: 'dim', label: '已停止等待', detail: '连接状态未确认，可以重新测试。' };
+    const returnToTest = document.activeElement?.dataset.focusKey === `stop-waiting:${key}`;
+    render({ preserveToolbar: true, ...(returnToTest ? { advancedFocus: key } : {}) });
+    syncDetail?.();
+  }
+
   // 列表和详情共用一次操作。只保留安全的展示投影，不把请求错误或命令输出写入页面。
   async function testConnection(server) {
     const workspace = getWorkspace();
@@ -1734,15 +1757,19 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     if (disposed || state.tests.get(key)?.pending) return;
     // 点击顺序才是用户意图。先发的全局刷新不能清空后发的定向测试。
     refreshOrder++;
+    const controller = new AbortController();
     const attempt = { name: server.name, scope: server.scope, revision: revisionFor(server.scope), pending: true,
+      workspace, controller, timer: null,
       status: { state: 'testing', tone: 'run', label: '测试中', detail: '正在测试连接…' } };
     state.tests.set(key, attempt);
     state.lastTest = attempt;
     state.reloadNotice = '';
+    attempt.timer = setTimeout(() => stopWaiting(server, attempt, 'timeout'), CONNECTION_TEST_WAIT_MS);
     render({ preserveToolbar: true });
     syncDetail?.();
-    const result = await mcpConfigAction({ action: 'test', name: server.name, scope: server.scope }, workspace);
-    if (!isCurrentWorkspace(workspace) || state.tests.get(key) !== attempt) return;
+    const result = await mcpConfigAction({ action: 'test', name: server.name, scope: server.scope }, workspace, controller.signal);
+    clearTimeout(attempt.timer);
+    if (!attempt.pending || !isCurrentWorkspace(workspace) || state.tests.get(key) !== attempt) return;
     attempt.pending = false;
     attempt.status = connectionTestStatus(server, result, context());
     render({ preserveToolbar: true });
@@ -1792,6 +1819,14 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
       detail.id = `mcp-status-${server.scope}-${server.name}`;
       detail.setAttribute('role', 'status');
       meta.appendChild(detail);
+    }
+    if (status.state === 'testing') {
+      const stop = button('btn tiny ghost', '停止等待', { label: `停止等待 ${server.name} 的连接测试` });
+      const key = testKey(server);
+      const attempt = state.tests.get(key);
+      stop.dataset.focusKey = `stop-waiting:${key}`;
+      stop.onclick = () => stopWaiting(server, attempt, 'cancel');
+      meta.appendChild(stop);
     }
     body.appendChild(meta);
     row.appendChild(body);
@@ -2108,9 +2143,14 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
         test.onclick = () => {
           if (!disposedModal && isCurrentWorkspace(workspace)) void testConnection(server);
         };
+        const stop = button('btn', '停止等待');
+        stop.onclick = () => stopWaiting(server, state.tests.get(testKey(server)), 'cancel');
         syncDetail = (unavailable = false) => {
           if (!validDetail(unavailable)) return;
           const attempt = state.tests.get(testKey(server));
+          const returnToTest = !attempt?.pending && document.activeElement === stop;
+          stop.hidden = !attempt?.pending;
+          if (returnToTest) test.focus();
           const current = statusFor(server);
           test.setAttribute('aria-disabled', String(Boolean(attempt?.pending)));
           test.setAttribute('aria-busy', String(Boolean(attempt?.pending)));
@@ -2122,6 +2162,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
           status.dataset.state = current.tone === 'err' ? 'error' : current.tone;
         };
         acts.insertBefore(test, closeBtn);
+        acts.insertBefore(stop, closeBtn);
         if (server.transportType === 'http' || (detail.entry.type === 'http')) {
           const authBtn = button('btn', 'OAuth 登录 / 退出');
           authBtn.onclick = () => { close(); openAuth(server); };
