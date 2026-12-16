@@ -3552,83 +3552,17 @@ staticCheck();
   check('重建后图片显示缩略图', () => window.document.querySelectorAll('.msg.user .msg-att-chip').length === 1);
   check('缩略图 src 是 data URL', () => window.document.querySelector('.msg-att-chip img').src.startsWith('data:image/png;base64,'));
 
-  // --- markdown 块级渲染 ---
-  const md = window.md;
-  check('空行切成两个段落', () => (md('甲\n\n乙').match(/<p>/g) || []).length === 2);
-  check('段内换行保留为 br', () => md('甲\n乙').includes('<br>'));
-  check('代码块不被 br 包裹', () => md('前\n\n```\nx = 1\n```\n\n后').includes('<br><pre') === false);
-  check('代码块前后无多余空行', () => /<\/pre><br>/.test(md('前\n\n```\nx = 1\n```\n\n后')) === false);
-  check('无序列表渲染成 ul', () => md('- 甲\n- 乙') === '<ul><li>甲</li><li>乙</li></ul>');
-  check('有序列表渲染成 ol', () => md('1. 甲\n2. 乙') === '<ol><li>甲</li><li>乙</li></ol>');
-  check('列表后接段落正确收尾', () => md('- 甲\n\n乙') === '<ul><li>甲</li></ul><p>乙</p>');
-  check('标题渲染成 h4', () => md('## 小标题').includes('<h4>小标题</h4>'));
-  check('行内代码仍然生效', () => md('看 `x` 这里').includes('<code>x</code>'));
-  check('加粗仍然生效', () => md('**粗**').includes('<strong>粗</strong>'));
-  check('HTML 被转义', () => md('<img src=x>').includes('&lt;img'));
-
-  // --- markdown 安全：模型输出是不可信输入，危险内容不得变成可执行 HTML ---
-  // 这里断言的是「结构性防护」：原文先整体转义，尖括号只可能来自渲染器自身。
-  // 所以判断标准不是「某几个向量被过滤」，而是「渲染结果里不存在非白名单活标签」。
-  const noLiveTag = (html) => !/<\s*(script|img|iframe|svg|object|embed|style|link|meta|form|input|base)\b/i.test(html);
-  check('原始 script 标签被转义', () => noLiveTag(md('<script>alert(1)</script>')) && md('<script>alert(1)</script>').includes('&lt;script'));
-  check('img + onerror 不产生活标签', () => noLiveTag(md('<img src=x onerror=alert(1)>')));
-  check('iframe 被转义', () => noLiveTag(md('<iframe src="https://evil.example"></iframe>')));
-  check('svg/onload 被转义', () => noLiveTag(md('<svg onload=alert(1)></svg>')));
-  check('不生成任何 on* 事件属性', () => !/<[a-z][^>]*\son\w+\s*=/i.test(md('<a href="#" onclick="alert(1)">x</a>')));
-  check('危险 scheme 一律不产生链接', () => {
-    const payloads = [
-      '[x](javascript:alert(1))',
-      '[x](JaVaScRiPt:alert(1))',
-      '[x](vbscript:msgbox(1))',
-      '[x](data:text/html;base64,PHNjcmlwdD4=)',
-      '[x](file:///etc/passwd)',
-      '[x](blob:https://a/b)',
-    ];
-    return payloads.every((p) => md(p).includes('<a') === false);
-  });
-  check('javascript: 链接退化成可读纯文本', () => {
-    const h = md('[点我](javascript:alert(1))');
-    return !h.includes('<a') && h.includes('点我') && h.includes('javascript:');
-  });
-  check('图片不产生远程加载', () => md('![x](https://evil.example/p.png)').includes('<img') === false);
-  check('http(s) 链接正常放行且带 noopener', () => {
-    const h = md('[官网](https://example.com/a?b=1)');
-    return h.includes('href="https://example.com/a?b=1"') && h.includes('rel="noopener noreferrer"');
-  });
-  check('相对链接放行', () => md('[本地](/docs/x)').includes('href="/docs/x"'));
-  check('混合脏输入不产生活标签', () => {
-    const dirty = [
-      '<div onclick="x">a</div>',
-      '<body onload=alert(1)>',
-      '<math><mtext><table><mglyph><style><img src=x onerror=alert(1)>',
-      '<a href="javascript:alert(1)">go</a>',
-      '"><script>alert(1)</script>',
-    ];
-    // 注意：转义后的原文里 on* 仍以**字面文本**存在（无害），
-    // 所以只检测「真实标签内部」的事件属性，即 <tag ... on*= 。
-    return dirty.every((d) => noLiveTag(md(d)) && !/<[a-z][^>]*\son\w+\s*=/i.test(md(d)));
-  });
-
-  // --- markdown 新增能力 ---
-  check('表格渲染成 table', () => {
-    const h = md('| 名 | 值 |\n| --- | --- |\n| 甲 | 1 |');
-    return h.includes('<table>') && h.includes('<th>名</th>') && h.includes('<td>甲</td>');
-  });
-  check('表格对齐方式生效', () => md('| 左 | 右 |\n| :-- | --: |\n| a | b |').includes('text-align:right'));
-  check('正文里的竖线不误判成表格', () => md('a | b').includes('<table>') === false);
-  check('引用渲染成 blockquote', () => md('> 引用一行').includes('<blockquote>'));
-  check('分隔线渲染成 hr', () => md('---').includes('<hr>'));
-  check('一级标题也渲染成 h4', () => md('# 大标题').includes('<h4>大标题</h4>'));
-  check('嵌套列表塞进父 li 内', () => md('- 甲\n  - 甲一').includes('<li>甲<ul><li>甲一</li></ul></li>'));
-  check('任务列表未勾选', () => md('- [ ] 待办').includes('<span class="md-task"></span>待办'));
-  check('任务列表已勾选', () => md('- [x] 完成').includes('<span class="md-task on"></span>完成'));
-  check('删除线渲染成 del', () => md('~~旧~~').includes('<del>旧</del>'));
-  check('斜体渲染成 em', () => md('这是 *强调* 词').includes('<em>强调</em>'));
-  check('snake_case 不被当成斜体', () => md('变量 some_name_here 保持原样').includes('<em>') === false);
-  check('代码块带语言标签', () => md('```js\nlet a = 1\n```').includes('data-lang="js"'));
-  check('diff 代码块逐行着色', () => {
-    const h = md('```diff\n@@ -1 +1 @@\n-旧\n+新\n 不变\n```');
-    return h.includes('class="d-hunk"') && h.includes('class="d-del"') && h.includes('class="d-add"');
+  // Markdown syntax and input boundaries are covered in file-preview-core.cjs.
+  // Keep one check exercising the assistant message renderer in the app bundle.
+  check('助手历史正文接通 Markdown 渲染', () => {
+    const body = window.document.createElement('div');
+    const rendered = window.rebuildAssistant(body, {
+      role: 'assistant',
+      content: [{ type: 'text', text: '## 历史回复\n\n**已恢复**' }],
+    });
+    return rendered === true
+      && body.querySelector('.assistant-text h4')?.textContent === '历史回复'
+      && body.querySelector('.assistant-text p > strong')?.textContent === '已恢复';
   });
 
   // --- 发送 ---
