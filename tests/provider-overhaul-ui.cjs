@@ -478,7 +478,10 @@ test('retrying credential capability in an open draft recovers without replacing
   await new Promise(resolve => setTimeout(resolve, 15));
   const name = dom.window.document.querySelector('[aria-label="服务名称"]');
   name.value = 'Keep my draft'; name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-  assert.equal(dom.window.document.querySelector('[data-provider-api-key]').disabled, true);
+  const keyInput = dom.window.document.querySelector('[data-provider-api-key]');
+  assert.equal(keyInput.disabled, true);
+  assert.match(keyInput.placeholder, /确认当前 Pi 支持安全保存 API Key/);
+  assert.doesNotMatch(keyInput.placeholder, /更新 Pi/);
   assert.equal(dom.window.document.querySelector('.pm-refresh-models').disabled, false);
   ready = true;
   const retry = dom.window.document.querySelector('.pm-credential-retry');

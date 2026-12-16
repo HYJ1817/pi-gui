@@ -13,11 +13,7 @@ const fail = (code, credentialSaved = false) => ({ ok: false, code, credentialSa
   credentialState: credentialSaved === null ? 'credential-unconfirmed' : code === 'expired' ? 'expired' : 'none' });
 const unknown = () => ({ ok: false, present: null, type: null, builtIn: null, credentialRevision: null });
 // Fixed, reviewed public contracts only; no semver range or method-only grant.
-const CREDENTIAL_SDK_VERSIONS = new Set(['1.5.0', '1.6.0', '1.8.0']);
-// Pi 1.10.0 exposes the reviewed offline catalogue and stored-credential
-// metadata APIs. This grant is only for inspecting a configuration target.
-const supportsAction = (version, action) => CREDENTIAL_SDK_VERSIONS.has(version) ||
-  (version === '1.10.0' && action === 'inspect');
+const CREDENTIAL_SDK_VERSIONS = new Set(['1.5.0', '1.6.0', '1.8.0', '1.10.0']);
 
 function authPathAbsent(authPath) {
   const chain = [];
@@ -64,17 +60,17 @@ export function createProviderCredentialSdk({ resolvePackageDir, identityKey, au
     void stopped?.then(() => { for (const item of discoveries) item.finish(fail('aborted')); }).catch(() => {});
     return stopped;
   }
-  function ensure(action) {
+  function ensure() {
     try {
       const identity = identityKey();
       if (!identity) return false;
-      if (worker && identity === workerIdentity) return supportsAction(workerVersion, action);
+      if (worker && identity === workerIdentity) return CREDENTIAL_SDK_VERSIONS.has(workerVersion);
       void dispose();
       const directory = resolvePackageDir();
       const resolved = resolveAuthSdk(directory);
       // The public literal/storage contract is qualified independently from
       // OAuth/RPC support; the worker still proves methods and return shapes.
-      if (!supportsAction(resolved?.version, action)) return false;
+      if (!CREDENTIAL_SDK_VERSIONS.has(resolved?.version)) return false;
       const entry = fileURLToPath(resolved.entry);
       const relative = path.relative(fs.realpathSync(directory), fs.realpathSync(entry));
       if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return false;
@@ -119,7 +115,7 @@ export function createProviderCredentialSdk({ resolvePackageDir, identityKey, au
   }
   function call(action, payload, mutation = false, signal, onQuiesced) {
     if (signal?.aborted) return Promise.resolve(fail('cancelled'));
-    if (pending.size >= 32 || !ensure(action)) return Promise.resolve(fail('unsupported'));
+    if (pending.size >= 32 || !ensure()) return Promise.resolve(fail('unsupported'));
     if (mutation && (draining || [...pending.values()].some(item => item.mutation))) return Promise.resolve(fail('config_busy'));
     const id = ++sequence;
     const current = worker;
@@ -152,9 +148,9 @@ export function createProviderCredentialSdk({ resolvePackageDir, identityKey, au
   async function inspect(providerId) {
     if (!isProviderId(providerId)) return unknown();
     const pendingInspection = call('inspect', { providerId });
-    // Bind this evidence to the dispatched worker, even if the Pi entry is
-    // replaced while we wait for the reply.
-    const inspectionOnly = !CREDENTIAL_SDK_VERSIONS.has(workerVersion);
+    // Built-in model overrides qualify separately from credential writes. Bind
+    // that evidence to the dispatched SDK, not a replacement during await.
+    const inspectionOnly = workerVersion === '1.10.0';
     const result = await pendingInspection;
     if (typeof result?.ok === 'boolean' && [true,false,null].includes(result.present)) {
       return inspectionOnly ? { ...result, inspectionOnly: true } : result;
@@ -165,7 +161,7 @@ export function createProviderCredentialSdk({ resolvePackageDir, identityKey, au
   function discoverNative(inputBinding, grant, { deadline, signal, kind = 'discover', modelId }) {
     const binding = normalizeBinding(inputBinding);
     if (!enabled || !binding || !grant?.credentialAttached || signal?.aborted) return Promise.resolve(fail('invalid_target'));
-    if (pending.size >= 32 || !ensure('discover')) return Promise.resolve(fail('unsupported'));
+    if (pending.size >= 32 || !ensure()) return Promise.resolve(fail('unsupported'));
     const current = worker;
     if (grant.workerEpoch !== workerEpoch) return Promise.resolve(fail('invalid_target'));
     if ([...pending.values()].some(item => item.discovery && item.worker === current && item.revoked())) return Promise.resolve(fail('config_busy'));
@@ -199,7 +195,7 @@ export function createProviderCredentialSdk({ resolvePackageDir, identityKey, au
       confirmOAuthReplacement: options.confirmOAuthReplacement === true, retain: isOpaqueId(options.retain) ? options.retain : undefined });
   }
   async function canPersist(binding, kind, prepare = false) {
-    if (!enabled || !binding || !['set', 'clear'].includes(kind) || !ensure('persist')) return false;
+    if (!enabled || !binding || !['set', 'clear'].includes(kind) || !ensure()) return false;
     try { return await authorizeStorage({ binding, authPath: location, action: kind === 'set' ? 'persist' : 'clear', prepare }) === true; }
     catch { return false; }
   }
@@ -243,7 +239,7 @@ export function createProviderCredentialSdk({ resolvePackageDir, identityKey, au
      * The worker proves the offline memory-runtime and list shapes; it never
      * resolves credentials or writes disk. Storage authorization stays separate. */
     qualified: () => {
-      if (!ensure('probe')) return Promise.resolve(false);
+      if (!ensure()) return Promise.resolve(false);
       if (qualification) return qualification;
       const current = worker;
       const probe = call('probe', {}).then(result => worker === current && result?.sdk === true);
