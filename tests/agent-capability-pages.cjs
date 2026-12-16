@@ -992,7 +992,7 @@ function createWorld(label, entry) {
     page.close();
   });
 
-  await skillsCheck('Skills: an untrusted project marks its rows with a warning badge and one trust note above the list', async () => {
+  await skillsCheck('Skills: an untrusted project marks its rows with a warning badge and one trust disclosure beside the project picker', async () => {
     const untrusted = {
       ...SKILLS,
       trust: { ...SKILLS.trust, trusted: false, reason: 'untrusted' },
@@ -1006,8 +1006,14 @@ function createWorld(label, entry) {
     const page = mountSkills();
     await tick();
     const notes = [...page.card.querySelectorAll('.skills-notes .cfg-note')].map((node) => node.textContent);
-    assert.equal(notes.length, 1);
-    assert.match(notes[0], /当前项目未被信任/);
+    assert.ok(notes.every((copy) => !/项目未被信任/.test(copy)), 'no duplicate page-wide trust notice');
+    const trustDetails = [...page.card.querySelectorAll('.skills-project details')];
+    assert.equal(trustDetails.length, 1);
+    const [trustDetail] = trustDetails;
+    assert.equal(trustDetail.hidden, false);
+    assert.equal(trustDetail.open, false, 'explanation starts collapsed');
+    assert.match(trustDetail.querySelector('summary').textContent, /项目未信任/);
+    assert.match(trustDetail.querySelector('p').textContent, /pi 不会加载项目级技能/);
     const lint = rowOf(page.card, 'proj-lint');
     assert.deepEqual([...lint.querySelectorAll('.ds-badge')].map((node) => [node.textContent, node.className]),
       [['未加载（项目未信任）', 'ds-badge ds-badge-warning']]);

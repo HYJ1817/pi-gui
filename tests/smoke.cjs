@@ -4232,8 +4232,13 @@ staticCheck();
       const row = skillRow('broken-skill');
       return (row && /无法加载/.test(row.textContent)) || (row ? row.textContent : '没找到这条');
     });
-    check('技能页：项目未信任时在页首显式说明原因（否则用户以为配置丢了）', () =>
-      /项目未被信任/.test(skillsCard.querySelector('.skills-notes').textContent) || skillsCard.textContent.slice(0, 200));
+    check('技能页：项目未信任时在项目选择器旁提供局部原因，不重复显示页首横幅', () => {
+      const detail = skillsCard.querySelector('.skills-project details');
+      return (detail?.hidden === false && /项目未信任/.test(detail.querySelector('summary').textContent)
+        && /不会加载项目级技能/.test(detail.querySelector('p').textContent)
+        && !/项目未被信任/.test(skillsCard.querySelector('.skills-notes').textContent))
+        || skillsCard.textContent.slice(0, 200);
+    });
     check('技能页：未信任那条自己也带说明', () => {
       const row = skillRow('proj-only');
       return (row && /未加载（项目未信任）/.test(row.textContent)) || (row ? row.textContent : '没找到这条');
@@ -4356,8 +4361,16 @@ staticCheck();
     $('navSkills').click(); // 同一目标再点一次 = 新的页面实例，重新读取
     await new Promise((r) => setTimeout(r, 30));
     skillsCard = $('workSurface').querySelector('.skills-page');
-    check('技能页：pi 没应答时显示「状态未知」，并说明原因', () =>
-      /无法确认/.test(skillsCard.textContent) || skillsCard.textContent.slice(0, 200));
+    check('技能页：Pi 未应答时在刷新旁说明加载状态未知，技能行保留状态徽标', () => {
+      const actions = skillsCard.querySelector('.skills-actions-bar');
+      const status = actions.querySelector('[role="status"]');
+      const badges = [...skillsCard.querySelectorAll('.skill-row .ds-badge')];
+      return (status?.hidden === false && /Pi 未应答.*加载状态未知/.test(status.textContent)
+        && !actions.querySelector('[aria-label="刷新技能列表"]').disabled
+        && badges.some((badge) => badge.textContent === '状态未知')
+        && !/未应答|没有应答/.test(skillsCard.querySelector('.skills-notes').textContent))
+        || skillsCard.textContent.slice(0, 200);
+    });
     // 点一条看详情：这里必须写「无法确认（pi 未运行）」，
     // 把 loaded=null 显示成「否」会让用户以为 skill 坏了
     const firstItem = skillsCard.querySelector('.skill-row-main');
