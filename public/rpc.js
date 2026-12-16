@@ -122,6 +122,14 @@ function clearRecoveryHint(load) {
   }
 }
 
+function cancelClassicReconnectRead() {
+  const retired = reconnectRead;
+  reconnectRead = null;
+  retired?.abort();
+}
+
+document.addEventListener('pi-gui:classic-transport-loss', cancelClassicReconnectRead);
+
 function cancelHistoryLoad() {
   clearRecoveryHint(historyLoad);
   if (historyLoad) clearBootFrames(historyLoad);
@@ -130,8 +138,7 @@ function cancelHistoryLoad() {
   clearTimeout(historyLoad?.supplementTimer);
   historyLoad?.controller?.abort();
   historyLoad = null;
-  reconnectRead?.abort();
-  reconnectRead = null;
+  cancelClassicReconnectRead();
 }
 
 function historyReadFailed(load, error, { inlineOnly = false } = {}) {
@@ -443,7 +450,7 @@ export async function recoverClassicExecutionHistory() {
   const authority = recoveryAuthority(sessionId);
   // A reconnect snapshot has no certified aliases for already-mounted live
   // nodes. Keep them intact until normal session-history hydration.
-  if (!authority || historyLoad || reconnectRead || S.switching || classicHistoryHasLiveChanges()) return false;
+  if (S.transportOnline === false || !authority || historyLoad || reconnectRead || S.switching || classicHistoryHasLiveChanges()) return false;
   const controller = reconnectRead = new AbortController();
   const timer = setTimeout(() => controller.abort(), HISTORY_SUPPLEMENT_TIMEOUT);
   try {

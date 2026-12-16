@@ -29,6 +29,8 @@ body { margin: 16px; background: #18181b; color: #f4f4f5; font-family: sans-seri
 <script type="module">
 import { runtimeStore, observeRuntimeFrame } from '/runtime-state.js';
 import { createRuntimeConversation } from '/runtime-conversation.js';
+import { DRAFT_MAX_CHARS } from '/runtime-draft.js';
+window.__z5DraftLimit = DRAFT_MAX_CHARS;
 
 const requests = [];
 window.__requests = requests;
@@ -215,7 +217,8 @@ async function runElectron() {
     check('compositionend 后正常 Enter 发送恰好一次', reqAfter === 1 && lastPrompt === '草稿 A：并行分析任务');
 
     // 5. 跨刷新恢复验证：在 A 输入新草稿，然后 reload()
-    await win.webContents.executeJavaScript('window.__z5.setInputValue("刷新重载后恢复的草稿 A")');
+    const reloadDraft = 'abc中🌱'.repeat(5120); // exactly 50 KiB in UTF-8
+    await win.webContents.executeJavaScript(`window.__z5.setInputValue(${JSON.stringify(reloadDraft)})`);
     await sleep(450); // 防抖保存到 localStorage
     await win.webContents.executeJavaScript('window.__z5.leave()');
 
@@ -226,20 +229,21 @@ async function runElectron() {
     // 重新进入 A，验证自动恢复
     await win.webContents.executeJavaScript('window.__z5.show("conv-a")');
     const restoredA = await win.webContents.executeJavaScript('window.__z5.getInputValue()');
-    check('刷新后成功恢复会话 A 持久化草稿', restoredA === '刷新重载后恢复的草稿 A');
+    check('刷新后成功恢复会话 A 持久化草稿', restoredA === reloadDraft);
 
     // 重新进入 B，验证自动恢复
     await win.webContents.executeJavaScript('window.__z5.show("conv-b")');
     const restoredB = await win.webContents.executeJavaScript('window.__z5.getInputValue()');
     check('刷新后成功恢复会话 B 持久化草稿', restoredB === '草稿 B：次要辅助工作');
 
-    // 6. 超过 20000 字符内联提示验证与多尺寸截图
-    const huge20005 = 'X'.repeat(20005);
-    await win.webContents.executeJavaScript(`window.__z5.setInputValue(${JSON.stringify(huge20005)})`);
+    // 6. 超过持久化上限内联提示验证与多尺寸截图
+    const limit = await win.webContents.executeJavaScript('window.__z5DraftLimit');
+    const hugeDraft = 'X'.repeat(limit + 1);
+    await win.webContents.executeJavaScript(`window.__z5.setInputValue(${JSON.stringify(hugeDraft)})`);
     await sleep(100);
     const noticeVisible = await win.webContents.executeJavaScript('window.__z5.isNoticeVisible()');
     const noticeText = await win.webContents.executeJavaScript('window.__z5.getNoticeText()');
-    check('超过 20000 字符显示内联提示', noticeVisible && noticeText.includes('超过本地恢复上限'));
+    check('超过持久化上限显示内联提示', noticeVisible && noticeText.includes('超过本地恢复上限'));
 
     // 保存 1200px 截图
     win.setSize(1200, 800);

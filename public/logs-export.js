@@ -1,5 +1,5 @@
 /* 日志与诊断的导出标签。只消费已脱敏 API，不读取路径或安装/更新服务。 */
-import { reportTextDisposition } from './log-report-text.js';
+import { prepareReportTextPreview } from './log-report-text.js';
 import { fetchDiagnostics, previewLogExport, downloadLogReport } from './api.js';
 import { buildDiagnosticSummary, downloadDiagnosticJSON, renderDiagnosticDetails } from './diagnostics.js';
 import { driftSnapshot } from './schema-drift.js';
@@ -180,9 +180,14 @@ export function mountLogExport(host, { state, getStatus }) {
     else {
       previewHost.append(node('p', 'ui5-logs-inline-note', `${preview.entryCount ?? 0} 条事件 · ${preview.errorCount ?? 0} 条错误${preview.truncated ? ' · 已截断到安全上限' : ''}`));
       for (const [label, text] of [['问题描述', draft.description], ['复现步骤', draft.repro]]) {
-        const disposition = reportTextDisposition(text);
-        if (disposition === 'omitted') previewHost.append(node('p', 'ui5-logs-inline-note', `${label}：疑似包含敏感信息，导出时将整段省略。`));
-        if (disposition === 'redacted') previewHost.append(node('p', 'ui5-logs-inline-note', `${label}：导出时将对部分内容脱敏。`));
+        const result = prepareReportTextPreview(text);
+        if (result.disposition === 'omitted') previewHost.append(node('p', 'ui5-logs-inline-note', `${label}：疑似包含敏感信息，导出时将整段省略。`));
+        if (result.disposition === 'redacted') {
+          const content = node('pre', 'ui5-log-detail-json', result.text);
+          content.tabIndex = 0;
+          content.setAttribute('aria-label', `${label}（脱敏后）`);
+          previewHost.append(node('p', 'ui5-logs-inline-note', `${label}（脱敏后）：`), content);
+        }
       }
       const files = node('ul', 'ui5-logs-manifest');
       for (const name of preview.filesIncluded || []) files.append(node('li', '', name));

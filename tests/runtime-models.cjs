@@ -382,9 +382,9 @@ const assert = require('node:assert/strict');
         return { ok: true };
       } });
     try {
-      for (const variant of ['resume', 'generation', 'session', 'selection']) {
+      for (const variant of ['resume', 'ready-unbound', 'generation', 'session', 'selection']) {
         const target = 'starting-' + variant, ready = owner(target);
-        const starting = { ...intentItem(target), lifecycle: 'starting', nativeSessionId: ready.sessionId,
+        const starting = { ...intentItem(target), lifecycle: variant === 'ready-unbound' ? 'ready' : 'starting', nativeSessionId: ready.sessionId,
           owner: { ...ready, sessionId: null } };
         intentStore.seed({ backendInstance: 'backend', items: [starting] });
         scoped.get(target);
@@ -397,8 +397,8 @@ const assert = require('node:assert/strict');
         accept(frame);
         if (variant === 'selection') await scoped.setModel(target, { providerId: 'fixture', modelId: 'a' });
         const count = calls.length;
-        if (variant === 'resume') {
-          ok('send captured during resume binds to the ready native session after fresh readback',
+        if (variant === 'resume' || variant === 'ready-unbound') {
+          ok('send captured during ' + variant + ' binds to the ready native session after fresh readback',
             await intent.confirm(ready) && intent.current(ready) && calls.length === count + 3
             && calls.slice(count).every(call => call.owner.sessionId === ready.sessionId));
         } else {

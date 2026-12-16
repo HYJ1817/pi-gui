@@ -789,7 +789,11 @@ const { JSDOM } = require('jsdom');
     seed: seedRuntimeSnapshot, observe: observeRuntimeFrame, changed: refreshRuntimeViews });
   coldView = createRuntimeConversation({ host, hydrate: coldRecovery.one });
   coldView.show(coldId);
+  await tick();
+  coldItem = { ...coldItem, lifecycle: 'ready', revision: 3 };
+  observeRuntimeFrame({ type: 'runtime_state', owner: reservedColdOwner, item: coldItem });
   input().value = '显式继续冷会话'; input().dispatchEvent(new dom.window.Event('input'));
+  ok('自动恢复已收到桥就绪但 native owner 未绑定时依然接受发送意图', !btn('发送').disabled);
   btn('发送').click(); btn('发送').click(); await tick();
   ok('冷历史读取期间自动后台恢复已去重，且尚未提前提交 prompt（草稿保留）',
     coldCalls.filter(c => c.action === 'resume').length === 1
@@ -798,7 +802,7 @@ const { JSDOM } = require('jsdom');
   await tick();
   ok('冷会话双击 Send 与自动恢复去重为一次 resume 且使用原 conversationId', coldCalls.filter(c => c.action === 'resume').length === 1 && coldCalls.find(c => c.action === 'resume').conversationId === coldId);
   ok('启动收据与未绑定的 owner 不能作为 prompt 目标', !coldCalls.some(c => c.command?.type === 'prompt') && input().value === '显式继续冷会话');
-  coldItem = { ...coldItem, owner: coldOwner, lifecycle: 'ready', revision: 3 };
+  coldItem = { ...coldItem, owner: coldOwner, lifecycle: 'ready', revision: 4 };
   observeRuntimeFrame({ type: 'runtime_state', owner: coldOwner, item: coldItem }); await tick();
   const coldPrompts = coldCalls.filter(c => c.command?.type === 'prompt');
   ok('完整 native owner 就绪后才恰好提交一次原草稿', coldPrompts.length === 1 && JSON.stringify(coldPrompts[0].owner) === JSON.stringify(coldOwner) && coldPrompts[0].command.message === '显式继续冷会话');
@@ -1058,10 +1062,17 @@ const { JSDOM } = require('jsdom');
   draftView2.leave(); draftView2.show('DRAFT-A'); draftView2.draw(); await tick();
   ok('视图恢复和状态重绘不重放结果未知任务', submissions.length === 4 && input().value === '已提交结果未知不得重放');
 
-  // 4. 超限 20000 字符内联提示
+  // 4. 大稿持久化 & 超限内联提示
   const draftStorageKey = 'pi-gui.draft.v1:runtime:p-draft:ws-draft-a:epoch-1:DRAFT-A:native-draft-a';
   ok('BUG-21 Runtime：旧稿确实已持久化', JSON.parse(localStorage.getItem(draftStorageKey))?.text === input().value);
-  const hugeText = 'H'.repeat(20005);
+  const longDraft = '中文🌱'.repeat(12800);
+  input().value = longDraft;
+  input().dispatchEvent(new dom.window.Event('input'));
+  dom.window.dispatchEvent(new dom.window.Event('beforeunload'));
+  const persistedLongDraft = JSON.parse(localStorage.getItem(draftStorageKey));
+  ok('BUG-21 Runtime：刷新前按稳定身份保存 51200 UTF-16 码元的完整 Unicode 草稿',
+    persistedLongDraft?.text === longDraft);
+  const hugeText = 'H'.repeat(128 * 1024 + 1);
   input().value = hugeText;
   input().dispatchEvent(new dom.window.Event('input'));
   const noticeEl = host.querySelector('.rtc-draft-notice');
@@ -1143,10 +1154,10 @@ const { JSDOM } = require('jsdom');
   draftView2.show('UNBOUND');
   const savedKeys = () => Object.keys(localStorage).filter(k => k.startsWith('pi-gui.draft.')).sort().map(k => [k, localStorage.getItem(k)]);
   const beforeUnbound = JSON.stringify(savedKeys());
-  input().value = 'x'.repeat(51200);
+  input().value = hugeText;
   input().dispatchEvent(new dom.window.Event('input'));
   ok('BUG-21 无稳定身份的超限草稿立即警告且原文完整', !noticeEl.hidden && noticeEl.textContent.includes('超过本地恢复上限')
-    && runtimeStore.get('UNBOUND').draft === input().value && input().value.length === 51200);
+    && runtimeStore.get('UNBOUND').draft === input().value && input().value === hugeText);
   input().value = '缩短后的内存草稿';
   input().dispatchEvent(new dom.window.Event('input'));
   draftView2.leave();

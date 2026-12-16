@@ -3,7 +3,7 @@
  * 职责：
  * 1. Runtime 草稿 key 生成与后端证明的稳定 locator 身份隔离；
  * 2. 复用 public/draft.js 的纯文本原语（readDraftText, writeDraftText, removeDraft）；
- * 3. 20000 字符恢复上限守卫（超限不截断、清除旧副本、内存保留、内联提示）；
+ * 3. 本地恢复上限守卫（超限不截断、清除旧副本、内存保留、内联提示）；
  * 4. 存储不可用/配额不足时的内存降级；
  * 5. 400ms 防抖与离开/卸载时的同步 flush；
  * 6. 发送成功时的条件清理与旧 ACK 隔离。
@@ -189,7 +189,7 @@ export function sameStableLocator(a, b) {
 
 /**
  * 保存 Runtime 草稿纯文本。
- * - 超过 20000 字符：不调用 writeDraftText（不截断），清除旧持久副本，返回 exceeded 状态。
+ * - 超过 DRAFT_MAX_CHARS：不调用 writeDraftText（不截断），清除旧持久副本，返回 exceeded 状态。
  * - 正常范围纯文本：写入 localStorage。写入失败则返回 memory_only 状态。
  * - 空文本：清除持久副本。
  * - 无稳定 key：返回 unbound 状态，仅保留在内存。
@@ -210,7 +210,7 @@ export function saveRuntimeDraft(key, text) {
       status: 'exceeded',
       text: value,
       limit: DRAFT_MAX_CHARS,
-      notice: '草稿超过本地恢复上限，请复制保存完整文本',
+      notice: '草稿超过本地恢复上限，刷新前请复制完整文本。',
     };
   }
   const payload = writeDraftText(key, value);
@@ -218,7 +218,7 @@ export function saveRuntimeDraft(key, text) {
     return {
       status: 'memory_only',
       text: value,
-      notice: '草稿仅在本次窗口保留',
+      notice: '草稿仅在本次窗口保留，刷新前请复制完整文本。',
     };
   }
   return { status: 'saved', text: value };

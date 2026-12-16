@@ -356,8 +356,8 @@ const RUNTIME_NOTICE_TEXT = new Map([
   ['暂时无法读取子会话历史，请刷新记录重试。', 'Unable to read sub-session history. Refresh the record and try again.'],
   ['这条会话没有可读的历史（原生记录已失效），只能新建会话。', 'This session has no readable history because its native record expired. Create a new session.'],
   ['读取历史失败。', 'Failed to read history.'],
-  ['草稿超过本地恢复上限，请复制保存完整文本', 'Draft exceeds the local recovery limit. Copy it to keep the full text.'],
-  ['草稿仅在本次窗口保留', 'Draft is kept only in this window.'],
+  ['草稿超过本地恢复上限，刷新前请复制完整文本。', 'This draft exceeds the local recovery limit. Copy the full text before refreshing.'],
+  ['草稿仅在本次窗口保留，刷新前请复制完整文本。', 'This draft is kept only in this window. Copy the full text before refreshing.'],
   ['此会话已有任务正在执行，草稿已保留；可以切到其它会话继续。', 'This session already has a task running. The draft was kept, so you can switch to another session.'],
   ['工具写入协调未能就绪，输入已保留；请等待任务结束后，手动重启受影响会话再试。', 'Tool-write coordination is unavailable. The input was kept. Wait for the task to finish, then restart the affected session and try again.'],
   ['清理未完成。请等待清理完成后再试。', 'Cleanup is still in progress. Wait for it to finish, then try again.'],
@@ -796,9 +796,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   function updateDraftNotice() {
     // 是否超限只由当前可见的输入决定，不能依赖稳定 locator 或已翻译的提示文案。
     const message = input.value.length > DRAFT_MAX_CHARS
-      ? runtimeNoticeText('草稿超过本地恢复上限，请复制保存完整文本')
+      ? runtimeNoticeText('草稿超过本地恢复上限，刷新前请复制完整文本。')
       : input.value && isMemoryOnlyDraft(textDraftKey(store.get(id)), input.value)
-        ? runtimeNoticeText('草稿仅在本次窗口保留') : '';
+        ? runtimeNoticeText('草稿仅在本次窗口保留，刷新前请复制完整文本。') : '';
     if (draftNotice.textContent !== message) draftNotice.textContent = message;
     draftNotice.hidden = !message;
   }
@@ -3896,7 +3896,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       // Bridge readiness can arrive before Pi's native session ID is bound.
       // During automatic background restore of an opened historical session,
       // allow submitting so submitOrdinary joins the in-flight restore flight.
-      const restoringInFlight = Boolean(view.autoResumeFlight) && r?.item?.lifecycle === 'starting';
+      const restoringInFlight = Boolean(view.autoResumeFlight)
+        && (r?.item?.lifecycle === 'starting' || r?.item?.lifecycle === 'ready' && live && !r.owner.sessionId);
       const steer = steeringInput(r, view);
       send.title = steer ? uiText('追加指令', 'Add instruction') : uiText('发送消息', 'Send message');
       send.setAttribute('aria-label', send.title);

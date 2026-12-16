@@ -75,13 +75,23 @@ function schedulePaint(rec) {
   paintTimer = setTimeout(flushPaint, PAINT_MS);
 }
 
+function paintClassicTool(rec) {
+  const cut = S.transportFrozenAt;
+  const entry = rec.entry;
+  // The interrupted transport changes presentation only; do not settle the
+  // tool or overwrite its model clocks before the backend tells us what ran.
+  updateEntry(rec.node, cut === null || entry.status !== 'running' ? entry : {
+    ...entry, status: 'unknown', waiting: false, durationMs: Math.max(0, cut - entry.startedAt),
+  });
+}
+
 function flushPaint() {
   paintTimer = null;
   for (const rec of pending) {
     /* 线程被清空（换会话 / 换项目）之后 pending 里可能还留着旧条目，
      * 往已经卸掉的节点上写不会报错但也没意义，所以先确认它还活着。 */
     if (S.tools.get(rec.entry.id) !== rec) continue;
-    updateEntry(rec.node, rec.entry);
+    paintClassicTool(rec);
   }
   pending.clear();
   scrollBottom();
@@ -92,14 +102,14 @@ function flushPaint() {
 let ticker = null;
 
 function startTicker() {
-  if (ticker) return;
+  if (ticker || S.transportFrozenAt !== null) return;
   ticker = setInterval(() => {
     let anyRunning = false;
     for (const rec of S.tools.values()) {
       if (rec?.entry?.status !== 'running') continue;
       anyRunning = true;
       rec.entry.durationMs = Date.now() - rec.entry.startedAt;
-      updateEntry(rec.node, rec.entry);
+      paintClassicTool(rec);
     }
     if (!anyRunning) stopTicker();
   }, TICK_MS);
@@ -110,6 +120,17 @@ function stopTicker() {
   clearInterval(ticker);
   ticker = null;
 }
+
+document.addEventListener('pi-gui:classic-transport', () => {
+  let running = false;
+  for (const rec of S.tools.values()) {
+    if (rec.entry.status !== 'running') continue;
+    running = true;
+    paintClassicTool(rec);
+  }
+  if (S.transportFrozenAt !== null) stopTicker();
+  else if (running) startTicker();
+});
 
 /** 清空时间线的实时状态。换会话 / 换项目时由 clearThread 调用。 */
 export function resetTimeline() {
@@ -145,7 +166,9 @@ export function onToolStart(evt) {
   const node = addClassicToolEntry(S.tlGroup, entry);
   trackClassicExecutionTool(node, S.tlGroup, evt);
 
-  S.tools.set(entry.id, { entry, node });
+  const rec = { entry, node };
+  S.tools.set(entry.id, rec);
+  if (S.transportFrozenAt !== null) paintClassicTool(rec);
 
   startTicker();
   syncToolWorking();
@@ -165,7 +188,7 @@ export function onToolWait(evt) {
   const rec=S.tools.get(evt.toolCallId);
   if (!rec || rec.entry.status!=='running') return;
   rec.entry.waiting=evt.waiting===true;
-  updateEntry(rec.node,rec.entry);
+  paintClassicTool(rec);
   refreshClassicConversationFlow();
 }
 
@@ -181,7 +204,7 @@ export function onToolEnd(evt, { recovered = false } = {}) {
 
   const observedAt = evt.executionClassic?.observedAt;
   applyEnd(rec.entry, evt, Number.isFinite(observedAt) ? observedAt : Date.now());
-  updateEntry(rec.node, rec.entry);
+  paintClassicTool(rec);
 
   // 记一笔「改动了哪些文件」。只在成功时记 —— 失败的工具没真正改到磁盘，
   // 记进去会让变更列表出现幽灵条目。
@@ -206,7 +229,7 @@ export function onToolEnd(evt, { recovered = false } = {}) {
  * 注册在这里而不是 tool-model.js：模型层不碰 DOM。 */
 setEntryDirtyHandler((entry) => {
   const rec = S.tools.get(entry.id);
-  if (rec) updateEntry(rec.node, entry);
+  if (rec) paintClassicTool(rec);
 });
 
 /* Git 状态刷新完成 → 给 write / edit 补上权威的 +N −M。 */

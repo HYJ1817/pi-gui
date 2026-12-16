@@ -77,6 +77,7 @@ export const S = {
    * authoritative snapshot has been observed. */
   transportOnline: true,
   transportRecovering: false,
+  transportFrozenAt: null,
   syncPending: null,
   streaming: false,
   /* 「正在停止」是**独立于 streaming 的第三态**（P30 Stop 语义）。

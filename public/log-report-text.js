@@ -45,10 +45,11 @@ export function safeUserText(value) {
 }
 
 // Match server/logging.js (first scrub) → log-core.cjs (final omission).
-// Nothing from the form is transmitted for preview, nor echoed in its summary.
-export function reportTextDisposition(value) {
+// The preview request does not transmit the draft; only the local UI uses this result.
+export function prepareReportTextPreview(value) {
   const text = String(value ?? '');
   const safe = safeUserText(scrubShortText(text));
-  if (safe.omitted) return 'omitted';
-  return text.trim() && safe.text !== text ? 'redacted' : 'unchanged';
+  if (safe.omitted) return { disposition: 'omitted' };
+  if (text.trim() && safe.text !== text) return { disposition: 'redacted', text: safe.text };
+  return { disposition: 'unchanged' };
 }

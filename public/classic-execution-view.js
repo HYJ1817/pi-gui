@@ -37,7 +37,7 @@ export function renderClassicConversationFlow(preferences) {
   }
   const bookmark = el.stream?.clientHeight > 0
     ? captureReadingPosition(el.stream, S.thread, { pinnedThreshold: 24 }) : null;
-  nativeFlow.render(S.thread);
+  nativeFlow.render(S.thread, undefined, { frozenAt: S.transportFrozenAt });
   if (bookmark) restoreReadingPosition(el.stream, S.thread, bookmark);
 }
 
@@ -322,6 +322,13 @@ function flush() {
   renderClassicConversationFlow();
 }
 
+document.addEventListener('pi-gui:classic-transport', () => {
+  if (active && !active.settled) {
+    dirty.add(active);
+    if (pendingFrame == null) pendingFrame = requestAnimationFrame(flush);
+  }
+});
+
 function renderRound(round, turn, group, items, scope = null) {
   const details = new Map();
   for (const item of items) {
@@ -417,7 +424,7 @@ function renderRound(round, turn, group, items, scope = null) {
   for (const outcome of round.outcomes) outcome.hidden = waitingForFallback;
   round.view.update({
     turn: { ...turn, status: waitingForFallback ? 'waiting' : turn.status },
-    group, items, input: round.input, plan, progress, steers: steers.map(entry => entry.node),
+    group, items, frozenAt: round.historical ? null : S.transportFrozenAt, input: round.input, plan, progress, steers: steers.map(entry => entry.node),
     answer, outcomes: round.outcomes, details, boundaries: artifacts.map(entry => entry.node),
     workOrder: [
       ...artifacts.map(entry => ({ node: entry.node, sequence: entry.sequence, part: 1, boundary: true })),

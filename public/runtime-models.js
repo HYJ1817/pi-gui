@@ -285,7 +285,7 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
     const selection = initialEntry?.selection || 0, draftSelection = draft?.selection;
     // A resumed runtime initially owns a known history but Pi has not yet
     // confirmed its session ID. Only that exact binding may retire the entry.
-    const resuming = record?.item.lifecycle === 'starting' && initialEntry?.owner.sessionId === null
+    const resuming = ['starting', 'ready'].includes(record?.item.lifecycle) && initialEntry?.owner.sessionId === null
       && record.item.nativeSessionId && !selection && !initialEntry.intent
       ? { ...initialEntry.owner, sessionId: record.item.nativeSessionId } : null;
     let bound = initialEntry, confirmedToken = null;

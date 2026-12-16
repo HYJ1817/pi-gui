@@ -54,6 +54,7 @@ test('Classic mounts only owned history, keeps native tools, ordinals, answer an
   const { S } = await import('../public/state.js');
   const { observeClassicExecution } = await import('../public/execution-timeline-state.js');
   const { boot, onResponse, recoverClassicExecutionHistory } = await import('../public/rpc.js');
+  const { setTransportOnline } = await import('../public/shell.js');
   t.after(clearThread);
   Object.assign(S, { legacyOwner: owner, bridgeInstance: owner.runtimeId, bridgeRun: 1, bridgeState: 'ready',
     workspaceGeneration: 1, state: { sessionId } });
@@ -124,11 +125,13 @@ test('Classic mounts only owned history, keeps native tools, ordinals, answer an
 
   const requests = [];
   let resolveRead;
+  let readSignal;
   let p5Reads = 0;
   global.fetch = async (url, opts) => {
     if (url === '/api/execution-history') {
       ++p5Reads;
       assert.deepEqual(JSON.parse(opts.body), { owner, branchEpoch: 0 });
+      readSignal = opts.signal;
       return new Promise(resolve => { resolveRead = resolve; });
     }
     if (url === '/api/command') requests.push(JSON.parse(opts.body));
@@ -143,6 +146,9 @@ test('Classic mounts only owned history, keeps native tools, ordinals, answer an
   reply(messageRead, { messages });
   reply(stateRead, { sessionId });
   assert.equal(S.thread.querySelector('[data-execution-turn]'), null, 'boot waits for the paired authorized read');
+  setTransportOnline(false, false);
+  assert.equal(readSignal.aborted, false, 'transport loss does not cancel the initial scoped boot history');
+  setTransportOnline(true, false);
   resolveRead({ ok: true, json: async () => history });
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(S.thread.querySelector('[data-execution-turn]'));
@@ -158,8 +164,34 @@ test('Classic mounts only owned history, keeps native tools, ordinals, answer an
   assert.match(S.thread.textContent, /New live DOM must survive/);
 
   rebuildFromMessages(messages, sessionId);
-  const staleBranch = recoverClassicExecutionHistory();
+  const readA = recoverClassicExecutionHistory();
+  const resolveA = resolveRead;
+  const signalA = readSignal;
   assert.equal(p5Reads, currentReads + 1);
+  setTransportOnline(false, false);
+  assert.equal(signalA.aborted, true, 'a second transport cut retires the in-flight reconnect read');
+  setTransportOnline(true, true);
+  const readB = recoverClassicExecutionHistory();
+  const resolveB = resolveRead;
+  assert.equal(p5Reads, currentReads + 2, 'the same owner can start the new socket history read immediately');
+  assert.notEqual(resolveB, resolveA);
+  const staleHistory = structuredClone(history);
+  staleHistory.messages[0].content[0].text = 'RETIRED TRANSPORT A';
+  resolveA({ ok: true, json: async () => staleHistory });
+  assert.equal(await readA, false, 'a retired reply can resolve even after abort and must not render');
+  assert.doesNotMatch(S.thread.textContent, /RETIRED TRANSPORT A/);
+  assert.equal(await recoverClassicExecutionHistory(), false, 'A cleanup must not clear the live B read');
+  const newHistory = structuredClone(history);
+  newHistory.messages[0].content[0].text = 'RECOVERED TRANSPORT B';
+  resolveB({ ok: true, json: async () => newHistory });
+  assert.equal(await readB, true);
+  assert.match(S.thread.textContent, /RECOVERED TRANSPORT B/);
+  assert.equal(requests.filter(command => ['prompt', 'steer', 'follow_up', 'abort'].includes(command.type)).length, 0);
+  setTransportOnline(true, false);
+
+  rebuildFromMessages(messages, sessionId);
+  const staleBranch = recoverClassicExecutionHistory();
+  assert.equal(p5Reads, currentReads + 3);
   observeClassicExecution({ type: 'response', command: 'get_state', success: true, _seq: 2,
     legacyOwner: owner, executionClassic: { branchEpoch: 1, sessionId } });
   resolveRead({ ok: true, json: async () => history });

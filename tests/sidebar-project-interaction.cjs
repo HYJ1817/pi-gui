@@ -89,6 +89,7 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
   let holdRuntimePost = false;
   let heldRuntimePost = null;
   const runtimeItems = [];
+  let runtimeBackend = 'fixture-backend';
 
   const json = (data) => ({ ok: true, status: 200, json: async () => data });
   w.fetch = async (url, opts = {}) => {
@@ -155,7 +156,7 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
         }
         return json({ ok: true, conversationId });
       }
-      return json({ ok: true, backendInstance: 'fixture-backend', items: runtimeItems, liveCount: 0, totalCount: 0 });
+      return json({ ok: true, backendInstance: runtimeBackend, items: runtimeItems, liveCount: 0, totalCount: 0 });
     }
     if (u.pathname === '/api/command') {
       commands.push(JSON.parse(opts.body));
@@ -878,6 +879,89 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     heldRuntimePost();
     await tick(0);
     for (const animation of animations) if (!animation.cancelled) animation.onfinish?.();
+  });
+
+  await check('首发仍在准入时，新对话不能复用正在发送的项目草稿或阻塞别的项目', async () => {
+    const a = 'fixture-pending-draft-a', b = 'fixture-pending-draft-b';
+    const draft = (conversationId, cwd) => ({ conversationId, kind: 'project', projectDraft: true, provisional: true,
+      workspace: { cwd, projectId: conversationId, workspaceId: 'project-' + conversationId, workspaceEpoch: 'one' },
+      owner: null, lifecycle: 'dormant', activity: 'idle', revision: 1 });
+    const aItem = draft(a, A), bItem = draft(b, B);
+    runtimeItems.push(aItem, bItem);
+    w.seedRuntimeSnapshot({ ok: true, backendInstance: 'fixture-backend', items: runtimeItems });
+    const lease = w.beginRuntimeSubmission(a);
+    assert.ok(lease?.current());
+    registerRuntimeRows = true;
+    try {
+      const before = runtimePosts.length;
+      const waiting = () => [...d.querySelectorAll('.ui4-feedback-toast[role="status"]:not([data-leaving="true"])')]
+        .filter(node => node.textContent.includes('上一条消息提交后打开新对话'));
+      click(plusOf(A));
+      assert.equal(waiting().length, 1, 'same-project click announces waiting immediately without a dialog');
+      await tick(20);
+      assert.equal(runtimePosts.length, before, 'pending send must not race with project draft reuse');
+      click(plusOf(B));
+      assert.equal(waiting().length, 0, 'cross-project click retires the superseded notice');
+      await tick(40);
+      assert.deepEqual(runtimePosts.slice(before).map(post => post.args.project), [B]);
+      click(plusOf(A));
+      const notice = waiting()[0];
+      click(plusOf(A));
+      assert.deepEqual(waiting(), [notice], 'repeated same-project clicks keep one live announcement');
+      await tick(20);
+      assert.deepEqual(runtimePosts.slice(before).map(post => post.args.project), [B]);
+      // Keep the old conversation, but mark its draft as admitted before the
+      // renderer releases the send lease; the New Chat intent must still wait.
+      Object.assign(aItem, { projectDraft: false, provisional: false, revision: 2 });
+      w.seedRuntimeSnapshot({ ok: true, backendInstance: 'fixture-backend', items: runtimeItems });
+      await tick(20);
+      assert.equal(runtimePosts.length, before + 1);
+      lease.release();
+      await tick(40);
+      assert.deepEqual(runtimePosts.slice(before).map(post => post.args.project), [B, A]);
+      assert.equal(waiting().length, 0, 'successful registration clears feedback');
+      assert.equal(w.runtimeStore.get(a).item.projectDraft, false, 'original identity survives new registration');
+    } finally {
+      lease.release();
+      await tick(40);
+      registerRuntimeRows = false;
+      runtimeItems.splice(0);
+    }
+  });
+
+  await check('后端换代放行同项目的新对话等待，旧提交回执不再控制导航', async () => {
+    const old = 'fixture-retired-project-draft';
+    const oldItem = { conversationId: old, kind: 'project', projectDraft: true, provisional: true,
+      workspace: { cwd: A, projectId: 'fixture-old', workspaceId: 'project-old', workspaceEpoch: 'one' },
+      owner: null, lifecycle: 'dormant', activity: 'idle', revision: 1 };
+    runtimeItems.push(oldItem);
+    w.seedRuntimeSnapshot({ ok: true, backendInstance: runtimeBackend, items: runtimeItems });
+    const lease = w.beginRuntimeSubmission(old);
+    assert.ok(lease?.current());
+    registerRuntimeRows = true;
+    try {
+      const before = runtimePosts.length;
+      click(plusOf(A));
+      await tick(20);
+      assert.equal(runtimePosts.length, before, 'same backend still owns the waiting submission');
+      runtimeBackend = 'fixture-restarted-backend';
+      runtimeItems.splice(0);
+      w.seedRuntimeSnapshot({ ok: true, backendInstance: runtimeBackend, items: [] });
+      await tick(40);
+      assert.equal(runtimePosts.length, before + 1, 'epoch replacement wakes old waiter without needing the old receipt');
+      assert.equal(runtimePosts.at(-1).args.project, A);
+      assert.ok(!w.runtimeStore.get(old));
+      click(plusOf(A));
+      await tick(40);
+      assert.equal(runtimePosts.length, before + 2, 'a new click does not join the stale lease');
+      lease.release();
+      await tick(40);
+      assert.equal(runtimePosts.length, before + 2, 'late finalization does not replay registration');
+    } finally {
+      lease.release();
+      await tick(40);
+      registerRuntimeRows = false;
+    }
   });
 
   console.log(`\nSidebar project interaction: ${passed}/${passed + failed}; failed=${failed}`);
