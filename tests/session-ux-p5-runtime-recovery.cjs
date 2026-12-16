@@ -1044,3 +1044,163 @@ test('owner replacement skips the old send lock and old receipts cannot unlock o
   assert.equal(button.disabled, false);
   assert.equal(runtimeStore.get(a.conversationId).draft, '');
 });
+
+for (const mode of ['accepted', 'edited', 'edited-again', 'failure', 'owner-changed', 'same-project-sibling', 'shared-key-with-main', 'edited-before-and-after']) {
+  test('modal first prompt reconciles only the proven promoted draft: ' + mode, async t => {
+    const { a, b, view, modal, open, closeModal, type, held, tick, calls, runtimeStore, snapshot, seedRuntimeSnapshot } =
+      await sessionSurfaces(t, 'promote-' + mode);
+    const { projectRuntimeDraftKey, runtimeDraftKey, restoreRuntimeDraft, saveRuntimeDraft } = await import('../public/runtime-draft.js');
+    const project = { ...snapshot.items[0], kind: 'project', projectDraft: true, provisional: true };
+    const key = projectRuntimeDraftKey(project), native = runtimeDraftKey(locator(a)), sibling = runtimeDraftKey(locator(b));
+    snapshot.items[0] = project;
+    seedRuntimeSnapshot(snapshot);
+    saveRuntimeDraft(sibling, 'sibling draft');
+    if (mode === 'edited' || mode === 'shared-key-with-main') view.show(a.conversationId);
+    const sharedProject = mode === 'same-project-sibling' || mode === 'shared-key-with-main';
+    await open(a);
+    const textarea = modal.querySelector('.runtime-body textarea');
+    const ack = defer();
+    held.set('command:' + a.conversationId, ack);
+    type(textarea, 'first prompt');
+    modal.querySelector('.runtime-controls .primary').click();
+    await tick();
+    assert.equal(restoreRuntimeDraft(key), 'first prompt');
+    if (mode === 'edited' || mode === 'edited-before-and-after') type(textarea, 'later draft');
+    if (mode === 'edited-again') { type(textarea, 'temporary'); type(textarea, 'first prompt'); }
+    if (sharedProject) closeModal();
+    const replaced = mode === 'owner-changed';
+    const promoted = { ...project, owner: replaced ? { ...a, runtimeGeneration: 'replacement' } : a,
+      revision: 2, projectDraft: false, provisional: false };
+    snapshot.items[0] = promoted;
+    if (sharedProject) {
+      // A new provisional draft may already own the same project-level key.
+      const old = snapshot.items[1];
+      snapshot.items[1] = { ...old, kind: 'project', projectDraft: true, provisional: true,
+        owner: { ...old.owner, workspaceId: a.workspaceId }, workspace: { ...project.workspace, conversationId: b.conversationId } };
+      saveRuntimeDraft(key, 'first prompt');
+    }
+    seedRuntimeSnapshot(snapshot);
+    if (mode === 'edited' || mode === 'edited-before-and-after') {
+      assert.equal(restoreRuntimeDraft(native), 'later draft', 'reload before ACK sees the migrated draft');
+    }
+    if (mode === 'edited-before-and-after') {
+      type(textarea, 'after promotion');
+      closeModal();
+      assert.equal(restoreRuntimeDraft(native), 'after promotion', 'close flushes latest text into the new key');
+    }
+    ack.resolve(mode === 'failure' ? { ok: false, code: 'tool_guard_unavailable' } : { ok: true });
+    await tick();
+    const expected = mode === 'edited-before-and-after' ? 'after promotion' : mode === 'edited' ? 'later draft'
+      : ['failure', 'edited-again', 'owner-changed'].includes(mode) ? 'first prompt' : '';
+    assert.equal(runtimeStore.get(a.conversationId).draft, expected);
+    if (!replaced && !sharedProject) {
+      assert.equal(restoreRuntimeDraft(native), expected);
+      assert.equal(restoreRuntimeDraft(key), '');
+    } else assert.equal(restoreRuntimeDraft(key), 'first prompt');
+    assert.equal(restoreRuntimeDraft(sibling), 'sibling draft');
+    assert.equal(calls.filter(request => request.command?.type === 'prompt').length, 1);
+  });
+}
+
+for (const from of ['main', 'modal']) {
+  test('shared send blocks same-owner restart and close, without blocking peer, read, stop or recovery: ' + from, async t => {
+    const { a, b, view, host, modal, open, pick, closeModal, type, held, tick, calls, snapshot, seedRuntimeSnapshot, runtimeStore } =
+      await sessionSurfaces(t, 'lifecycle-' + from);
+    const { runtimeSessionAction } = await import('../public/api.js');
+    const { createSidebarPreviewRow } = await import('../public/sessions.js');
+    const { closeActionMenu } = await import('../public/ui/action-menu.js');
+    const button = (label, root = modal) => [...root.querySelectorAll('button')].find(x => x.textContent === label);
+    const lifecycleCalls = owner => calls.filter(r => ['restart', 'close'].includes(r.action) && r.owner?.conversationId === owner.conversationId);
+    view.show(a.conversationId);
+    const ack = defer();
+    held.set('command:' + a.conversationId, ack);
+    if (from === 'main') {
+      type(host.querySelector('.rtc-composer textarea'), 'prompt');
+      host.querySelector('.rtc-composer [aria-label="发送消息"]').click();
+      await open(a);
+    } else {
+      await open(a);
+      type(modal.querySelector('.runtime-body textarea'), 'prompt');
+      modal.querySelector('.runtime-controls .primary').click();
+    }
+    await tick();
+    assert.equal(calls.filter(r => r.command?.type === 'prompt').length, 1);
+    const originallyDisabled = ['重启', '关闭会话'].map(label => button(label).disabled);
+    for (const label of ['重启', '关闭会话']) {
+      button(label).click();
+      await tick();
+    }
+    for (const action of ['restart', 'close']) await runtimeSessionAction({ action, owner: a });
+    assert.deepEqual(lifecycleCalls(a), []);
+    assert.deepEqual(originallyDisabled, [true, true]);
+    // Fresh sidebar menus show the same guard.
+    const row = createSidebarPreviewRow({ conversationId: a.conversationId, sessionId: a.sessionId, title: 'fixture' }, () => {}, '/fixture');
+    document.body.append(row);
+    row.querySelector('.pj-sess-menu-trigger').click();
+    assert.equal(button('重启会话', document.querySelector('#actionMenu')).disabled, true);
+    assert.equal(button('关闭会话', document.querySelector('#actionMenu')).disabled, true);
+    closeActionMenu();
+    pick(b);
+    await tick();
+    assert.equal(button('重启').disabled, false);
+    button('重启').click();
+    await tick();
+    assert.equal(lifecycleCalls(b).length, 1);
+    const record = { ...snapshot.items[0], revision: 2, activity: 'running' };
+    snapshot.items[0] = record; seedRuntimeSnapshot(snapshot);
+    pick(a);
+    await tick();
+    assert.equal(button('停止').disabled, false);
+    const { createRuntimeRecovery } = await import('../public/runtime-recovery.js');
+    held.set('events:' + a.conversationId, { promise: Promise.resolve({
+      ok: true, owner: a, cursor: 0, events: [], approvals: [], item: record,
+    }) });
+    const recover = createRuntimeRecovery({ store: runtimeStore, read: runtimeSessionAction, observe: () => {} });
+    assert.equal(await recover.one(a.conversationId, a), true, 'owner recovery still authoritatively reads events');
+    assert.equal(calls.at(-1).action, 'events');
+    assert.equal(await runtimeSessionAction({ action: 'read', owner: a }).then(r => r.ok), true);
+    const stop = runtimeSessionAction({ action: 'command', owner: a, command: { type: 'abort' } });
+    await tick();
+    assert.equal(calls.at(-1).command?.type, 'abort', 'same-owner explicit Stop can dispatch');
+    assert.equal(calls.at(-1).owner.conversationId, a.conversationId);
+    ack.resolve({ ok: false, code: 'runtime_busy' });
+    await stop;
+    await tick();
+    assert.equal(button('重启').disabled, false);
+    button('关闭会话').click();
+    await tick();
+    assert.equal(lifecycleCalls(a).length, 1, 'the user can explicitly retry after acknowledgement');
+    closeModal();
+  });
+}
+
+for (const switchToSibling of [false, true]) {
+  test('same-project sibling keeps its own storage when a modal timer spans a draft promotion: ' + switchToSibling, async t => {
+    const { a, b, modal, open, pick, type, held, tick, snapshot, seedRuntimeSnapshot } = await sessionSurfaces(t, 'promotion-timer-' + switchToSibling);
+    const { projectRuntimeDraftKey, runtimeDraftKey, restoreRuntimeDraft, saveRuntimeDraft, DRAFT_SAVE_DEBOUNCE_MS } =
+      await import('../public/runtime-draft.js');
+    const project = { ...snapshot.items[0], kind: 'project', projectDraft: true, provisional: true };
+    const key = projectRuntimeDraftKey(project);
+    snapshot.items[0] = project;
+    seedRuntimeSnapshot(snapshot);
+    await open(a);
+    const field = modal.querySelector('.runtime-body textarea'), ack = defer();
+    held.set('command:' + a.conversationId, ack);
+    type(field, 'first');
+    modal.querySelector('.runtime-controls .primary').click();
+    await tick();
+    type(field, 'A next');
+    snapshot.items[0] = { ...project, projectDraft: false, provisional: false, revision: 2 };
+    const old = snapshot.items[1];
+    snapshot.items[1] = { ...old, kind: 'project', projectDraft: true, provisional: true,
+      owner: { ...old.owner, workspaceId: a.workspaceId }, workspace: { ...project.workspace, conversationId: b.conversationId } };
+    saveRuntimeDraft(key, 'B own draft');
+    seedRuntimeSnapshot(snapshot);
+    if (switchToSibling) { pick(b); await tick(); type(field, 'B next'); }
+    ack.resolve({ ok: true });
+    await tick();
+    await new Promise(resolve => setTimeout(resolve, DRAFT_SAVE_DEBOUNCE_MS + 10));
+    assert.equal(restoreRuntimeDraft(key), switchToSibling ? 'B next' : 'B own draft');
+    assert.equal(restoreRuntimeDraft(runtimeDraftKey(locator(a))), 'A next');
+  });
+}

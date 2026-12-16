@@ -9,6 +9,7 @@
 
 import { feedbackContext, toast } from './ui/toast.js';
 import { S } from './state.js';
+import { runtimeSubmissionBlocksLifecycle } from './runtime-state.js';
 import { MESSAGE_IMAGE_EXTENSIONS, MESSAGE_IMAGE_LIMIT } from './message-image-model.js';
 import { isOpaqueId, providerContractError, validateProviderRequest } from './provider-management/contract.js';
 
@@ -201,6 +202,12 @@ let observeRuntimeOperation = () => {};
 export function setRuntimeOperationObserver(fn) { observeRuntimeOperation = fn; }
 export function runtimeSessionAction(body, { signal } = {}) {
   if (signal?.aborted) return Promise.resolve({ ok: false, network: true, aborted: true });
+  // Every controller (including an already open sidebar menu or Settings
+  // confirmation) rechecks here immediately before sending. Recovery reads,
+  // resume and Stop are not lifecycle replacement.
+  if (['restart', 'close'].includes(body?.action) && runtimeSubmissionBlocksLifecycle(body.owner)) {
+    return Promise.resolve({ ok: false, code: 'runtime_submission_pending' });
+  }
   observeRuntimeOperation(body);
   return sendJSON('/api/runtime-sessions', { body, applicationScoped: true, signal });
 }

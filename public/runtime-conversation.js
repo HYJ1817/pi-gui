@@ -109,6 +109,7 @@ import {
   restoreRuntimeDraft,
   clearRuntimeDraft,
   createRuntimeDraftCoordinator, textDraftKey, onRuntimeTextChange, editRuntimeText, writeRuntimeText,
+  captureRuntimeTextDraft, textDraftPromoted,
   DRAFT_MAX_CHARS,
 } from './runtime-draft.js';
 import { isMemoryOnlyDraft } from './draft.js';
@@ -803,14 +804,19 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   }
 
   function reconcileTextDraftKey(target, view) {
-    const record = store.get(target), nextKey = textDraftKey(record);
+    const record = store.get(target), latest = captureRuntimeTextDraft(record, store.backendEpoch());
+    const previous = view.textDraftScope, nextKey = latest?.key || null;
+    view.textDraftScope = latest;
     if (view.textDraftKey === nextKey) return;
-    const projectKey = projectRuntimeDraftKey(record?.item);
-    if (projectKey && view.textDraftKey === projectKey && nextKey && !pendingProjectDraftSend(record.item)) {
-      if (target === id) draftCoordinator.flush();
+    if (textDraftPromoted(previous, latest) && !pendingProjectDraftSend(record.item)) {
+      // A newly created provisional session may already own the old shared
+      // project slot. Save the new native draft, but do not consume that slot.
+      if (target === id) draftCoordinator.cancelFor(previous.key, record);
       const text = record.draft || '';
-      const saved = saveRuntimeDraft(nextKey, text);
-      if (saved.status === 'saved' || saved.status === 'empty') clearRuntimeDraft(projectKey, text);
+      if (text && saveRuntimeDraft(nextKey, text).status === 'saved'
+        && !store.values().some(other => other !== record && textDraftKey(other) === previous.key)) {
+        clearRuntimeDraft(previous.key, text);
+      }
     }
     view.textDraftKey = nextKey;
     view.draftRestored = false;

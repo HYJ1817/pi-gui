@@ -33,6 +33,11 @@ function submissionChanged(id) {
 export function runtimeSubmissionPending(id) {
   return submissions.get(id)?.current() === true;
 }
+export function runtimeSubmissionBlocksLifecycle(owner) {
+  const id = owner?.conversationId;
+  return Boolean(id && runtimeSubmissionPending(id)
+    && ownerIdentity(runtimeStore.get(id)?.owner) === ownerIdentity(owner));
+}
 export function beginRuntimeSubmission(id) {
   const record = runtimeStore.get(id);
   if (!record || runtimeSubmissionPending(id)) return null;

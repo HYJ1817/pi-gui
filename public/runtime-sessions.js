@@ -5,7 +5,8 @@ import { launchRuntimeSession, resourceText, runtimeActionNotice,
   compactionStopPending, runtimeCompactionStatus, stopRuntimeCompaction } from './runtime-resources.js';
 import { isRuntimeCompacting } from './runtime-store.js';
 import { createRuntimeDraftCoordinator, textDraftKey, onRuntimeTextChange, editRuntimeText, writeRuntimeText,
-  clearRuntimeDraft, restoreRuntimeDraft, DRAFT_MAX_CHARS, pendingProjectDraftSend } from './runtime-draft.js';
+  clearRuntimeDraft, restoreRuntimeDraft, saveRuntimeDraft, captureRuntimeTextDraft, textDraftPromoted,
+  DRAFT_MAX_CHARS, pendingProjectDraftSend } from './runtime-draft.js';
 import { isMemoryOnlyDraft } from './draft.js';
 import { openModal } from './ui/modal.js';
 import { onUiLanguageChange, uiText } from './ui-language.js';
@@ -61,7 +62,7 @@ export function configureRuntimeSessions(options) {
 // guesses a target from the selected project. Every request captures its owner.
 export function openRuntimeSessions(project, workspace = null, options = {}) {
   let alive = true, request = 0, busy = false, keepBrowser = false, approvalKey = '', forceApprovalRebuild = false, renderedId = null, transportNotice = false;
-  let selected = null, intent = 0, offDraft = () => {}, offSubmission = () => {};
+  let selected = null, intent = 0, renderedDraft = null, offDraft = () => {}, offSubmission = () => {};
   let draftStatus = () => {};
   const drafts = createRuntimeDraftCoordinator({ onStatus: () => draftStatus() });
   const flush = () => drafts.flush();
@@ -125,25 +126,49 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       draftStatus();
     });
     window.addEventListener('beforeunload', flush);
+    const captureDraft = record => captureRuntimeTextDraft(record, store.backendEpoch());
+    const ownsProjectKey = (record, key) => !store.values().some(other => other !== record && textDraftKey(other) === key);
+    function migratePromotedDraft(record, previous, latest) {
+      if (!textDraftPromoted(previous, latest)) return false;
+      const exclusive = ownsProjectKey(record, previous.key);
+      // A timer from before promotion must not recreate the old draft.
+      // Compare its record, not just the old key a sibling may now be using.
+      drafts.cancelFor(previous.key, record);
+      if (!record.draft?.trim()) return !restoreRuntimeDraft(latest.key);
+      const saved = saveRuntimeDraft(latest.key, record.draft);
+      if (saved.status !== 'saved') return false;
+      if (exclusive) clearRuntimeDraft(previous.key, record.draft);
+      return true;
+    }
     const send = button(uiText('发送', 'Send'), async () => {
       const transport = getRuntimeTransport();
       const r = store.get(selected), text = input.value.trim();
       if (!transport.online || transport.recovering || !r?.owner || !text || busy || pendingReview(r) || r.item.activity !== 'idle' || isRuntimeCompacting(r)) return;
       const owner = { ...r.owner }, id = selected;
       const draft = input.value, draftRevision = r.draftRevision;
-      const key = textDraftKey(r), lease = beginRuntimeSubmission(id);
+      const captured = captureDraft(r), lease = beginRuntimeSubmission(id);
       if (!lease) return;
       try {
         flush();
         const result = await action({ action: 'command', owner, command: { type: 'prompt', message: text } }, null, lease);
         const current = store.get(id);
-        // Closing the modal cannot revoke an actual receipt. Only that exact
-        // owner, locator and edit revision may consume the submitted text.
-        if (result?.ok && lease.current() && transportReady(transport.epoch) && same(current?.owner, owner) && same(owner, current.owner)
-          && textDraftKey(current) === key && current.draftRevision === draftRevision && current.draft === draft) {
+        const latest = captureDraft(current);
+        if (!lease.current() || !transportReady(transport.epoch) || !same(current?.owner, owner) || !same(owner, current.owner)) return;
+        const promoted = textDraftPromoted(captured, latest), sameKey = latest.key === captured.key;
+        if (!promoted && !sameKey) return;
+        const oldKeyOwned = !captured.project || ownsProjectKey(current, captured.key);
+        // A consumed project draft can disappear or gain a native storage key
+        // before HTTP settles. Do not clear newer edits (even identical text
+        // typed again), an unconfirmed request, or a sibling's project draft.
+        if (result?.ok && current.draftRevision === draftRevision && current.draft === draft) {
+          drafts.cancelFor(captured.key, current);
+          if (promoted) drafts.cancelFor(latest.key, current);
           writeRuntimeText(current, '', drafts);
-          clearRuntimeDraft(key, draft);
+          if (oldKeyOwned) clearRuntimeDraft(captured.key, draft);
+          if (promoted) clearRuntimeDraft(latest.key, draft);
           if (alive && selected === id && input.value === draft) { input.value = ''; draftStatus(); }
+        } else if (promoted && migratePromotedDraft(current, captured, latest) && oldKeyOwned) {
+          clearRuntimeDraft(captured.key, draft);
         }
       } finally { lease.release(); }
     }); send.classList.add('primary'); controls.append(send);
@@ -296,7 +321,10 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       const compacting = isRuntimeCompacting(r);
       if (compacting && r.item.lifecycle === 'ready') state.textContent = runtimeCompactionStatus(r);
       output.textContent = r.text || uiText('等待任务', 'Waiting for a task'); tools.textContent = r.tools.map(t => `${t.name} · ${t.state}`).join(' / ');
-      if (renderedId !== selected && !r.draft && !r.draftRevision) r.draft = restoreRuntimeDraft(textDraftKey(r));
+      const latestDraft = captureDraft(r);
+      if (renderedId === selected && renderedDraft) migratePromotedDraft(r, renderedDraft, latestDraft);
+      if (renderedId !== selected && !r.draft && !r.draftRevision) r.draft = restoreRuntimeDraft(latestDraft.key);
+      renderedDraft = latestDraft;
       if (input.value !== r.draft) input.value = r.draft;
       renderedId = selected;
       input.readOnly = Boolean(pendingReview(r));
@@ -312,7 +340,8 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
         transportNotice = false;
         notice.textContent = '';
       }
-      restart.disabled = end.disabled = processes.disabled = browse.disabled = busy || !r.owner || transportBlocked;
+      processes.disabled = browse.disabled = busy || !r.owner || transportBlocked;
+      restart.disabled = end.disabled = processes.disabled || runtimeSubmissionPending(selected);
       const existingResume = controls.querySelector('[data-resume]');
       if (existingResume) existingResume.disabled = transportBlocked || busy;
       processBox.querySelectorAll('button,textarea').forEach(control => { control.disabled = transportBlocked || busy; });
