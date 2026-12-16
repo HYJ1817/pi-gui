@@ -367,6 +367,7 @@ async function isolated(run, initialTab = 'overview') {
     action(f, 'copy-json').click(); await until(() => f.clipboard.length === 2);
     assert.deepEqual(JSON.parse(f.clipboard[1]), f.diagnosticSnapshot);
     action(f, 'export-json').click(); await until(() => f.downloads.length === 1 && f.revoked.length === 1);
+    assert.match(body(f).textContent, /诊断文件已生成，已发起下载/);
     assert.equal(f.downloads[0].filename, 'pi-gui-diagnostics.json'); assert.equal(f.blobs[0].type, 'application/json;charset=utf-8');
     const text = await new Promise((resolve, reject) => { const reader = new f.w.FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = reject; reader.readAsText(f.blobs[0]); });
     assert.equal(text, f.clipboard[1]); assert.equal(f.downloads[0].href, f.revoked[0]);
@@ -431,6 +432,8 @@ async function isolated(run, initialTab = 'overview') {
     // 让 API 的失败响应恢复按钮，再验证真正成功下载（字节由 fixture 提供）。
     exported(f.failure, 503); await until(() => !button(f, '确认导出 ZIP').disabled);
     button(f, '确认导出 ZIP').click(); await until(() => f.downloads.length === 1);
+    assert.match(body(f).textContent, /故障报告已生成，已发起下载/);
+    assert.doesNotMatch(body(f).textContent, /故障报告已保存|未能生成/);
     assert.equal(f.downloads[0].filename, 'pi-gui-bugreport.zip'); assert.equal(f.count('/api/logs/export'), 2);
   }, 'export'));
 

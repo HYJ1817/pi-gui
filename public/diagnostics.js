@@ -248,12 +248,14 @@ export function downloadDiagnosticJSON(text) {
     a.download = 'pi-gui-diagnostics.json';
     a.style.display = 'none';
     document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 0);
-    toast('诊断文件已导出', 'info');
+    try { a.click(); }
+    finally {
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    }
+    return true;
   } catch {
-    toast('导出失败，请使用复制诊断 JSON', 'warn');
+    return false;
   }
 }
 

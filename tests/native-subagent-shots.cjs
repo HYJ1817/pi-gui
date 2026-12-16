@@ -180,7 +180,9 @@ async function main() {
         } else payload = setConversationStatus(binding.task, 'stopping', body.attemptId);
       } else if (route.endsWith('/query')) {
         const start = body.cursor ? Number(body.cursor.slice(1)) : 0, list = tasks(body.parent);
-        payload = queryFailure ? { ok: false, code: 'unavailable' } : { version: 1, tasks: list.slice(start, start + body.limit), cursor: start + body.limit < list.length ? 'p' + (start + body.limit) : null };
+        payload = queryFailure ? { ok: false, code: 'unavailable' } : Array.isArray(body.taskIds)
+          ? { version: 1, tasks: list.filter(task => body.taskIds.includes(task.taskId)), cursor: null }
+          : { version: 1, tasks: list.slice(start, start + body.limit), cursor: start + body.limit < list.length ? 'p' + (start + body.limit) : null };
         if (holdQuery) { heldQueries.push(() => fulfill(requestId, payload)); return; }
       } else if (route.endsWith('/cancel')) {
         if (body.parent.nativeSessionId === 'native-cleanup-visual') {

@@ -204,6 +204,15 @@ function check(name, fn) { fn(); count++; console.log('  ok  ' + name); }
   });
   check('timeout sends no answer (Pi already resolved it)', () => assert.equal(commands.length, beforeTimeout));
   check('timeout removes the card', () => assert.equal(layer().hidden, true));
+  const soon = Date.now() + 890;
+  approval.observeApprovalEvent(request({ id: 'replay-soon', timeout: 60000, approvalDeadline: soon, _replay: true, bridgeRun: 1 }), S);
+  check('replay shows remaining TTL, not the original minute', () => {
+    assert.equal(layer().hidden, false);
+    assert.match(card().textContent, /1 秒后按默认值处理/);
+    assert.doesNotMatch(card().textContent, /60 秒/);
+  });
+  approval.observeApprovalEvent({ type: 'extension_ui_expired', id: 'replay-soon', approvalDeadline: soon, bridgeRun: 1 }, S);
+  check('the original absolute expiry still owns the card', () => assert.equal(layer().hidden, true));
   const replayDeadline = Date.now() - 20;
   approval.observeApprovalEvent({ ...request({ id: 'replay-expired', timeout: 40, approvalDeadline: replayDeadline,
     _replay: true, bridgeRun: 1 }) }, S);

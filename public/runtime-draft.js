@@ -21,6 +21,36 @@ import {
 
 export { DRAFT_MAX_CHARS, DRAFT_SAVE_DEBOUNCE_MS };
 
+// The Store owns the text. A textarea is only a projection; a blur or a
+// navigation is never a new edit. Keep these notifications local to the
+// composers so typing does not redraw the sidebar or replay runtime frames.
+const textListeners = new Set();
+export function onRuntimeTextChange(listener) {
+  textListeners.add(listener);
+  return () => textListeners.delete(listener);
+}
+
+export function textDraftKey(record) {
+  const projectKey = record?.item.projectDraft === true && projectRuntimeDraftKey(record.item);
+  return projectKey || runtimeDraftKey(extractStableLocator(record?.item, record?.owner));
+}
+
+export function writeRuntimeText(record, text, source) {
+  record.draft = text;
+  record.draftRevision++;
+  for (const listener of textListeners) listener(record, source);
+}
+
+export function editRuntimeText(record, text, coordinator) {
+  writeRuntimeText(record, text, coordinator);
+  const key = textDraftKey(record);
+  if (!key) return;
+  if (text.length > DRAFT_MAX_CHARS || !text.trim()) {
+    coordinator.cancel();
+    clearRuntimeDraft(key);
+  } else coordinator.schedule(key, text);
+}
+
 export const RUNTIME_DRAFT_PREFIX = 'pi-gui.draft.v1:runtime:';
 
 /**

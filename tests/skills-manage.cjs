@@ -461,6 +461,12 @@ const tempNames = (dir) => H.listDir(dir).filter((name) => name.startsWith('.pi-
       const form = await checkOf({ kind: 'form', id: formMe.id, description: 'New: desc', body: 'Body2' });
       check('C19. 表单 → 全文：只动 description 与正文，别的键原样', form.ok === true && form.errors.length === 0 && form.content === '---\nname: form-me\ndescription: "New: desc"\nlicense: MIT\n---\n\nBody2\n', JSON.stringify(form.content));
       check('C20. 全文 → 表单：带回拆好的字段', form.form.available === true && form.form.name === 'form-me' && form.form.description === 'New: desc' && form.form.body === 'Body2\n' && form.form.extraKeys.join(',') === 'license', JSON.stringify(form.form));
+      const draftContent = '---\nname: form-me\ndescription: "draft"\nlicense: Apache-2.0\n# keep this\n---\n\nBody2  \n\n';
+      const projected = await checkOf({ kind: 'form', id: formMe.id, draftContent, description: 'Final', body: 'Body2  \n\n' });
+      check('C20a. 编辑未落盘的源码后切表单：保留未知字段、注释和未修改的正文空白',
+        projected.content === draftContent.replace('"draft"', 'Final'), JSON.stringify(projected.content));
+      const badDraft = await post(sk, '/api/skills/check', { kind: 'form', id: formMe.id, draftContent: false, description: 'Final', body: '' });
+      check('C20b. 草稿形状非法不能静默退回磁盘旧内容', outcome(badDraft) === '400:bad-request', outcome(badDraft));
       const withProject = await checkOf({ kind: 'form', id: formMe.id, description: 'Old', body: 'Body1' }, `?project=${pid}`);
       check('C21. 带不带 project 都能校验；没改动时全文与磁盘一致', withProject.ok === true && withProject.content === '---\nname: form-me\ndescription: Old\nlicense: MIT\n---\n\nBody1\n', JSON.stringify(withProject.content));
       const onReadOnly = await post(sk, '/api/skills/check', { kind: 'raw', id: readOnly.id, content: '---\ndescription: x\n---\n' });

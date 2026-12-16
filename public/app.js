@@ -304,8 +304,8 @@ const sessionSelection = createSessionSelection({
     setConversationProject(project);
     setSelectedSession(target.id);
     const locator = runtimeLocator(item);
-    if (locator && Number.isInteger(target.userIndex)) {
-      void runtimeConversation.openHistory(locator, { userIndex: target.userIndex });
+    if (target.history || (locator && Number.isInteger(target.userIndex))) {
+      void runtimeConversation.openHistory(locator, Number.isInteger(target.userIndex) ? { userIndex: target.userIndex } : null);
     } else {
       runtimeConversation.show(target.id);
     }
@@ -335,7 +335,7 @@ setRuntimeHistoryHandler((locator, match) => {
     toast('会话历史身份已变化，请重新搜索。', 'warn');
     return;
   }
-  sessionSelection.select(locator.conversationId, match?.userIndex);
+  sessionSelection.select(locator.conversationId, match?.userIndex, { history: true });
 });
 
 document.addEventListener('pi-gui:workspace-view', event => {
@@ -1689,13 +1689,14 @@ el.composerBox.addEventListener('drop', (e) => {
   if (workspaceView() === 'chat' && e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files);
 });
 
-// 粘贴图片：剪贴板里是文件才拦，纯文本照常交给 textarea
-document.addEventListener('paste', (e) => {
+// 剪贴板可能同时含文本和图片。仅当前可编辑的对话输入框拥有附件粘贴权。
+el.input.addEventListener('paste', (e) => {
+  if (e.defaultPrevented || workspaceView() !== 'chat' || el.input.disabled || el.input.readOnly
+      || el.input.closest('[hidden], [inert], [aria-hidden="true"]')) return;
   const files = filesFromDataTransfer(e.clipboardData);
-  if (!e.defaultPrevented && workspaceView() === 'chat' && files?.length) {
-    e.preventDefault();
-    handleFiles(files);
-  }
+  if (!files?.length) return;
+  e.preventDefault();
+  handleFiles(files);
 });
 
 // 顶栏
@@ -1709,7 +1710,9 @@ $('navSearch').onclick = () => toggleSessionSearch($('navSearch'));
  * 各写一份迟早会出现「从某条路回去焦点不对」。 */
 function goChat() {
   if (!$('modal').hidden) closeModal();
-  if (!sessionSelection.selected || !sessionSelection.select(sessionSelection.selected)) showChat({ focusComposer: true });
+  if (!sessionSelection.selected || !sessionSelection.select(sessionSelection.selected, null, { focusComposer: true })) {
+    showChat({ focusComposer: true });
+  }
 }
 
 /* 运行时归属的唯一解析入口：只认 gitConversationScope —— 它在进入 Classic

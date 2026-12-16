@@ -763,7 +763,9 @@ function filterRow(session) {
 
   const note = document.createElement('span');
   note.className = 'chg-filter-note';
-  note.textContent = '记录 Pi 的 write / edit 工具；终端命令产生的文件修改请在「全部」中查看。';
+  note.textContent = view.sessionOnly
+    ? uiText('此筛选仅影响列表。「全部撤销」仍作用于整个工作区。', 'The filter only affects the list. Revert all applies to the entire workspace.')
+    : '记录 Pi 的 write / edit 工具；终端命令产生的文件修改请在「全部」中查看。';
   row.appendChild(note);
 
   return row;
@@ -1985,15 +1987,23 @@ async function restoreFile(f) {
 
   if (revision !== scopeRevision) return;
   if (!r || r.network) {
-    toast('无法连接后端，撤销未执行。', 'error');
-    return;
+    return refreshAfterUnknownRestore();
   }
   if (!r.ok) {
     toast(restoreFailureText(r, '撤销失败'), 'error');
+    if (r.partial) await refreshGitNow();
     return;
   }
 
   toast(restoreDoneText(r.action), 'info');
+  await refreshGitNow();
+}
+
+// A lost write receipt does not tell us whether the server applied the
+// change. Refresh the scoped inventory only; never repeat the write.
+async function refreshAfterUnknownRestore() {
+  toast(uiText('撤销结果未知。请核对工作区改动，不要重复撤销。',
+    'Revert result unknown. Check the working tree before trying again.'), 'warn');
   await refreshGitNow();
 }
 
@@ -2078,11 +2088,12 @@ async function restoreAll() {
     if (revision !== scopeRevision) return;
 
     if (!r || r.network) {
-      toast('无法连接后端，未执行。', 'error');
+      await refreshAfterUnknownRestore();
       return;
     }
     if (!r.ok) {
       toast(restoreFailureText(r, '撤销全部失败'), 'error');
+      if (r.partial) await refreshGitNow();
       return;
     }
 
@@ -2108,6 +2119,7 @@ function planMessage({ nPlain, nStaged, nUntracked, nSkip, p }) {
   if (nSkip) lines.push(`· ${nSkip} 个文件需要手动处理（重命名 / 复制 / 冲突 / 未跟踪目录），不会被自动改动`);
 
   const body = ['将把工作区恢复成 Git 中的版本：', '', ...lines];
+  if (view.sessionOnly) body.unshift(uiText('包括「本会话编辑」筛选后隐藏的改动。', 'Includes changes hidden by the session filter.'), '');
 
   // 删除类的路径逐条列出来。数量多时截断，但**一定给出总数**。
   if (nUntracked) {

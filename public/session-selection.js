@@ -6,9 +6,9 @@ export function createSessionSelection({ lookup, register, present, failed = () 
   const pendingDrafts = new Map();
   const pendingOpens = new Map();
 
-  function show(id, userIndex = null, focusComposer = false) {
+  function show(id, userIndex = null, focusComposer = false, history = false) {
     selected = id;
-    present({ id, userIndex, ...(focusComposer ? { focusComposer: true } : {}) });
+    present({ id, userIndex, ...(history ? { history: true } : {}), ...(focusComposer ? { focusComposer: true } : {}) });
     return true;
   }
 
@@ -57,9 +57,9 @@ export function createSessionSelection({ lookup, register, present, failed = () 
       return () => token === intent;
     },
     cancelPending() { ++intent; },
-    select(id, userIndex = null) {
+    select(id, userIndex = null, { focusComposer = false, history = false } = {}) {
       ++intent;
-      return lookup(id) ? show(id, userIndex) : false;
+      return lookup(id) ? show(id, userIndex, focusComposer, history) : false;
     },
     clear() {
       ++intent;

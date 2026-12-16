@@ -19,6 +19,7 @@
  * 全程 textContent，扩展给的文案一律当不可信文本。 */
 
 import { S } from './state.js';
+import { uiText } from './ui-language.js';
 import { closeModal, confirmModal, confirmSurfaceMeta, dismissConfirm, modalSurfaceMeta, openModal } from './ui/modal.js';
 import { feedbackContext, toast } from './ui/toast.js';
 import { sendCommand } from './api.js';
@@ -322,9 +323,13 @@ if (typeof document !== 'undefined') document.addEventListener('pi-gui:workspace
 });
 
 /** 卡片上的「来源 / 一次性 / 超时」事实行。全部来自协议真实字段或模型常量。 */
-function contextNote(request) {
+function contextNote(request, deadline = request.approvalDeadline) {
   const bits = ['此请求来自经典会话，与 Runtime / Planner 视图分别归属', '一次性决定（协议没有「总是允许」）'];
-  if (request.timeout) bits.push(`Pi 会在 ${Math.round(request.timeout / 1000)} 秒后按默认值处理`);
+  const remaining = deadline == null ? request.timeout : Math.max(0, deadline - Date.now());
+  if (remaining != null) {
+    const seconds = Math.ceil(remaining / 1000);
+    bits.push(uiText('Pi 会在约 ' + seconds + ' 秒后按默认值处理', 'Pi will use the default in about ' + seconds + ' s.'));
+  }
   return bits.join(' · ');
 }
 
@@ -346,7 +351,7 @@ const KIND_LABELS = {
  *  · 不发明作用域：没有 scope 就没有「本次会话 / 这个工具」这类按钮；
  *  · 不把命令 / 路径解析成链接或高亮成「可执行代码」—— 只按纯文本
  *    换行渲染（CSS 的 overflow-wrap:anywhere 负责长串不撑破卡片）。 */
-export function approvalCardModel(request) {
+export function approvalCardModel(request, deadline = request?.approvalDeadline) {
   const kind = request?.kind || 'confirm';
   const details = [];
   if (request?.message) details.push({ label: '请求内容', text: request.message });
@@ -357,7 +362,7 @@ export function approvalCardModel(request) {
     source: '来源：Pi Extension · 经典会话',
     kindLabel: KIND_LABELS[kind] || '请求',
     details,
-    context: contextNote(request || {}),
+    context: contextNote(request || {}, deadline),
     risk: request?.risk || 'unknown',
     riskNote: '协议未提供结构化风险信息：这里不判断这次操作是否危险，请按上面的真实内容自行决定。',
     timeout: request?.timeout || null,
@@ -595,9 +600,25 @@ function show(request) {
 
   /* timeout 是 Pi 真实给的字段，且 rpc-mode.js 到点就自己用默认值 resolve ——
    * 所以这里只做「到点把卡片收掉并标记 expired」，不替 Pi 决定。 */
-  if (request.timeout) {
-    const remaining = request.approvalDeadline === null ? request.timeout : request.approvalDeadline - Date.now();
-    entry.timer = setTimeout(() => expire(requestId, 'timeout', entry), Math.max(0, remaining));
+  if (request.timeout || request.approvalDeadline) {
+    // Keep local fallback timing separate from the original wire identity.
+    entry.deadline = request.approvalDeadline ?? Date.now() + request.timeout;
+    const tick = () => {
+      if (pending.get(requestId) !== entry) return;
+      const remaining = entry.deadline - Date.now();
+      if (remaining <= 0) return expire(requestId, 'timeout', entry);
+      if (!entry.suspended && entry.surface) {
+        const confirm = entry.surface === 'confirm';
+        const meta = confirm ? confirmSurfaceMeta() : modalSurfaceMeta();
+        if (meta?.requestId === requestId) {
+          const note = document.getElementById(confirm ? 'ui4ConfirmContext' : 'ui4ApprovalContext');
+          if (note) note.textContent = contextNote(request, entry.deadline);
+        }
+      }
+      entry.timer = setTimeout(tick, remaining % 1000 || 1000);
+    };
+    tick();
+    if (entry.expired) return;
   }
 
   refreshPendingEntry();
@@ -611,7 +632,7 @@ function present(entry) {
   const presentation = ++entry.presentation;
   const request = entry.request, { requestId, kind } = request;
 
-  const model = approvalCardModel(request);
+  const model = approvalCardModel(request, entry.deadline);
 
   if (kind === 'confirm') {
     entry.surface = 'confirm';

@@ -336,13 +336,17 @@ function createWorld(label, entry) {
     }
   });
 
-  await check('the shell loads each page stylesheet once and npm test runs this suite', () => {
+  await check('the shell loads each page stylesheet once and npm test runs this suite', async () => {
     const html = fs.readFileSync(path.join(PUB, 'index.html'), 'utf8');
     for (const href of ['/skills/skills.css', '/extensions/extensions.css', '/mcp.css']) {
       assert.equal(html.split(`href="${href}"`).length - 1, 1, href);
     }
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-    assert.ok(pkg.scripts.test.includes('node tests/agent-capability-pages.cjs'), 'missing from the npm test chain');
+    const { createTestGroupPlan, testFilesForCommand } = await import('../scripts/test-group-plan.mjs');
+    const { leaves } = createTestGroupPlan({ root: ROOT, packageJson: pkg });
+    const files = leaves.flatMap(testFilesForCommand);
+    assert.equal(files.filter(file => file === 'tests/agent-capability-pages.cjs').length, 1,
+      'agent-capability-pages must run exactly once in the expanded npm test chain');
   });
 
   /* 真实画面由 shortcut-electron 量计算样式；这里守住规则本身，CI 的 npm test 也能发现它被删。 */

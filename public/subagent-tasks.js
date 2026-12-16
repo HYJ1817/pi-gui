@@ -1,5 +1,5 @@
 import { querySubagentTasks, cancelSubagentTasks } from './api.js';
-import { nativeSubagentStore, subagentParent, subagentParentKey, needsNativeTaskCleanup } from './subagent-model.js';
+import { nativeSubagentStore, subagentParent, subagentParentKey, needsNativeTaskCleanup, projectNativeTask } from './subagent-model.js';
 import { renderEntry, updateEntry, setEntryExpanded } from './tool-view.js';
 import { openSubagentHistory } from './subagent-history.js';
 import { captureReadingPosition, findScrollContainer, isScrollNavigationPending, preserveScrollAround, restoreReadingPosition } from './reading-position.js';
@@ -25,7 +25,7 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
   const more = el('button', 'btn ghost tiny native-subagent-more', '加载更多子任务'); more.type = 'button'; more.hidden = true;
   head.append(toggle, refresh); node.append(head, list, notice, more);
   const taskEntry = task => ({ id: 'native:' + task.taskId, name: 'gui_subagent_task', nativeTask: task,
-    nativeReadOnly: readOnly, nativePending: pendingCancels.has(task.taskId), nativeError: cancelErrors.get(task.taskId) || '',
+    nativeReadOnly: readOnly || snapshot?.unverified.has(task.taskId), nativePending: pendingCancels.has(task.taskId), nativeError: cancelErrors.get(task.taskId) || '',
     durationMs: Number.isFinite(task.progress?.durationMs) ? task.progress.durationMs : null });
   function draw(changed) {
     if (!alive || !parent) { node.hidden = true; node.remove(); return; }
@@ -72,37 +72,97 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
       if (row.parentNode !== list) list.append(row);
       if (entry.nativeError) setEntryExpanded(row, true);
     }
-    notice.textContent = record.error || (record.pending ? '读取子任务…' : ''); notice.hidden = !notice.textContent;
+    const unverified = record.unverified.size ? '部分已显示的子任务状态未确认，暂不可取消。请刷新重试。' : '';
+    notice.textContent = record.pending ? '读取子任务…' : [record.error, unverified].filter(Boolean).join(' ');
+    notice.hidden = !notice.textContent;
     more.hidden = !record.cursor || !record.open;
     more.setAttribute('aria-busy', String(record.pending)); more.disabled = record.pending;
     refresh.setAttribute('aria-busy', String(record.pending)); refresh.disabled = record.pending;
   }
-  async function load({ more: next = false } = {}) {
-    if (!parent) return false;
+  async function load({ more: next = false, refresh = false } = {}) {
+    if (!alive || !parent) return false;
     const target = { ...parent }, record = store.get(target);
-    if (record.pending || next && !record.cursor) return false;
-    const cursor = next ? record.cursor : null;
+    if ((record.pending && !refresh) || (next && !record.cursor)) return false;
+    // Pagination covers only the prefix the user has opened. Live events
+    // can add sparse rows beyond it; verify those separately by exact ID.
+    const limit = 25, pages = next ? 1 : Math.max(1, record.inventoryPages);
     const snapshotAfter = record.eventSequence;
-    record.pending = true; record.error = ''; store.notify(target);
-    let response;
-    try { response = await query({ parent: target, ...(cursor ? { cursor } : {}), limit: 25 }); }
-    catch { response = { ok: false }; }
-    record.pending = false;
-    if (store.peek(target) !== record) return false;
-    if (response?.ok === false || response?.version !== 1 || !Array.isArray(response.tasks)) {
-      record.error = '子任务读取失败，已显示的状态保留。请刷新重试。'; store.notify(target); return false;
+    let cursor = next ? record.cursor : null, loadedPages = 0;
+    if (!next) record.unverified = new Set(record.tasks.keys());
+    const unverified = record.unverified;
+    const seen = new Set();
+    // A reconnect supersedes a pre-disconnect read, even if it never settles.
+    const attempt = Symbol();
+    record.inventoryAttempt = attempt;
+    const ownsRead = () => store.peek(target) === record && record.inventoryAttempt === attempt;
+    function reconcile(tasks) {
+      store.merge(target, tasks, { snapshotAfter });
+      for (const value of tasks) {
+        const item = projectNativeTask(value);
+        if (!item || !unverified.has(item.taskId)) continue;
+        const latest = record.tasks.get(item.taskId);
+        if (latest?.rootJobId === item.rootJobId &&
+          (latest.revision === item.revision && latest.state === item.state
+            && latest.canCancel === item.canCancel && latest.cleanup === item.cleanup
+          || latest.revision > item.revision && record.events.get(item.taskId) > snapshotAfter)) {
+          unverified.delete(item.taskId);
+        }
+      }
     }
-    store.merge(target, response.tasks, { snapshotAfter });
-    const received = typeof response.cursor === 'string' && response.cursor ? response.cursor : null;
-    if (cursor && received === cursor) record.error = '子任务分页未推进。请刷新重试。';
-    else record.cursor = received;
-    record.loaded = true;
-    store.notify(target);
-    return true;
+    async function read(options) {
+      try { return await query({ parent: target, ...options }); }
+      catch { return { ok: false }; }
+    }
+    const valid = response => response?.ok !== false && response?.version === 1 && Array.isArray(response.tasks);
+    record.pending = true; record.error = ''; store.notify(target);
+    try {
+      for (let page = 0; page < pages; page++) {
+        if (!ownsRead() || !record.users) return false;
+        if (cursor) seen.add(cursor);
+        const response = await read({ ...(cursor ? { cursor } : {}), limit });
+        if (!ownsRead()) return false;
+        if (!valid(response)) {
+          record.error = '子任务读取失败，已显示的状态保留。请刷新重试。';
+          return false;
+        }
+        reconcile(response.tasks);
+        loadedPages++;
+        cursor = typeof response.cursor === 'string' && response.cursor ? response.cursor : null;
+        if (!cursor) break;
+        if (seen.has(cursor) || !response.tasks.length) {
+          record.error = '子任务分页未推进。请刷新重试。';
+          return false;
+        }
+      }
+      record.cursor = cursor;
+      record.inventoryPages = (next ? record.inventoryPages : 0) + loadedPages;
+      record.loaded = true;
+      if (next) return true;
+
+      // Bound extra I/O by the number of visible, unverified rows at this
+      // point, never by how many new events arrive during reconciliation.
+      const missing = [...unverified];
+      for (let i = 0; i < missing.length; i += limit) {
+        if (!ownsRead() || !record.users) return false;
+        const taskIds = missing.slice(i, i + limit);
+        const response = await read({ taskIds });
+        if (!ownsRead()) return false;
+        if (!valid(response) || response.cursor != null) return false;
+        const requested = new Set(taskIds);
+        reconcile(response.tasks.filter(item => typeof item?.taskId === 'string' && requested.has(item.taskId.toLowerCase())));
+      }
+      return unverified.size === 0;
+    } finally {
+      if (ownsRead()) {
+        record.pending = false;
+        store.notify(target);
+      }
+    }
   }
   async function cancelTask(taskId) {
-    const target = { ...parent }, targetKey = key, task = store.get(target)?.tasks.get(taskId);
-    if (!task?.canCancel || readOnly || pendingCancels.has(taskId)) return false;
+    const target = { ...parent }, targetKey = key, record = store.get(target);
+    const task = record?.tasks.get(taskId);
+    if (!task?.canCancel || readOnly || record.unverified.has(taskId) || pendingCancels.has(taskId)) return false;
     const cleanup = needsNativeTaskCleanup(task);
     pendingCancels.add(taskId); cancelErrors.delete(taskId); draw([task]);
     let response;
@@ -128,7 +188,7 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
   });
   refresh.onclick = () => void load(); more.onclick = () => void load({ more: true });
   const unsubscribe = store.subscribe((changed, tasks) => { if (changed === key) draw(tasks); });
-  return { node, refresh: ({ reconnect = false } = {}) => reconnect && deferInventory ? false : load(), draw,
+  return { node, refresh: ({ reconnect = false } = {}) => reconnect && deferInventory ? false : load({ refresh: true }), draw,
     setParent(value, options = {}) {
       const next = subagentParent(value), nextKey = subagentParentKey(next), changed = key !== nextKey;
       const modeChanged = readOnly !== (options.readOnly === true);

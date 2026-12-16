@@ -58,6 +58,9 @@ export function openBrowserSettings({ present, project: initialProject, session,
     let saving = false, accessRevision = 0, profileRevision = 0, preferenceRevision = 0;
     const feedback = text('p', '', 'browser-settings-feedback');
     feedback.setAttribute('role', 'status');
+    const sessionProject = session?.projectId || initialProject;
+    const projectNames = new Map();
+    const projectDetail = text('span', '');
     const sessionDetail = text('span', session ? '正在读取…' : '打开会话后可授权');
     const global = createSettingsToggle({ ariaLabel: '全局默认 Agent 浏览权限', disabled: true,
       onChange: value => { void setAccess('global', value); } });
@@ -98,7 +101,7 @@ export function openBrowserSettings({ present, project: initialProject, session,
       createSettingsCard({ title: 'Agent 浏览权限', children: [
         row('全局默认', global),
         row('项目', projectPicker),
-        row('项目覆盖', project),
+        row('项目覆盖', project, projectDetail),
         row('当前会话临时授权', temporary, sessionDetail),
       ] }),
       createSettingsCard({ title: 'Profile', action: create, children: [profileRows, profileStatus] }),
@@ -126,9 +129,19 @@ export function openBrowserSettings({ present, project: initialProject, session,
         value, label, disabled: value === 'on' && !connected,
       })), { disabled: saving || !sessionAccess });
       if (sessionAccess) temporary.setValue(readAccess(sessionAccess.session));
-      sessionDetail.textContent = sessionAccess?.effective ? '当前已开启'
-        : sessionAccess ? connected ? '当前已关闭' : 'Agent 尚未连接'
-          : session ? '会话当前不可用' : '打开会话后可授权';
+      const selected = projectNames.get(projectId) || '所选项目';
+      projectDetail.textContent = !projectId ? '未选择项目' : !access?.available ? selected
+        : `${selected} · ${access.project == null ? '继承全局默认' : '覆盖全局默认'}`;
+      if (!sessionAccess) {
+        sessionDetail.textContent = session ? '会话当前不可用' : '打开会话后可授权';
+        return;
+      }
+      // 配置选择器只切换上方项目覆盖。临时权限始终属于打开设置时捕获的会话。
+      const owner = projectNames.get(sessionProject) || '原会话所在项目';
+      const source = sessionAccess.session != null ? '仅本次会话，选「继承」可恢复'
+        : sessionAccess.project != null ? '继承项目设置' : '继承全局默认';
+      const effective = !connected ? 'Agent 尚未连接' : sessionAccess.effective ? '已开启' : '已关闭';
+      sessionDetail.textContent = `${owner} · ${effective} · ${source}`;
     }
     async function loadAccess() {
       const revision = ++accessRevision;
@@ -286,6 +299,7 @@ export function openBrowserSettings({ present, project: initialProject, session,
         title: entry.path || '',
         value: entry.worktreeProjectId,
       }));
+      for (const option of options) projectNames.set(option.value, option.label);
       projectPicker.setOptions(options, { value: projectId, disabled: saving });
       if (!options.some(option => option.value === projectId)) {
         projectId = options[0]?.value || projectId;

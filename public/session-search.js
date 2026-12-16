@@ -160,11 +160,42 @@ function activateResult(box, match) {
   if (isSearchResultCurrent(box._searchResult, box._searchOwner)) box._searchPick(box._searchResult, match);
 }
 
+// 用原生按钮承接焦点和 Enter/Space。标题和首条命中指向同一位置，
+// 方向键只经过一次；Tab 仍可逐个访问标题、范围按钮及每一处命中。
+function navigateSearch(event) {
+  const { key, currentTarget: from } = event;
+  const openFirst = from === inputRef && key === 'Enter' && !event.repeat;
+  if (!openFirst && key !== 'ArrowUp' && key !== 'ArrowDown') return;
+  if (event.defaultPrevented || composing || event.isComposing || event.keyCode === 229
+      || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+  const list = inputRef?.closest('.pj-search')?.nextElementSibling;
+  const hidden = '[hidden], [inert], [aria-hidden="true"]';
+  if (!list?.isConnected || list.dataset.view !== 'search' || list.closest(hidden) || inputRef.closest(hidden)) return;
+  const targets = [];
+  for (const row of list.querySelectorAll(':scope > .pj-sr')) {
+    if (!isSearchResultCurrent(row._searchResult, row._searchOwner) || row.matches(hidden)) continue;
+    const header = row.querySelector('.pj-sr-head');
+    const hits = row.querySelectorAll('.pj-sr-hit');
+    if (header && (!hits.length || header === from)) targets.push(header);
+    targets.push(...hits);
+  }
+  if (!targets.length) return;
+  const index = from === inputRef ? -1 : targets.indexOf(from);
+  if (from !== inputRef && index < 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (openFirst) { targets[0].click(); return; }
+  const next = key === 'ArrowDown' ? index + 1 : (from === inputRef ? targets.length - 1 : index - 1);
+  (targets[next] || inputRef).focus();
+}
+
 function guardResultKey(box, event) {
   if ((event.key === 'Enter' || event.key === ' ') && !isSearchResultCurrent(box._searchResult, box._searchOwner)) {
     event.preventDefault();
     event.stopPropagation();
+    return;
   }
+  navigateSearch(event);
 }
 
 /** 范围按钮的选中态由 `scope` 唯一决定；复位时同步已有 DOM，避免
@@ -275,6 +306,7 @@ export function createSearchBar() {
   input.className = 'pj-search-input';
   input.placeholder = '搜索会话…';
   input.setAttribute('aria-label', '在当前项目里搜索会话');
+  input.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown Enter');
   input.value = query;
   input.maxLength = MAX_QUERY;
   inputRef = input;
@@ -302,6 +334,7 @@ export function createSearchBar() {
     composing = false;
     updateQuery(event);
   });
+  input.addEventListener('keydown', navigateSearch);
   /* Esc 清空并回到普通列表 —— 与「弹层 Esc 关闭」同一个心气 */
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && (composing || e.isComposing || e.keyCode === 229)) {

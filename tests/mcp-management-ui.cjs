@@ -772,6 +772,8 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     assert.ok(after.textContent.includes('看起来包含凭据'));
     assert.equal(postBodies('/api/mcp/config').length, before, '非法表单不能发写请求');
     clickText(after, 'button', '取消');
+    assert.equal($('confirmLayer').hidden, false, '放弃未保存的改动前须确认');
+    confirmYes('放弃修改');
     await tick(30);
   });
 
@@ -830,6 +832,247 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     assert.equal(body.__expectedCwd, 'C:\\workspace');
     assert.equal(d.querySelector('.mcp-form-modal'), null);
     assert.ok(page().textContent.includes('配置已保存到'));
+  });
+
+  await check('切回自定义命令还原路径；慢保存期间阻止重复写入、改动与关闭，失败可恢复编辑', async () => {
+    const original = w.fetch;
+    const writes = [];
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    w.fetch = async (url, opts = {}) => {
+      if (url !== '/api/mcp/config' || opts.method !== 'POST') return original(url, opts);
+      writes.push(JSON.parse(opts.body));
+      await gate;
+      return { ok: true, status: 200, json: async () => writes.length === 1
+        ? { ok: false, error: '模拟保存失败' }
+        : { ok: true, scope: 'user', name: 'manual', revision: 'own-write', revisions: { user: 'not-this-write' } } };
+    };
+    const form = () => d.querySelector('.mcp-form-modal');
+    const set = (key, value, event = 'input') => {
+      const input = fieldTrigger(form(), key);
+      input.value = value;
+      input.dispatchEvent(new w.Event(event, { bubbles: true }));
+    };
+    try {
+      clickText(page(), 'button', '新增');
+      await tick();
+      set('name', 'manual');
+      set('command-choice', 'custom', 'change');
+      set('command-custom', 'C:/tools/fixture.exe');
+      set('command-choice', 'uvx', 'change');
+      set('command-choice', 'custom', 'change');
+      assert.equal(fieldTrigger(form(), 'command-custom').value, 'C:/tools/fixture.exe');
+      const save = fieldTrigger(form(), 'save');
+      save.click(); save.click();
+      await tick();
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0].command, 'C:/tools/fixture.exe');
+      assert.equal(form().getAttribute('aria-busy'), 'true');
+      assert.ok(fieldTrigger(form(), 'name').disabled);
+      clickText(form(), 'button', 'HTTP 端点');
+      clickText(form(), 'button', '取消');
+      $('modal').click();
+      assert.equal(fieldTrigger(form(), 'save'), save);
+      assert.equal(writes.length, 1);
+      release(); await tick();
+      assert.equal(fieldTrigger(form(), 'name').disabled, false);
+      assert.match(form().textContent, /模拟保存失败/);
+      // 模拟提交锁前排队的编辑事件在请求发出后才送达；不能关闭更新的草稿。
+      save.click();
+      set('description', 'after-click');
+      await tick();
+      assert.equal(writes.length, 2);
+      assert.equal(writes[1].description, '');
+      assert.equal(fieldTrigger(form(), 'description').value, 'after-click');
+      assert.match(form().textContent, /上一版已保存，当前修改尚未保存/);
+      $('modal').click(); await tick();
+      confirmYes('取消'); await tick();
+      assert.equal(fieldTrigger(form(), 'name').value, 'manual');
+      fieldTrigger(form(), 'save').click(); await tick();
+      assert.equal(writes.length, 3);
+      assert.equal(writes[2].description, 'after-click');
+      assert.equal(writes[2].expectedRevision, 'own-write', '仅使用本次写入返回的 revision');
+      assert.equal(writes[2].originalName, 'manual', '续存刚创建的条目，而非新建覆盖');
+      assert.equal(form(), null);
+    } finally {
+      release(); w.fetch = original;
+      if (!$('confirmLayer').hidden) confirmYes('取消');
+      if (form()) {
+        form().querySelector('.mcp-modal-head button').click();
+        if (!$('confirmLayer').hidden) confirmYes('放弃修改');
+      }
+    }
+  });
+
+  await check('编辑续存绑定成功的改名与快照；后台刷新不能替草稿跳过旧版本', async () => {
+    const original = w.fetch;
+    const writes = [];
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const form = () => d.querySelector('.mcp-form-modal');
+    const set = (key, value) => {
+      const input = fieldTrigger(form(), key);
+      input.value = value;
+      input.dispatchEvent(new w.Event('input', { bubbles: true }));
+    };
+    let externallyUpdated = false;
+    w.fetch = async (url, opts = {}) => {
+      if (url !== '/api/mcp/config') return original(url, opts);
+      if (opts.method !== 'POST') {
+        if (!externallyUpdated) return original(url, opts);
+        return { ok: true, status: 200, json: async () => ({ ok: true, revisions: { user: 'external-write' } }) };
+      }
+      const payload = JSON.parse(opts.body);
+      writes.push(payload);
+      if (writes.length === 1) {
+        await gate;
+        return { ok: true, status: 200, json: async () => ({
+          ok: true, scope: 'user', name: 'renamed-memory', renamedFrom: 'memory', revision: 'own-rename',
+        }) };
+      }
+      return { ok: false, status: 409, json: async () => ({
+        ok: false, code: 'stale-config', error: '配置在其他窗口已更新',
+      }) };
+    };
+    try {
+      d.querySelector('[data-focus-key="edit:user:memory"]').click(); await tick();
+      set('name', 'renamed-memory');
+      set('description', '提交时的描述');
+      fieldTrigger(form(), 'save').click();
+      set('name', 'renamed-again');
+      set('description', '迟到的描述');
+      release(); await tick();
+      assert.equal(writes[0].originalName, 'memory');
+      assert.equal(writes[0].name, 'renamed-memory');
+      assert.equal(writes[0].description, '提交时的描述');
+      assert.equal(fieldTrigger(form(), 'name').value, 'renamed-again');
+      assert.equal(fieldTrigger(form(), 'description').value, '迟到的描述');
+      externallyUpdated = true;
+      d.dispatchEvent(new w.Event('pi-gui:capability-bridge-ready'));
+      await tick();
+      fieldTrigger(form(), 'save').click();
+      set('description', '错误返回前再次修改');
+      await tick();
+      assert.equal(writes[1].originalName, 'renamed-memory');
+      assert.equal(writes[1].name, 'renamed-again');
+      assert.equal(writes[1].expectedRevision, 'own-rename');
+      assert.equal(writes[1].description, '迟到的描述');
+      assert.match(form().textContent, /配置在其他窗口已更新.*关闭表单并刷新/);
+      assert.equal(fieldTrigger(form(), 'description').value, '错误返回前再次修改');
+      set('name', 'renamed-memory');
+      set('description', '提交时的描述');
+      form().querySelector('.mcp-modal-head button').click(); await tick();
+      assert.equal(form(), null, '回到已保存快照后不应再提示放弃');
+      assert.equal($('confirmLayer').hidden, true);
+    } finally {
+      release(); w.fetch = original;
+      if (!$('confirmLayer').hidden) confirmYes('取消');
+      if (form()) {
+        form().querySelector('.mcp-modal-head button').click();
+        if (!$('confirmLayer').hidden) confirmYes('放弃修改');
+      }
+      d.dispatchEvent(new w.Event('pi-gui:capability-bridge-ready'));
+      await tick();
+    }
+  });
+
+  await check('迟到编辑不采纳用于其它范围或条目的保存版本', async () => {
+    const original = w.fetch;
+    const form = () => d.querySelector('.mcp-form-modal');
+    const confirmFrame = $('confirmLayer');
+    const writes = [];
+    let reply;
+    w.fetch = async (url, opts = {}) => {
+      if (url !== '/api/mcp/config' || opts.method !== 'POST') return original(url, opts);
+      writes.push(JSON.parse(opts.body));
+      return { ok: true, status: 200, json: async () => reply };
+    };
+    try {
+      for (const [scope, name, revision] of [['project', 'wrong-result', 'bad'], ['user', 'other', 'bad'], ['user', 'wrong-result', '']]) {
+        clickText(page(), 'button', '新增'); await tick();
+        const set = (field, value) => {
+          const input = fieldTrigger(form(), field);
+          input.value = value;
+          input.dispatchEvent(new w.Event('input', { bubbles: true }));
+        };
+        set('name', 'wrong-result');
+        reply = { ok: true, scope, name, revision };
+        fieldTrigger(form(), 'save').click();
+        set('description', '仍在表单内');
+        await tick();
+        assert.match(form().textContent, /无法核对上一版的保存结果/);
+        assert.equal(fieldTrigger(form(), 'description').value, '仍在表单内');
+        reply = { ok: false, code: 'stale-config', error: '配置已变化' };
+        fieldTrigger(form(), 'save').click(); await tick();
+        assert.equal(writes.at(-1).expectedRevision, 'rev-user');
+        assert.equal(writes.at(-1).originalName, undefined);
+        form().querySelector('.mcp-modal-head button').click(); await tick();
+        confirmYes('放弃修改'); await tick();
+        assert.equal(form(), null);
+      }
+    } finally {
+      w.fetch = original;
+      if (!confirmFrame.hidden) confirmYes('取消');
+      if (form()) {
+        form().querySelector('.mcp-modal-head button').click();
+        if (!confirmFrame.hidden) confirmYes('放弃修改');
+      }
+    }
+  });
+
+  await check('覆盖同名条目后仍独立确认端点，取消不写第三次；再次保存不沿用旧授权', async () => {
+    const original = w.fetch;
+    const writes = [];
+    const form = () => d.querySelector('.mcp-form-modal');
+    w.fetch = async (url, opts = {}) => {
+      if (url !== '/api/mcp/config' || opts.method !== 'POST') return original(url, opts);
+      const data = JSON.parse(opts.body);
+      writes.push(data);
+      const payload = !data.allowReplace
+        ? { ok: false, canReplace: true, code: 'name-conflict', error: 'fixture' }
+        : !data.endpointAuthorization
+          ? { ok: false, needsEndpointAuthorization: true, endpointChallenge: 'mock-' + writes.length,
+            targetSummary: { scope: 'user', name: 'fixture', url: 'http://localhost:5555/mcp' } }
+          : { ok: true, name: data.name, scope: data.scope };
+      return { ok: true, status: 200, json: async () => payload };
+    };
+    try {
+      clickText(page(), 'button', '新增');
+      await tick();
+      clickText(form(), 'button', 'HTTP 端点');
+      for (const [field, value] of [['name', 'fixture'], ['url', 'http://localhost:5555/mcp']]) {
+        const element = fieldTrigger(form(), field);
+        element.value = value;
+        element.dispatchEvent(new w.Event('input', { bubbles: true }));
+      }
+      for (const accept of [false, true]) {
+        const save = fieldTrigger(form(), 'save');
+        save.click(); await tick();
+        assert.equal(save.disabled, true);
+        confirmYes('覆盖保存'); await tick();
+        assert.equal(save.disabled, true);
+        assert.match($('confirmCard').textContent, /localhost:5555/);
+        confirmYes(accept ? '授权并保存' : '取消');
+        await tick();
+        if (!accept) {
+          assert.equal(writes.length, 2);
+          assert.equal(save.disabled, false);
+        }
+      }
+      assert.equal(form(), null);
+      assert.equal(writes.length, 5);
+      assert.deepEqual(writes[2], writes[0], '第二次保存须从未授权的草稿开始');
+      assert.equal(writes[4].allowReplace, true);
+      assert.equal(writes[4].endpointAuthorization, 'mock-4');
+      assert.ok(writes.every(row => row.expectedRevision === 'rev-user'));
+    } finally {
+      w.fetch = original;
+      if (!$('confirmLayer').hidden) confirmYes('取消');
+      if (form()) {
+        form().querySelector('.mcp-modal-head button').click();
+        if (!$('confirmLayer').hidden) confirmYes('放弃修改');
+      }
+    }
   });
 
   await check('exposure 选择器：键盘移动、Enter 选择与 Escape/Tab 归还焦点', async () => {
@@ -894,6 +1137,8 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     const refreshed = d.querySelector('.mcp-form-modal [data-field="exposure"]');
     assert.equal(refreshed.dataset.value, 'deferred', '重绘保留 draft 里的 exposure');
     clickText(d.querySelector('.mcp-form-modal'), 'button', '取消');
+    assert.equal($('confirmLayer').hidden, false, '放弃未保存的改动前须确认');
+    confirmYes('放弃修改');
     await tick(30);
     assert.equal(d.querySelector('.pi-anchored-menu'), null, '关闭表单后没有残留菜单');
   });

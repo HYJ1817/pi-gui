@@ -12,7 +12,7 @@ const item = (id, archived = false) => ({ id, sessionId: `native-${id}`, title: 
   matches: [{ type: 'user', messageId: `message-${id}`, index: 1, snippet: `中文结果 ${id}` }] });
 
 function world() {
-  const dom = new JSDOM('<!doctype html><div id="bar"></div><div id="results"></div>', {
+  const dom = new JSDOM('<!doctype html><div id="bar"><div id="results" class="pj-sess-list"></div></div>', {
     runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://fixture',
   });
   const w = dom.window, pending = [], timers = new Map(), animations = [], picks = [];
@@ -32,7 +32,7 @@ function world() {
   };
   w.eval(bundle(path.join(__dirname, '../public/session-search.js')).code);
   const results = w.document.getElementById('results');
-  w.document.getElementById('bar').append(w.createSearchBar());
+  w.document.getElementById('bar').prepend(w.createSearchBar());
   const input = w.document.querySelector('input');
   w.setSearchChangeHandler(() => w.renderSearchResults(results, { onPick: (res, match) => picks.push({ res, match }) }));
   const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
@@ -227,4 +227,47 @@ test('clear and close/reset retire all old handlers and late requests with no te
   x.w.resetSearch(); await x.respond([item('late')], previous);
   assert.equal(x.results.children.length, 0); old.click(); assert.equal(x.picks.length, 0);
   assert.equal(x.input.value, ''); assert.equal(x.w.currentScope(), 'active');
+});
+
+test('search arrows traverse matches once and Enter opens the chosen match', async t => {
+  const x = world(); t.after(() => x.dom.window.close());
+  const a = item('a'); a.matches.push({ type: 'user', messageId: 'a2', index: 2, snippet: '中文第二条' });
+  await x.ready([a, item('b')]);
+  const [first, second, last] = x.results.querySelectorAll('.pj-sr-hit');
+  const press = (key, target) => {
+    const event = new x.w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    x.w.document.activeElement.dispatchEvent(event);
+    assert.ok(event.defaultPrevented, key);
+    assert.equal(x.w.document.activeElement, target);
+  };
+  x.input.focus();
+  press('ArrowDown', first); press('ArrowDown', second); press('ArrowDown', last);
+  press('ArrowUp', second); x.keyActivate(second, 'Enter');
+  assert.deepEqual(x.picks.map(p => p.match.messageId), ['a2']);
+  press('ArrowUp', first); press('ArrowUp', x.input);
+  press('ArrowUp', last); press('ArrowDown', x.input);
+  press('Enter', x.input);
+  assert.deepEqual(x.picks.map(p => p.match.messageId), ['a2', 'message-a']);
+});
+
+test('search shortcuts ignore IME, modified keys and stale rows, skipping only invalidated hits', async t => {
+  const x = world(); t.after(() => x.dom.window.close()); await x.ready();
+  const key = (key, init = {}) => x.input.dispatchEvent(new x.w.KeyboardEvent('keydown',
+    { key, bubbles: true, cancelable: true, ...init }));
+  x.input.focus();
+  assert.ok(key('ArrowDown', { shiftKey: true })); assert.ok(key('Enter', { isComposing: true }));
+  assert.ok(key('Enter', { keyCode: 229 })); assert.ok(key('Enter', { repeat: true }));
+  x.input.dispatchEvent(new x.w.CompositionEvent('compositionstart'));
+  assert.ok(key('ArrowDown')); assert.ok(key('Enter'));
+  x.input.dispatchEvent(new x.w.CompositionEvent('compositionend'));
+  x.results.hidden = true;
+  assert.ok(key('ArrowDown')); assert.ok(key('Enter'));
+  x.results.hidden = false;
+  assert.equal(x.w.document.activeElement, x.input); assert.equal(x.picks.length, 0);
+  x.w.refreshSearch({ invalidatedId: 'a' }); await x.settle();
+  key('Enter'); assert.deepEqual(x.picks.map(p => p.res.id), ['b']);
+  x.type('新关键词'); assert.ok(key('ArrowDown')); assert.ok(key('Enter'));
+  assert.equal(x.w.document.activeElement, x.input); assert.equal(x.picks.length, 1);
+  await x.flush(); await x.respond([item('c')]); x.w.S.workspaceGeneration++;
+  assert.ok(key('ArrowDown')); assert.ok(key('Enter')); assert.equal(x.picks.length, 1);
 });

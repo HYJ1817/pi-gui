@@ -31,6 +31,8 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
   // The overview is a projection of the same destinations, never a second search index.
   let overview = null;
   const searchInput = $('settingsSearchInput');
+  let composing = false;
+  const inComposition = event => composing || event.isComposing || event.keyCode === 229;
   const returnStatus = document.createElement('p');
   returnStatus.className = 'settings-return-status'; returnStatus.setAttribute('role', 'status');
   returnStatus.hidden = true; back.after(returnStatus);
@@ -149,7 +151,7 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
       host.append(card);
       let disposed = false;
       const escape = event => {
-        if (event.key !== 'Escape' || event.defaultPrevented || !life.isCurrent()) return;
+        if (event.key !== 'Escape' || event.defaultPrevented || inComposition(event) || !life.isCurrent()) return;
         if (!$('modal').hidden || !$('confirmLayer').hidden) return;
         event.preventDefault(); event.stopPropagation(); close();
       };
@@ -198,9 +200,19 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
     if (overview) overview.empty.hidden = found || !q;
   }
   if (searchInput) {
-    searchInput.oninput = filterSettings;
+    searchInput.addEventListener('compositionstart', () => { composing = true; });
+    searchInput.addEventListener('compositionend', () => { composing = false; filterSettings(); });
+    searchInput.addEventListener('blur', () => { composing = false; });
+    searchInput.oninput = event => { if (!composing && !event?.isComposing) filterSettings(); };
     document.addEventListener('pi-gui:language-change', filterSettings);
     searchInput.addEventListener('keydown', event => {
+      if (event.defaultPrevented || inComposition(event)) return;
+      if (event.key === 'Escape' && searchInput.value && $('modal').hidden && $('confirmLayer').hidden) {
+        event.preventDefault(); event.stopPropagation();
+        searchInput.value = '';
+        filterSettings();
+        return;
+      }
       if (event.key === 'ArrowDown') {
         const visibleButtons = [...menu.querySelectorAll('button:not([disabled])')].filter(btn => {
           if (btn.hidden || btn.closest('section')?.hidden) return false;
@@ -216,12 +228,12 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
   }
   document.addEventListener('pi-gui:workspace-view', sync);
   menu.addEventListener('keydown', event => {
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || inComposition(event)) return;
     if (event.key === 'Escape' && $('modal').hidden && $('confirmLayer').hidden) {
       event.preventDefault(); event.stopPropagation();
       returnToWorkspace(); trigger.focus();
     }
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    if (event.target === searchInput || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
     const visibleButtons = [...menu.querySelectorAll('button:not([disabled])')].filter(btn => {
       if (btn.hidden || btn.closest('section')?.hidden) return false;

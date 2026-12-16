@@ -234,6 +234,7 @@ function makeJob(patch = {}) {
   let currentReport = missingReport();
   let verifyReport = readyReport();
   let installJob = makeJob();
+  let poll, pollGate;
   global.fetch = async (url, options = {}) => {
     const target = new URL(String(url), 'http://127.0.0.1');
     const method = options.method || 'GET';
@@ -251,6 +252,7 @@ function makeJob(patch = {}) {
       payload = { ok: true, job: { ...installJob, components, totalSteps: components.length } };
     } else if (target.pathname === '/api/environment/job') {
       payload = { ok: true, job: installJob };
+      if (pollGate) await pollGate;
     } else if (target.pathname === '/api/environment/ack') {
       if (body.deferKey) payload = { ok: true };
       else {
@@ -329,8 +331,15 @@ function makeJob(patch = {}) {
   });
 
   await check('桌面开始安装只调用具名 IPC，绑定计划与所选组件', async () => {
-    textButton('开始安装').click();
-    await waitFor(() => confirmCalls.length === 1);
+    const interval = global.setInterval;
+    global.setInterval = (fn, ms, ...args) => {
+      if (ms === 1200) poll = fn;
+      return interval(fn, ms, ...args);
+    };
+    try {
+      textButton('开始安装').click();
+      await waitFor(() => confirmCalls.length === 1 && poll);
+    } finally { global.setInterval = interval; }
     assert.deepEqual(confirmCalls[0], { planId: currentReport.plan.planId, components: ['pi'] });
     await waitFor(() => document.querySelectorAll('.env-install-row').length === 1);
     assert.equal(apiCalls.some(call => call.path === '/api/environment/install'), false);
@@ -349,7 +358,10 @@ function makeJob(patch = {}) {
     assert.equal(text.includes('C:\\'), false);
   });
 
+  let stalePoll, releasePoll;
   await check('任务成功后自动进入验证页，必需项全部通过', async () => {
+    pollGate = new Promise(resolve => { releasePoll = resolve; });
+    stalePoll = poll();
     wizard.observeEnvironmentEvent({
       type: 'environment_job',
       job: makeJob({ state: 'succeeded', phase: 'done', current: null, completedSteps: 2, components: makeJob().components.map((c) => ({ ...c, status: 'done', phase: 'done', progress: null })) }),
@@ -364,6 +376,18 @@ function makeJob(patch = {}) {
     assert.ok(!applicationNotices().some(item => item.key === 'environment'));
     const verifyCall = apiCalls.find((call) => call.path === '/api/environment/recheck');
     assert.ok(verifyCall);
+  });
+
+  await check('终态不能被在途轮询或较晚的同任务 running 回退，重复终态不重复复检', async () => {
+    const rechecks = () => apiCalls.filter(call => call.path === '/api/environment/recheck').length;
+    const count = rechecks();
+    releasePoll(); pollGate = null;
+    await stalePoll;
+    assert.ok(textButton('进入 Pi GUI'), '在途轮询不改写已验证状态');
+    wizard.observeEnvironmentEvent({ type: 'environment_job', job: makeJob() });
+    wizard.observeEnvironmentEvent({ type: 'environment_job', job: makeJob({ state: 'succeeded' }) });
+    assert.ok(textButton('进入 Pi GUI'), '重复 SSE 不回退');
+    assert.equal(rechecks(), count);
   });
 
   await check('完成向导会记录状态并关闭弹层', async () => {
@@ -412,6 +436,7 @@ function makeJob(patch = {}) {
       components: makeJob().components.map((component) => ({ ...component, status: 'done', phase: 'done', progress: null })),
     });
     wizard.observeEnvironmentEvent({ type: 'environment_job', job: succeeded });
+    wizard.observeEnvironmentEvent({ type: 'environment_job', job: installJob });
     assert.ok(applicationNotices().some(item => item.key === 'environment'));
     verifyReport = readyReport();
     wizard.observeEnvironmentEvent({ type: 'environment_job', job: { ...succeeded, result: { requiredReady: true } } });
@@ -432,6 +457,28 @@ function makeJob(patch = {}) {
     assert.ok(intent); assert.equal(intent.cancelable, true); assert.equal(intent.detail.initialTab, 'export');
     assert.equal(intent.defaultPrevented, true); assert.equal(apiCalls.length, before); assert.equal(confirmCalls.length, installs);
     assert.equal(document.getElementById('modalCard').innerHTML, '');
+  });
+
+  await check('新任务替换组件行并隔离上一任务迟到的终态；失败与取消后拒绝旧进度', async () => {
+    const signal = job => wizard.observeEnvironmentEvent({ type: 'environment_job', job });
+    const a = makeJob({ id: 'job-a', startedAt: '2026-11-16T00:00:00.000Z' });
+    const b = makeJob({ id: 'job-b', startedAt: '2026-11-17T00:00:00.000Z', components: a.components.slice(1) });
+    const c = makeJob({ id: 'job-c', startedAt: '2026-11-18T00:00:00.000Z' });
+    wizard.openEnvironmentSettings();
+    try {
+      signal(a); signal(b);
+      signal({ ...a, state: 'failed', error: '旧任务报错' });
+      assert.equal(document.querySelectorAll('.env-install-row').length, 1);
+      signal({ ...b, state: 'failed', error: '新任务报错' }); signal(b);
+      assert.ok(document.getElementById('modalCard').textContent.includes('新任务报错'));
+      signal(c);
+      signal({ ...c, state: 'cancelled' }); signal(c);
+      await waitFor(() => !document.querySelector('.env-install-row'));
+      assert.ok(document.getElementById('modalCard').textContent.includes('已取消安装'));
+    } finally {
+      const modal = await import('../public/ui/modal.js');
+      modal.closeModal();
+    }
   });
 
   // 重新加载模块分别覆盖后端持久化和旧报告的同标签页回退。

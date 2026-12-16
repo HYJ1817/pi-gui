@@ -464,6 +464,127 @@ async function chooseTarget(card, value, field = 'target') {
     await tick();
   });
 
+  async function editFixture() {
+    A.answer('GET /api/skills', SKILLS);
+    A.answer('GET /api/skills/a000000000000001', DETAIL);
+    A.answer('GET /api/skills/a000000000000001/source', SOURCE);
+    const page = mount();
+    await tick();
+    rowOf(page.card, 'code-review').querySelector('.skill-row-main').click();
+    await tick();
+    cardButton(page.card.querySelector('.skill-detail'), '编辑').click();
+    await tick();
+    return page;
+  }
+  const putSource = 'PUT /api/skills/a000000000000001/source';
+  const checkSource = 'POST /api/skills/check';
+  await check('one document: form → source → form preserves metadata and untouched whitespace, including further field edits', async () => {
+    const { composeEditedDocument, skillFormView } = await import('../server/skills-document.js');
+    A.answer(checkSource, ({ body }) => {
+      const content = body.kind === 'raw' ? body.content : composeEditedDocument(body.draftContent ?? SOURCE.content, body).text;
+      return { ...CHECK_OK, content, form: skillFormView(content) };
+    });
+    A.answer(putSource, { ok: true, changed: true });
+    const page = await editFixture();
+    try {
+      const desc = fieldValue(modal(), '描述');
+      const raw = fieldValue(modal(), 'SKILL.md 源文件');
+      desc.value = 'Form draft'; change(desc);
+      modalButton('源文件').click(); await tick();
+      assert.equal(raw.value, SOURCE.content.replace(SOURCE.form.description, 'Form draft'));
+      raw.value = '---\nname: code-review\ndescription: "Raw draft"\nlicense: MIT\n---\n\n\nBody  \n\n';
+      const next = raw.value.replace('"Raw draft"', 'Final draft');
+      change(raw);
+      modalButton('表单').click(); await tick();
+      assert.equal(desc.value, 'Raw draft');
+      assert.equal(fieldValue(modal(), '正文').value, 'Body  \n\n');
+      assert.match(modal().querySelector('.skills-editor-note').textContent, /license/);
+      desc.value = 'Final draft'; change(desc);
+      modalButton('保存').click(); await tick();
+      assert.deepEqual(A.lastCall('PUT', '/api/skills/a000000000000001/source').body,
+        { mode: 'raw', content: next, baseHash: SOURCE.hash });
+    } finally { page.close(); A.reset(); }
+  });
+
+  await check('late projection cannot replace newer input; unreadable form stays in source, dirty Escape prompts and retains text', async () => {
+    A.answer(checkSource, { ...CHECK_OK, content: SOURCE.content, form: SOURCE.form });
+    const page = await editFixture();
+    try {
+      const raw = fieldValue(modal(), 'SKILL.md 源文件');
+      modalButton('源文件').click(); await tick();
+      A.hold(checkSource);
+      raw.value = 'older'; change(raw);
+      modalButton('表单').click(); await tick();
+      raw.value = 'newer'; change(raw);
+      A.release(checkSource, { ...CHECK_OK, content: SOURCE.content, form: SOURCE.form });
+      await tick();
+      assert.equal(raw.closest('.skills-editor-panel').hidden, false);
+      assert.equal(raw.value, 'newer');
+      A.answer(checkSource, { ...CHECK_OK, content: raw.value, form: { available: false, reason: '特殊写法' } });
+      modalButton('表单').click(); await tick();
+      assert.equal(raw.closest('.skills-editor-panel').hidden, false);
+      assert.match(modal().textContent, /特殊写法/);
+      raw.dispatchEvent(new A.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await tick();
+      A.confirmButton('取消').click(); await tick();
+      assert.equal(raw.value, 'newer');
+      assert.equal(A.$('modal').hidden, false);
+      A.$('modal').click(); await tick();
+      A.confirmButton('放弃修改').click(); await tick();
+      assert.equal(A.$('modal').hidden, true);
+    } finally { page.close(); A.reset(); }
+  });
+
+  await check('double submit while validating or saving sends once; guards the dialog and reports server no-op', async () => {
+    A.answer(checkSource, { ...CHECK_OK, content: SOURCE.content, form: SOURCE.form });
+    const page = await editFixture();
+    try {
+      A.hold(checkSource); A.hold(putSource);
+      const desc = fieldValue(modal(), '描述');
+      desc.value = 'New'; change(desc);
+      const save = modalButton('保存');
+      save.click(); save.click(); await tick();
+      assert.equal(A.pendingCount(checkSource), 1);
+      assert.equal(desc.readOnly, true);
+      A.release(checkSource, CHECK_OK); await tick();
+      assert.equal(A.pendingCount(putSource), 1);
+      save.click(); modalButton('源文件').click(); modalButton('取消').click(); A.$('modal').click();
+      assert.equal(A.pendingCount(putSource), 1);
+      assert.equal(A.$('modal').hidden, false);
+      assert.equal(modal().getAttribute('aria-busy'), 'true');
+      A.release(putSource, { ok: true, changed: false }); await tick();
+      assert.equal(A.$('modal').hidden, true);
+      assert.match(page.card.querySelector('.skills-notice').textContent, /没有变化|没有更改/);
+    } finally { page.close(); A.reset(); }
+  });
+
+  await check('a queued input arriving after save starts is not discarded by the older acknowledgement', async () => {
+    const first = SOURCE.content.replace('Old body', 'First body');
+    A.answer(checkSource, { ...CHECK_OK, content: first, form: { ...SOURCE.form, body: 'First body\n' } });
+    const page = await editFixture();
+    try {
+      A.hold(putSource);
+      const body = fieldValue(modal(), '正文');
+      body.value = 'First body\n'; change(body);
+      modalButton('保存').click(); await tick();
+      assert.equal(A.pendingCount(putSource), 1);
+      body.value = 'Later input\n'; change(body);
+      A.release(putSource, { ok: true, changed: true, hash: 'hash-after-save' });
+      await tick();
+      assert.equal(A.$('modal').hidden, false);
+      assert.match(modal().textContent, /当前修改尚未保存/);
+      assert.equal(body.value, 'Later input\n');
+      const next = first.replace('First body', 'Later input');
+      A.answer(checkSource, { ...CHECK_OK, content: next, form: { ...SOURCE.form, body: body.value } });
+      A.answer(putSource, { ok: true, changed: true });
+      modalButton('保存').click(); await tick();
+      const saved = A.lastCall('PUT', '/api/skills/a000000000000001/source').body;
+      assert.equal(saved.content, next);
+      assert.equal(saved.baseHash, 'hash-after-save');
+      assert.equal(A.$('modal').hidden, true);
+    } finally { page.close(); A.reset(); }
+  });
+
   await check('edit: a file changed on disk is refused, then 重新载入 picks up the new hash without closing the editor', async () => {
     A.answer('GET /api/skills', SKILLS);
     A.answer('GET /api/skills/a000000000000001', DETAIL);
@@ -499,6 +620,9 @@ async function chooseTarget(card, value, field = 'target') {
     assert.ok(reload, 'the conflict offers a real recovery path');
     A.answer('GET /api/skills/a000000000000001/source', { ...SOURCE, hash: 'hash-2', form: { ...SOURCE.form, description: 'New disk description' } });
     reload.click();
+    await tick();
+    assert.equal(A.count('GET', '/api/skills/a000000000000001/source'), 1);
+    A.confirmButton('放弃修改').click();
     await tick(60);
     assert.equal(A.count('GET', '/api/skills/a000000000000001/source'), 2);
     assert.equal(fieldValue(modal(), '描述').value, 'New disk description');

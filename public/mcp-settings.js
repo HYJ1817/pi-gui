@@ -16,7 +16,7 @@ import {
 } from './api.js';
 import { activateProject } from './projects.js';
 import { projectWorkSurface, workspaceView } from './ui/workspace-surface.js';
-import { openModal, closeModal, confirmModal } from './ui/modal.js';
+import { openModal, closeModal, confirmModal, confirmSurfaceMeta, dismissConfirm } from './ui/modal.js';
 import { toast } from './ui/toast.js';
 import { restartPi } from './providers.js';
 import { createSegmentedControl } from './ui/primitives.js';
@@ -167,7 +167,7 @@ function emptyDraft(defaultScope) {
     originalName: '',
     transport: 'stdio',
     commandChoice: 'npx',
-    command: 'npx',
+    command: '', // 仅保留自定义命令；npx/uvx 直接取 commandChoice。
     args: [],
     argsProtected: false,
     argsCount: 0,
@@ -198,7 +198,7 @@ function draftFromDetail(detail, server) {
   draft.originalName = draft.name;
   draft.transport = transport;
   draft.commandChoice = choice;
-  draft.command = command;
+  draft.command = choice === 'custom' ? command : '';
   draft.args = Array.isArray(entry.args) ? entry.args.slice() : [];
   draft.argsProtected = entry.argsProtected === true;
   draft.argsCount = typeof entry.argsCount === 'number' ? entry.argsCount : draft.args.length;
@@ -324,10 +324,17 @@ function buildSavePayload(draft, revision) {
 
 function openServerForm({
   mode, server = null, detail = null, defaultScope = 'user', trust = null,
-  projectPath = '', projectName = '', revisionFor = () => undefined, onSaved, workspace,
+  projectPath = '', projectName = '', revisionFor = () => undefined, onSaved, workspace, isOwnerCurrent,
 }) {
   let token = 0;
   let draft = null;
+  // 版本属于打开编辑器时的快照，后台刷新不得替未提交的草稿升级 revision。
+  const baseRevision = { user: revisionFor('user'), project: revisionFor('project') };
+  let initialDraft = '';
+  let saving = false;
+  let requestClose = null;
+  let ownerClose = null;
+  const confirmOwner = {};
   let fetchError = '';
   const my = ++token;
   /* 表单每次 renderForm 都会重建节点；上一个 picker 的锚点若被摘掉，
@@ -340,8 +347,19 @@ function openServerForm({
 
   openModal((card, close) => {
     card.classList.add('mcp-form-modal');
-    let disposed = false;
-    const isCurrent = () => !disposed && my === token;
+    ownerClose = close;
+    const isCurrent = () => my === token && isOwnerCurrent();
+    requestClose = async () => {
+      if (!isCurrent() || saving) return;
+      if (draft && JSON.stringify(draft) !== initialDraft) {
+        const discard = await confirmModal({
+          title: '放弃未保存的 MCP 配置？', message: '关闭后将丢失当前表单里的修改。',
+          okText: '放弃修改', danger: true, meta: { owner: confirmOwner },
+        });
+        if (!discard || !isCurrent() || saving) return;
+      }
+      close();
+    };
 
     const renderLoading = (message) => {
       releasePickers();
@@ -388,11 +406,13 @@ function openServerForm({
       if (mode === 'add' && draft.scope === 'project' && (trust !== true || !projectPath)) {
         draft.scope = 'user';
       }
+      if (mode === 'edit' && typeof detail?.revision === 'string') baseRevision[draft.scope] = detail.revision;
+      initialDraft = JSON.stringify(draft);
       renderForm();
     };
 
     const renderForm = (focusField = '') => {
-      if (!isCurrent() || !draft) return;
+      if (!isCurrent() || !draft || saving) return;
       releasePickers();
       card.replaceChildren();
       const head = node('div', 'mcp-modal-head');
@@ -404,7 +424,7 @@ function openServerForm({
           : '保存只代表配置写入；连接是否成功仍需测试，运行中的会话还需要重载。'));
       head.appendChild(titleWrap);
       const x = iconButton('close', '关闭', '关闭');
-      x.onclick = close;
+      x.onclick = requestClose;
       head.appendChild(x);
       card.appendChild(head);
 
@@ -428,42 +448,24 @@ function openServerForm({
       foot.appendChild(saveError);
       const actions = node('div', 'mcp-modal-foot-actions');
       const cancel = button('btn', '取消');
-      cancel.onclick = close;
+      cancel.onclick = requestClose;
       const save = button('btn primary', mode === 'edit' ? '保存修改' : '保存配置');
       save.dataset.field = 'save';
-      save.onclick = async () => {
-        refreshError();
-        const built = buildSavePayload(draft, revisionFor(draft.scope));
-        if (!built.ok) {
-          clearAndFocusError(card, built.error, built.field ? `[data-field="${built.field}"]` : '');
-          return;
-        }
-        save.disabled = true;
-        const old = save.textContent;
-        save.textContent = '正在保存…';
-        let result = await mcpConfigAction(built.payload, workspace);
+      let changedDuringSave = false;
+      const changed = () => { if (saving) changedDuringSave = true; };
+      body.addEventListener('input', changed);
+      body.addEventListener('change', changed);
+      const persist = async (payload) => {
+        let result = await mcpConfigAction(payload, workspace);
         if (!isCurrent()) return;
-        if (result?.needsEndpointAuthorization === true) {
-          const authorization = result.endpointChallenge;
-          const target = result.targetSummary;
-          const go = await confirmModal({ title: '授权此 MCP 本地端点',
-            message: `仅为 ${target?.name || draft.name}（${target?.scope || draft.scope}）保存 ${target?.url || ''}。此兼容仅用于无凭据端点，不授权其他服务；原生 Pi 的连接与重定向由 Pi 自己管理。`,
-            okText: '授权并保存' });
-          if (!isCurrent()) return;
-          if (!go) { save.disabled = false; save.textContent = old; return; }
-          result = await mcpConfigAction({ ...built.payload, endpointAuthorization: authorization }, workspace);
-          if (!isCurrent()) return;
-        }
         /* 只有服务端明确说“可以覆盖”（canReplace）或“需要确认跨 scope
          * 覆盖”（canOverride）时才弹确认。重命名撞到已有名字也返回
          * name-conflict，但服务端不会允许覆盖，重试 allowReplace 只会
          * 再次失败，不能把用户带进确认循环。 */
         const canReplace = result && result.ok !== true && result.canReplace === true;
         const canOverride = result && result.ok !== true && result.canOverride === true;
-        if (canReplace || canOverride) {
-          save.disabled = false;
-          save.textContent = old;
-          const go = await confirmModal({
+        if (!changedDuringSave && (canReplace || canOverride)) {
+          const go = await confirmModal({ meta: { owner: confirmOwner },
             title: canOverride ? '项目条目会覆盖全局同名配置' : '同名配置已存在',
             message: canOverride
               ? `用户级已有 “${draft.name}”。项目级完整条目会覆盖它（包括凭据来源）。确认继续？`
@@ -471,24 +473,91 @@ function openServerForm({
             okText: canOverride ? '确认覆盖' : '覆盖保存',
             danger: true,
           });
-          if (!go || !isCurrent()) return;
-          save.disabled = true;
-          save.textContent = '正在保存…';
-          result = await mcpConfigAction({
-            ...built.payload,
-            allowReplace: true,
-            confirmOverride: canOverride,
-          }, workspace);
+          if (!go || !isCurrent() || changedDuringSave) return;
+          payload = canOverride ? { ...payload, confirmOverride: true } : { ...payload, allowReplace: true };
+          result = await mcpConfigAction(payload, workspace);
+          if (!isCurrent()) return;
+        }
+        // 后端先检查同名/范围，再检查端点。两种同意互不替代，每次提交各问至多一次。
+        if (!changedDuringSave && result?.needsEndpointAuthorization === true) {
+          const { endpointChallenge, targetSummary: target } = result;
+          if (target?.name !== payload.name || target.scope !== payload.scope || !target.url || !endpointChallenge) {
+            clearAndFocusError(card, '无法确认当前端点，请重新检查配置。');
+            return;
+          }
+          const go = await confirmModal({
+            meta: { owner: confirmOwner }, title: '授权此 MCP 本地端点',
+            message: `仅为 ${target.name}（${target.scope}）保存 ${target.url}。此兼容仅用于无凭据端点，不授权其他服务；原生 Pi 的连接与重定向由 Pi 自己管理。`,
+            okText: '授权并保存',
+          });
+          if (!go || !isCurrent() || changedDuringSave) return;
+          result = await mcpConfigAction({ ...payload, endpointAuthorization: endpointChallenge }, workspace);
           if (!isCurrent()) return;
         }
         if (!result || result.ok !== true) {
-          save.disabled = false;
-          save.textContent = old;
           let message = errorText(result);
           if (result && result.code === 'stale-config') {
             message += ' 关闭表单并刷新后，重新打开编辑即可看到最新内容。';
           }
           clearAndFocusError(card, message);
+          return;
+        }
+        return result;
+      };
+      save.onclick = async () => {
+        if (saving || !isCurrent() || !card.contains(save)) return;
+        refreshError();
+        const built = buildSavePayload(draft, baseRevision[draft.scope]);
+        if (!built.ok) {
+          clearAndFocusError(card, built.error, built.field ? `[data-field="${built.field}"]` : '');
+          return;
+        }
+        const submittedDraft = JSON.stringify(draft);
+        // 重绘也不能绕过提交锁。只恢复原本可操作的控件，不能解锁受保护的字段。
+        saving = true;
+        changedDuringSave = false;
+        const controls = [...card.querySelectorAll('input:enabled, select:enabled, button:enabled, textarea:enabled')];
+        for (const picker of formPickers) picker.close();
+        for (const control of controls) control.disabled = true;
+        card.setAttribute('aria-busy', 'true');
+        const old = save.textContent;
+        save.textContent = '正在保存…';
+        let result;
+        try {
+          result = await persist(built.payload);
+        } finally {
+          saving = false;
+          if (isCurrent()) {
+            for (const control of controls) control.disabled = false;
+            save.textContent = old;
+            card.removeAttribute('aria-busy');
+          }
+        }
+        if (!isCurrent()) return;
+        if (!result) {
+          if (changedDuringSave && saveError.hidden) clearAndFocusError(card, '当前修改尚未保存。');
+          return;
+        }
+        if (JSON.stringify(draft) !== submittedDraft) {
+          const { scope, name } = built.payload;
+          if (result.scope !== scope || result.name !== name || typeof result.revision !== 'string' || !result.revision) {
+            clearAndFocusError(card, '无法核对上一版的保存结果。当前修改尚未保存，请刷新后核对配置。');
+            return;
+          }
+          const saved = JSON.parse(submittedDraft);
+          // 只推进自己刚写入的文件版本，不采纳列表刷新返回的版本或未提交的字段。
+          baseRevision[scope] = result.revision;
+          if (draft.scope === scope && draft.transport === saved.transport) {
+            const wasAdd = mode === 'add';
+            mode = draft.mode = saved.mode = 'edit';
+            draft.originalName = saved.originalName = name;
+            initialDraft = JSON.stringify(saved);
+            if (wasAdd) renderForm(document.activeElement?.dataset?.field || 'save');
+            clearAndFocusError(card, '上一版已保存，当前修改尚未保存。');
+          } else {
+            clearAndFocusError(card, '上一版已保存。当前范围或传输类型已变更，将按新配置保存。');
+          }
+          onSaved?.(result);
           return;
         }
         close();
@@ -612,11 +681,10 @@ function openServerForm({
       choice.value = draft.commandChoice;
       choice.onchange = () => {
         draft.commandChoice = choice.value;
-        draft.command = choice.value === 'custom' ? '' : choice.value;
         renderForm(choice.value === 'custom' ? 'command-custom' : '');
       };
       sec.appendChild(labeledField('命令来源', choice,
-        'npx / uvx 会由 Pi 在启动 server 时执行；离线或未安装时会连接失败。'));
+        '切换来源会保留参数，请核对后再保存。npx / uvx 离线或未安装时可能无法启动。'));
 
       if (draft.commandChoice === 'custom') {
         const command = textInput({ value: draft.command, field: 'command-custom', ariaLabel: '可执行文件', placeholder: '例如 C:\\tools\\my-mcp.exe 或 python' });
@@ -759,7 +827,14 @@ function openServerForm({
     };
 
     bootstrap();
-  }, () => { releasePickers(); token++; });
+  }, () => {
+    releasePickers();
+    token++;
+    ownerClose = requestClose = draft = detail = null;
+    initialDraft = '';
+    if (confirmSurfaceMeta()?.owner === confirmOwner) dismissConfirm();
+  }, { onCancel: () => requestClose?.() });
+  return () => ownerClose?.();
 }
 
 /* ---------- 导入其他工具 ---------- */
@@ -1105,6 +1180,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
   let loadToken = 0;
   let refreshOrder = 0;
   let syncDetail = null;
+  let closeForm = null;
   const isCurrentWorkspace = workspace => !disposed && workspace === getWorkspace();
   const hasRestartTarget = workspace => !workspace || Boolean(workspace.conversationId);
   /* 工具栏每次 render 重建；旧的共享 picker 必须先销毁，否则它打开的
@@ -1126,6 +1202,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    closeForm?.();
     toolbarPicker?.destroy();
     toolbarPicker = null;
     toolbarSelectionControl?.dispose();
@@ -1870,8 +1947,9 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
 
   function openForm(mode, server, detail = null, defaultScope = 'user') {
     const workspace = getWorkspace();
-    openServerForm({
+    closeForm = openServerForm({
       workspace,
+      isOwnerCurrent: () => isCurrentWorkspace(workspace),
       mode, server, detail, defaultScope, trust: trust(),
       projectPath: state.projectPath, projectName: state.projectName,
       revisionFor,
@@ -2136,6 +2214,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     const project = state.projects.find((p) => p.path === path);
     if (getWorkspace()) {
       if (!project) return;
+      closeForm?.();
       setWorkspace({ projectPath: project.path });
       state.projectPath = project.path;
       state.reloadNotice = '';

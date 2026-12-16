@@ -1,6 +1,6 @@
 /* Reconnect/reload only reads captured owners. Replayed approvals are reconciled
  * against backend pending state; no response, Stop, resume or prompt is sent. */
-import { hasRuntimeStartupGap } from './runtime-store.js';
+import { hasRuntimeStartupGap, isRuntimeCompacting } from './runtime-store.js';
 
 export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe, executionCursor = () => null,
   executionReplay = () => {}, changed = () => {}, failed = () => {} }) {
@@ -11,6 +11,9 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
   const pending = new Map();
   let activeInvalidated = false;
   const reads = new WeakMap();
+  // A sibling can fail for several retries. Keep only a witness to an
+  // installed native body, never a successful transport/approval decision.
+  let retryCuts = new WeakMap();
   const same = (a, b) => a && b && Object.keys(a).every(key => a[key] === b[key]) && Object.keys(b).every(key => a[key] === b[key]);
   const generationActive = generation => generation === activeGeneration && !activeInvalidated;
   const validGeneration = generation => Number.isSafeInteger(generation) && generation >= 0;
@@ -19,7 +22,7 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
     if (!generationActive(generation)) return;
     try { failed(); } catch { /* recovery status must remain a settled false result */ }
   };
-  function restore(record, generation) {
+  function restore(record, generation, cuts = null) {
     /* A Registry that failed disposal deliberately keeps its owner and emits a
      * disposing row so the user can retry cleanup. Its action/event endpoint
      * is stale by contract while resources are being retired. Treat that row
@@ -42,11 +45,11 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
         && record.item.execution?.branchEpoch === branchEpoch && record.item.revision !== revision
         && record.item.lifecycle === 'ready' && record.item.activity === 'idle'
         && !record.approvals.length && !record.pendingEdit;
-      const firstRead = await readHistoryCut(record, owner, generation);
+      const firstRead = await readHistoryCut(record, owner, generation, cuts);
       // Focus and native title confirmation can advance the item revision while
       // an idle history cut is in flight. A rejected cut due only to that
       // metadata revision is equally eligible for one fresh authoritative cut.
-      if (canRetryFreshCut()) return readHistoryCut(record, owner, generation);
+      if (canRetryFreshCut()) return readHistoryCut(record, owner, generation, cuts);
       return firstRead;
     }).finally(() => {
       if (reads.get(record)?.get(generation)?.promise === promise) {
@@ -57,8 +60,10 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
     byGeneration.set(generation, { owner, promise });
     return promise;
   }
-  async function readHistoryCut(record, owner, generation) {
+  async function readHistoryCut(record, owner, generation, cuts) {
     if (!generationActive(generation)) return false;
+    const cut = cuts?.get(record);
+    cuts?.delete(record); // Failure or a newly pending approval consumes the proof.
     const fresh = record.cursor === 0 || record.needsNativeHistory;
     const id = owner.conversationId;
     if (!same(store.get(id)?.owner, owner)) return false;
@@ -81,9 +86,31 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
         const expected = { owner, cursor, serverCursor, branchEpoch, revision: current.item.revision,
           idleItem: Array.isArray(result.approvals) && !result.approvals.length ? result.item : null };
         if (store.canRecoverExecutionHistory(current, expected)) {
+          // A fresh events response must prove *the same* idle owner and cut.
+          // Any event, approval, revision, branch, gap or replacement invalidates
+          // reuse, as does an independent recover.one or transport generation.
+          const item = expected.idleItem;
+          const unchanged = () => cuts && same(item?.owner, owner) && item.lifecycle === 'ready' && item.activity === 'idle'
+            && !item.stop?.pending && !item.compacting && !isRuntimeCompacting(current)
+            && Number.isSafeInteger(expected.revision) && item.revision === expected.revision
+            && item.execution?.branchEpoch === branchEpoch && item.eventSequence === serverCursor
+            && current.item.eventSequence === serverCursor && current.cursor === serverCursor
+            && Array.isArray(result.events) && !result.events.length
+            && !current.needsNativeHistory && !hasRuntimeStartupGap(current);
+          if (cut && current.recoveredExecution === cut.installed && same(cut.owner, owner)
+              && cut.cursor === cursor && cut.branchEpoch === branchEpoch
+              && cut.revision === expected.revision && unchanged()) {
+            cuts.set(current, cut);
+            changed();
+            return true;
+          }
           const history = await read({ action: 'execution-history', owner });
           if (!generationActive(generation)) return false;
           let recovered = store.recoverExecutionHistory(current, expected, history);
+          if (recovered && current.recoveredExecution && unchanged()) {
+            cuts.set(current, { owner, cursor: serverCursor, branchEpoch, revision: expected.revision,
+              installed: current.recoveredExecution });
+          }
           if (!recovered && store.canRecoverExecutionHistory(current, expected)) {
             const legacy = await read({ action: 'read', owner, command: { type: 'get_messages' } });
             if (generationActive(generation) && legacy?.ok && Array.isArray(legacy.data?.messages) && store.canRecoverExecutionHistory(current, expected)) {
@@ -117,7 +144,7 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
     if (generation === undefined) generation = activeGeneration;
     if (!validGeneration(generation)
       || generation < activeGeneration || generation === activeGeneration && activeInvalidated) return Promise.resolve(false);
-    if (generation > activeGeneration) { activeGeneration = generation; activeInvalidated = false; }
+    if (generation > activeGeneration) { activeGeneration = generation; activeInvalidated = false; retryCuts = new WeakMap(); }
     if (pending.has(generation)) return pending.get(generation);
     const promise = (async () => {
       let snapshot;
@@ -135,10 +162,11 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
       } catch {
         notifyFailure(generation); return false;
       }
-      const results = await Promise.allSettled(store.values().filter(record => record.owner).map(record => restore(record, generation)));
+      const results = await Promise.allSettled(store.values().filter(record => record.owner).map(record => restore(record, generation, retryCuts)));
       if (results.some(result => result.status === 'rejected' || result.value !== true)) {
         notifyFailure(generation); return false;
       }
+      if (generationActive(generation)) retryCuts = new WeakMap();
       return generationActive(generation);
     })().catch(() => { notifyFailure(generation); return false; });
     pending.set(generation, promise);
@@ -154,6 +182,7 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
     if (generation >= activeGeneration) {
       if (generation > activeGeneration) activeGeneration = generation;
       activeInvalidated = true;
+      retryCuts = new WeakMap();
       pending.delete(generation);
     }
     return true;

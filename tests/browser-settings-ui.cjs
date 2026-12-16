@@ -17,7 +17,7 @@ async function until(predicate) {
   assert.fail('browser settings fixture did not settle');
 }
 
-function fixture(t, { session = null } = {}) {
+function fixture(t, { session = null, project = '', extraProjects = [], connected = false } = {}) {
   const dom = new JSDOM(fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8'), {
     url: 'http://127.0.0.1:7788', runScripts: 'outside-only', pretendToBeVisual: true,
   });
@@ -49,7 +49,7 @@ function fixture(t, { session = null } = {}) {
         ? { ok: true, access: { effective: value, session: value } }
         : { ok: true, available: true, global: false, project: value };
     },
-    status: async () => ({ ok: true, available: false, access: { effective: false, session: null } }),
+    status: async () => ({ ok: true, available: connected, access: { effective: false, session: null } }),
     onAgentState: () => () => {},
     profile: async request => {
       if (request?.action === 'list') return { ok: true, value: { available: true, defaultProfileId: 'default',
@@ -63,8 +63,9 @@ function fixture(t, { session = null } = {}) {
   card.className = 'browser-settings-card';
   d.body.append(card);
   let dispose = () => {};
-  w.openBrowserSettings({ api, session, getProjects: async () => ({ items: [
+  w.openBrowserSettings({ api, session, project, getProjects: async () => ({ items: [
     { name: 'Project One', path: 'C:\\fixture\\project', worktreeProjectId: 'project-1' },
+    ...extraProjects,
   ] }), present(build, cleanup) { build(card); dispose = cleanup; } });
   for (const [index, trigger] of [...card.querySelectorAll('.ds-picker-trigger')].entries()) {
     trigger.getBoundingClientRect = () => ({ left: 900, right: 1040, top: 160 + index * 40, bottom: 194 + index * 40, width: 140, height: 34 });
@@ -144,4 +145,35 @@ test('a disconnected session keeps non-grant choices usable and disables only te
   assert.equal(enable?.disabled, true, 'temporary enable remains unavailable until the Agent connects');
   assert.equal(inherit?.disabled, false);
   assert.equal(disable?.disabled, false);
+});
+
+test('selecting another project changes the default scope, not the identity of temporary session access', async t => {
+  const session = { projectId: 'project-1', sessionId: 'fixture-session' };
+  const { d, card, accessRequests } = fixture(t, {
+    session, project: session.projectId, connected: true,
+    extraProjects: [{ name: 'Project Two', worktreeProjectId: 'project-2' }],
+  });
+  const field = name => card.querySelector('[data-field="browserSettings' + name + '"]');
+  const detail = name => field(name).closest('.ds-settings-row').querySelector('.ds-settings-row-desc')?.textContent || '';
+  const select = (name, value) => {
+    field(name).click();
+    d.querySelector('.ds-picker-option[data-value="' + value + '"]').click();
+  };
+  await until(() => !field('SessionAccess').disabled && !field('ProjectAccess').disabled);
+  select('Project', 'project-2');
+  await until(() => !field('ProjectAccess').disabled);
+  assert.match(detail('ProjectAccess'), /Project Two/);
+  assert.match(detail('SessionAccess'), /Project One/);
+  assert.match(detail('SessionAccess'), /继承/);
+  assert.equal(accessRequests.length, 0);
+  select('SessionAccess', 'off');
+  await until(() => !field('SessionAccess').disabled);
+  assert.equal(accessRequests.length, 1);
+  assert.equal(accessRequests[0].level, 'session');
+  assert.equal(accessRequests[0].target, session);
+  assert.match(detail('SessionAccess'), /Project One.*关闭/);
+  select('Project', 'project-1');
+  await until(() => !field('ProjectAccess').disabled);
+  assert.match(detail('ProjectAccess'), /Project One/);
+  assert.equal(accessRequests.length, 1);
 });

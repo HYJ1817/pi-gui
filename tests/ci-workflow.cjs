@@ -100,11 +100,26 @@ const { spawnSync } = require('node:child_process');
 const gateBody = ci.slice(ci.indexOf('      - name: Require every upstream job to succeed'));
 const gateScript = gateBody.slice(gateBody.indexOf('        run: |') + '        run: |'.length)
   .split('\n').map(line => line.replace(/^          /, '')).join('\n');
+const shell = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';
+function assertGateResult(tested, field, result) {
+  // A launch failure must not pass a negative case as if the gate ran.
+  const label = `${field}=${result}`;
+  if (tested.error?.code === 'ENOENT') {
+    const runtime = shell === 'pwsh' ? 'PowerShell 7 (pwsh)' : 'Windows PowerShell (powershell.exe)';
+    throw new Error(`${label}: ${shell} not found (ENOENT). Ensure ${runtime} is installed and on PATH, then rerun npm run test:ci.`);
+  }
+  if (tested.error) throw tested.error;
+  assert.ok(Number.isInteger(tested.status) && !tested.signal, `${label}: ${shell} did not exit normally (signal: ${tested.signal})`);
+  assert.equal(tested.status === 0, result === 'success', `${label}: ${tested.stderr}`);
+}
+assert.throws(() => assertGateResult({ error: { code: 'ENOENT' }, status: null }, 'TEST_RESULT', 'failure'),
+  /ENOENT.*PowerShell.*PATH.*npm run test:ci/);
+assert.throws(() => assertGateResult({ status: null, signal: 'SIGTERM' }, 'BUILD_RESULT', 'skipped'), /SIGTERM/);
 for (const result of ['success', 'failure', 'cancelled', 'skipped', '']) {
   for (const field of ['PLAN_RESULT', 'TEST_RESULT', 'BUILD_RESULT']) {
     const env = { ...process.env, PLAN_RESULT: 'success', TEST_RESULT: 'success', BUILD_RESULT: 'success', [field]: result };
-    const tested = spawnSync(process.platform === 'win32' ? 'powershell.exe' : 'pwsh', ['-NoProfile', '-NonInteractive', '-Command', gateScript], { env, encoding: 'utf8', windowsHide: true });
-    assert.equal(tested.status === 0, result === 'success', `${field}=${result}: ${tested.stderr}`);
+    const tested = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', gateScript], { env, encoding: 'utf8', windowsHide: true });
+    assertGateResult(tested, field, result);
   }
 }
 console.log('ci-workflow: actual gate fail-closed matrix 15/15');

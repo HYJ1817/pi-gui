@@ -458,6 +458,9 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
    * 没注入 sessions 时（单测）原样返回，行为与 P7 之前一致。
    */
   async function planView(plan) {
+    // 与本次读取的计划绑定；会话注解 await 后不能把更新一轮的标识贴给旧视图。
+    const executionActive = scheduler.activePlanId() === plan.id;
+    const executionRunId = executionActive ? scheduler.activeRunId?.(plan.id) ?? null : null;
     const resolve = sessions?.resolveManyByUuidAsync || sessions?.resolveManyByUuid;
     const hasSessions = typeof resolve === 'function';
     let found = new Map();
@@ -482,7 +485,8 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
        * 与上面那些一样是**视图字段，绝不写回文件**。 */
       verificationActive: verifier && typeof verifier.activeVerification === 'function' ? verifier.activeVerification() : null,
       // Terminal-looking tasks can still belong to a scheduler that is draining.
-      executionActive: scheduler.activePlanId() === plan.id,
+      executionActive,
+      executionRunId,
       /* P11：Plan 级的门控汇总（`{gated, satisfied, waiting}`）—— **运行时推导**，
        * 与 `plan.status` 一样是视图字段，不落盘，也就不可能有 stale cache（§三十三）。 */
       reviewGateSummary: reviewGateSummary(plan),
@@ -740,18 +744,22 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
           return json(res, 200, await payload(plan, { agents: checkAgents(plan), activePlanId: scheduler.activePlanId() }));
         }
         if (method === 'PUT') {
-          /* 运行中锁结构（§46）：只允许 stop / retry，不许改依赖图，
-           * 否则 scheduler 要在执行中途重算拓扑，复杂度立刻失控。 */
-          if (scheduler.activePlanId() === plan.id) {
-            return json(res, 409, { ok: false, error: '计划正在执行，结构已锁定。请先停止再修改。' });
-          }
-          /* P9 收口：独立验证在跑时也不许改结构。
-           * 最危险的一条是「验证跑着 → 删/改掉它正在验证的那个计划」：
-           * 子进程还在跑，结束后 `mutateAttempt` 找不到计划，结果无处落盘，
-           * 而界面上又已经没法通过 Plan API 停掉它了。 */
-          if (verifier && typeof verifier.hasRunning === 'function' && verifier.hasRunning()) {
-            return json(res, 409, { ok: false, code: 'verification-active', error: '有独立验证正在运行，请先停止验证再修改计划' });
-          }
+          // 读请求体会让出执行权。读之前快速拒绝，读完后直到写盘的同步段再验一次。
+          const generation = scope ? null : runtime.getWorkspaceGeneration?.();
+          const editLock = () => {
+            if (!scope && (cwd !== runtime.getCurrentCwd() || generation !== runtime.getWorkspaceGeneration?.())) {
+              return { ok: false, code: 'stale_workspace', error: '会话所属工作区不可用。' };
+            }
+            if (scheduler.activePlanId() === plan.id) {
+              return { ok: false, error: '计划正在执行，结构已锁定。请先停止再修改。' };
+            }
+            if (verifier?.hasRunning?.()) {
+              return { ok: false, code: 'verification-active', error: '有独立验证正在运行，请先停止它再修改计划' };
+            }
+            return null;
+          };
+          const locked = editLock();
+          if (locked) return json(res, 409, locked);
           const raw = await readBody(req, MAX_BODY).catch((err) => ({ __err: String(err.message || err) }));
           if (raw && raw.__err) return json(res, 413, { ok: false, error: raw.__err });
           let body;
@@ -770,6 +778,8 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
            * 从这次重读到 `store.save()` 之间**没有 await**，所以
            * 「重读 → 合并历史 → 写盘」是一个原子块。这和 Review API 那边
            * 是同一条规矩：读—改—写不能跨异步边界。 */
+          const nowLocked = editLock();
+          if (nowLocked) return json(res, 409, nowLocked);
           const reread = store.load(plan.id);
           if (!reread) return json(res, 404, { ok: false, error: '找不到这个计划' });
           const disk = reread.plan;
@@ -916,6 +926,17 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
         return json(res, 200, { ok: true, planId: plan.id, activePlanId: scheduler.activePlanId() });
       }
       if (action === 'stop') {
+        // stop() 操作的是全局活动实例。校验到停止必须在同一个同步段内，
+        // 否则上一份计划的迟到请求会停掉刚接手执行器的另一份计划。
+        const active = scheduler.activePlanId();
+        // 兼容旧客户端无条件停止当前计划。轮次只作并发前置条件，
+        // 不能替代上游的会话、工作区归属和鉴权检查。
+        const expected = req.headers?.['x-pi-gui-planner-run'];
+        const matchesRun = expected === undefined || (active === plan.id &&
+          typeof expected === 'string' && expected !== '' && expected === scheduler.activeRunId?.(plan.id));
+        if ((active && active !== plan.id) || !matchesRun) {
+          return json(res, 409, { ok: false, code: 'stale_plan', error: '执行中的计划已变化，请核对后再操作。' });
+        }
         const r = scheduler.stop();
         if (!r.ok) return json(res, 200, { ok: false, error: r.error, code: r.code });
         return json(res, 200, { ok: true, planId: plan.id });

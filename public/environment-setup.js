@@ -133,8 +133,7 @@ function applyReport(report) {
   if (!report || typeof report !== 'object') return;
   if (state.deferred && (report.setup?.deferKey || state.deferred !== deferredSetupKey(report))) setDeferral(null);
   state.report = report;
-  if (!state.job && report.install && report.install.job) state.job = report.install.job;
-  if (report.install && report.install.busy && report.install.job) state.job = report.install.job;
+  if (!state.job || report.install?.busy) acceptJob(report.install?.job);
   syncBadge(report.requiredReady);
 }
 
@@ -169,12 +168,11 @@ export function openEnvironmentSettings() {
   openWizard({ fromSettings: true });
 }
 
-function openWizard({ fromSettings = false, job = null } = {}) {
+function openWizard({ fromSettings = false } = {}) {
   state.fromSettings = fromSettings;
   state.error = null;
   state.notice = null;
   state.skippedOptional = false;
-  if (job) state.job = job;
   if (state.job && isJobActive(state.job) && !state.phase) state.phase = ENV_PHASES.INSTALLING;
   if (!state.report) state.phase = ENV_PHASES.CHECKING;
   else if (!state.job || !isJobActive(state.job)) state.phase = ENV_PHASES.CHECK;
@@ -705,9 +703,8 @@ async function refreshReport({ force = false, verifying = false } = {}) {
     render();
     return;
   }
-  const job = state.job || (result.environment.install && result.environment.install.job);
-  if (job && isJobActive(job)) {
-    state.job = job;
+  const job = state.job;
+  if (isJobActive(job)) {
     state.phase = ENV_PHASES.INSTALLING;
     startPolling(job.id);
   } else {
@@ -755,30 +752,23 @@ async function startInstall() {
       return;
     }
     if (result && result.code === 'busy' && result.job) {
-      state.job = result.job;
-      state.phase = ENV_PHASES.INSTALLING;
-      startPolling(result.job.id);
-      render();
+      onJob(result.job);
       return;
     }
     state.error = result?.error || '安装任务没有启动，请重试。';
     render();
     return;
   }
-  state.job = result.job;
-  state.phase = ENV_PHASES.INSTALLING;
-  render();
-  if (state.job && state.job.id) startPolling(state.job.id);
+  onJob(result.job);
 }
 
 async function cancelInstall() {
-  if (!state.job) return;
-  const result = await cancelEnvironmentInstall(state.job.id);
-  if (result && result.job) {
-    state.job = result.job;
-    updateProgress();
-  }
-  if (!result || result.ok !== true) {
+  if (!isJobActive(state.job)) return;
+  const id = state.job.id;
+  const result = await cancelEnvironmentInstall(id);
+  if (!state.root || state.job?.id !== id || !isJobActive(state.job)) return;
+  if (result?.job?.id === id) onJob(result.job);
+  if (isJobActive(state.job) && !result?.ok) {
     state.error = result?.error || '取消请求没有送达，请重试。';
     render();
   }
@@ -787,21 +777,44 @@ async function cancelInstall() {
 function startPolling(id) {
   stopPolling();
   if (!id) return;
-  state.pollTimer = setInterval(async () => {
-    const result = await fetchEnvironmentJob(id);
-    if (result && result.ok && result.job) onJob(result.job);
+  let pending = false;
+  const timer = setInterval(async () => {
+    if (pending || state.pollTimer !== timer) return;
+    pending = true;
+    try {
+      const result = await fetchEnvironmentJob(id);
+      if (state.pollTimer === timer && state.job?.id === id && result?.ok && result.job?.id === id) onJob(result.job);
+    } finally { pending = false; }
   }, 1200);
+  state.pollTimer = timer;
+}
+
+// SSE、轮询、报告摘要与 IPC 回执必须先经过同一扇门，再写入状态。
+// 后台终态可补齐复检结果，但不能退回 running，也不能把失败改成成功。
+function acceptJob(job) {
+  if (!job?.id || (!isJobActive(job) && !isJobTerminal(job))) return false;
+  const current = state.job;
+  if (state.handledJob === job.id) return false;
+  if (current?.id === job.id) {
+    if (isJobTerminal(current) && current.state !== job.state) return false;
+    if (current.state === 'cancelling' && isJobActive(job) && job.state !== 'cancelling') return false;
+    if (current.state === 'running' && job.state === 'queued') return false;
+    if (isJobTerminal(current) && current.result && !job.result) return false;
+  } else {
+    if (current?.startedAt && job.startedAt && job.startedAt < current.startedAt) return false;
+    stopPolling();
+  }
+  state.job = job;
+  return true;
 }
 
 function onJob(job) {
-  if (!job || typeof job !== 'object') return;
-  state.job = job;
-  if (job.id === state.handledJob && isJobTerminal(job)) return;
+  if (!acceptJob(job)) return;
   if (isJobActive(job)) {
     /* 恢复会话时第一份 job 可能来自报告摘要（只有计数，没有组件行）；
      * 等完整 job 到达后要重画一次，否则进度条会动、行却一直是空的。 */
     const missingRows = Boolean(job.components && state.progress && state.progress.refs.size === 0);
-    if (state.phase !== ENV_PHASES.INSTALLING || missingRows) {
+    if (state.phase !== ENV_PHASES.INSTALLING || state.progress?.job?.id !== job.id || missingRows) {
       state.phase = ENV_PHASES.INSTALLING;
       render();
     } else {
@@ -812,6 +825,7 @@ function onJob(job) {
   }
   if (!isJobTerminal(job)) return;
   state.handledJob = job.id;
+  pendingReport = null;
   stopPolling();
   const next = nextPhaseAfterJob(job);
   if (next === ENV_PHASES.VERIFYING) {
@@ -847,9 +861,10 @@ async function finish() {
 
 export function observeEnvironmentEvent(evt) {
   if (!evt || evt.type !== 'environment_job' || !evt.job) return;
-  state.job = evt.job;
-  if (state.root) onJob(evt.job);
-  else if (isJobTerminal(evt.job) && typeof evt.job.result?.requiredReady === 'boolean') {
+  if (state.root) return onJob(evt.job);
+  if (!acceptJob(evt.job)) return;
+  if (isJobTerminal(evt.job) && typeof evt.job.result?.requiredReady === 'boolean') {
+    pendingReport = null;
     // 后台安装已复检。立即更新应用提醒，完整组件报告仍由打开向导时刷新。
     syncBadge(evt.job.result.requiredReady);
   }
@@ -861,10 +876,9 @@ export async function initEnvironmentSetup() {
   const result = await fetchEnvironment();
   if (!acceptReport(request, result)) return;
   if (!result || result.ok === false || !result.environment) return;
-  if (result.environment.install && result.environment.install.busy && result.environment.install.job) {
-    state.job = result.environment.install.job;
+  if (isJobActive(state.job)) {
     state.phase = ENV_PHASES.INSTALLING;
-    openWizard({ job: state.job });
+    openWizard();
     return;
   }
   if (result.environment.requiredReady && result.environment.setup?.deferralClearFailed) {

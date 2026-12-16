@@ -211,6 +211,40 @@ const pub = path.join(root, 'public');
       assert.equal(items().length, initial);
     });
 
+    check('Chinese IME, caret navigation and clearing a query keep focus in the settings search', () => {
+      searchInput.focus();
+      searchInput.value = '常规';
+      searchInput.oninput();
+      const key = (name, flags = {}) => {
+        const event = new window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...flags });
+        searchInput.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+        for (const name of ['ArrowDown', 'ArrowUp', 'Escape', 'Enter']) {
+          assert.equal(key(name, composing), false, name);
+          assert.equal(window.document.activeElement, searchInput);
+          assert.equal(searchInput.value, '常规');
+        }
+      }
+      for (const name of ['Home', 'End']) assert.equal(key(name), false);
+      assert.equal(key('Escape'), true);
+      assert.equal(searchInput.value, '');
+      assert.equal(window.document.activeElement, searchInput);
+      assert.equal(menu.hidden, false);
+    });
+
+    check('setting labels and aliases match only the intended navigation destinations', () => {
+      for (const q of ['字体', '主题', '语言', '毛玻璃', 'font', 'Theme', 'appearance']) {
+        searchInput.value = q;
+        searchInput.oninput();
+        assert.deepEqual([...menu.querySelectorAll('section button:not([hidden])')].map(btn => btn.id), ['navAppearance'], q);
+      }
+      searchInput.value = '随机无关的条目-xyz';
+      searchInput.oninput();
+      assert.equal(menu.querySelectorAll('section button:not([hidden])').length, 0);
+    });
+
     check('real settingsSearchInput input event filters navigation items and sections', () => {
       assert.ok(searchInput, 'searchInput element must exist');
       assert.ok(menu, 'globalMoreMenu must exist');

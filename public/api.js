@@ -1084,7 +1084,7 @@ export async function readUploadFile(serverId, conversation, { signal } = {}) {
 const plannerHeaders = conversationId => conversationId ? { 'X-Pi-Gui-Planner-Conversation': conversationId } : undefined;
 const plannerGet = (url, conversationId) => getJSON(url, plannerHeaders(conversationId));
 const plannerSend = (url, options, conversationId) => sendJSON(url, {
-  ...options, ...(conversationId ? { applicationScoped: true, headers: plannerHeaders(conversationId) } : {}),
+  ...options, ...(conversationId ? { applicationScoped: true, headers: { ...options.headers, ...plannerHeaders(conversationId) } } : {}),
 });
 export const fetchAgents = conversationId => plannerGet('/api/agents', conversationId);
 
@@ -1103,7 +1103,11 @@ export const updatePlan = (id, body, conversationId) => plannerSend('/api/plans/
 export const deletePlan = (id, conversationId) => plannerSend('/api/plans/' + encodeURIComponent(id), { method: 'DELETE' }, conversationId);
 
 export const startPlan = (id, conversationId) => plannerSend('/api/plans/' + encodeURIComponent(id) + '/start', {}, conversationId);
-export const stopPlan = (id, conversationId) => plannerSend('/api/plans/' + encodeURIComponent(id) + '/stop', {}, conversationId);
+export const stopPlan = (id, conversationId, runId) => plannerSend(
+  '/api/plans/' + encodeURIComponent(id) + '/stop',
+  runId === undefined ? {} : { headers: { 'X-Pi-Gui-Planner-Run': runId } },
+  conversationId
+);
 
 /** 单个任务的三个操作。cancelled 与 failed 分开，前端也按不同颜色呈现。 */
 const taskUrl = (id, taskId, action) =>

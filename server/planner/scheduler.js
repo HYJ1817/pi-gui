@@ -50,6 +50,7 @@
  *        Retry         →  只允许 Plan 不再 active 时
  */
 import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
   ATTEMPT_OUTCOME,
@@ -729,6 +730,12 @@ export function createScheduler({
     return active ? active.planId : null;
   }
 
+  // 轮次只标识本次执行，不能用 plan.startedAt（重试会沿用）或 task.attempt
+  // （并行任务各自计次）。留在运行实例中，不写入计划或历史。
+  function activeRunId(planId) {
+    return active && active.planId === planId ? active.runId : null;
+  }
+
   async function start(plan) {
     if (active) {
       return { ok: false, code: 'busy', error: `已经有一个计划正在执行（${active.planId}），请先停止它` };
@@ -763,9 +770,9 @@ export function createScheduler({
 
     /* `gateCheckpoints` 是 P12 的 Active Session Barrier：**此刻**还没通过的门
      * 记在 session 上（见文件头那段说明），本轮就一直当它没通过。 */
-    const session = { planId: plan.id, plan, controllers: new Map(), sessionIds: new Map(), verifications: new Map(), workingDirs: new Map(), gateCheckpoints: gateCheckpointsFor(plan), stopping: false, pumpRunning: false };
+    const session = { planId: plan.id, runId: randomUUID(), plan, controllers: new Map(), sessionIds: new Map(), verifications: new Map(), workingDirs: new Map(), gateCheckpoints: gateCheckpointsFor(plan), stopping: false, pumpRunning: false };
     active = session;
-    emit(plan.id, null, null, 'plan_start', { title: plan.title, tasks: plan.tasks.length });
+    emit(plan.id, null, null, 'plan_start', { runId: session.runId, title: plan.title, tasks: plan.tasks.length });
     // 主循环不 await（HTTP 请求要立刻返回）；但必须接住异常，否则会变成
     // unhandledRejection 把整个后端带下去
     pump(session).catch((err) => {
@@ -1079,5 +1086,5 @@ export function createScheduler({
     });
   }
 
-  return { start, stop, cancelTask, retryTask, skipTask, shutdown, activePlanId, waitIdle, on: (ev, fn) => emitter.on(ev, fn), _diffSnapshots: diffSnapshots };
+  return { start, stop, cancelTask, retryTask, skipTask, shutdown, activePlanId, activeRunId, waitIdle, on: (ev, fn) => emitter.on(ev, fn), _diffSnapshots: diffSnapshots };
 }

@@ -10,7 +10,7 @@
 
 import { checkSkill, createSkill, fetchSkillSource, saveSkill } from '../api.js';
 import { createIcon } from '../ui/icons.js';
-import { openModal } from '../ui/modal.js';
+import { openModal, confirmModal, confirmSurfaceMeta, dismissConfirm } from '../ui/modal.js';
 import { createSegmentedControl } from '../ui/primitives.js';
 import { resourceEl as el, resourceNote as note } from '../ui/resource-dom.js';
 import { formatSkillBytes, skillTargetLabel, skillWritableTargets } from './model.js';
@@ -25,14 +25,6 @@ function utf8Bytes(value) {
   } catch {
     return String(value).length;
   }
-}
-
-function debounce(fn, ms) {
-  let timer = null;
-  return (...args) => {
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(() => { timer = null; fn(...args); }, ms);
-  };
 }
 
 function field(labelText, control, { hint = '', extra = null } = {}) {
@@ -68,11 +60,13 @@ export function openSkillEditor({ mode = 'edit', skill = null, project = 'none',
   let disposed = false;
   let checkToken = 0;
   let loadToken = 0;
-  let saveToken = 0;
+  let checkTimer = null;
+  const confirmOwner = {};
   let source = null; // 编辑模式读到 { content, hash, form, ... }
-  let modeTab = creating ? 'form' : 'form';
+  let modeTab = 'form';
+  let draft = null; // 上一次已投影的全文 + 表单，同一时刻只读取可见面板
   let saving = false;
-  let touched = false;
+  let requestClose = null;
   let lastCheck = null;
   let targetPicker = null;
 
@@ -111,7 +105,7 @@ export function openSkillEditor({ mode = 'edit', skill = null, project = 'none',
       options: creating
         ? [{ value: 'form', label: '表单' }]
         : [{ value: 'form', label: '表单' }, { value: 'raw', label: '源文件' }],
-      onChange: (value) => { modeTab = value; syncPanel(); scheduleCheck(0); },
+      onChange: (value) => { void switchPanel(value); },
     });
     const tabsRow = el('div', 'skills-editor-tabs');
     tabsRow.append(tabs.element);
@@ -173,10 +167,6 @@ export function openSkillEditor({ mode = 'edit', skill = null, project = 'none',
     rawTa.setAttribute('aria-label', 'SKILL.md 源文件');
     rawPanel.append(field('SKILL.md', rawTa, { hint: '整份文件，包含 frontmatter' }));
 
-    const formUnavailable = note('', 'dim');
-    formUnavailable.hidden = true;
-    formPanel.prepend(formUnavailable);
-
     /* ---------- 目标位置 ---------- */
     let targetSelect = null;
     if (creating) {
@@ -217,7 +207,20 @@ export function openSkillEditor({ mode = 'edit', skill = null, project = 'none',
     reload.hidden = true;
     const cancel = dialogButton('取消', 'ghost');
     const submit = dialogButton(creating ? '创建' : '保存', 'primary', null);
-    cancel.onclick = () => close();
+    async function canDiscard() {
+      if (saving || disposed) return false;
+      if (!isDirty()) return true;
+      const discard = await confirmModal({
+        title: '放弃未保存的技能修改？', message: '当前编辑的内容还没有写入文件。',
+        okText: '放弃修改', danger: true, meta: { owner: confirmOwner },
+      });
+      return discard && !saving && !disposed;
+    }
+    requestClose = async () => { if (await canDiscard()) close(); };
+    cancel.onclick = requestClose;
+    reload.onclick = async () => {
+      if (await canDiscard()) { reload.hidden = true; void loadSource(); }
+    };
     footer.append(footerStatus, reload, cancel, submit);
 
     if (creating) {
@@ -253,6 +256,7 @@ export function openSkillEditor({ mode = 'edit', skill = null, project = 'none',
     }
 
     function loadSource() {
+      invalidateCheck();
       const token = ++loadToken;
       setBusy(true, '正在读取…');
       return fetchSkillSource(skill.id, project).then((result) => {
@@ -263,29 +267,9 @@ export function openSkillEditor({ mode = 'edit', skill = null, project = 'none',
           return;
         }
         source = result;
-        description.value = result.form?.available ? result.form.description : '';
-        text.value = result.form?.available ? result.form.body : '';
-        rawTa.value = result.content || '';
-        if (result.form && !result.form.available) {
-          formUnavailable.hidden = false;
-          formUnavailable.textContent = `表单不可用：${result.form.reason}。请改用「源文件」。`;
-          modeTab = 'raw';
-          tabs.setValue('raw');
-        } else {
-          formUnavailable.hidden = true;
-          modeTab = 'form';
-          tabs.setValue('form');
-        }
-        if (result.form?.extraKeys?.length) {
-          extraKeys.hidden = false;
-          extraKeys.textContent = `frontmatter 里还有这些键，保存表单时原样保留：${result.form.extraKeys.join('、')}`;
-        } else {
-          extraKeys.hidden = true;
-        }
+        presentDraft(result, result.form?.available ? 'form' : 'raw');
         subtitle.textContent = `${skill.name} · ${result.targetLabel} · ${formatSkillBytes(result.bytes)}`;
         setBusy(false);
-        syncPanel();
-        updateCounters();
         scheduleCheck(0);
         (modeTab === 'raw' ? rawTa : (nameInput || description)).focus();
       }, () => {
@@ -300,7 +284,6 @@ export function openSkillEditor({ mode = 'edit', skill = null, project = 'none',
       rawFeedback.replaceChildren(note(message, 'warn'));
       submit.disabled = true;
       reload.hidden = false;
-      reload.onclick = () => { reload.hidden = true; void loadSource(); };
     }
 
     /* ---------- 模式切换 ---------- */
@@ -313,8 +296,47 @@ export function openSkillEditor({ mode = 'edit', skill = null, project = 'none',
       const raw = modeTab === 'raw';
       formPanel.hidden = raw;
       rawPanel.hidden = !raw;
-      tabs.setOptionDisabled('form', false);
+      tabs.setValue(modeTab);
       updateCounters();
+    }
+
+    function presentDraft(result, nextMode) {
+      draft = { content: result.content, form: result.form };
+      description.value = draft.form?.available ? draft.form.description : '';
+      text.value = draft.form?.available ? draft.form.body : '';
+      rawTa.value = draft.content;
+      const keys = draft.form?.extraKeys || [];
+      extraKeys.hidden = !keys.length;
+      extraKeys.textContent = keys.length ? `frontmatter 里还有这些键，保存表单时原样保留：${keys.join('、')}` : '';
+      modeTab = nextMode;
+      syncPanel();
+    }
+
+    function hasPanelEdits() {
+      if (modeTab === 'raw') return rawTa.value !== draft.content;
+      return description.value !== draft.form.description || text.value !== draft.form.body;
+    }
+
+    function isDirty() {
+      if (creating) return Boolean(nameInput.value || description.value || text.value);
+      if (!draft) return false;
+      return modeTab === 'raw' ? rawTa.value !== source.content : draft.content !== source.content || hasPanelEdits();
+    }
+
+    async function switchPanel(nextMode) {
+      // 异步转换期间保持原面板可编辑。输入立即使旧转换失效，不会回填旧版本。
+      tabs.setValue(modeTab);
+      if (saving || disposed || !draft || modeTab === nextMode) return;
+      const projected = hasPanelEdits() ? lastCheck || await runCheck() : draft;
+      if (!projected || disposed || saving || projected.errors?.length) return;
+      if (typeof projected.content !== 'string' || (nextMode === 'form' && !projected.form?.available)) {
+        footerStatus.textContent = projected.form?.reason || '无法转换，请继续在当前面板编辑。';
+        return;
+      }
+      invalidateCheck();
+      presentDraft(projected, nextMode);
+      footerStatus.textContent = '';
+      scheduleCheck(0);
     }
 
     /* ---------- 计数器 ---------- */
@@ -329,7 +351,17 @@ export function openSkillEditor({ mode = 'edit', skill = null, project = 'none',
     }
 
     /* ---------- 校验 ---------- */
-    const scheduleCheck = debounce((delay = CHECK_DEBOUNCE_MS) => { void runCheck(); }, CHECK_DEBOUNCE_MS);
+    function invalidateCheck() {
+      checkToken += 1;
+      clearTimeout(checkTimer);
+      lastCheck = null;
+    }
+
+    function scheduleCheck(delay = CHECK_DEBOUNCE_MS) {
+      invalidateCheck();
+      checkTimer = setTimeout(() => { void runCheck(); }, delay);
+    }
+
     function payloadOf() {
       if (creating) {
         return {
@@ -340,13 +372,16 @@ export function openSkillEditor({ mode = 'edit', skill = null, project = 'none',
           target: targetKey,
         };
       }
-      if (modeTab === 'raw') return { kind: 'raw', id: skill.id, content: rawTa.value };
-      return { kind: 'form', id: skill.id, description: description.value, body: text.value };
+      // 无修改的表单不走重新合成，避免仅切换标签就给无 frontmatter 的文件添加元数据。
+      if (modeTab === 'raw' || !hasPanelEdits()) {
+        return { kind: 'raw', id: skill.id, content: modeTab === 'raw' ? rawTa.value : draft.content };
+      }
+      return { kind: 'form', id: skill.id, description: description.value, body: text.value, draftContent: draft.content };
     }
 
     async function runCheck() {
-      if (disposed || saving) return;
-      if (!creating && !source) return;
+      if (disposed || (!creating && !source)) return;
+      clearTimeout(checkTimer);
       const token = ++checkToken;
       const payload = payloadOf();
       const result = await checkSkill(project, payload);
@@ -369,6 +404,7 @@ export function openSkillEditor({ mode = 'edit', skill = null, project = 'none',
         const summary = previewWrap.querySelector('summary');
         if (summary) summary.textContent = `预览将要写入的 SKILL.md（${(result.content || '').split('\n').length} 行）`;
       }
+      return result;
     }
 
     function renderFeedback(errors, warnings, generic) {
@@ -400,62 +436,62 @@ export function openSkillEditor({ mode = 'edit', skill = null, project = 'none',
     }
 
     function setBusy(busy, message = '') {
-      if (busy) {
-        submit.disabled = true;
-        card.setAttribute('aria-busy', 'true');
-        footerStatus.textContent = message;
-      } else {
-        card.removeAttribute('aria-busy');
-        footerStatus.textContent = '';
-        if (!saving) submit.disabled = false;
-      }
+      body.inert = busy;
+      for (const control of body.querySelectorAll('textarea,input')) control.readOnly = busy;
+      tabs.setDisabled(busy);
+      targetPicker?.setDisabled(busy);
+      cancel.disabled = reload.disabled = busy;
+      submit.disabled = busy || (creating ? !targets.length : !source) || Boolean(lastCheck?.errors?.length);
+      if (busy) card.setAttribute('aria-busy', 'true');
+      else card.removeAttribute('aria-busy');
+      footerStatus.textContent = message;
     }
 
     /* ---------- 保存 ---------- */
     submit.onclick = async () => {
-      if (saving || disposed) return;
-      touched = true;
-      if (!lastCheck) {
-        await runCheck();
-        if (!lastCheck) return;
-      }
-      if ((lastCheck.errors || []).length) {
+      if (saving || disposed || (!creating && !source)) return;
+      saving = true;
+      setBusy(true, creating ? '正在创建…' : '正在保存…');
+      const payload = payloadOf();
+      const checked = lastCheck || await runCheck();
+      if (disposed) return;
+      if (!checked || checked.errors?.length) {
+        saving = false;
+        setBusy(false);
         (modeTab === 'raw' ? rawTa : (nameInput || description)).focus();
         return;
       }
-      saving = true;
-      const token = ++saveToken;
-      submit.setAttribute('aria-busy', 'true');
-      submit.disabled = true;
-      footerStatus.textContent = creating ? '正在创建…' : '正在保存…';
-      const payload = payloadOf();
+      const token = checkToken;
       let result;
       if (creating) {
         result = await createSkill(project, {
-          name: payload.name,
-          description: payload.description,
-          body: payload.body,
-          target: targetKey,
+          name: payload.name, description: payload.description, body: payload.body, target: payload.target,
         });
-      } else if (modeTab === 'raw') {
-        result = await saveSkill(skill.id, project, { mode: 'raw', content: rawTa.value, baseHash: source.hash });
+      } else if (payload.kind === 'raw' || draft.content !== source.content) {
+        // 源文件里手写的未知键只存在于草稿，不能再对磁盘旧内容套用表单字段。
+        const content = payload.kind === 'raw' ? payload.content : checked.content;
+        result = typeof content === 'string'
+          ? await saveSkill(skill.id, project, { mode: 'raw', content, baseHash: source.hash })
+          : { ok: false, error: '未取得完整草稿，请重新校验。' };
       } else {
         result = await saveSkill(skill.id, project, {
-          mode: 'form', description: description.value, body: text.value, baseHash: source.hash,
+          mode: 'form', description: payload.description, body: payload.body, baseHash: source.hash,
         });
       }
-      if (disposed || token !== saveToken) return;
+      if (disposed) return;
       saving = false;
-      submit.removeAttribute('aria-busy');
-      submit.disabled = false;
-      footerStatus.textContent = '';
+      setBusy(false);
+      if (token !== checkToken) {
+        footerStatus.textContent = result?.ok ? '已写入上一版，当前修改尚未保存。' : '保存失败，当前修改已保留。';
+        if (!creating && result?.hash) source = { ...source, hash: result.hash, content: checked.content };
+        return;
+      }
       if (!result || result.ok === false) {
         const errors = result && Array.isArray(result.errors) ? result.errors : [];
         if (errors.length) renderFeedback(errors, result.warnings || [], []);
         else renderFeedback([], [], [result && result.error ? result.error : '保存失败']);
         if (result && (result.code === 'changed-on-disk' || result.code === 'form-unavailable')) {
           reload.hidden = false;
-          reload.onclick = () => { reload.hidden = true; void loadSource(); };
         }
         if (result && result.code === 'changed-on-disk') {
           footerStatus.textContent = '文件在编辑期间被改过，没有覆盖。';
@@ -468,7 +504,7 @@ export function openSkillEditor({ mode = 'edit', skill = null, project = 'none',
 
     /* ---------- 输入与生命周期 ---------- */
     const onInput = () => {
-      touched = true;
+      footerStatus.textContent = '';
       lastCheck = null;
       updateCounters();
       scheduleCheck();
@@ -476,19 +512,16 @@ export function openSkillEditor({ mode = 'edit', skill = null, project = 'none',
     for (const control of [description, text, rawTa, ...(nameInput ? [nameInput] : [])]) {
       control.addEventListener('input', onInput);
     }
-    // 表单里的内容变了，切到源文件时以服务端返回的完整文本为准；这里不本地合成，避免两份真相
-    tabs.element.addEventListener('click', () => { if (touched) scheduleCheck(); });
-
-    return;
   }, () => {
     closed = true;
     disposed = true;
     checkToken += 1;
     loadToken += 1;
-    saveToken += 1;
+    clearTimeout(checkTimer);
+    if (confirmSurfaceMeta()?.owner === confirmOwner) dismissConfirm();
     targetPicker?.destroy();
     targetPicker = null;
-  });
+  }, { onCancel: () => requestClose?.() });
 
   return {
     close: () => { if (closeModal) closeModal(); },
