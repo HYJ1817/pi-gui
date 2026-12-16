@@ -8,7 +8,7 @@ import { createExecutionTimelineCapture } from './execution-timeline-capture.js'
 import { projectExecutionHistory, runtimeExecutionIdentity } from './execution-timeline-history.js';
 import { currentLinuxHistory } from './runtime-history-source.js';
 import { localPullRequestRepository } from './runtime-pull-request.js';
-import { githubPullRequest } from '../public/session-pull-request.js';
+import { githubPullRequest } from '../lib/session-pull-request.js';
 import { rootsOverlap } from './ordinary-sessions.js';
 import { syncGitCommonKey, gitCoordinationUnknown } from '../lib/git-common.js';
 import { reservationId, reservationInput, reservedLaunchInput, sameReservationWorkspace,

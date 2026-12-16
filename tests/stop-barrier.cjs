@@ -290,6 +290,7 @@ async function main() {
     runtime: { getCurrentCwd: () => cwd },
     sessionChanges: { assertReady: async () => { if (captureGate) { admissionEntered = true; await captureGate; } }, disable: async () => ({ ok: true }) },
     toolApprovalSettings: { requireApproval: () => false },
+    promptSuggestionSettings: null, // This fixture exercises Stop, not optional prompt inference.
     piLaunch: { packageDir: () => null },
   };
   for (const name of ['providers', 'projects', 'projectConfig', 'skills', 'mcp', 'mcpNative', 'mcpManager',

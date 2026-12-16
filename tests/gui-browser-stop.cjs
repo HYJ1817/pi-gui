@@ -227,6 +227,7 @@ async function main() {
     createSessionExport: () => null,
     runtime: { getCurrentCwd: () => os.tmpdir() }, piLaunch: { packageDir: () => null },
     toolApprovalSettings: { requireApproval: () => false },
+    promptSuggestionSettings: null, // This fixture exercises Stop, not optional prompt inference.
   };
   for (const name of ['providers', 'projects', 'projectConfig', 'skills', 'mcp', 'mcpNative', 'mcpManager',
     'approvalProbe', 'extensions', 'sessions', 'sessionSearch', 'sessionTitles', 'planner', 'gitRoutes',

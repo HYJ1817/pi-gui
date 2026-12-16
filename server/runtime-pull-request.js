@@ -1,5 +1,5 @@
 import { runGit } from '../lib/git.js';
-import { githubPullRequest, githubRepository } from '../public/session-pull-request.js';
+import { githubPullRequest, githubRepository } from '../lib/session-pull-request.js';
 
 const ARGS = new Set(['--base', '-B', '--head', '-H', '--title', '-t', '--body', '-b', '--body-file', '-F',
   '--assignee', '-a', '--label', '-l', '--reviewer', '-r', '--milestone', '-m', '--project', '-p', '--repo', '-R']);
