@@ -913,6 +913,8 @@ const { JSDOM } = require('jsdom');
   ok('崩溃的 Runtime 保留可操作提示和草稿，只在用户显式请求后重新打开',
     !crashCalls.some(c=>c.action==='resume'||c.command?.type==='prompt') && /会话进程已退出/.test(host.querySelector('.rtc-notice').textContent)
     && btn('重试恢复').hidden === false && input().value === '退出后的新草稿');
+  ok('崩溃的恢复指引只出现一次，不叠加通用运行异常',
+    !/运行异常/.test(host.querySelector('.rtc-feedback').textContent));
   btn('重试恢复').click();
   await tick();
   ok('恢复按钮只请求恢复自己的会话，不重发输入',
@@ -2897,10 +2899,14 @@ const { JSDOM } = require('jsdom');
     deferPrepare = true;
     scopedHost.querySelector('.rtc-send').click();
     ok('首发在模型准备期间挂起，尚未捕获拥有者或发请求', typeof releasePrepare === 'function' && captured === 0);
+    const launchStatus = () => scopedHost.querySelector('.rtc-composer .rtc-state')?.textContent;
+    ok('新会话模型准备的第一个 await 前已有启动反馈，顶部没有状态栏',
+      /正在启动/.test(launchStatus()) && !scopedHost.querySelector('.runtime-conversation > .rtc-state'));
     deferPrepare = false;
     seedRuntimeSnapshot({ backendInstance: replacementOwner.backendInstance, items: [
       { ...dormant, owner: replacementOwner, nativeSessionId: replacementOwner.sessionId, lifecycle: 'ready' },
     ] });
+    ok('后端换代立即移除旧启动提示，不等待之前的模型请求', !/正在启动/.test(launchStatus()));
     releasePrepare(true); await tick();
     ok('无 transport 变化的后端换代阻止旧发送预检捕获新 owner，草稿仍在',
       captured === 0 && requests.length === before && runtimeStore.get(target).draft === '换代时仍保留这条草稿');

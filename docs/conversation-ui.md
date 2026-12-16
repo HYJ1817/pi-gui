@@ -7,6 +7,9 @@ Conversation 使用工作区内居中的阅读列。PI-Desktop 阶段 D 将内�
 - **User**：右对齐、内容自适应的柔和灰色 Bubble，最大为阅读列的 82% 与 600px 中较小值；18px 圆角（右下角 8px）、10/15px 内距。短消息不铺满，长路径和 URL 在 Bubble 内换行；换行、行内代码与附件仍按原消息内容展示。视觉隐藏「你」标签，DOM 仍保留身份信息。用户消息的复制栏在 hover、键盘 focus 或触屏显示，复制原始文本；失败可见且可重试，不修改会话。历史用户消息与 Assistant 回复的编辑 / 重新生成入口见下节。
 - **Assistant**：背景透明的开放正文，保留现有 Markdown 的段落、标题、列表、代码、引用、表格和链接语义。角色身份留在 DOM（`aria-label="助手"` 与 `data-role`），视觉上不再在每条回复前重复「Pi」；复制正文时也不会混入角色名。每个 User Turn 与下一个 Turn 的间距由 `--turn-gap` 控制；Assistant 内段落沿用 Markdown 间距。
 - **状态反馈**：处理中、失败、空回复和中断继续走原有状态路径；正文优先，状态文字和 metadata 次之。没有真实功能的消息操作按钮不会出现。
+- **普通 Runtime 会话**：阅读列顶部只保留导航，不显示「就绪 / 空闲」或错误条。发送获得本地提交权后，输入区立即显示「正在启动…」；收到真实运行证据后显示「正在处理…」，有用户回声即移到本轮下方，思考、正文、工具、断连或终态接管后撤下。失败原因和可用的 HTTP 码只附在匹配的轮次；无可信回声时留在输入区，不给上一轮判错。手动重试仍须满足同一请求、空输出和原有安全条件。
+  - 普通 Runtime 输入区预挂载一个礼貌播报区域：当前新提交的启动、匹配运行和确定失败各播一次。切换会话或打开历史不补播；可见错误仍可在原轮次阅读，思考、恢复和停止的既有独立提示不变。已授权的自动备用仍有响应可能时暂不播报失败，只有原轮次证明整条链无法恢复后才播报已知原因。
+  - 参考 T3 Code [工作态派生](https://github.com/pingdotgg/t3code/blob/c6ee9f783c3f941352473934e1237afbe90b15f9/apps/web/src/components/ChatView.logic.ts#L1506-L1520)、[时间线工作行](https://github.com/pingdotgg/t3code/blob/c6ee9f783c3f941352473934e1237afbe90b15f9/apps/web/src/components/chat/TimelineWorkGroupRows.tsx#L398-L445) 与[行内错误](https://github.com/pingdotgg/t3code/blob/c6ee9f783c3f941352473934e1237afbe90b15f9/apps/web/src/components/chat/TimelineWorkEntryRow.tsx#L490-L541)，保留本项目的会话归属、回执与重试规则。
 
 ## 历史消息编辑与重新生成
 

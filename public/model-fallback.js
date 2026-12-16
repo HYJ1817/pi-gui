@@ -23,6 +23,15 @@ const REASONS={
   user_cancelled:'请求已取消',unknown:'模型请求失败，无法确认可安全重试',
 };
 const RETRYABLE=new Set(['rate_limited','quota_exhausted','provider_unavailable','retryable_provider_error','model_unavailable']);
+// Display evidence only. Preserve the existing retry classes; never send the
+// SDK text, a URL or a provider payload through as a diagnostic.
+const CONNECTION_DETAILS = new Map([
+  ['Connection error.', 'connection_failed'],
+  ['fetch failed', 'connection_failed'],
+  ['Request timed out.', 'request_timeout'],
+  ['Provider finish_reason: network_error', 'provider_network_error'],
+]);
+const SAFE_CONNECTION_DETAILS = new Set(CONNECTION_DETAILS.values());
 /* Pi RPC loses SDK status objects. Only parse known HTTP display prefixes from
  * pi-ai error-body.formatProviderError / SDK APIError.makeMessage. Do not scan
  * arbitrary text for status numbers. Structured body codes are read privately. */
@@ -47,18 +56,21 @@ export function classifyGenerationError({message='',source='unknown',stopReason}
   else if(statusCode===503 || statusCode===502 || statusCode===504) cls='provider_unavailable';
   else if(statusCode>=500 && statusCode<=599) cls='retryable_provider_error';
   else if(statusCode===404 && ['model_not_found','model_unavailable'].includes(code)) cls='model_unavailable';
-  else if(['Connection error.','Request timed out.','fetch failed','Provider finish_reason: network_error'].includes(raw)) cls='provider_unavailable';
+  else if(CONNECTION_DETAILS.has(raw)) cls='provider_unavailable';
   // A stream may have broken after the provider accepted work. Surface the
   // exact transport evidence, but never grant an automatic replay for it.
   else if(statusCode===null && (code==='UND_ERR_SOCKET'
     || ['UND_ERR_SOCKET','terminated','TypeError: terminated'].includes(raw))) cls='transport_interrupted';
-  return {class:cls,retryable:trusted && RETRYABLE.has(cls),reason:REASONS[cls],source:trusted?source:'unknown',statusCode};
+  return {class:cls,retryable:trusted && RETRYABLE.has(cls),reason:REASONS[cls],source:trusted?source:'unknown',statusCode,
+    ...(cls==='provider_unavailable' && CONNECTION_DETAILS.has(raw) ? {detail:CONNECTION_DETAILS.get(raw)} : {})};
 }
 export function safeFallbackFailure(value) {
-  const cls=Object.hasOwn(REASONS,value?.class)?value.class:'unknown';
+  const cls=typeof value?.class==='string' && Object.hasOwn(REASONS,value.class)?value.class:'unknown';
+  const source=['pi-assistant','pi-prompt-preflight'].includes(value?.source)?value.source:'unknown';
+  const statusCode=Number.isInteger(value?.statusCode) && value.statusCode>=400 && value.statusCode<=599?value.statusCode:null;
   return {class:cls,retryable:RETRYABLE.has(cls) && value?.retryable===true,reason:REASONS[cls],
-    source:['pi-assistant','pi-prompt-preflight'].includes(value?.source)?value.source:'unknown',
-    statusCode:Number.isInteger(value?.statusCode) && value.statusCode>=400 && value.statusCode<=599?value.statusCode:null};
+    source,statusCode,...(cls==='provider_unavailable' && source!=='unknown' && value.statusCode==null
+      && SAFE_CONNECTION_DETAILS.has(value.detail) ? {detail:value.detail} : {})};
 }
 export function safeFallbackTransition(value) {
   if(value?.transitionType==='capability_mismatch' && ['textInput','imageInput'].includes(value.capability)) {

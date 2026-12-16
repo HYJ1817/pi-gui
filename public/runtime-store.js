@@ -110,6 +110,8 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       settled: true, retry: null, compacting: false, compactionId: null, compactionSequence: 0,
       compactionRevision: 0, compactionResult: null,
       generationFailure: null, generationInputId: null,
+      // Presentation only: a running snapshot may precede the first Pi frame.
+      waitingForOutput: item.activity === 'running',
       runReceivedInput: false,
       turnAttemptSeq: 0,
       activeTurnInput: null,
@@ -195,6 +197,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
         attemptId: existing ? existing.attemptId : ++r.turnAttemptSeq,
         branchEpoch,
         settled: true,
+        ...(existing?.branchEpoch === branchEpoch && existing.failure ? { failure: existing.failure } : {}),
       });
     }
     r.activeTurnInput = null;
@@ -602,6 +605,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
   }
 
   function clearTransientActivity(record) {
+    record.waitingForOutput = false;
     record.thinkingActive = false;
     record.retry = null;
     // A history refresh, event gap or turn settlement is not a readback of a
@@ -610,6 +614,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
   }
 
   function clearOperationResults(record) {
+    record.executionLive.submissionId = null;
     record.generationInputId = null;
     record.generationFailure = null;
     record.compactionResult = null;
@@ -652,16 +657,37 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
   function rememberFailure(r, event) {
     const result = event.generationResult;
     if (event.aborted || result?.outcome !== 'failed') return;
+    const preflight = event.type === 'response';
+    if (preflight && (event.success !== false || !event.id || event.id !== result.requestId)) return;
+    // A repeated terminal frame must not replace the settled turn's reason
+    // or retire its one permitted manual retry. Legacy frames may omit IDs.
+    if (!preflight && r.settled && !r.activeTurnInput) return;
+    if (event.generationRequestId && event.generationRequestId !== result.requestId) return;
+    if (r.generationInputId && r.generationInputId !== result.requestId) return;
     const failure = safeFallbackFailure(result.failure);
+    if (failure.class === 'user_cancelled') return;
     const input = r.activeTurnInput;
+    // A failed prompt can have no user echo at all. Only bind the projected
+    // cause to a positively identified live attempt, never to the latest row.
+    // Keep replay authority separate; history and later attempts cannot gain it.
+    const attempt = input && r.turnStates.get(input);
+    // P5 also permits submission → untagged user echo → agent_start. That
+    // verified execution scope may explain the failure, never grant a replay.
+    const live = r.executionLive;
+    const submissionId = live.frame && live.input === input && live.submissionId;
+    const matched = !preflight && result.requestId && (r.generationInputId || submissionId) === result.requestId
+      && attempt && !attempt.settled && attempt.branchEpoch === r.branchEpoch && r.timeline.includes(input);
+    if (matched) attempt.failure = failure;
+    r.waitingForOutput = false;
     // Only a complete plain-text echo from this very request may be resent.
     // No guessing from a previous user row when preflight had no echo.
     const retryable = failure.retryable && failure.source === 'pi-assistant' && result.hasVisibleOutput === false
-      && event.type === 'agent_settled' && r.generationInputId && r.generationInputId === result.requestId
-      && input && input === r.timeline.at(-1) && !input.truncated && !input.hasImages && !input.imageRefs?.length
+      && matched && r.generationInputId === result.requestId && input === r.timeline.at(-1) && !input.truncated && !input.hasImages && !input.imageRefs?.length
       && input.text.trim() && !input.text.trimStart().startsWith('/') && !input.text.includes('<pi-file ')
       && !input.text.includes('【附件】');
-    r.generationFailure = { ...failure, retryInput: retryable ? input : null };
+    r.generationFailure = { ...failure, preflight, preflightId: preflight ? event.id : null,
+      attemptId: matched ? attempt.attemptId : null,
+      retryInput: retryable ? input : null };
   }
 
   function finishRun(r, confirmed = false) {
@@ -823,11 +849,13 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
         priorRecord.compactionRevision++;
         priorRecord.compactionResult = null;
       } else if (startedRun) {
+        if (priorRecord.settled) priorRecord.waitingForOutput = true;
         priorRecord.generationFailure = null;
         priorRecord.compactionResult = null;
       }
       // An idle transition ends pending retries. Repeated idle snapshots can
       // still describe threshold compaction before the first agent_start.
+      if (item.activity === 'idle' && priorRecord.settled) priorRecord.waitingForOutput = false;
       if (becameIdle || !sameIdentity || priorRecord.branchEpoch !== branchEpoch || item.error || (item.lifecycle && item.lifecycle !== 'ready')) {
         clearTransientActivity(priorRecord);
       }
@@ -890,7 +918,15 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     r.branchEpoch = branchEpoch;
     r.retry = nextRetryState(r.retry, e);
     if (e.type === 'execution_submission' || e.type === 'execution_branch' || e.type === 'agent_start' && r.settled
-      || e.type === 'bridge_status' && e.state !== 'ready') clearOperationResults(r);
+      || e.type === 'bridge_status' && e.state !== 'ready') {
+      const submissionId = r.executionLive.submissionId;
+      clearOperationResults(r);
+      if (r.executionLive.frame && e.type === 'execution_submission' && e.command === 'prompt' && typeof e.id === 'string') {
+        r.executionLive.submissionId = e.id;
+      } else if (e.type === 'agent_start' && submissionId && submissionId === e.generationRequestId) {
+        r.executionLive.submissionId = submissionId;
+      }
+    }
     observeCompaction(r, e);
     if (e.type === 'agent_settled' || e.type === 'response' && e.command === 'prompt') rememberFailure(r, e);
 
@@ -917,6 +953,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
        * 旧计划卡片留在时间线里，但「当前计划」从这里切换。
        * 上一轮未 settled → 同一任务内的重试/压缩/继续，不得清计划。 */
       if (r.settled !== false) {
+        r.waitingForOutput = true;
         clearCurrentPlan(r);
         if (!r.activeTurnInput) r.runReceivedInput = false;
       }
@@ -929,6 +966,11 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     const ended = e.type === 'agent_settled' || e.type === 'execution_stop'
       || e.type === 'bridge_status' && ['error', 'exited'].includes(e.state) || e.type === 'stop_state' && e.pending === false;
 
+    if (e.type === 'tool_execution_start' || e.type === 'message_end' && e.message?.role === 'assistant'
+      || e.type === 'message_update' && (['toolcall_start', 'thinking_start'].includes(e.assistantMessageEvent?.type)
+        || ['thinking_delta', 'text_delta'].includes(e.assistantMessageEvent?.type) && e.assistantMessageEvent.delta)) {
+      r.waitingForOutput = false;
+    }
     if (e.type === 'message_start' && e.message?.role === 'assistant') {
       /* 新的 assistant 消息 = 上一条消息的工具批次结束。 */
       r.text += '\n';
@@ -1241,7 +1283,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     clearTransientActivity(r);
     // 只替换同一事件位置的正文时保留结果。旧输入已失去实时回声的依据。
     r.generationInputId = null;
-    if (r.generationFailure) r.generationFailure = { ...r.generationFailure, retryInput: null };
+    if (r.generationFailure) r.generationFailure = { ...r.generationFailure, attemptId: null, retryInput: null };
     r.executionLive = { frame: null, input: null, echo: null, responseSequence: null };
     recomputeTimelineChars(r);
     r.timelineTruncated = truncated === true;
