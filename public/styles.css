@@ -4689,3 +4689,8 @@ body.rp-resizing{cursor:col-resize;user-select:none}
   line-height: var(--leading-prose);
   color: var(--ds-text-secondary);
 }
+
+/* 状态随所属控件展示，不额外占据整页横幅。 */
+.settings-inline-status { color: var(--ds-text-muted); font-size: var(--text-sm); }
+.settings-inline-status summary { cursor: pointer; }
+.settings-inline-status p { max-width: 34ch; }

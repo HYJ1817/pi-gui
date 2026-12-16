@@ -351,6 +351,21 @@ async function chooseTarget(card, value, field = 'target') {
 (async () => {
   console.log('skills UI: create / edit / delete');
 
+  await check('failed Pi probe is shown next to refresh rather than as a page-wide warning', async () => {
+    A.answer('GET /api/skills', { ...SKILLS, hasProject: true, piReachable: false, trust: { trusted: false, requiresTrust: true } });
+    const page = mount();
+    try {
+      await tick();
+      assert.match(page.card.querySelector('.skills-actions-bar [role=status]')?.textContent ?? '', /加载状态未知/);
+      assert.doesNotMatch(page.card.querySelector('.skills-notes').textContent, /加载状态无法确认|Pi 未应答/i);
+      assert.equal(page.card.querySelector('[aria-label="刷新技能列表"]').disabled, false);
+      const details = page.card.querySelector('.skills-project details');
+      assert.equal(details.hidden, false);
+      assert.match(details.querySelector('summary').textContent, /项目未信任/);
+      assert.doesNotMatch(page.card.querySelector('.skills-notes').textContent, /项目未被信任/);
+    } finally { page.close(); }
+  });
+
   await check('create: the editor checks without writing, then creates with the explicit project and target', async () => {
     A.answer('GET /api/skills', SKILLS);
     A.answer('POST /api/skills/check', CHECK_OK);
