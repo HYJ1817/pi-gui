@@ -124,7 +124,8 @@ const { JSDOM } = require('jsdom');
   await settled('关闭会话');
   ok('opening historical session loads history and auto-resumes once without confirmation or quota wording',
     historyReads === 1 && posts.filter(p => p.action === 'resume').length === 1 && layer.hidden && !centralHost.textContent.includes('名额'));
-  ok('auto-resume sends only its captured conversation', JSON.stringify(posts.find(p => p.action === 'resume')) === '{"action":"resume","conversationId":"history"}');
+  ok('auto-resume sends only its captured conversation and the automatic recovery guard',
+    JSON.stringify(posts.find(p => p.action === 'resume')) === '{"action":"resume","conversationId":"history","args":{"automatic":true}}');
   ok('third readback updates the authoritative count without a duplicate central counter', state.runtimeStore.resources().totalCount === 3 && !centralHost.querySelector('.runtime-resource-count'));
   menu('关闭会话').click(); await settled('恢复会话');
   await until(() => centralHost.textContent.includes('safe historical fixture'));
@@ -135,6 +136,8 @@ const { JSDOM } = require('jsdom');
   const fourthResume = menu('恢复会话'); fourthResume.click(); fourthResume.click();
   await settled('关闭会话');
   ok('sidebar fourth succeeds once without duplicate clicks and retains live composer', state.runtimeStore.resources().totalCount === 4 && posts.filter(p => p.action === 'resume').length === 2 && !btn(centralHost, '发送').disabled && layer.hidden);
+  ok('explicit sidebar resume does not send the automatic recovery flag',
+    JSON.stringify(posts.filter(p => p.action === 'resume')[1]) === '{"action":"resume","conversationId":"history"}');
   menu('关闭会话').click(); await settled('恢复会话');
   launchError = { ok: false, error: 'fixture launch failed', code: 'spawn_failed' };
   menu('恢复会话').click(); await settled('恢复会话');
