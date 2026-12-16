@@ -69,8 +69,8 @@ export function createFilesTree(sidebar, { transport, getIdentity, isCurrent, st
   const search = node('input', 'ds-input files-search-input');
   search.type = 'search';
   search.maxLength = 200;
-  search.placeholder = '搜索文件';
-  search.setAttribute('aria-label', '搜索项目文件');
+  search.placeholder = '按文件名或路径搜索';
+  search.setAttribute('aria-label', '按文件名或路径搜索项目');
   searchWrap.append(createIcon('search'), search);
   const refresh = iconButton('刷新文件树', 'refresh');
   refresh.classList.add('files-refresh');
@@ -310,7 +310,7 @@ export function createFilesTree(sidebar, { transport, getIdentity, isCurrent, st
         searchMessage = `结果较多，仅显示前 ${count} 项。`;
       } else if (result.truncated || matches.length > count) {
         searchMessage = count ? `仅搜索了部分路径，找到 ${count} 项。` : '仅搜索了部分路径，暂未找到匹配项。';
-      } else searchMessage = count ? '' : '没有匹配的文件。';
+      } else searchMessage = count ? '' : '没有匹配的文件名或路径。';
     }
     render();
   }

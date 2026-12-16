@@ -978,7 +978,8 @@ function mcpHeaders(workspace) {
   return { 'X-Pi-Gui-Mcp-Workspace': encodeURIComponent(JSON.stringify(target)) };
 }
 const mcpGet = (url, workspace) => getJSON(url, mcpHeaders(workspace));
-const mcpSend = (url, body, workspace) => sendJSON(url, {
+const mcpSend = (url, body, workspace, signal) => sendJSON(url, {
+  signal,
   body: { ...body, __expectedCwd: workspace ? workspace.projectPath : S.cwd },
   ...(workspace ? { headers: mcpHeaders(workspace), applicationScoped: true } : {}),
 });
@@ -995,7 +996,7 @@ export const mcpServerAction = (payload, workspace) => mcpSend('/api/mcp/servers
 export const fetchMcpConfig = workspace => mcpGet('/api/mcp/config', workspace);
 export const fetchMcpConfigDetail = (scope, name, workspace) =>
   mcpGet('/api/mcp/config?' + new URLSearchParams({ scope, name }), workspace);
-export const mcpConfigAction = (payload, workspace) => mcpSend('/api/mcp/config', payload, workspace);
+export const mcpConfigAction = (payload, workspace, signal) => mcpSend('/api/mcp/config', payload, workspace, signal);
 export const fetchMcpMarket = (params = {}, workspace) => mcpGet('/api/mcp/market?' + new URLSearchParams(params), workspace);
 export const fetchMcpMarketSources = workspace => mcpGet('/api/mcp/market/sources', workspace);
 export const mcpMarketAction = (payload, workspace) => mcpSend('/api/mcp/market', payload, workspace);

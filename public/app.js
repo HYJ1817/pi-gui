@@ -212,6 +212,7 @@ const runtimeFallback = createRuntimeFallback({
 setRuntimeOperationObserver(runtimeFallback.observeOperation);
 const runtimeConversation = createRuntimeConversation({ host: runtimeViewElement(), models: runtimeModels, onTitle: setRuntimeTitle,
   batchToolUpdates: true,
+  navigationPending: () => S.openingRuntimeChat,
   hydrate: (id, owner) => recoverRuntimes.one(id, owner), subagentOpener: openSubagentConversation, fallback: runtimeFallback,
   onBrowserExpand: target => runtimeSecondary?.openBrowserPreview(target) || Promise.resolve({ ok: false, code: 'desktop_required' }),
   onModelSettings: () => $('navProviders').click(), onReviewDraft: id => sessionSelection.select(id) });
@@ -267,15 +268,28 @@ let draftWaitingNotice = null;
 const sessionSelection = createSessionSelection({
   lookup: id => runtimeStore.get(id),
   pendingDraftSubmission: projectDraftSubmission,
-  onDraftWaiting(waiting) {
-    if (!waiting) {
-      withdrawToast(draftWaitingNotice);
-      draftWaitingNotice = null;
-      return;
-    }
-    draftWaitingNotice = Symbol('project-draft-waiting');
-    toast(uiText('上一条消息提交后打开新对话…', 'Opening a new chat after the previous message is submitted…'), 'info', {
-      dedupeToken: draftWaitingNotice, important: true, persistent: true,
+  onDraftOpening(phase) {
+    // While the old conversation remains readable, it is no longer the
+    // intended input destination. Never queue input into the old or new chat.
+    S.openingRuntimeChat = phase !== null;
+    el.input.toggleAttribute('inert', S.openingRuntimeChat);
+    el.btnAttach.toggleAttribute('inert', S.openingRuntimeChat);
+    if (S.openingRuntimeChat) inlineCommandMenu?.resetContext();
+    updateSendState();
+    if (workspaceView() === 'runtime') runtimeConversation.draw();
+    if (draftWaitingNotice) withdrawToast(draftWaitingNotice);
+    draftWaitingNotice = null;
+    if (!phase) return;
+    draftWaitingNotice = Symbol('project-draft-opening');
+    const text = phase === 'waiting'
+      ? uiText('上一条消息提交后打开新对话…', 'Opening a new chat after the previous message is submitted…')
+      : uiText('正在打开新对话…', 'Opening a new chat…');
+    toast(text, 'info', { dedupeToken: draftWaitingNotice, important: true, persistent: true,
+      action: { label: uiText('留在当前对话', 'Stay in this chat'), run: () => {
+        sessionSelection.cancelPending();
+        if (workspaceView() === 'runtime') runtimeViewElement().querySelector('.rtc-composer textarea:enabled')?.focus();
+        else if (workspaceView() === 'chat') el.input.focus();
+      } },
     });
   },
   register: args => launchRuntimeSession({ action: 'open-session', args }),
@@ -1650,6 +1664,7 @@ el.input.addEventListener('input', () => {
 });
 
 el.input.addEventListener('keydown', (e) => {
+  if (S.openingRuntimeChat) return;
   if (inlineCommandMenu?.handleKeydown(e)) return;
   if (e.defaultPrevented) return;
   if (e.isComposing || e.keyCode === 229 || inlineCommandMenu?.isComposing()) return;
@@ -1668,6 +1683,7 @@ el.input.addEventListener('keydown', (e) => {
 
 // 输入区
 el.btnSend.onclick = () => {
+  if (S.openingRuntimeChat) return;
   /* `/help`、`/fork` 等内置动作必须在发送按钮路径上也被本地消费。
    * acceptSendCommand() 仅消费独立且精确匹配的命令，普通正文继续走 submit。 */
   if (inlineCommandMenu?.acceptSendCommand()) return;
@@ -1738,7 +1754,7 @@ el.composerBox.addEventListener('drop', (e) => {
   e.preventDefault();
   dragDepth = 0;
   el.composerBox.classList.remove('drop');
-  if (workspaceView() === 'chat' && e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files);
+  if (workspaceView() === 'chat' && !S.openingRuntimeChat && e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files);
 });
 
 // 剪贴板可能同时含文本和图片。仅当前可编辑的对话输入框拥有附件粘贴权。

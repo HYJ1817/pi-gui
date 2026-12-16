@@ -87,3 +87,12 @@ export function argsContainSecret(args) {
 function safeArgumentReference(key, value) {
   return SENSITIVE_HEADERS.has(key.toLowerCase()) ? isMcpHeaderReference(value) : isMcpReference(value);
 }
+
+
+/** Presence only: empty config objects do not imply credentials. */
+export function hasMcpCredentialFields(config) {
+  return ['env', 'headers', 'oauth', 'auth'].some(key => {
+    const value = config?.[key];
+    return value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0;
+  });
+}

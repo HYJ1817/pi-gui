@@ -16,6 +16,7 @@ import { $ } from './state.js';
 import { closeModal, openModal } from './ui/modal.js';
 import { iconMarkup } from './ui/icons.js';
 import { toast } from './ui/toast.js';
+import { uiText } from './ui-language.js';
 import { setApplicationNotice } from './ui/application-notices.js';
 import { loadStatus } from './shell.js';
 import { openDiagnostics } from './diagnostics.js';
@@ -232,11 +233,20 @@ function buildShell(card) {
   card.innerHTML = '';
   const root = h('div', 'env-wizard');
   const head = h('div', 'env-head');
-  const eyebrow = h('div', 'env-eyebrow', '首次设置');
-  const title = h('h2', 'env-title', '准备运行环境');
+  const eyebrow = h('div', 'env-eyebrow', state.fromSettings ? uiText('依赖检查', 'Dependency check') : '首次设置');
+  const title = h('h2', 'env-title', state.fromSettings ? uiText('环境与依赖', 'Environment and dependencies') : '准备运行环境');
   title.id = 'envTitle';
   const sub = h('p', 'env-sub', 'Pi GUI 会用本机的 Node.js 运行 Pi。这里只做检查和安装，不会修改系统环境变量。');
   head.append(eyebrow, title, sub);
+  if (state.fromSettings) {
+    const close = h('button', 'icon-btn env-settings-close');
+    close.type = 'button';
+    close.setAttribute('aria-label', uiText('关闭环境与依赖', 'Close environment and dependencies'));
+    close.title = uiText('关闭', 'Close');
+    close.append(icon('close'));
+    close.onclick = handleModalCancel;
+    head.append(close);
+  }
 
   const steps = h('ol', 'env-steps');
   ['检查', '确认', '安装', '验证'].forEach((label, index) => {
@@ -284,7 +294,10 @@ function render() {
   updateSteps();
   state.body.replaceChildren();
   state.footer.replaceChildren();
-  setBusyCard([ENV_PHASES.INSTALLING, ENV_PHASES.VERIFYING].includes(state.phase));
+  const busy = [ENV_PHASES.INSTALLING, ENV_PHASES.VERIFYING].includes(state.phase);
+  setBusyCard(busy);
+  const exit = state.root.querySelector('.env-settings-close');
+  if (exit) exit.hidden = busy;
   if (state.report?.setup?.deferralClearFailed && [ENV_PHASES.CHECK, ENV_PHASES.VERIFIED].includes(state.phase)) {
     state.body.append(errorBox('未能清除上次推迟设置的记录。请确认数据目录可写后重新检查。'));
   }
@@ -408,7 +421,9 @@ function componentRow(component) {
   meta.textContent = bits.join(' · ');
   const detail = h('div', 'env-row-detail', component.detail || '');
   text.append(titleLine, meta, detail);
-  const status = h('span', `env-status is-${statusTone(component.status)}`, statusLabel(component.status));
+  const label = component.id === 'node' && component.status === 'ready' && component.npm?.present === false
+    ? uiText('Node 可运行', 'Node works') : statusLabel(component.status);
+  const status = h('span', `env-status is-${statusTone(component.status)}`, label);
   row.append(lead, text, status);
   return row;
 }

@@ -32,6 +32,29 @@ const { JSDOM } = require('jsdom');
   const { createSessionSelection, createSessionFocus } = await import('../public/session-selection.js');
   const { runtimeSessionAction } = await import('../public/api.js');
 
+  {
+    const { md, updateMessageMarkdown } = await import('../public/markdown.js');
+    const streaming = document.createElement('div');
+    const fence = ['```diff', '+<tag>', '-old', '```'].join('\n');
+    updateMessageMarkdown(streaming, fence, { streaming: true });
+    assert.equal(streaming.querySelector('.msg-code-copy'), null);
+    const code = streaming.querySelector('pre code');
+    updateMessageMarkdown(streaming, fence);
+    const button = streaming.querySelector('.msg-code-copy');
+    ok('settled message fence offers an accessible copy without replacing code',
+      Boolean(button?.getAttribute('aria-label')) && streaming.querySelector('pre code') === code && !streaming.querySelector('tag'));
+    const writes = [];
+    const clip = Object.getOwnPropertyDescriptor(dom.window.navigator, 'clipboard');
+    Object.defineProperty(dom.window.navigator, 'clipboard', { configurable: true, value: {
+      writeText: async text => { writes.push(text); },
+    } });
+    try { button.click(); await Promise.resolve(); }
+    finally { if (clip) Object.defineProperty(dom.window.navigator, 'clipboard', clip); else delete dom.window.navigator.clipboard; }
+    ok('fence copies only original code text including diff and angle brackets', writes.length === 1
+      && writes[0] === '+<tag>\n-old' && streaming.querySelectorAll('.msg-code-copy').length === 1
+      && !/msg-code-copy/.test(md(fence)));
+  }
+
   const owner = (id, gen = 'one') => ({ backendInstance: 'backend', projectId: 'project', repoId: 'repo', workspaceId: 'ws-' + id,
     workspaceEpoch: 'epoch', conversationId: id, runtimeId: 'rt-' + id, runtimeGeneration: gen, sessionId: 's-' + id });
 
@@ -102,6 +125,54 @@ const { JSDOM } = require('jsdom');
     sendButton().click(); await tick();
     ok('Runtime Escape 后点击发送原样提交第二次正文', promptCalls().length === 2 && promptCalls()[1].command.message === message);
     sendView.dispose(); sendHost.remove(); requests.length = 0;
+  }
+
+  {
+    let selecting = false;
+    const handoffHost = document.createElement('div'); document.body.append(handoffHost);
+    const handoffView = createRuntimeConversation({ host: handoffHost, navigationPending: () => selecting });
+    handoffView.show('C');
+    const field = handoffHost.querySelector('.rtc-composer textarea');
+    const sendButton = handoffHost.querySelector('.rtc-send');
+    const oldText = 'keep with C until user returns';
+    field.value = oldText; field.dispatchEvent(new dom.window.Event('input'));
+    assert.equal(sendButton.disabled, false, 'before navigation the old composer is usable');
+    selecting = true; handoffView.draw();
+    field.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    sendButton.click(); await tick();
+    ok('Runtime 更换输入目标期间，Enter 和发送按钮均不能投给旧会话',
+      field.readOnly && sendButton.disabled && field.value === oldText && runtimeStore.get('C').draft === oldText
+      && !requests.some(request => request.command?.type === 'prompt' || request.command?.type === 'steer'));
+    selecting = false; handoffView.show('B');
+    ok('Runtime 切换完成后新会话不会继承旧正文或重放提交',
+      field.value === '' && !field.readOnly && runtimeStore.get('C').draft === oldText
+      && !requests.some(request => request.command?.type === 'prompt' || request.command?.type === 'steer'));
+    handoffView.show('C');
+    assert.equal(field.value, oldText, 'going back restores the original draft');
+    field.value = ''; field.dispatchEvent(new dom.window.Event('input'));
+    handoffView.dispose(); handoffHost.remove();
+  }
+
+  {
+    let selecting = true;
+    const handoffHost = document.createElement('div'); document.body.append(handoffHost);
+    const handoffView = createRuntimeConversation({ host: handoffHost, navigationPending: () => selecting });
+    handoffView.show('A');
+    const input = handoffHost.querySelector('.rtc-composer textarea');
+    const stopButton = handoffHost.querySelector('.rtc-stop');
+    const aborts = () => requests.filter(request => request.command?.type === 'abort');
+    const before = aborts().length;
+    assert.ok(input.readOnly && !stopButton.hidden && !stopButton.disabled, 'pending navigation must leave explicit Stop available');
+    input.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await tick();
+    ok('Runtime 等待新对话时旧输入框的 Escape 不会停止旧任务', aborts().length === before);
+    stopButton.click(); await tick();
+    ok('Runtime 等待新对话时显式点击停止仍只作用于原会话',
+      aborts().length === before + 1 && aborts().at(-1).owner.conversationId === 'A');
+    global.__stopResolve?.({ ok: true });
+    await tick();
+    selecting = false; handoffView.draw();
+    handoffView.dispose(); handoffHost.remove(); requests.length = 0;
   }
 
   frame('A', 1, 'A-output'); frame('B', 1, 'B-output');
@@ -265,9 +336,10 @@ const { JSDOM } = require('jsdom');
 
   /* ---- 12：A 的 Stop 响应不修改 B ---- */
   view.show('A'); btn('停止').click(); await tick();
+  ok('Stop 请求未完成时立刻显示当前会话正在停止', /正在停止/.test(stateLine()) && host.querySelector('.rtc-state').hidden === false);
   const stopCall = requests.find(r => r.command?.type === 'abort');
   ok('Stop 带 A 的完整 owner', stopCall && stopCall.owner.conversationId === 'A' && stopCall.owner.runtimeGeneration === 'one');
-  view.show('B'); input().value = 'draft B2'; input().dispatchEvent(new dom.window.Event('input'));
+  view.show('B'); ok('切到 B 不继承 A 的停止状态', !/正在停止/.test(stateLine())); input().value = 'draft B2'; input().dispatchEvent(new dom.window.Event('input'));
   global.__stopResolve({ ok: true }); await tick();
   ok('迟到的 A Stop 响应不改 B 的草稿', input().value === 'draft B2');
   ok('迟到的 A Stop 响应不改 B 的输出', output().textContent === 'B-output');
@@ -278,6 +350,11 @@ const { JSDOM } = require('jsdom');
     event: { type: 'extension_ui_request', id: 'shared-approval', method: 'confirm', title: 'Approve ' + id,
       approvalDeadline: sharedApprovalDeadline } });
   view.show('A'); approval('A'); await tick();
+  const approvalCountdown = host.querySelector('.rtc-approval-deadline');
+  ok('显示 Pi 当前审批的剩余时间', approvalCountdown && /约 [0-9]+ 秒/.test(approvalCountdown.textContent));
+  const initialCountdown = approvalCountdown?.textContent;
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  ok('审批剩余时间持续刷新', Boolean(initialCountdown && initialCountdown !== approvalCountdown.textContent));
   const capturedA = btn('确认');
   ok('A 的审批出现在 A 的视图里', Boolean(capturedA) && host.textContent.includes('Approve A'));
   view.show('B'); approval('B'); await tick();
@@ -2166,7 +2243,7 @@ const { JSDOM } = require('jsdom');
   const priorFetch = global.fetch, promptTargets = [];
   let loseReply;
   global.fetch = async (url, opts = {}) => {
-    if (!opts.body && String(url) === '/api/runtime-sessions') return { ok: true, json: async () => recoveredSnapshot };
+    if (!opts.body && String(url) === '/api/runtime-sessions') return { ok: true, json: async () => ({ ...recoveredSnapshot }) };
     if (opts.body && String(url) === '/api/runtime-sessions') {
       const body = JSON.parse(opts.body);
       if (body.command?.type === 'prompt') {
@@ -2200,7 +2277,54 @@ const { JSDOM } = require('jsdom');
     retry.click(); await tick();
     ok('首发回执丢失后新草稿不能重复发送，保留查看原会话入口',
       retry.disabled && !reviewButton.hidden && hostB.querySelector('textarea').readOnly && promptTargets.length === 1);
+    ok('另一个空草稿不能显示仍属于旧首发记录的正文', hostB.querySelector('textarea').value === ''
+      && runtimeStore.get(draftB).draft === '');
+    // Switching away from the unfilled placeholder must not write a blank
+    // value to the old project slot while the receipt is still unresolved.
+    reopened.show(draftA);
+    reopened.show(draftB);
+    assert.equal(hostB.querySelector('textarea').value, '');
     ok('另一个空草稿不能继承上次结果未知的附件', hostB.querySelector('.rtc-attachment-tray').hidden);
+    const { fetchRuntimeSessions } = await import('../public/api.js');
+    const { pendingProjectDraftSend } = await import('../public/runtime-draft.js');
+    const wrappedFetch = global.fetch;
+    let releaseOlderRead, holdReviewRead = true;
+    global.fetch = async (url, opts = {}) => {
+      if (!opts.body && String(url) === '/api/runtime-sessions' && holdReviewRead) {
+        holdReviewRead = false;
+        return { ok: true, json: () => new Promise(resolve => { releaseOlderRead = resolve; }) };
+      }
+      return wrappedFetch(url, opts);
+    };
+    try {
+      reviewButton.click(); await tick();
+      assert.equal(typeof releaseOlderRead, 'function');
+      const newer = await fetchRuntimeSessions();
+      assert.equal(seedRuntimeSnapshot(newer), true, 'newer authoritative state contains promoted A');
+      releaseOlderRead({ ok: true, backendInstance: 'backend', items: [itemB] });
+      await tick();
+      ok('迟到的旧快照不能消耗首发记录或把旧正文移到新草稿',
+        pendingProjectDraftSend(itemB) === draftA && !reviewButton.hidden && !reviewButton.disabled
+        && hostB.querySelector('textarea').value === '' && promptTargets.length === 1 && review.length === 0);
+      holdReviewRead = true;
+      reviewButton.click(); await tick();
+      releaseOlderRead({ ...recoveredSnapshot, items: [{ ...itemA, owner: null }, itemB] });
+      await tick();
+      ok('整体快照虽被接收，单条过期的首发修订也不能解除草稿归属保护',
+        pendingProjectDraftSend(itemB) === draftA && !reviewButton.hidden && !reviewButton.disabled
+        && hostB.querySelector('textarea').value === '' && promptTargets.length === 1 && review.length === 0);
+      // Even an accepted read is not authority to modify the journal after
+      // the user has moved away from the exact review view.
+      holdReviewRead = true;
+      reviewButton.click(); await tick();
+      reopened.show(draftA);
+      releaseOlderRead({ ...recoveredSnapshot });
+      await tick();
+      reopened.show(draftB);
+      ok('选择已变化的核对不能迁移或清除未确认的旧草稿',
+        pendingProjectDraftSend(itemB) === draftA && !reviewButton.hidden && !reviewButton.disabled
+        && hostB.querySelector('textarea').value === '' && promptTargets.length === 1 && review.length === 0);
+    } finally { global.fetch = wrappedFetch; }
     reviewButton.click(); await tick();
     ok('检查后附件仅回到原会话，既未丢失也未重复提交', hostB.querySelector('.rtc-attachment-tray').textContent.includes('新附件.txt')
       && hostB.querySelectorAll('.rtc-attachment-tray .att').length === 1 && promptTargets.length === 1);

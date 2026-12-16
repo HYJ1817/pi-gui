@@ -4,7 +4,9 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
-const failure = code => Object.assign(Error('Workspace tool coordination unavailable; restart this session before retrying.'), {code});
+const failure = code => Object.assign(Error(code === 'tool_approval_required'
+  ? '这次调用需要工具审批，未执行。 / Tool approval is now required; this call did not run.'
+  : 'Workspace tool coordination unavailable; restart this session before retrying.'), {code});
 // No raw arguments, command text or contents enter this transport. Native policy
 // adds only a private registry-source proof (never logs/renderer/diagnostics).
 // begin may wait for another writer; hello/end/fault have a finite control budget.
@@ -30,7 +32,7 @@ export function toolTransport(connection, action, body, {signal,timeoutMs = acti
         try {
           const value = JSON.parse(Buffer.concat(chunks));
           if (res.statusCode !== 200 || value.ok !== true) {
-            const code = ['stale_runtime','tool_guard_initializing','invalid_request','tool_wait_cancelled','unauthorized','tool_policy_denied','tool_lease_upgrade'].includes(value.code) ? value.code : 'tool_guard_unavailable';
+            const code = ['stale_runtime','tool_guard_initializing','invalid_request','tool_wait_cancelled','unauthorized','tool_policy_denied','tool_lease_upgrade','tool_approval_required'].includes(value.code) ? value.code : 'tool_guard_unavailable';
             finish(failure(code)); return;
           }
           finish(null,value);
@@ -145,8 +147,8 @@ export function installToolGuard(pi, connection) {
         const name = /^[A-Za-z0-9_.:-]{1,80}$/.test(event.toolName) ? event.toolName : 'tool';
         if (typeof ctx.ui?.confirm !== 'function') return {block:true,reason:'Tool approval is unavailable.'};
         try {
-          approvalApproved = await ctx.ui.confirm('Confirm tool execution',
-            `The model requested ${name}. Tool input is not shown. Allow this call to run?`, {signal,timeout:120000}) === true;
+          approvalApproved = await ctx.ui.confirm('确认工具执行 / Confirm tool execution',
+            `模型请求执行 ${name}。参数可能含有敏感信息，不会展示原始参数。是否仅允许本次调用？ / Allow this ${name} call once? Raw arguments may contain sensitive information and are not shown.`, {signal,timeout:120000}) === true;
         } catch {
           return {block:true,reason:'Tool approval is unavailable.'};
         }

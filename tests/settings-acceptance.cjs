@@ -235,7 +235,7 @@ const pub = path.join(root, 'public');
     });
 
     check('setting labels and aliases match only the intended navigation destinations', () => {
-      for (const q of ['字体', '主题', '语言', '毛玻璃', 'font', 'Theme', 'appearance']) {
+      for (const q of ['字体', '主题', '语言', '毛玻璃', 'font', 'Theme', 'appearance', '审批', '工具审批', 'tool approval']) {
         searchInput.value = q;
         searchInput.oninput();
         assert.deepEqual([...menu.querySelectorAll('section button:not([hidden])')].map(btn => btn.id), ['navAppearance'], q);
@@ -306,6 +306,19 @@ const pub = path.join(root, 'public');
       assert.equal(btnProviders.hidden, false, 'navProviders restored after search clear');
     });
   }
+
+  check('离开设置后清空旧关键词，再打开恢复所有导航', () => {
+    const d = window.document;
+    d.getElementById('navGlobalMore').click();
+    const search = d.getElementById('settingsSearchInput');
+    search.value = '字体';
+    search.dispatchEvent(new window.Event('input'));
+    assert.equal(d.getElementById('navProviders').hidden, true);
+    d.getElementById('settingsReturn').click();
+    d.getElementById('navGlobalMore').click();
+    assert.equal(search.value, '');
+    assert.equal(d.getElementById('navProviders').hidden, false);
+  });
 
   // Test Group 4: Real Module Provider Count, Empty State, and Catalog Synchronization
   check('search Down is consumed once before the menu handles the same event', () => {

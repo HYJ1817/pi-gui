@@ -149,8 +149,15 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     try {
       const blocked=await x.hooks.get('tool_call')({toolName:'write',toolCallId:'approval-none',input:{}},x.ctx);
       assert.deepEqual(blocked,{block:true,reason:'Tool approval is unavailable.'});
-      x.ctx.ui={confirm:async()=>false};
-      const declined=await x.hooks.get('tool_call')({toolName:'write',toolCallId:'approval-no',input:{}},x.ctx);
+      let dialog;
+      x.ctx.ui={confirm:async(title,message,options)=>{dialog={title,message,options};return false;}};
+      const marker='private-fixture-marker';
+      const declined=await x.hooks.get('tool_call')({toolName:'write',toolCallId:'approval-no',input:{path:'demo.txt',content:marker}},x.ctx);
+      assert.match(dialog.title,/确认工具执行/);
+      assert.match(dialog.message,/write/);
+      assert.match(dialog.message,/不会展示.*参数/);
+      assert.ok(!dialog.message.includes(marker) && !dialog.message.includes('demo.txt'));
+      assert.equal(dialog.options.timeout,120000);
       assert.deepEqual(declined,{block:true,reason:'Tool call was not approved.'});
       assert.equal(begins,0);
       assert.equal(x.installed.status().leases,0);
@@ -166,6 +173,40 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
       await x.hooks.get('tool_execution_end')({toolCallId:'approval-yes'});
     } finally { x.installed.dispose(); }
   }));
+  await check('next tool call uses the live approval setting, even in the same native session',async()=>{
+    let enabled=true, confirms=0;
+    await fixture({requireToolApproval:()=>enabled},async(_guard,spec)=>{
+      const x=extension(spec);
+      x.ctx.ui={confirm:async()=>{confirms++;return false;}};
+      try {
+        const call=toolCallId=>x.hooks.get('tool_call')({toolName:'write',toolCallId,input:{path:'demo.txt',content:'fixture'}},x.ctx);
+        assert.equal((await call('enabled')).block,true);
+        enabled=false;
+        assert.equal(await call('disabled'),undefined);
+        assert.equal(confirms,1);
+        await x.hooks.get('tool_execution_end')({toolCallId:'disabled'});
+      } finally {x.installed.dispose();}
+    });
+  });
+  await check('approval enabled after hello blocks the stale unapproved call with an accurate reason',async()=>{
+    let enabled=false, confirms=0;
+    await fixture({requireToolApproval:()=>enabled},async(guard,spec)=>{
+      const connection={url:spec.env.PI_GUI_TOOL_URL,token:spec.env.PI_GUI_TOOL_TOKEN};
+      const x=extension(spec,async(action,body,options)=>{
+        if(action==='begin') enabled=true;
+        return toolTransport(connection,action,body,options);
+      });
+      x.ctx.ui={confirm:async()=>{confirms++;return false;}};
+      try {
+        const call=toolCallId=>x.hooks.get('tool_call')({toolName:'write',toolCallId,input:{path:'demo.txt',content:'fixture'}},x.ctx);
+        await assert.rejects(()=>call('policy-switch'),err=>err.code==='tool_approval_required' && /审批/.test(err.message));
+        assert.equal(confirms,0);
+        assert.equal(guard.ready(),true);
+        assert.equal((await call('fresh-policy')).block,true);
+        assert.equal(confirms,1);
+      } finally {x.installed.dispose();}
+    });
+  });
   await check('first hello transport failure recovers without a prompt and tool_call joins the same initialization',()=>fixture({},async(guard,spec)=>{
     let hellos=0,begins=0,release;const gate=new Promise(resolve=>{release=resolve;});
     const x=extension(spec,async(action,body,options)=>{if(action==='hello'&&++hellos===1){await gate;throw Error('synthetic transient');}if(action==='begin')begins++;return toolTransport({url:spec.env.PI_GUI_TOOL_URL,token:spec.env.PI_GUI_TOOL_TOKEN},action,body,options);});

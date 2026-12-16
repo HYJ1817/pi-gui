@@ -1266,6 +1266,54 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
 
   const memoryTest = () => d.querySelector('[data-focus-key="test:user:memory"]');
   const memoryRow = () => memoryTest().closest('.mcp-server');
+  await check('可停止等待 MCP 测试，迟到结果不盖住状态，并可重新测试', async () => {
+    let release;
+    const originalFetch = w.fetch;
+    let signal;
+    try {
+      testGate = new Promise(resolve => { release = resolve; });
+      w.fetch = (url, opts = {}) => {
+        if (url === '/api/mcp/config' && opts.method === 'POST' && JSON.parse(opts.body).action === 'test') signal = opts.signal;
+        return originalFetch(url, opts);
+      };
+      memoryTest().click();
+      const cancel = memoryRow().querySelector('button[aria-label="停止等待 memory 的连接测试"]');
+      assert.ok(cancel);
+      cancel.focus(); cancel.click();
+      assert.equal(signal?.aborted, true);
+      assert.equal(d.activeElement, memoryTest());
+      assert.match(memoryRow().textContent, /已停止等待/);
+      release(); testGate = null;
+      await tick();
+      assert.match(memoryRow().textContent, /已停止等待/, '迟到的成功结果不覆盖停止等待');
+      memoryTest().click(); await tick();
+      assert.match(memoryRow().textContent, /已连接/);
+    } finally {
+      testGate = null; release?.(); w.fetch = originalFetch; await tick();
+      $('navMcp').click(); await tick();
+    }
+  });
+
+  await check('MCP 测试等待有上限，网络无响应也会解除等待', async () => {
+    let release;
+    const nativeTimer = w.setTimeout;
+    try {
+      testGate = new Promise(resolve => { release = resolve; });
+      w.setTimeout = (fn, wait, ...args) => nativeTimer.call(w, fn, wait === 35000 ? 5 : wait, ...args);
+      memoryTest().click();
+      w.setTimeout = nativeTimer;
+      await tick();
+      assert.match(memoryRow().textContent, /等待连接测试结果超时/);
+      assert.notEqual(memoryTest().getAttribute('aria-busy'), 'true');
+      release(); testGate = null;
+      await tick();
+      assert.match(memoryRow().textContent, /等待连接测试结果超时/);
+    } finally {
+      testGate = null; release?.(); w.setTimeout = nativeTimer; await tick();
+      $('navMcp').click(); await tick();
+    }
+  });
+
   const failure = (name = 'memory') => ({
     ok: false, configured: true, connected: false, loaded: null, code: 'connect-failed', state: 'failed', runtimeAt: new Date().toISOString(),
     error: 'SECRET-TEST C:/private/secret',
