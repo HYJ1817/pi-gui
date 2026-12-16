@@ -960,6 +960,13 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
     return inspectPureModule(path.resolve(path.join(ROOT, 'public', 'message-image-model.js')));
   });
 
+  check('经 lib/ 共享的 prompt-suggestion-model 保持无依赖纯数据合同（无 DOM/IO）', () => {
+    const libCheck = inspectPureModule(path.resolve(path.join(ROOT, 'lib', 'prompt-suggestion-model.js')),
+      ['../public/prompt-suggestion-model.js'], { forwardOnly: true });
+    if (libCheck !== true) return `lib=${libCheck}`;
+    return inspectPureModule(path.resolve(path.join(ROOT, 'public', 'prompt-suggestion-model.js')));
+  });
+
   check('经 lib/ 共享的 thinking-availability 与 model-capabilities 保持纯投影（无 DOM/IO）', () => {
     const libCheck = inspectPureModule(path.resolve(path.join(ROOT, 'lib', 'thinking-availability.js')),
       ['../public/thinking-availability.js'], { forwardOnly: true });
@@ -969,6 +976,13 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
     if (thinkingCheck !== true) return `thinking=${thinkingCheck}`;
     const capsCheck = inspectPureModule(path.resolve(path.join(ROOT, 'public', 'model-capabilities.js')));
     return capsCheck === true || `caps=${capsCheck}`;
+  });
+
+  check('经 lib/ 共享的 session-pull-request 保持无依赖纯数据合同（无 DOM/IO）', () => {
+    const libCheck = inspectPureModule(path.resolve(path.join(ROOT, 'lib', 'session-pull-request.js')),
+      ['../public/session-pull-request.js'], { forwardOnly: true });
+    if (libCheck !== true) return `lib=${libCheck}`;
+    return inspectPureModule(path.resolve(path.join(ROOT, 'public', 'session-pull-request.js')));
   });
 
   check('没有任何模块 import server.js（否则成环）', () => {

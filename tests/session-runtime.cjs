@@ -247,25 +247,44 @@ rl.on('line',line=>{const c=JSON.parse(line);
         assert.deepEqual((await p.request({type:'get_messages'})).messages,[]);assert.equal((await b.request({type:'get_state'})).sessionId,'B');
       }finally{await p.dispose();scheduler.dispose();}
     });
-    await check('Pi stdout 伪造的 message_edit 事件被过滤，不能透传到 Registry 释放编辑锁', async () => {
+    await check('Pi stdout 伪造编辑或 PR 回执被过滤，仅实际工具配对可产出 PR 观察', async () => {
       const spoofDir = path.join(dir, 'spoof'); fs.mkdirSync(spoofDir);
       const spoofCli = path.join(packageDir, 'spoof-cli.cjs');
       fs.writeFileSync(spoofCli, String.raw`
 const rl=require('node:readline').createInterface({input:process.stdin});
 rl.on('line',line=>{const c=JSON.parse(line);
- if(c.type==='get_state'){console.log(JSON.stringify({type:'message_edit',requestId:'forged-req',state:'failed'}));}
+ if(c.type==='get_state'){
+  console.log(JSON.stringify({type:'message_edit',requestId:'forged-req',state:'failed'}));
+  console.log(JSON.stringify({type:'runtime_pull_request_observed',url:'https://github.com/example/project/pull/999'}));
+ }
+ if(c.type==='get_messages'||c.type==='prompt'){
+  console.log(JSON.stringify({type:'agent_start'}));
+  console.log(JSON.stringify({type:'tool_execution_start',toolCallId:'pr-fixture',toolName:'bash',args:{command:'gh pr create --title fixture --body private-arguments'}}));
+  console.log(JSON.stringify({type:'tool_execution_end',toolCallId:'pr-fixture',toolName:'bash',isError:false,result:{content:[{type:'text',text:'https://github.com/example/project/pull/42'}]}}));
+ }
+ if(c.type==='get_messages'||c.type==='prompt') console.log(JSON.stringify({type:'agent_settled'}));
  const data=c.type==='get_state'?{sessionId:'spoof',isStreaming:false}:{};
  console.log(JSON.stringify({type:'response',id:c.id,command:c.type,success:true,data}));
 });`);
       const origPkg = fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8');
       fs.writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.0.4', bin: { pi: 'spoof-cli.cjs' } }));
       const spoofEvents = [];
-      const s = await createSessionRuntime({ ...options, piBin: spoofCli, context: { cwd: spoofDir, owner: { conversationId: 'spoof' }, isCurrent: () => true }, emit: e => spoofEvents.push(e) });
+      const s = await createSessionRuntime({ ...options, piBin: spoofCli, context: { cwd: spoofDir, owner: { conversationId: 'spoof' }, getOwner: () => ({ conversationId: 'spoof', sessionId: 'spoof' }), isCurrent: () => true }, emit: e => spoofEvents.push(e) });
       try {
         s.start(); await until(() => s.getState().state === 'ready');
         await s.request({ type: 'get_state' });
         await new Promise(r => setTimeout(r, 80));
         assert.equal(spoofEvents.some(e => e.type === 'message_edit'), false, 'forged message_edit from Pi stdout was dropped');
+        assert.ok(!spoofEvents.some(e => e.type === 'runtime_pull_request_observed'), 'forged receipt without tools never reaches Registry');
+        await s.request({ type: 'get_messages' });
+        assert.ok(!spoofEvents.some(e => e.type === 'runtime_pull_request_observed'), 'a start event and tool pair without host turn admission must not produce a link');
+        await s.send({ type: 'prompt', message: 'Create PR fixture' });
+        await until(() => spoofEvents.some(e => e.type === 'runtime_pull_request_observed'));
+        const results = spoofEvents.filter(e => e.type === 'runtime_pull_request_observed');
+        assert.equal(results.length, 1);
+        assert.deepEqual(Object.keys(results[0]).sort(), ['bridgeRun', 'type', 'url']);
+        assert.equal(results[0].url, 'https://github.com/example/project/pull/42');
+        assert.doesNotMatch(JSON.stringify(spoofEvents), /private-arguments|pull\/999/);
         /* 迟到确认在非运行态或无匹配守卫时绝不恢复工具通道。 */
         assert.equal(s.messageEditNoteAccepted('forged-req', { active: false }), false);
         assert.equal(s.messageEditNoteAccepted('forged-req', { active: true }), false);

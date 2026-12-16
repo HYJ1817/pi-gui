@@ -14,9 +14,26 @@ import { resolveAuthSdk } from './provider-auth-sdk.js';
 import { systemWorkerProxy, systemWorkerProxyPrelude } from './system-network-agent.js';
 import { scrubInternalEnv } from './child-env.js';
 
+// A stat-only process-local witness. Do not inspect or log credential bytes.
+export function credentialFileStamp(authPath, modelsPath) {
+  if (!authPath || !modelsPath) return null;
+  try {
+    return JSON.stringify([authPath, modelsPath].map(file => {
+      let st;
+      try { st = fs.lstatSync(file, { bigint: true }); }
+      catch (error) { if (error?.code === 'ENOENT') return null; throw error; }
+      if (!st.isFile() || st.isSymbolicLink() || !st.ino) throw Error('profile_unavailable');
+      return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs, st.birthtimeNs].map(String);
+    }));
+  } catch { return null; }
+}
+
 const WORKER_SOURCE = String.raw`
 const { parentPort, workerData } = require('node:worker_threads');
-let sdk, runtime, initialization;
+const fs = require('node:fs');
+const credentialFileStamp = ${credentialFileStamp.toString()};
+const profile = () => credentialFileStamp(workerData.authPath, workerData.modelsPath);
+let sdk, runtime, initialization, initializedStamp;
 const operations = new Map();
 function createRuntime() {
   const models = new Map();
@@ -39,7 +56,9 @@ async function initialize() {
   const M = sdk.ModelRuntime;
   if (!M || typeof M.create !== 'function' || typeof M.prototype.getModel !== 'function'
     || typeof M.prototype.completeSimple !== 'function') throw Error('unsupported');
+  const before = profile();
   runtime = await createRuntime();
+  initializedStamp = before === profile() ? before : null;
 }
 function ready() { return initialization || (initialization = initialize()); }
 function reply(value) { parentPort.postMessage(value); }
@@ -49,11 +68,16 @@ parentPort.on('message', async (m) => {
   operations.set(m.id, controller);
   const signal = controller.signal;
   try {
+    if (m.profileStamp && m.profileStamp !== profile()) return reply({ id: m.id, type: 'result', ok: false, code: 'model_unavailable' });
     await ready();
+    if (m.profileStamp && (m.profileStamp !== initializedStamp || m.profileStamp !== profile()))
+      return reply({ id: m.id, type: 'result', ok: false, code: 'model_unavailable' });
     if (signal.aborted) return reply({ id: m.id, type: 'result', ok: false, code: 'cancelled' });
     if (m.type !== 'generate') return reply({ id: m.id, type: 'result', ok: false, code: 'unsupported' });
     const model = runtime.getModel(m.providerId, m.modelId);
-    if (!model) return reply({ id: m.id, type: 'result', ok: false, code: 'model_unavailable' });
+    if (!model || (m.modelRoute && (model.provider !== m.providerId || model.id !== m.modelId
+      || model.api !== m.modelRoute.api || model.baseUrl !== m.modelRoute.baseUrl)))
+      return reply({ id: m.id, type: 'result', ok: false, code: 'model_unavailable' });
     const message = await runtime.completeSimple(model, {
       systemPrompt: m.system,
       messages: [{ role: 'user', content: m.user, timestamp: Date.now() }],
@@ -137,8 +161,8 @@ export function createSessionTitleSdk({
     if (old) void old.terminate().catch(() => {});
   }
 
-  function ensure() {
-    const key = workerIdentity();
+  function ensure(profileStamp) {
+    const key = workerIdentity() + (profileStamp ? `\u0000${profileStamp}` : '');
     if (worker && workerKey === key) return true;
     dispose();
     const resolved = resolveAuthSdk(typeof resolvePackageDir === 'function' ? resolvePackageDir() : resolvePackageDir);
@@ -189,13 +213,14 @@ export function createSessionTitleSdk({
     return true;
   }
 
-  function generate({ providerId, modelId, system, user, signal, timeout = timeoutMs } = {}) {
+  function generate({ providerId, modelId, system, user, signal, timeout = timeoutMs, modelRoute = null, profileStamp = null } = {}) {
     if (typeof providerId !== 'string' || !providerId || typeof modelId !== 'string' || !modelId
       || typeof system !== 'string' || !system || typeof user !== 'string' || !user) {
       return Promise.resolve({ ok: false, code: 'invalid_request' });
     }
     const limit = Number.isFinite(timeout) ? Math.max(5000, Math.min(60_000, timeout)) : timeoutMs;
-    if (!ensure()) return Promise.resolve({ ok: false, code: 'unsupported' });
+    if (profileStamp && profileStamp !== credentialFileStamp(authPath, modelsPath)) return Promise.resolve({ ok: false, code: 'model_unavailable' });
+    if (!ensure(profileStamp)) return Promise.resolve({ ok: false, code: 'unsupported' });
     const id = 'title-sdk-' + (++sequence);
     return new Promise((resolve) => {
       let timer = null;
@@ -234,6 +259,8 @@ export function createSessionTitleSdk({
         worker.postMessage({
           id, type: 'generate', providerId, modelId, system, user,
           timeoutMs: limit,
+          ...(modelRoute ? { modelRoute: { api: modelRoute.api, baseUrl: modelRoute.baseUrl } } : {}),
+          ...(profileStamp ? { profileStamp } : {}),
           /* 每次调用一个独立的缓存/路由标识：避免供应商把它当成主会话的
            * 续写，也不与真实会话共享服务端状态。 */
           sessionId: 'pi-gui-title-' + id,

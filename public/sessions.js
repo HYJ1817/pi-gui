@@ -1,5 +1,9 @@
 import { resourceEl as el } from './ui/resource-dom.js';
-import { iconMarkup } from './ui/icons.js';
+import { createIcon, iconMarkup } from './ui/icons.js';
+import { githubPullRequest } from './session-pull-request.js';
+import { openExternal } from './update.js';
+import { bindTooltip } from './ui/tooltip.js';
+import { uiText } from './ui-language.js';
 /* 侧栏的会话列表。
  *
  * ---------- 为什么不是弹窗 ----------
@@ -830,7 +834,7 @@ export function projectSessionRows(sessions, project, worktreeProjectId = null, 
       withoutHistory: !native && belongsToWithoutHistory(record),
       title: item.title, titleSource: item.titleSource, titleRevision: item.titleRevision, createdAt: native?.createdAt || item.createdAt,
       attention: item.attention, outcome: item.outcome?.kind, approval: record.approvals.length > 0, error: item.error,
-      runtimeOwner: item.owner, nativeListed: Boolean(native), updatedAt: native?.updatedAt || Date.parse(item.createdAt),
+      runtimeOwner: item.owner, pullRequestUrl: item.pullRequestUrl, nativeListed: Boolean(native), updatedAt: native?.updatedAt || Date.parse(item.createdAt),
     };
   }
   for (const session of sessions || []) {
@@ -1018,6 +1022,20 @@ function makeRow(s, onPick = null, project = '', refresh = null, retained = null
   else if (primary.parentElement !== row) row.prepend(primary);
   row._rowSession = s;
   paintSessionActivity(row, s);
+
+  const pr = s.conversationId && githubPullRequest(s.pullRequestUrl);
+  let badge = row.querySelector(':scope > .pj-sess-pr');
+  if (pr) {
+    if (!badge) {
+      badge = el('button', 'pj-sess-pr');
+      badge.type = 'button';
+      badge.append(createIcon('pullRequest', { size: 14 }));
+      bindTooltip(badge, uiText('打开此会话检测到的 GitHub PR 链接', 'Open GitHub PR link detected in this session'));
+      primary.after(badge);
+    }
+    badge.setAttribute('aria-label', uiText('打开此会话检测到的 GitHub PR 链接', 'Open GitHub PR link detected in this session') + ' #' + pr.number + ' · ' + pr.repository);
+    badge.onclick = () => { void openExternal(pr.url); };
+  } else badge?.remove();
 
   const acts = makeRowMenu(s, row, title, Boolean(onPick), project || currentProject?.path || '', refresh);
   if (acts) { if (acts.parentElement !== row) row.append(acts); }

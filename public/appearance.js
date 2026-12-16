@@ -11,6 +11,8 @@ import { createThemePicker } from './ui/theme-picker.js';
 import { createPicker } from './ui/picker.js';
 import { createFontPicker } from './ui/font-picker.js';
 import { createEditorAndAccessCard } from './editor-settings.js';
+import { promptSuggestionSettings, loadPromptSuggestionSettings, setPromptSuggestionsEnabled,
+  onPromptSuggestionSettings } from './prompt-suggestion-settings.js';
 import { createToolApprovalRow } from './tool-approval-settings.js';
 import {
   SURFACE_OPACITY_DEFAULT,
@@ -70,7 +72,7 @@ export function openAppearance({
     try { store = globalThis.localStorage; } catch { store = null; }
   }
   let unsubscribe = null;
-  let unsubscribeTitle = null;
+  let unsubscribeTitle = null, unsubscribeSuggestion = null;
   let unsubscribeLanguage = null;
   let themePicker = null;
   let toolApproval = null;
@@ -461,11 +463,43 @@ export function openAppearance({
         : uiText('发送快捷键已设为 Enter。', 'Send shortcut set to Enter.'),
     });
 
+    const suggestionLabel = uiText('预测下一条消息', 'Suggest the next message');
+    const suggestionHelpZh = '默认关闭。独立会话完成后，用刚才回复的模型预测下一条消息。会额外使用模型额度，仅发送已提交的短文本，不发送草稿、附件或工具输出。Tab 只填入草稿，不会发送。';
+    const suggestionHelpEn = 'Off by default. After an independent session replies, its model makes one extra request to predict the next message using only committed short text, never drafts, attachments, or tool output. Tab inserts without sending.';
+    let savingSuggestion = false;
+    const suggestionToggle = createSettingsToggle({
+      checked: false, disabled: true,
+      ariaLabel: suggestionLabel,
+      onChange: async next => {
+        savingSuggestion = true;
+        suggestionToggle.setDisabled(true);
+        const saved = await setPromptSuggestionsEnabled(next);
+        if (disposed) return;
+        savingSuggestion = false;
+        syncSuggestion(promptSuggestionSettings());
+        if (!saved) setStatus(uiText('预测开关未能保存，请重试。', 'Could not save the suggestion setting. Try again.'), 'error');
+      },
+    });
+    function syncSuggestion(snapshot) {
+      if (disposed) return;
+      suggestionToggle.setChecked(snapshot?.enabled === true);
+      suggestionToggle.setDisabled(savingSuggestion || !snapshot);
+    }
+    syncSuggestion(promptSuggestionSettings());
+    unsubscribeSuggestion = onPromptSuggestionSettings(syncSuggestion);
+    void loadPromptSuggestionSettings().then(syncSuggestion);
+    const suggestionRow = createSettingsRow({
+      label: suggestionLabel, detail: uiText(suggestionHelpZh, suggestionHelpEn), control: suggestionToggle.element,
+      flat: true, divider: false,
+    });
+    registerRow(suggestionRow, '预测下一条消息', 'Suggest the next message', suggestionHelpZh, suggestionHelpEn);
+    registerAttribute(suggestionToggle.element, 'aria-label', '预测下一条消息', 'Suggest the next message');
+
     toolApproval = createToolApprovalRow({ setStatus });
 
     const conversationCard = createSettingsCard({
       title: uiText('对话', 'Conversation'),
-      children: [languageRow, sendKeyRow, toolApproval.row],
+      children: [languageRow, sendKeyRow, suggestionRow, toolApproval.row],
     });
     registerText(conversationCard.querySelector('.ds-settings-card-title'), '对话', 'Conversation');
     conversationCard.classList.add('appearance-conversation-card');
@@ -543,6 +577,7 @@ export function openAppearance({
     disposed = true;
     unsubscribe?.();
     unsubscribeTitle?.();
+    unsubscribeSuggestion?.();
     unsubscribeLanguage?.();
     toolApproval?.dispose();
     toolApproval = null;

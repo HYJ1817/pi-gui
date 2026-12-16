@@ -1057,6 +1057,38 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     }
   });
 
+  await check('PR 提示只属于含有效快照证据的 Runtime 会话，独立键盘按钮不切会话', async () => {
+    const url = 'https://github.com/example/project/pull/42';
+    const opened = [];
+    w.piGuiDesktop = { openExternal: async value => { opened.push(value); return { ok: true }; } };
+    const root = d.createElement('div');
+    const backendInstance = w.runtimeStore.backendInstance() || 'pr-ui-fixture';
+    const item = (conversationId, pullRequestUrl) => ({
+      conversationId, pullRequestUrl, kind: 'project', title: '会话 ' + conversationId, revision: 10000,
+      workspace: { cwd: A, workspaceId: 'pr-shared-workspace', workspaceEpoch: 'pr-fixture-epoch' },
+      nativeSessionId: 'native-pr-' + conversationId, createdAt: '2026-12-17T00:00:00Z', hasHistory: true,
+      lifecycle: 'dormant', activity: 'idle', owner: null,
+    });
+    w.runtimeStore.seed({ backendInstance, items: [item('pr-valid', url), item('pr-unrelated'), item('pr-unsafe', url.replace('github.com', 'github.evil'))] });
+    let picks = 0;
+    const runtimeHistory = ['pr-valid', 'pr-unrelated', 'pr-unsafe'].map(conversationId => ({
+      conversationId, nativeSessionId: 'native-pr-' + conversationId,
+    }));
+    const badgeRows = w.projectSessionRows([], A, null, runtimeHistory).filter(row => row.conversationId.startsWith('pr-'));
+    for (const row of badgeRows) root.append(w.createSidebarPreviewRow(row, () => picks++, A));
+    d.body.append(root);
+    const badge = root.querySelector('[data-conversation-id="pr-valid"] > .pj-sess-pr');
+    assert.ok(badge, 'registered URL survived managed session projection and created a sibling button');
+    assert.equal(root.querySelectorAll('.pj-sess-pr').length, 1);
+    assert.match(badge.getAttribute('aria-label'), /#42/);
+    badge.focus();
+    assert.equal(d.activeElement, badge);
+    badge.click();
+    assert.deepEqual(opened, [url]);
+    assert.equal(picks, 0);
+    root.remove();
+  });
+
   console.log(`\nSidebar project interaction: ${passed}/${passed + failed}; failed=${failed}`);
   dom.window.close();
   process.exitCode = failed ? 1 : 0;

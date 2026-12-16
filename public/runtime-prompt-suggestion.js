@@ -1,0 +1,172 @@
+import { promptSuggestionsEnabled, onPromptSuggestionSettings } from './prompt-suggestion-settings.js';
+import { normalizePromptSuggestion } from './prompt-suggestion-model.js';
+import { uiText, onUiLanguageChange } from './ui-language.js';
+
+const OWNER_KEYS = ['backendInstance','projectId','repoId','workspaceId','workspaceEpoch','conversationId','runtimeId','runtimeGeneration','sessionId'];
+const ownerKey = owner => owner ? JSON.stringify(OWNER_KEYS.map(key => owner[key] ?? null)) : null;
+
+export function createRuntimePromptSuggestion({ input, scope, request, delay = 300 }) {
+  const doc = input.ownerDocument, win = doc.defaultView;
+  const button = doc.createElement('button'), copy = doc.createElement('span'), hint = doc.createElement('kbd');
+  const announcement = doc.createElement('span'), spoken = doc.createTextNode('');
+  announcement.className = 'rtc-prompt-announcer';
+  announcement.setAttribute('role', 'status');
+  announcement.setAttribute('aria-live', 'polite');
+  announcement.setAttribute('aria-atomic', 'true');
+  announcement.append(spoken);
+  button.className = 'rtc-prompt-suggestion';
+  button.type = 'button';
+  button.hidden = true;
+  hint.textContent = 'Tab';
+  button.append(copy, hint);
+  let observation = null, suggestion = '', timer = null, requestAbort = null, composed = false, disposed = false, visibility = null;
+  const clear = () => {
+    observation = null;
+    if (timer !== null) win.clearTimeout(timer);
+    timer = null;
+    requestAbort?.abort();
+    requestAbort = null;
+    visibility?.disconnect();
+    visibility = null;
+    suggestion = '';
+    if (spoken.data) spoken.data = '';
+    render();
+  };
+  const identityMatches = current => observation && current && current.epoch === observation.epoch
+    && current.branch === observation.branch && ownerKey(current.owner) === observation.ownerId;
+  const currentObservation = current => !disposed && promptSuggestionsEnabled() && identityMatches(current) && !composed;
+  const valid = current => currentObservation(current) && !input.value.length && !input.disabled && !input.readOnly;
+  function visible() {
+    const current = scope();
+    return !!suggestion && valid(current) && current.eligible && !current.competing;
+  }
+  function render() {
+    const hidden = !visible();
+    if (button.hidden !== hidden) button.hidden = hidden;
+    if (!button.hidden) {
+      copy.textContent = suggestion;
+      button.setAttribute('aria-label', uiText('补全建议：', 'Insert suggestion: ') + suggestion);
+      button.title = uiText('填入输入框，不会自动发送', 'Insert into the draft without sending');
+      if (doc.activeElement === input && !observation.announced && announcement.isConnected) {
+        observation.announced = true;
+        spoken.data = uiText('有一条建议，按 Tab 补全。', 'A suggestion is available. Press Tab to insert it.');
+      }
+    } else {
+      copy.textContent = '';
+      button.removeAttribute('aria-label');
+    }
+  }
+  function refresh() {
+    const current = scope();
+    if ((current?.competing || !current?.eligible) && requestAbort) {
+      clear(); // dispatched, so do not repeat it after closing the competing owner
+      return;
+    }
+    if (observation && (observation.waiting
+      ? !currentObservation(current) || input.value.length > 0 && observation.waiting !== current?.pendingSubmission
+      : !valid(current))) clear();
+    else { maybeFetch(current); render(); }
+  }
+  function listen(frame) {
+    if (disposed || frame?.type !== 'runtime_event') { refresh(); return; }
+    const current = scope();
+    if (!current || ownerKey(frame.owner) !== ownerKey(current.owner)) { refresh(); return; }
+    const event = frame.event;
+    if (['execution_submission','execution_branch','execution_stop','agent_start','stop_state','message_edit','bridge_status'].includes(event?.type)) clear();
+    const terminal = event?.generationResult;
+    if (event?.type !== 'agent_settled' || event.aborted || terminal?.outcome !== 'success'
+      || terminal.hasVisibleOutput !== true || !Number.isSafeInteger(frame.eventSequence)
+      || (event.generationRequestId && event.generationRequestId !== terminal.requestId)
+      || current.branch !== frame.execution?.branchEpoch || !promptSuggestionsEnabled() || composed) return;
+    if (observation?.cursor === frame.eventSequence && identityMatches(current)) return;
+    const admitted = current.pendingSubmission?.promptId && current.pendingSubmission.promptId === terminal.requestId
+      ? current.pendingSubmission : null;
+    if (input.value.length && !admitted) return;
+    clear();
+    observation = { owner: { ...frame.owner }, ownerId: ownerKey(frame.owner), cursor: frame.eventSequence,
+      epoch: current.epoch, branch: current.branch, waiting: admitted, until: Date.now() + 8_000 };
+    maybeFetch(current);
+  }
+  function confirm(lease, accepted) {
+    if (!observation || observation.waiting !== lease) return;
+    if (!accepted || !valid(scope())) { clear(); return; }
+    observation.waiting = null;
+    maybeFetch(scope());
+  }
+  function maybeFetch(current) {
+    const captured = observation;
+    if (!captured || captured.waiting || captured.attempted || timer !== null || !valid(current)
+      || current.competing || !current.eligible || Date.now() > captured.until) return;
+    timer = win.setTimeout(async () => {
+      timer = null;
+      const now = scope();
+      if (observation !== captured || !valid(now) || now.competing || !now.eligible || Date.now() > captured.until) return;
+      captured.attempted = true;
+      const controller = requestAbort = new AbortController();
+      // Observe only while a chargeable client request is in flight.
+      if (typeof win.MutationObserver === 'function') {
+        visibility = new win.MutationObserver(refresh);
+        visibility.observe(doc.body, { subtree: true, attributes: true,
+          attributeFilter: ['hidden','aria-expanded','class','inert','style'] });
+      }
+      try {
+        const result = await request(captured.owner, captured.cursor, controller.signal);
+        if (observation !== captured || controller.signal.aborted || !valid(scope()) || scope()?.competing || !scope()?.eligible
+          || result?.ok !== true || typeof result.suggestion !== 'string') return;
+        const offered = normalizePromptSuggestion(result.suggestion);
+        if (!offered) return;
+        suggestion = offered;
+        render();
+      } catch { /* suggestion only */ }
+      finally {
+        if (requestAbort === controller) {
+          requestAbort = null;
+          visibility?.disconnect();
+          visibility = null;
+        }
+      }
+    }, delay);
+  }
+  function accept() {
+    if (!visible()) return false;
+    const value = suggestion;
+    clear();
+    input.focus({ preventScroll: true });
+    // Chromium/Electron's insertText is a single native undo entry. Fallback
+    // integrations still get the normal input event, never a send action.
+    try { if (doc.execCommand?.('insertText', false, value) && input.value === value) return true; } catch { /* portable fallback */ }
+    input.setRangeText(value, 0, input.value.length, 'end');
+    input.dispatchEvent(new win.Event('input', { bubbles: true }));
+    return true;
+  }
+  function handleKeydown(event) {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.shiftKey
+      || event.altKey || event.metaKey || event.ctrlKey || !visible()) return false;
+    if (event.key === 'Escape') { event.preventDefault(); clear(); return true; }
+    if (event.key !== 'Tab' || event.repeat || doc.activeElement !== input) return false;
+    if (!accept()) return false;
+    event.preventDefault();
+    return true;
+  }
+  const edit = () => { if (observation?.waiting) clear(); else refresh(); };
+  const start = () => { composed = true; clear(); };
+  const end = () => { composed = false; refresh(); };
+  button.addEventListener('click', accept);
+  input.addEventListener('input', edit);
+  input.addEventListener('focus', render);
+  input.addEventListener('compositionstart', start);
+  input.addEventListener('compositionend', end);
+  const offSettings = onPromptSuggestionSettings(refresh);
+  const offLanguage = onUiLanguageChange(render);
+  return { button, announcement, listen, confirm, refresh, clear, handleKeydown, dispose() {
+    disposed = true; clear(); offLanguage();
+    offSettings();
+    input.removeEventListener('input', edit);
+    input.removeEventListener('focus', render);
+    input.removeEventListener('compositionstart', start);
+    input.removeEventListener('compositionend', end);
+    button.removeEventListener('click', accept);
+    announcement.remove();
+    button.remove();
+  } };
+}

@@ -56,6 +56,7 @@ import { runtimeStore as store, getRuntimeTransport, onRuntimeChange, respondToR
   beginRuntimeSubmission, runtimeSubmissionPending, onRuntimeSubmissionChange } from './runtime-state.js';
 import { launchRuntimeSession, runtimeActionNotice, runRuntimeLifecycleAction, runtimeLifecyclePending,
   compactionStopPending, runtimeCompactionStatus, stopRuntimeCompaction } from './runtime-resources.js';
+import { createRuntimePromptSuggestion } from './runtime-prompt-suggestion.js';
 import { createRuntimeDisplay, shouldFollow } from './runtime-display.js';
 import { messageActions } from './ui/message-actions.js';
 import { closeUsagePopover } from './ui/usage-popover.js';
@@ -610,8 +611,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (sending?.current() && sending.promptId === id) sending.settled = true;
     }
   }
+  let promptSuggestion = null;
   const unsubscribe = onRuntimeChange(frame => {
     if (!alive) return;
+    promptSuggestion?.listen(frame);
     if (!channel && frame?.type === 'runtime_transport') {
       const transport = getRuntimeTransport();
       if (!transport.online || transport.recovering) {
@@ -1041,7 +1044,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (event.key === 'Escape' || shouldSendOnEnter(event)) event.preventDefault();
       return;
     }
-    if (inlineCommandMenu?.handleKeydown(event)) return;
+    if (inlineCommandMenu?.handleKeydown(event) || promptSuggestion?.handleKeydown(event)) return;
     if (event.key === 'Escape' && !channel && !event.repeat && !stop.disabled && !stop.hidden
       && !popVisible() && !document.querySelector('.modal:not([hidden])')) {
       event.preventDefault();
@@ -1431,6 +1434,27 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     feedback.append(state, notice, retryResume, locateNotice);
     composer.append(feedback);
   }
+  if (!channel) {
+    promptSuggestion = createRuntimePromptSuggestion({
+      input,
+      scope: () => {
+        const r = store.get(id), view = id && current(), transport = getRuntimeTransport();
+        if (!alive || !active || !root.isConnected || !id || !r?.owner || !view || !transport.online || transport.recovering
+          || isBlockingHistory(view) || view.pendingHistory || r.needsNativeHistory || navigationPending()) return null;
+        return {
+          epoch: store.backendEpoch(), branch: r.branchEpoch, owner: r.owner,
+          pendingSubmission: view.dispatching && view.submission?.current()
+            && view.submission.suggestionRevision === r.draftRevision && r.draft === input.value
+            ? view.submission : null,
+          eligible: !view.pending && !view.pendingStop && !view.attachments.length && !r.approvals.length
+            && !isRuntimeCompacting(r) && r.item.lifecycle === 'ready' && r.item.activity === 'idle' && !r.item.error,
+          competing: inlineCommandMenu?.isOpen() || popVisible() || !!document.querySelector('.modal:not([hidden])'),
+        };
+      },
+      request: (owner, cursor, signal) => runtimeSessionAction({ action: 'prompt-suggestion', owner, cursor }, { signal }),
+    });
+    input.after(promptSuggestion.button, promptSuggestion.announcement);
+  }
   function drawFallbackStatus() {
     if (!fallback) { fallbackStatus.hidden = true; fallbackStatus.replaceChildren(); return; }
     const state = id ? fallback.snapshot(id) : null;
@@ -1612,15 +1636,17 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const stillLoc = extractStableLocator(still?.item, still?.owner);
     const locatorMatched = (!loc && !stillLoc) || sameStableLocator(loc, stillLoc);
     if (!same(still?.owner, owner) || !same(owner, still?.owner) || !locatorMatched
-      || still.draftRevision !== revision || still.draft !== draft) return;
+      || still.draftRevision !== revision || still.draft !== draft) return false;
     writeRuntimeText(still, '', draftCoordinator);
-    if (id === target && input.value === draft) {
+    const clearedVisibleDraft = id === target && input.value === draft;
+    if (clearedVisibleDraft) {
       input.value = '';
       draftNotice.hidden = true;
     }
     const key = runtimeDraftKey(loc);
     if (key) clearRuntimeDraft(key, draft);
     if (still.item.projectDraft === true) clearRuntimeDraft(projectRuntimeDraftKey(still.item), draft);
+    return clearedVisibleDraft;
   }
 
   const AUTO_RESUME_NOTICES = [
@@ -1806,7 +1832,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const scope = view.uploadScope, backendEpoch = store.backendEpoch();
     const controller = new AbortController();
     view.submitController = controller;
-    let armedId, modelIntent;
+    let armedId, modelIntent, suggestionReceipt = false;
     const ownsBackend = () => alive && !controller.signal.aborted && store.backendEpoch() === backendEpoch && lease.current();
     const attached = () => !controller.signal.aborted && view.attachments.length === attachments.length
       && (!attachments.length || ownsUpload(target, scope)
@@ -1960,6 +1986,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         // ID if armed; runtimePromptId also works on non-secure LAN origins.
         if (!command.id) command = { ...command, id: runtimePromptId() };
         lease.promptId = command.id;
+        if (!attachments.length) lease.suggestionRevision = revision;
       } else if (steer && currentRecord.item.kind === 'project') {
         const run = reviewRun(currentRecord);
         lease.promptId = run?.started ? run.id : currentRecord.generationInputId;
@@ -1979,7 +2006,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           && !markPendingRun(currentRecord, draft, lease.promptId)) {
           view.notice = uiText('已提交，但暂存失败。请在重启前核对会话记录。', 'Submitted. Could not save a review copy. Check history before restarting.');
         }
-        clearSubmittedDraft(target, owner, submittedLocator, draft, revision);
+        const cleared = clearSubmittedDraft(target, owner, submittedLocator, draft, revision);
+        suggestionReceipt = cleared && !steer && !attachments.length;
         if (firstProjectSend) {
           clearRuntimeDraft(firstProjectSend, draft);
           finishProjectDraftSend(currentRecord.item, target);
@@ -2007,6 +2035,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       try { if (armedId) fallback?.submissionResult?.(target, armedId, false); } catch { /* feedback only */ }
       if (view.submission === lease && view.notice === '发送未获确认，草稿已保留。') view.unconfirmedPromptId = lease.promptId;
       const owned = finishSubmission(view, lease);
+      promptSuggestion?.confirm(lease, owned && suggestionReceipt);
       if (owned && view.unsent) {
         const latest = store.get(target);
         view.unsent = latest?.draft && latest.draftRevision !== revision ? '新消息未发送，草稿已保留。' : '';
@@ -4419,6 +4448,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
      * 非思考态恢复向下箭头。切会话后根据新会话状态决定展示内容。 */
     scrollButton.setRunning(thinkingNow, { restart: entered });
     scrollButton.update();
+    promptSuggestion?.refresh();
   }
 
   return {
@@ -4427,6 +4457,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     get conversationId() { return id; },
     /** 会话选择只影响显示。普通历史会话立即呈现历史并在后台自动恢复运行实例。 */
     show(next, { automaticHistory = true, autoResume = true } = {}) {
+      if (next !== id) promptSuggestion?.clear();
       focusEpoch++;
       renderedAttachments = null;
       modelPicker.close();
@@ -4502,6 +4533,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     },
     /** 离开中央视图时记下滚动位置。 */
     leave() {
+      promptSuggestion?.clear();
       cancelToolDraw();
       active = false;
       resetSpokenRun();
@@ -4544,6 +4576,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       for (const view of views.values()) {
         view.autoResumeController?.abort(); view.cancelReady?.(); view.submitController?.abort(); discardDraftAttachments(view); clearExecutionViews(view.timeline);
       }
+      promptSuggestion?.dispose();
       offSubmission(); unsubscribe(); unsubscribeLanguage(); root.remove();
       document.removeEventListener('pi-gui:runtime-title', onTitleEvent);
       /* 只拆自己建的那一份投影；外部传进来的（`display`）归外部管。 */

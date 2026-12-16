@@ -2091,6 +2091,13 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 }
 .pj-sess-time{flex:0 0 auto;font-size:10.5px;color:var(--t3)}
 .pj-sess.on .pj-sess-time{color:var(--t2)}
+.pj-sess-pr{
+  flex:0 0 24px;width:24px;height:24px;
+  border:0;background:transparent;color:var(--ds-text-success);border-radius:var(--radius-sm);
+  padding:0;display:grid;place-items:center;cursor:pointer;
+}
+.pj-sess-pr:hover{background:var(--hover)}
+.pj-sess-pr:focus-visible{outline:2px solid var(--focus-ring);outline-offset:1px}
 
 /* 行内动作入口：**只有一个三点**（改名 / 归档 / 删除都收进它的菜单）。
  * 默认透明、悬停或 focus-within 才显形；菜单打开期间保持可见。 */

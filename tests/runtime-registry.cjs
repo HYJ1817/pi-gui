@@ -7,6 +7,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   let createRuntimeRegistry;
   try { ({ createRuntimeRegistry } = await import('../server/runtime-registry.js')); } catch (e) { if (e.code !== 'ERR_MODULE_NOT_FOUND') throw e; }
   await check('独立 registry 可用', () => assert.equal(typeof createRuntimeRegistry, 'function'));
+  await require('./runtime-pull-request-checks.cjs')(check);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p32-runtime-registry-'));
   const events = [], contexts = new Map(), adapters = [], workspaces = new Map();
   for (const id of ['A', 'B', 'C']) { const cwd = path.join(dir, id); fs.mkdirSync(cwd); workspaces.set(id, { projectId: 'project', repoId: 'repo', workspaceId: id, workspaceEpoch: 'epoch-' + id, cwd, root: cwd, branch: id }); }
