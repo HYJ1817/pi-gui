@@ -458,7 +458,7 @@ test('Classic live steers close each work fold at its own observed end', async t
   assert.ok(steers.every(node => node.parentElement && !node.closest('[hidden]')), 'supplemental inputs stay visible');
 });
 
-async function runtimeSurface(t, { extraItems = [], fetchHistory = null, batchToolUpdates = false, hasHistory, conversationId = 'focus', fetch, fallback,
+async function runtimeSurface(t, { extraItems = [], fetchHistory = null, batchToolUpdates = false, hasHistory, conversationId = 'focus', fetch, fallback, makeFallback,
   workspace = { projectId: 'project', workspaceId: 'workspace', workspaceEpoch: 1 } } = {}) {
   // Use the real document and an isolated renderer module graph. state.js caches
   // modal references at import time; reusing another test's document is not valid.
@@ -479,6 +479,7 @@ async function runtimeSurface(t, { extraItems = [], fetchHistory = null, batchTo
     workspace, lifecycle: 'ready', activity: 'idle' },
   ...extraItems] });
   const host = d.createElement('div'); d.body.append(host);
+  if (makeFallback) fallback = makeFallback(w, () => view?.draw());
   view = w.createRuntimeConversation({ host, batchToolUpdates, fallback });
   view.show(owner.conversationId);
   let sequence = 0;
@@ -1044,6 +1045,346 @@ test('Runtime blocked Enter keeps unsent text and Escape honors overlays, IME an
   assert.equal(input.value, 'second message');
 });
 
+test('Runtime preflight, first activity and stale receipts are scoped to the current send', async t => {
+  const { w, view, owner, host, emit, output } = await runtimeSurface(t, {
+    extraItems: [{ conversationId: 'other', lifecycle: 'dormant' }],
+  });
+  const input = host.querySelector('textarea');
+  const status = () => host.querySelector('.rtc-composer .rtc-state')?.textContent;
+  const working = () => output.querySelector('.rtc-working');
+  let finish, promptId;
+  w.fetch = async (_url, options) => {
+    if (options?.body && JSON.parse(options.body).command?.type === 'prompt') {
+      promptId = JSON.parse(options.body).command.id;
+      return new Promise(resolve => { finish = resolve; });
+    }
+    return { json: async () => ({ ok: true, items: [] }) };
+  };
+  const send = () => {
+    input.value = 'first'; input.dispatchEvent(new w.Event('input'));
+    input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  };
+  send();
+  assert.match(status(), /正在启动/);
+  assert.ok(finish);
+  view.show('other'); assert.doesNotMatch(host.textContent, /正在启动|正在处理/);
+  view.show('focus'); assert.match(status(), /正在启动/);
+  emit({ type: 'agent_start', generationRequestId: promptId });
+  emit({ type: 'message_start', generationRequestId: promptId, message: { role: 'user', content: 'first' } });
+  assert.match(working().textContent, /正在处理/);
+  assert.equal(status(), '');
+  view.leave(); assert.equal(working(), null);
+  view.show('focus'); assert.match(working().textContent, /正在处理/);
+  w.setRuntimeTransport({ online: false }); assert.equal(working(), null);
+  assert.match(host.querySelector('.rtc-composer .rtc-notice').textContent, /执行状态未知/);
+  w.setRuntimeTransport({ online: true });
+  emit({ type: 'message_start', message: { role: 'assistant' } });
+  emit({ type: 'message_update', assistantMessageEvent: { type: 'thinking_start' } });
+  assert.equal(working(), null, 'the placeholder yields to genuine thinking');
+  emit({ type: 'message_update', assistantMessageEvent: { type: 'thinking_end', content: 'brief note' } });
+  emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'answer' } });
+  assert.equal(working(), null);
+  emit({ type: 'message_end', message: { role: 'assistant', content: [text('answer')], stopReason: 'stop' } });
+  emit({ type: 'agent_settled', generationResult: { requestId: promptId, outcome: 'success' } });
+  assert.equal(status(), '', 'SSE settlement precedes HTTP receipt');
+  finish({ json: async () => ({ ok: true }) }); await wait(0);
+  assert.equal(status(), '');
+  send(); assert.match(status(), /正在启动/);
+  finish({ json: async () => ({ ok: false, error: 'SECRET_KEY_AND_PATH' }) }); await wait(0);
+  assert.equal(status(), '');
+  assert.equal(input.value, 'first');
+  assert.match(host.querySelector('.rtc-composer .rtc-notice').textContent, /草稿已保留/);
+  assert.doesNotMatch(host.textContent, /SECRET_KEY_AND_PATH/);
+  const item = w.runtimeStore.get(owner.conversationId).item;
+  w.observeRuntimeFrame({ type: 'runtime_state', owner, item: { ...item, activity: 'idle', error: 'generation_failed' } });
+  assert.equal(output.querySelector('.turn-outcome').dataset.state, 'completed', 'an unbound error cannot turn the last success red');
+});
+
+test('only the dispatched lease can retire startup; HTTP and structured preflight failures coalesce in both orders', async t => {
+  for (const httpFirst of [false, true]) {
+    let arm, dispatch, receipt;
+    const sent = new Promise(resolve => { dispatch = resolve; });
+    const fallback = { snapshot: () => null, arm: () => new Promise(resolve => { arm = resolve; }) };
+    const { w, host, emit, owner } = await runtimeSurface(t, {
+      fallback, workspace: { projectId: 'project', workspaceId: 'workspace', workspaceEpoch: 'epoch' },
+    });
+    const record = w.runtimeStore.get(owner.conversationId);
+    record.item.kind = 'project';
+    assert.equal(w.markPendingRun({ item: record.item, owner: { ...owner, backendInstance: 'previous' } },
+      'previous input', 'previous-request'), true);
+    w.fetch = async (_url, options) => {
+      const command = JSON.parse(options.body).command;
+      return new Promise(resolve => { receipt = resolve; dispatch(command); });
+    };
+    const input = host.querySelector('textarea');
+    const field = () => host.querySelector('.rtc-composer .rtc-feedback').textContent;
+    const reject = (id, statusCode) => emit({ type: 'response', command: 'prompt', id, success: false,
+      generationResult: { requestId: id, outcome: 'failed', hasVisibleOutput: false,
+        failure: { source: 'pi-prompt-preflight', class: 'auth_error', statusCode, reason: 'UNSAFE_RAW' } } });
+    const stale = () => {
+      emit({ type: 'agent_settled', generationResult: { requestId: 'old', outcome: 'success' } });
+      assert.match(field(), /正在启动/);
+      emit({ type: 'stop_state', pending: false });
+      assert.match(field(), /正在启动/);
+      reject('other-window', 403);
+      assert.match(field(), /正在启动/);
+    };
+    input.value = 'kept'; input.dispatchEvent(new w.Event('input'));
+    host.querySelector('.rtc-send').click();
+    assert.equal(typeof arm, 'function');
+    stale(); // The model/fallback preflight has not sent a single byte.
+    arm(httpFirst ? null : { type: 'prompt', id: 'armed-prompt', message: 'kept' });
+    const command = await sent;
+    assert.ok(command.id && command.id !== 'other-window');
+    if (!httpFirst) assert.equal(command.id, 'armed-prompt');
+    stale(); // An unrelated prompt cannot retire the now dispatched lease either.
+    emit({ type: 'agent_settled', generationRequestId: 'old',
+      generationResult: { requestId: command.id, outcome: 'success' } });
+    assert.match(field(), /正在启动/, 'a conflicting terminal has no proven request');
+    const finish = async () => { receipt({ json: async () => ({ ok: false, code: 'prompt_rejected' }) }); await wait(0); };
+    if (httpFirst) await finish();
+    reject(command.id, 401);
+    if (!httpFirst) await finish();
+    assert.equal(host.querySelector('.rtc-composer-announcer').textContent.match(/401/g)?.length, 1);
+    assert.match(field(), /认证失败.*401/);
+    assert.equal(field().match(/401/g)?.length, 1);
+    assert.equal(host.querySelector('.rtc-state').getAttribute('aria-live'), 'off');
+    assert.doesNotMatch(field(), /403|正在启动|发送未获确认|UNSAFE_RAW/);
+    assert.match(field(), /草稿已保留/);
+    assert.match(field(), /后端已重启/);
+    assert.equal(host.querySelector('.rtc-run-review').hidden, false);
+    assert.deepEqual(Array.from(w.interruptedRuns(record, owner.backendInstance).texts), ['previous input']);
+    assert.doesNotMatch(field(), /previous input/);
+    assert.equal(input.value, 'kept');
+    assert.equal(host.querySelector('.rtc-retry-generation'), null);
+  }
+});
+
+test('Runtime announces only the current live submit from one pre-mounted composer status region', async t => {
+  const other = { backendInstance: 'fixture', projectId: 'other-project', repoId: 'repo', workspaceId: 'other-workspace',
+    workspaceEpoch: 1, conversationId: 'other', runtimeId: 'other-runtime', runtimeGeneration: 1, sessionId: 'other-session' };
+  const { w, d, view, host, owner, emit, output } = await runtimeSurface(t, {
+    extraItems: [{ conversationId: other.conversationId, owner: other, lifecycle: 'ready', activity: 'idle' }],
+  });
+  const composer = host.querySelector('.rtc-composer');
+  const live = composer.querySelector('.rtc-composer-announcer');
+  assert.ok(live?.isConnected && !live.closest('[hidden],[aria-hidden=true]'), 'empty region is mounted before dispatch');
+  assert.equal(live.getAttribute('role'), 'status');
+  assert.equal(live.getAttribute('aria-live'), 'polite');
+  assert.equal(live.getAttribute('aria-atomic'), 'true');
+  assert.equal(live.textContent, '');
+  assert.equal(live.tabIndex, -1);
+  const liveText = live.firstChild;
+  const seenWrites = [];
+  const observation = new w.MutationObserver(records => seenWrites.push(...records));
+  observation.observe(live, { childList: true, subtree: true, characterData: true });
+  t.after(() => observation.disconnect());
+  const writes = count => assert.equal(seenWrites.splice(0).length + observation.takeRecords().length, count);
+  const input = composer.querySelector('textarea'), sends = [];
+  const visual = composer.querySelector('.rtc-state');
+  w.fetch = async (_url, options) => {
+    const command = options?.body && JSON.parse(options.body).command;
+    if (command?.type === 'prompt') return new Promise(resolve => { sends.push({ command, resolve }); });
+    return { json: async () => ({ ok: true, items: [] }) };
+  };
+  const receipt = async ({ resolve }) => { resolve({ json: async () => ({ ok: true }) }); await wait(0); };
+  function start(text) {
+    input.focus(); input.value = text; input.dispatchEvent(new w.Event('input'));
+    input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    assert.equal(composer.querySelector('.rtc-composer-announcer'), live);
+    assert.equal(live.firstChild, liveText);
+    assert.match(live.textContent, /正在启动/); writes(1);
+    assert.equal(visual.getAttribute('aria-live'), 'off');
+    assert.equal(d.activeElement, input, 'speech does not move input focus');
+    assert.ok(sends.at(-1)?.command.id);
+    return sends.at(-1);
+  }
+  function event(type, id, extras = {}, target = owner) {
+    emit({ type, generationRequestId: id, ...extras }, target);
+  }
+  const auth = { class: 'auth_error', statusCode: 401, source: 'pi-assistant', reason: 'PRIVATE_PROVIDER_TEXT' };
+  function fail(id, failure, target = owner) {
+    event('agent_settled', id, { generationResult: { requestId: id, outcome: 'failed', hasVisibleOutput: false, failure } }, target);
+  }
+  const first = start('first'), id = first.command.id;
+  await receipt(first); writes(1);
+  view.draw(); view.draw(); writes(0);
+  event('agent_start', 'other-request', {}, other);
+  fail('other-request', auth, other);
+  assert.doesNotMatch(live.textContent, /401|正在处理/); writes(0);
+  event('agent_start', id);
+  assert.match(live.textContent, /正在处理/); writes(1);
+  event('message_start', id, { message: { role: 'user', content: 'first' } });
+  assert.match(output.querySelector('.rtc-working').textContent, /正在处理/);
+  assert.equal(output.querySelector('.rtc-working').getAttribute('aria-live'), 'off');
+  writes(0); // Moving the visible cue into the timeline does not speak again.
+  fail(id, auth);
+  assert.match(live.textContent, /认证失败.*401/); writes(1);
+  assert.doesNotMatch(live.textContent, /PRIVATE_PROVIDER_TEXT/);
+  const reason = output.querySelector('.turn-outcome[data-state=failed] .turn-outcome-line');
+  assert.match(reason.textContent, /认证失败.*401/);
+  assert.equal(reason.getAttribute('aria-live'), 'off');
+  assert.equal(reason.closest('[aria-hidden=true]'), null, 'the error remains readable in the turn');
+  fail(id, auth); view.draw(); writes(0);
+  const second = start('second');
+  view.show('other', { automaticHistory: false });
+  assert.equal(live.textContent, ''); writes(1);
+  fail(second.command.id, { class: 'unknown' });
+  await receipt(second);
+  view.show('focus', { automaticHistory: false }); view.draw();
+  assert.equal(live.textContent, ''); writes(0);
+  const third = start('third'), thirdId = third.command.id;
+  fail(id, auth);
+  assert.match(live.textContent, /正在启动/); writes(0);
+  event('agent_start', thirdId); writes(1);
+  event('message_start', thirdId, { message: { role: 'user', content: 'third' } });
+  fail(thirdId, { class: 'unknown', detail: 'PRIVATE_DETAIL' });
+  assert.match(live.textContent, /供应商未返回.*详情/); writes(1);
+  assert.doesNotMatch(live.textContent, /PRIVATE_DETAIL|401/);
+  await receipt(third); view.draw(); writes(0);
+  const record = w.runtimeStore.get(owner.conversationId);
+  const replacement = { ...owner, runtimeGeneration: 2 };
+  w.seedRuntimeSnapshot({ backendInstance: owner.backendInstance, items: [{ ...record.item, owner: replacement }] });
+  assert.equal(live.textContent, ''); writes(1);
+  fail(thirdId, auth); view.draw(); writes(0);
+  w.observeRuntimeFrame({ type: 'runtime_state', owner: replacement,
+    item: { ...record.item, owner: replacement, revision: record.item.revision + 1, activity: 'stopping', error: null } });
+  assert.match(visual.textContent, /正在停止/);
+  assert.equal(visual.getAttribute('role'), 'status');
+  assert.notEqual(visual.getAttribute('aria-live'), 'off', 'Stop retains its existing status semantics');
+  view.leave(); view.leave(); assert.equal(live.textContent, ''); writes(0);
+});
+
+test('Runtime waits for an authorized fallback chain before announcing that generation failed', async t => {
+  const { createRuntimeFallback } = await import('../public/runtime-fallback.js');
+  const origin = { provider: 'a', id: 'model-a', input: ['text'] };
+  const spare = { provider: 'b', id: 'model-b', input: ['text'] };
+  // Empty-output 429 is retriable. Keep raw fields out even when an actual
+  // renderer/coordinator switch or retry takes place.
+  const originalFailure = { class: 'rate_limited', statusCode: 429, retryable: true, source: 'pi-assistant', reason: 'RAW_RATE' };
+  const backupFailure = { class: 'auth_error', statusCode: 401, source: 'pi-assistant', reason: 'RAW_AUTH' };
+  for (const result of ['success', 'backup failure', 'exhausted', 'switch failure', 'offscreen', 'not authorized']) {
+    let fallback, emitCurrent, model = origin, acceptModel, firstRequest, provesRetry;
+    const retryObserved = new Promise(resolve => { provesRetry = resolve; });
+    const originalObserved = new Promise(resolve => { firstRequest = resolve; });
+    const { w, host, emit, view } = await runtimeSurface(t, {
+      workspace: { projectId: 'project', workspaceId: 'workspace', workspaceEpoch: 'epoch' },
+      extraItems: [{ conversationId: 'other', lifecycle: 'dormant' }],
+      makeFallback: (w, draw) => fallback = createRuntimeFallback({
+        store: w.runtimeStore, subscribe: w.onRuntimeChange, onStatusChange: draw,
+        config: async () => ({ ok: true, config: { fallback: { enabled: result !== 'not authorized',
+          chain: result === 'exhausted' ? [{ providerId: 'missing', modelId: 'none' }] : [spare] } } }),
+        models: { get: () => ({ model, readStatus: 'success', models: [origin, spare] }), refresh: async () => true },
+        action: async ({ command }) => {
+          if (command.type === 'set_model') return new Promise(resolve => {
+            acceptModel = accepted => {
+              if (accepted) model = spare;
+              emitCurrent({ type: 'response', command: 'set_model', id: command.id, success: accepted });
+              resolve({ ok: accepted });
+            };
+          });
+          assert.equal(command.type, 'prompt');
+          emitCurrent({ type: 'execution_submission', id: command.id, command: 'prompt', fallbackOf: command.__fallbackOwner });
+          provesRetry(command);
+          return { ok: true };
+        },
+      }),
+    });
+    t.after(() => fallback.dispose());
+    emitCurrent = emit;
+    w.fetch = async (_url, options) => {
+      const cmd = options?.body && JSON.parse(options.body).command;
+      if (cmd?.type === 'prompt') firstRequest(cmd);
+      return { json: async () => ({ ok: true, items: [] }) };
+    };
+    const input = host.querySelector('textarea');
+    input.value = 'run with a fallback when authorized'; input.dispatchEvent(new w.Event('input'));
+    host.querySelector('.rtc-send').click();
+    const first = await originalObserved;
+    await wait(0);
+    const region = host.querySelector('.rtc-composer-announcer');
+    const live = () => region?.textContent ?? '';
+    const generation = (requestId, outcome, failure) => emit({ type: 'agent_settled', generationRequestId: requestId,
+      generationResult: { requestId, outcome, hasVisibleOutput: false, failure } });
+    const start = requestId => emit({ type: 'agent_start', generationRequestId: requestId });
+    start(first.id);
+    generation(first.id, 'failed', originalFailure);
+    if (result === 'not authorized') {
+      assert.match(live(), /限流.*429/, 'an ordinary failure remains immediate when no fallback was authorized');
+      continue;
+    }
+    assert.doesNotMatch(live(), /429|失败/, 'an eligible first failure is still provisional while the fallback decides');
+    generation(first.id, 'success'); // A duplicate/conflicting terminal cannot steal the deferred outcome.
+    await wait(0);
+    if (result === 'exhausted') {
+      assert.equal(fallback.snapshot('focus').phase, 'exhausted');
+      assert.match(live(), /限流.*429/, 'exhaustion still reads the established failure');
+      continue;
+    }
+    assert.equal(typeof acceptModel, 'function');
+    if (result === 'switch failure') {
+      acceptModel(false); await wait(0);
+      assert.equal(fallback.snapshot('focus').phase, 'stopped');
+      assert.match(live(), /限流.*429/, 'a denied model switch leaves the original failure as the last proven result');
+      continue;
+    }
+    if (result === 'offscreen') {
+      view.show('other', { automaticHistory: false });
+      assert.equal(live(), '');
+    }
+    acceptModel(true);
+    const next = await retryObserved;
+    assert.equal(next.__fallbackOwner, first.id);
+    start(next.id);
+    generation(first.id, 'failed', originalFailure);
+    assert.doesNotMatch(live(), /429|失败/, 'a late terminal from the previous attempt never retakes the replacement');
+    generation(next.id, result === 'success' ? 'success' : 'failed', backupFailure);
+    await wait(0);
+    if (result === 'success') {
+      assert.equal(live(), '');
+      assert.equal(fallback.snapshot('focus').phase, 'completed');
+    } else if (result === 'offscreen') {
+      view.show('focus', { automaticHistory: false });
+      assert.equal(live(), '');
+    } else {
+      assert.match(live(), /认证失败.*401/);
+      assert.doesNotMatch(live(), /429|RAW_AUTH/);
+      const observer = new w.MutationObserver(() => {});
+      observer.observe(region, { childList: true, subtree: true, characterData: true });
+      generation(next.id, 'failed', backupFailure); view.draw();
+      assert.equal(observer.takeRecords().length, 0);
+      observer.disconnect();
+    }
+  }
+});
+
+test('Runtime failures keep closed evidence for the exact turn, not another attempt, owner or a payload', async t => {
+  const { w, view, owner, host, emit, output } = await runtimeSurface(t);
+  const issue = { class: 'provider_unavailable', source: 'pi-assistant', detail: 'request_timeout',
+    reason: 'RAW_ERROR_TOKEN', stack: 'RAW_STACK', diagnosticId: 'RAW_ID' };
+  const start = id => {
+    emit({ type: 'agent_start', generationRequestId: id });
+    emit({ type: 'message_start', generationRequestId: id, message: { role: 'user', content: 'question' } });
+  };
+  const end = (id, failure) => emit({ type: 'agent_settled',
+    generationResult: { requestId: id, outcome: 'failed', hasVisibleOutput: false, failure } });
+  start('one'); end('one', issue);
+  assert.match(output.textContent, /超时/);
+  assert.doesNotMatch(host.innerHTML, /RAW_/);
+  start('two'); end('two', { class: 'unknown', source: 'pi-assistant', detail: 'RAW_DETAIL', statusCode: 'RAW_CODE' });
+  assert.match(output.textContent, /供应商未返回.*详情/);
+  assert.equal(output.querySelectorAll('.turn-outcome[data-state=failed]').length, 2);
+  assert.doesNotMatch(host.innerHTML, /RAW_|HTTP|重试发送/);
+  start('three'); end('old', { ...issue, statusCode: 503 });
+  assert.doesNotMatch(host.textContent, /503/);
+  assert.equal(output.querySelectorAll('.turn-outcome[data-state=failed]').length, 2);
+  const record = w.runtimeStore.get(owner.conversationId);
+  const replacement = { ...owner, runtimeGeneration: 2 };
+  w.seedRuntimeSnapshot({ backendInstance: owner.backendInstance, items: [{ ...record.item, owner: replacement }] });
+  view.show('focus'); end('three', issue);
+  assert.doesNotMatch(host.textContent, /超时|503|供应商未返回|正在启动/);
+});
+
 test('Runtime failed generation offers one owner-bound retry for empty-output text and keeps a new draft', async t => {
   const { w, view, owner, host, emit } = await runtimeSurface(t, { extraItems: [{ conversationId: 'other', lifecycle: 'dormant' }] });
   const commands = [];
@@ -1054,6 +1395,9 @@ test('Runtime failed generation offers one owner-bound retry for empty-output te
   const record = w.runtimeStore.get(owner.conversationId);
   const input = host.querySelector('textarea');
   const retry = () => host.querySelector('.rtc-retry-generation');
+  const output = host.querySelector('.rtc-output');
+  const failed = () => [...output.querySelectorAll('.turn-outcome[data-state="failed"] .turn-outcome-label')].at(-1)?.textContent;
+  const feedback = () => host.querySelector('.rtc-composer .rtc-state')?.textContent;
   const failure = { class: 'rate_limited', source: 'pi-assistant', retryable: true, statusCode: 429, reason: 'RAW_FAILURE' };
   function fail(message, fields = {}) {
     emit({ type: 'agent_start', generationRequestId: 'r1' });
@@ -1063,17 +1407,26 @@ test('Runtime failed generation offers one owner-bound retry for empty-output te
   }
   fail('socket fixture', { failure: { class: 'transport_interrupted', source: 'pi-assistant', retryable: true, reason: 'RAW_FAILURE' } });
   assert.equal(record.settled, true); assert.equal(retry(), null);
-  assert.match(host.querySelector('.rtc-state').textContent, /连接中断/);
+  assert.match(failed(), /连接中断/);
+  assert.equal(feedback(), '', 'one failure, not a second banner');
+  assert.equal(host.querySelector('.runtime-conversation > :is(.rtc-state,.rtc-notice,.rtc-retry-generation)'), null);
+  assert.doesNotMatch(host.textContent, /就绪|空闲/);
   assert.doesNotMatch(host.textContent, /RAW_FAILURE/);
   w.setUiLanguage('en');
-  assert.match(host.querySelector('.rtc-state').textContent, /connection was interrupted/i);
+  assert.match(failed(), /connection was interrupted/i);
   w.setUiLanguage('zh-CN');
   fail('retry fixture');
-  assert.match(host.querySelector('.rtc-state').textContent, /限流.*429/);
+  assert.match(failed(), /限流.*429/);
+  assert.match(output.querySelector('.turn-outcome-label').textContent, /连接中断/, 'the prior failure stays with its own turn');
+  assert.equal(host.textContent.match(/429/g)?.length, 1);
+  emit({ type: 'agent_settled', generationResult: { requestId: 'old', outcome: 'failed',
+    failure: { class: 'auth_error', statusCode: 403 } } });
+  assert.doesNotMatch(host.textContent, /403/);
+  assert.ok(retry()?.closest('.turn-outcome[data-state="failed"]'));
   assert.doesNotMatch(host.textContent, /RAW_FAILURE/);
   w.setUiLanguage('en');
-  assert.match(host.querySelector('.rtc-state').textContent, /rate limit.*HTTP 429/i);
-  assert.doesNotMatch(host.querySelector('.rtc-state').textContent, /[一-龥]/);
+  assert.match(failed(), /rate limit.*HTTP 429/i);
+  assert.doesNotMatch(failed(), /[一-龥]/);
   assert.equal(retry().textContent, 'Retry sending');
   w.setUiLanguage('zh-CN');
   assert.equal(retry().textContent, '重试发送');
@@ -1083,7 +1436,8 @@ test('Runtime failed generation offers one owner-bound retry for empty-output te
   input.value = 'new draft'; input.dispatchEvent(new w.Event('input'));
   retry()?.click(); assert.equal(input.value, 'new draft'); assert.equal(commands.length, 0);
   input.value = ''; input.dispatchEvent(new w.Event('input'));
-  const button = retry(); button.click(); button.click(); await wait(5);
+  const button = retry(); button.focus(); button.click(); button.click(); await wait(5);
+  assert.equal(w.document.activeElement, input, 'focus returns to the composer when retry disappears');
   assert.deepEqual(commands.map(c => [c.owner.conversationId, c.command.type, c.command.message]), [['focus', 'prompt', 'retry fixture']]);
   assert.equal(retry(), null, 'the HTTP receipt does not re-enable retry before agent_start');
   view.show('other'); view.show('focus');
@@ -1098,7 +1452,8 @@ test('Runtime failed generation offers one owner-bound retry for empty-output te
   emit({ type: 'response', command: 'prompt', id: 'preflight', success: false, generationResult: {
     requestId: 'preflight', outcome: 'failed', hasVisibleOutput: false, failure: { class: 'auth_error', statusCode: 401 },
   } });
-  assert.match(host.querySelector('.rtc-state').textContent, /认证失败.*401/);
+  assert.match(feedback(), /认证失败.*401/);
+  assert.doesNotMatch(output.textContent, /401/, 'a preflight failure without an echo cannot relabel the previous turn');
   assert.equal(retry(), null);
 });
 

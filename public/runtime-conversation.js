@@ -93,6 +93,7 @@ import { getRuntimeExecutionTimeline, resolveRuntimeExecutionMessage } from './e
 import { createExecutionTurnView, executionTurnForInput } from './execution-timeline-view.js';
 import { executionLivePreferenceKey, executionViewPreferences } from './execution-view-preferences.js';
 import { deriveTurnOutcome, renderTurnOutcome, updateTurnOutcome } from './turn-outcome.js';
+import { safeFallbackFailure } from './model-fallback.js';
 import { createScrollButton } from './scroll-button.js';
 import { captureReadingPosition, restoreReadingPosition, preserveScrollAround, isScrollNavigationPending } from './reading-position.js';
 import { createConversationNav } from './conversation-nav.js';
@@ -187,18 +188,6 @@ function appendRuntimeContent(container, text, { isBlock = false, fileLinks = nu
   }
 }
 
-const lifecycleText = value => ({
-  dormant: uiText('已关闭', 'Closed'),
-  starting: uiText('启动中', 'Starting'),
-  ready: uiText('就绪', 'Ready'),
-  error: uiText('错误', 'Error'),
-  disposing: uiText('清理中', 'Cleaning up'),
-}[value] || value);
-const activityText = value => ({
-  idle: uiText('空闲', 'Idle'),
-  running: uiText('运行中', 'Running'),
-  stopping: uiText('正在停止', 'Stopping'),
-}[value] || value);
 /* 历史状态提示与文案映射 */
 const HISTORY_NOTE_LEGACY = '历史只含正文（无工具、思考、用量）';
 const HISTORY_NOTE_WITH_TOOLS = '历史正文与只读工具摘要；不含思考及用量';
@@ -513,6 +502,90 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const run = reviewRuns.get(record);
     return run && same(run.owner, record.owner) && same(record.owner, run.owner) ? run : null;
   }
+  function terminalPromptId(event) {
+    const resultId = event.generationResult?.requestId;
+    if (resultId && event.generationRequestId && event.generationRequestId !== resultId) return null;
+    return resultId ?? event.generationRequestId;
+  }
+  // Presentation only: the live cue can outlast the HTTP lease, never the
+  // selected conversation, its owner, or its backend/branch generation.
+  let spokenRun = null;
+  function speakSendStatus(text = '') {
+    if (sendAnnouncement && sendAnnouncement.data !== text) sendAnnouncement.data = text;
+  }
+  function resetSpokenRun() {
+    spokenRun = null;
+    speakSendStatus();
+  }
+  function spokenRunCurrent(run) {
+    const record = store.get(run.target);
+    return alive && active && root.isConnected && !root.hidden && id === run.target
+      && store.backendEpoch() === run.epoch && (!run.owner || same(run.owner, record?.owner)
+        && same(record?.owner, run.owner) && record.branchEpoch === run.branch);
+  }
+  function spokenFallback(run) {
+    const snapshot = fallback?.snapshot?.(run.target);
+    return snapshot?.generation === run.originalRequestId ? snapshot : null;
+  }
+  function completeSpokenRun(run, failure) {
+    run.done = true;
+    run.pendingFailure = null;
+    speakSendStatus(failure && failure.class !== 'user_cancelled' ? generationFailureText(failure) : '');
+  }
+  function announceRuntimeEvent(frame) {
+    const run = spokenRun;
+    if (!run?.requestId || run.done || frame.owner?.conversationId !== run.target || !spokenRunCurrent(run)) return;
+    const view = views.get(run.target), event = frame.event;
+    if (view?.pendingHistory || isBlockingHistory(view) || !same(run.owner, frame.owner) || !same(frame.owner, run.owner)) return;
+    if (run.pendingFailure && event.type === 'execution_submission' && event.command === 'prompt'
+      && event.fallbackOf === run.requestId && typeof event.id === 'string' && event.id !== run.requestId
+      && spokenFallback(run)?.active) {
+      // Only the backend's admitted prompt links the replacement attempt.
+      run.requestId = event.id;
+      run.assistantFailed = false;
+      run.pendingFailure = null;
+      return;
+    }
+    if (run.pendingFailure) return; // A repeated receipt cannot replace the attempt already owned by fallback.
+    const result = event.generationResult;
+    const preflight = event.type === 'response' && event.command === 'prompt' && event.success === false
+      && event.id === result?.requestId;
+    const terminal = event.type === 'agent_settled';
+    const requestId = terminal || preflight ? terminalPromptId(event) : event.generationRequestId;
+    if (requestId !== run.requestId) return;
+    if (event.type === 'agent_start' || event.type === 'message_start' && event.message?.role === 'user') {
+      run.started = true;
+    } else if (event.type === 'message_end' && event.message?.role === 'assistant') {
+      // A native retry can supersede an intermediate error. Wait for terminal.
+      run.assistantFailed = event.message.stopReason === 'error';
+    } else if (preflight || terminal) {
+      const failed = event.aborted !== true && (result?.outcome === 'failed'
+        || terminal && (!result || result.outcome === 'unknown') && run.assistantFailed);
+      const failure = failed ? { ...safeFallbackFailure(result?.failure), preflight } : null;
+      // A model can fail while an authorized fallback is still deciding.
+      // Defer just this eligible outcome, not arbitrary or ambiguous errors.
+      if (failure?.retryable && result?.hasVisibleOutput === false && spokenFallback(run)?.active) {
+        run.pendingFailure ||= failure;
+      } else {
+        completeSpokenRun(run, failure);
+      }
+    }
+  }
+  function announceWorking(record, view) {
+    const run = spokenRun;
+    if (!run || run.done || !spokenRunCurrent(run)) return;
+    if (run.pendingFailure) {
+      const phase = spokenFallback(run)?.phase;
+      if (phase === 'stopped' || phase === 'exhausted') completeSpokenRun(run, run.pendingFailure);
+      else if (!phase || phase === 'cancelled' || phase === 'completed') completeSpokenRun(run, null);
+      return;
+    }
+    // The running snapshot may trail a tagged start and replace the old error.
+    if (run.started && !run.working && waitingForOutput(record, view)) {
+      run.working = true;
+      speakSendStatus(uiText('正在处理…', 'Working…'));
+    }
+  }
   function trackReviewRun(record, event) {
     if (!['execution_submission', 'agent_start', 'extension_ui_request', 'agent_settled'].includes(event.type)) return;
     const run = reviewRun(record);
@@ -528,11 +601,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       // A legacy approval may leave a generic warning, not a new tagged run.
       markPendingRun(record);
     } else if (event.type === 'agent_settled') {
-      const resultId = event.generationResult?.requestId;
-      if (resultId && event.generationRequestId && event.generationRequestId !== resultId) return;
       // Steering and abort can revoke generation attribution. Even a known
       // start cannot prove an anonymous terminal; keep its read-only copy.
-      const id = resultId ?? event.generationRequestId;
+      const id = terminalPromptId(event);
       if (!id) return;
       settlePendingRun(record, id);
       if (run?.id === id) reviewRuns.delete(record);
@@ -544,9 +615,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!channel && frame?.type === 'runtime_transport') {
       const transport = getRuntimeTransport();
       if (!transport.online || transport.recovering) {
+        resetSpokenRun();
         for (const candidate of views.values()) candidate.autoResumeController?.abort();
       }
     }
+    if (spokenRun && !spokenRunCurrent(spokenRun)) resetSpokenRun();
     if (!channel && frame?.type === 'runtime_event') {
       const source = store.get(frame.owner?.conversationId);
       if (source?.item.kind === 'project' && same(frame.owner, source.owner) && same(source.owner, frame.owner)) {
@@ -580,7 +653,22 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         }
       }
     }
-    if (!channel && frame?.type === 'runtime_event' && frame.owner?.conversationId !== id) return;
+    if (!channel && frame?.type === 'runtime_event') {
+      // The transport receipt may trail the entire run. Retire the local cue
+      // on real progress or settlement even while this session is off screen.
+      const event = frame.event;
+      const lease = views.get(frame.owner?.conversationId)?.submission;
+      // No event can belong to an unsent lease. A stop_state or an older
+      // terminal on the same owner does not identify the newly sent prompt.
+      if (lease?.promptId && lease.current()) {
+        const requestId = event?.type === 'response' && event.command === 'prompt' && event.success === false
+          ? event.id : event?.type === 'agent_settled' ? terminalPromptId(event)
+            : event?.type === 'agent_start' || event?.type === 'message_start' ? event.generationRequestId : null;
+        if (requestId === lease.promptId) lease.launchEpoch = null;
+      }
+      if (frame.owner?.conversationId !== id) return;
+      announceRuntimeEvent(frame);
+    }
     if (!channel && !active) return;
     // The store has already applied every event in order. Paint a burst of
     // parallel tool rows together, but never defer approvals or settlement.
@@ -653,7 +741,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   state.append(stateText);
   const controls = channel ? el('div', 'rtc-controls') : null;
   if (channel) { head.append(title, state, controls); root.append(head); }
-  else root.append(state);
+  const working = el('div', 'rtc-working');
+  working.setAttribute('aria-live', 'off'); // The mounted composer region is this cue's only live source.
   const modelRow = el('div', 'rtc-models'); modelRow.hidden = !models;
   // Keep non-focusable native mirrors for diagnostics; the shared chip is the
   // only visible control. Neither mirror owns another copy of model state.
@@ -709,8 +798,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
    * 覆盖掉真正的错误，也避免把「历史已打开」误当成「目标已定位」。 */
   const locateNotice = el('p', 'rtc-notice rtc-history-locate');
   locateNotice.setAttribute('role', 'status');
-  if (retryResume) root.append(notice, retryResume, locateNotice);
-  else root.append(notice, locateNotice);
+  if (channel) root.append(notice, locateNotice);
   /* 类名**故意与 modal 的 `.runtime-output` 不同**：官方 modal 用的是全局选择器
    * （测试也这么取），中央再挂一个同名元素会让 `document.querySelector('.runtime-output')`
    * 命中中央那个（它在 DOM 里更靠前），看起来像「modal 的输出不更新」。
@@ -1327,6 +1415,22 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const fallbackStatus = el('details', 'rtc-fallback fallback-status'); fallbackStatus.hidden = true;
   modelNotice.hidden = true;
   composer.append(input, composerBar, modelNotice, fallbackStatus, draftNotice, ...(composerNote ? [composerNote] : [])); root.append(composer);
+  // Register the empty region now, not on dispatch or when a row appears.
+  const sendAnnouncement = channel ? null : document.createTextNode('');
+  if (sendAnnouncement) {
+    const announcer = el('div', 'rtc-composer-announcer');
+    announcer.setAttribute('role', 'status');
+    announcer.setAttribute('aria-live', 'polite');
+    announcer.setAttribute('aria-atomic', 'true');
+    announcer.append(sendAnnouncement);
+    composer.append(announcer);
+  }
+  // Keep navigation and the reading area clear. Non-turn notices belong to the composer.
+  if (!channel) {
+    const feedback = el('div', 'rtc-feedback');
+    feedback.append(state, notice, retryResume, locateNotice);
+    composer.append(feedback);
+  }
   function drawFallbackStatus() {
     if (!fallback) { fallbackStatus.hidden = true; fallbackStatus.replaceChildren(); return; }
     const state = id ? fallback.snapshot(id) : null;
@@ -1664,6 +1768,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
 
   function finishSubmission(view, lease) {
     if (view.submission !== lease) return false;
+    if (spokenRun?.lease === lease) {
+      if (!spokenRun.requestId) resetSpokenRun();
+      else if (!spokenRun.done && !spokenRun.working) speakSendStatus();
+    }
     view.submission = null;
     view.submitController = null;
     view.pendingSteer = false;
@@ -1683,6 +1791,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     view.submission = lease;
     const steer = steeringInput(record, view);
     view.pendingSteer = Boolean(steer);
+    lease.launchEpoch = steer ? null : transportAtStart.epoch;
+    view.unconfirmedPromptId = null;
     const steerCursor = record.cursor;
     // Compaction can start and finish while model or attachment reads await.
     // Finishing a stopped operation must never resume an old send intent.
@@ -1702,6 +1812,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       && (!attachments.length || ownsUpload(target, scope)
         && attachments.every(a => view.attachments.includes(a) && !a.loading && !attachmentSendBlocked(a)));
     view.pending = true; view.notice = ''; view.unsent = ''; view.filesDeferred = false;
+    if (!steer && !channel) {
+      const run = { target, lease, epoch: backendEpoch };
+      if (spokenRunCurrent(run)) {
+        spokenRun = run;
+        speakSendStatus(uiText('正在启动…', 'Starting…'));
+      }
+    }
     try {
       // The new user intent supersedes any previous replay before image I/O,
       // history hydration, or even the next fallback configuration read.
@@ -1838,14 +1955,17 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       view.dispatching = true; view.attachmentRevision++;
       if (active && id === target) draw();
       if (!currentOwner() || !attached()) return;
-      if (currentRecord.item.kind === 'project') {
-        if (steer) {
-          const run = reviewRun(currentRecord);
-          lease.promptId = run?.started ? run.id : currentRecord.generationInputId;
-        } else {
-          if (!command.id) command = { ...command, id: runtimePromptId() };
-          lease.promptId = command.id; // Preserve an armed fallback's ID.
-        }
+      if (!steer && (currentRecord.item.kind === 'project' || !command.message.trimStart().startsWith('/'))) {
+        // One ID for startup, review and settlement. Preserve the fallback's
+        // ID if armed; runtimePromptId also works on non-secure LAN origins.
+        if (!command.id) command = { ...command, id: runtimePromptId() };
+        lease.promptId = command.id;
+      } else if (steer && currentRecord.item.kind === 'project') {
+        const run = reviewRun(currentRecord);
+        lease.promptId = run?.started ? run.id : currentRecord.generationInputId;
+      }
+      if (spokenRun?.lease === lease && lease.promptId) {
+        Object.assign(spokenRun, { requestId: lease.promptId, originalRequestId: lease.promptId, owner, branch: currentRecord.branchEpoch });
       }
       const result = await runtimeSessionAction({ action: 'command', owner, command, ...(steer ? { cursor: steerCursor } : {}) },
         { signal: fallback?.signal?.(target, armedId) });
@@ -1885,6 +2005,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
     } finally {
       try { if (armedId) fallback?.submissionResult?.(target, armedId, false); } catch { /* feedback only */ }
+      if (view.submission === lease && view.notice === '发送未获确认，草稿已保留。') view.unconfirmedPromptId = lease.promptId;
       const owned = finishSubmission(view, lease);
       if (owned && view.unsent) {
         const latest = store.get(target);
@@ -2097,6 +2218,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const review = !channel && interruptedRuns(record, store.backendInstance());
     runReview.hidden = !review;
     if (review) runReview.textContent = uiText('核对上轮', 'Review previous run');
+    // Either HTTP or the structured preflight response can arrive first.
+    // Keep the independent draft fact, not a contradictory second error.
+    const rejected = view.notice === '发送未获确认，草稿已保留。' && view.unconfirmedPromptId
+      && record?.generationFailure?.preflightId === view.unconfirmedPromptId;
     const messages = [
       transport.recovering ? uiText('正在重连并同步会话，执行状态未知。', 'Reconnecting and syncing sessions. Execution status is unknown.')
         : !transport.online ? uiText('与后端断开，正在重连，执行状态未知。', 'Disconnected from the backend. Reconnecting. Execution status is unknown.') : '',
@@ -2107,7 +2232,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       view.filesDeferred ? uiText('附件未添加。请等发送结果确认后重新添加。', 'Files were not added. Add them again after sending is confirmed.') : '',
       runtimeNoticeText(view.attachmentNotice),
       runtimeNoticeText(view.unsent),
-      runtimeNoticeText(view.notice) || (view.pendingSteer ? uiText('正在确认追加指令…', 'Confirming follow-up instruction…') : ''),
+      rejected ? uiText('草稿已保留。', 'The draft was kept.') : runtimeNoticeText(view.notice) || (view.pendingSteer ? uiText('正在确认追加指令…', 'Confirming follow-up instruction…') : ''),
       !record?.owner ? runtimeNoticeText(view.autoResumeNotice) : '',
       !channel && runnerRecoveryRequired(record) && !view.autoResuming && !view.autoResumeNotice
         ? runnerRecoveryNotice() : '',
@@ -2116,13 +2241,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!messages.length && !channel && !view.pending && pendingDraftFor(record)) {
       messages.push(uiText('发送结果待确认，请查看会话。', 'Send result is awaiting confirmation. Check the session.'));
     }
-    notice.textContent = messages.join(' ');
+    const text = messages.join(' ');
+    if (notice.textContent !== text) notice.textContent = text;
   }
 
   let retryButton = null, retryFailure = null;
   function drawGenerationRetry(record, view) {
     const failure = record?.generationFailure;
-    const canRetry = failure?.retryInput && record.item.error === 'generation_failed' && record.item.activity === 'idle'
+    const outcome = failure?.retryInput && view.timeline.outcomeNodes.get(failure.retryInput.id + ':' + failure.attemptId)?.node;
+    const canRetry = outcome && output.contains(outcome) && outcome.dataset.state === 'failed' && record.item.error === 'generation_failed' && record.item.activity === 'idle'
       && record.timeline.at(-1) === failure.retryInput && !record.pendingEdit && !record.needsNativeHistory
       && !view.pendingHistory && !view.history && !view.attachments.length && !input.value && !send.disabled
       && !fallback?.active?.(id);
@@ -2145,12 +2272,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       // persistence and rejection handling. Never replay without a user click.
       input.value = failure.retryInput.text;
       failure.retryInput = null;
+      if (document.activeElement === button) input.focus({ preventScroll: true });
       drawGenerationRetry(record, view);
       input.oninput();
       send.click();
     };
     retryButton = button; retryFailure = failure;
-    state.after(button);
+    outcome.append(button);
   }
 
   function failureReason(failure) {
@@ -2175,15 +2303,56 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
   }
 
-  function statusLine(item, failure) {
-    if (!item) return '';
-    const life = lifecycleText(item.lifecycle);
-    const act = item.lifecycle === 'ready' ? activityText(item.activity) : '';
-    const reason = item.error === 'generation_failed'
-      ? uiText(' · 生成失败，', ' · Generation failed. ') + (failureReason(failure) || uiText('请重试或检查模型', 'Try again or check the model.'))
-      : item.error ? uiText(' · 运行异常', ' · Runtime error') : '';
+  // Only closed projections reach this label. In particular, never interpret
+  // a raw provider message, stack, request id or arbitrary diagnostic text.
+  function generationFailureText(value) {
+    const failure = safeFallbackFailure(value);
+    const code = failure.statusCode ? uiText(`（HTTP ${failure.statusCode}）`, ` (HTTP ${failure.statusCode})`) : '';
+    const prefix = value?.preflight ? uiText('发送失败：', 'Send failed: ') : uiText('生成失败：', 'Generation failed: ');
+    const reason = {
+      connection_failed: uiText('无法连接模型服务', 'Could not connect to the model service'),
+      request_timeout: uiText('模型请求超时', 'The model request timed out'),
+      provider_network_error: uiText('模型服务报告网络错误', 'The model service reported a network error'),
+    }[failure.detail] || {
+      rate_limited: uiText('请求触发限流', 'The model reached its rate limit'),
+      auth_error: uiText('供应商认证失败', 'Provider authentication failed'),
+      request_incompatible: uiText('请求与模型不兼容', 'The request is incompatible with this model'),
+      context_overflow: uiText('上下文超出模型上限', 'The model context limit was exceeded'),
+      unknown: uiText('供应商未返回可显示的详情', 'No further provider details are available'),
+    }[failure.class] || runtimeNoticeText(failure.reason);
+    const hint = {
+      auth_error: uiText('请检查供应商登录状态或 API Key。', 'Check the provider sign-in or API key.'),
+      request_incompatible: uiText('请检查模型支持的输入类型。', 'Check the input types this model supports.'),
+      context_overflow: uiText('请压缩上下文或缩短输入。', 'Compact the context or shorten the input.'),
+      rate_limited: uiText('请稍后再试。', 'Wait a moment before retrying.'),
+      quota_exhausted: uiText('请检查供应商余额或额度。', 'Check the provider balance or quota.'),
+      provider_unavailable: uiText('请检查网络和供应商服务状态。', 'Check connectivity and provider status.'),
+      retryable_provider_error: uiText('请检查供应商服务状态。', 'Check provider status.'),
+      model_unavailable: uiText('请检查所选模型是否可用。', 'Check the selected model.'),
+      unknown: uiText('请先核对执行结果，避免重复发送。', 'Check what ran before resending.'),
+    }[failure.class] || '';
+    return prefix + reason + code + (hint ? uiText('。', '. ') + hint : '');
+  }
+
+  function statusLine(record, view) {
+    const { item, generationFailure: failure } = record;
     if (item.error === 'cleanup_pending') return uiText('清理未完成', 'Cleanup incomplete');
-    return `${life}${act ? ' · ' + act : ''}${reason}`;
+    if (item.lifecycle === 'disposing') return uiText('清理中', 'Cleaning up');
+    if (item.activity === 'stopping') return uiText('正在停止', 'Stopping');
+    if (runnerRecoveryRequired(record)) return ''; // The actionable recovery notice is already in the composer.
+    if (item.lifecycle === 'error' || item.error && item.error !== 'generation_failed') return uiText('运行异常，请检查会话状态。', 'Runtime error. Check the session status.');
+    if (view.history || !record.settled || item.activity === 'running') return '';
+    // A missing echo (preflight, truncated or refreshed history) has no
+    // trustworthy turn anchor. Never attach it to an earlier successful reply.
+    if (failure?.attemptId && record.timeline.some(block => store.turnSettlement(record, block)?.attemptId === failure.attemptId)) return '';
+    if (!failure && record.timeline.at(-1)?.state === 'error') return '';
+    return generationFailureText(failure);
+  }
+
+  function waitingForOutput(record, view) {
+    return !channel && active && getRuntimeTransport().frozenAt === null && !view.pendingStop && !view.pendingHistory
+      && !view.history && record?.waitingForOutput && record.item.lifecycle === 'ready' && !record.item.error
+      && record.item.activity !== 'stopping' && !record.approvals.length && !record.retry && !isRuntimeCompacting(record);
   }
 
   /* 仅以当前会话真实的思考协议状态为依据：工具执行、审批等待、正文生成、
@@ -2197,8 +2366,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     return record?.thinkingActive === true;
   }
 
-  function setState(text) {
-    stateText.nodeValue = text;
+  function setState(text, runCue = false) {
+    // Keep recovery, history and Stop semantics; only the dedicated region
+    // announces send cues. Their visual text is still available to navigate.
+    if (!channel) {
+      if (runCue && state.getAttribute('aria-live') !== 'off') state.setAttribute('aria-live', 'off');
+      if (!runCue) state.removeAttribute('aria-live');
+    }
+    if (stateText.data !== text) stateText.data = text;
     if (!channel) state.hidden = !text;
   }
 
@@ -2986,15 +3161,16 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const settled = record?.settled === true;
     return turns.map((turn, index) => {
       const isLast = index === turns.length - 1;
-      /* 内容为空的失败消息不会产生 assistant block；runtime item 的
-       * generation_failed 是本轮最后一次生成的明确证据。 */
-      const sessionError = isLast && record?.item?.error === 'generation_failed';
-      if (!turn.hasEvidence && !sessionError) return null;
-      const lastAssistant = turn.lastContentState ? {
-        failed: turn.lastContentState === 'error',
+      // A failed assistant may have no body. A session-level error is not
+      // proof of ownership; only consume the exact input's settled attempt.
+      const settlement = history ? null : store.turnSettlement(record, turn.input);
+      const failure = settlement?.settled && settlement.branchEpoch === record?.branchEpoch ? settlement.failure : null;
+      if (!turn.hasEvidence && !failure) return null;
+      const lastAssistant = turn.lastContentState || failure ? {
+        failed: Boolean(failure) || turn.lastContentState === 'error',
         interrupted: turn.lastContentState === 'interrupted',
         stopped: false,
-      } : sessionError ? { failed: true, interrupted: false, stopped: false } : null;
+      } : null;
       const outcome = deriveTurnOutcome({
         tools: turn.tools,
         lastAssistant,
@@ -3006,7 +3182,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           && turn.lastInterruptedToolIndex > turn.lastContentIndex,
       });
       if (!outcome) return null;
-      const settlement = history ? null : store.turnSettlement(record, turn.input);
+      if (outcome.state === 'failed') outcome.label = generationFailureText(failure);
       const key = settlement ? `${turn.key}:${settlement.attemptId}` : turn.key;
       const complete = history || (settlement ? settlement.settled === true : (!isLast || settled));
       return { key, inputId: turn.key, lastBlockId: turn.lastBlockId, outcome, complete };
@@ -3331,8 +3507,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         .map(item => ({ status: item.status === 'failed' ? 'error' : item.status }));
       const lastAssistant = { failed: turn.status === 'failed', interrupted: turn.status === 'interrupted',
         stopped: turn.status === 'cancelled' };
-      execution.outcome = renderTurnOutcome(deriveTurnOutcome({ tools, lastAssistant }));
+      execution.outcomeModel = deriveTurnOutcome({ tools, lastAssistant });
+      execution.outcome = renderTurnOutcome(execution.outcomeModel);
+      if (!channel) execution.outcome?.querySelector('.turn-outcome-line')?.setAttribute('aria-live', 'off');
       timeline.execution.set(key, execution);
+    }
+    if (execution.outcomeModel?.state === 'failed') {
+      execution.outcomeModel.label = generationFailureText(null);
+      updateTurnOutcome(execution.outcome, execution.outcomeModel);
     }
     const progress = [], steers = [], answer = [], boundaries = [], workOrder = [];
     const activities = [...turn.items].sort((a, b) => a.position.sequence - b.position.sequence || a.position.part - b.position.part);
@@ -3642,6 +3824,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const outcomeSignature = JSON.stringify(turn.outcome);
       if (outcomeInfo.signature !== outcomeSignature) {
         outcomeInfo.signature = outcomeSignature;
+        if (!channel) {
+          const line = outcomeInfo.node.querySelector('.turn-outcome-line');
+          if (history || turn.outcome.state === 'failed') line.setAttribute('aria-live', 'off');
+          else line.removeAttribute('aria-live');
+        }
         updateTurnOutcome(outcomeInfo.node, turn.outcome);
       }
       if (row) row.outcome = outcomeInfo.node;
@@ -3681,6 +3868,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       get: key => view.timeline.workOpen.get(prefix + key),
       set: (key, value) => view.timeline.workOpen.set(prefix + key, value),
     } });
+    if (!history && waitingForOutput(record, view) && record.activeTurnInput && currentInput === record.activeTurnInput) {
+      const text = uiText('正在处理…', 'Working…');
+      if (working.textContent !== text) working.textContent = text;
+      nodes.push(working);
+    }
     view.timeline.flow.render(output, nodes, { frozenAt });
     const tail = blocks.at(-1);
     view.timeline.stream = !history && tail?.state === 'streaming' && tail === record?.assistant?.tail
@@ -3848,9 +4040,17 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     locateNotice.textContent = runtimeNoticeText(view.locateNotice || '');
     const thinkingNow = isSessionThinking(r?.item, r, view);
     if (!channel) {
-      let status = '';
-      if (r?.item?.error || r?.item?.lifecycle === 'disposing' || r?.item?.activity === 'stopping') status = statusLine(r.item, r.generationFailure);
-      else if (view.pendingStop && !transportBlocked) status = uiText('正在停止', 'Stopping');
+      announceWorking(r, view);
+      let status = '', runCue = false;
+      const launching = active && !transportBlocked && view.submission?.current() && view.submission.launchEpoch === transport.epoch;
+      if (view.pendingStop && !transportBlocked) status = uiText('正在停止', 'Stopping');
+      else if (r?.item?.activity === 'stopping' || r?.item?.lifecycle === 'disposing' || r?.item?.lifecycle === 'error') status = statusLine(r, view);
+      else if (launching) { status = uiText('正在启动…', 'Starting…'); runCue = true; }
+      else if (waitingForOutput(r, view) && !r.activeTurnInput) { status = uiText('正在处理…', 'Working…'); runCue = true; }
+      else if (r?.item?.error || r?.generationFailure?.preflight) {
+        status = statusLine(r, view);
+        runCue = r.item.error === 'generation_failed' || !r.item.error && r.generationFailure?.preflight === true;
+      }
       else if (view.pendingHistory) status = uiText('读取会话记录…', 'Reading session history…');
       else if (view.autoResuming && !r?.owner) status = uiText('正在恢复会话…', 'Restoring session…');
       else if (r?.item?.lifecycle === 'starting') status = uiText('启动会话…', 'Starting session…');
@@ -3860,7 +4060,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (isRuntimeCompacting(r) && r.item.lifecycle === 'ready') {
         const alreadyVisible = executionSource(view.timeline, r).snapshot?.items?.some(item =>
           item.kind === 'compaction' && item.status === 'running' && view.timeline.execution.has(item.turnId));
-        status = runtimeCompactionStatus(r, { alreadyVisible }) || status;
+        const compaction = runtimeCompactionStatus(r, { alreadyVisible });
+        if (compaction) { status = compaction; runCue = false; }
       } else if (!view.history && !view.pendingHistory && !view.pendingStop && r?.item?.lifecycle === 'ready'
         && r.item.activity !== 'stopping') {
         const retry = r.retry;
@@ -3871,7 +4072,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         } else if (r.compactionResult) activity = compactionStatus(r.compactionResult);
         status = [activity, status].filter(Boolean).join(' · ');
       }
-      setState(status);
+      setState(status, runCue);
     } else setState(child.statusText || uiText('读取子聊天状态…', 'Reading subagent status…'));
 
     // History remains a read-only native snapshot. Its evidence limits belong
@@ -4245,6 +4446,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         void resumeRuntimePendingEdit(id);
         return;
       }
+      resetSpokenRun();
       composing = false;
       inlineCommandMenu?.resetContext();
       flushCurrentDraft(id);
@@ -4272,6 +4474,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     },
     async openHistory(locator, match = null) {
       if (!matchesLocator(store.get(locator?.conversationId)?.item, locator)) return false;
+      resetSpokenRun();
       this.show(locator.conversationId, { automaticHistory: false, autoResume: false });
       const intent = focusEpoch, view = current(), expected = { ...locator };
       const stillSelected = () => alive && active && intent === focusEpoch && id === expected.conversationId
@@ -4301,6 +4504,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     leave() {
       cancelToolDraw();
       active = false;
+      resetSpokenRun();
+      working.remove();
+      if (!channel) setState('');
       setThinkingFloatPaused(output, true);
       scrollButton.setRunning(false);
       browserPreview.leave();

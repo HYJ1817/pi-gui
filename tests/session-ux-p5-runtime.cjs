@@ -218,6 +218,8 @@ test('Runtime groups only its current owned live evidence and preserves the orig
   const retriedTurn = turnOf(retainedInput);
   assert.equal(retriedTurn?.dataset.status, 'failed');
   assert.equal(retriedTurn.querySelectorAll('.turn-outcome').length, 1);
+  assert.match(retriedTurn.querySelector('.turn-outcome-label').textContent, /供应商未返回.*详情/);
+  assert.equal(host.querySelector('.rtc-retry-generation'), null, 'the untagged echo gives no manual replay authority');
 
   emit({ type: 'execution_submission', id: 'fallback-prompt', command: 'prompt', fallbackOf: 'failed-prompt' }, fallback);
   emit({ type: 'agent_start', generationRequestId: 'fallback-prompt' }, fallback);

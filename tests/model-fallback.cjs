@@ -47,6 +47,23 @@ async function main(){
       assert.ok(!JSON.stringify(classify({message:raw,source:'pi-assistant'})).includes('SECRET'));
       assert.equal(pure.safeFallbackFailure({class:'transport_interrupted',retryable:true}).retryable,false);
     });
+    await check('fixed connection details survive projection without widening retry or exposing arbitrary values',async()=>{
+      const {projectRuntimeEvent}=await import('../server/session-runtime.js');
+      const project=failure=>projectRuntimeEvent({type:'agent_settled',generationResult:{requestId:'r',outcome:'failed',failure}}).generationResult.failure;
+      for(const [raw,detail] of [['Connection error.','connection_failed'],['Request timed out.','request_timeout'],
+        ['fetch failed','connection_failed'],['Provider finish_reason: network_error','provider_network_error']]){
+        const value=project(classify({message:raw,source:'pi-assistant'}));
+        assert.equal(value.class,'provider_unavailable');assert.equal(value.retryable,true);assert.equal(value.detail,detail);
+        assert.equal(project(classify({message:raw+' RAW_BODY',source:'pi-assistant'})).detail,undefined);
+      }
+      const old={class:'provider_unavailable',source:'pi-assistant',retryable:false};
+      for(const value of [old,{...old,detail:'RAW_BODY'},{...old,detail:['request_timeout']},
+        {...old,detail:'request_timeout',statusCode:503},{...old,detail:'request_timeout',source:'tool'},
+        {...old,detail:'request_timeout',class:'unknown'}]){
+        const safe=project(value);assert.equal(safe.detail,undefined);assert.equal(safe.retryable,false);
+        assert.doesNotMatch(JSON.stringify(safe),/RAW_BODY/);
+      }
+    });
     await check('aborted forbidden',()=>assert.equal(classify({stopReason:'aborted',source:'pi-assistant'}).class,'user_cancelled'));
     await check('non-generation source cannot retry',()=>assert.equal(classify({message:'429 too many requests',source:'tool'}).retryable,false));
     await check('history strips raw error body',()=>assert.ok(!JSON.stringify(classify({message:'503 {"Authorization":"SECRET"}',source:'pi-assistant'})).includes('SECRET')));

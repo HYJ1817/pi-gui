@@ -20,6 +20,11 @@ fallback: { enabled: false, chain: [{ providerId: 'custom', modelId: 'example' }
 ```
 
 共享纯分类、策略与运行态位于 public/model-fallback.js，lib/model-fallback.js 为后端入口。
+
+仅当来源是 Pi 的 Assistant 或 prompt 预检且无 HTTP 码时，已有的固定连接类错误
+可在 `provider_unavailable` 上附带展示用 `detail`：`connection_failed`、
+`request_timeout` 或 `provider_network_error`。旧值缺失或未知值按原类展示，
+不传递上游原文，不参与分类、重试或备用授权。
 复用现有 Model Capability，不复制目录、不猜模型名称。server/model-generation.js 只负责
 主聊天生成请求归属与安全出口；public/fallback.js 是唯一自动切换协调器。
 
