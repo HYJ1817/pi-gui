@@ -15,7 +15,7 @@ const closed = (v, keys) => v && typeof v === 'object' && !Array.isArray(v) && O
 const fail = () => { throw Object.assign(Error('invalid_request'), { code: 'invalid_request' }); };
 import { projectSessionLocation } from './provider-auth-sdk.js';
 
-export function createRuntimeRoutes({ registry, validateWorkspace = async () => {}, readHistory = null, readMessageImage = null, openSession = null, beforeAction = () => {} } = {}) {
+export function createRuntimeRoutes({ registry, validateWorkspace = async () => {}, readHistory = null, readMessageImage = null, suggestPrompt = null, openSession = null, beforeAction = () => {} } = {}) {
   async function handleMessageImage(req, res) {
     if (req.method !== 'POST' || !readMessageImage) return json(res, 405, { ok: false, code: 'invalid_request' });
     try {
@@ -97,6 +97,24 @@ export function createRuntimeRoutes({ registry, validateWorkspace = async () => 
         case 'edit-resend': result = await registry.editResend(body.owner, body.edit); break;
         case 'edit-status': result = await registry.editStatus(body.owner, body.requestId); break;
         case 'edit-recover': result = await registry.editRecover(body.owner, body.requestId); break;
+        case 'prompt-suggestion': {
+          if (!closed(body, ['action', 'owner', 'cursor']) || !suggestPrompt) fail();
+          const abort = new AbortController();
+          const disconnected = () => abort.abort();
+          req.once('aborted', disconnected);
+          res.once('close', disconnected);
+          try {
+            result = await suggestPrompt(body.owner, body.cursor, {
+              connected: () => !req.aborted && !res.destroyed,
+              signal: abort.signal,
+            });
+          } finally {
+            req.off('aborted', disconnected);
+            res.off('close', disconnected);
+          }
+          if (abort.signal.aborted || res.destroyed) return;
+          break;
+        }
         case 'events': result = registry.events(body.owner, body.cursor ?? 0); break;
         case 'process': {
           const adapter = registry.getAdapter(body.owner), args = body.args;

@@ -1625,3 +1625,88 @@ test('a settled new session waits for native history proof before querying subag
   assert.ok(w.observeRuntimeFrame({ type: 'runtime_state', owner, item: { ...record.item, revision: 3, hasHistory: true } }));
   assert.deepEqual(queries, [owner.conversationId]);
 });
+
+test('opted-in Runtime composer requests one suggestion after a witnessed successful turn and never sends it', async t => {
+  const calls = [];
+  const { w, view, host, owner } = await runtimeSurface(t, {
+    fetch: async (_url, options) => {
+      const body = options?.body && JSON.parse(options.body);
+      if (body?.action === 'prompt-suggestion') {
+        calls.push(body);
+        return { json: async () => ({ok:true,suggestion:'Give me a second example.'}) };
+      }
+      if (body?.command?.type === 'prompt') calls.push(body);
+      return { json: async () => ({ok:true,items:[]}) };
+    },
+  });
+  const input = host.querySelector('.rtc-composer textarea'), hint = host.querySelector('.rtc-prompt-suggestion');
+  assert.ok(hint?.isConnected && hint.hidden);
+  let cursor = 0;
+  const emit = event => w.observeRuntimeFrame({ type:'runtime_event', owner, eventSequence:++cursor, event,
+    execution:{startSequence:0,branchEpoch:0,observedAt:Date.now()} });
+  const complete = id => emit({type:'agent_settled',generationRequestId:id,
+    generationResult:{outcome:'success',requestId:id,hasVisibleOutput:true}});
+  complete('disabled');
+  await wait(400);
+  assert.equal(calls.length,0);
+  w.applyPromptSuggestionSettings({ok:true,instance:'2d9a9341-873e-402d-b811-abf9d0176ebf',revision:1,enabled:true});
+  input.focus();
+  emit({type:'agent_start',generationRequestId:'current'});
+  complete('current');
+  for (let i=0;i<45&&hint.hidden;i++) await wait(20);
+  assert.equal(hint.hidden,false);
+  assert.equal(calls.length,1);
+  assert.deepEqual(calls[0],{action:'prompt-suggestion',owner,cursor});
+  assert.equal(input.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true})),false);
+  assert.equal(input.value,'Give me a second example.');
+  assert.equal(calls.length,1);
+  assert.equal(hint.hidden,true);
+  view.leave();
+});
+
+test('prediction holds only the exact submitted draft while successful SSE beats the command receipt', async t => {
+  for (const outcome of ['accepted', 'edited', 'not-confirmed', 'left']) {
+    await t.test(outcome, async t => {
+      const { w, view, host, owner } = await runtimeSurface(t);
+      w.applyPromptSuggestionSettings({ok:true,instance:'2d9a9341-873e-402d-b811-abf9d0176ebf',revision:1,enabled:true});
+      let dispatch, confirm;
+      const offers = [];
+      w.fetch = async (_url, options) => {
+        const body = options?.body && JSON.parse(options.body);
+        if (body?.command?.type === 'prompt') return new Promise(resolve => { dispatch=body.command; confirm=resolve; });
+        if (body?.action === 'prompt-suggestion') {
+          offers.push(body);
+          return { json: async () => ({ok:true,suggestion:'Follow up after the matching receipt.'}) };
+        }
+        return { json: async () => ({ok:true,items:[]}) };
+      };
+      const input=host.querySelector('.rtc-composer textarea'), hint=host.querySelector('.rtc-prompt-suggestion');
+      const type = value => {input.value=value; input.dispatchEvent(new w.Event('input',{bubbles:true}));};
+      input.focus(); type('a draft waiting for its first HTTP receipt');
+      input.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+      assert.ok(dispatch?.id,'the real composer sent a client-owned ID');
+      let cursor=0;
+      const emit = event => w.observeRuntimeFrame({type:'runtime_event',owner,eventSequence:++cursor,event,
+        execution:{startSequence:0,branchEpoch:0,observedAt:Date.now()}});
+      emit({type:'execution_submission',command:'prompt',id:dispatch.id});
+      emit({type:'agent_start',generationRequestId:dispatch.id});
+      emit({type:'agent_settled',generationRequestId:dispatch.id,generationResult:{requestId:dispatch.id,outcome:'success',hasVisibleOutput:true}});
+      assert.equal(offers.length,0);
+      assert.equal(hint.hidden,true);
+      if (outcome==='edited') type('my newer draft');
+      if (outcome==='left') view.leave();
+      confirm({json: async()=>({ok:outcome!=='not-confirmed'})});
+      for(let i=0;i<26 && hint.hidden;i++) await wait(20);
+      if(outcome==='accepted') {
+        assert.equal(input.value,'');
+        assert.equal(hint.hidden,false);
+        assert.equal(offers.length,1);
+        assert.deepEqual(offers[0],{action:'prompt-suggestion',owner,cursor});
+      } else {
+        assert.equal(offers.length,0);
+        assert.equal(hint.hidden,true);
+        if (outcome==='edited') assert.equal(input.value,'my newer draft');
+      }
+    });
+  }
+});

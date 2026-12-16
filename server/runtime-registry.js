@@ -7,6 +7,8 @@ import { createExecutionDetailIndex } from './execution-timeline.js';
 import { createExecutionTimelineCapture } from './execution-timeline-capture.js';
 import { projectExecutionHistory, runtimeExecutionIdentity } from './execution-timeline-history.js';
 import { currentLinuxHistory } from './runtime-history-source.js';
+import { localPullRequestRepository } from './runtime-pull-request.js';
+import { githubPullRequest } from '../public/session-pull-request.js';
 import { rootsOverlap } from './ordinary-sessions.js';
 import { syncGitCommonKey, gitCoordinationUnknown } from '../lib/git-common.js';
 import { reservationId, reservationInput, reservedLaunchInput, sameReservationWorkspace,
@@ -49,6 +51,9 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   // View-only receipt for a proven lost ordinary runner. The original record
   // owns its lifetime, not a PID, replacement generation or persisted grant.
   const runnerExits = new WeakMap();
+  // Display-only, scoped to the observed record and stable native session.
+  // No history heuristics, manifest schema change, or new persistent authority.
+  const pullRequests = new WeakMap();
   // In-flight request coalescing only; lives/leases remain the lifetime owners.
   const reservedLaunches = new Map();
   const pendingResumes = new Map();
@@ -312,6 +317,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     const exit = !live && runnerExits.get(record);
     const outcome = live?.outcome || exit?.outcome;
     const title = titleFor(record);
+    const pr = pullRequests.get(record);
     const project = projectWorkspace(record.workspace);
     // Keep the legacy record durable. The sidebar can still show it if a
     // native listing or a saved draft supplies evidence missing from this row.
@@ -332,6 +338,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       /* titleRevision 是**标题**的修订号（持久化，跨重启），与下面的
        * `revision`（runtime 事件序号，仅进程内）不是一个东西。 */
       titleRevision: Number.isSafeInteger(title.revision) ? title.revision : 0,
+      ...(pr && pr.sessionId === record.sessionId && pr.workspace === record.workspace ? { pullRequestUrl: pr.url } : {}),
       revision: revisions.get(record.conversationId) || 0,
       owner: live ? owner(live) : null, lifecycle: live?.lifecycle || 'dormant', activity: live?.activity || 'idle',
       eventSequence: live?.sequence ?? 0, compacting: Boolean(live?.compactRequest),
@@ -451,6 +458,31 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   }
   function emit(live, event) {
     if (!belongs(live) || live.branching || !event || typeof event.type !== 'string') return;
+    if (event.type === 'runtime_pull_request_observed') {
+      const pr = githubPullRequest(event.url);
+      const scope = owner(live), workspace = live.record.workspace, gitCommon = live.gitCommon;
+      if (!pr || isSubagentRequestId(live.record.requestId) || !scope.sessionId || scope.sessionId !== live.record.sessionId
+        || !gitCommon || gitCoordinationUnknown(gitCommon) || gitCommon !== syncGitCommonKey(workspace.cwd)
+        || event.bridgeRun !== live.bridgeRun || live.lifecycle !== 'ready' || (live.prReads?.size || 0) >= 3) return;
+      // Recheck every owner axis after this local-only read.
+      const epoch = live.executionBranchEpoch;
+      const order = live.prOrder = (live.prOrder ?? 0) + 1;
+      const proof = localPullRequestRepository(workspace.cwd, pr.repository);
+      (live.prReads ??= new Set()).add(proof);
+      void proof.then(matches => {
+        const current = owner(live);
+        if (!matches || !belongs(live) || live.branching || !live.prReads.has(proof)
+          || live.executionBranchEpoch !== epoch || live.record.workspace !== workspace
+          || scope.sessionId !== live.record.sessionId || gitCommon !== syncGitCommonKey(workspace.cwd)
+          || OWNER_KEYS.some(key => current[key] !== scope[key])) return;
+        if (order <= (live.prAccepted ?? 0)) return;
+        live.prAccepted = order;
+        if (pullRequests.get(live.record)?.url === pr.url) return;
+        pullRequests.set(live.record, { url: pr.url, workspace, sessionId: scope.sessionId });
+        changed(live);
+      }).catch(() => {}).finally(() => live.prReads.delete(proof));
+      return;
+    }
     let executionBoundary = false;
     if (Number.isInteger(event.bridgeRun)) {
       if (event.bridgeRun < live.bridgeRun) return;
@@ -1859,6 +1891,20 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   }
   return { start, openProjectSession, reserveInternal, findByRequestId, launchReserved,
     resume, close, restart, command, read, branch, focus, blur, events, executionBranch, liveBranchWitness, executionHistory,
+    async promptSuggestionRoute(expected) {
+      const live = resolve(expected);
+      if (!live.sessionId || isSubagentRequestId(live.record.requestId) || live.lifecycle !== 'ready'
+        || live.activity !== 'idle' || live.approvals.size || live.editing || live.editTurn || live.editUnresolved
+        || live.pendingTurns.size || !live.adapter?.promptSuggestionRoute) return null;
+      const route = await live.adapter.promptSuggestionRoute(live.sessionId);
+      return resolve(expected) === live && live.activity === 'idle' ? route : null;
+    },
+    promptSuggestionSnapshot(expected, cursor) {
+      const live = resolve(expected);
+      if (!live.sessionId || isSubagentRequestId(live.record.requestId) || live.approvals.size
+        || live.editing || live.editTurn || live.editUnresolved || live.pendingTurns.size) return null;
+      return events(expected, cursor);
+    },
     isExecutionBranchCurrent(expected, branchEpoch) {
       try {
         const live = resolve(expected);

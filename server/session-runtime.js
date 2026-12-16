@@ -14,6 +14,7 @@ import { createProjectConfig, THINKING_LEVELS } from './project-config.js';
 import { createProcessBridge } from './process-bridge.js';
 import { createPiActivity } from './pi-activity.js';
 import { createModelGeneration } from './model-generation.js';
+import { createPullRequestObserver } from './runtime-pull-request.js';
 import { currentLinuxHistory, resolveLinuxRuntimeHistory } from './runtime-history-source.js';
 import { createSessions } from './sessions.js';
 import { nativeHistoryLines, readSessionTextAsync } from './session-history.js';
@@ -247,7 +248,7 @@ function projectRuntimeTreeDisplay(rawTree, projectedTree) {
 // This narrow surface projects tool activity. Raw args/result/worker diagnostics
 // stay in Pi; message text is intentional conversation content, not diagnostics.
 // `message_edit` is also backend-authored only (never admitted from Pi stdout).
-const EXECUTION_OBSERVATIONS = new Set(['execution_submission', 'execution_branch', 'execution_stop', 'message_edit']);
+const EXECUTION_OBSERVATIONS = new Set(['execution_submission', 'execution_branch', 'execution_stop', 'message_edit', 'runtime_pull_request_observed']);
 
 async function existingPreferences(file, expected) {
   if (!file) return { model: false, thinking: false };
@@ -473,7 +474,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   piBin = 'pi', piLaunch = null, env = process.env, dataDir,
   guiPort = () => null, browser = null, processAdmission = () => true, readModelsConfig = () => null,
   sessionDir = null, extraArgs = [], supervisorFactory = createPiSupervisor, createChanges = null, mutationAdmission = null, toolScheduler = null, candidateAudit = null,
-  captureProviderLaunch = null, htmlArtifactStore = null, htmlPublication = null, previewHtml = null, prepareHtml = null, logEvent = null,
+  captureProviderLaunch = null, usesPromptAgentProfile = null, readPromptCredentialGeneration = null, htmlArtifactStore = null, htmlPublication = null, previewHtml = null, prepareHtml = null, logEvent = null,
   requireToolApproval = () => false } = {}) {
   const profile = resolveExecutionProfile(context, executionProfile);
   const restricted = profile !== null;
@@ -496,7 +497,9 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   const activity = createPiActivity(), generation = createModelGeneration(), approvals = new Map();
   const edits = restricted ? null : createRuntimeGitEdits(context);
   const executionTools = createExecutionToolProjection({ edits });
+  const observePullRequest = restricted ? null : createPullRequestObserver();
   let rpc, disposed = false, cleanup = false, disposal = null, cleanupFailed = false;
+  let promptAgentProfile = null, promptProfileProbe = null;
   const cleanedResources = new Map();
   function cleanResource(key, action) {
     if (!cleanedResources.has(key)) {
@@ -700,7 +703,19 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     editLaunch, htmlLaunch: htmlBridge, subagentLaunch: restricted ? null : subagentLaunch || nativeParent,
     spawnProcess: supervisor.spawnProcess,
     killProcessTree: supervisor.killProcessTree,
-    captureProviderLaunch: captureProviderLaunch && (scope => captureProviderLaunch(scope, launch, entry)),
+    captureProviderLaunch: (captureProviderLaunch || usesPromptAgentProfile) && (async scope => {
+      const probe = promptProfileProbe = {};
+      promptAgentProfile = null;
+      const identity = launch.identityKey();
+      const [existing, generation] = await Promise.all([
+        captureProviderLaunch?.(scope, launch, entry),
+        !restricted && usesPromptAgentProfile?.(scope) ? readPromptCredentialGeneration?.() : null,
+      ]);
+      if (promptProfileProbe === probe && !disposed && context.isCurrent() && launch.identityKey() === identity && generation) {
+        promptAgentProfile = { identity, ...generation };
+      }
+      return existing;
+    }),
     publish(event) {
       if (disposed || !context.isCurrent() || EXECUTION_OBSERVATIONS.has(event.type)) return;
       managed?.observe?.(event); changes?.observe(event); activity.observe(event);
@@ -756,7 +771,13 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       // be lost to generic normalization of the assistant's errorMessage.
       const observed = native.type === 'compaction_end' ? native : generation.observe(sanitizeModelEvent(native,
         event.type === 'response' && ['get_state', 'get_available_models', 'set_model', 'cycle_model'].includes(event.command) ? readModelsConfig() : null));
+      const { pendingPrompt, runActive } = activity.state();
+      // The host must have admitted a submitted turn, independently of the
+      // native start/tool events emitted on the child protocol. Still feed
+      // boundaries to the observer so no candidate can straddle a reset.
+      const pr = observePullRequest?.(event, pendingPrompt && runActive ? context.getOwner?.() : null);
       emit(projectRuntimeEvent(observed, executionTools.observe(event)));
+      if (pr) emit({ type: 'runtime_pull_request_observed', url: pr.url, bridgeRun: event.bridgeRun });
     },
   });
   function parentStop(cmd = {}) {
@@ -901,6 +922,22 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     captureCommandGuard: rpc.captureCommandGuard,
     providerLaunch: rpc.providerLaunch,
     providerLaunchCurrent: witness => witness?.binding.identity === launch.identityKey(),
+    async promptSuggestionRoute(sessionId) {
+      const profile = promptAgentProfile;
+      if (!profile || launch.identityKey() !== profile.identity
+        || disposed || !context.isCurrent() || !sessionId) return null;
+      const before = rpc.getState();
+      if (!before.piRunning || before.bridgeState !== 'ready' || before.stop?.pending) return null;
+      const data = await rpc.request({ type: 'get_state' }, { timeoutMs: 1200, strict: true });
+      const after = rpc.getState();
+      const model = data?.model;
+      if (disposed || !context.isCurrent() || !after.piRunning || after.bridgeRun !== before.bridgeRun
+        || after.bridgeState !== 'ready' || after.stop?.pending || profile !== promptAgentProfile || launch.identityKey() !== profile.identity
+        || data?.sessionId !== sessionId || data.isStreaming !== false || data.isCompacting !== false || data.pendingMessageCount !== 0
+        || typeof model?.provider !== 'string' || typeof model.id !== 'string' || typeof model.api !== 'string'
+        || typeof model.baseUrl !== 'string') return null;
+      return { providerId: model.provider, modelId: model.id, api: model.api, baseUrl: model.baseUrl, native: profile.native, stamp: profile.stamp };
+    },
     providerRead: type => {
       if (restricted && !TASK_READ_COMMANDS.includes(type)) throw fail('execution_profile_unavailable');
       return rpc.request({ type }, { timeoutMs: 3000, strict: true });

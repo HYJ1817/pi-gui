@@ -23,7 +23,7 @@ const section = (title) => console.log('\n--- ' + title + ' ---');
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 (async () => {
-  const { createSessionTitleSdk } = await import('../server/session-title-sdk.js');
+  const { createSessionTitleSdk, credentialFileStamp } = await import('../server/session-title-sdk.js');
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-title-sdk-'));
   const emptyDir = path.join(root, 'empty');
@@ -321,7 +321,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 export class ModelRuntime {
   static async create() { return new ModelRuntime(); }
   getModel(providerId, modelId) {
-    return providerId === 'anthropic' && modelId === 'claude-sonnet-5-5' ? { providerId, modelId } : null;
+    return providerId === 'anthropic' && modelId === 'claude-sonnet-5-5' ? { provider: providerId, id: modelId, api: 'anthropic-messages', baseUrl: 'https://example.invalid' } : null;
   }
   async completeSimple() {
     return { content: [{ type: 'text', text: '真实 Worker 标题' }], stopReason: 'end',
@@ -329,10 +329,11 @@ export class ModelRuntime {
   }
 }
 `, 'utf8');
+      const authPath=path.join(realDir,'auth.json'), modelsPath=path.join(realDir,'models.json');
+      fs.writeFileSync(authPath,'{}'); fs.writeFileSync(modelsPath,'{}');
       const sdk = createSessionTitleSdk({
         resolvePackageDir: () => realDir,
-        authPath: null,
-        modelsPath: null,
+        authPath, modelsPath,
         env: { PATH: process.env.PATH },
       });
       try {
@@ -344,6 +345,19 @@ export class ModelRuntime {
         const missing = await sdk.generate({ ...generateArgs, modelId: 'not-installed' });
         check('5c. 真实 Worker 对未知模型返回固定 model_unavailable', () =>
           missing.ok === false && missing.code === 'model_unavailable');
+        const route = { api: 'anthropic-messages', baseUrl: 'https://example.invalid' };
+        const profileStamp=credentialFileStamp(authPath,modelsPath);
+        const proven = await sdk.generate({ ...generateArgs, modelRoute: route, profileStamp });
+        check('5d. 预测仅对当前原生会话核验过的 API 和 URL 使用独立调用', () => proven.ok === true);
+        const changed = await sdk.generate({ ...generateArgs, modelRoute: {...route,baseUrl:'https://changed.invalid'} });
+        check('5e. 原生会话 URL 与新配置不一致时，在 completeSimple 之前拒绝', () =>
+          changed.ok === false && changed.code === 'model_unavailable');
+        fs.writeFileSync(authPath,'{ "fixture": "different auth generation" }');
+        const stale = await sdk.generate({ ...generateArgs, modelRoute: route, profileStamp });
+        check('5f. 同模型与端点但认证文件换代时，拒绝预测', () =>
+          !!profileStamp && stale.ok === false && stale.code === 'model_unavailable');
+        const title = await sdk.generate(generateArgs);
+        check('5g. 历史标题行为不受预测认证代次约束', () => title.ok === true);
       } finally {
         sdk.dispose();
       }

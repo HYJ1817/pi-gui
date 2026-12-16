@@ -114,3 +114,9 @@ SSE 的增量消息与 `get_messages` 历史消息仍走 `messages.js`；Tool �
 本阶段没有改变 P14-A Shell、项目/会话、Composer 内部、附件上传、模型与上下文选择、Planner、Git、后端 API、pi RPC 或 session 存储语义。
 
 P14-E 的阅读区域仍由 `#stream` 独占滚动，切换 Work Surface 后保留位置。Markdown 链接通过浅色文字和下划线辨认，代码与任务勾选使用灰阶；Tool Timeline 的展开按钮保持中性，运行、成功、失败和 Diff 的状态色仍传递实际状态。
+
+## 会话侧栏的 GitHub PR
+
+普通 Runtime 的当前会话进入已接纳的执行轮次后，如果 Pi 报告直接的 `gh pr create` 工具调用成功、仅返回规范的 GitHub PR 链接，且链接仓库与工作区本地配置的 GitHub remote 一致，会话行会显示检测到的 PR 链接。该提示来自工具回执，并不证明 GitHub 已创建或核验该 PR。图标使用可用 Tab / Enter 或鼠标打开的独立按钮，不切换会话、不移动既有焦点；颜色不表示 PR 仍在打开。若同一会话检测到多个 PR 链接，显示最近一次符合条件的链接。受限子任务、未确认命令、流水线、模糊/多个输出、助手正文和历史日志不会触发；不会根据共享工作区的当前分支猜测，也不新增 GitHub 请求、凭据或自动执行。刷新页面与同一后端重连时仍从权威快照恢复，重启应用后不猜测旧记录。经典对话、非 GitHub 平台和通过终端/MCP 发起但缺少此证据的 PR 目前不显示。
+
+参照 [T3 Code 的命令结算](https://github.com/pingdotgg/t3code/blob/c6ee9f783c3f941352473934e1237afbe90b15f9/apps/server/src/orchestration-v2/PullRequestSyncReactor.ts#L277-L319) 和 [会话行 PR 入口](https://github.com/pingdotgg/t3code/blob/c6ee9f783c3f941352473934e1237afbe90b15f9/apps/web/src/components/sidebar/SidebarThreadRow.tsx#L1423-L1448)。pi-GUI 仅吸收「PR 要和会话绑定」的行为，不复制其较广的 shell 识别与远端扫描。

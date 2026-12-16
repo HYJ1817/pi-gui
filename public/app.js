@@ -1,3 +1,4 @@
+import { applyPromptSuggestionSettings, loadPromptSuggestionSettings, resetPromptSuggestionSettings } from './prompt-suggestion-settings.js';
 import { hydrateIcons } from './ui/icons.js';
 import { initSettingsSurface } from './ui/settings-surface.js';
 import { initFileLinks } from './file-links-ui.js';
@@ -595,6 +596,8 @@ function connect() {
       toolReplay.clear();
       cancelRuntimeRecoveryRetry();
       runtimeRecoveryRetryAttempt = 0;
+      resetPromptSuggestionSettings();
+      void loadPromptSuggestionSettings(true);
       const recoveryEpoch = ++runtimeRecoveryEpoch;
       /* EventSource 已连接只代表 SSE 通道可读，Runtime 的 owner/状态还要等
        * 权威快照和历史裁决完成。恢复期间继续锁住 Runtime 的发送/停止。 */
@@ -619,7 +622,7 @@ function connect() {
       }
     };
     es.onerror = () => {
-      if (source === es) markDisconnected();
+      if (source === es) { resetPromptSuggestionSettings(); markDisconnected(); }
     };
     es.onmessage = (e) => {
       if (source !== es) return;
@@ -766,6 +769,7 @@ function handleEvent(evt, frameLength) {
   /* 标题服务是**应用级**的：事件可能属于另一个项目、或侧栏里并非当前会话的
    * 那一行。它必须在「没有项目」与 bridgeRun 的过滤之前到达，否则后台会话
    * 生成的标题会被静默丢掉，用户切回去看到的还是旧标题。 */
+  if (evt.type === 'prompt_suggestion_settings') { applyPromptSuggestionSettings(evt); return; }
   if (evt.type === 'session_title' || evt.type === 'session_title_settings') { handleSessionTitleEvent(evt); return; }
   /* 环境安装是整机级任务，不属于任何项目/会话：在项目与 bridgeRun 的过滤之前
    * 就交给它，否则「还没选项目」时首次安装的进度会被静默丢掉。 */

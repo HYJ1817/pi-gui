@@ -110,6 +110,7 @@ import { createExecutionToolProjection, executionSubmission, readExecutionBranch
 import { createExecutionTimelineCapture } from './server/execution-timeline-capture.js';
 import { createExecutionTimelineStore } from './server/execution-timeline-store.js';
 import { projectExecutionHistory, readStoredExecutionHistory, runtimeExecutionIdentity } from './server/execution-timeline-history.js';
+import { createRuntimePromptSuggestion } from './server/runtime-prompt-suggestion.js';
 import { createRuntimeRoutes } from './server/runtime-routes.js';
 import { createSessionRuntime } from './server/session-runtime.js';
 import { createNativeSubagents } from './server/subagents/orchestration.js';
@@ -158,8 +159,9 @@ import { createApprovalProbe } from './server/approval-probe.js';
 import { createSessions } from './server/sessions.js';
 import { createSessionSearch, createRuntimeSearchCandidates } from './server/session-search.js';
 import { createSessionTitleStore } from './server/session-title-store.js';
+import { createPromptSuggestionSettings } from './server/prompt-suggestion-settings.js';
 import { createToolApprovalSettings } from './server/tool-approval-settings.js';
-import { createSessionTitleSdk } from './server/session-title-sdk.js';
+import { createSessionTitleSdk, credentialFileStamp } from './server/session-title-sdk.js';
 import { createSessionTitles } from './server/session-titles.js';
 import { createPiCompat } from './server/pi-compat.js';
 import { createPiProbes } from './server/pi-probes.js';
@@ -890,11 +892,22 @@ const providerConfigSync = createProviderConfigSync({ store: providers.store,
   authMutationActive: () => providerAuthRef?.inFlight() === true,
   blocked: () => Boolean(runtime.isShuttingDown() || providerMutationBlocked() || rpc.maintenanceState() || plannerRef?.projectSwitchBlockReason()),
 });
-async function captureProviderLaunch({ cwd, agentDir, args }, launch, entry) {
-  if (!entry?.ok || args.some(arg => arg === '--agent-dir' || arg.startsWith('--agent-dir='))) return null;
+async function readPromptCredentialGeneration() {
+  try {
+    const first = credentialFileStamp(providerAuthPath, MODELS_JSON);
+    const state = await providers.store.readSyncEvidence();
+    if (!first || state.unconfirmed || !state.native || credentialFileStamp(providerAuthPath, MODELS_JSON) !== first) return null;
+    return { native: state.native, stamp: first };
+  } catch { return null; }
+}
+function usesGuiAgentProfile({ cwd, agentDir, args }) {
+  if (args.some(arg => arg === '--agent-dir' || arg.startsWith('--agent-dir='))) return false;
   const agent = agentDir ? path.resolve(cwd, agentDir.replace(/^~(?=[\\/]|$)/, os.homedir())) : path.join(os.homedir(), '.pi', 'agent');
-  if (path.relative(path.dirname(MODELS_JSON), agent)) return null;
-  return providerConfigSync.capture({ identity: launch.identityKey(), version: entry.version, agent });
+  return !path.relative(path.dirname(MODELS_JSON), agent);
+}
+async function captureProviderLaunch(scope, launch, entry) {
+  if (!entry?.ok || !usesGuiAgentProfile(scope)) return null;
+  return providerConfigSync.capture({ identity: launch.identityKey(), version: entry.version, agent: path.dirname(MODELS_JSON) });
 }
 const endpointNetworkPolicy = () => ({ relaxed: systemNetworkStartup?.relaxed === true,
   generation: systemNetworkStartup?.endpointGeneration,
@@ -1368,13 +1381,16 @@ const sessions = createSessions({
 
 /* 独立标题模型调用：与 provider-auth 共用 Pi 的公开 SDK、auth.json 与
  * models.json；凭据只留在 worker，主进程只拿固定错误码与纯文本标题。 */
-const sessionTitleSdk = createSessionTitleSdk({
+const independentModelOptions = {
   resolvePackageDir: piLaunch.packageDir,
   identityKey: piLaunch.identityKey,
   authPath: providerAuthPath,
   modelsPath: MODELS_JSON,
   env: process.env,
-});
+};
+const sessionTitleSdk = createSessionTitleSdk(independentModelOptions);
+const promptModelSdk = createSessionTitleSdk(independentModelOptions);
+
 const sessionTitles = sessionTitlesRef = createSessionTitles({
   store: sessionTitleStore,
   sdk: sessionTitleSdk,
@@ -1818,7 +1834,7 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
           || nativeWorkspaceRef.toolOptions(context.executionProfile.taskId) : ({root})=>resolveToolCommonDir(root),
       createSubagentParent: options => nativeSubagentsRef.createParent({...options,
         readPersisted:()=>{const target=runtimeRegistryRef.historyTarget(context.owner.conversationId);return readSubagentNativeHistory(target?.sessionLocator,target);}}),
-      captureProviderLaunch, htmlArtifactStore, htmlPublication, previewHtml, prepareHtml,
+      captureProviderLaunch, usesPromptAgentProfile: usesGuiAgentProfile, readPromptCredentialGeneration, htmlArtifactStore, htmlPublication, previewHtml, prepareHtml,
       logEvent: (source, event, details) => logging.log(source, event, details),
       candidateAudit: context.workspace.branch?.startsWith('pi-gui/t4b/') ? event => candidateRunsRef?.audit(context.getOwner(),event) : null,
       createChanges: ({ launch, context, requestState }) => createSessionChangeBridge({ store: getEvidenceStore, launch,
@@ -1852,7 +1868,15 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
   },
 });
 const validateRuntimeWorkspace = owner => withWorkspaceIdentity({ id: owner.workspaceId, epoch: owner.workspaceEpoch }, () => {});
+/* The shared text-only Pi SDK worker takes the actual reply's exact model.
+ * No new auth, endpoint, continuation, fallback or tool capability. */
+const promptSuggestionSettings = createPromptSuggestionSettings({ dataDir: DATA_DIR, publish: event => sse.publish(event) });
+const runtimePromptSuggestion = createRuntimePromptSuggestion({
+  registry: runtimeRegistry, sdk: promptModelSdk, validateWorkspace: validateRuntimeWorkspace, settings: promptSuggestionSettings,
+  readPromptCredentialGeneration,
+});
 const runtimeRoutes = createRuntimeRoutes({ registry: runtimeRegistry,
+  suggestPrompt: runtimePromptSuggestion,
   readMessageImage: createRuntimeMessageImageReader({ registry: runtimeRegistry,
     validateWorkspace: validateRuntimeWorkspace, getClassicOwner: primaryOwner }),
   beforeAction:body=>{if(candidateRunsRef?.busy()&&(['start','resume'].includes(body.action)||body.action==='open-session'&&body.args?.readOnly!==true))throw Object.assign(Error('runtime_busy'),{code:'runtime_busy'});},
@@ -2186,7 +2210,7 @@ const messageEditRoutes = createMessageEditRoutes({
   isolateForRecovery: isolateClassicEdit,
 });
 const route = createRouter({
-  toolApprovalSettings,
+  toolApprovalSettings, promptSuggestionSettings,
   systemStorage: createSystemStorage({ dataDir: DATA_DIR, piAgentDir: path.dirname(MODELS_JSON), env: process.env,
     executionMode: process.env.PI_GUI_DESKTOP === '1' ? 'electron' : runningInSea ? 'portable-sea' : 'source-web',
     artifactStats: () => htmlArtifactStore.stats() }),
@@ -2500,7 +2524,7 @@ async function shutdown() {
   await terminal.dispose();
   marketNetwork?.dispose();
   providerAuth.dispose();
-  try { sessionTitles.dispose(); } catch { /* 标题 worker 收尾失败不挡住退出 */ }
+  try { sessionTitles.dispose(); promptModelSdk.dispose(); } catch { /* 独立 worker 收尾失败不挡住退出 */ }
   providerCredentialBridge.dispose();
   void providerCredentials.dispose();
   clearInterval(runtimeHealthTimer);

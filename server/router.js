@@ -117,6 +117,7 @@ export function createRouter({
   sessionSearch,
   sessionTitles = null,
   toolApprovalSettings = null,
+  promptSuggestionSettings = null,
   planner,
   gitRoutes,
   uploads,
@@ -244,6 +245,11 @@ export function createRouter({
       const denied = auth.denyLocalHost?.(req);
       if (denied) return json(res, denied.code, { ok: false, error: denied.error });
       return systemStorage ? systemStorage.handle(req, res) : json(res, 503, { ok: false, code: 'storage_unavailable' });
+    }
+    if (url.pathname === '/api/prompt-suggestions/settings') {
+      const denied = auth.denyLocalHost?.(req);
+      if (denied) return json(res, denied.code, { ok: false, error: denied.error });
+      return promptSuggestionSettings?.handle(req, res) ?? json(res, 503, { ok: false, code: 'prompt_settings_unavailable' });
     }
     if (url.pathname === '/api/approvals/settings') {
       const denied = auth.denyLocalHost?.(req);
