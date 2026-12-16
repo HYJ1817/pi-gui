@@ -12,52 +12,10 @@
  * tests/session-ux-phase4a-shots.cjs 在 Chromium 中取证。
  */
 'use strict';
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const { pathToFileURL } = require('node:url');
-const { JSDOM } = require('jsdom');
+const { url, text, runSessionSuite } = require('./fixtures/session-ux.cjs');
 
-const ROOT = path.resolve(__dirname, '..');
-const PUB = path.join(ROOT, 'public');
-const url = rel => pathToFileURL(path.join(PUB, rel)).href;
-const text = value => ({ type: 'text', text: value });
-
-let passed = 0;
-let failed = 0;
-function ok(label, value) {
-  try {
-    const result = typeof value === 'function' ? value() : value;
-    if (typeof value !== 'function' || result !== undefined) assert.ok(result, label);
-    passed++;
-    console.log('  ok  ' + label);
-  } catch (error) {
-    failed++;
-    console.error('  FAIL ' + label + ': ' + error.message);
-  }
-}
-const equal = (a, b, label) => ok(label, () => assert.equal(a, b));
-const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
-
-(async () => {
-  const dom = new JSDOM(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8'), {
-    url: 'http://fixture.invalid/', runScripts: 'outside-only', pretendToBeVisual: true,
-  });
-  const w = dom.window, d = w.document;
-  global.window = w;
-  global.document = d;
-  global.localStorage = w.localStorage;
-  global.HTMLElement = w.HTMLElement;
-  global.Event = w.Event;
-  global.CustomEvent = w.CustomEvent;
-  global.Node = w.Node;
-  global.MutationObserver = w.MutationObserver;
-  global.ResizeObserver = w.ResizeObserver;
-  global.requestAnimationFrame = w.requestAnimationFrame.bind(w);
-  global.cancelAnimationFrame = w.cancelAnimationFrame.bind(w);
-  w.HTMLElement.prototype.scrollIntoView = () => {};
-  w.fetch = async () => ({ ok: true, json: async () => ({ ok: true }) });
-  global.fetch = w.fetch;
+runSessionSuite(async ({ ok, equal, deep, stats, mountPage }) => {
+  const { d } = mountPage();
 
   const SA = await import(url('subagent-activity.js'));
   const TM = await import(url('tool-model.js'));
@@ -404,11 +362,6 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
   deep(Object.keys(runtimeTools).sort(), ['durationMs', 'id', 'name', 'state', 'waiting'], 'Runtime 工具字段仍是既有白名单');
   ok('Runtime 投影不携带子代理 facts 或原始载荷', !JSON.stringify(timeline).includes('PRIVATE_'));
 
-  dom.window.close();
-  const total = passed + failed;
-  console.log(`\nSession UX Phase 4-A: ${passed}/${total}; failed=${failed}; jsdom 行为契约，不含像素验收`);
-  process.exitCode = failed ? 1 : 0;
-})().catch(error => {
-  console.error(error);
-  process.exitCode = 1;
+  const { passed, failed } = stats();
+  console.log(`\nSession UX Phase 4-A: ${passed}/${passed + failed}; failed=${failed}; jsdom 行为契约，不含像素验收`);
 });

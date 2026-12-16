@@ -3,52 +3,12 @@
  * 只测**行为与契约**：jsdom 不做布局、不跑动画。真实渲染截图由第 8 节
  * 的浏览器取证单独产出；思考动画仍由 tests/thinking-dots.cjs 负责。 */
 'use strict';
-const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { pathToFileURL } = require('node:url');
-const { JSDOM } = require('jsdom');
+const { PUB, url, text, tick, runSessionSuite } = require('./fixtures/session-ux.cjs');
 
-const ROOT = path.resolve(__dirname, '..');
-const PUB = path.join(ROOT, 'public');
-const url = rel => pathToFileURL(path.join(PUB, rel)).href;
-const text = value => ({ type: 'text', text: value });
-
-let passed = 0;
-let failed = 0;
-function ok(label, value) {
-  try {
-    if (typeof value === 'function') value();
-    else assert.ok(value, label);
-    passed++;
-    console.log('  ok  ' + label);
-  } catch (error) {
-    failed++;
-    console.error('  FAIL ' + label + ': ' + error.message);
-  }
-}
-const equal = (a, b, label) => ok(label, () => assert.equal(a, b));
-const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
-
-(async () => {
-  const dom = new JSDOM(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8'), {
-    url: 'http://fixture.invalid/', runScripts: 'outside-only', pretendToBeVisual: true,
-  });
-  const w = dom.window, d = w.document;
-  global.window = w;
-  global.document = d;
-  global.localStorage = w.localStorage;
-  global.HTMLElement = w.HTMLElement;
-  global.Event = w.Event;
-  global.CustomEvent = w.CustomEvent;
-  global.Node = w.Node;
-  global.MutationObserver = w.MutationObserver;
-  global.ResizeObserver = w.ResizeObserver;
-  global.requestAnimationFrame = w.requestAnimationFrame.bind(w);
-  global.cancelAnimationFrame = w.cancelAnimationFrame.bind(w);
-  w.HTMLElement.prototype.scrollIntoView = () => {};
-  w.fetch = async () => ({ ok: true, json: async () => ({ ok: true }) });
-  global.fetch = w.fetch;
+runSessionSuite(async ({ ok, equal, stats, mountPage }) => {
+  const { w, d } = mountPage();
 
   const TO = await import(url('turn-outcome.js'));
   const M = await import(url('messages.js'));
@@ -56,7 +16,6 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
   const V = await import(url('tool-view.js'));
   const TM = await import(url('tool-model.js'));
   const { S } = await import(url('state.js'));
-  const tick = async (n = 8) => { for (let i = 0; i < n; i++) await new Promise(r => setImmediate(r)); };
 
   console.log('轮次终态模型');
   {
@@ -439,9 +398,6 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
     view.dispose();
   }
 
+  const { passed, failed } = stats();
   console.log(`Session UX Phase 1: ${passed}/${passed + failed}; failed=${failed}; jsdom 行为契约，不含像素验收`);
-  if (failed) process.exitCode = 1;
-})().catch(error => {
-  console.error(error);
-  process.exitCode = 1;
 });

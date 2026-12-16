@@ -11,53 +11,14 @@
  * tests/session-ux-phase3-shots.cjs 在 Chromium 中单独取证。
  */
 'use strict';
-const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { JSDOM } = require('jsdom');
+const { ROOT, url, text, tick, runSessionSuite } = require('./fixtures/session-ux.cjs');
 
-const ROOT = path.resolve(__dirname, '..');
-const PUB = path.join(ROOT, 'public');
-const url = rel => pathToFileURL(path.join(PUB, rel)).href;
-const text = value => ({ type: 'text', text: value });
-
-let passed = 0;
-let failed = 0;
-function ok(label, value) {
-  try {
-    const result = typeof value === 'function' ? value() : value;
-    if (typeof value !== 'function' || result !== undefined) assert.ok(result, label);
-    passed++;
-    console.log('  ok  ' + label);
-  } catch (error) {
-    failed++;
-    console.error('  FAIL ' + label + ': ' + error.message);
-  }
-}
-const equal = (a, b, label) => ok(label, () => assert.equal(a, b));
-const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
-
-(async () => {
-  const dom = new JSDOM(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8'), {
-    url: 'http://fixture.invalid/', runScripts: 'outside-only', pretendToBeVisual: true,
-  });
-  const w = dom.window, d = w.document;
-  global.window = w;
-  global.document = d;
-  global.localStorage = w.localStorage;
-  global.HTMLElement = w.HTMLElement;
-  global.Event = w.Event;
-  global.CustomEvent = w.CustomEvent;
-  global.Node = w.Node;
-  global.MutationObserver = w.MutationObserver;
-  global.ResizeObserver = w.ResizeObserver;
-  global.requestAnimationFrame = w.requestAnimationFrame.bind(w);
-  global.cancelAnimationFrame = w.cancelAnimationFrame.bind(w);
-  w.HTMLElement.prototype.scrollIntoView = () => {};
-  w.fetch = async () => ({ ok: true, json: async () => ({ ok: true }) });
-  global.fetch = w.fetch;
+runSessionSuite(async ({ ok, equal, deep, stats, mountPage }) => {
+  const { w, d } = mountPage();
 
   const MM = await import(url('message-meta.js'));
   const RT = await import(url('runtime-timeline.js'));
@@ -75,7 +36,6 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
   const PM = await import(url('plan-model.js'));
   const { runtimeStore, observeRuntimeFrame } = RS;
 
-  const tick = async (n = 8) => { for (let i = 0; i < n; i++) await new Promise(r => setImmediate(r)); };
   const owner = (id, gen = 'one') => ({ backendInstance: 'backend', projectId: 'project', repoId: 'repo',
     workspaceId: 'ws-' + id, workspaceEpoch: 'epoch', conversationId: id, runtimeId: 'rt-' + id,
     runtimeGeneration: gen, sessionId: 's-' + id });
@@ -766,12 +726,10 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
       '任务卡头 aria-controls 指向列表');
   }
 
-  const total = passed + failed;
-  console.log(`\nSession UX Phase 3: ${passed}/${total}; failed=${failed}; jsdom 行为契约，不含像素验收`);
-  process.exitCode = failed ? 1 : 0;
+  const { passed, failed } = stats();
+  console.log(`\nSession UX Phase 3: ${passed}/${passed + failed}; failed=${failed}; jsdom 行为契约，不含像素验收`);
   } finally {
     const { stopThinkingDotsCycle } = await import(url('thinking-dots.js'));
     for (const view of runtimeViews) { view.element.querySelectorAll('.thinking-dots').forEach(stopThinkingDotsCycle); view.dispose(); }
-    dom.window.close();
   }
-})().catch(error => { console.error(error); process.exitCode = 1; });
+});
