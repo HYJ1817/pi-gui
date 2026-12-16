@@ -789,13 +789,19 @@ export function renderModelPicker({
       empty.className = 'model-menu-empty';
       const notice = pickerProvidersNotice();
       empty.textContent = notice?.message || '还没有可用的模型';
-      if (notice?.retryable) {
-        const retry = document.createElement('button');
-        retry.type = 'button';
-        retry.className = 'btn tiny';
-        retry.textContent = '重试';
-        retry.onclick = () => { if (menuCurrent()) retryPickerProviders(); };
-        empty.appendChild(retry);
+      // 目录为空不等于未配置服务。这里不猜登录状态、不发网络请求，只复用现有设置入口。
+      if (notice?.retryable || (!notice && typeof onOpenSettings === 'function')) {
+        const action = document.createElement('button');
+        action.type = 'button';
+        action.className = 'btn tiny';
+        action.textContent = notice?.retryable ? '重试' : '管理 AI 服务';
+        markFocusable(action, notice?.retryable ? 'providers-retry' : 'providers-manage');
+        action.onclick = () => {
+          if (!menuCurrent()) return;
+          if (notice?.retryable) retryPickerProviders();
+          else searchRow.querySelector('.model-menu-settings').click();
+        };
+        empty.append(document.createElement('br'), action);
       }
       listWrap.appendChild(empty);
     }

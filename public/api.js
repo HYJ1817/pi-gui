@@ -9,6 +9,7 @@
 
 import { feedbackContext, toast } from './ui/toast.js';
 import { S } from './state.js';
+import { runtimeSubmissionBlocksLifecycle } from './runtime-state.js';
 import { MESSAGE_IMAGE_EXTENSIONS, MESSAGE_IMAGE_LIMIT } from './message-image-model.js';
 import { isOpaqueId, providerContractError, validateProviderRequest } from './provider-management/contract.js';
 
@@ -201,6 +202,12 @@ let observeRuntimeOperation = () => {};
 export function setRuntimeOperationObserver(fn) { observeRuntimeOperation = fn; }
 export function runtimeSessionAction(body, { signal } = {}) {
   if (signal?.aborted) return Promise.resolve({ ok: false, network: true, aborted: true });
+  // Every controller (including an already open sidebar menu or Settings
+  // confirmation) rechecks here immediately before sending. Recovery reads,
+  // resume and Stop are not lifecycle replacement.
+  if (['restart', 'close'].includes(body?.action) && runtimeSubmissionBlocksLifecycle(body.owner)) {
+    return Promise.resolve({ ok: false, code: 'runtime_submission_pending' });
+  }
   observeRuntimeOperation(body);
   return sendJSON('/api/runtime-sessions', { body, applicationScoped: true, signal });
 }
@@ -1084,7 +1091,7 @@ export async function readUploadFile(serverId, conversation, { signal } = {}) {
 const plannerHeaders = conversationId => conversationId ? { 'X-Pi-Gui-Planner-Conversation': conversationId } : undefined;
 const plannerGet = (url, conversationId) => getJSON(url, plannerHeaders(conversationId));
 const plannerSend = (url, options, conversationId) => sendJSON(url, {
-  ...options, ...(conversationId ? { applicationScoped: true, headers: plannerHeaders(conversationId) } : {}),
+  ...options, ...(conversationId ? { applicationScoped: true, headers: { ...options.headers, ...plannerHeaders(conversationId) } } : {}),
 });
 export const fetchAgents = conversationId => plannerGet('/api/agents', conversationId);
 
@@ -1103,7 +1110,11 @@ export const updatePlan = (id, body, conversationId) => plannerSend('/api/plans/
 export const deletePlan = (id, conversationId) => plannerSend('/api/plans/' + encodeURIComponent(id), { method: 'DELETE' }, conversationId);
 
 export const startPlan = (id, conversationId) => plannerSend('/api/plans/' + encodeURIComponent(id) + '/start', {}, conversationId);
-export const stopPlan = (id, conversationId) => plannerSend('/api/plans/' + encodeURIComponent(id) + '/stop', {}, conversationId);
+export const stopPlan = (id, conversationId, runId) => plannerSend(
+  '/api/plans/' + encodeURIComponent(id) + '/stop',
+  runId === undefined ? {} : { headers: { 'X-Pi-Gui-Planner-Run': runId } },
+  conversationId
+);
 
 /** 单个任务的三个操作。cancelled 与 failed 分开，前端也按不同颜色呈现。 */
 const taskUrl = (id, taskId, action) =>

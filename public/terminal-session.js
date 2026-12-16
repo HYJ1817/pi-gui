@@ -12,6 +12,8 @@
  * loop, so do not add an activity ping here.
  */
 
+import { uiText } from './ui-language.js';
+
 const POLL_MS = 60;
 const HIDDEN_POLL_MS = 240;
 const RETRY_MS = 1000;
@@ -74,6 +76,7 @@ export function createTerminalSession({
   let inputTimer = 0;
   let inputPending = '';
   let inputChain = Promise.resolve();
+  let inputEpoch = 0;
   let resizeTimer = 0;
   let lastSize = null;
 
@@ -91,6 +94,11 @@ export function createTerminalSession({
    * sampled before a keep-alive toggle must not overwrite the newer flag. */
   function applySession(next) {
     if (!next?.id || next.id !== current?.id) return false;
+    // A new PTY gets a new id. Flag revisions order keep-alive updates, not
+    // process lifetime: a delayed list/resize must never revive the old PTY.
+    if (current.state === 'exited' && next.state !== 'exited') return false;
+    if (current.state === 'failed' && (next.state === 'running' || next.state === 'closing')) return false;
+    if (closing() && next.state === 'running') return false;
     if (keepAliveRevision(next) < keepAliveRevision(current)) return false;
     current = next;
     return true;
@@ -150,12 +158,14 @@ export function createTerminalSession({
   }
 
   function handleReadError(result) {
+    if (finished()) return;
     const code = result?.code;
     if (code === 'stale_workspace') {
       /* The focused workspace no longer matches this session. Never stop the
        * backend here: the user may return to the original workspace and the
        * panel re-lists it. The panel detaches or re-syncs the whole surface. */
       detached = true;
+      discardQueuedInput();
       stopPolling();
       syncStdin();
       onScopeStale(controller, result);
@@ -164,6 +174,7 @@ export function createTerminalSession({
     if (code === 'unknown_conversation' || code === 'workspace_unavailable'
       || code === 'unknown_workspace' || code === 'unknown_project') {
       detached = true;
+      discardQueuedInput();
       current.state = 'error';
       current.error = result?.error || '工作区已经不可用。';
       stopPolling();
@@ -210,14 +221,21 @@ export function createTerminalSession({
     if (active()) schedulePoll(rerun ? 0 : (visible ? POLL_MS : HIDDEN_POLL_MS));
   }
 
-  function handleWriteFailure(result) {
-    if (result?.code === 'terminal_not_running') {
-      if (current) current.state = 'exited';
-      syncStdin();
-      notify();
-      return;
-    }
-    writeSystem(result?.error || '终端输入没有发出去。');
+  function discardQueuedInput() {
+    inputEpoch++;
+    clearTimeout(inputTimer);
+    inputTimer = 0;
+    inputPending = '';
+  }
+
+  function observeNotRunning() {
+    // The refusal may mean closing rather than exited. Keep polling for
+    // authoritative exit details without accepting any more keystrokes.
+    if (!running()) return;
+    current = { ...current, state: 'closing' };
+    syncStdin();
+    notify();
+    schedulePoll(0);
   }
 
   function flushInput() {
@@ -225,17 +243,28 @@ export function createTerminalSession({
     const data = inputPending;
     inputPending = '';
     if (!data || !alive || detached || !running()) return;
-    const activeSession = current;
-    for (const chunk of splitInput(data)) {
-      inputChain = inputChain.then(async () => {
-        if (!alive || detached || current?.id !== activeSession.id || current?.state !== 'running') return;
-        const result = await transport.write(activeSession.id, chunk);
-        if (!alive || current?.id !== activeSession.id) return;
-        if (!result?.ok) handleWriteFailure(result);
-      }).catch(() => {
-        /* A failed request must not poison the rest of the input queue. */
-      });
-    }
+    const id = current.id, epoch = inputEpoch;
+    const ownsInput = () => alive && !detached && current?.id === id && inputEpoch === epoch;
+    inputChain = inputChain.then(async () => {
+      for (const chunk of splitInput(data)) {
+        if (!ownsInput() || !running()) return;
+        let result;
+        try { result = await transport.write(id, chunk); }
+        catch { result = { network: true }; }
+        if (!ownsInput()) return;
+        if (result?.ok) continue;
+        // The accepted prefix is unknowable after a lost receipt. The tail
+        // (including Enter queued in another batch) is not a new command.
+        discardQueuedInput();
+        if (result?.code === 'terminal_not_running') observeNotRunning();
+        else if (result?.code === 'stale_workspace' || result?.code === 'terminal_missing') handleReadError(result);
+        if (alive && !detached) {
+          writeSystem(uiText('终端输入已停止，部分内容可能已发送。请核对后再输入。',
+            'Input stopped. Some text may have been sent. Check the terminal before continuing.'));
+        }
+        return;
+      }
+    });
   }
 
   function onData(data) {
@@ -270,9 +299,7 @@ export function createTerminalSession({
       return;
     }
     if (result?.code === 'terminal_not_running') {
-      current.state = 'exited';
-      syncStdin();
-      notify();
+      observeNotRunning();
       return;
     }
     if (!result?.network) writeSystem(result?.error || '终端尺寸没有同步。');
@@ -456,11 +483,9 @@ export function createTerminalSession({
     if (!alive) return;
     alive = false;
     stopPolling();
-    clearTimeout(inputTimer);
+    discardQueuedInput();
     clearTimeout(resizeTimer);
-    inputTimer = 0;
     resizeTimer = 0;
-    inputPending = '';
     try { view?.setStdinEnabled?.(false); } catch { /* view is going away */ }
     view?.dispose?.();
     view = null;

@@ -5,7 +5,6 @@ import { buildDiagnosticSummary, downloadDiagnosticJSON, renderDiagnosticDetails
 import { driftSnapshot } from './schema-drift.js';
 import { createSettingsCard, createSettingsRow } from './ui/primitives.js';
 import { createPicker } from './ui/picker.js';
-import { toast } from './ui/toast.js';
 import { logRendererEvent } from './log-client.js';
 
 function node(tag, cls = '', text = '') {
@@ -20,11 +19,11 @@ function button(label, run, cls = 'btn') {
   element.onclick = run;
   return element;
 }
-async function copy(text, feedback) {
+async function copy(text) {
   try {
     await navigator.clipboard.writeText(text);
-    feedback.textContent = '已复制。';
-  } catch { feedback.textContent = '复制失败，请展开诊断 JSON 手工选中。'; }
+    return '已复制。';
+  } catch { return '复制失败，请展开诊断 JSON 手工选中。'; }
 }
 
 /** state 只保存当前设置页的草稿与只读快照；切换标签不丢输入或重复读取。 */
@@ -34,22 +33,32 @@ export function mountLogExport(host, { state, getStatus }) {
   const current = () => active && host.isConnected;
   const feedback = node('p', 'ui5-logs-inline-note');
   feedback.setAttribute('role', 'status');
+  let feedbackRevision = 0;
+  async function copySnapshot(text, revision) {
+    if (!current() || revision !== feedbackRevision) return;
+    const message = await copy(text);
+    if (current() && revision === feedbackRevision) feedback.textContent = message;
+  }
   const summary = button('复制诊断摘要', async () => {
     if (!state.diagnostics || loading || summary.disabled) return;
     const diagnostics = state.diagnostics, drift = state.drift;
+    const revision = ++feedbackRevision;
     summary.disabled = true;
     const logging = await getStatus();
     if (!current()) return;
-    await copy(buildDiagnosticSummary(diagnostics, drift, logging), feedback);
+    await copySnapshot(buildDiagnosticSummary(diagnostics, drift, logging), revision);
     if (current()) summary.disabled = loading || !state.diagnostics;
   });
   summary.dataset.logAction = 'copy-summary';
   const copyJSON = button('复制诊断 JSON', () => {
-    if (state.diagnostics && !loading) void copy(JSON.stringify(state.diagnostics, null, 2), feedback);
+    if (state.diagnostics && !loading) void copySnapshot(JSON.stringify(state.diagnostics, null, 2), ++feedbackRevision);
   });
   copyJSON.dataset.logAction = 'copy-json';
   const exportJSON = button('导出诊断 JSON', () => {
-    if (state.diagnostics && !loading) downloadDiagnosticJSON(JSON.stringify(state.diagnostics, null, 2));
+    if (!state.diagnostics || loading) return;
+    feedbackRevision++;
+    feedback.textContent = downloadDiagnosticJSON(JSON.stringify(state.diagnostics, null, 2))
+      ? '诊断文件已生成，已发起下载。' : '导出失败，请使用复制诊断 JSON。';
   });
   exportJSON.dataset.logAction = 'export-json';
   const jsonActions = node('div', 'ui5-logs-actions');
@@ -82,6 +91,7 @@ export function mountLogExport(host, { state, getStatus }) {
   async function loadSnapshot() {
     if (loading) return;
     const request = ++snapshotRequest;
+    feedbackRevision++;
     loading = true;
     feedback.textContent = '正在读取诊断快照…';
     paintSnapshot();
@@ -187,16 +197,20 @@ export function mountLogExport(host, { state, getStatus }) {
       invalidatePreview();
       return;
     }
+    previewHost.querySelector('[data-export-feedback]')?.remove();
     exporting = true;
     paintExport();
     const result = await downloadLogReport(draft);
     if (!current()) return;
     exporting = false;
-    if (!result?.ok) {
-      logRendererEvent('ui.logs_export_failed', { reason: result?.network ? 'network' : 'export_failed' });
-      previewHost.querySelector('.ui5-logs-error')?.remove();
-      previewHost.append(node('p', 'ui5-logs-error', '故障报告未能生成。可重试导出，或使用上方的诊断摘要。'));
-    } else toast('故障报告已保存', 'success');
+    if (result?.code !== 'cancelled') {
+      const message = result?.ok
+        ? node('p', 'ui5-logs-inline-note', '故障报告已生成，已发起下载。')
+        : node('p', 'ui5-logs-error', '故障报告未能生成。可重试导出，或使用上方的诊断摘要。');
+      message.dataset.exportFeedback = 'true';
+      previewHost.append(message);
+      if (!result?.ok) logRendererEvent('ui.logs_export_failed', { reason: result?.network ? 'network' : 'export_failed' });
+    }
     paintExport();
   }
 

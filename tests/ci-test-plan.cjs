@@ -44,11 +44,24 @@ async function main() {
   assert.deepEqual(planModule.testFilesForCommand('node --test tests/one.cjs tests/two.cjs'), ['tests/one.cjs', 'tests/two.cjs']);
   assert.deepEqual(planModule.testFilesForCommand('node tests/one.cjs tests/argument-is-not-a-suite.cjs'), ['tests/one.cjs']);
   for (const command of ['node tests/__ci_missing__.cjs',
+    'node prototype/z4-1-collab/__ci_missing__.mjs',
+    'node --test tests/ci-test-plan.cjs prototype/z4-1-collab/__ci_missing__.mjs',
     'node --test tests/ci-test-plan.cjs tests/__ci_missing__.cjs']) {
     const missingFile = planModule.createTestGroupPlan({ root, packageJson: { scripts: {
       ...packageJson.scripts, test: packageJson.scripts.test + ' && ' + command,
     } } });
     assert.throws(() => planModule.validateTestGroupPlan(missingFile), /canonical test file does not exist.*__ci_missing__/);
+  }
+  const prototype = 'prototype/z4-1-collab/collab-test.mjs';
+  assert.deepEqual(planModule.testFilesForCommand(`node ${prototype}`), [prototype]);
+  assert.deepEqual(planModule.testFilesForCommand(`node --test ${prototype} tests/one.cjs`), [prototype, 'tests/one.cjs']);
+  for (const command of ['node --test', 'node --test tests/ci-test-plan.cjs outside/two.cjs',
+    'node tests/ci-test-plan.cjs || node tests/two.cjs',
+    'node tests/../outside.cjs', 'node --unknown tests/one.cjs']) {
+    const unsupported = planModule.createTestGroupPlan({ root, packageJson: { scripts: {
+      ...packageJson.scripts, test: packageJson.scripts.test + ' && ' + command,
+    } } });
+    assert.throws(() => planModule.validateTestGroupPlan(unsupported), /unsupported canonical test command/, command);
   }
 
   const groupOf = (name) => plan.groupByCommand.get(`node tests/${name}`);
@@ -144,6 +157,20 @@ async function main() {
     assert.equal(recorded.results[0].exitCode, 17, 'preserve the failing child exit code');
     assert.equal(recorded.results[0].status, 'failed');
     assert.equal(recorded.results[1].status, 'pending');
+    assert.equal(fs.existsSync(path.join(fixture, 'unexpected-execution')), false);
+
+    // A missing nested alias target must block matrix publication, not just
+    // fail later on the runner that happens to receive the command.
+    const output = path.join(fixture, 'github-output');
+    fs.writeFileSync(path.join(fixture, 'package.json'), JSON.stringify({ scripts: {
+      test: ['npm run contract', ...siblings.map(name => `node tests/${name}`)].join(' && '),
+      contract: 'node prototype/missing.mjs',
+    } }));
+    const invalid = spawnSync(process.execPath, [path.join(root, 'scripts/run-test-group.mjs'),
+      '--validate', '--github-output', output], { cwd: fixture, encoding: 'utf8', windowsHide: true });
+    assert.equal(invalid.status, 1, invalid.stderr);
+    assert.match(invalid.stderr, /canonical test file does not exist.*prototype\/missing\.mjs/);
+    assert.equal(fs.existsSync(output), false);
     assert.equal(fs.existsSync(path.join(fixture, 'unexpected-execution')), false);
   } finally {
     fs.rmSync(fixture, { recursive: true, force: true });

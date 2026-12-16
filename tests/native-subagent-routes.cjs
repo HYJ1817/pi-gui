@@ -62,6 +62,8 @@ async function assertReadOnlyTask(routes, parent, task, probe, cancelled) {
   const page = await routes.query({ parent });
   assert.equal(page.tasks.length, 1); assert.equal(page.tasks[0].taskId, task.taskId);
   assert.equal(page.tasks[0].canCancel, false); assert.equal(page.tasks[0].capabilities.cancel, false);
+  const exact = await routes.query({ parent, taskIds: [task.taskId] });
+  assert.deepEqual(exact.tasks, page.tasks, 'exact refresh preserves the same read-only projection as pagination');
   await assert.rejects(routes.cancel({ parent, taskIds: [task.taskId] }), { code: 'stale_parent_scope' });
   const idle = await routes.conversation({ parent, taskId: task.taskId });
   assert.equal(idle.ok, true); assert.equal(idle.canSend, false); assert.equal(idle.canStop, false);
@@ -164,6 +166,23 @@ test('task listing pages beyond the old 24-row display window without truncating
   assert.deepEqual(seen, f.tasks.map(task => task.taskId));
 });
 
+test('exact inventory refreshes already-known tasks without paging or disclosing foreign anchors', async () => {
+  for (const kind of ['classic', 'runtime']) {
+    const f = await fixture({ kind, count: 80 }), other = await fixture({ kind });
+    const last = f.tasks.at(-1);
+    const page = await f.routes.query({ parent: f.parent, taskIds: [last.taskId, other.tasks[0].taskId] });
+    assert.equal(page.cursor, null);
+    assert.deepEqual(page.tasks.map(task => task.taskId), [last.taskId]);
+    assert.equal(page.tasks[0].canCancel, true);
+    assert.doesNotMatch(JSON.stringify(page), /DO_NOT_EXPOSE/);
+    assert.equal(f.cancelled.length, 0);
+    for (const body of [{ taskIds: [] }, { taskIds: [last.taskId, last.taskId.toUpperCase()] },
+      { taskIds: [last.taskId], cursor: 'unused' }, { taskIds: [last.taskId], limit: 1 },
+      { taskIds: Array.from({ length: 101 }, () => randomUUID()) }]) {
+      await assert.rejects(f.routes.query({ parent: f.parent, ...body }), { code: 'invalid_request' });
+    }
+  }
+});
 test('cursors cannot be transferred to another native parent or forged into a path', async () => {
   const f = await fixture({ count: 2 });
   const page = await f.routes.query({ parent: f.parent, limit: 1 });

@@ -1,5 +1,6 @@
 import { iconMarkup } from './ui/icons.js';
 import { S } from './state.js';
+import { uiText } from './ui-language.js';
 import { fetchWorktrees, worktreeAction } from './api.js';
 import { openModal, closeModal, confirmModal, dismissConfirm } from './ui/modal.js';
 import { openActionMenu, closeActionMenu, MENU_ICONS } from './ui/action-menu.js';
@@ -34,13 +35,23 @@ export function openWorktreeManager(project, { activateWorkspace } = {}) {
     }
     const createButton = button('创建工作区', () => create()); createButton.classList.add('primary'); form.append(createButton);
     form.onsubmit = e => { e.preventDefault(); void create(); }; card.append(form);
-    function lock(value) { busy = value; for (const b of card.querySelectorAll('button, input')) if (b !== head.lastChild) b.disabled = value || b.dataset.unavailable === 'true'; }
-    function error(result) { notice.textContent = result.error || '操作未完成，请刷新重试。'; }
+    function lock(value) {
+      busy = value;
+      for (const b of card.querySelectorAll('button, input')) {
+        if (b !== head.lastChild) b.disabled = value || b.dataset.unavailable === 'true';
+      }
+      createButton.disabled = busy || !Number.isInteger(contextGeneration);
+    }
+    function error(result) { notice.textContent = result?.error || '操作未完成，请刷新重试。'; }
     async function action(name, row, extra = {}) {
-      if (busy || !current()) return; lock(true);
+      if (busy || !current() || !Number.isInteger(contextGeneration)) return; lock(true);
       try {
         const result = await worktreeAction(name, { id: row.id, epoch: row.epoch, ...extra }, contextGeneration);
-        if (!current()) return; if (!result.ok) error(result); else { notice.textContent = ''; await load(); }
+        if (!current()) return;
+        if (!result || result.network) await load(uiText('操作结果未知，请核对工作区。', 'Result unknown. Check the worktrees. '), true);
+        else if (!result.ok) error(result);
+        else if (name === 'remove') await load(uiText('工作区已移除。', 'Worktree removed. '));
+        else await load(extra.archived ? uiText('工作区已归档。', 'Worktree archived. ') : uiText('工作区已取消归档。', 'Worktree unarchived. '));
       } finally { if (current()) {
         lock(false);
         if (document.activeElement === document.body) {
@@ -56,20 +67,42 @@ export function openWorktreeManager(project, { activateWorkspace } = {}) {
         const args = { project: project.path, source: source.value.trim() || 'HEAD' };
         if (branch.value.trim()) args.branch = branch.value.trim();
         const plan = await worktreeAction('prepare', args, contextGeneration);
-        if (!current()) return; if (!plan.ok) return error(plan);
+        if (!current()) return; if (!plan?.ok) return error(plan);
         confirming = true;
         const accepted = await confirmModal({ title: '创建独立工作区', okText: '创建工作区',
           message: `${plan.plan.branch}\n基于 ${plan.plan.sourceHash.slice(0, 12)}。${plan.plan.mainDirty ? '主工作区有未提交修改，这些修改不会复制到新工作区。' : '新工作区只包含选定提交。'}不自动 stash/reset，不改变主工作区；会占用额外磁盘空间。` });
         confirming = false; if (!accepted || !current()) return;
         const result = await worktreeAction('create', { nonce: plan.nonce }, contextGeneration);
-        if (!current()) return; if (!result.ok) error(result); else { branch.value = ''; await load(); }
+        if (!current()) return;
+        if (!result || result.network) await load(uiText('创建结果未知，请核对工作区。', 'Creation result unknown. Check the worktrees. '), true);
+        else if (!result.ok) error(result);
+        else { branch.value = ''; await load(uiText('工作区已创建。', 'Worktree created. ')); }
       } finally { if (current()) { lock(false); if (document.activeElement === document.body) createButton.focus(); } }
     }
-    async function load() {
-      const request = ++order; const result = await fetchWorktrees(project.path);
-      if (!current() || request !== order) return; list.replaceChildren();
-      if (!result.ok) { error(result); list.append(button('重试', load)); createButton.disabled = true; return; }
-      contextGeneration = result.contextGeneration; createButton.disabled = busy;
+    async function load(receipt = '', uncertain = false) {
+      // Only a fresh inventory authorizes another action. A successful write
+      // and its subsequent refresh have independent outcomes.
+      contextGeneration = undefined;
+      createButton.disabled = true;
+      const request = ++order;
+      const result = await fetchWorktrees(project.path);
+      if (!current() || request !== order) return;
+      const retrying = Boolean(list.querySelector('.wt-retry'));
+      list.replaceChildren();
+      if (!result?.ok || !Number.isInteger(result.contextGeneration) || !Array.isArray(result.items)) {
+        notice.textContent = receipt + uiText('工作区列表读取失败，请重试。', 'Could not refresh the worktree list. Try again.');
+        const retry = button(uiText('重试', 'Retry'), () => {
+          retry.disabled = true;
+          void load(receipt, uncertain);
+        }, 'btn wt-retry');
+        list.append(retry);
+        if (retrying || busy) retry.focus();
+        return;
+      }
+      notice.textContent = uncertain ? receipt : '';
+      contextGeneration = result.contextGeneration;
+      createButton.disabled = busy;
+      if (retrying) createButton.focus();
       for (const row of result.items) {
         const item = node('div', 'wt-row'), info = node('div', 'wt-info'); item.dataset.workspaceId = row.id;
         info.append(node('div', 'wt-name', row.kind === 'main' ? '主工作区' : row.branch || '未命名工作区'));

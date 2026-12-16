@@ -21,6 +21,52 @@ import {
 
 export { DRAFT_MAX_CHARS, DRAFT_SAVE_DEBOUNCE_MS };
 
+// The Store owns the text. A textarea is only a projection; a blur or a
+// navigation is never a new edit. Keep these notifications local to the
+// composers so typing does not redraw the sidebar or replay runtime frames.
+const textListeners = new Set();
+export function onRuntimeTextChange(listener) {
+  textListeners.add(listener);
+  return () => textListeners.delete(listener);
+}
+
+export function textDraftKey(record) {
+  const projectKey = record?.item.projectDraft === true && projectRuntimeDraftKey(record.item);
+  return projectKey || runtimeDraftKey(extractStableLocator(record?.item, record?.owner));
+}
+
+export function captureRuntimeTextDraft(record, backendEpoch) {
+  if (!record) return null;
+  return { backendEpoch, key: textDraftKey(record), owner: record.owner && { ...record.owner },
+    locator: extractStableLocator(record.item, record.owner), project: record.item.projectDraft === true, provisional: record.item.provisional === true };
+}
+
+// Only a project draft's first prompt may change the storage key, and only
+// to the proven native session that was bound to that exact live writer.
+export function textDraftPromoted(previous, current) {
+  return Boolean(previous?.project && previous.provisional && !current?.project && !current?.provisional && current?.key && previous.key !== current.key
+    && previous.backendEpoch === current.backendEpoch && previous.owner?.sessionId
+    && current.owner && Object.keys(previous.owner).length === Object.keys(current.owner).length
+    && Object.keys(previous.owner).every(key => previous.owner[key] === current.owner[key])
+    && sameStableLocator(previous.locator, current.locator) && current.key === runtimeDraftKey(current.locator));
+}
+
+export function writeRuntimeText(record, text, source) {
+  record.draft = text;
+  record.draftRevision++;
+  for (const listener of textListeners) listener(record, source);
+}
+
+export function editRuntimeText(record, text, coordinator) {
+  writeRuntimeText(record, text, coordinator);
+  const key = textDraftKey(record);
+  if (!key) return;
+  if (text.length > DRAFT_MAX_CHARS || !text.trim()) {
+    coordinator.cancel();
+    clearRuntimeDraft(key);
+  } else coordinator.schedule(key, text, record);
+}
+
 export const RUNTIME_DRAFT_PREFIX = 'pi-gui.draft.v1:runtime:';
 
 /**
@@ -214,7 +260,7 @@ export function clearRuntimeDraft(key, expectedText = null) {
 export function createRuntimeDraftCoordinator({ onStatus } = {}) {
   let timer = null;
   let pendingKey = null;
-  let pendingText = null;
+  let pendingText = null, pendingRecord = null;
 
   function cancel() {
     if (timer) {
@@ -223,6 +269,7 @@ export function createRuntimeDraftCoordinator({ onStatus } = {}) {
     }
     pendingKey = null;
     pendingText = null;
+    pendingRecord = null;
   }
 
   function flush() {
@@ -235,20 +282,23 @@ export function createRuntimeDraftCoordinator({ onStatus } = {}) {
       onStatus?.(pendingKey, res);
       pendingKey = null;
       pendingText = null;
+      pendingRecord = null;
       return res;
     }
     return null;
   }
 
-  function schedule(key, text) {
+  function schedule(key, text, record = null) {
     pendingKey = key;
     pendingText = text;
+    pendingRecord = record;
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
       const res = saveRuntimeDraft(key, text);
       pendingKey = null;
       pendingText = null;
+      pendingRecord = null;
       onStatus?.(key, res);
     }, DRAFT_SAVE_DEBOUNCE_MS);
   }
@@ -257,6 +307,9 @@ export function createRuntimeDraftCoordinator({ onStatus } = {}) {
     schedule,
     flush,
     cancel,
+    cancelFor(key, record) {
+      if (key != null && key === pendingKey && record === pendingRecord) cancel();
+    },
     dispose() {
       cancel();
     },

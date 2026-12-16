@@ -11,7 +11,7 @@ const {JSDOM}=require('jsdom');
   const {S}=await import('../public/state.js');S.hasProject=true;
   const pane=initRightPane();configureSecondaryPane(pane,{getScope:()=>JSON.stringify([S.workspaceGeneration,gitConversationScope()])});
   const requests=[];let pendingStatus, edited=false;
-  let unsupported=false;
+  let unsupported=false, lostAck=false;
   global.fetch=async(url,opts={})=>({json:async()=>{
     requests.push({url,opts});const scope=opts.headers?.['X-Pi-Gui-Conversation'];
     if(String(url).endsWith('status')){
@@ -22,6 +22,8 @@ const {JSDOM}=require('jsdom');
           {path:'other/shared.js',status:'M'}]};
       return {ok:true,isRepo:true,projectRoot:'/fixture/'+scope,files:[{path:scope+'.txt',status:'M',staged:false,untracked:false,additions:1,deletions:1}]};
     }
+    if(lostAck && (String(url).endsWith('/restore') || String(url).endsWith('/restore-all') && JSON.parse(opts.body).planned))
+      throw Error('lost response after sending');
     if(unsupported&&/restore(-all)?$/.test(String(url)))return {ok:false,code:'secure_files_unsupported',error:'PRIVATE_DETAIL'};
     if(String(url).endsWith('restore-all'))return {ok:false,needsPlan:true,plan:{plain:['A.txt'],staged:[],untracked:[],skipped:[]}};
     return {ok:true,action:'restored'};
@@ -58,6 +60,20 @@ const {JSDOM}=require('jsdom');
       &&!feedback().includes('PRIVATE_DETAIL'));
   setUiLanguage('zh-CN');
   unsupported=false;
+  lostAck=true;
+  for(const all of [false,true]){
+    const start=requests.length;
+    [...document.querySelectorAll(all?'.chg-head button':'.chg-row button')].find(b=>b.textContent===(all?'全部撤销':'撤销')).click();await tick();
+    document.querySelector('#confirmCard .danger').click();await tick();
+    const sent=requests.slice(start);
+    const writes=sent.filter(({url,opts})=>String(url).endsWith('/restore') || String(url).endsWith('/restore-all') && JSON.parse(opts.body).planned);
+    const notice=document.querySelector('#toasts .ui4-feedback-toast:last-child').textContent;
+    ok((all?'batch':'single')+' lost acknowledgment is unknown, not a definite rejection',
+      /结果未知/.test(notice)&&!/未执行/.test(notice));
+    ok('only one write; re-read the same conversation after the ambiguous response',
+      writes.length===1 && sent.slice(sent.indexOf(writes[0])+1).some(r=>String(r.url).endsWith('status')&&r.opts.headers['X-Pi-Gui-Conversation']==='A'));
+  }
+  lostAck=false;
   setGitConversationScope('A');pendingStatus=true;const old=refreshGitNow();await tick();setGitConversationScope('B');await refreshGitNow();
   pendingStatus({ok:true,isRepo:true,files:[{path:'OLD_A.txt'}]});await old;
   ok('late A Changes status does not overwrite B',S.changes.files[0].path==='B.txt');
@@ -81,6 +97,8 @@ const {JSDOM}=require('jsdom');
   document.querySelector('#chgFilterSession').click();
   ok('session filter uses the exact marked path and keeps the Git total',paths().join()==='src/shared.js'
     &&document.querySelector('#chgFilterAll .chg-tab-n').textContent==='2');
+  ok('filtering the inventory does not imply a session-only bulk revert',
+    /全部撤销.*整个工作区/.test(document.querySelector('.chg-filter-note').textContent));
   setGitConversationScope('D');openChangesPanel();await refreshGitNow();await tick();
   ok('peer on same workspace sees all changes but none of C’s marks',paths().length===2&&count()==='0');
   setGitConversationScope('C');openChangesPanel();await refreshGitNow();

@@ -1,8 +1,13 @@
 import { fetchRuntimeSessions, runtimeSessionAction } from './api.js';
-import { getRuntimeTransport, runtimeStore as store, observeRuntimeFrame, onRuntimeChange, seedRuntimeSnapshot, respondToRuntimeApproval } from './runtime-state.js';
+import { getRuntimeTransport, runtimeStore as store, observeRuntimeFrame, onRuntimeChange, seedRuntimeSnapshot, respondToRuntimeApproval,
+  beginRuntimeSubmission, runtimeSubmissionPending, onRuntimeSubmissionChange } from './runtime-state.js';
 import { launchRuntimeSession, resourceText, runtimeActionNotice,
   compactionStopPending, runtimeCompactionStatus, stopRuntimeCompaction } from './runtime-resources.js';
 import { isRuntimeCompacting } from './runtime-store.js';
+import { createRuntimeDraftCoordinator, textDraftKey, onRuntimeTextChange, editRuntimeText, writeRuntimeText,
+  clearRuntimeDraft, restoreRuntimeDraft, saveRuntimeDraft, captureRuntimeTextDraft, textDraftPromoted,
+  DRAFT_MAX_CHARS, pendingProjectDraftSend } from './runtime-draft.js';
+import { isMemoryOnlyDraft } from './draft.js';
 import { openModal } from './ui/modal.js';
 import { onUiLanguageChange, uiText } from './ui-language.js';
 import { approvalResponseCommand } from './approval-model.js';
@@ -42,7 +47,7 @@ const outcomeLabel = value => ({
 }[value] || value);
 const outcomeOf = item => ['completed', 'failed', 'interrupted', 'unknown'].includes(item?.outcome?.kind)
   ? item.outcome.kind : null;
-let pane, render = null, selected = null;
+let pane, render = null;
 let focusView = null, openBoundBrowser = null;
 /* P32.4：帧到达时统一由 runtime-state.js 广播；本模块只订阅自己的重画。 */
 onRuntimeChange(() => render?.());
@@ -57,6 +62,10 @@ export function configureRuntimeSessions(options) {
 // guesses a target from the selected project. Every request captures its owner.
 export function openRuntimeSessions(project, workspace = null, options = {}) {
   let alive = true, request = 0, busy = false, keepBrowser = false, approvalKey = '', forceApprovalRebuild = false, renderedId = null, transportNotice = false;
+  let selected = null, intent = 0, renderedDraft = null, offDraft = () => {}, offSubmission = () => {};
+  let draftStatus = () => {};
+  const drafts = createRuntimeDraftCoordinator({ onStatus: () => draftStatus() });
+  const flush = () => drafts.flush();
   const approvalDrafts = new WeakMap();
   let offLanguage = () => {};
   const transportReady = epoch => {
@@ -67,7 +76,10 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
    * 不切换中央会话 —— 换不换由用户在列表里点。只应用一次：用户改选后，
    * 后续 refresh 不得把他拽回预选项。 */
   const initialSelected = typeof options?.selectedId === 'string' ? options.selectedId : null;
-  let initialSelectionPending = Boolean(initialSelected);
+  const workspaceMatches = item => Boolean(workspace.id && workspace.epoch) && item?.workspace?.workspaceId === workspace.id
+    && item.workspace.workspaceEpoch === workspace.epoch
+    && (!workspace.repoId || item.workspace.repoId === workspace.repoId)
+    && (!workspace.projectId || item.workspace.projectId === workspace.projectId);
   openModal((card, close) => {
     card.classList.add('wide', 'runtime-dialog'); card.setAttribute('aria-label', '独立会话');
     const head = node('div', 'wt-head'); const headClose=button(uiText('关闭', 'Close'), close); headClose.classList.add('ghost'); head.append(node('h3', '', uiText('独立会话', 'Isolated sessions')), headClose); card.append(head);
@@ -82,20 +94,83 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
     const output = node('pre', 'runtime-output'); output.tabIndex = 0; output.setAttribute('aria-label', uiText('当前独立会话输出', 'Current isolated session output')); body.append(output);
     const tools = node('div', 'modal-desc'), approvals = node('div', 'runtime-approvals'); body.append(tools, approvals);
     const input = node('textarea'); input.rows = 3; input.maxLength = 256 * 1024; input.setAttribute('aria-label', uiText('给当前独立会话的任务', 'Task for the current isolated session')); body.append(input);
-    input.oninput = () => { const r = store.get(selected); if (r) { r.draft = input.value; r.draftRevision++; } };
+    const draftNote = node('p', 'rtc-draft-notice');
+    draftNote.setAttribute('role', 'status');
+    body.append(draftNote);
+    const pendingReview = record => {
+      const pending = pendingProjectDraftSend(record?.item);
+      return pending && (record.item.projectDraft === true || pending === record.item.conversationId);
+    };
+    draftStatus = () => {
+      const r = store.get(selected);
+      draftNote.textContent = pendingReview(r)
+        ? uiText('请在主对话确认上次发送结果。', 'Check the previous send in the main conversation.')
+        : input.value.length > DRAFT_MAX_CHARS
+          ? uiText('草稿超过本地恢复上限，请复制保存完整文本。', 'Draft exceeds the restore limit. Copy it before leaving.')
+          : input.value && isMemoryOnlyDraft(textDraftKey(r), input.value)
+            ? uiText('草稿仅保存在内存中，请在刷新前复制。', 'Draft is only in memory. Copy it before refreshing.')
+            : runtimeSubmissionPending(selected)
+              ? uiText('正在确认消息发送，草稿仍可编辑。', 'Confirming the send. You can keep editing the draft.') : '';
+      draftNote.hidden = !draftNote.textContent;
+    };
+    input.oninput = () => {
+      const r = store.get(selected);
+      if (!alive || !r || renderedId !== selected || input.readOnly) return;
+      editRuntimeText(r, input.value, drafts);
+      draftStatus();
+    };
+    offDraft = onRuntimeTextChange((record, source) => {
+      if (source === drafts || store.get(selected) !== record) return;
+      drafts.cancel();
+      input.value = record.draft;
+      draftStatus();
+    });
+    window.addEventListener('beforeunload', flush);
+    const captureDraft = record => captureRuntimeTextDraft(record, store.backendEpoch());
+    const ownsProjectKey = (record, key) => !store.values().some(other => other !== record && textDraftKey(other) === key);
+    function migratePromotedDraft(record, previous, latest) {
+      if (!textDraftPromoted(previous, latest)) return false;
+      const exclusive = ownsProjectKey(record, previous.key);
+      // A timer from before promotion must not recreate the old draft.
+      // Compare its record, not just the old key a sibling may now be using.
+      drafts.cancelFor(previous.key, record);
+      if (!record.draft?.trim()) return !restoreRuntimeDraft(latest.key);
+      const saved = saveRuntimeDraft(latest.key, record.draft);
+      if (saved.status !== 'saved') return false;
+      if (exclusive) clearRuntimeDraft(previous.key, record.draft);
+      return true;
+    }
     const send = button(uiText('发送', 'Send'), async () => {
       const transport = getRuntimeTransport();
       const r = store.get(selected), text = input.value.trim();
-      if (!transport.online || transport.recovering || !r?.owner || !text || busy || r.item.activity !== 'idle' || isRuntimeCompacting(r)) return;
+      if (!transport.online || transport.recovering || !r?.owner || !text || busy || pendingReview(r) || r.item.activity !== 'idle' || isRuntimeCompacting(r)) return;
       const owner = { ...r.owner }, id = selected;
       const draft = input.value, draftRevision = r.draftRevision;
-      await action({ action: 'command', owner, command: { type: 'prompt', message: text } }, result => {
+      const captured = captureDraft(r), lease = beginRuntimeSubmission(id);
+      if (!lease) return;
+      try {
+        flush();
+        const result = await action({ action: 'command', owner, command: { type: 'prompt', message: text } }, null, lease);
         const current = store.get(id);
-        if (result.ok && same(current?.owner, owner) && current.draftRevision === draftRevision && current.draft === draft) {
-          current.draft = ''; current.draftRevision++;
-          if (selected === id && input.value === draft) input.value = '';
+        const latest = captureDraft(current);
+        if (!lease.current() || !transportReady(transport.epoch) || !same(current?.owner, owner) || !same(owner, current.owner)) return;
+        const promoted = textDraftPromoted(captured, latest), sameKey = latest.key === captured.key;
+        if (!promoted && !sameKey) return;
+        const oldKeyOwned = !captured.project || ownsProjectKey(current, captured.key);
+        // A consumed project draft can disappear or gain a native storage key
+        // before HTTP settles. Do not clear newer edits (even identical text
+        // typed again), an unconfirmed request, or a sibling's project draft.
+        if (result?.ok && current.draftRevision === draftRevision && current.draft === draft) {
+          drafts.cancelFor(captured.key, current);
+          if (promoted) drafts.cancelFor(latest.key, current);
+          writeRuntimeText(current, '', drafts);
+          if (oldKeyOwned) clearRuntimeDraft(captured.key, draft);
+          if (promoted) clearRuntimeDraft(latest.key, draft);
+          if (alive && selected === id && input.value === draft) { input.value = ''; draftStatus(); }
+        } else if (promoted && migratePromotedDraft(current, captured, latest) && oldKeyOwned) {
+          clearRuntimeDraft(captured.key, draft);
         }
-      });
+      } finally { lease.release(); }
     }); send.classList.add('primary'); controls.append(send);
     const stop = button(uiText('停止', 'Stop'), () => {
       const record = store.get(selected);
@@ -108,8 +183,8 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
     const browse = button('Browser', async () => {
       const r = store.get(selected); if (!r?.owner || !pane || !openBoundBrowser || !window.piGuiDesktop?.runtimeBrowser) return;
       const transport = getRuntimeTransport(); if (!transportReady(transport.epoch)) return;
-      const owner = { ...r.owner }, result = await runtimeSessionAction({ action: 'focus', owner });
-      if (!alive || !transportReady(transport.epoch) || !result.ok || !same(store.get(selected)?.owner, owner)) return;
+      const token = ++intent, owner = { ...r.owner }, result = await runtimeSessionAction({ action: 'focus', owner });
+      if (!alive || token !== intent || !transportReady(transport.epoch) || !result.ok || !same(store.get(selected)?.owner, owner)) return;
       focusView?.(owner.conversationId);
       keepBrowser = true; close(); await openBoundBrowser();
     }); browse.hidden = !window.piGuiDesktop?.runtimeBrowser; browse.classList.add('ghost'); controls.append(browse);
@@ -139,41 +214,49 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
     async function refresh() {
       const n = ++request, snapshot = await fetchRuntimeSessions(); if (!alive || n !== request) return;
       if (!snapshot.ok) { notice.textContent = snapshot.error || uiText('无法读取会话', 'Unable to read sessions'); return; }
-      seedRuntimeSnapshot(snapshot);
-      if (initialSelectionPending && store.get(initialSelected)) { selected = initialSelected; initialSelectionPending = false; }
-      else if (!store.get(selected)) selected = snapshot.items.find(i => i.workspace.projectId === workspace?.projectId)?.conversationId || snapshot.items[0]?.conversationId || null;
+      if (!seedRuntimeSnapshot(snapshot)) return;
+      if (!intent && !store.get(selected)) {
+        const match = workspace ? store.values().find(r => workspaceMatches(r.item))
+          : initialSelected ? store.get(initialSelected) : store.values()[0];
+        selected = match?.item.conversationId || null;
+      }
       draw();
     }
-    async function action(payload, after) {
+    async function action(payload, after, submission = null) {
       const transport = getRuntimeTransport();
-      if (!transport.online || transport.recovering || busy || !alive) return;
-      busy = true; draw();
+      if (!transport.online || transport.recovering || busy || !alive || (submission && !submission.current())) return;
+      if (!submission) busy = true;
+      draw();
       try { const result = await (['start', 'resume'].includes(payload.action) ? launchRuntimeSession(payload) : runtimeSessionAction(payload)); if (!alive) return result;
         if (!transportReady(transport.epoch)) return result;
         const owner = store.get(payload.owner?.conversationId)?.owner;
         const staleApproval = payload.command?.type === 'extension_ui_response'
           && (!same(owner, payload.owner) || !same(payload.owner, owner));
-        if (!staleApproval) {
+        if (!staleApproval && (!submission || (submission.current() && selected === payload.owner.conversationId))) {
           notice.textContent = result.cancelled ? '' : runtimeActionNotice(result, payload.action) || (result.ok === false ? `${result.error || uiText('操作未完成', 'Operation was not completed')}${result.code ? ' (' + result.code + ')' : ''}` : '');
           after?.(result);
         }
         await refresh(); return staleApproval ? null : result;
-      } finally { busy = false; if (alive) draw(); }
+      } finally { if (!submission) busy = false; if (alive) draw(); }
     }
     async function launch(payload) {
-      await action(payload, r => { if (r.ok) selected = r.conversationId; });
+      const token = ++intent;
+      await action(payload, r => {
+        if (r.ok && token === intent) { flush(); selected = r.conversationId; }
+      });
     }
     async function owned(name, extra = {}) { const r = store.get(selected); if (r?.owner) await action({ action: name, owner: { ...r.owner }, ...extra }); }
     async function choose(id) {
-      selected = id; initialSelectionPending = false; processBox.replaceChildren(); draw(); const r = store.get(id); if (!r?.owner) return;
+      const token = ++intent;
+      flush(); selected = id; processBox.replaceChildren(); draw(); const r = store.get(id); if (!r?.owner) return;
       const transport = getRuntimeTransport(); if (!transportReady(transport.epoch)) return;
       const owner = { ...r.owner }; const focused = await runtimeSessionAction({ action: 'focus', owner });
-      if (!alive || !transportReady(transport.epoch) || !same(store.get(id)?.owner, owner)) return;
+      if (!alive || token !== intent || selected !== id || !transportReady(transport.epoch) || !same(store.get(id)?.owner, owner)) return;
       if (!focused.ok) { notice.textContent = focused.error; return; }
       focusView?.(id);
       if (r.text && (!r.truncated || r.item.activity !== 'idle')) return;
       const cursor = r.cursor, result = await runtimeSessionAction({ action: 'read', owner, command: { type: 'get_messages' } });
-      if (alive && transportReady(transport.epoch) && result.ok && store.history(id, result.data?.messages, owner, cursor)) draw();
+      if (alive && token === intent && selected === id && transportReady(transport.epoch) && result.ok && store.history(id, result.data?.messages, owner, cursor)) draw();
     }
     async function showProcesses() {
       const r = store.get(selected); if (!r?.owner) return;
@@ -222,9 +305,13 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       }
       if (focusId) list.querySelector(`[data-conversation-id="${focusId}"]`)?.focus();
       const r = store.get(selected); body.hidden = !r;
-      if (!r) { notice.textContent ||= uiText('从工作区菜单启动独立会话。', 'Start an isolated session from the workspace menu.'); return; }
+      const transportBlocked = !transportReady();
+      if (start) start.disabled = transportBlocked || busy;
+      const empty = uiText('从工作区菜单启动独立会话。', 'Start an isolated session from the workspace menu.');
+      if (!r) { notice.textContent ||= empty; return; }
+      if (notice.textContent === empty) notice.textContent = '';
       const transport = getRuntimeTransport();
-      const transportBlocked = !transport.online || transport.recovering;
+
       const kind = outcomeOf(r.item);
       title.textContent = r.item.workspace.branch || uiText('独立会话', 'Isolated session');
       state.textContent = `${labelFor(r.item.lifecycle)} · ${labelFor(r.item.activity)}${kind ? ' · ' + outcomeLabel(kind) : ''}`
@@ -234,9 +321,15 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       const compacting = isRuntimeCompacting(r);
       if (compacting && r.item.lifecycle === 'ready') state.textContent = runtimeCompactionStatus(r);
       output.textContent = r.text || uiText('等待任务', 'Waiting for a task'); tools.textContent = r.tools.map(t => `${t.name} · ${t.state}`).join(' / ');
-      if (renderedId !== selected || document.activeElement !== input) input.value = r.draft;
+      const latestDraft = captureDraft(r);
+      if (renderedId === selected && renderedDraft) migratePromotedDraft(r, renderedDraft, latestDraft);
+      if (renderedId !== selected && !r.draft && !r.draftRevision) r.draft = restoreRuntimeDraft(latestDraft.key);
+      renderedDraft = latestDraft;
+      if (input.value !== r.draft) input.value = r.draft;
       renderedId = selected;
-      send.disabled = transportBlocked || busy || r.item.lifecycle !== 'ready' || r.item.activity !== 'idle' || compacting;
+      input.readOnly = Boolean(pendingReview(r));
+      draftStatus();
+      send.disabled = transportBlocked || busy || runtimeSubmissionPending(selected) || input.readOnly || r.item.lifecycle !== 'ready' || r.item.activity !== 'idle' || compacting;
       stop.disabled = transportBlocked || busy || !r.owner || (compacting ? compactionStopPending(r) : r.item.activity === 'idle');
       if (transportBlocked) {
         transportNotice = true;
@@ -247,8 +340,8 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
         transportNotice = false;
         notice.textContent = '';
       }
-      restart.disabled = end.disabled = processes.disabled = browse.disabled = busy || !r.owner || transportBlocked;
-      if (start) start.disabled = transportBlocked || busy;
+      processes.disabled = browse.disabled = busy || !r.owner || transportBlocked;
+      restart.disabled = end.disabled = processes.disabled || runtimeSubmissionPending(selected);
       const existingResume = controls.querySelector('[data-resume]');
       if (existingResume) existingResume.disabled = transportBlocked || busy;
       processBox.querySelectorAll('button,textarea').forEach(control => { control.disabled = transportBlocked || busy; });
@@ -296,8 +389,13 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
         row.querySelectorAll('button,textarea').forEach(control => { control.disabled = a.submitting === true; }); approvals.append(row);
       }
     }
-    render = draw; void refresh();
-  }, () => { offLanguage(); offLanguage = () => {}; alive = false; request++; render = null;
+    render = draw;
+    offSubmission = onRuntimeSubmissionChange(target => { if (alive && selected === target) draw(); });
+    void refresh();
+  }, () => {
+    window.removeEventListener('beforeunload', flush);
+    offSubmission(); offDraft(); flush();
+    offLanguage(); offLanguage = () => {}; alive = false; request++; render = null;
     // 中央视图接管 focus 后，关 modal 只关闭覆盖层；不能把仍可见的会话 blur。
     const owner = store.get(selected)?.owner; if (!focusView && !keepBrowser && owner && transportReady()) void runtimeSessionAction({ action: 'blur', owner });
   });

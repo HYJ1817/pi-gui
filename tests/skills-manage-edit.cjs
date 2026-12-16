@@ -148,6 +148,17 @@ const leftovers = (dir) => H.listDir(dir).filter((name) => name.startsWith('.pi-
       check('D40. 列表读得出改后的描述', H.findSkill(await H.getList(sk, pid), 'win-file').description === 'Windows style, edited');
       check('D41. 撤销 → 逐字节回到原文件', (await undo(winSave.undo)).code === 200 && fs.readFileSync(winFile).equals(winOriginal));
 
+      const winDraft = win.content.replace('Windows style', 'Raw draft\nlicense: MIT\n# preserve').replace('Line two\n', 'Line two  \n\n');
+      const projected = (await H.api(sk, 'POST', '/api/skills/check?project=' + pid, {
+        kind: 'form', id: S.skillId(winFile), draftContent: winDraft, description: 'Form edit', body: 'Line one\nLine two  \n\n',
+      })).jsonBody();
+      const projectedSave = (await put({ mode: 'raw', content: projected.content, baseHash: win.hash }, WIN)).jsonBody();
+      const reopened = (await H.api(sk, 'GET', WIN)).jsonBody();
+      check('D41a. 源码 → 表单投影 → 保存 → 重新打开：保留 BOM、CRLF、注释、额外字段和正文空格',
+        projectedSave.ok && reopened.bom && reopened.eol === 'crlf' && reopened.content === winDraft.replace('Raw draft', 'Form edit')
+        && reopened.hash === projectedSave.hash && reopened.form.description === 'Form edit');
+      check('D41b. 草稿投影仍可撤销，逐字节恢复', (await undo(projectedSave.undo)).code === 200 && fs.readFileSync(winFile).equals(winOriginal));
+
       // 读不了的文件：拒绝，而不是带着替换符存回去毁掉它
       const latinBytes = Buffer.concat([Buffer.from('---\nname: latin-one\ndescription: caf'), Buffer.from([0xe9]), Buffer.from(' menu\n---\nbody\n')]);
       const latinFile = H.writeSkill(userRoot, 'latin-one', { raw: latinBytes });

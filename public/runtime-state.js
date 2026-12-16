@@ -14,6 +14,64 @@ import { observeRuntimeExecution, retireRuntimeExecution, runtimeExecutionFallba
 
 export const runtimeStore = createRuntimeStore();
 
+// One pending composer submission for the same session and authority cut.
+// This survives opening/closing a dialog, but is not a server acknowledgement.
+const submissions = new Map(), submissionListeners = new Set();
+const ownerIdentity = (owner, { withoutSession = false } = {}) => owner ? JSON.stringify(Object.keys(owner).sort()
+  .filter(key => !withoutSession || key !== 'sessionId').map(key => [key, owner[key]])) : null;
+const submissionWorkspace = record => JSON.stringify(['projectId', 'workspaceId', 'workspaceEpoch']
+  .map(key => record.item.workspace?.[key] ?? record.owner?.[key]));
+export function onRuntimeSubmissionChange(listener) {
+  submissionListeners.add(listener);
+  return () => submissionListeners.delete(listener);
+}
+function submissionChanged(id) {
+  for (const listener of [...submissionListeners]) {
+    try { listener(id); } catch { /* Presentation cannot acquire or release authority. */ }
+  }
+}
+export function runtimeSubmissionPending(id) {
+  return submissions.get(id)?.current() === true;
+}
+export function runtimeSubmissionBlocksLifecycle(owner) {
+  const id = owner?.conversationId;
+  return Boolean(id && runtimeSubmissionPending(id)
+    && ownerIdentity(runtimeStore.get(id)?.owner) === ownerIdentity(owner));
+}
+export function beginRuntimeSubmission(id) {
+  const record = runtimeStore.get(id);
+  if (!record || runtimeSubmissionPending(id)) return null;
+  const backendEpoch = runtimeStore.backendEpoch(), workspace = submissionWorkspace(record);
+  const initialOwner = ownerIdentity(record.owner, { withoutSession: true });
+  const nativeId = record.item.nativeSessionId || record.owner?.sessionId;
+  let bound = record.owner?.sessionId ? ownerIdentity(record.owner) : null;
+  function current() {
+    const latest = runtimeStore.get(id);
+    return Boolean(submissions.get(id) === lease && latest && runtimeStore.backendEpoch() === backendEpoch
+      && submissionWorkspace(latest) === workspace && (bound ? ownerIdentity(latest.owner) === bound
+        : (!initialOwner || ownerIdentity(latest.owner, { withoutSession: true }) === initialOwner)
+          && (!nativeId || (latest.item.nativeSessionId || latest.owner?.sessionId) === nativeId)));
+  }
+  const lease = {
+    current,
+    bind(owner) {
+      // A dormant draft may acquire its first native owner while preparing the
+      // send. The caller must still perform all ordinary owner/ready checks.
+      if (!owner?.sessionId || !current() || ownerIdentity(runtimeStore.get(id)?.owner) !== ownerIdentity(owner)) return false;
+      bound = ownerIdentity(owner);
+      return true;
+    },
+    release() {
+      if (submissions.get(id) !== lease) return;
+      submissions.delete(id);
+      submissionChanged(id);
+    },
+  };
+  submissions.set(id, lease);
+  submissionChanged(id);
+  return lease;
+}
+
 /* SSE 传输不是 Runtime 会话生命周期。连接短暂中断时，后端可能仍在执行，
  * 所以 Runtime 视图必须把发送与停止锁住，并明确显示“状态未知”。这份状态
  * 由 app.js 的 EventSource 生命周期更新，视图只读并订阅同一个广播。 */

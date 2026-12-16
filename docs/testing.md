@@ -385,6 +385,10 @@ P2 还通过界面按钮创建三个标签、验证并行输出与各自视图�
 `core` / `ui` / `security` / `native` / `faults` / `integration` / `runtime` 分到独立 Windows runner。
 提交前运行 `node scripts/run-test-group.mjs --validate --list` 检查并集、顺序、重复和文件存在性，再运行 `npm run test:ci` 验证故障与证据路径。此次基线展开 456 条，分片依次为 78、72、69、38、67、66、66 条。实际数量以当次计划为准。
 
+- 优先复用连续、等价的 `npm run` 别名，避免本地命令链触及 Windows `cmd.exe` 长度上限。整理前后须比对展开后的完整命令、顺序、分组及生命周期，不能只比较数量。
+- 预检支持 `tests/`、`prototype/` 下的 JS 文件。普通 `node 文件 [参数]` 只检查入口，`node --test 文件…` 逐个检查。新增命令形式须同步更新解析和回归测试；入口缺失或命令无法识别时不生成 CI 矩阵。
+- `npm run test:ci` 会实际执行工作流的 PowerShell 门禁脚本。Windows 需要 `powershell.exe`，其他平台需要 PowerShell 7 的 `pwsh` 位于 PATH。缺失时修复环境再重跑；启动失败不算负向用例通过，也不能跳过。
+
 ### CI 负载均衡维护
 
 - 分片名用于定位 runner。`scripts/test-group-plan.mjs` 先放置真实 Electron（core）、需要 `v0.24.0` 历史的读取测试（security）和已有 HTML Artifact 分组约束。多文件 `node --test` 整条执行。嵌套 npm 生命周期在同机顺序执行。当前根 `pretest` 只包含相互独立的检查。增加跨命令前置状态时必须显式审查依赖，根 `posttest` 将使整条链绑定到同一组，空组校验会阻止直接并行。

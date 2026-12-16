@@ -279,7 +279,8 @@ function sameTarget(baseline, result) {
 }
 
 function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateKnown = true, textTruncated = false,
-  mount, originals, preflight, resend, readStatus, recover, isTargetIdle, onAccepted, onRecovered, onClose, returnFocus, pendingScope = null, pendingOwner = null }) {
+  mount, originals, preflight, resend, readStatus, recover, isTargetIdle, onAccepted, onRecovered, onClose, returnFocus, pendingScope = null, pendingOwner = null,
+  navigationDrafts = null, isNavigationCurrent = null }) {
   let hasImages = initialHasImages === true;
   const initialText = typeof text === 'string' ? text : '';
   const wrap = document.createElement('div');
@@ -336,9 +337,16 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
   let busy = false;
   let composing = false;
   let baseline = null;
+  let touched = false;
+  const hasProvenTarget = target => navigationDrafts && target?.ok && target.sessionId
+    && target.sessionId === pendingOwner?.sessionId && target.userIndex === userIndex
+    && target.entryId && target.leafId && (target.canEdit === true || TEMPORARY_BUSY.has(target.reason));
   let idleCheck = null;
   let canRecheck = false;
-  let baselinePromise = null;
+  let baselinePromise = null, openingProof = null;
+  const confirmsClick = result => (textTruncated
+    ? typeof result.text === 'string' && result.text.startsWith(initialText)
+    : result.text === initialText) && (!imageStateKnown || Boolean(result.hasImages) === initialHasImages);
   let unresolved = false;
   let needsBaselineRefresh = false;
   let lastRequest = null;
@@ -377,7 +385,8 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
   };
   const syncSubmit = () => {
     const blank = !textarea.value.trim() && !hasImages;
-    submit.disabled = closed || busy || unresolved || preflightState === 'blocked' || preflightState === 'waiting' || blank;
+    submit.disabled = closed || busy || unresolved || preflightState === 'blocked' || preflightState === 'waiting' || blank
+      || Boolean(navigationDrafts?.has(userIndex) && preflightState === 'pending');
     cancel.disabled = closed || busy;
     textarea.readOnly = busy;
     syncRecheck();
@@ -442,11 +451,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
     /* 首次预检必须对应**被点击的那条消息**，而不是一个可能已经变化的
      * DOM 序号。文本/图片是点击时前端独立持有的证据。Runtime 的 block 可能
      * 被截断、也不携带图片投影，此时只核对“完整文本以已显示文本开头”。 */
-    const textOk = textTruncated
-      ? typeof result.text === 'string' && result.text.startsWith(initialText)
-      : result.text === initialText;
-    const imagesOk = !imageStateKnown || Boolean(result.hasImages) === initialHasImages;
-    if (!textOk || !imagesOk) {
+    if (!confirmsClick(result)) {
       preflightState = 'blocked';
       setStatus(errorText('stale_history'), 'error');
       syncSubmit();
@@ -460,6 +465,17 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
       lastRequest = { requestId: draftLeftover.requestId, text: draftLeftover.text, userIndex: draftLeftover.userIndex };
       draftBound = true;
       preserveDraft = true;
+    }
+    // Only a fresh, matching proof can restore an unsubmitted local edit.
+    // Never replace newly typed text or a submitted transaction's own draft.
+    if (hasProvenTarget(result)) {
+      const saved = navigationDrafts.get(userIndex);
+      navigationDrafts.delete(userIndex);
+      if (saved && !lastRequest && !busy && !touched && textarea.value === initialText
+        && isNavigationCurrent?.() && sameTarget(saved.target, result)) {
+        textarea.value = saved.text;
+        autoGrow(textarea);
+      }
     }
     if (result.hasImages === true) hasImages = true;
     setWarning(result.hasToolsAfter === true);
@@ -529,8 +545,23 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
 
   const applyPreflight = result => baseline ? verifyBaseline(result) : captureBaseline(result);
 
-  const close = ({ restore = true, focus = true } = {}) => {
+  const close = ({ restore = true, focus = true, discard = false } = {}) => {
     if (closed) return;
+    if (discard) navigationDrafts?.delete(userIndex);
+    else if (navigationDrafts && !busy && !unresolved && !lastRequest && textarea.value !== initialText) {
+      if (hasProvenTarget(baseline)) navigationDrafts.set(userIndex, { target: baseline, text: textarea.value });
+      else if (!baseline && openingProof && preflightState === 'pending') {
+        // Typing is legal while the first read is in flight. Keep that exact
+        // read, never adopt the next editor's userIndex as the original proof.
+        const pending = { text: textarea.value };
+        pending.proof = openingProof.then(result => {
+          if (navigationDrafts.get(userIndex) !== pending) return;
+          if (hasProvenTarget(result) && confirmsClick(result)) pending.target = result;
+          else navigationDrafts.delete(userIndex);
+        });
+        navigationDrafts.set(userIndex, pending);
+      }
+    }
     if (unresolved || preserveDraft) saveDraft();
     closed = true;
     wrap.remove();
@@ -550,7 +581,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
       return;
     }
     preserveDraft = false;
-    close({ restore: true });
+    close({ restore: true, discard: true });
   };
 
   const hideRecover = () => {
@@ -641,7 +672,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
   };
 
   const submitEdit = async () => {
-    if (busy || closed || unresolved) return;
+    if (busy || closed || unresolved || (navigationDrafts?.has(userIndex) && preflightState === 'pending')) return;
     const value = textarea.value;
     if (!value.trim() && !hasImages) {
       setStatus('消息不能为空。', 'error');
@@ -770,6 +801,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
   };
 
   textarea.addEventListener('input', () => {
+    touched = true;
     if (unresolved || preserveDraft) saveDraft();
     autoGrow(textarea);
     if (status.dataset.state === 'error' && status.textContent === '消息不能为空。') setStatus('', '');
@@ -817,9 +849,14 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
   /* 打开时先检查一次：拿到 entryId / leafId / 是否含工具操作，同时把
    * “正在生成 / 不支持导航”这类不可编辑原因尽早告诉用户。这个结果是本次
    * 事务唯一的目标身份来源。 */
-  baselinePromise = Promise.resolve()
+  openingProof = Promise.resolve()
     .then(() => preflight({ userIndex, kind }))
-    .then(result => {
+    .catch(() => ({ ok: false, code: 'pi_request_failed' }));
+  const priorProof = navigationDrafts?.get(userIndex)?.proof;
+  baselinePromise = openingProof
+    .then(async result => {
+      if (closed) return;
+      if (priorProof) await priorProof;
       if (closed) return;
       captureBaseline(result);
       void refreshAvailability(); // 首次忙碌回执可能比空闲通知更晚。

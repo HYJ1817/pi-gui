@@ -97,6 +97,23 @@ test('Runtime extends only its own scrollport and reserves the same distance at 
   for (const key of ['padding', 'padding-bottom', 'margin-bottom']) assert.equal(mobileOutput.getPropertyValue(key), '');
 });
 
+test('pending Runtime approval shares height with scrollable draft fields but never compresses the action row', () => {
+  const field = '.runtime-conversation-view .rtc-approvals:not(:empty) + .rtc-composer';
+  assert.equal(style(rtc, field)('display'), 'flex');
+  assert.equal(style(rtc, field)('flex-direction'), 'column');
+  assert.equal(style(rtc, field)('flex-shrink'), '1');
+  assert.equal(style(rtc, field)('min-height'), '0', 'the automatic intrinsic minimum would push Stop outside the viewport');
+  assert.equal(style(rtc, field + ' > textarea')('overflow'), 'auto');
+  assert.equal(style(rtc, field + ' > textarea')('flex-shrink'), '1');
+  assert.equal(style(rtc, '.rtc-composer-bar')('flex-shrink'), '0');
+  assert.equal(style('attachments.css', '.attach-tray')('overflow'), 'auto');
+  assert.equal(style(rtc, '.runtime-conversation>.rtc-approvals')('overflow'), 'auto');
+  assert.ok(style(rtc, '.runtime-conversation-view .rtc-output:has(+ .rtc-approvals:not(:empty))')('min-height'));
+  const narrow = rules(rtc).find(r => r.media?.mediaText.replace(/\s/g, '') === '(max-width:700px)');
+  const models = [...narrow.cssRules].find(r => r.selectorText === '.rtc-composer .rtc-models');
+  assert.notEqual(models?.style.getPropertyValue('flex-basis'), '100%', 'do not force three toolbar lines at 700px');
+});
+
 test('the underlay selector follows the live approval slot without remounting output, input or scroll button', t => {
   const w = fixture(t, 'runtime-conversation.js');
   const a = { backendInstance: 'fixture', projectId: 'project', repoId: 'repo', workspaceId: 'ws', workspaceEpoch: 'one', conversationId: 'A', runtimeId: 'a', runtimeGeneration: 'one', sessionId: 'sa' };

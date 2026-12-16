@@ -13,6 +13,9 @@ export function resourceText(resources = runtimeStore.resources()) {
   return uiText(`${resources.totalCount} 个会话正在运行`, `${resources.totalCount} sessions running`);
 }
 export function runtimeActionNotice(result, action) {
+  if (result?.code === 'runtime_submission_pending') {
+    return uiText('正在确认消息是否发出，请稍后再重启或关闭此会话。', 'Wait for the send result before restarting or closing this session.');
+  }
   if (action === 'restart' && result?.code === 'session_unavailable') {
     return uiText(
       '无法核对会话历史，重启未完成。请确认原会话文件可用，再刷新会话状态。',

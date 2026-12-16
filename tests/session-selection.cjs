@@ -150,3 +150,14 @@ test('resource focus retries only on a new request; a stale blur is already comp
   await sync(null);
   assert.equal(blurs, 1);
 });
+
+test('title-only history intent is distinct from normal and explicit composer selection', async () => {
+  const { createSessionSelection } = await load();
+  const visible = [];
+  const controller = createSessionSelection({ lookup: () => ({}), present: entry => visible.push(entry) });
+  controller.select('a', null, { history: true });
+  controller.select('a');
+  controller.select('a', null, { focusComposer: true });
+  assert.deepEqual(visible, [{ id: 'a', userIndex: null, history: true }, { id: 'a', userIndex: null },
+    { id: 'a', userIndex: null, focusComposer: true }]);
+});

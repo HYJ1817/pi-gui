@@ -237,6 +237,7 @@ function multiBackend({ workspace = { id: 'w1', generation: '1' }, maxPerWorkspa
 (async () => {
   const dom = makeDom();
   const { mountTerminalPanel } = await import('../public/terminal-panel.js');
+  const { createTerminalSession } = await import('../public/terminal-session.js');
   const { mountFilesPanel } = await import('../public/files-panel.js');
   const host = document.getElementById('host');
 
@@ -668,6 +669,62 @@ function multiBackend({ workspace = { id: 'w1', generation: '1' }, maxPerWorkspa
     });
     view.dispose();
     host.replaceChildren();
+  }
+
+  {
+    const make = async (write) => {
+      const session = terminalSession('s-order');
+      const controller = createTerminalSession({ session, view: fakeTerminalView({ cols: 80, rows: 24 }),
+        clampSize: (cols, rows) => ({ cols, rows }), transport: { write,
+          read: async () => ({ ok: true, cursor: 0, text: '', session: { ...session } }) } });
+      controller.show(true);
+      await controller.mount(document.createElement('div'));
+      return controller;
+    };
+    for (const thrown of [false, true]) {
+      const writes = [];
+      let release;
+      const controller = await make(async (id, data) => {
+        writes.push(data);
+        if (writes.length > 1) return { ok: true };
+        await new Promise(resolve => { release = resolve; });
+        if (thrown) throw Error('lost acknowledgment');
+        return { ok: false, network: true };
+      });
+      try {
+        const view = controller.view;
+        view.emitData('x'.repeat(32769));
+        await until(() => release);
+        view.emitData('\r'); await tick(30);
+        view.emitData('pending'); release(); await tick(35);
+        ok('missing write ACK stops paste tail, queued Enter and unflushed keys (' + thrown + ')', () => {
+          assert.deepEqual(writes.map(text => text.length), [16384]);
+          assert.match(view.writes.join(''), /输入.*停止/);
+        });
+        view.emitData('new'); await until(() => writes.length === 2);
+        ok('fresh user input is accepted without replaying the failed batch', writes[1] === 'new');
+      } finally { controller.dispose(); }
+    }
+    const refused = await make(async () => ({ ok: false, code: 'terminal_not_running' }));
+    try {
+      refused.view.emitData('x');
+      await until(() => !refused.view.stdin);
+      refused.updateSession(terminalSession('s-order'));
+      ok('a non-running refusal disables input and waits for authoritative exit', refused.isClosing() && !refused.view.stdin);
+      refused.updateSession({ ...terminalSession('s-order', 'exited'), exitCode: 1 });
+      ok('the later final exit is retained', refused.isFinished() && refused.session.exitCode === 1);
+    } finally { refused.dispose(); }
+    const controller = await make(async () => ({ ok: true }));
+    try {
+      controller.updateSession({ ...terminalSession('s-order', 'exited'), exitCode: 3 });
+      controller.updateSession(terminalSession('s-order'));
+      await tick(25);
+      ok('late running list cannot re-enable stdin after exit', () => {
+        assert.equal(controller.session.state, 'exited');
+        assert.equal(controller.session.exitCode, 3);
+        assert.equal(controller.view.stdin, false);
+      });
+    } finally { controller.dispose(); }
   }
 
   {

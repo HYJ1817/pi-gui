@@ -78,17 +78,19 @@ function historyGroups(path) {
 
 export function createSubagentRoutes({ store, resolveParent, resolveChild, canCancelTask = () => false,
   cancelTasks = async () => fail('stale_parent_scope'), conversations = null } = {}) {
-  async function inventory(request) {
+  async function inventory(request, selected = null) {
     const parent = await verifiedParent(await resolveParent(request), request);
     const rows = [];
     for (const root of store.listRoots()) {
       if (!ownsAnchor(parent, root.parentAnchor)) continue;
       const readOnly = request.kind !== root.parentAnchor.kind
         || request.kind === 'classic' && parent.canControl !== true;
-      for (const task of root.tasks) rows.push({ task, anchor: root.parentAnchor, readOnly });
+      for (const task of root.tasks) {
+        if (!selected || selected.has(task.taskId)) rows.push({ task, anchor: root.parentAnchor, readOnly });
+      }
     }
     if (!await current(parent)) fail('stale_parent_scope');
-    rows.sort((a, b) => String(a.task.createdAt).localeCompare(String(b.task.createdAt)) || a.task.taskId.localeCompare(b.task.taskId));
+    if (!selected) rows.sort((a, b) => String(a.task.createdAt).localeCompare(String(b.task.createdAt)) || a.task.taskId.localeCompare(b.task.taskId));
     return { parent, rows };
   }
   function view(task, readOnly = false) {
@@ -102,8 +104,19 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
       capabilities: { ...projected.capabilities, cancel: canCancel } };
   }
   async function query(body) {
-    if (!closed(body, ['parent', 'cursor', 'limit'], ['parent'])) fail('invalid_request');
+    if (!closed(body, ['parent', 'cursor', 'limit', 'taskIds'], ['parent'])) fail('invalid_request');
     const request = parentInput(body.parent);
+    if (Object.hasOwn(body, 'taskIds')) {
+      if (Object.hasOwn(body, 'cursor') || Object.hasOwn(body, 'limit') || !Array.isArray(body.taskIds)
+        || body.taskIds.length < 1 || body.taskIds.length > 100
+        || body.taskIds.some(taskId => typeof taskId !== 'string' || !UUID.test(taskId))) fail('invalid_request');
+      const selected = new Set(body.taskIds.map(taskId => taskId.toLowerCase()));
+      if (selected.size !== body.taskIds.length) fail('invalid_request');
+      // Use the exact same scoped inventory and projection as pagination.
+      // IDs outside this parent's current path are indistinguishable from missing IDs.
+      const { rows } = await inventory(request, selected);
+      return { ok: true, version: 1, tasks: rows.map(row => view(row.task, row.readOnly)), cursor: null };
+    }
     const limit = body.limit === undefined ? 25 : body.limit;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) fail('invalid_request');
     const { parent, rows } = await inventory(request);

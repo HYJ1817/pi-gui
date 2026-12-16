@@ -558,7 +558,7 @@ async function mkProject(name) {
   {
     /* 10 / 13 / 16：失败 → 暂停 + blocked + 重试 attempt++ */
     const proj = await mkProject('schedFail');
-    const { store, scheduler } = mkSched(proj, { b: [{ ok: false, error: '故意失败' }, { ok: true, summary: '第二次成功' }] }, 'dataFail');
+    const { store, scheduler, events } = mkSched(proj, { b: [{ ok: false, error: '故意失败' }, { ok: true, summary: '第二次成功' }] }, 'dataFail');
     const plan = save(store, {
       title: '失败链', goal: 'g',
       tasks: [
@@ -585,6 +585,10 @@ async function mkProject(name) {
       const b = cur.tasks.find((t) => t.id === 'b');
       return (b.attempt === 2 && b.attempts.length === 2 && b.attempts[0].success === false && b.attempts[1].success === true) || JSON.stringify(b.attempts.map((x) => [x.attempt, x.success]));
     });
+    const runs = events.filter(evt => evt.kind === 'plan_start').map(evt => evt.data.runId);
+    check('WF01 同一计划重试两轮标识不同，且不写进计划文件', () =>
+      runs.length === 2 && runs.every(id => typeof id === 'string' && id && !JSON.stringify(cur).includes(id))
+      && runs[0] !== runs[1]);
     check('16c. 重试后依赖解锁并跑完 → completed', () => cur.status === 'completed' || cur.status);
   }
 
@@ -989,15 +993,24 @@ async function mkProject(name) {
     /* P32 的保守互斥必须在执行边界检查；读计划和 Stop 不被阻断。 */
     let independentLive = true, plannerStarts = 0, plannerStops = 0, verifyStarts = 0, verifyStops = 0;
     const generations = [];
+    let activePlan = null, activeRun = 'first-run';
+    const scopeReady = Promise.withResolvers(), annotations = Promise.withResolvers();
     const guardedPlanner = createPlanner({ runtime, registry, store, env: process.env,
       executionBlocked: () => independentLive,
-      scheduler: { activePlanId: () => null, start: async () => { plannerStarts++;return { ok: true }; }, stop: () => { plannerStops++;return { ok: true }; } },
+      withConversation: async (_id, fn) => { await scopeReady.promise; return fn({ cwd: proj }); },
+      sessions: { resolveManyByUuidAsync: () => annotations.promise },
+      scheduler: {
+        activePlanId: () => activePlan,
+        activeRunId: id => id === activePlan ? activeRun : null,
+        start: async () => { plannerStarts++;return { ok: true }; },
+        stop: () => { plannerStops++;return { ok: true }; },
+      },
       verifier: { hasRunning: () => false, start: () => { verifyStarts++;return { ok: true }; }, stop: () => { verifyStops++;return { ok: true }; } },
       generate: () => new Promise((resolve, reject) => generations.push({ resolve, reject })) });
     const blockedGeneration = await guardedPlanner.generatePlan({ goal: 'offline fixture' });
     check('P32 独立runtime阻断计划生成，未调用模型adapter', () => blockedGeneration.code === 'workspace_in_use' && generations.length === 0);
-    const guardedHit = async suffix => {
-      const res = mockRes();await guardedPlanner.handle({ method: 'POST' }, res, new URL(`/api/plans/${pid}/${suffix}`, 'http://127.0.0.1:7788'));return res;
+    const guardedHit = async (suffix, headers = {}) => {
+      const res = mockRes();await guardedPlanner.handle({ method: 'POST', headers }, res, new URL(`/api/plans/${pid}/${suffix}`, 'http://127.0.0.1:7788'));return res;
     };
     const blocker = { kind: 'sessions', ordinary: 1, isolated: 2, child: 0, cleaning: 0, unknown: 0, title: 'PRIVATE' };
     independentLive = blocker;
@@ -1024,8 +1037,54 @@ async function mkProject(name) {
     check('V100-17 清理中继续阻断，不提示重复关闭', () =>
       cleaning.code === 409 && /清理/.test(cleaning.json().error)
         && !/关闭会话/.test(cleaning.json().error) && plannerStarts === 0);
-    const allowedStop = await guardedHit('stop');
+    // 读取 PUT 期间执行器接手了刚才还可编辑的计划。旧请求必须被拒，不能覆盖执行记录。
+    const saveUrl = '/api/plans/' + pid;
+    const saveReq = mockReq({ method: 'PUT', url: saveUrl }), saveRes = mockRes();
+    const saving = guardedPlanner.handle(saveReq, saveRes, new URL(saveUrl, 'http://127.0.0.1'));
+    activePlan = pid;
+    saveReq.emit('data', Buffer.from(JSON.stringify({ title: '迟到编辑' })));
+    saveReq.emit('end');
+    await saving;
+    check('WF01 保存读请求中开始执行，写入前重新查锁', () =>
+      saveRes.code === 409 && !saveRes.json().ok && store.load(pid).plan.title === created.plan.title);
+    activePlan = 'different-plan';
+    const staleStop = await guardedHit('stop');
+    check('WF01 旧计划的停止请求不能取消别的执行器', () =>
+      staleStop.code === 409 && staleStop.json().code === 'stale_plan' && plannerStops === 0);
+    activePlan = pid;
+    // Runtime 需要先异步取得工作区；在途请求进入同步停止段时轮次可能不同。
+    const scopedStop = async expected => {
+      const res = mockRes();
+      await guardedPlanner.handleScoped({ method: 'POST', headers: {
+        'x-pi-gui-planner-conversation': '11111111-1111-4111-8111-111111111111',
+        'x-pi-gui-planner-run': expected,
+      } }, res, new URL(saveUrl + '/stop', 'http://127.0.0.1'));
+      return res;
+    };
+    const snapshot = mockRes();
+    const reading = guardedPlanner.handle({ method: 'GET' }, snapshot, new URL(saveUrl, 'http://127.0.0.1'));
+    activePlan = null;
+    annotations.resolve(new Map());
+    await reading;
+    check('WF01 会话注解期间执行结束，详情仍保留同一切面的活动状态和轮次', () =>
+      snapshot.json().plan.executionActive && snapshot.json().plan.executionRunId === activeRun);
+    activePlan = pid;
+    const delayedStop = scopedStop(activeRun);
+    activeRun = 'second-run';
+    scopeReady.resolve();
+    const outdated = await delayedStop;
+    check('WF01 Runtime 取工作区期间同计划重启，旧停止请求不碰新轮次', () =>
+      outdated.code === 409 && outdated.json().code === 'stale_plan' && plannerStops === 0);
+    for (const stale of ['first-run', '', ['second-run']]) {
+      const refused = await guardedHit('stop', { 'x-pi-gui-planner-run': stale });
+      check('WF01 相同计划拒收旧轮次或非法停止条件 ' + JSON.stringify(stale), () =>
+        refused.code === 409 && refused.json().code === 'stale_plan' && plannerStops === 0);
+    }
+    const allowedStop = await guardedHit('stop', { 'x-pi-gui-planner-run': activeRun });
     check('P32 互斥不会阻断计划Stop', () => allowedStop.json().ok && plannerStops === 1);
+    const scoped = await scopedStop(activeRun);
+    check('WF01 Runtime 可停止当前指定轮次', () => scoped.json().ok && plannerStops === 2);
+    activePlan = null;
     const allowedVerifyStop = await guardedHit('tasks/a/attempts/1/verify/stop');
     check('P32 互斥不会阻断验证Stop', () => allowedVerifyStop.json().ok && verifyStops === 1);
     independentLive = false;
@@ -1053,6 +1112,10 @@ async function mkProject(name) {
     const started = (await hit('POST', `/api/plans/${pid}/start`)).json();
     check('§38. start 成功并返回 activePlanId', () => (started.ok && started.activePlanId === pid) || JSON.stringify(started));
 
+    const detail = (await hit('GET', '/api/plans/' + pid)).json().plan;
+    const runId = sseEvents.find(e => e.kind === 'plan_start')?.data.runId;
+    check('WF01 计划详情和调度事件携带同一轮次，非运行计划不继承', () =>
+      !!runId && runId === detail.executionRunId && scheduler.activeRunId('other') === null);
     const locked = (await hit('PUT', '/api/plans/' + pid, { tasks: [{ id: 'a' }, { id: 'b' }] })).json();
     check('§46. 运行中改结构 → 409（结构锁定）', () => (locked.ok === false && /锁定|停止/.test(locked.error)) || JSON.stringify(locked));
 

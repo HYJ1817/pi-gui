@@ -476,6 +476,15 @@ export function createSkillsManager({ core, dataDir = null, now = () => new Date
     } else if (payload.kind === 'form') {
       return fail(400, 'bad-request', '缺少技能 ID');
     }
+    // 仅校验时允许把同一编辑器中尚未落盘的源码作为表单底稿。上面的 ID、
+    // 可编辑性、读取校验不变；真正写入仍须通过 saveSourceNow 的 baseHash。
+    if (payload.kind === 'form' && payload.draftContent !== undefined) {
+      if (typeof payload.draftContent !== 'string') return fail(400, 'bad-request', 'draftContent 必须是字符串');
+      if (Buffer.byteLength(payload.draftContent, 'utf8') > core.maxSkillBytes) {
+        return fail(413, 'too-large', `内容超过 ${formatBytes(core.maxSkillBytes)}`);
+      }
+      baseText = payload.draftContent.replace(/\r\n?/g, '\n');
+    }
     const composed = composeEdit(baseText, { ...payload, mode: payload.kind }, dirName);
     if (!composed.ok) return composed;
     const verdict = validateText(composed.text, { dirName });

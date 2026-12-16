@@ -117,15 +117,18 @@ function expandLeafCommands(packageJson) {
 
 // Inspect the two canonical Node forms without expanding or executing shell
 // text. A normal script's later arguments are data, not additional test files.
+const TEST_FILE = /^(?:tests|prototype)\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.[cm]?js$/;
 export function testFilesForCommand(command) {
-  const match = String(command).match(/^node (?:--test )?(tests\/[^\s]+)(?:\s|$)/);
-  if (!match) return [];
-  if (!String(command).startsWith('node --test ')) return [match[1]];
-  return String(command).slice('node --test '.length).split(/\s+/)
-    .filter(value => /^tests\//.test(value));
+  const [runner, entry, ...args] = String(command).split(/\s+/);
+  if (runner !== 'node') return [];
+  if (entry !== '--test' && args.some(arg => !/^[\w./:=@-]+$/.test(arg))) return [];
+  const files = entry === '--test' ? args : [entry];
+  // Never silently discard an unrecognized target in a multi-file invocation.
+  return files.every(file => TEST_FILE.test(file)) ? files : [];
 }
 
 function affinity(file) {
+  if (!file.startsWith('tests/')) return null;
   const name = file.slice('tests/'.length);
   if (AFFINITY.has(name)) return AFFINITY.get(name);
   if (/^html-artifact-(?:ui|viewer|frame|layout|reading|theme|activity|lifecycle)[.-]/.test(name)) return 'ui';
@@ -167,7 +170,8 @@ export function createTestGroupPlan({ root = process.cwd(), packageJson, groups 
     if (pins.size > 1) throw new Error(`conflicting lifecycle requirements: ${command}`);
     const cost = batch.reduce((sum, item) => {
       const file = testFilesForCommand(item)[0];
-      return sum + (SECONDS.get(file?.slice('tests/'.length).replace(/\.cjs$/, '')) ?? 2.4);
+      const key = file?.startsWith('tests/') ? file.slice('tests/'.length).replace(/\.cjs$/, '') : null;
+      return sum + (SECONDS.get(key) ?? 2.4);
     }, 0);
     if (pins.size) assign(batch, pins.values().next().value, cost);
     else pending.push({ batch, cost });
@@ -201,8 +205,12 @@ export function validateTestGroupPlan(plan) {
   if (new Set(grouped).size !== new Set(plan.leaves).size) throw new Error('group union differs from canonical test chain');
 
   for (const command of plan.leaves) {
-    for (const file of testFilesForCommand(command)) {
-      if (!fs.existsSync(path.join(plan.root, file))) throw new Error(`canonical test file does not exist: ${file}`);
+    const files = testFilesForCommand(command);
+    if (!files.length) throw new Error(`unsupported canonical test command: ${command}`);
+    for (const file of files) {
+      if (!fs.statSync(path.join(plan.root, file), { throwIfNoEntry: false })?.isFile()) {
+        throw new Error(`canonical test file does not exist or is not a file: ${file}`);
+      }
     }
   }
   return true;

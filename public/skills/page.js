@@ -554,7 +554,7 @@ function createSkillsPage(card, { project, restart, canRestart }) {
   function openEdit(skill) {
     if (!skill) return;
     openProjectDialog((options, onSaved) => openSkillEditor({ ...options, onSaved }), { mode: 'edit', skill },
-      (result) => afterMutation(result, result.name ? `已保存 ${result.name}。` : '已保存。'));
+      (result) => afterMutation(result, result.changed === false ? '文件内容没有变化。' : `已保存 ${skill.name}。`));
   }
 
   async function removeSkill(skill) {

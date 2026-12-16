@@ -99,6 +99,92 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
   check('only trusted progress facts render including zero counts', () => assert.match(nativeTaskActivity({ nativeTask: progressTask }).facts, /当前工具 read · 工具 0 · 轮次 2 · 耗时/));
   check('progress rejects token and private payload fields', () => assert.deepEqual(projectNativeTask({ ...progressTask, progress: { ...progressTask.progress, tokens: 160, args: 'SECRET', owner: 'SECRET' } }).progress, progressTask.progress));
   check('unknown progress values are not invented', () => assert.doesNotMatch(nativeTaskActivity({ nativeTask: task() }).facts, /当前工具|工具 0|耗时/));
+  for (const target of [parent, other]) {
+    const inventory = Array.from({ length: 26 }, (_, i) => task(i + 1));
+    const paged = createSubagentTaskStore();
+    let lag, stall = false, failSecond = false;
+    const panel = createSubagentTasks({ store: paged, query: async ({ parent: scope, cursor = '0', limit }) => {
+      assert.deepEqual(scope, target);
+      if (stall) return new Promise(resolve => { lag = resolve; });
+      if (failSecond && cursor !== '0') return { ok: false };
+      const end = Number(cursor) + limit;
+      return { version: 1, tasks: inventory.slice(Number(cursor), end), cursor: end < inventory.length ? String(end) : null };
+    } });
+    panel.setParent(target); await tick();
+    panel.node.querySelector('.native-subagent-more').click(); await tick();
+    const last = panel.node.querySelectorAll('.tl-native-subagent')[25];
+    check(target.kind + ' second page initially active', () => assert.equal(last.querySelector('.tl-status').textContent, '运行中'));
+    failSecond = true;
+    await panel.refresh();
+    check(target.kind + ' failed second refresh retains prior cursor and offers retry', () => {
+      assert.match(panel.node.textContent, /读取失败/);
+      assert.equal(paged.get(target).cursor, null);
+      assert.equal(paged.get(target).pending, false);
+    });
+    failSecond = false;
+    stall = true;
+    const beforeDisconnect = panel.refresh();
+    stall = false;
+    inventory[25] = task(26, { state: 'completed', revision: 2 });
+    await panel.refresh({ reconnect: true });
+    check(target.kind + ' reconnect reconciles loaded page two and retires the old cancel grant', () => {
+      assert.equal(paged.get(target).tasks.get(id(26)).state, 'completed');
+      assert.equal(paged.get(target).tasks.get(id(26)).canCancel, false);
+      assert.notEqual(last.querySelector('.tl-status').textContent, '运行中');
+      assert.equal(panel.node.querySelector('.native-subagent-more').hidden, true);
+    });
+    lag({ version: 1, tasks: [task(1, { revision: 20 })], cursor: 'obsolete' });
+    await beforeDisconnect;
+    check(target.kind + ' late pre-disconnect read cannot override the refreshed cursor or facts', () => {
+      assert.equal(paged.get(target).cursor, null);
+      assert.equal(paged.get(target).tasks.get(id(1)).revision, 1);
+    });
+    panel.dispose();
+  }
+  for (const target of [parent, other]) {
+    const inventory = Array.from({ length: 80 }, (_, i) => task(i + 1));
+    const sparse = createSubagentTaskStore();
+    const reads = [], cancels = [];
+    let missing = false;
+    const panel = createSubagentTasks({ store: sparse, cancel: body => { cancels.push(body); },
+      query: async body => {
+        reads.push(body); assert.deepEqual(body.parent, target);
+        const visible = missing ? inventory.slice(0, 79) : inventory;
+        if (body.taskIds) return { version: 1, cursor: null, tasks: visible.filter(task => body.taskIds.includes(task.taskId)) };
+        const start = Number(body.cursor || '0'), end = start + body.limit;
+        return { version: 1, tasks: visible.slice(start, end), cursor: end < visible.length ? String(end) : null };
+      } });
+    panel.setParent(target); await tick();
+    sparse.observe(frame(task(80), target)); // Live observation jumps over pages 2–4.
+    const last = panel.node.querySelectorAll('.tl-native-subagent')[25];
+    check(target.kind + ' sparse task initially actionable', () => assert.equal(last.querySelector('.native-subagent-cancel').hidden, false));
+    inventory[79] = task(80, { state: 'completed', revision: 2 });
+    missing = true;
+    const before = reads.length;
+    const completed = await panel.refresh({ reconnect: true });
+    check(target.kind + ' unproven sparse task does not report a successful refresh or allow a stale cancel', () => {
+      assert.equal(completed, false);
+      assert.match(panel.node.textContent, /未确认|未核对/);
+      assert.equal(sparse.get(target).tasks.get(id(80)).state, 'running');
+      const cancel = last.querySelector('.native-subagent-cancel');
+      assert.ok(cancel.hidden || cancel.getAttribute('aria-disabled') === 'true');
+      cancel.click(); assert.equal(cancels.length, 0);
+    });
+    missing = false;
+    assert.equal(await panel.refresh(), true);
+    check(target.kind + ' sparse task settles without forcing more inventory open or moving cursor', () => {
+      assert.deepEqual(reads.slice(before), [
+        { parent: target, limit: 25 }, { parent: target, taskIds: [id(80)] },
+        { parent: target, limit: 25 }, { parent: target, taskIds: [id(80)] },
+      ]);
+      assert.equal(panel.node.querySelectorAll('.tl-native-subagent').length, 26);
+      assert.equal(sparse.get(target).cursor, '25');
+      assert.equal(sparse.get(target).tasks.get(id(80)).state, 'completed');
+      assert.equal(sparse.get(target).tasks.get(id(80)).canCancel, false);
+      assert.doesNotMatch(panel.node.textContent, /未确认|未核对/);
+    });
+    panel.dispose();
+  }
   const uiStore = createSubagentTaskStore(), host = document.createElement('div'); document.body.append(host);
   const requests = [], cancels = [], histories = [];
   let resolveQuery, resolveCancel;
@@ -128,9 +214,11 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
   resolveCancel({ version: 1, tasks: [task(1, { revision: 2, state: 'cancelling' })] }); await tick();
   check('cancel acknowledgment not fabricated as cancelled', () => assert.equal(first.querySelector('.tl-status').textContent, '取消中'));
   check('focused cancel node survives terminal capability update', () => assert.equal(document.activeElement, button));
-  resolveQuery({ version: 1, tasks: [task(1, { revision: 1 })], cursor: 'page2' }); await tick();
+  resolveQuery({ version: 1, tasks: Array.from({ length: 25 }, (_, i) => i === 23 ? failedSelection : task(i + 1)), cursor: 'page2' }); await tick();
   check('late query cannot overwrite cancellation', () => assert.equal(first.querySelector('.tl-status').textContent, '取消中'));
   check('live updates preserve disclosure', () => assert.equal(first.querySelector('.tl-toggle').getAttribute('aria-expanded'), 'true'));
+  check('older same-parent projection is verified separately', () => assert.deepEqual(requests.at(-1), { parent, taskIds: [id(1)] }));
+  resolveQuery({ version: 1, tasks: [task(1, { revision: 2, state: 'cancelling' })], cursor: null }); await tick();
   host.querySelector('.native-subagent-more').click();
   check('opaque cursor is forwarded without paths', () => assert.deepEqual(requests.at(-1), { parent, cursor: 'page2', limit: 25 }));
   resolveQuery({ version: 1, tasks: Array.from({ length: 35 }, (_, i) => task(i + 26)), cursor: null }); await tick();

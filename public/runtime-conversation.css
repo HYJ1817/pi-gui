@@ -55,7 +55,14 @@
 .rtc-composer{flex-shrink:0;min-width:0;padding:10px 12px 8px;border:0;border-radius:var(--ds-composer-radius);background:var(--ds-material-background, var(--ds-bg-composer));box-shadow:var(--ds-shadow-composer)}
 .runtime-conversation .rtc-composer>textarea{display:block;min-height:62px;max-height:min(200px,25vh);height:64px;padding:2px 4px 8px;border:0;border-radius:0;resize:none;background:transparent;font-size:var(--text-base);font-weight:var(--font-weight-control);line-height:var(--leading-message);outline:none}
 .runtime-conversation .rtc-composer>textarea:focus-visible{outline:none}
-.rtc-composer-bar{display:flex;align-items:center;gap:8px;min-width:0}
+/* Pending approvals and a multiline draft share a finite column. Keep a few
+ * transcript lines readable. Only the tray and textarea give up height and
+ * scroll; never clip the floating controls or shrink the Stop hit target. */
+.runtime-conversation-view .rtc-output:has(+ .rtc-approvals:not(:empty)){min-height:min(16vh,100px)}
+.runtime-conversation-view .rtc-approvals:not(:empty) + .rtc-composer{display:flex;flex-direction:column;flex-shrink:1;min-height:0}
+.runtime-conversation-view .rtc-approvals:not(:empty) + .rtc-composer > textarea{flex-shrink:1;overflow:auto}
+.runtime-conversation-view .rtc-approvals:not(:empty) + .rtc-composer > .rtc-attachment-tray{min-height:calc(var(--ds-control-size) + var(--ui-space-3))}
+.rtc-composer-bar{display:flex;align-items:center;gap:8px;min-width:0;flex-shrink:0}
 .rtc-composer>.rtc-attachment-tray{margin-block:var(--ui-space-2)}
 .rtc-message-images{justify-content:flex-end;margin:var(--ui-space-1) 0}
 .rtc-message-image{inline-size:64px;block-size:64px;padding:0;justify-content:center;overflow:hidden;cursor:pointer}
@@ -88,4 +95,4 @@
 .rtc-markdown a:not(.md-file-link):hover{text-decoration-color:color-mix(in oklab,var(--ds-text-primary) 85%,transparent)}
 .runtime-conversation :is(.rtc-output,.rtc-composer>textarea){scrollbar-width:thin;scrollbar-color:var(--ds-bg-active) transparent}
 @media(max-width:900px){.rtc-composer .rtc-models{gap:2px}.rtc-composer{padding:9px 9px 7px}}
-@media(max-width:700px){.runtime-conversation-view{padding:10px}.runtime-conversation .rtc-output{padding-inline:var(--ui-space-5)}.rtc-composer-bar{flex-wrap:wrap;gap:4px}.rtc-composer .rtc-models{flex-basis:100%}.rtc-composer-actions{margin-top:-1px}.rtc-composer-note{padding-top:3px}}
+@media(max-width:700px){.runtime-conversation-view{padding:10px}.runtime-conversation .rtc-output{padding-inline:var(--ui-space-5)}.rtc-composer-bar{flex-wrap:wrap;gap:4px}.rtc-composer .rtc-models{flex-basis:120px}.rtc-composer-actions{margin-top:-1px}.rtc-composer-note{padding-top:3px}}

@@ -321,6 +321,30 @@ test('sidebar failure is retryable in place, stale rejection cannot mark the nex
   assert.equal(attempts,2);assert.equal(f.actions.install,0);
 });
 
+test('sidebar failure offers details without a new download; cancellation, duplicates and stale results stay quiet',async t=>{
+  const f=await sidebarFixture(t),doc=f.w.document;
+  const notices=()=>doc.querySelectorAll('#toasts .ui4-feedback-toast');
+  let count=0,finish;
+  f.w.piGuiDesktop.appUpdate.download=async()=>{
+    count++;
+    if(count===1)return {ok:false,code:'cancelled'};
+    if(count===2)return new Promise(resolve=>{finish=resolve;});
+    if(count===3)throw Error('PRIVATE_EXCEPTION');
+    return {ok:false,error:'PRIVATE_RESULT'};
+  };
+  f.btn.click();await settle();assert.equal(notices().length,0);
+  f.btn.click();await settle();
+  f.set(desktopSnapshot({discovery:{status:'available',latestVersion:'0.31.0',release:releaseFixture({tag:'v0.31.0'})}}));
+  finish({ok:false});await settle();assert.equal(notices().length,0);
+  f.btn.click();await settle();f.btn.click();await settle();
+  assert.equal(notices().length,1);
+  const notice=notices()[0];
+  assert.match(notice.textContent,/0\.31\.0.*失败/);
+  assert.doesNotMatch(notice.textContent,/PRIVATE/);
+  const details=byText([...notice.querySelectorAll('button')],'查看详情');
+  details.click();assert.equal(f.actions.details,1);assert.equal(count,4);assert.equal(f.actions.install,0);
+});
+
 test('sidebar targets the newly discovered release, not a failed or ignored previous transaction',async t=>{
   const f=await sidebarFixture(t),next={status:'available',latestVersion:'0.31.0',release:releaseFixture({tag:'v0.31.0'})};
   f.w.initUpdateAuto(); // reinitializing the shell must not install a second click listener

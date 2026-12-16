@@ -1194,7 +1194,8 @@ window.fetch = async (url, opts) => {
     }
     if (method !== 'GET') return { json: async () => ({ ok: true, planId: 'plan-1', taskId: 'backend' }) };
     if (/\/api\/plans\/[^/?]+/.test(u)) return { json: async () => ({ ok: true, plan: { ...stubPlanDetail, verificationActive: stubVerificationActive }, counts: { total: 4, success: 1, failed: 1, cancelled: 1, skipped: 0 }, agents: [], activePlanId: null }) };
-    return { json: async () => stubPlans };
+    // 列表第一行与本组详情必须指向同一计划（plan-1、plan-ux 或 plan-gate）。
+    return { json: async () => ({ ...stubPlans, plans: [{ ...stubPlans.plans[0], id: stubPlanDetail.id }, stubPlans.plans[1]] }) };
   }
   if (u.includes('/api/mcp/servers')) {
     const isPost = Boolean(opts && opts.method === 'POST');
@@ -3406,6 +3407,27 @@ staticCheck();
     finally { delete picker.files; }
   };
 
+  const pasteIn = (target, files = []) => {
+    const event = new window.Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { files, getData: () => '表格文本' } });
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  {
+    const file = mkFile('table.png', tinyPng(), 'image/png');
+    const search = window.document.querySelector('.pj-search-input');
+    search.focus();
+    const intercepted = pasteIn(search, [file]);
+    await settleSmokeUI();
+    check('Classic 搜索框粘贴带图片的文本，不截获也不写入会话附件', () =>
+      !intercepted && window.S.attachments.length === 0 && $('attachTray').hidden);
+    $('input').focus();
+    check('Classic 输入框保留原生文本粘贴', () => !pasteIn($('input')));
+    check('Classic 输入框仍接收图片粘贴', () => pasteIn($('input'), [file]));
+    await settleSmokeUI();
+    check('仅输入框的图片成为可移除附件', () => window.S.attachments.length === 1 && window.S.attachments[0].name === 'table.png');
+    for (const button of window.document.querySelectorAll('#attachTray .att-x')) button.click();
+  }
   const classicFilePicker = $('fileInput');
   check('Classic 只挂载本输入区的附件选择器', () =>
     $('chatComposer').contains(classicFilePicker) && !$('runtimeView').querySelector('input[type=file]'));
@@ -5207,6 +5229,192 @@ staticCheck();
     await wait(20);
   }
 
+  // 真实 Planner 入口 + 可控回执。只有 HTTP 和调度器事件是夹具；不启动任何 Agent。
+  async function plannerLifecycleSection() {
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const baseFetch = window.fetch, host = $('workSurface');
+    const find = selector => host.querySelector(selector);
+    const click = (label, root = host) => [...root.querySelectorAll('button')].find(b => b.textContent.trim() === label)?.click();
+    const edit = (selector, text) => {
+      const field = find(selector);
+      field.value = text;
+      field.dispatchEvent(new window.Event('input', { bubbles: true }));
+    };
+    const stopHeaders = [];
+    const calls = [], starts = () => calls.filter(path => path.endsWith('/start'));
+    const emit = (kind, data = {}, taskId = null) => window.onExecutionEvent({ planId: 'A', kind, data, taskId });
+    const ready = () => ({ ...stubPlanReady, title: 'A', id: 'A' });
+    const second = { ...stubPlanReady, title: 'B', id: 'B' };
+    let first, pending, listFailed;
+    const hold = path => {
+      const { promise, resolve } = Promise.withResolvers();
+      pending = { path, promise };
+      return resolve;
+    };
+    const open = async (plan = ready(), conversationId) => {
+      first = plan;
+      listFailed = false;
+      window.openPlanner({ planId: 'A', conversationId });
+      await settleSmokeUI();
+      calls.length = 0;
+    };
+    const saveAndStart = async () => {
+      edit('.planner-title', 'A1');
+      click('开始执行');
+      click('保存并执行', $('confirmCard'));
+      await settleSmokeUI();
+    };
+    window.fetch = async (url, opts) => {
+      if (!String(url).startsWith('/api/plans')) return baseFetch(url, opts);
+      const path = (opts?.method || 'GET') + ' ' + url;
+      calls.push(path);
+      if (path.endsWith('/stop')) stopHeaders.push(opts.headers);
+      const reply = (body, status = 200) => ({ ok: status === 200, status, json: async () => structuredClone(body) });
+      const ok = plan => reply({ ok: true, plan });
+      let result;
+      if (path === 'GET /api/plans') result = listFailed
+        ? reply({ ok: false, error: '列表暂不可用' }, 503)
+        : reply({ ok: true, plans: [first, second], activePlanId: first.executionActive ? 'A' : null });
+      else if (path === 'PUT /api/plans/A') result = ok(first = { ...first, ...JSON.parse(opts.body) });
+      else if (path === 'GET /api/plans/A') result = ok(first);
+      else if (path === 'GET /api/plans/B') result = ok(second);
+      else if (path === 'POST /api/plans/A/tasks/rework/retry') {
+        first = { ...first, status: 'ready', tasks: [{ ...first.tasks[0], status: 'ready', title: '服务器上的任务标题' }] };
+        result = ok(first);
+      } else result = reply({ ok: true, planId: 'A' });
+      if (pending?.path === path) {
+        const gate = pending;
+        pending = null;
+        await gate.promise;
+      }
+      return result;
+    };
+    try {
+      await open();
+      const releaseList = hold('GET /api/plans');
+      await saveAndStart();
+      check('WF01 已保存 A，列表仍在途', () => first.title === 'A1' && !pending && !starts().length);
+      host.querySelectorAll('.planner-list .ext-item')[1].click();
+      await settleSmokeUI();
+      releaseList();
+      await settleSmokeUI();
+      check('WF01 选择 B 撤销 A 的后续启动，绝不误启动 B', () =>
+        find('.planner-title')?.value === 'B' && !starts().length || JSON.stringify(calls));
+
+      await open();
+      const releaseSave = hold('PUT /api/plans/A');
+      await saveAndStart();
+      edit('.planner-task-desc', '保存飞行中的新编辑');
+      releaseSave();
+      await settleSmokeUI();
+      check('WF01 保存旧回执不覆盖新编辑，也不拿未确认的内容开跑', () =>
+        first.tasks[0].description !== '保存飞行中的新编辑' && find('.planner-task-desc')?.value === '保存飞行中的新编辑' && !starts().length);
+      await open();
+      await saveAndStart();
+      check('WF01 未切换时只启动已保存的 A 一次', () =>
+        first.title === 'A1' && starts().length === 1 && starts()[0] === 'POST /api/plans/A/start');
+
+      await open();
+      const releaseDetail = hold('GET /api/plans/B');
+      host.querySelectorAll('.planner-list .ext-item')[1].click();
+      await settleSmokeUI();
+      host.querySelectorAll('.planner-list .ext-item')[0].click();
+      await settleSmokeUI();
+      edit('.planner-title', '选回 A');
+      releaseDetail();
+      await settleSmokeUI();
+      check('WF01 乱序详情不能把已选回的 A 切回 B', () => find('.planner-title')?.value === '选回 A');
+
+      await open({ ...ready(), status: 'paused', tasks: [mkTask('rework', [], { status: 'failed' })] });
+      edit('.planner-title', '未保存标题');
+      edit('.planner-task-desc', '未保存描述');
+      click('重试');
+      await settleSmokeUI();
+      check('WF02 重试合并后端状态与未编辑字段，草稿原样保留，不自动执行', () =>
+        calls.includes('POST /api/plans/A/tasks/rework/retry') && !starts().length &&
+        find('.planner-title')?.value === '未保存标题' && find('.planner-task-desc')?.value === '未保存描述'
+        && find('.planner-task-title')?.value === '服务器上的任务标题' && !/重试/.test(find('.planner-task .ext-acts')?.textContent));
+      click('+ 添加任务');
+      edit('.planner-task:last-child .planner-task-title', '本地任务');
+      const releaseRead = hold('GET /api/plans/A');
+      click('刷新');
+      await settleSmokeUI();
+      edit('.planner-task-desc', '读取期间的新描述');
+      releaseRead();
+      await settleSmokeUI();
+      check('WF02 刷新保留未保存标题、本地新任务和读取中的新描述', () =>
+        find('.planner-title')?.value === '未保存标题' && find('.planner-task-desc')?.value === '读取期间的新描述'
+        && find('.planner-task:last-child .planner-task-title')?.value === '本地任务');
+      listFailed = true;
+      emit('plan_paused');
+      await wait(420);
+      check('WF02 列表 503 不等于空计划，保留上次列表与草稿并可重试', () =>
+        /列表暂不可用/.test(find('.planner-list')?.textContent) && host.querySelectorAll('.planner-list .ext-item').length === 2
+        && find('.planner-title')?.value === '未保存标题' && find('.planner-task-desc')?.value === '读取期间的新描述');
+      listFailed = false;
+      click('重试', find('.planner-list'));
+      await settleSmokeUI();
+      check('WF02 重试列表恢复后详情仍处于未保存态', () =>
+        !/列表暂不可用/.test(find('.planner-list')?.textContent) && find('.planner-title')?.value === '未保存标题'
+        && find('.planner-detail .ext-acts button:nth-child(2)')?.classList.contains('primary'));
+
+      await open({ ...ready(), status: 'running', executionActive: true,
+        tasks: [mkTask('gate', [], { attempt: 1, status: 'running', reviewGate: true })] });
+      const stop = find('.planner-detail .ext-acts button');
+      stop.focus();
+      emit('agent_output', { text: '执行进度' }, 'gate');
+      emit('agent_tool', { phase: 'start', toolName: 'read' }, 'gate');
+      check('WF10 输出与工具进度就地追加，不夺取停止按钮焦点', () =>
+        window.document.activeElement === stop && host.querySelectorAll('.planner-live-line').length === 2 && !calls.length);
+      for (let i = 0; i < 45; i++) emit('agent_output', { text: '消息' + i }, 'gate');
+      check('WF10 日志仅保留最新 40 条，键盘仍然能操作原按钮', () =>
+        host.querySelectorAll('.planner-live-line').length === 40 && find('.planner-live-text').textContent === '消息5'
+        && window.document.activeElement === stop);
+      first = { ...ready(), status: 'paused', workflowReason: 'waiting-review',
+        reviewGateSummary: { gated: 1, waiting: 1, satisfied: 0 },
+        tasks: [mkTask('gate', [mkAtt(1)], { reviewGate: true,
+          gateState: { enabled: true, required: true, satisfied: false, reason: 'pending', attempt: 1 } })] };
+      emit('task_success', {}, 'gate');
+      emit('plan_paused', { reason: 'waiting-review' });
+      check('WF03 人工验收暂停不闪现失败提示', () => /已暂停：等待人工验收/.test(find('.planner-progress').textContent));
+      await wait(420);
+      check('WF03 收尾主动取权威详情，展示真实 attempt 和验收入口', () =>
+        calls.includes('GET /api/plans/A') && find('.planner-attempt')?.dataset.attempt === '1' &&
+        /验收结果/.test(find('.planner-task').textContent) && /验收 gate/.test(find('.planner-next').textContent));
+      check('WF03 只有待验收任务时，不诱导重复执行', () =>
+        find('.planner-detail .ext-acts button')?.disabled === true && !starts().length);
+      emit('plan_paused', { reason: 'dependency-blocked' });
+      check('WF03 无失败证据的阻塞不写成失败，也不沿用旧的验收原因', () =>
+        !/有任务失败|等待人工验收/.test(find('.planner-progress').textContent));
+
+      await open({ ...ready(), status: 'running', executionActive: true, executionRunId: 'old' }, '11111111-1111-4111-8111-111111111111');
+      click('停止计划');
+      emit('plan_cancelled');
+      emit('plan_start', { runId: 'new' });
+      click('停止', $('confirmCard'));
+      await settleSmokeUI();
+      check('WF01 同计划新一轮执行也不能接收上一轮的停止确认', () =>
+        !calls.includes('POST /api/plans/A/stop'));
+      click('停止计划');
+      click('停止', $('confirmCard'));
+      await settleSmokeUI();
+      check('WF01 重新确认可以停止当前计划，且不会重放旧指令', () =>
+        calls.filter(path => path === 'POST /api/plans/A/stop').length === 1);
+      check('WF01 Runtime 停止携带新轮次和原会话范围', () =>
+        stopHeaders[0]?.['X-Pi-Gui-Planner-Conversation'] === '11111111-1111-4111-8111-111111111111' && stopHeaders[0]?.['X-Pi-Gui-Planner-Run'] === 'new');
+      await open({ ...ready(), status: 'running', executionActive: true, executionRunId: 'classic' });
+      click('停止计划');
+      click('停止', $('confirmCard'));
+      await settleSmokeUI();
+      check('WF01 从详情恢复的 Classic 停止携带原轮次', () =>
+        stopHeaders[1]?.['X-Pi-Gui-Planner-Run'] === 'classic' && !stopHeaders[1]?.['X-Pi-Gui-Planner-Conversation']);
+    } finally {
+      window.showChat();
+      window.fetch = baseFetch;
+    }
+  }
+
+
   await extSection();
   await plannerSection();
   await sessionSection();
@@ -5217,6 +5425,7 @@ staticCheck();
   await gateSection();
   await convNavSection();
   await plannerUxSection();
+  await plannerLifecycleSection();
 
   /* ---------- 会话内提问导航（Conversation Minimap） ----------
    *
@@ -6114,6 +6323,29 @@ staticCheck();
       await wait(180);
       check('R31e. 点「重新加载」重新拉一次计划详情', () =>
         plannerCalls.some((c) => c.method === 'GET' && /\/api\/plans\/plan-1$/.test(c.url)) || JSON.stringify(plannerCalls.map((c) => c.method + ' ' + c.url).slice(-4)));
+
+      stubReviewResult = { ok: false, code: 'review-conflict', currentRevision: 8 };
+      rvBtn('cancelled', '需要修改', 1).click();
+      const note = rvEl('cancelled', 1).querySelector('.planner-rv-note-in');
+      note.value = '不能丢的内容';
+      note.oninput();
+      rvBtn('cancelled', '保存', 1).click();
+      await settleSmokeUI();
+      const baseFetch = window.fetch;
+      try {
+        window.fetch = (url, opts) => String(url).endsWith('/api/plans/plan-1')
+          ? Promise.resolve({ status: 503, ok: false, json: async () => ({ ok: false, error: '暂时无法读取' }) })
+          : baseFetch(url, opts);
+        rvBtn('cancelled', '重新加载', 1).click();
+        await settleSmokeUI();
+        // 再重绘一次：只检查原 textarea 会把「DOM 还在、草稿已经丢了」当成通过。
+        window.onExecutionEvent({ planId: 'plan-1', kind: 'task_success', taskId: 'okcmd', data: { attempt: 1 } });
+        check('WF02 冲突后重新加载遇 503，重绘仍能找回审阅草稿', () =>
+          rvEl('cancelled', 1).querySelector('.planner-rv-note-in')?.value === '不能丢的内容');
+      } finally {
+        window.fetch = baseFetch;
+        stubReviewResult = null;
+      }
     }
 
     /* ---------- stale 守卫：切项目之后回来的响应不许写界面，也不许留下「正在保存…」 ---------- */
@@ -8962,6 +9194,17 @@ staticCheck();
       ordinaryCalls.slice(beforeSwitch).some(c => !c.body && new URL(c.url, 'http://fixture').searchParams.get('conversationId') === targetConversation));
     check('P14-D 收口：所选会话历史在普通会话视图可见', () =>
       $('workspace').dataset.workspaceView === 'runtime' && $('runtimeView').textContent.includes('新会话历史正文'));
+    const selectedInput = $('runtimeView').querySelector('.rtc-composer > textarea');
+    $('navHome').focus(); $('navHome').click();
+    check('显式点击对话后焦点交回所选 Runtime 输入框', () => window.document.activeElement === selectedInput);
+    $('navPlanner').click();
+    $('navPlanner').focus();
+    $('navPlanner').dispatchEvent(new window.KeyboardEvent('keydown', {
+      key: '1', code: 'Digit1', altKey: true, bubbles: true, cancelable: true,
+    }));
+    check('Alt+1 从任务页返回所选 Runtime 并聚焦同一输入框', () =>
+      $('workspace').dataset.workspaceView === 'runtime' && window.document.activeElement === selectedInput);
+    check('隐藏的 Classic 输入框不接管粘贴', () => !pasteIn($('input'), [mkFile('hidden.txt', 'hidden', 'text/plain')]));
     const runtimePicker = $('fileInput');
     const classicCount = window.S.attachments.length;
     check('进入普通会话后只挂载该会话的文件选择器，不能选到隐藏的 Classic', () =>

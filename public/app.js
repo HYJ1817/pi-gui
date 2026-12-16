@@ -135,7 +135,7 @@ import { createRuntimeModels } from './runtime-models.js';
 import { createRuntimeFallback } from './runtime-fallback.js';
 import { createRuntimeRecovery } from './runtime-recovery.js';
 import { extractStableLocator } from './runtime-draft.js';
-import { onRuntimeChange, runtimeStore, setRuntimeStoreRejectObserver, seedRuntimeSnapshot, observeRuntimeFrame, refreshRuntimeViews, setRuntimeTransport } from './runtime-state.js';
+import { runtimeSubmissionBlocksLifecycle, onRuntimeChange, runtimeStore, setRuntimeStoreRejectObserver, seedRuntimeSnapshot, observeRuntimeFrame, refreshRuntimeViews, setRuntimeTransport } from './runtime-state.js';
 /* P24：日常使用面 —— 命令注册表、快捷键、草稿恢复、状态条。
  * 全部由这一层装配：它们要调的动作都在别的模块里，装配层是唯一同时认识
  * 「谁提供动作」与「谁需要动作」的地方。 */
@@ -304,8 +304,8 @@ const sessionSelection = createSessionSelection({
     setConversationProject(project);
     setSelectedSession(target.id);
     const locator = runtimeLocator(item);
-    if (locator && Number.isInteger(target.userIndex)) {
-      void runtimeConversation.openHistory(locator, { userIndex: target.userIndex });
+    if (target.history || (locator && Number.isInteger(target.userIndex))) {
+      void runtimeConversation.openHistory(locator, Number.isInteger(target.userIndex) ? { userIndex: target.userIndex } : null);
     } else {
       runtimeConversation.show(target.id);
     }
@@ -335,7 +335,7 @@ setRuntimeHistoryHandler((locator, match) => {
     toast('会话历史身份已变化，请重新搜索。', 'warn');
     return;
   }
-  sessionSelection.select(locator.conversationId, match?.userIndex);
+  sessionSelection.select(locator.conversationId, match?.userIndex, { history: true });
 });
 
 document.addEventListener('pi-gui:workspace-view', event => {
@@ -1329,10 +1329,14 @@ function currentActionOwner(target) {
 
 async function restartSelectedRuntime(target = selectedRuntimeActionTarget(), checkWorkspace = null) {
   if (!target?.owner || !currentActionOwner(target)) return toast('请先恢复这条会话，再重启。', 'warn');
+  if (runtimeSubmissionBlocksLifecycle(target.owner)) {
+    return { ok: false, error: runtimeActionNotice({ code: 'runtime_submission_pending' }, 'restart') };
+  }
   return runRuntimeLifecycleAction(target.id, async () => {
     if (!currentActionOwner(target)) return;
     if (checkWorkspace && !checkWorkspace()) return { ok: false, error: '工作区已变化，请回到对应会话后重启。' };
     const result = await runtimeSessionAction({ action: 'restart', owner: target.owner });
+    if (result?.code === 'runtime_submission_pending') return { ...result, error: runtimeActionNotice(result, 'restart') };
     try { await refreshRuntimeResources({ afterMutation: true }); }
     catch { /* Readback must not hide an accepted restart or trigger another one. */ }
     if (workspaceView() === 'runtime' && sessionSelection.selected === target.id) {
@@ -1689,13 +1693,14 @@ el.composerBox.addEventListener('drop', (e) => {
   if (workspaceView() === 'chat' && e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files);
 });
 
-// 粘贴图片：剪贴板里是文件才拦，纯文本照常交给 textarea
-document.addEventListener('paste', (e) => {
+// 剪贴板可能同时含文本和图片。仅当前可编辑的对话输入框拥有附件粘贴权。
+el.input.addEventListener('paste', (e) => {
+  if (e.defaultPrevented || workspaceView() !== 'chat' || el.input.disabled || el.input.readOnly
+      || el.input.closest('[hidden], [inert], [aria-hidden="true"]')) return;
   const files = filesFromDataTransfer(e.clipboardData);
-  if (!e.defaultPrevented && workspaceView() === 'chat' && files?.length) {
-    e.preventDefault();
-    handleFiles(files);
-  }
+  if (!files?.length) return;
+  e.preventDefault();
+  handleFiles(files);
 });
 
 // 顶栏
@@ -1709,7 +1714,9 @@ $('navSearch').onclick = () => toggleSessionSearch($('navSearch'));
  * 各写一份迟早会出现「从某条路回去焦点不对」。 */
 function goChat() {
   if (!$('modal').hidden) closeModal();
-  if (!sessionSelection.selected || !sessionSelection.select(sessionSelection.selected)) showChat({ focusComposer: true });
+  if (!sessionSelection.selected || !sessionSelection.select(sessionSelection.selected, null, { focusComposer: true })) {
+    showChat({ focusComposer: true });
+  }
 }
 
 /* 运行时归属的唯一解析入口：只认 gitConversationScope —— 它在进入 Classic
@@ -2043,7 +2050,10 @@ defineCommands([
     },
     run: () => dispatchSessionCommand('abort') },
   { id: 'run.compact', title: '压缩上下文', group: '执行', keywords: 'compact 压缩 context', when: canUseLiveSession, run: () => dispatchSessionCommand('compact') },
-  { id: 'session.restart', title: '重启会话', group: '会话', keywords: 'restart conversation 重启恢复', when: () => workspaceView() === 'runtime' && Boolean(selectedRuntimeActionTarget()?.owner), run: () => restartSelectedRuntime() },
+  { id: 'session.restart', title: '重启会话', group: '会话', keywords: 'restart conversation 重启恢复', when: () => {
+    const owner = selectedRuntimeActionTarget()?.owner;
+    return workspaceView() === 'runtime' && Boolean(owner) && !runtimeSubmissionBlocksLifecycle(owner);
+  }, run: () => restartSelectedRuntime() },
   /* Classic 的 pi 重启保留既有确认流程，不作用于 Runtime 会话。 */
   { id: 'run.restart', title: '重启 Pi', group: '执行', keywords: 'restart 重载 reload pi', when: () => workspaceView() === 'chat' && S.hasProject, run: () => restartClassicPi() },
   { id: 'app.settings', slashTokens: ['project-settings'], title: '项目设置', group: '全局', keywords: 'settings 设置 配置', when: () => hasProjectSettingsTarget(), run: () => openProjectSettings() },

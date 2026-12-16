@@ -82,7 +82,8 @@ export function createSubagentTaskStore() {
     if (!key) return null;
     let record = parents.get(key);
     if (!record) record = { tasks: new Map(), events: new Map(), eventSequence: 0,
-      loaded: false, cursor: null, pending: false, error: '', users: 0, open: true };
+      loaded: false, cursor: null, inventoryPages: 0, unverified: new Set(),
+      pending: false, error: '', users: 0, open: true };
     else parents.delete(key);
     parents.set(key, record);
     prune();

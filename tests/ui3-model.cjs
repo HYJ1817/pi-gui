@@ -355,6 +355,23 @@ async function main() {
     assert.equal(pop().querySelector('.ui3-think-state').dataset.state, 'no-model');
   });
 
+  await check('空目录可按会话打开服务管理，加载和过期菜单不触发设置', () => {
+    let opened = 0, current = true;
+    const options = { models: [], isCurrent: () => current, onOpenSettings: () => { opened++; } };
+    view.renderModelPicker({ ...options, preparing: true });
+    assert.equal(pop().querySelector('.model-menu-empty button'), null);
+    view.renderModelPicker(options);
+    const manage = pop().querySelector('.model-menu-empty button');
+    assert.match(manage.textContent, /管理 AI 服务/);
+    current = false; manage.click();
+    assert.equal(opened, 0);
+    current = true; view.renderModelPicker(options);
+    manage.click(); assert.equal(opened, 0);
+    pop().querySelector('.model-menu-empty button').click();
+    assert.equal(opened, 1);
+    assert.equal(pop().hidden, true);
+  });
+
   /* ---------- 键盘漫游 ---------- */
   openModels(currentModel);
   selectSection('provider:deepseek');

@@ -11,13 +11,17 @@ const ok = (name, value) => { assert.ok(value, name); checks++; console.log('  o
   const requests = [], project = { path: '/fixture', name: 'Fixture' };
   const rows = [{ id: 'main', kind: 'main', cwd: '/fixture', branch: 'main', current: true, health: 'healthy' },
     { id: 'A', epoch: 'epoch', kind: 'managed', cwd: '/controlled/A', branch: '<img onerror=evil>', health: 'healthy', archived: false, current: false }];
-  let fail = false, resolveSlow;
+  let fail = false, loseArchive = false, resolveSlow;
   global.fetch = async (url, opts = {}) => {
     const body = opts.body ? JSON.parse(opts.body) : null; requests.push({ url, body });
     if (!body) return { json: async () => fail ? { ok: false, error: '读取失败' } : { ok: true, items: rows, contextGeneration: 7 } };
     if (body.action === 'prepare') return { json: async () => ({ ok: true, nonce: 'nonce', plan: { sourceHash: 'a'.repeat(40), branch: 'pi-gui/A', mainDirty: true } }) };
     if (body.action === 'create') return { json: async () => ({ ok: true }) };
-    if (body.action === 'archive') { rows[1].archived = body.archived; return { json: async () => ({ ok: true }) }; }
+    if (body.action === 'archive') {
+      rows[1].archived = body.archived;
+      if (loseArchive) throw Error('lost receipt');
+      return { json: async () => ({ ok: true }) };
+    }
     if (body.action === 'remove') return { json: async () => ({ ok: false, error: '未合并工作，拒绝移除。' }) };
     return { json: async () => ({ ok: true }) };
   };
@@ -57,6 +61,27 @@ const ok = (name, value) => { assert.ok(value, name); checks++; console.log('  o
   fail = true; openWorktreeManager(project, { activateWorkspace: async () => {} }); await until(() => modal.textContent.includes('读取失败'));
   ok('错误有真实重试入口', Boolean(button(modal, '重试'))); fail = false; button(modal, '重试').click(); await until(() => modal.textContent.includes('主工作区'));
   ok('重试恢复列表', modal.textContent.includes('<img onerror=evil>'));
+  const notice = () => modal.querySelector('.wt-notice').textContent;
+  ok('重试成功清掉旧错误', !notice());
+  fail = true;
+  button(modal, '创建工作区').click(); await until(() => !document.getElementById('confirmLayer').hidden);
+  button(confirm, '创建工作区').click(); await until(() => button(modal, '重试'));
+  ok('创建成功后列表失败，显示动作已完成，不鼓励重新创建', /已创建/.test(notice()) && /读取失败/.test(notice()));
+  const afterCreate = requests.length;
+  modal.querySelector('.wt-form').dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
+  await new Promise(r => setImmediate(r));
+  ok('列表未恢复时按钮和回车都不能创建', button(modal, '创建工作区').disabled && requests.length === afterCreate);
+  button(modal, '重试').click(); await until(() => !button(modal, '重试').disabled);
+  ok('重试仍失败，保留创建回执', /已创建/.test(notice()));
+  fail = false; button(modal, '重试').click(); await until(() => !button(modal, '创建工作区').disabled);
+  ok('重试只读取列表，不重复创建，恢复后清除错误并恢复焦点', requests.slice(afterCreate).every(r => !r.body)
+    && !notice() && document.activeElement === button(modal, '创建工作区'));
+  loseArchive = true;
+  const beforeArchive = requests.length;
+  modal.querySelector('.wt-row .row-action-trigger').click();
+  button(document, '取消归档').click(); await until(() => notice().includes('结果未知'));
+  ok('归档回执丢失，只刷新工作区，不自动重复动作', !rows[1].archived
+    && requests.slice(beforeArchive).filter(r => r.body).length === 1 && !requests.at(-1).body);
   S.workspaceGeneration++; document.dispatchEvent(new dom.window.CustomEvent('pi-gui:workspace-generation'));
   ok('切 workspace 作废旧弹窗', document.getElementById('modal').hidden);
   global.fetch = () => new Promise(resolve => { resolveSlow = resolve; });

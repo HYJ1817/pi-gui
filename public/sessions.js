@@ -52,7 +52,7 @@ import { scrollToUserTurn } from './conversation-nav.js';
 import { clearSessionPlans, refreshSessionPlans } from './session-plans.js';
 import { projectExpanded, setProjectExpanded, paintProjectDisclosure } from './sidebar-expansion.js';
 import { showChat } from './ui/workspace-surface.js';
-import { runtimeStore } from './runtime-state.js';
+import { runtimeSubmissionPending, runtimeStore, onRuntimeChange } from './runtime-state.js';
 import { extractStableLocator, pendingProjectDraftSend, restoreRuntimeDraft, runtimeDraftKey } from './runtime-draft.js';
 import {
   generateAiTitle,
@@ -78,7 +78,6 @@ import {
   runtimeLifecyclePending, runRuntimeLifecycleAction,
 } from './runtime-resources.js';
 import { runtimeSessionAction } from './api.js';
-import { onRuntimeChange } from './runtime-state.js';
 import { createLayoutMotion } from './ui/layout-motion.js';
 import { createSessionOrbit } from './ui/session-orbit.js';
 import { approvalSnapshot } from './approval.js';
@@ -396,9 +395,11 @@ function runtimeMenu(s) {
     { label: '恢复会话', icon: MENU_ICONS.restore, ...pending, onClick: () => run('resume') }, { separator: true },
   ];
   const owner = { ...r.owner };
+  const write = runtimeSubmissionPending(target)
+    ? { disabled: true, disabledReason: '正在确认消息发送，请稍候。' } : pending;
   return [
-    { label: '重启会话', icon: MENU_ICONS.restore, ...pending, onClick: () => run('restart', owner) },
-    { label: '关闭会话', ...pending, onClick: () => run('close', owner) }, { separator: true },
+    { label: '重启会话', icon: MENU_ICONS.restore, ...write, onClick: () => run('restart', owner) },
+    { label: '关闭会话', ...write, onClick: () => run('close', owner) }, { separator: true },
   ];
 }
 

@@ -1,5 +1,6 @@
 import { appDownloadProgress, appUpdateSnapshot, isNewerAppVersion, requestAppUpdateDownload } from './app-update.js';
 import { createIcon } from './ui/icons.js';
+import { toast } from './ui/toast.js';
 
 function sidebarState(s) {
   if (!s || !['installed', 'portable'].includes(s.mode) || s.automaticUnsupportedReason === 'platform' ||
@@ -64,11 +65,18 @@ export function bindSidebarUpdate(button, {openDetails, returnFocus}) {
     if (pending) return;
     const attempt = {target:view.target, stale:false};
     pending = attempt; failedFor = null; paint();
+    function reportFailure() {
+      if (attempt.stale || current()?.target !== attempt.target) return;
+      failedFor = attempt.target;
+      toast(`v${attempt.target} 下载请求失败，可从侧栏重试。`, 'warning', {
+        action: { label: '查看详情', run: openDetails },
+      });
+    }
     try {
       const result = await requestAppUpdateDownload();
-      if (result?.ok === false && !attempt.stale) failedFor = attempt.target;
+      if (result?.ok === false && result.code !== 'cancelled') reportFailure();
     } catch {
-      if (!attempt.stale) failedFor = attempt.target;
+      reportFailure();
     } finally {
       pending = null;
       paint();
