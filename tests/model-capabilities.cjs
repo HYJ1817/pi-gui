@@ -231,6 +231,41 @@ async function runUiChecks() {
     w.onResponse({ command: 'get_state', id: st.id, success: true, data: { model: { provider: 'restart', id: 'new', input: ['text'] }, thinkingLevel: 'low' } });
     assert.equal(w.S.state.model.providerId, 'restart'); assert.equal(w.imageInputBlocked(), true); assert.equal(w.S.thinkingLevels.join(','), 'off,low');
   });
+  await check('Classic bootstrap waits for native owner binding before issuing dependent reads', () => {
+    const before = calls.length;
+    const provisional = { runtimeId: w.S.bridgeInstance, runtimeGeneration: String(w.S.bridgeRun), sessionId: null };
+    const bound = { ...provisional, sessionId: 'new-native' };
+    try {
+      w.S.legacyOwner = provisional;
+      w.boot();
+      assert.deepEqual(calls.slice(before).map(c => c.type), ['get_state']);
+      const st = calls.at(-1);
+      // app.js installs the authoritative owner before onResponse dispatch.
+      w.S.legacyOwner = bound;
+      w.onResponse({ command: 'get_state', id: st.id, success: true, legacyOwner: bound,
+        data: { sessionId: bound.sessionId, model: { provider: 'restart', id: 'new' } } });
+      assert.ok(calls.slice(before + 1).some(c => c.type === 'get_messages'));
+      assert.ok(calls.slice(before + 1).some(c => c.type === 'get_available_thinking_levels'));
+      const lv = calls.filter(c => c.type === 'get_available_thinking_levels').at(-1);
+      w.onResponse({ command: lv.type, id: lv.id, success: true, data: { levels: ['off', 'low'] } });
+    } finally { w.S.legacyOwner = null; }
+  });
+  await check('Classic bootstrap does not send dependent reads when native owner is unproved', () => {
+    const before = calls.length;
+    const provisional = { runtimeId: w.S.bridgeInstance, runtimeGeneration: String(w.S.bridgeRun), sessionId: null };
+    try {
+      w.S.legacyOwner = provisional;
+      w.boot();
+      const st = calls.at(-1);
+      assert.equal(st.type, 'get_state');
+      w.onResponse({ command: 'get_state', id: st.id, success: true,
+        legacyOwner: { ...provisional, sessionId: 'unowned' },
+        data: { sessionId: 'unowned', model: { provider: 'untrusted', id: 'never' } } });
+      assert.deepEqual(calls.slice(before).map(c => c.type), ['get_state']);
+      assert.equal(w.S.modelSwitchPending, false);
+      assert.notEqual(w.S.state.model.providerId, 'untrusted');
+    } finally { w.S.legacyOwner = null; }
+  });
   await check('session state change drops prior thinking levels immediately', () => {
     w.applyState({ model: { provider: 'restart', id: 'new' }, sessionId: 'one', thinkingLevel: 'low' });
     w.onThinkingLevels({ levels: ['off', 'low'] });

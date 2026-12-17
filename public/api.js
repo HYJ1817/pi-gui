@@ -122,7 +122,7 @@ export async function sendJSON(url, { method = 'POST', body, contentType, header
 /* ---------- pi 的 RPC 命令 ---------- */
 
 /** 把一条 RPC 命令发进后端。这是驱动 pi 的唯一出口。 */
-export async function sendCommand(cmd, { notify = true } = {}) {
+export async function sendCommand(cmd, { notify = true, backgroundRead = false } = {}) {
   const context = feedbackContext();
   const wire = Number.isInteger(S.bridgeRun) ? { ...cmd, __bridgeRun: S.bridgeRun } : cmd;
   const j = await sendJSON('/api/command', { body: wire });
@@ -132,7 +132,9 @@ export async function sendCommand(cmd, { notify = true } = {}) {
      * 与「根本没问到」—— 后者不能当作停止已经结束。 */
     return { ok: false, network: true };
   }
-  if (!j.ok && notify) toast(j.error || '命令发送失败', 'error', { context });
+  if (!j.ok && notify && !(backgroundRead && j.code === 'stale_runtime' && context !== feedbackContext())) {
+    toast(j.error || '命令发送失败', 'error', { context });
+  }
   return j;
 }
 

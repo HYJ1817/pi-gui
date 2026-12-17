@@ -719,6 +719,10 @@ const rpc = createRpcBridge({
   allowSessionRestore: () => resolveCompatibilityRpcEnv(PROJECTS_FILE, process.env, runtime.getCurrentCwd()).PI_NO_CONTINUE !== '1',
   captureProviderLaunch: scope => captureProviderLaunch(scope, piLaunch, piLaunch.cliEntry()),
   providerSessionChanged: () => providerConfigSync.observe(),
+  observeReadySession: sessionId => {
+    primaryNativeSession = sessionId;
+    primarySessionWitnessEpoch = rpc.providerSessionEpoch();
+  },
   browserLaunch: guiBrowserLaunch,
   processLaunch: managedProcesses,
   sessionChangeLaunch: sessionChanges,

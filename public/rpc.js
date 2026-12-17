@@ -45,7 +45,22 @@ export function boot() {
   activeThinkingSwitch = null;
   S.modelWriteUnconfirmed = false;
   queuedModelSwitch = null;
-  const stateId = refreshModelState({ pending: false });
+  // A ready bridge can still have a provisional Classic owner. Native get_state
+  // binds its sessionId on the server before this renderer sees the response;
+  // a sibling POST sent meanwhile can lose the exact-owner admission race.
+  const provisional = S.legacyOwner?.sessionId === null ? { ...S.legacyOwner } : null;
+  const stateId = refreshModelState({ pending: false, afterState: provisional ? evt => {
+    if (!isCurrentHistoryLoad(load)) return false;
+    const owner = evt.legacyOwner;
+    if (!evt.success || !owner?.sessionId || evt.data?.sessionId !== owner.sessionId
+      || !sameOwner({ ...provisional, sessionId: owner.sessionId }, owner)
+      || !sameOwner(owner, S.legacyOwner)) {
+      historyReadFailed(load, '会话身份尚未同步，请刷新重试。', { inlineOnly: true });
+      return false;
+    }
+    requestHistory();
+    return true;
+  } : null });
   const sequence = ++historySequence;
   const load = historyLoad = {
     stateId, messagesId: `classic-history-${pageId}-${sequence}`, treeId: `classic-tree-${pageId}-${sequence}`,
@@ -54,6 +69,11 @@ export function boot() {
   };
   load.deadline = setTimeout(() => {
     if (!isCurrentHistoryLoad(load) || load.messages) return;
+    if (provisional && !load.historyRequested) {
+      onResponse({ command: 'get_state', id: stateId, success: false });
+      if (isCurrentHistoryLoad(load)) historyReadFailed(load, '读取超时，请刷新重试。', { inlineOnly: true });
+      return;
+    }
     historyReadFailed(load, '读取超时，请刷新重试。', { inlineOnly: true });
     requestDetails();
   }, HISTORY_READ_TIMEOUT);
@@ -72,13 +92,17 @@ export function boot() {
     sendCommand({ type: 'get_tree', id: load.treeId });
     refreshModelCatalog();
   }
-  // 切换项目 / 重载配置后 pi 会恢复该目录的历史会话，用 get_messages 重建对话区
-  sendCommand({ type: 'get_messages', id: load.messagesId }, { notify: false }).then(result => {
-    if (!result?.ok) historyReadFailed(load, result?.error);
-    if (recovering) requestDetails();
-  });
-  // 工作区校验可能排队。活动会话先给事件流和停止请求留出连接。
-  if (!recovering) requestDetails();
+  function requestHistory() {
+    load.historyRequested = true;
+    // 切换项目 / 重载配置后用 get_messages 重建对话区。
+    sendCommand({ type: 'get_messages', id: load.messagesId }, { notify: false }).then(result => {
+      if (!result?.ok) historyReadFailed(load, result?.error);
+      if (recovering) requestDetails();
+    });
+    // 活动会话先给事件流和停止请求留出连接。
+    if (!recovering) requestDetails();
+  }
+  if (!provisional) requestHistory();
 }
 
 // Pi 原生回传 request id。仅在前端关联，不改变 RPC 或后端发现来源。
@@ -514,17 +538,20 @@ function pendingModel() {
   if (currentAnchor() === el.btnThink) closePop();
 }
 
-export function refreshModelState({ pending = true, completion = null } = {}) {
+export function refreshModelState({ pending = true, completion = null, afterState = null } = {}) {
   S.thinkingLevels = [];
   S.thinkingReadStatus = 'pending';
   S.modelSwitchPending = pending;
   renderModelControls();
   const generation = ++modelGeneration;
   const prefix = modelRequestPrefix + generation;
-  const refresh = modelRefresh = { generation, workspace: S.workspaceGeneration, stateId: prefix + '-state', levelsId: prefix + '-levels', completion };
+  const refresh = modelRefresh = { generation, workspace: S.workspaceGeneration, stateId: prefix + '-state', levelsId: prefix + '-levels', completion, afterState };
   refresh.bridgeRun = S.bridgeRun; refresh.bridgeInstance = S.bridgeInstance;
-  for (const [type, id] of [['get_state', refresh.stateId], ['get_available_thinking_levels', refresh.levelsId]]) {
-    sendCommand({ type, id }).then((result) => {
+  refresh.readLevels = () => read('get_available_thinking_levels', refresh.levelsId);
+  read('get_state', refresh.stateId);
+  if (!afterState) refresh.readLevels();
+  function read(type, id) {
+    sendCommand({ type, id }, { backgroundRead: true }).then((result) => {
       if (!result?.ok && (modelRefresh === refresh || historyLoad?.stateId === id)) {
         onResponse({ command: type, id, success: false });
       }
@@ -593,7 +620,17 @@ function acceptModelResponse(evt) {
     const refresh = modelRefresh;
     if (!refresh || refresh.generation !== modelGeneration || refresh.workspace !== S.workspaceGeneration
       || refresh.bridgeRun !== S.bridgeRun || refresh.bridgeInstance !== S.bridgeInstance) return true;
-    if (evt.id === refresh.stateId && evt.command === 'get_state') refresh.stateResult = evt;
+    if (evt.id === refresh.stateId && evt.command === 'get_state') {
+      if (refresh.stateResult && refresh.afterState) return true;
+      refresh.stateResult = evt;
+      if (refresh.afterState) {
+        if (refresh.afterState(evt)) refresh.readLevels();
+        else {
+          refresh.stateResult = { success: false };
+          refresh.levelsResult = { success: false };
+        }
+      }
+    }
     else if (evt.id === refresh.levelsId && evt.command === 'get_available_thinking_levels') refresh.levelsResult = evt;
     else return true;
     if (refresh.stateResult && refresh.levelsResult) {

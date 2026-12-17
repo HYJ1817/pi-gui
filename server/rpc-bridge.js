@@ -109,6 +109,7 @@ export function createRpcBridge({
   compat = null,
   captureProviderLaunch = null,
   providerSessionChanged = null,
+  observeReadySession = null,
   spawnProcess = spawn,
   /* 进程树终止原语（**注入**，见文件头的说明）。Windows 上 `child.kill()`
    * 只杀得掉外层 cmd/npm 包装，pi 本体（以及它拉起的 shell 工具）会活下来，
@@ -661,6 +662,12 @@ export function createRpcBridge({
         const completedCommand = msg?.type === 'response' ? commandResponse(msg) : null;
         if (msg?.type === 'response' && msg.id === readinessId && msg.command === 'get_state' && msg.success === true && !maintenance) {
           readinessId = null;
+          // This private, matched native get_state is already the readiness
+          // proof. Bind its session before ready triggers owner's first reads.
+          const sessionId = msg.data?.sessionId;
+          if (typeof sessionId === 'string' && /^[\w-]{1,128}$/.test(sessionId)) {
+            observeReadySession?.(sessionId);
+          }
           safeLog('bridge.ready', { bridgeRun: run, durationMs: Date.now() - startedAt });
           publish({ type: 'bridge_status', state: 'ready', pid: child.pid ?? null, cwd, bridgeRun: run });
         }
