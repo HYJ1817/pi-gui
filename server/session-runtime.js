@@ -359,6 +359,7 @@ export function projectRuntimeEvent(event, activity = null) {
       : '';
     const out = { type: event.type, id: event.id, method: event.method, bridgeRun: event.bridgeRun,
       title: text(event.title, 200), message: text(event.message, 600, true) };
+    if (validWireId(event.generationRequestId)) out.generationRequestId = event.generationRequestId;
     if (event.method === 'select' && Array.isArray(event.options)) {
       // `response.value` is compared with the original option by Pi 1.10.
       // Keep the existing bounded Runtime window, but retain each exact value

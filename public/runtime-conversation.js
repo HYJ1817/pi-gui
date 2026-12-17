@@ -598,15 +598,24 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (run?.id && !run.started && run.id !== id) return;
       reviewRuns.set(record, { owner: record.owner, id, started: true });
       markPendingRun(record, '', id);
-    } else if (event.type === 'extension_ui_request' && !run?.id && !sending?.promptId) {
-      // A legacy approval may leave a generic warning, not a new tagged run.
-      markPendingRun(record);
+    } else if (event.type === 'extension_ui_request' && typeof event.id === 'string' && event.id
+      && ['select', 'confirm', 'input', 'editor'].includes(event.method)) {
+      // The host has already witnessed the exact start, even if this renderer
+      // missed it. Attach to the existing tagged row, not an immortal generic
+      // writer marker. An unattributed approval is still safe to review.
+      if (event.generationRequestId) markPendingRun(record, '', event.generationRequestId, { approval: true });
+      else if (!run?.id && !sending?.promptId) markPendingRun(record);
     } else if (event.type === 'agent_settled') {
       // Steering and abort can revoke generation attribution. Even a known
       // start cannot prove an anonymous terminal; keep its read-only copy.
       const id = terminalPromptId(event);
       if (!id) return;
       settlePendingRun(record, id);
+      // A terminal boundary retires the ordinary prompt copy as before. An
+      // approval can have side effects, so retire its separate uncertainty only
+      // on a positively identified, successful terminal for that same turn.
+      if (event.generationResult?.requestId === id && event.generationResult.outcome === 'success'
+        && event.aborted !== true) settlePendingRun(record, id, { approval: true });
       if (run?.id === id) reviewRuns.delete(record);
       if (sending?.current() && sending.promptId === id) sending.settled = true;
     }

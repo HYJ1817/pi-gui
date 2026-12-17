@@ -11,8 +11,10 @@ async function main() {
   const sessionFile = path.join(os.tmpdir(), privateLabel, 'bridge-session.jsonl');
   let cwd = 'fixture-workspace', shutdown = false, child, dependencies = false, launches = 0;
   const events = [], nativeArgs = [];
+  let establishedNative = null, nativeAtReady = null;
   const rpc = createRpcBridge({ runtime: { getCurrentCwd: () => cwd, isShuttingDown: () => shutdown },
-    publish: e => events.push(e), piBin: 'fixture-pi', isWin: false, hasRuntimeDependencies: () => dependencies,
+    observeReadySession: id => { establishedNative = id; },
+    publish: e => { if (e.state === 'ready') nativeAtReady = establishedNative; events.push(e); }, piBin: 'fixture-pi', isWin: false, hasRuntimeDependencies: () => dependencies,
     spawnProcess: (_file, args) => {
       launches++;
       nativeArgs.push(args);
@@ -39,11 +41,17 @@ async function main() {
   check(launches === 1, 'environment completion and concurrent activation start one Pi');
   check(rpc.getState().bridgeState === 'starting', 'authoritative starting snapshot');
   child.emit('spawn');
+  const firstReadyId = child.command.id;
   check(rpc.getState().bridgeState === 'starting', 'shell spawn and PID do not prove Pi ready');
+  child.stdout.emit('data', JSON.stringify({ type: 'response', id: child.command.id - 1, command: 'get_state', success: true, data: { sessionId: 'foreign' } }) + '\n');
+  check(rpc.getState().bridgeState === 'starting' && establishedNative === null, 'nonmatching response cannot establish ready owner');
+  events.length = 0; // The separately published unrelated response is not the private handshake.
+
   child.stdout.emit('data', JSON.stringify({ type: 'response', id: child.command.id, command: 'get_state', success: true, data: { sessionId: 'fixture' } }) + '\n');
   await new Promise(r => setImmediate(r));
   check(rpc.getState().bridgeState === 'ready', 'private RPC handshake proves ready');
-  check(!events.some(e => e.type === 'response'), 'internal handshake never enters Renderer stream');
+  check(nativeAtReady === 'fixture', 'private handshake binds native owner before publishing ready');
+  check(!events.some(e => e.type === 'response' || e.sessionId), 'internal handshake never enters Renderer stream');
   // Exercise the production SSE wiring. The HTTP status snapshot can contain
   // extra fields, and is not fetched again for every reconnect.
   const { createPiActivity } = await import('../server/pi-activity.js');
@@ -79,6 +87,15 @@ async function main() {
   check(rpc.getState().piRunning && rpc.getState().bridgeState === 'restarting', 'child presence during restart does not mean ready');
   shutdown = true; child.emit('exit', 0, null);
   check(rpc.getState().bridgeState === 'exited', 'exited snapshot survives refresh');
+  child.stdout.emit('data', JSON.stringify({ type: 'response', id: firstReadyId, command: 'get_state', success: true, data: { sessionId: 'stale-run' } }) + '\n');
+  check(establishedNative === 'fixture' && rpc.getState().bridgeState === 'exited', 'retired child cannot rebind readiness owner');
+  shutdown = false;
+  await rpc.start();
+  child.emit('spawn');
+  child.stdout.emit('data', JSON.stringify({ type: 'response', id: child.command.id, command: 'get_state', success: true, data: {} }) + '\n');
+  check(rpc.getState().bridgeState === 'ready' && establishedNative === 'fixture', 'missing native ID preserves readiness without creating owner evidence');
+  shutdown = true; child.emit('exit', 0, null);
+
   cwd = ''; shutdown = false; rpc.start();
   check(rpc.getState().bridgeState === 'no-project' && !rpc.getState().hasProject, 'no-project snapshot');
   const broken = createRpcBridge({ runtime: { getCurrentCwd: () => 'fixture', isShuttingDown: () => false }, publish() {}, piBin: 'fixture', isWin: false,
