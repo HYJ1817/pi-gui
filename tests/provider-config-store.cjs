@@ -8,7 +8,7 @@ const { pathToFileURL } = require('node:url');
 const { test } = require('node:test');
 
 const entry = pathToFileURL(path.resolve(__dirname, '../server/provider-config-store.js')).href;
-async function fixture(t, { fault, io, nativeStorage = false, ...storeOptions } = {}) {
+async function fixture(t, { fault, io, nativeStorage = false, isolateSharedAncestorTimes = false, ...storeOptions } = {}) {
   // A hosted runner's general TEMP may inherit unrelated deletion rights.
   // The real ACL cases need a disposable directory inside the runner's
   // profile itself, not a looser policy or changes to shared ancestors.
@@ -32,9 +32,38 @@ async function fixture(t, { fault, io, nativeStorage = false, ...storeOptions } 
     assert.equal(acl.status, 0, 'fixture-only private directory DACL must be installed');
   }
   fs.mkdirSync(path.dirname(options.metadataPath));
+  if (isolateSharedAncestorTimes) {
+    assert.ok(!nativeStorage && typeof storeOptions.runStorageScript === 'function');
+    io = stableAmbientDirectoryTimes(io ?? fs, root);
+  }
   const { createProviderConfigStore } = await import(entry);
   return { ...options, options, store: createProviderConfigStore({ ...options, fault, io, ...storeOptions }), open: () => createProviderConfigStore(options) };
 }
+// The ACL probe is mocked in these tests. Keep the real identity, mode, errors,
+// and all fixture stats; only stabilize timestamps above the private fixture root.
+function stableAmbientDirectoryTimes(io, root) {
+  const shared = new Set();
+  for (let p = path.dirname(root); ; p = path.dirname(p)) {
+    shared.add(p);
+    if (p === path.dirname(p)) break;
+  }
+  const times = new Map();
+  return { ...io, lstatSync(file, options) {
+    const stat = io.lstatSync(file, options);
+    if (!options?.bigint || !shared.has(file) || !stat.isDirectory() || stat.isSymbolicLink()) return stat;
+    const identity = String(stat.dev) + ':' + stat.ino + ':' + stat.birthtimeNs;
+    if (times.get(file)?.identity !== identity) {
+      times.set(file, { identity, mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs });
+    }
+    const { mtimeNs, ctimeNs } = times.get(file);
+    return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { mtimeNs, ctimeNs });
+  } };
+}
+
+function readQualificationFixture(t, options) {
+  return fixture(t, { ...options, isolateSharedAncestorTimes: true });
+}
+
 async function write(store, fields = {}) {
   return (await store.transact({ ...fields, apply({ config, metadata }) {
     config.providers.fixture = { baseUrl: 'https://fixture.invalid/v1', models: [{ id: 'fixture' }] };
@@ -125,7 +154,7 @@ test('the auth storage qualifier rejects wrong authorities and hard-linked files
 test('read qualification coalesces unchanged ACL work, expires, and never substitutes for fresh write checks', { skip: process.platform !== 'win32' }, async t => {
   let calls = 0, clock = 100;
   const gate = Promise.withResolvers();
-  const f = await fixture(t, { now: () => clock, runStorageScript: async () => {
+  const f = await readQualificationFixture(t, { now: () => clock, runStorageScript: async () => {
     calls++;
     if (calls === 1) await gate.promise;
     return { ok: true };
@@ -161,7 +190,7 @@ test('read qualification coalesces unchanged ACL work, expires, and never substi
 test('read qualification rejects changed in-flight witnesses and retries negative results', { skip: process.platform !== 'win32' }, async t => {
   let calls = 0, allowed = true;
   const gate = Promise.withResolvers();
-  const f = await fixture(t, { runStorageScript: async () => {
+  const f = await readQualificationFixture(t, { runStorageScript: async () => {
     calls++;
     if (calls === 1) await gate.promise;
     return { ok: allowed };
@@ -182,7 +211,7 @@ test('read qualification rejects changed in-flight witnesses and retries negativ
 test('read qualification accepts a safely preparable missing auth file without granting write authority', { skip: process.platform !== 'win32' }, async t => {
   let allowed = true;
   const calls = [];
-  const f = await fixture(t, { runStorageScript: async (_script, input) => {
+  const f = await readQualificationFixture(t, { runStorageScript: async (_script, input) => {
     calls.push(input);
     return { ok: allowed };
   } });
@@ -211,7 +240,7 @@ test('read qualification accepts a safely preparable missing auth file without g
 test('read qualification rejects an auth file created during its missing-file ACL probe', { skip: process.platform !== 'win32' }, async t => {
   const entered = Promise.withResolvers(), gate = Promise.withResolvers();
   let calls = 0;
-  const f = await fixture(t, { runStorageScript: async () => {
+  const f = await readQualificationFixture(t, { runStorageScript: async () => {
     if (++calls === 1) { entered.resolve(); await gate.promise; }
     return { ok: true };
   } });
@@ -225,6 +254,39 @@ test('read qualification rejects an auth file created during its missing-file AC
   assert.equal(await pending, false);
   assert.equal(await f.store.qualifyCredentialStorage({ authPath }), true);
   assert.equal(calls, 2, 'a stale missing-file result must not be cached');
+});
+
+test('read qualification fixture separates shared ancestor clock noise from real fixture changes', { skip: process.platform !== 'win32' }, async t => {
+  let tick = 0n, calls = 0;
+  const sharedTemp = path.normalize(os.tmpdir());
+  // Replay runner noise without modifying shared TEMP.
+  const io = { ...fs, lstatSync(file, options) {
+    const stat = fs.lstatSync(file, options);
+    if (options?.bigint && file === sharedTemp) {
+      stat.mtimeNs += tick;
+      stat.ctimeNs += tick;
+    }
+    return stat;
+  } };
+  let ownAncestor, changeOwned = false;
+  const f = await readQualificationFixture(t, { io, runStorageScript: async () => {
+    calls++;
+    tick++;
+    if (changeOwned) fs.utimesSync(ownAncestor, new Date('2020-01-01'), new Date('2020-01-01'));
+    return { ok: true };
+  } });
+  const authPath = path.join(path.dirname(f.modelsJson), 'auth.json');
+  ownAncestor = path.dirname(path.dirname(authPath));
+  assert.equal(await f.store.qualifyCredentialStorage({ authPath }), true, 'shared timestamp changes cannot race this mocked check');
+  tick++;
+  assert.equal(await f.store.qualifyCredentialStorage({ authPath }), true);
+  assert.equal(calls, 1, 'the original cache assertion still applies');
+  fs.writeFileSync(authPath, '{}\n');
+  changeOwned = true;
+  assert.equal(await f.store.qualifyCredentialStorage({ authPath }), false, 'a real fixture ancestor change still fails closed');
+  changeOwned = false;
+  assert.equal(await f.store.qualifyCredentialStorage({ authPath }), true);
+  assert.equal(calls, 3);
 });
 
 test('credential dispatch and finish each verify the current journal once and freshly protect their replacement', { skip: process.platform !== 'win32' }, async t => {
