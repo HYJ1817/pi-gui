@@ -190,6 +190,16 @@ function frameBootstrap(configuration, installRuntime, installMeasurement, insta
     + 'html{overflow:auto;overscroll-behavior:auto}*,*::before,*::after{box-sizing:inherit}'
     + 'body{display:flow-root;overflow-wrap:anywhere}pre,code{font-family:var(--font-mono)}'
     + 'img,svg,canvas{max-width:100%}:focus-visible{outline:2px solid var(--ring);outline-offset:2px}'
+    // The sandboxed document cannot inherit styles.css. Match the host's
+    // scrollbar defaults without imposing overflow or overriding author CSS.
+    + '@media (forced-colors:none){'
+    + '::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-track{background:transparent}'
+    + '::-webkit-scrollbar-thumb{background-color:var(--ui-scrollbar,GrayText);border:2px solid transparent;'
+    + 'background-clip:padding-box;border-radius:6px}'
+    + '::-webkit-scrollbar-thumb:hover{background-color:var(--ui-scrollbar-hover,var(--ui-scrollbar,GrayText))}'
+    + '::-webkit-scrollbar-thumb:active{background-color:var(--ui-scrollbar-active,var(--ui-scrollbar,GrayText))}'
+    + '::-webkit-scrollbar-corner{background:transparent}::-webkit-scrollbar-button{display:none}'
+    + '@supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:var(--ui-scrollbar,GrayText) transparent}}}'
     + 'html[data-pi-artifact-paused] *,html[data-pi-artifact-paused] *::before,html[data-pi-artifact-paused] *::after'
     + '{animation-play-state:paused!important;transition:none!important}</style></head><body>'
     + html + '</body></html>');

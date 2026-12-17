@@ -18,6 +18,8 @@ export const HTML_ARTIFACT_THEME_TOKENS = Object.freeze({
   info: '--ds-info', 'info-surface': '--ds-info-surface', 'info-foreground': '--ds-text-primary',
   'code-background': '--ui-code-surface', 'code-foreground': '--ds-text-primary',
   radius: '--radius-md', 'font-sans': '--font-sans', 'font-mono': '--font-mono',
+  'ui-scrollbar': '--ui-scrollbar', 'ui-scrollbar-hover': '--ui-scrollbar-hover',
+  'ui-scrollbar-active': '--ui-scrollbar-active',
   'chart-1': '--ds-info', 'chart-2': '--ds-success', 'chart-3': '--ds-warning',
   'chart-4': '--ds-error', 'chart-5': '--ds-accent', 'chart-6': '--ds-text-secondary',
 });

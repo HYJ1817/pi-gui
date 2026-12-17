@@ -223,6 +223,21 @@ test('serialized production bootstrap applies the first theme before parsing con
   assert.match(s.d.querySelector('style').textContent, /overflow:auto;overscroll-behavior:auto/);
 });
 
+test('artifact scrollbars use the app tokens before first paint and after a theme change', async t => {
+  const s = await bootstrap(t, '<div style="overflow:auto"><table style="min-width:900px"></table></div>', {
+    theme: { colorScheme: 'dark', values: { 'ui-scrollbar': '#55534e' } },
+  });
+  const thumb = () => s.d.documentElement.style.getPropertyValue('--ui-scrollbar');
+  assert.equal(thumb(), '#55534e');
+  const css = s.d.querySelector('style').textContent;
+  assert.match(css, /::-webkit-scrollbar\{width:10px;height:10px\}/);
+  assert.match(css, /::-webkit-scrollbar-button\{display:none\}/);
+  assert.doesNotMatch(css, /scrollbar-width:none/);
+  s.send({ type: 'theme', theme: { colorScheme: 'light', values: { 'ui-scrollbar': '#b4b1a9' } } });
+  assert.equal(thumb(), '#b4b1a9');
+  assert.equal(s.d.querySelector('div').style.overflow, 'auto');
+});
+
 test('theme and visibility messages keep the same document, input and timer state and reject stale envelopes', async t => {
   const s = await bootstrap(t, '<input value="original"><script>window.ticks=0;setInterval(()=>window.ticks++,32)</script>');
   const input = s.d.querySelector('input'); input.value = 'chosen'; s.time.advance(32);
