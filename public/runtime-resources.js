@@ -102,9 +102,40 @@ export async function stopRuntimeCompaction(record) {
   }
 }
 
-export function createResourceLauncher({ read, send, seed = () => {} }) {
+// A registration receipt proves one row, never the backend epoch or resource
+// counts. Existing rows may have acquired a newer owner while HTTP was pending.
+export function readOnlyOpenIdentity(store, transport, payload, receipt, captured, seed) {
+  const backendInstance = store.backendInstance(), backendEpoch = store.backendEpoch();
+  if (!payload) return { backendInstance, backendEpoch, transportEpoch: transport.epoch,
+    usable: Boolean(backendInstance && transport.online && !transport.recovering) };
+  const { args } = payload;
+  const item = receipt?.item, workspace = item?.workspace;
+  if (!captured?.usable || !transport.online || transport.recovering
+    || transport.epoch !== captured.transportEpoch || backendEpoch !== captured.backendEpoch
+    || backendInstance !== captured.backendInstance || receipt?.backendInstance !== backendInstance
+    || payload.action !== 'open-session' || args?.readOnly !== true || receipt.ok !== true
+    || !receipt.conversationId || item?.conversationId !== receipt.conversationId
+    || item.kind !== 'project' || !workspace?.projectId || !workspace.workspaceId || workspace.workspaceEpoch == null
+    || workspace.cwd !== args.project || item.nativeSessionId !== (args.session ?? null)
+    || (!args.session && (item.provisional !== true || (args.reuseDraft === true && item.projectDraft !== true)))) return false;
+  const existing = store.get(item.conversationId);
+  if (existing) {
+    return existing.item.kind === 'project' && existing.item.nativeSessionId === item.nativeSessionId
+      && ['projectId', 'repoId', 'workspaceId', 'workspaceEpoch', 'cwd'].every(key => existing.item.workspace?.[key] === workspace[key]);
+  }
+  if (receipt.owner !== null || item.owner !== null || item.lifecycle !== 'dormant'
+    || item.activity !== 'idle' || item.error !== null) return false;
+  return seed({ backendInstance, items: [item] }) === true;
+}
+
+export function createResourceLauncher({ read, send, seed = () => {}, capture, accept, refresh }) {
   return async (payload, options) => {
+    const captured = capture?.();
     const result = await send(payload, options);
+    if (!options?.signal?.aborted && accept?.(payload, result, captured)) {
+      void refresh().catch(() => {});
+      return result;
+    }
     // Readback updates counts and owners, never authorizes or repeats a launch.
     // A failed readback must not hide the actual operation result.
     try {
@@ -162,4 +193,7 @@ onRuntimeLifecycle(() => {
 
 export const launchRuntimeSession = createResourceLauncher({
   read: fetchRuntimeSessions, send: runtimeSessionAction, seed: seedRuntimeSnapshot,
+  capture: () => readOnlyOpenIdentity(runtimeStore, getRuntimeTransport()),
+  accept: (payload, receipt, captured) => readOnlyOpenIdentity(runtimeStore, getRuntimeTransport(), payload, receipt, captured, seedRuntimeSnapshot),
+  refresh: () => refreshRuntimeResources({ afterMutation: true }),
 });

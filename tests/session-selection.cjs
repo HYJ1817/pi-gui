@@ -181,3 +181,56 @@ test('an expired provisional selection restores only its registered project draf
   assert.equal(storage.getItem('pi-gui.selected-conversation.v1'), 'durable');
   assert.equal(rememberedProjectDraft({ getItem() { throw Error(); } }, [b]), null);
 });
+
+test('read-only registration opens the history before the aggregate refresh finishes', async () => {
+  const { createSessionSelection } = await load();
+  global.document = { getElementById: () => null, documentElement: {}, querySelectorAll: () => [], addEventListener() {} };
+  const { createResourceLauncher, readOnlyOpenIdentity } = await import('../public/runtime-resources.js');
+  const { createRuntimeStore } = await import('../public/runtime-store.js');
+  const store = createRuntimeStore(), refresh = deferred();
+  const backend = 'backend-a';
+  const item = { conversationId: 'new-row', kind: 'project', nativeSessionId: 'old-b',
+    workspace: { cwd: 'B', projectId: 'b', workspaceId: 'project:b', workspaceEpoch: 1 },
+    owner: null, lifecycle: 'dormant', activity: 'idle', error: null };
+  store.seed({ backendInstance: backend, items: [], liveCount: 2, totalCount: 3 });
+  const transport = { online: true, recovering: false, epoch: 1 };
+  let background = 0;
+  const launch = createResourceLauncher({
+    read: () => refresh.promise,
+    send: async () => ({ ok: true, conversationId: item.conversationId, backendInstance: backend, owner: null, item }),
+    seed: store.seed,
+    capture: () => readOnlyOpenIdentity(store, transport),
+    accept: (payload, result, identity) => readOnlyOpenIdentity(store, transport, payload, result, identity, store.seed),
+    refresh: () => { background++; return refresh.promise; },
+  });
+  const shown = [];
+  const controller = createSessionSelection({ lookup: store.get,
+    register: args => launch({ action: 'open-session', args }), present: value => shown.push(value) });
+  const opening = controller.open({ path: 'B' }, { id: 'old-b' }, 4);
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(shown, [{ id: 'new-row', userIndex: 4 }]);
+    assert.equal(background, 1);
+    assert.equal(store.resources().totalCount, 3);
+  } finally { refresh.resolve({ ok: false }); await opening; }
+
+  const payload = { action: 'open-session', args: { project: 'B', session: 'old-b', readOnly: true } };
+  const receipt = { ok: true, conversationId: 'new-row', backendInstance: backend, owner: null, item };
+  const captured = readOnlyOpenIdentity(store, transport);
+  const seed = () => { throw Error('a visible row must not be overwritten by a receipt'); };
+  assert.equal(readOnlyOpenIdentity(store, transport, payload, receipt, captured, seed), true);
+  for (const [t, p, r] of [
+    [{ ...transport, epoch: 3 }, payload, receipt],
+    [{ ...transport, online: false }, payload, receipt],
+    [{ ...transport, recovering: true }, payload, receipt],
+    [transport, payload, { ...receipt, backendInstance: 'older' }],
+    [transport, payload, { ...receipt, conversationId: 'another-row' }],
+    [transport, { ...payload, args: { ...payload.args, session: 'another-native' } }, receipt],
+    [transport, { ...payload, args: { ...payload.args, project: 'A' } }, receipt],
+  ]) assert.equal(readOnlyOpenIdentity(store, t, p, r, captured, seed), false);
+  const unobserved = { ...receipt, conversationId: 'another-row', item: { ...item, conversationId: 'another-row' } };
+  assert.equal(readOnlyOpenIdentity(store, transport, payload,
+    { ...unobserved, item: { ...unobserved.item, owner: { runtimeId: 'live' }, lifecycle: 'ready' } }, captured, seed), false);
+  store.seed({ backendInstance: 'backend-b', items: [] });
+  assert.equal(readOnlyOpenIdentity(store, transport, payload, receipt, captured, seed), false);
+});
