@@ -568,6 +568,11 @@ async function main() {
       frontend.S.hasProject = true;
       frontend.S.switching = false;
       frontend.S.bridgeState = 'ready';
+      frontend.S.transportOnline = true;
+      frontend.S.transportRecovering = false;
+      frontend.S.openingRuntimeChat = false;
+      frontend.S.fallbackActive = false;
+      frontend.S.modelSwitchPending = false;
       frontend.S.submitting = false;
       frontend.S.attachments = [];
       frontend.el.input.value = '准备发送';
@@ -695,6 +700,33 @@ async function main() {
         /* 没有归属、也没有 errorMessage 时，旧行为不变。 */
         const plain = render({ role: 'assistant', content: [], stopReason: 'aborted' });
         assert.equal(plain.querySelector('.msg-note')?.textContent, '已中断');
+      });
+
+      await check('17. 运行中追加会说明排队语义，Stop/Esc 清空全部排队消息且标题同步', async () => {
+        ready(true); reply = { ok: true };
+        frontend.el.input.value = '追加方向';
+        await frontend.submit();
+        assert.equal(sentOf('steer').length, 1);
+        assert.equal(frontend.el.toasts.querySelectorAll('.ui4-feedback-toast').length, 1);
+        assert.match(frontend.el.toasts.textContent, /停止或 Esc 会清空全部排队消息/);
+        assert.match(frontend.el.btnStop.title, /清空全部排队消息/);
+        assert.match(frontend.el.btnStop.getAttribute('aria-label'), /清空全部排队消息/);
+      });
+
+      await check('18. 追加成功应答迟到到切走会话后，不在新会话提示旧排队状态', async () => {
+        const pending = deferred();
+        ready(true);
+        frontend.S.state = { sessionId: 'A' };
+        reply = pending.promise;
+        frontend.el.input.value = '旧会话追加方向';
+        const sending = frontend.submit();
+        await waitFor('steer 请求发出', () => sentOf('steer').length === 1);
+        frontend.S.state = { sessionId: 'B' };
+        pending.resolve({ ok: true });
+        await sending;
+        assert.equal(sentOf('steer').length, 1);
+        assert.equal(frontend.el.toasts.querySelectorAll('.ui4-feedback-toast').length, 0,
+          '旧会话的迟到成功通知不得冒充当前会话反馈');
       });
     } finally { w.close(); }
   } finally {

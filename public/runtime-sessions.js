@@ -371,12 +371,16 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
         if (a.message) row.append(node('p', '', a.message));
         row._runtimeApproval = a;
         row._runtimeOwner = approvalOwner;
+        row.append(node('p', 'rtc-approval-note', uiText(
+          '一次性决定；取消会拒绝本次请求。',
+          'One-time decision. Cancel rejects this request.',
+        )));
         const respond = response => {
           if (!same(store.get(approvalConversation)?.owner, approvalOwner)) return;
           row.querySelectorAll('button,textarea').forEach(control => { control.disabled = true; });
           return respondToRuntimeApproval(approvalOwner, a, () => action({ action: 'command', owner: approvalOwner, command: approvalResponseCommand(a, response) }));
         };
-        if (a.method === 'confirm') { const yes=button(uiText('确认', 'Confirm'), () => respond({ confirmed: true })); yes.classList.add('primary'); row.append(yes, button(uiText('拒绝', 'Reject'), () => respond({ confirmed: false }))); }
+        if (a.method === 'confirm') { const yes=button(uiText('允许一次', 'Allow once'), () => respond({ confirmed: true })); yes.classList.add('primary'); row.append(yes, button(uiText('拒绝', 'Reject'), () => respond({ confirmed: false }))); }
         else if (a.method === 'select') for (const [index, value] of a.options.entries()) row.append(button(a.optionLabels?.[index] || value, () => respond({ value })));
         else {
           const value = node('textarea'); value.setAttribute('aria-label', a.title || uiText('审批输入', 'Approval input'));

@@ -14,6 +14,16 @@ import { onUiLanguageChange, uiText } from './ui-language.js';
 
 let modelControlsHook = null;
 
+function stopControlTitle() {
+  if (S.stopping) {
+    return uiText('等待 Pi 确认停止；会清空全部排队消息', 'Waiting for Pi to confirm Stop; all queued messages will be cleared');
+  }
+  if (S.streaming || S.fallbackActive) {
+    return uiText('停止当前运行并清空全部排队消息（Esc）', 'Stop the current run and clear all queued messages (Esc)');
+  }
+  return uiText('停止', 'Stop');
+}
+
 /** 装配层注册：模型/档位的权威状态刷新后，若统一菜单开着就用新状态重绘。 */
 export function setModelControlsHook(fn) {
   modelControlsHook = typeof fn === 'function' ? fn : null;
@@ -67,8 +77,8 @@ export function renderModelControls() {
     ? uiText('添加文件：当前模型不支持图片，普通文件仍可用', 'Add files: this model does not support images, but ordinary files are available')
     : uiText('添加文件：图片 / PDF / Word / 文本', 'Add files: images / PDF / Word / text');
   el.btnAttach.setAttribute('aria-label', el.btnAttach.title);
-  el.btnStop.title = uiText('停止', 'Stop');
-  el.btnStop.setAttribute('aria-label', uiText('停止', 'Stop'));
+  el.btnStop.title = stopControlTitle();
+  el.btnStop.setAttribute('aria-label', el.btnStop.title);
   const stopLabel = el.btnStop.querySelector('span');
   if (stopLabel) stopLabel.textContent = uiText('停止', 'Stop');
   el.btnSend.title = uiText('发送', 'Send');
@@ -167,8 +177,8 @@ export function playSendFlight(button = el.btnSend) {
 }
 
 export function updateSendState() {
-  el.btnStop.title = uiText('停止', 'Stop');
-  el.btnStop.setAttribute('aria-label', uiText('停止', 'Stop'));
+  el.btnStop.title = stopControlTitle();
+  el.btnStop.setAttribute('aria-label', el.btnStop.title);
   const stopLabel = el.btnStop.querySelector('span');
   if (stopLabel) stopLabel.textContent = uiText('停止', 'Stop');
   el.btnSend.title = uiText('发送', 'Send');

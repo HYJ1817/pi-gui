@@ -9,6 +9,7 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
 let pass = 0;
 let fail = 0;
@@ -360,6 +361,43 @@ export class ModelRuntime {
         check('5g. 历史标题行为不受预测认证代次约束', () => title.ok === true);
       } finally {
         sdk.dispose();
+      }
+
+      /* 打包后 esbuild 会把模块级 `fs` 改名为 `import_node_fs*.default`。
+       * Worker 源码若直接从 toString() 注入含该绑定的函数，源码模式仍通过，
+       * 打包模式却会在读取指纹时抛错并退化成 model_unavailable。 */
+      const bundledEntry = path.join(root, 'session-title-sdk-bundle-entry.mjs');
+      const bundledOutput = path.join(root, 'session-title-sdk-bundle.cjs');
+      fs.writeFileSync(bundledEntry, `
+export { createSessionTitleSdk, credentialFileStamp }
+  from ${JSON.stringify(path.resolve('server/session-title-sdk.js').replaceAll('\\', '/'))};
+`, 'utf8');
+      const esbuild = await import('esbuild');
+      const built = await esbuild.build({
+        entryPoints: [bundledEntry],
+        bundle: true,
+        platform: 'node',
+        format: 'cjs',
+        write: false,
+      });
+      fs.writeFileSync(bundledOutput, built.outputFiles[0].contents);
+      const imported = await import(pathToFileURL(bundledOutput).href);
+      const bundled = imported.default?.createSessionTitleSdk ? imported.default : imported;
+      const bundledSdk = bundled.createSessionTitleSdk({
+        resolvePackageDir: () => realDir,
+        authPath,
+        modelsPath,
+        env: { PATH: process.env.PATH },
+      });
+      try {
+        const route = { api: 'anthropic-messages', baseUrl: 'https://example.invalid' };
+        const profileStamp = bundled.credentialFileStamp(authPath, modelsPath);
+        const result = await bundledSdk.generate({ ...generateArgs, modelRoute: route, profileStamp });
+        check('5h. esbuild 打包后的真实 Worker 保留凭据指纹与模型路由', () =>
+          typeof profileStamp === 'string' && profileStamp.length > 0
+          && result.ok === true && result.text === '真实 Worker 标题' && result.stopReason === 'end');
+      } finally {
+        bundledSdk.dispose();
       }
     }
 

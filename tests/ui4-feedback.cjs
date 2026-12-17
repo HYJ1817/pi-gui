@@ -159,6 +159,14 @@ async function unit() {
     assert.equal(nodes().length, 1);
   });
 
+  await check('an application notification has no previous-conversation label', () => {
+    clear();
+    const node = w.toast('会话状态文件不可用。', 'error', { scope: 'application' });
+    assert.equal(node.querySelector('.ui4-feedback-context'), null);
+    d.dispatchEvent(new w.Event('pi-gui:workspace-generation'));
+    assert.equal(node.querySelector('.ui4-feedback-context'), null);
+  });
+
   await check('long Chinese and long English text stay complete and wrapped', () => {
     clear();
     const chinese = '这是一条很长的中文通知。'.repeat(60);

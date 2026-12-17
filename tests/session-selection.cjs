@@ -77,6 +77,43 @@ test('new chat coalesces draft registration and focuses an existing project draf
   assert.deepEqual(visible, Array.from({ length: 2 }, () => ({ id: 'draft-a', userIndex: null, focusComposer: true })));
 });
 
+test('new chat while viewing an unsent project draft opens a second distinct draft', async () => {
+  const { createSessionSelection } = await load();
+  const items = new Map(), opened = [];
+  const controller = createSessionSelection({
+    lookup: id => items.get(id),
+    requestId: () => 'draft-' + (opened.length + 1),
+    register: async args => {
+      opened.push(args);
+      const conversationId = args.freshDraft ? args.requestId : 'draft-1';
+      items.set(conversationId, { item: { projectDraft: true, workspace: { cwd: args.project } } });
+      return { ok: true, conversationId };
+    },
+    present() {},
+  });
+  await controller.openDraft({ path: 'A' });
+  assert.equal(controller.selected, 'draft-1');
+  await controller.openDraft({ path: 'A' });
+  assert.equal(controller.selected, 'draft-2');
+  assert.deepEqual(opened[1], { project: 'A', requestId: 'draft-2', readOnly: true, freshDraft: true });
+  assert.equal(controller.select('draft-1'), true);
+});
+
+test('another window discarding the selected draft cannot cancel a newer selection', async () => {
+  const { createSessionSelection } = await load();
+  const result = deferred();
+  const controller = createSessionSelection({
+    lookup: () => ({ item: {} }), requestId: () => 'new-draft',
+    register: () => result.promise, present() {},
+  });
+  controller.select('old-draft');
+  const opening = controller.openDraft({ path: 'A' });
+  assert.equal(controller.forget('old-draft'), true);
+  result.resolve({ ok: true, conversationId: 'new-draft' });
+  assert.equal(await opening, true);
+  assert.equal(controller.selected, 'new-draft');
+});
+
 test('resource focus coalesces navigation and only blurs the last attempted owner', async () => {
   const { createSessionFocus } = await load();
   const a = { conversationId: 'a', runtimeGeneration: '1' }, b = { conversationId: 'b', runtimeGeneration: '2' };

@@ -159,6 +159,23 @@ test('composer is opt-in and only accepts a current empty-draft offer; no typing
     finish({ok:true,suggestion:'result under blocked input'}); await wait(10);
     assert.equal(requests,8); assert.equal(suggestion.button.hidden,true);
 
+    const firstSend = { promptId: settled.event.generationResult.requestId };
+    scopes.pendingSubmission = firstSend;
+    input.value = 'first message awaiting its receipt';
+    input.readOnly = true;
+    suggestion.listen({...settled,eventSequence:12});
+    input.value = '';
+    scopes.pendingSubmission = null;
+    suggestion.confirm(firstSend,true);
+    await wait(10);
+    assert.equal(requests,8,'the first-send journal still holds the input');
+    input.readOnly = false;
+    suggestion.refresh();
+    await wait(10);
+    assert.equal(requests,9,'the confirmed first turn gets one request when the composer is ready');
+    finish({ok:true,suggestion:'Use the confirmed result.'}); await wait(10);
+    assert.equal(suggestion.button.hidden,false);
+
   } finally { mutations.disconnect(); suggestion.dispose(); resetPromptSuggestionSettings(); dom.window.close(); Object.assign(global,original); }
 });
 

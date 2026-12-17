@@ -953,7 +953,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   function reconcileTextDraftKey(target, view) {
     const record = store.get(target), latest = captureRuntimeTextDraft(record, store.backendEpoch());
     const previous = view.textDraftScope, nextKey = latest?.key || null;
+    if (previous?.key && store.isDiscardedDraft(target)) {
+      draftCoordinator.cancelFor(previous.key, view.textDraftRecord);
+      clearRuntimeDraft(previous.key);
+      clearAttachmentDraft(view.attachmentKey);
+      discardDraftAttachments(view);
+    }
     view.textDraftScope = latest;
+    view.textDraftRecord = record;
     if (view.textDraftKey === nextKey) return;
     if (textDraftPromoted(previous, latest) && !pendingProjectDraftSend(record.item)) {
       // A newly created provisional session may already own the old shared
@@ -1018,7 +1025,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (r.draft) return;
     const key = textDraftKey(r);
     if (!key) return;
-    const saved = restoreRuntimeDraft(key);
+    const saved = restoreRuntimeDraft(key) || (r.item.independentDraft === true && !r.item.hasHistory
+      ? restoreRuntimeDraft(projectRuntimeDraftKey(r.item)) : '');
     if (saved && !r.draft) {
       r.draft = saved;
       if (targetId === id && !input.value) input.value = saved;
@@ -2011,6 +2019,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       fallback?.submissionResult?.(target, armedId, result?.ok === true);
       armedId = undefined;
       if (result.ok) {
+        if (steer && alive && active && id === target) {
+          toast(uiText(
+            '追加指令已排队；停止或 Esc 会清空全部排队消息。',
+            'Follow-up queued. Stop or Esc clears all queued messages.',
+          ), 'info', { important: true });
+        }
         if (!lease.settled && currentRecord.item.kind === 'project' && (steer || !currentRecord.item.hasHistory)
           && !markPendingRun(currentRecord, draft, lease.promptId)) {
           view.notice = uiText('已提交，但暂存失败。请在重启前核对会话记录。', 'Submitted. Could not save a review copy. Check history before restarting.');
@@ -4326,7 +4340,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       drawGenerationRetry(r, view);
       stop.hidden = !live || (r?.item?.activity === 'idle' && !fallbackActive && !compacting);
       stop.disabled = transportBlocked || stop.hidden || view.pendingStop || (compacting ? compactionStopPending(r) : busy && !fallbackActive && !view.pendingSteer);
-      stop.title = compacting ? uiText('停止上下文压缩', 'Stop context compaction') : uiText('停止当前会话', 'Stop current session');
+      stop.title = compacting ? uiText('停止上下文压缩', 'Stop context compaction')
+        : r?.item?.activity === 'running' || r?.item?.activity === 'stopping' || view.pendingStop
+          ? uiText('停止当前会话并清空全部排队消息（Esc）', 'Stop the current session and clear all queued messages (Esc)')
+          : uiText('停止当前会话', 'Stop current session');
       stop.setAttribute('aria-label', stop.title);
       send.setAttribute('aria-busy', String(busy || submitting || view.attachments.some(a => a.restore === 'pending')));
     }
@@ -4389,7 +4406,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           row.querySelectorAll('button,textarea').forEach(control => { control.disabled = true; });
           return respondToRuntimeApproval(approvalOwner, a, () => action(approvalId, { action: 'command', owner: approvalOwner, command: approvalResponseCommand(a, response) }));
         };
-        if (a.method === 'confirm') { const yes = el('button', 'btn primary', uiText('确认', 'Confirm')); const no = el('button', 'btn', uiText('拒绝', 'Reject')); yes.type = no.type = 'button'; yes.onclick = () => respond({ confirmed: true }); no.onclick = () => respond({ confirmed: false }); row.append(yes, no); }
+        row.append(el('p', 'rtc-approval-note', uiText(
+          '一次性决定；取消会拒绝本次请求。',
+          'One-time decision. Cancel rejects this request.',
+        )));
+        if (a.method === 'confirm') { const yes = el('button', 'btn primary', uiText('允许一次', 'Allow once')); const no = el('button', 'btn', uiText('拒绝', 'Reject')); yes.type = no.type = 'button'; yes.onclick = () => respond({ confirmed: true }); no.onclick = () => respond({ confirmed: false }); row.append(yes, no); }
         else if (a.method === 'select') for (const [index, value] of a.options.entries()) { const label = a.optionLabels?.[index] || value; const b = el('button', 'btn', label); b.type = 'button'; b.onclick = () => respond({ value }); row.append(b); }
         else {
           const value = el('textarea');

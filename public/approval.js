@@ -324,7 +324,7 @@ if (typeof document !== 'undefined') document.addEventListener('pi-gui:workspace
 
 /** 卡片上的「来源 / 一次性 / 超时」事实行。全部来自协议真实字段或模型常量。 */
 function contextNote(request, deadline = request.approvalDeadline) {
-  const bits = ['此请求来自经典会话，与 Runtime / Planner 视图分别归属', '一次性决定（协议没有「总是允许」）'];
+  const bits = ['此请求来自经典会话，与 Runtime / Planner 视图分别归属', '一次性决定（协议没有「总是允许」）', '取消会拒绝本次请求'];
   const remaining = deadline == null ? request.timeout : Math.max(0, deadline - Date.now());
   if (remaining != null) {
     const seconds = Math.ceil(remaining / 1000);
@@ -402,11 +402,20 @@ export function renderRuntimeApproval(row, { approval, respond } = {}) {
 
   row.dataset.approvalId = String(approval.id || '');
   row.setAttribute('role', 'group');
-  row.setAttribute('aria-label', approval.title ? `Pi Extension 请求：${approval.title}` : 'Pi Extension 请求');
+  row.setAttribute('aria-label', approval.title
+    ? uiText(`Pi Extension 请求：${approval.title}`, `Pi Extension request: ${approval.title}`)
+    : uiText('Pi Extension 请求', 'Pi Extension request'));
 
   const title = document.createElement('p');
-  title.textContent = approval.title || 'Pi Extension 请求';
+  title.textContent = approval.title || uiText('Pi Extension 请求', 'Pi Extension request');
   row.appendChild(title);
+  const note = document.createElement('p');
+  note.className = 'rtc-approval-note';
+  note.textContent = uiText(
+    '一次性决定；取消会拒绝本次请求。',
+    'One-time decision. Cancel rejects this request.',
+  );
+  row.appendChild(note);
 
   const status = document.createElement('div');
   status.className = 'ui4-confirm-status';
@@ -425,7 +434,7 @@ export function renderRuntimeApproval(row, { approval, respond } = {}) {
     if (on) {
       status.hidden = false;
       status.dataset.state = 'pending';
-      status.textContent = text || '正在把决定发给 Pi…';
+      status.textContent = text || uiText('正在把决定发给 Pi…', 'Sending the decision to Pi…');
     }
   };
 
@@ -451,7 +460,10 @@ export function renderRuntimeApproval(row, { approval, respond } = {}) {
       row.dataset.state = 'stale';
       status.hidden = false;
       status.dataset.state = 'error';
-      status.textContent = '会话已切换，这条审批不再属于当前会话；没有发送任何应答。';
+      status.textContent = uiText(
+        '会话已切换，这条审批不再属于当前会话；没有发送任何应答。',
+        'The session changed, so this approval no longer belongs here. No response was sent.',
+      );
       return;
     }
     if (result?.ok === true) {
@@ -465,13 +477,16 @@ export function renderRuntimeApproval(row, { approval, respond } = {}) {
       status.hidden = false;
       status.dataset.state = 'pending';
       /* 措辞刻意区分「已交给 Pi」与「Pi 已确认」—— 协议没有回执。 */
-      status.textContent = '应答已交给 Pi。';
+      status.textContent = uiText('应答已交给 Pi。', 'Response delivered to Pi.');
       return;
     }
     setBusy(false);
     status.hidden = false;
     status.dataset.state = 'error';
-    status.textContent = result?.error || '后端没有接受这条应答；请重试或取消。';
+    status.textContent = result?.error || uiText(
+      '后端没有接受这条应答；请重试或取消。',
+      'The backend did not accept this response. Retry or cancel.',
+    );
   };
 
   const button = (label, className, response) => {
@@ -489,18 +504,18 @@ export function renderRuntimeApproval(row, { approval, respond } = {}) {
   const textareaButton = (node) => { buttons.push(node); return node; };
 
   if (method === 'confirm') {
-    button('确认', 'btn primary', { confirmed: true });
-    button('拒绝', 'btn', { confirmed: false });
+    button(uiText('允许一次', 'Allow once'), 'btn primary', { confirmed: true });
+    button(uiText('拒绝', 'Reject'), 'btn', { confirmed: false });
   } else if (method === 'select') {
     for (const value of approval.options || []) button(String(value), 'btn', { value: String(value) });
   } else {
     const value = document.createElement('textarea');
-    value.setAttribute('aria-label', approval.title || '审批输入');
+    value.setAttribute('aria-label', approval.title || uiText('审批输入', 'Approval input'));
     row.appendChild(value);
     textareaButton(value);
-    button('提交', 'btn primary', () => ({ value: value.value }));
+    button(uiText('提交', 'Submit'), 'btn primary', () => ({ value: value.value }));
   }
-  const cancel = button('取消', 'btn ghost', { cancelled: true });
+  const cancel = button(uiText('取消', 'Cancel'), 'btn ghost', { cancelled: true });
   return { send, cancel, buttons };
 }
 

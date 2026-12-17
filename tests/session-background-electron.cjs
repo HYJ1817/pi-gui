@@ -142,7 +142,7 @@ async function run() {
     await click('.pj-runtime[data-conversation-id="RB"] .pj-sess-primary');
     const stopScope = await read(`(async()=>{const btn=document.querySelector('.rtc-output .message-usage');btn?.click();const pop=document.querySelector('#messageUsagePopover');const usage=pop&&!pop.hidden?pop.querySelector('.usage-pop-value[data-kind="input"]')?.textContent:'';(await import('/ui/usage-popover.js')).closeUsagePopover();return {aborts:runtimeActions.filter(a=>a.command?.type==='abort').length,owner:runtimeActions.find(a=>a.command?.type==='abort')?.owner?.conversationId,rbState:RS.runtimeStore.get('RB')?.item?.activity,out:document.querySelector('.rtc-output')?.textContent,usage}})()`);
     check(stopScope.aborts===1&&stopScope.owner==='RA'&&stopScope.rbState==='running'&&stopScope.out?.includes('RB output')&&!stopScope.out?.includes('RA output')&&stopScope.usage==='22', 'Stop RA does not stop or mix RB', stopScope);
-    await read(`document.querySelectorAll('.rtc-approvals button').forEach(b=>{if(b.textContent==='确认')b.id='allowRB'})`); await click('#allowRB');
+    await read(`document.querySelectorAll('.rtc-approvals button').forEach(b=>{if(b.textContent==='允许一次')b.id='allowRB'})`); await click('#allowRB');
     check(await read(`runtimeActions.filter(a=>a.command?.type==='extension_ui_response').length===1&&runtimeActions.find(a=>a.command?.type==='extension_ui_response').owner.conversationId==='RB'&&RS.runtimeStore.get('RA').approvals.length===1`), 'equal approval IDs remain scoped to RB while RA stays pending');
     await shot('runtime-B-owner-isolation');
     await read(`document.querySelectorAll('.project:not(.active) .pj-select')[0]?.click()`);

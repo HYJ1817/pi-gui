@@ -271,7 +271,7 @@ const { JSDOM } = require('jsdom');
   runtimeStore.seed({ backendInstance: 'backend', items: [item('A'), item('B')] });
   const approval = (id, seq, gen = 'one') => frame(id, seq, { type: 'extension_ui_request', id: 'shared-approval', method: 'confirm', title: 'Approve ' + id }, gen);
   view.show('A'); await tick(); approval('A', 10); await tick();
-  const capturedA = btn('确认');
+  const capturedA = btn('允许一次');
   ok('A 的审批出现在 A 的视图里', Boolean(capturedA) && host.textContent.includes('Approve A'));
   view.show('B'); await tick(); approval('B', 10); await tick();
   ok('切到 B 显示 B 自己的审批', host.textContent.includes('Approve B'));

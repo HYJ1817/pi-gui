@@ -18,9 +18,9 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
   const generationActive = generation => generation === activeGeneration && !activeInvalidated;
   const validGeneration = generation => Number.isSafeInteger(generation) && generation >= 0;
   const cleanupOnly = record => record?.item?.lifecycle === 'disposing';
-  const notifyFailure = generation => {
+  const notifyFailure = (generation, code) => {
     if (!generationActive(generation)) return;
-    try { failed(); } catch { /* recovery status must remain a settled false result */ }
+    try { failed(code); } catch { /* recovery status must remain a settled false result */ }
   };
   function restore(record, generation, cuts = null) {
     /* A Registry that failed disposal deliberately keeps its owner and emits a
@@ -153,7 +153,8 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
       }
       if (!generationActive(generation)) return false;
       if (snapshot?.ok === false || !Array.isArray(snapshot?.items)) {
-        notifyFailure(generation); return false;
+        notifyFailure(generation, snapshot?.code === 'registry_unavailable' ? snapshot.code : undefined);
+        return false;
       }
       /* seed is the authority gate. A rejected/stale snapshot must not turn
        * recovery green or let its old records proceed to hydration. */

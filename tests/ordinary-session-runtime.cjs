@@ -488,6 +488,34 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     assert.equal(items.some(item=>item.conversationId===legacy.conversationId),true);
     assert.equal(items.every(item=>item.provisional===false),true);
    });
+   await check('separately opened draft identities survive restart without starting Pi',async()=>{
+    const makeArgs=()=>({workspace,requestId:require('node:crypto').randomUUID(),readOnly:true,freshDraft:true});
+    const before=draftChildren.length, first=makeArgs(), second=makeArgs();
+    const reusableArgs={...makeArgs(),freshDraft:false,reuseDraft:true};
+    const shared=await drafts.openProjectSession(reusableArgs);
+    const [a,b]=await Promise.all([drafts.openProjectSession(first),drafts.openProjectSession(second)]);
+    assert.notEqual(a.conversationId,b.conversationId);
+    assert.equal(a.item.projectDraft,true);
+    assert.equal(b.item.independentDraft,true);
+    assert.equal((await drafts.openProjectSession(second)).conversationId,b.conversationId);
+    const metadata=path.join(draftData,'conversations.json');
+    const {version,items}=JSON.parse(fs.readFileSync(metadata,'utf8'));
+    fs.writeFileSync(metadata,JSON.stringify({version,items})); // An older release writes only these fields.
+    await drafts.dispose();drafts=createRuntimeRegistry(draftOptions);
+    const loaded=drafts.snapshot().items.filter(item=>item.independentDraft);
+    assert.deepEqual(loaded.map(item=>item.conversationId).sort(),[a.conversationId,b.conversationId].sort());
+    assert.ok(loaded.every(item=>item.owner===null&&item.projectDraft&&item.provisional));
+    assert.equal((await drafts.openProjectSession({...reusableArgs,requestId:require('node:crypto').randomUUID()})).conversationId,shared.conversationId);
+    assert.equal(draftChildren.length,before);
+    await assert.rejects(()=>drafts.discardDraft(b.conversationId,()=>false),error=>error.code==='cancelled');
+    const discarded=await drafts.discardDraft(b.conversationId);
+    assert.equal(discarded.event.type,'runtime_draft_discarded');
+    await assert.rejects(()=>drafts.discardDraft(shared.conversationId),error=>error.code==='draft_unavailable');
+    await drafts.dispose();drafts=createRuntimeRegistry(draftOptions);
+    assert.equal(drafts.snapshot().items.some(item=>item.conversationId===b.conversationId),false);
+    assert.equal(drafts.snapshot().items.find(item=>item.conversationId===a.conversationId).projectDraft,true);
+    assert.equal(draftChildren.length,before);
+   });
   }finally{await drafts.dispose();}
   await check('authenticated runner exit keeps old writers fenced until cleanup and enables explicit history resume',async()=>{
     const {assertSharedSessionTools}=await import('../server/ordinary-sessions.js');

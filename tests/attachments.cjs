@@ -488,6 +488,21 @@ async function main() {
       assert.equal(valid.status, 200);
       assert.equal((await valid.json()).text, 'recovered after rejection');
     });
+    await check('Unicode upload IDs are well-formed and retain the extension at both filename limits', async () => {
+      const names = ['a'.repeat(118) + '表🌱.txt', '附件'.repeat(65) + '🌱.txt'];
+      for (const name of names) {
+        const response = await fetch(`http://127.0.0.1:${server.address().port}/api/upload?name=${encodeURIComponent(name)}`,
+          { method: 'POST', body: '完整正文' });
+        const result = await response.json();
+        assert.equal(result.ok, true);
+        assert.equal(result.name, name);
+        assert.equal(result.id.isWellFormed(), true);
+        assert.equal(path.extname(result.path), '.txt');
+        assert.ok(Buffer.byteLength(result.id) <= 255);
+        assert.equal(fs.readFileSync(result.path, 'utf8'), '完整正文');
+        assert.equal(result.text, '完整正文');
+      }
+    });
     for (const fixture of documentFiles()) await check('real upload preserves original bytes and reference: ' + fixture.name, async () => {
       const response = await fetch(`http://127.0.0.1:${server.address().port}/api/upload?name=${encodeURIComponent(fixture.name)}`, { method: 'POST', body: fixture.body });
       const result = await response.json(); assert.equal(result.ok, true); assert.equal(result.size, fixture.body.length);

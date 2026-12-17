@@ -11,7 +11,7 @@
 import { el, S, confirmStop, invalidateStop, pageId } from './state.js';
 import { logRendererEvent } from './log-client.js';
 import { sendCommand, downloadSessionHtml, getClassicExecutionHistory, fetchStatus, checkClassicClone } from './api.js';
-import { toast, withNotificationSource } from './ui/toast.js';
+import { feedbackContext, toast, withNotificationSource } from './ui/toast.js';
 import { setStatus, setTitleText } from './shell.js';
 import { classicHistoryFence, classicHistoryHasLiveChanges, classicThreadSessionId, clearThread, rebuildFromMessages, noteLoadFailure,
   onMessageStart, onMessageUpdate, onMessageEnd, interruptActive, finishClassicHistoryBeforeLive, showWorking,
@@ -773,8 +773,14 @@ export async function submit() {
     let promptSent = false;
     if (S.streaming) {
       // 运行中发送 → 作为引导消息插话
+      const steerContext = feedbackContext();
       result = await sendCommand({ type: 'steer', ...cmd });
-      if (result.ok) toast('已作为引导消息排队', 'info');
+      if (result.ok && feedbackContext() === steerContext) {
+        toast('已作为引导消息排队；停止或 Esc 会清空全部排队消息', 'info', {
+          important: true,
+          context: steerContext,
+        });
+      }
     } else {
       result = await sendCommand({ type: 'prompt', ...cmd });
       promptSent = result?.ok === true;

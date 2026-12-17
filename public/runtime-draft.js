@@ -144,11 +144,17 @@ export function runtimeDraftKey(locator) {
   ].map(encodeURIComponent).join(':');
 }
 
-/** A not-yet-sent project draft has no durable conversation ID to restore. */
+/** Legacy project slots still use their workspace key. Explicit peer drafts
+ * have a durable GUI conversation ID and keep their own first-send record. */
 export function projectRuntimeDraftKey(item) {
   const workspace = item?.workspace;
   if (item?.kind !== 'project' || !isValidIdentity(workspace?.workspaceId) || !isValidIdentity(workspace?.workspaceEpoch)) return null;
-  return RUNTIME_DRAFT_PREFIX + 'new-project:' + [workspace.workspaceId, workspace.workspaceEpoch].map(encodeURIComponent).join(':');
+  const parts = [workspace.workspaceId, workspace.workspaceEpoch];
+  if (item.independentDraft === true) {
+    if (!isValidIdentity(item.conversationId)) return null;
+    parts.push(item.conversationId);
+  }
+  return RUNTIME_DRAFT_PREFIX + 'new-project:' + parts.map(encodeURIComponent).join(':');
 }
 
 function firstSendKey(item) {

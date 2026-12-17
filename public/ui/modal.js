@@ -362,7 +362,7 @@ export function confirmModal({
       const hint = document.createElement('div');
       hint.className = 'ui4-confirm-hint';
       hint.setAttribute('aria-hidden', 'true');
-      hint.textContent = 'Esc 取消 · Tab 在按钮间移动 · Enter 不会替你允许';
+      hint.textContent = 'Esc 取消会拒绝本次请求 · Tab 在按钮间移动 · Enter 不会替你允许';
       actions.appendChild(hint);
     }
 

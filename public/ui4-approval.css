@@ -5,7 +5,7 @@
  *   · #confirmLayer 的审批确认卡（data-surface="approval"）；
  *   · #modal 的 select / input / editor 审批卡（data-surface="approval"）；
  *   · Runtime 的 .rtc-approval / .runtime-approval（runtime-conversation.js /
- *     runtime-sessions.js 生成，本任务不允许改那两个文件 —— 这里只做视觉统一）。
+ *     runtime-sessions.js 生成，这里只做视觉统一）。
  *
  * 设计约束：
  *   · 不压缩确认步骤、不隐藏正文、不把危险内容折叠进 tooltip；
@@ -280,6 +280,14 @@
   color: var(--ui-text-primary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.rtc-approval > .rtc-approval-note,
+.runtime-approval > .rtc-approval-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ui-text-secondary);
 }
 
 .rtc-approval .btn,

@@ -117,7 +117,8 @@ export function readOnlyOpenIdentity(store, transport, payload, receipt, capture
     || !receipt.conversationId || item?.conversationId !== receipt.conversationId
     || item.kind !== 'project' || !workspace?.projectId || !workspace.workspaceId || workspace.workspaceEpoch == null
     || workspace.cwd !== args.project || item.nativeSessionId !== (args.session ?? null)
-    || (!args.session && (item.provisional !== true || (args.reuseDraft === true && item.projectDraft !== true)))) return false;
+    || (!args.session && (item.provisional !== true || ((args.reuseDraft || args.freshDraft) && item.projectDraft !== true)
+      || args.freshDraft && item.independentDraft !== true))) return false;
   const existing = store.get(item.conversationId);
   if (existing) {
     return existing.item.kind === 'project' && existing.item.nativeSessionId === item.nativeSessionId

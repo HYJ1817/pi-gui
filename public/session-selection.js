@@ -3,6 +3,7 @@
 export function createSessionSelection({ lookup, register, present, failed = () => {}, pendingDraftSubmission = () => null, onDraftOpening = () => {}, requestId = () => crypto.randomUUID() }) {
   let intent = 0;
   let selected = null;
+  let selectedAt = null;
   let openingProject = null, openingPhase = null;
   const pendingDrafts = new Map();
   const pendingOpens = new Map();
@@ -22,6 +23,7 @@ export function createSessionSelection({ lookup, register, present, failed = () 
 
   function show(id, userIndex = null, focusComposer = false, history = false) {
     selected = id;
+    selectedAt = intent;
     present({ id, userIndex, ...(history ? { history: true } : {}), ...(focusComposer ? { focusComposer: true } : {}) });
     return true;
   }
@@ -64,7 +66,9 @@ export function createSessionSelection({ lookup, register, present, failed = () 
       if (focusComposer) setDraftOpening(project.path, 'opening');
       let pending = pendingDrafts.get(project.path);
       if (!pending) {
-        pending = registerSession({ project: project.path, requestId: requestId(), readOnly: true, reuseDraft: true })
+        const previous = lookup(selected)?.item;
+        const fresh = focusComposer && previous?.projectDraft === true && previous.workspace?.cwd === project.path;
+        pending = registerSession({ project: project.path, requestId: requestId(), readOnly: true, ...(fresh ? { freshDraft: true } : { reuseDraft: true }) })
           .finally(() => pendingDrafts.delete(project.path));
         pendingDrafts.set(project.path, pending);
       }
@@ -85,6 +89,12 @@ export function createSessionSelection({ lookup, register, present, failed = () 
       return () => token === intent;
     },
     cancelPending() { nextIntent(); },
+    selectionIsLatest() { return selectedAt === intent; },
+    forget(id) {
+      if (!id || selected !== id) return false;
+      selected = null;
+      return true;
+    },
     select(id, userIndex = null, { focusComposer = false, history = false } = {}) {
       nextIntent();
       return lookup(id) ? show(id, userIndex, focusComposer, history) : false;
@@ -154,7 +164,7 @@ export function rememberProjectView(storage, item, project) {
   if (item?.kind !== 'project' || !item.conversationId) return;
   const projectKey = project?.skillsProjectId;
   storage.setItem(sessionSelectionKey, item.conversationId);
-  storage.setItem(draftProjectKey, item.projectDraft === true && projectKey
+  storage.setItem(draftProjectKey, item.projectDraft === true && item.independentDraft !== true && projectKey
     ? JSON.stringify([item.conversationId, projectKey]) : '');
 }
 

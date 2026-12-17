@@ -44,10 +44,12 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   const diagLog = typeof logEvent === 'function' ? logEvent : () => {};
   const safeLog = (event, details = {}) => { try { diagLog(event, details); } catch { /* observation only */ } };
   const backendInstance = randomUUID(), records = new Map(), lives = new Map(), leases = new Map(), revisions = new Map();
-  // Only new ordinary drafts are transient. Existing manifest rows and native
-  // branches keep their durable identity, even when no message is readable.
+  // The first open can reuse a transient project slot. Explicit peer drafts
+  // keep their own durable GUI identity before ever starting Pi.
   const provisional = new Set();
+  const discardedDrafts = new Set();
   const reusableDrafts = new WeakSet();
+  const storedDraftKinds = new WeakMap();
   // View-only receipt for a proven lost ordinary runner. The original record
   // owns its lifetime, not a PID, replacement generation or persisted grant.
   const runnerExits = new WeakMap();
@@ -95,10 +97,28 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
    * 普通的「文件尚未存在」会话，resume 以 session_unavailable 失败关闭，
    * 不产生写操作，也不覆盖任何原生数据。 */
   const branchPendingDir = path.join(dataRoot, 'branch-pending');
+  const draftIndexFile = path.join(dataRoot, 'project-drafts.json');
   const branchPendingFile = conversationId => path.join(branchPendingDir, conversationId);
+  const readJson = file => JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(file)));
+  function loadDraftIndex() {
+    const stat = fs.lstatSync(draftIndexFile, { throwIfNoEntry: false });
+    if (!stat) return new Map();
+    if (!stat.isFile()) throw Error();
+    const value = readJson(draftIndexFile);
+    if (value.version !== 1 || !Array.isArray(value.drafts)) throw Error();
+    const index = new Map();
+    for (const row of value.drafts) {
+      if (!Array.isArray(row) || row.length !== 3 || index.has(row[0])
+        || !row.slice(0, 2).every(id => typeof id === 'string' && /^[\da-f-]{36}$/.test(id))
+        || !['reusable', 'independent'].includes(row[2])) throw Error();
+      index.set(row[0], { requestId: row[1], kind: row[2] });
+    }
+    return index;
+  }
   function loadBranchPending(record) {
-    if (!fs.existsSync(branchPendingFile(record.conversationId))) return false;
-    if (fs.lstatSync(branchPendingFile(record.conversationId)).isSymbolicLink()) throw Error();
+    const stat = fs.lstatSync(branchPendingFile(record.conversationId), { throwIfNoEntry: false });
+    if (!stat) return false;
+    if (!stat.isFile()) throw Error();
     if (record.sessionLocator || record.sessionIdentity
       || typeof record.sessionId !== 'string' || !/^[a-f\d-]{36}$/i.test(record.sessionId) || !projectWorkspace(record.workspace)) throw Error();
     return true;
@@ -116,12 +136,14 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   }
   let queue = Promise.resolve(), draining = false, disposed = false, invalid = false, focused = null;
   try {
-    if (fs.existsSync(manifest)) {
+    const manifestStat = fs.lstatSync(manifest, { throwIfNoEntry: false });
+    if (manifestStat) {
       // This is accumulated local metadata, not a single-request payload. Its
       // size/count must not turn retained conversations into an admission cap.
-      if (fs.lstatSync(manifest).isSymbolicLink()) throw Error();
-      const value = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+      if (!manifestStat.isFile()) throw Error();
+      const value = readJson(manifest);
       if (value.version !== 1 || !Array.isArray(value.items)) throw Error();
+      const draftIndex = loadDraftIndex();
       for (const r of value.items) {
         if (!closed(r, ['conversationId', 'workspace', 'sessionId', 'sessionLocator', 'sessionIdentity', 'sessionName', 'nameSource', 'createdAt', 'requestId']) || typeof r.conversationId !== 'string'
           || !/^[\da-f-]{36}$/.test(r.conversationId) || records.has(r.conversationId)
@@ -137,21 +159,28 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
          * get_state 明确读到原生名后再升级为 native。 */
         r.nameSource = r.nameSource === 'native' ? 'native' : 'seed';
         if (loadBranchPending(r)) r.unflushedBranch = true;
+        const draft = draftIndex.get(r.conversationId);
+        if (draft && draft.requestId === r.requestId && projectWorkspace(r.workspace) && !isSubagentRequestId(r.requestId)) {
+          const unsent = !r.sessionId && !r.sessionLocator && !r.sessionIdentity && !r.unflushedBranch;
+          if (draft.kind === 'reusable' && unsent) reusableDrafts.add(r);
+          storedDraftKinds.set(r, draft.kind);
+          if (unsent) provisional.add(r.conversationId);
+        }
         records.set(r.conversationId, r);
       }
     }
-  } catch { invalid = true; records.clear(); }
+  } catch { invalid = true; records.clear(); provisional.clear(); }
   function guardStore() {
     try {
       const now = fs.statSync(dataRoot);
       if (disposed || invalid || fs.realpathSync(dataRoot) !== dataRoot || now.dev !== rootIdentity.dev || now.ino !== rootIdentity.ino
-        || (fs.existsSync(manifest) && fs.lstatSync(manifest).isSymbolicLink())) throw Error();
+        || fs.lstatSync(manifest, { throwIfNoEntry: false })?.isSymbolicLink()) throw Error();
     } catch {
       safeLog('runtime.owner_rejected', { operation: 'guard', reason: 'registry_unavailable' });
       throw fail('registry_unavailable');
     }
   }
-  function save() {
+  function save({ writeDraftIndex = false } = {}) {
     guardStore();
     /* 待落盘分支标记只存在于内存与 side-car。manifest 序列化时剥掉
      * unflushedBranch，保持与旧版本完全相同的白名单形状 —— 回退不再需要
@@ -163,10 +192,28 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     try {
       for (const name of fs.readdirSync(branchPendingDir)) if (!flagged.has(name)) dropBranchPending(name);
     } catch { /* 目录不存在即没有可清理项 */ }
-    const items = [...records.values()].filter(record => !provisional.has(record.conversationId))
-      .map(({ unflushedBranch: _pending, ...rest }) => rest);
+    const items = [], drafts = [];
+    for (const record of records.values()) {
+      const unsent = provisional.has(record.conversationId), kind = storedDraftKinds.get(record);
+      if (unsent && !kind) continue;
+      if (writeDraftIndex && kind) drafts.push([record.conversationId, record.requestId, kind]);
+      const { unflushedBranch: _pending, ...stored } = record;
+      // A transient native process is not a resumable Pi session.
+      if (unsent) stored.sessionId = stored.sessionLocator = stored.sessionIdentity = null;
+      items.push(stored);
+    }
+    // The sidecar marks records before they become durable. An orphaned mark
+    // from an interrupted save cannot create a record or grant authority.
+    if (writeDraftIndex) {
+      const previous = fs.lstatSync(draftIndexFile, { throwIfNoEntry: false });
+      if (previous && !previous.isFile()) throw fail('metadata_write_failed');
+      replaceMetadata(draftIndexFile, { version: 1, drafts });
+    }
+    replaceMetadata(manifest, { version: 1, items });
+  }
+  function replaceMetadata(target, value) {
     const tmp = path.join(dataRoot, `.conversations-${randomUUID()}.tmp`);
-    try { fs.writeFileSync(tmp, JSON.stringify({ version: 1, items }), { flag: 'wx', mode: 0o600 }); fs.renameSync(tmp, manifest); }
+    try { fs.writeFileSync(tmp, JSON.stringify(value), { flag: 'wx', mode: 0o600 }); fs.renameSync(tmp, target); }
     catch { throw fail('metadata_write_failed'); }
     finally { try { fs.unlinkSync(tmp); } catch {} }
   }
@@ -319,6 +366,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     const title = titleFor(record);
     const pr = pullRequests.get(record);
     const project = projectWorkspace(record.workspace);
+    const independentDraft = storedDraftKinds.get(record) === 'independent';
     // Keep the legacy record durable. The sidebar can still show it if a
     // native listing or a saved draft supplies evidence missing from this row.
     const unstartedProjectSession = project && !live && !provisional.has(record.conversationId)
@@ -332,7 +380,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
        * 那正是「点一下行就跳位置」的来源。 */
       createdAt: typeof record.createdAt === 'string' ? record.createdAt : null,
       nativeSessionId: record.sessionId || null, hasHistory: Boolean(record.sessionLocator), provisional: provisional.has(record.conversationId),
-      ...(provisional.has(record.conversationId) && reusableDrafts.has(record) ? { projectDraft: true } : {}),
+      ...(independentDraft ? { independentDraft: true } : {}),
+      ...(provisional.has(record.conversationId) && (reusableDrafts.has(record) || independentDraft) ? { projectDraft: true } : {}),
       sessionName: record.sessionName || null, title: title.title,
       titleSource: title.source,
       /* titleRevision 是**标题**的修订号（持久化，跨重启），与下面的
@@ -350,8 +399,10 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       ...(live?.cleanupState ? { cleanupState: live.cleanupState } : {}),
       ...(live ? { execution: executionMetadata(live) } : {}) };
   }
-  function snapshot() { return { ok: !invalid, backendInstance, focusedConversationId: focused, liveCount: lives.size,
-    totalCount: lives.size + externalCount(), items: [...records.values()].map(summary) }; }
+  function snapshot() { return { ok: !invalid, ...(invalid ? { code: 'registry_unavailable' } : {}),
+    backendInstance, focusedConversationId: focused, liveCount: lives.size,
+    totalCount: lives.size + externalCount(), items: [...records.values()].map(summary),
+    ...(discardedDrafts.size ? { discardedDrafts: [...discardedDrafts] } : {}) }; }
   function touch(live) { revisions.set(live.record.conversationId, ++revision); }
   function changed(live) { if (belongs(live)) { touch(live); publish({ type: 'runtime_state', owner: owner(live), item: summary(live.record) }); } }
   function endSteering(live) {
@@ -1093,20 +1144,23 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   }
   // Backend-only input: HTTP callers cannot provide workspace paths or native
   // locators. The ordinary-session resolver must prove them before this method.
-  function openProjectSession({ workspace, sessionId = null, sessionLocator = null, sessionIdentity = null, sessionName = '', createdAt, requestId, readOnly = false, unflushedBranch = false, reuseDraft = false }) {
+  function openProjectSession({ workspace, sessionId = null, sessionLocator = null, sessionIdentity = null, sessionName = '', createdAt, requestId, readOnly = false, unflushedBranch = false, reuseDraft = false, freshDraft = false }) {
     const reserve = () => serialize(async () => {
       guardStore();
       if (!projectWorkspace(workspace) || isSubagentRequestId(requestId) || readOnly && !sessionId && !requestId
-        || reuseDraft && (!readOnly || sessionId || sessionLocator || unflushedBranch)) throw fail('invalid_request');
+        || freshDraft && (typeof requestId !== 'string' || !/^[\da-f-]{36}$/.test(requestId))
+        || reuseDraft && freshDraft || (reuseDraft || freshDraft) && (!readOnly || sessionId || sessionLocator || unflushedBranch)) throw fail('invalid_request');
       await validateWorkspace(workspace);
       guardStore();
       if (sessionId && [...records.values()].some(record => record.sessionId === sessionId && isSubagentRequestId(record.requestId))) {
         throw fail('session_unavailable');
       }
       if (sessionId && [...lives.values()].some(live => live.branchSessionId === sessionId)) throw fail('session_in_use');
-      let record = [...records.values()].find(r => r.workspace.workspaceId === workspace.workspaceId
-        && r.workspace.workspaceEpoch === workspace.workspaceEpoch && (sessionId ? r.sessionId === sessionId
-          : (requestId && r.requestId === requestId) || (reuseDraft && reusableDrafts.has(r) && provisional.has(r.conversationId))));
+      const peers = [...records.values()].filter(r => r.workspace.workspaceId === workspace.workspaceId
+        && r.workspace.workspaceEpoch === workspace.workspaceEpoch);
+      const reusable = () => peers.find(r => reusableDrafts.has(r) && provisional.has(r.conversationId));
+      let record = peers.find(r => sessionId ? r.sessionId === sessionId : requestId && r.requestId === requestId);
+      if (!record && reuseDraft) record = reusable();
       if (record && sessionLocator && record.sessionLocator && rootKey(sessionLocator) !== rootKey(record.sessionLocator)) {
         throw fail('session_unavailable');
       }
@@ -1118,7 +1172,16 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         records.set(record.conversationId, record);
         if (!sessionId && !sessionLocator && !unflushedBranch) provisional.add(record.conversationId);
         if (reuseDraft) reusableDrafts.add(record);
-        try { save(); } catch (error) { records.delete(record.conversationId); provisional.delete(record.conversationId); throw error; }
+        const currentDraft = freshDraft ? reusable() : null;
+        const retain = currentDraft && !storedDraftKinds.has(currentDraft);
+        if (freshDraft) storedDraftKinds.set(record, 'independent');
+        if (retain) storedDraftKinds.set(currentDraft, 'reusable');
+        try { save({ writeDraftIndex: freshDraft }); } catch (error) {
+          records.delete(record.conversationId);
+          provisional.delete(record.conversationId);
+          if (retain) storedDraftKinds.delete(currentDraft);
+          throw error;
+        }
       }
       if (readOnly) return { ...projectResult(record), backendInstance };
       const live = lives.get(record.conversationId);
@@ -1131,6 +1194,26 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       }
     });
     return readOnly ? reserve() : withNativeAdmission(sessionId, () => reserve().then(completeProjectLaunch));
+  }
+  function discardDraft(id, requestConnected = () => true) {
+    return serialize(async () => {
+      const record = records.get(id);
+      const available = () => record && records.get(id) === record && storedDraftKinds.get(record) === 'independent'
+        && provisional.has(id) && !lives.has(id) && !pendingResumes.has(id);
+      guardStore();
+      if (!available()) throw fail('draft_unavailable');
+      await validateWorkspace(record.workspace);
+      if (!available()) throw fail('draft_unavailable');
+      if (!requestConnected()) throw fail('cancelled');
+      records.delete(id);
+      provisional.delete(id);
+      try { save(); }
+      catch (error) { records.set(id, record); provisional.add(id); throw error; }
+      discardedDrafts.add(id);
+      const event = { type: 'runtime_draft_discarded', backendInstance, conversationId: id };
+      try { publish(event); } catch { /* The HTTP receipt can still confirm the durable discard. */ }
+      return { ok: true, event };
+    });
   }
   function resume(id, { automatic = false } = {}) {
     try { guardStore(); } catch (error) { return Promise.reject(error); }
@@ -1911,7 +1994,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         return live.lifecycle === 'ready' && Boolean(live.sessionId) && live.executionBranchEpoch === branchEpoch;
       } catch { return false; }
     },
-    captureExecutionDetail, readExecutionDetail, snapshot, prepareShutdown, dispose, healthCheck, invalidateWorkspace, bindResource,
+    captureExecutionDetail, readExecutionDetail, snapshot, discardDraft, prepareShutdown, dispose, healthCheck, invalidateWorkspace, bindResource,
     editPreflight, editResend, editStatus, editRecover,
     providerSyncTargets,
     ownsNativeSession: id => pendingNativeAdmissions.has(id) || conflictingNativeSession(id),

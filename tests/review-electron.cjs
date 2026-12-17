@@ -106,18 +106,18 @@ if (!process.versions.electron) {
       if (surface === 'modal') { await read(`__modal.openRuntimeSessions({})`); await flush(); await click(`document.querySelector('#modalCard [data-conversation-id="A"]')`); }
       await read(`__calls=[];__approval('first',${surface === 'central' ? 1 : 3});__approval('second',${surface === 'central' ? 2 : 4});window.__approvalHost=${surface === 'central' ? '__host' : "document.getElementById('modalCard')"};void 0`); await flush();
       await check(surface + ' approval pending blocks repeat; success removes only answered card', async () => {
-        await click(`__btn(__approvalHost,'确认')`);
-        assert.equal(await read(`__btn(__approvalHost,'确认').disabled`), true);
-        await click(`__btn(__approvalHost,'确认')`);
+        await click(`__btn(__approvalHost,'允许一次')`);
+        assert.equal(await read(`__btn(__approvalHost,'允许一次').disabled`), true);
+        await click(`__btn(__approvalHost,'允许一次')`);
         assert.equal(await read(`__calls.filter(c=>c.command?.type==='extension_ui_response').length`), 1);
         await read(`__finish({ok:true})`); await flush();
         assert.deepEqual(await read(`__runtime.runtimeStore.get('A').approvals.map(a=>a.id)`), ['second']);
       });
       await check(surface + ' approval failure reports error and permits retry', async () => {
-        await click(`__btn(__approvalHost,'确认')`); await read(`__finish({ok:false,error:'Fixture approval failed'})`); await flush();
-        assert.equal(await read(`__btn(__approvalHost,'确认').disabled`), false);
+        await click(`__btn(__approvalHost,'允许一次')`); await read(`__finish({ok:false,error:'Fixture approval failed'})`); await flush();
+        assert.equal(await read(`__btn(__approvalHost,'允许一次').disabled`), false);
         assert.ok(await read(`__approvalHost.textContent.includes('Fixture approval failed')`));
-        await click(`__btn(__approvalHost,'确认')`); await read(`__finish({ok:true})`); await flush();
+        await click(`__btn(__approvalHost,'允许一次')`); await read(`__finish({ok:true})`); await flush();
         assert.equal(await read(`__runtime.runtimeStore.get('A').approvals.length`), 0);
       });
       if (surface === 'modal') await read(`__layer.closeModal()`);

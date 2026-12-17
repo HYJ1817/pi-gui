@@ -35,7 +35,8 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
   const identityMatches = current => observation && current && current.epoch === observation.epoch
     && current.branch === observation.branch && ownerKey(current.owner) === observation.ownerId;
   const currentObservation = current => !disposed && promptSuggestionsEnabled() && identityMatches(current) && !composed;
-  const valid = current => currentObservation(current) && !input.value.length && !input.disabled && !input.readOnly;
+  const emptyObservation = current => currentObservation(current) && !input.value.length;
+  const valid = current => emptyObservation(current) && !input.disabled && !input.readOnly;
   function visible() {
     const current = scope();
     return !!suggestion && valid(current) && current.eligible && !current.competing;
@@ -58,13 +59,13 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
   }
   function refresh() {
     const current = scope();
-    if ((current?.competing || !current?.eligible) && requestAbort) {
+    if ((current?.competing || !current?.eligible || !valid(current)) && requestAbort) {
       clear(); // dispatched, so do not repeat it after closing the competing owner
       return;
     }
     if (observation && (observation.waiting
       ? !currentObservation(current) || input.value.length > 0 && observation.waiting !== current?.pendingSubmission
-      : !valid(current))) clear();
+      : !emptyObservation(current))) clear();
     else { maybeFetch(current); render(); }
   }
   function listen(frame) {
@@ -89,7 +90,8 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
   }
   function confirm(lease, accepted) {
     if (!observation || observation.waiting !== lease) return;
-    if (!accepted || !valid(scope())) { clear(); return; }
+    // The receipt can precede the draw that unlocks the empty composer.
+    if (!accepted || !emptyObservation(scope())) { clear(); return; }
     observation.waiting = null;
     maybeFetch(scope());
   }

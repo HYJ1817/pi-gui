@@ -128,7 +128,8 @@ export function createRuntimePromptSuggestion({ registry, sdk, validateWorkspace
       };
       try {
         if (!slot.waiters.size || controller.signal.aborted || settings.grant() !== consent) return NONE;
-        const route = confirmedRoute(await registry.promptSuggestionRoute(owner), scope);
+        const rawRoute = await registry.promptSuggestionRoute(owner);
+        const route = confirmedRoute(rawRoute, scope);
         const witnessed = route && await currentRoute(route);
         const latest = capture(owner, cursor);
         if (!witnessed || controller.signal.aborted || settings.grant() !== consent || latest?.branch !== scope.branch || latest.request !== scope.request) return NONE;

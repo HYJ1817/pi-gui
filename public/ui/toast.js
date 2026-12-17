@@ -44,7 +44,7 @@ export function feedbackContext({ runtime = true } = {}) {
 }
 
 function markHistorical(node) {
-  if (node.dataset.contextStale === 'true') return;
+  if (node._ui4Context === null || node.dataset.contextStale === 'true') return;
   node.dataset.contextStale = 'true';
   const label = document.createElement('span');
   label.className = 'ui4-feedback-context'; label.textContent = '此前会话通知';
@@ -102,7 +102,7 @@ export function toast(msg, kind = 'info', options = {}) {
   logNotification(normalized === 'error' ? 'ui.notification_error' : 'ui.notification', { kind: normalized });
   if ((normalized === 'info' || normalized === 'success') && !opts.action && opts.important !== true) return null;
   const now = Date.now();
-  const context = opts.context ?? feedbackContext();
+  const context = opts.scope === 'application' ? null : opts.context ?? feedbackContext();
   // An owner-verified result can carry an opaque presentation identity. Never
   // put owner IDs or payload data into attributes or the generic dedupe key.
   const key = typeof opts.dedupeToken === 'symbol' ? opts.dedupeToken : `${context}\u0000${normalized}\u0000${text}`;
@@ -145,7 +145,7 @@ export function toast(msg, kind = 'info', options = {}) {
     actionBtn.textContent = String(action.label);
     if (action.title) actionBtn.title = String(action.title);
     actionBtn.onclick = () => { if (!node.isConnected) return;
-      if (context === feedbackContext() || node.dataset.persistentAction === 'true') action.run(); else markHistorical(node); };
+      if (context === null || context === feedbackContext() || node.dataset.persistentAction === 'true') action.run(); else markHistorical(node); };
     node.append(actionBtn);
   }
 

@@ -351,6 +351,19 @@ const sessionSelection = createSessionSelection({
   },
 });
 onRuntimeChange(syncSelectedFocus);
+onRuntimeChange(() => {
+  const id = sessionSelection.selected;
+  const returnToChat = workspaceView() === 'runtime' && sessionSelection.selectionIsLatest();
+  if (!runtimeStore.isDiscardedDraft(id) || !sessionSelection.forget(id)) return;
+  if (workspaceView() === 'runtime') runtimeConversation.show(null);
+  else runtimeConversation.leave();
+  runtimeSecondary?.leave();
+  setGitConversationScope(null);
+  setConversationProject(null);
+  setSelectedSession(null);
+  syncSelectedFocus();
+  if (returnToChat) showChat({ focusComposer: true });
+});
 setRuntimeFocusHandler(id => sessionSelection.select(id));
 setRuntimeForkHandler(sourceId => {
   const current = sessionSelection.captureIntent();
@@ -538,10 +551,18 @@ function observeCapabilities(evt) {
   observeGuiBrowserEvent(evt);
   observeMcpEvent(evt);
 }
+let reportedRegistryFailure = false;
 const recoverRuntimes = createRuntimeRecovery({ readSnapshot: fetchRuntimeSessions, read: runtimeSessionAction,
   seed: seedRuntimeSnapshot, store: runtimeStore, observe: observeRuntimeFrame, changed: refreshRuntimeViews,
   executionCursor: runtimeExecutionCursor, executionReplay: acknowledgeRuntimeExecutionReplay,
-  failed: () => logRendererEvent('ui.action_failed', { action: 'runtime_resync', reason: 'read_failed' }) });
+  failed(code) {
+    logRendererEvent('ui.action_failed', { action: 'runtime_resync', reason: 'read_failed' });
+    if (code !== 'registry_unavailable' || reportedRegistryFailure) return;
+    reportedRegistryFailure = true;
+    toast(uiText('无法读取或校验会话状态文件。恢复该文件后，请重启应用。',
+      'The conversation state file could not be read or verified. Recover the file and restart the app.'),
+    'error', { scope: 'application', persistent: true });
+  } });
 function cancelRuntimeRecoveryRetry() {
   if (runtimeRecoveryRetryTimer !== null) clearTimeout(runtimeRecoveryRetryTimer);
   runtimeRecoveryRetryTimer = null;
@@ -761,7 +782,7 @@ function handleEvent(evt, frameLength) {
     return;
   }
   if (evt.type === 'subagent_conversation') { observeSubagentConversation(evt); return; }
-  if (['runtime_event', 'runtime_state', 'runtime_closed'].includes(evt.type)) {
+  if (['runtime_event', 'runtime_state', 'runtime_closed', 'runtime_draft_discarded'].includes(evt.type)) {
     const ending = evt.event?.type === 'agent_settled' && runtimeStore.get(evt.owner?.conversationId)?.settled === false;
     if (observeRuntimeFrame(evt) && ending) sidebarNotifications?.settledWhileAway(evt.owner, evt.event);
     return;

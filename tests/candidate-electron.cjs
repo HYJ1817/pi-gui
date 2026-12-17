@@ -52,7 +52,7 @@ async function main(){
  await until("document.querySelector('.candidate-flow')?.textContent.includes('执行中')",'candidate started');
  check('candidate uses distinct registered Worktree',fs.readdirSync(path.join(data,'worktrees')).length===1&&original.equals(fs.readFileSync(path.join(repo,'src/app.js'))));
  await click('打开候选会话查看审批');await until("!!document.querySelector('.rtc-approval')",'real approval');
- check('existing tool approval is preserved',await read("document.querySelector('.rtc-approval').textContent.includes('允许候选 fixture')"));await shot('02-approval');await click('确认','.rtc-approval');
+ check('existing tool approval is preserved',await read("document.querySelector('.rtc-approval').textContent.includes('允许候选 fixture')"));await shot('02-approval');await click('允许一次','.rtc-approval');
  await until("import('/runtime-state.js').then(m=>m.runtimeStore.values ? true : true)",'approval handled');
  for(let i=0;i<600;i++){const files=fs.existsSync(path.join(data,'candidate-runs'))?fs.readdirSync(path.join(data,'candidate-runs')).filter(n=>n.endsWith('.json')):[];if(files.length&&JSON.parse(fs.readFileSync(path.join(data,'candidate-runs',files[0]),'utf8')).run.state==='completed')break;await sleep(100);if(i===599)throw Error('candidate completion timeout');}
  await read("document.querySelector('#navHome').click();document.querySelector('#navChanges').click()");await until("!!document.querySelector('#btnChangesReview')",'source return');

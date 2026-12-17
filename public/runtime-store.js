@@ -70,6 +70,7 @@ export function runtimeCompactionId(record) {
 
 export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
   let backend = null, backendEpoch = 0, resources = null, resourceReadSequence = 0, approvalExpiredObserver = null; const records = new Map();
+  const discardedDrafts = new Set();
   /* Backend replacement removes old rows from the visible registry, but keep a
    * bounded-in-memory handoff until the new registry proves the same stable
    * conversation. This lets a delayed ready row inherit draft/history without
@@ -707,6 +708,14 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     r.executionLive = { frame: null, input: null, echo: null, responseSequence: null };
   }
 
+  function discardProjectDraft(id) {
+    if (typeof id !== 'string' || !/^[\da-f-]{36}$/.test(id) || discardedDrafts.has(id)) return false;
+    const record = records.get(id);
+    if (record) clearApprovalTimers(record);
+    discardedDrafts.add(id);
+    records.delete(id);
+    return true;
+  }
   function seed(snapshot) {
     if (!snapshot || snapshot.ok === false || typeof snapshot.backendInstance !== 'string' || !Array.isArray(snapshot.items)) return false;
     const sequence = snapshot._runtimeReadSequence;
@@ -733,6 +742,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
        * Keep detached records only as recovery candidates for rows present in
        * this snapshot. An empty snapshot must not expose old conversations. */
       records.clear();
+      discardedDrafts.clear();
       resources = null;
       backend = snapshot.backendInstance;
       backendEpoch++;
@@ -741,8 +751,10 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     // prove that cleanup finished, or account for the classic external child.
     if (['liveCount', 'totalCount'].every(k => Number.isInteger(snapshot[k]) && snapshot[k] >= 0)) {
       resources = { liveCount: snapshot.liveCount, totalCount: snapshot.totalCount };
+      if (Array.isArray(snapshot.discardedDrafts)) for (const id of snapshot.discardedDrafts) discardProjectDraft(id);
     }
     for (const rawItem of snapshot.items || []) {
+      if (discardedDrafts.has(rawItem?.conversationId)) continue;
       /* 快照 / runtime_state 都可能迟到。标题按持久修订号裁决：旧数据里的
        * 标题不会覆盖已经采纳的新标题（同一修订才允许被刷新）。 */
       const effective = resolveTitleSnapshot(titleKey('runtime', rawItem?.conversationId), {
@@ -868,6 +880,9 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     return true;
   }
   function applyDetailed(frame, { fallbackInputSequence = null } = {}) {
+    if (frame.type === 'runtime_draft_discarded' && frame.backendInstance === backend) {
+      return discardProjectDraft(frame.conversationId) ? { ok: true } : { ok: false, reason: 'replay' };
+    }
     if (frame._replay) { reject('replay'); return { ok: false, reason: 'replay' }; }
     if (frame.type === 'runtime_state' && frame.owner?.backendInstance === backend) {
       const record = records.get(frame.owner.conversationId);
@@ -1399,6 +1414,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
   }
 
   return { seed, apply, applyDetailed, resources: () => resources && { ...resources }, get: id => records.get(id), values: () => [...records.values()],
+    isDiscardedDraft: id => discardedDrafts.has(id),
     backendInstance: () => backend,
     // Records may survive handoff for recovery; backend-scoped work may not.
     backendEpoch: () => backendEpoch,

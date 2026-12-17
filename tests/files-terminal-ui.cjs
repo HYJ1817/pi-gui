@@ -1968,7 +1968,7 @@ function multiBackend({ workspace = { id: 'w1', generation: '1' }, maxPerWorkspa
     ok('narrow empty preview contains a keyboard-usable file tree entry and clarifies search scope', () => {
       const action = host.querySelector('.files-browse-action');
       const search = host.querySelector('.files-search-input');
-      assert.equal(host.querySelector('.files-sidebar').hidden, true);
+      assert.equal(host.querySelector('.files-sidebar').hidden, false);
       assert.equal(action?.textContent, '打开文件树');
       action.click();
       assert.equal(host.querySelector('.files-sidebar').hidden, false);

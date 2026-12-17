@@ -95,6 +95,7 @@ function project(value) {
     layout: {
       treeVisible: value.layout?.treeVisible !== false,
       treeWidth: Math.max(140, Math.min(Number(value.layout?.treeWidth) || 220, 480)),
+      ...(typeof value.layout?.overlayOpen === 'boolean' ? { overlayOpen: value.layout.overlayOpen } : {}),
     },
   };
 }

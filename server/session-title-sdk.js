@@ -14,13 +14,14 @@ import { resolveAuthSdk } from './provider-auth-sdk.js';
 import { systemWorkerProxy, systemWorkerProxyPrelude } from './system-network-agent.js';
 import { scrubInternalEnv } from './child-env.js';
 
-// A stat-only process-local witness. Do not inspect or log credential bytes.
-export function credentialFileStamp(authPath, modelsPath) {
+// Keep the injected worker function free of imported module bindings:
+// bundlers rename imports such as `fs` in the parent's toString() output.
+function credentialFileStampUsing(authPath, modelsPath, lstatSync) {
   if (!authPath || !modelsPath) return null;
   try {
     return JSON.stringify([authPath, modelsPath].map(file => {
       let st;
-      try { st = fs.lstatSync(file, { bigint: true }); }
+      try { st = lstatSync(file, { bigint: true }); }
       catch (error) { if (error?.code === 'ENOENT') return null; throw error; }
       if (!st.isFile() || st.isSymbolicLink() || !st.ino) throw Error('profile_unavailable');
       return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs, st.birthtimeNs].map(String);
@@ -28,11 +29,16 @@ export function credentialFileStamp(authPath, modelsPath) {
   } catch { return null; }
 }
 
+// A stat-only process-local witness. Do not inspect or log credential bytes.
+export function credentialFileStamp(authPath, modelsPath) {
+  return credentialFileStampUsing(authPath, modelsPath, fs.lstatSync);
+}
+
 const WORKER_SOURCE = String.raw`
 const { parentPort, workerData } = require('node:worker_threads');
 const fs = require('node:fs');
-const credentialFileStamp = ${credentialFileStamp.toString()};
-const profile = () => credentialFileStamp(workerData.authPath, workerData.modelsPath);
+const credentialFileStamp = ${credentialFileStampUsing.toString()};
+const profile = () => credentialFileStamp(workerData.authPath, workerData.modelsPath, fs.lstatSync);
 let sdk, runtime, initialization, initializedStamp;
 const operations = new Map();
 function createRuntime() {

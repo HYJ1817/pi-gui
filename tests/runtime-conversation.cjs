@@ -355,8 +355,11 @@ const { JSDOM } = require('jsdom');
   const initialCountdown = approvalCountdown?.textContent;
   await new Promise(resolve => setTimeout(resolve, 1100));
   ok('审批剩余时间持续刷新', Boolean(initialCountdown && initialCountdown !== approvalCountdown.textContent));
-  const capturedA = btn('确认');
+  const capturedA = btn('允许一次');
   ok('A 的审批出现在 A 的视图里', Boolean(capturedA) && host.textContent.includes('Approve A'));
+  ok('Runtime 审批持续说明一次性与取消的拒绝语义，且不伪造总是允许',
+    host.querySelector('.rtc-approval-note')?.textContent.includes('取消会拒绝本次请求')
+      && !/总是允许|Always allow/i.test(host.querySelector('.rtc-approval').textContent));
   view.show('B'); approval('B'); await tick();
   ok('切到 B 后显示的是 B 的审批', host.textContent.includes('Approve B'));
   requests.length = 0;
@@ -401,7 +404,7 @@ const { JSDOM } = require('jsdom');
       const expectedPrimaryA = primaryValues();
       setUiLanguage('en');
       assert.deepEqual(primaryValues(), expectedPrimaryA);
-      assert.equal(approvalRow(host, '.rtc-approval', 'Fixture confirm')?.querySelector('button')?.textContent.trim(), 'Confirm');
+      assert.equal(approvalRow(host, '.rtc-approval', 'Fixture confirm')?.querySelector('button')?.textContent.trim(), 'Allow once');
       setUiLanguage('zh-CN');
       assert.deepEqual(primaryValues(), expectedPrimaryA);
       view.show('B'); await tick();
@@ -437,9 +440,10 @@ const { JSDOM } = require('jsdom');
         assert.deepEqual(sessionValues(), expectedSessionA);
         assert.equal(sessionInputRow()?.querySelector('button')?.textContent.trim(), 'Submit');
         assert.equal(sessionInputRow()?.querySelectorAll('button')[1]?.textContent.trim(), 'Cancel');
-        assert.equal(sessionConfirmRow()?.querySelector('button')?.textContent.trim(), 'Confirm');
+        assert.equal(sessionConfirmRow()?.querySelector('button')?.textContent.trim(), 'Allow once');
         assert.equal(sessionConfirmRow()?.querySelectorAll('button')[1]?.textContent.trim(), 'Reject');
         assert.equal(sessionConfirmRow()?.querySelectorAll('button')[2]?.textContent.trim(), 'Cancel');
+        assert.match(sessionConfirmRow()?.querySelector('.rtc-approval-note')?.textContent || '', /Cancel rejects this request/);
         setUiLanguage('zh-CN');
         assert.deepEqual(sessionValues(), expectedSessionA);
         await chooseInDialog(dialog, 'B');
@@ -1272,6 +1276,10 @@ const { JSDOM } = require('jsdom');
             assert.equal(commands[1]?.type, 'steer');
             emit({ type: 'execution_submission', command: 'steer', id: 'native-steer' });
             releaseHttp(); await tick();
+            assert.match(document.querySelector('#toasts').textContent, /停止或 Esc 会清空全部排队消息/);
+            assert.ok(!host.querySelector('.rtc-notice').textContent.includes('追加指令已排队'),
+              'queued follow-up feedback is transient instead of occupying the persistent status line');
+            assert.match(host.querySelector('.rtc-stop').title, /清空全部排队消息/);
             assert.deepEqual(interruptedRuns(runtimeStore.get(target), 'restarted')?.texts, [text, 'follow-up']);
             emit({ type: 'agent_settled' });
             assert.deepEqual(interruptedRuns(runtimeStore.get(target), 'restarted')?.texts, [text, 'follow-up'],
@@ -1297,6 +1305,61 @@ const { JSDOM } = require('jsdom');
       ok('D4-1 同 owner 旧终态不消费新提交或核对副本，只有本轮终态清理，换代不自动重发',
         Object.values(outcomes).filter(Boolean).length === 3);
     } finally { global.fetch = previous; }
+  }
+
+  {
+    const targetA = 'steer-switch-A', targetB = 'steer-switch-B';
+    const ownerA = owner(targetA), ownerB = owner(targetB);
+    const rows = [[targetA, ownerA], [targetB, ownerB]].map(([target, targetOwner]) => ({
+      conversationId: target, kind: 'project', workspace: workspace(target),
+      owner: targetOwner, nativeSessionId: targetOwner.sessionId,
+      lifecycle: 'ready', activity: 'running', hasHistory: false, revision: 1,
+    }));
+    runtimeStore.seed({ backendInstance: 'backend', items: rows });
+    const previousFetch = global.fetch;
+    let releaseSteer;
+    const queuedCommands = [];
+    global.fetch = async (url, options = {}) => {
+      if (!options.body) return { json: async () => ({ ok: true, backendInstance: 'backend', items: rows }) };
+      const body = JSON.parse(options.body);
+      if (body.command?.type === 'steer') {
+        queuedCommands.push(body);
+        return new Promise(resolve => {
+          releaseSteer = () => resolve({ json: async () => ({ ok: true }) });
+        });
+      }
+      return { json: async () => ({ ok: true }) };
+    };
+    const current = createRuntimeConversation({ host });
+    try {
+      document.querySelector('#toasts').replaceChildren();
+      current.show(targetA);
+      const emitA = (eventSequence, event) => assert.equal(observeRuntimeFrame({
+        type: 'runtime_event', owner: ownerA, eventSequence, event,
+      }), true);
+      emitA(1, { type: 'agent_start', generationRequestId: 'active-a' });
+      emitA(2, { type: 'message_start', message: { role: 'user', content: 'original A task' },
+        generationRequestId: 'active-a' });
+      input().value = 'A follow-up';
+      input().dispatchEvent(new dom.window.Event('input'));
+      btn('发送').click();
+      await tick();
+      assert.equal(queuedCommands.length, 1);
+      assert.equal(queuedCommands[0].command?.type, 'steer');
+
+      current.show(targetB);
+      const bNoticeBefore = host.querySelector('.rtc-notice').textContent;
+      releaseSteer();
+      await tick(12);
+      assert.equal(document.querySelector('#toasts').textContent.includes('停止或 Esc 会清空全部排队消息'), false,
+        'A 的迟到排队回执不能显示在 B 当前上下文');
+      assert.equal(host.querySelector('.rtc-notice').textContent, bNoticeBefore);
+      current.show(targetA);
+      assert.equal(input().value, '', 'A 的 steer 仍完成其自身草稿清理');
+    } finally {
+      current.dispose();
+      global.fetch = previousFetch;
+    }
   }
 
   /* ---- R2: Runtime 未发送纯文本草稿持久化与安全恢复集成测试 ---- */

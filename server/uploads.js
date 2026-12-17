@@ -10,14 +10,21 @@ import { json, readRawBody, parseJsonObject, sendRequestError } from './http-uti
 
 export function safeName(name) {
   const base = path.basename(String(name || 'file'));
-  const cleaned = base.replace(/[\x00-\x1f<>:"/\\|?*]/g, '_').replace(/^\.+/, '').replace(/[ .]+$/, '');
+  const cleaned = base.toWellFormed().replace(/[\x00-\x1f<>:"/\\|?*]/g, '_').replace(/^\.+/, '').replace(/[ .]+$/, '');
+  if (cleaned.length <= 120 && Buffer.byteLength(cleaned) <= 230) return cleaned || 'file';
+  const extension = path.extname(cleaned);
+  const suffix = Buffer.byteLength(extension) <= 32 ? extension : '';
+  const stem = suffix ? cleaned.slice(0, -suffix.length) : cleaned;
   // The flat layout reserves 25 bytes for the random prefix and separator.
   let stored = '';
-  for (const character of cleaned.slice(0, 120)) {
-    if (Buffer.byteLength(stored + character) > 230) break;
+  let bytes = Buffer.byteLength(suffix);
+  for (const character of stem) {
+    const next = bytes + Buffer.byteLength(character);
+    if (stored.length + character.length + suffix.length > 120 || next > 230) break;
     stored += character;
+    bytes = next;
   }
-  return stored || 'file';
+  return (stored.replace(/[ .]+$/, '') || 'file') + suffix;
 }
 
 // Draft uploads need an existing workspace but no live Pi owner. Resolve only
@@ -153,7 +160,7 @@ export function createUploads({ dataDir }) {
   async function handle(req, res, url, { current = null } = {}) {
     const rawName = url.searchParams.get('name') || 'file';
     // Keep the displayed name independently of the byte-bounded disk component.
-    const name = (path.win32.basename(rawName).replace(/[\x00-\x1f]/g, '_').slice(0, 1024) || 'file');
+    const name = (path.win32.basename(rawName).replace(/[\x00-\x1f]/g, '_').slice(0, 1024).toWellFormed() || 'file');
     const scope = await authority(current);
     if (current && !scope) return stale(res);
 

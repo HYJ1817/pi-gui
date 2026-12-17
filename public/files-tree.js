@@ -371,17 +371,21 @@ export function createFilesTree(sidebar, { transport, getIdentity, isCurrent, st
     else if (event.key === 'ArrowDown') { event.preventDefault(); visibleRows()[0]?.focus(); }
     else if (event.key === 'Enter') { event.preventDefault(); void runSearch(); }
   };
-  // On return from another window or a closed drawer, read only the existing
-  // workspace and its reachable expanded directories. Do not run loadRoot:
+  // Background refresh reads only the existing workspace and its reachable
+  // expanded directories. Do not run loadRoot:
   // its error and owner-change paths can tear down a perfectly valid editor.
-  function recheck(stillVisible) {
-    if (!alive || recheckFlight) return;
+  function recheck(stillVisible, { refreshSearch = true } = {}) {
+    if (!alive) return;
+    if (recheckFlight) {
+      if (refreshSearch) recheckFlight.intent.refreshSearch = true;
+      return;
+    }
     // Coalesce events while a drawer or folder is busy. Visibility and the
-    // operation's own completion wake the same epoch; no timer or polling.
+    // operation's own completion wake the same epoch.
     if (!waitingRecheck) {
       const { cwd, conversationId } = getIdentity();
-      waitingRecheck = { run: epoch, cwd, conversationId, workspace, stillVisible };
-    }
+      waitingRecheck = { run: epoch, cwd, conversationId, workspace, stillVisible, refreshSearch };
+    } else if (refreshSearch) waitingRecheck.refreshSearch = true;
     resumeRecheck();
   }
   function resumeRecheck() {
@@ -440,7 +444,7 @@ export function createFilesTree(sidebar, { transport, getIdentity, isCurrent, st
       }
       setMessage(truncated ? DIRECTORY_LIMIT_NOTICE : '');
       if (changed) { if (searchRows === null) render(); onChange(); }
-      if (query === querySequence && search.value.trim() && !searchTimer && !searchAbort) {
+      if ((intent.refreshSearch || changed) && query === querySequence && search.value.trim() && !searchTimer && !searchAbort) {
         await runSearch({ parentSignal: controller.signal, visible: valid });
       }
     } catch { /* Retain the last good snapshot on transient failures. */ }

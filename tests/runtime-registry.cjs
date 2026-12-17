@@ -977,6 +977,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
           const invalid = createRuntimeRegistry(capacityOptions);
           try {
             assert.equal(invalid.snapshot().ok, false);
+            assert.equal(invalid.snapshot().code, 'registry_unavailable');
             await reject(() => invalid.start({ id: 'A', epoch: 'epoch-A' }), 'registry_unavailable');
             assert.equal(fs.readFileSync(file, 'utf8'), raw);
           } finally { await invalid.dispose(); }
@@ -987,6 +988,27 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
         const linked = createRuntimeRegistry({ ...capacityOptions, dataDir: linkedDir });
         try { assert.equal(linked.snapshot().ok, false); assert.deepEqual(fs.readFileSync(file), original); }
         finally { await linked.dispose(); }
+        const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+        const danglingDir = path.join(dir, 'dangling-manifest'); fs.mkdirSync(danglingDir);
+        fs.symlinkSync(path.join(dir, 'does-not-exist'), path.join(danglingDir, 'conversations.json'), linkType);
+        const dangling = createRuntimeRegistry({ ...capacityOptions, dataDir: danglingDir });
+        try { assert.equal(dangling.snapshot().code, 'registry_unavailable'); }
+        finally { await dangling.dispose(); }
+        const pendingDir = path.join(capacityDir, 'branch-pending'); fs.mkdirSync(pendingDir, { recursive: true });
+        const pendingLink = path.join(pendingDir, saved.items[0].conversationId);
+        fs.symlinkSync(path.join(dir, 'does-not-exist'), pendingLink, linkType);
+        const badBranch = createRuntimeRegistry(capacityOptions);
+        try { assert.equal(badBranch.snapshot().code, 'registry_unavailable'); }
+        finally { await badBranch.dispose(); fs.rmSync(pendingLink, { force: true }); }
+        const utf8 = structuredClone(saved); utf8.items[0].sessionName = 'unique-malformed-byte';
+        const raw = Buffer.from(JSON.stringify(utf8));
+        raw[raw.indexOf('unique-malformed-byte')] = 0xff;
+        fs.writeFileSync(file, raw);
+        const invalidUtf8 = createRuntimeRegistry(capacityOptions);
+        try {
+          assert.equal(invalidUtf8.snapshot().code, 'registry_unavailable');
+          assert.deepEqual(fs.readFileSync(file), raw);
+        } finally { await invalidUtf8.dispose(); }
       });
     }
     const failedTurn = controlled('generation-failure');

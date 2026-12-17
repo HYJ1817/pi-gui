@@ -239,12 +239,12 @@ function docx(xml) {
         else { openRuntimeSessions({}); await tick(); host.querySelector('[data-conversation-id="A"]').click(); await tick(); }
         const approval = (id, seq, gen = 'one') => observeRuntimeFrame({ type: 'runtime_event', owner: owner(gen), eventSequence: seq, event: { type: 'extension_ui_request', id, method: 'confirm', title: id } });
         approval('first', 1); approval('second', 2);
-        const captured = btn(host, '确认'); captured.click(); await tick(); assert.equal(calls, 1);
+        const captured = btn(host, '允许一次'); captured.click(); await tick(); assert.equal(calls, 1);
         assert.equal(captured.disabled, true, 'pending control must be disabled'); captured.click(); await tick(); assert.equal(calls, 1);
         if (result === 'owner change') { records = [item('two', 2)]; seedRuntimeSnapshot({ ok: true, backendInstance: 'fixture', items: records }); approval('first', 1, 'two'); }
         finish({ ok: result !== 'failure', error: 'fixture failure' }); await tick();
         if (result === 'success') { assert.deepEqual(store.get('A').approvals.map(a => a.id), ['second']); captured.click(); await tick(); assert.equal(calls, 1); }
-        else { assert.ok(host.querySelector('.runtime-approval,.rtc-approval')); assert.equal(btn(host, '确认').disabled, false); if (result === 'failure') assert.equal(store.get('A').approvals.length, 2); }
+        else { assert.ok(host.querySelector('.runtime-approval,.rtc-approval')); assert.equal(btn(host, '允许一次').disabled, false); if (result === 'failure') assert.equal(store.get('A').approvals.length, 2); }
       } finally { if (view) view.dispose(); else closeModal(); await tick(); }
     });
     await check('shared approval blocks duplicate across central/modal and survives sender disposal', async () => {
@@ -259,11 +259,11 @@ function docx(xml) {
       openRuntimeSessions({}); await tick(); document.querySelector('[data-conversation-id="A"]').click(); await tick();
       observeRuntimeFrame({ type: 'runtime_event', owner: owner('one'), eventSequence: 1, event: { type: 'extension_ui_request', id: 'shared', method: 'confirm', title: 'Shared' } });
       try {
-        const capturedModal = btn(document.getElementById('modalCard'), '确认');
-        btn(host, '确认').click(); await tick(); capturedModal.click(); await tick(); assert.equal(calls, 1);
-        assert.equal(btn(document.getElementById('modalCard'), '确认').disabled, true);
+        const capturedModal = btn(document.getElementById('modalCard'), '允许一次');
+        btn(host, '允许一次').click(); await tick(); capturedModal.click(); await tick(); assert.equal(calls, 1);
+        assert.equal(btn(document.getElementById('modalCard'), '允许一次').disabled, true);
         view.dispose(); finish({ ok: true }); await tick(); assert.equal(store.get('A').approvals.length, 0);
-        assert.equal(btn(document.getElementById('modalCard'), '确认'), undefined);
+        assert.equal(btn(document.getElementById('modalCard'), '允许一次'), undefined);
       } finally { view.dispose(); closeModal(); await tick(); }
     });
     for (const surface of ['central', 'modal']) await check(surface + ' responding to one approval preserves another approval input', async () => {
@@ -280,7 +280,7 @@ function docx(xml) {
         else { openRuntimeSessions({}); await tick(); host.querySelector('[data-conversation-id="A"]').click(); await tick(); }
         for (const [id, method, sequence] of [['first', 'confirm', 1], ['second', 'input', 2]]) observeRuntimeFrame({ type: 'runtime_event', owner: owner('one'), eventSequence: sequence, event: { type: 'extension_ui_request', id, method, title: id } });
         host.querySelector('[aria-label="second"]').value = 'Unsubmitted approval input';
-        btn(host, '确认').click(); await tick();
+        btn(host, '允许一次').click(); await tick();
         assert.equal(host.querySelector('[aria-label="second"]').value, 'Unsubmitted approval input');
         finish({ ok: true }); await tick();
         assert.equal(host.querySelector('[aria-label="second"]').value, 'Unsubmitted approval input');
@@ -298,7 +298,7 @@ function docx(xml) {
         else { openRuntimeSessions({}); await tick(); host.querySelector('[data-conversation-id="A"]').click(); await tick(); }
         observeRuntimeFrame({ type: 'runtime_event', owner: records[0].owner, eventSequence: 1, event: { type: 'extension_ui_request', id: 'enriched', method: 'confirm', title: 'enriched' } });
         records = [item('one', 2)]; seedRuntimeSnapshot({ ok: true, backendInstance: 'fixture', items: records });
-        btn(host, '确认').click(); await tick();
+        btn(host, '允许一次').click(); await tick();
         assert.equal(calls.filter(c => c.command?.type === 'extension_ui_response' && c.owner.sessionId === 's').length, 1);
       } finally { if (view) view.dispose(); else closeModal(); await tick(); }
     });

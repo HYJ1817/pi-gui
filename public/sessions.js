@@ -56,8 +56,8 @@ import { scrollToUserTurn } from './conversation-nav.js';
 import { clearSessionPlans, refreshSessionPlans } from './session-plans.js';
 import { projectExpanded, setProjectExpanded, paintProjectDisclosure } from './sidebar-expansion.js';
 import { showChat } from './ui/workspace-surface.js';
-import { runtimeSubmissionPending, runtimeStore, onRuntimeChange } from './runtime-state.js';
-import { extractStableLocator, interruptedRuns, pendingProjectDraftSend, restoreRuntimeDraft, runtimeDraftKey } from './runtime-draft.js';
+import { runtimeSubmissionPending, runtimeStore, onRuntimeChange, observeRuntimeFrame } from './runtime-state.js';
+import { clearRuntimeDraft, extractStableLocator, interruptedRuns, pendingProjectDraftSend, projectRuntimeDraftKey, restoreRuntimeDraft, runtimeDraftKey } from './runtime-draft.js';
 import {
   generateAiTitle,
   isTitleGenerating,
@@ -325,12 +325,18 @@ function sessionMenuItems(s, row, titleEl, project, preview = false, refresh = n
   const renameUnavailable = (!s.sessionId && !s.conversationId) || !project;
   const currentReason = '当前会话正在使用，请先切换到其它会话再归档或删除。';
   const previewReason = '请先打开这个项目的会话，再执行该操作。';
+  const draft = runtimeStore.get(s.conversationId);
+  const discardableDraft = draft?.item.independentDraft === true && draft.item.provisional === true;
+  const discardDisabled = discardableDraft && (Boolean(draft.owner) || runtimeSubmissionPending(s.conversationId) || Boolean(pendingProjectDraftSend(draft.item)));
   return [
     ...lifecycle,
     ...aiTitleMenuItems(s, project),
     { label: '重命名', icon: MENU_ICONS.pencil, disabled: renameUnavailable,
       disabledReason: renameUnavailable ? '这条会话还没有可确认的 Pi 会话身份。' : '',
       onClick: () => startRename(row, titleEl, s, project) },
+    ...(discardableDraft ? [{ label: '丢弃草稿', icon: MENU_ICONS.trash, danger: true, disabled: discardDisabled,
+      disabledReason: '请等发送状态确认，并关闭草稿的运行实例后再试。',
+      onClick: () => void doDiscardRuntimeDraft(draft) }] : []),
     ...(s.conversationId && !s.nativeListed ? [] : [s.archived
       ? { label: '取消归档', icon: MENU_ICONS.restore, disabled: s.current || previewBlocked || Boolean(s.runtimeOwner),
         disabledReason: s.current || s.runtimeOwner ? currentReason : previewReason, onClick: () => doArchive(mutationTarget, false, capturedProject, mutationView) }
@@ -1309,6 +1315,22 @@ async function doArchive(s, archived, project = null, capturedView = null) {
   } catch (err) {
     if (view.current()) toast('操作失败：' + err.message, 'error', { context: view.context });
   }
+}
+
+async function doDiscardRuntimeDraft(draft) {
+  const id = draft.item.conversationId;
+  if (await confirmModal({ title: '丢弃这个草稿？', message: '这会移除这条未发送的草稿和本地正文。',
+    okText: '丢弃草稿', danger: true }) !== true) return;
+  if (runtimeStore.get(id) !== draft || draft.owner || !draft.item.provisional
+    || runtimeSubmissionPending(id) || pendingProjectDraftSend(draft.item)) return;
+  const key = projectRuntimeDraftKey(draft.item);
+  try {
+    const result = await runtimeSessionAction({ action: 'discard-draft', conversationId: id });
+    if (result.ok && result.event?.conversationId === id) {
+      observeRuntimeFrame(result.event);
+      clearRuntimeDraft(key);
+    } else toast('草稿未能丢弃，请刷新后重试。', 'warn');
+  } catch { toast('草稿未能丢弃，请刷新后重试。', 'warn'); }
 }
 
 async function doDelete(s, project = null, capturedView = null) {

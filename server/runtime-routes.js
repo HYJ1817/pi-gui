@@ -4,7 +4,7 @@ const CODES = new Set(['stale_runtime', 'stale_workspace', 'unknown_workspace', 
   'unknown_conversation', 'invalid_request', 'invalid_command', 'invalid_cursor', 'runtime_not_ready',
   'runtime_start_failed', 'runtime_recovery_required', 'registry_unavailable', 'metadata_write_failed', 'cleanup_pending', 'pi_entry_unproven', 'session_unavailable',
   'stop_in_progress', 'runtime_busy', 'stale_approval', 'maintenance', 'auth_syncing', 'process_limit', 'process_control_disabled', 'cancelled',
-  'stale_generation', 'stale_process', 'invalid_permission', 'invalid_args', 'unknown_project', 'session_in_use', 'tool_guard_unavailable',
+  'stale_generation', 'stale_process', 'invalid_permission', 'invalid_args', 'unknown_project', 'session_in_use', 'tool_guard_unavailable', 'draft_unavailable',
   'edit_unavailable', 'edit_in_progress', 'stale_history', 'unknown_user_message', 'history_unparsable', 'navigate_unavailable',
   'navigate_failed', 'navigate_unverified', 'restore_unconfirmed', 'restore_unavailable', 'command_text_conflict',
   'attachments_unsupported', 'empty_message', 'message_too_large', 'prompt_rejected', 'prompt_handled', 'pi_request_failed',
@@ -73,6 +73,9 @@ export function createRuntimeRoutes({ registry, validateWorkspace = async () => 
         case 'focus': result = await registry.focus(body.owner); break;
         case 'blur': result = await registry.blur(body.owner); break;
         case 'close': await registry.close(body.owner); result = { ok: true }; break;
+        case 'discard-draft':
+          if (!closed(body, ['action', 'conversationId']) || !/^[\da-f-]{36}$/.test(body.conversationId || '')) fail();
+          result = await registry.discardDraft(body.conversationId, () => !req.aborted && !res.destroyed); break;
         case 'restart': result = await registry.restart(body.owner); break;
         case 'command':
           result = await registry.command(body.owner, body.command, {

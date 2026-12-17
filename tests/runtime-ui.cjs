@@ -40,7 +40,7 @@ const { JSDOM } = require('jsdom');
   ok('Stop发给B而非当前UI A', requests.find(r => r.command?.type === 'abort').owner.conversationId === 'B');
   const approval = (o, seq) => observeRuntimeEvent({ type: 'runtime_event', owner: o, eventSequence: seq,
     event: { type: 'extension_ui_request', id: 'shared-approval', method: 'confirm', title: 'Approve fixture ' + o.conversationId } });
-  approval(A, 3); const capturedAConfirm = btn('确认');
+  approval(A, 3); const capturedAConfirm = btn('允许一次');
   ok('A审批handler可捕获', capturedAConfirm && modal.textContent.includes('Approve fixture A'));
   approval(B, 2); modal.querySelector('[data-conversation-id="B"]').click();
   await until(() => modal.textContent.includes('Approve fixture B'));
@@ -48,8 +48,8 @@ const { JSDOM } = require('jsdom');
   const answered = requests.filter(r => r.command?.type === 'extension_ui_response');
   ok('捕获A审批后切B，相同approval id仍只发给A完整owner', answered.length === 1 && answered[0].owner.conversationId === 'A'
     && answered[0].owner.workspaceId === 'A' && answered[0].command.id === 'shared-approval' && answered[0].command.confirmed === true);
-  await until(() => !btn('确认').disabled);
-  ok('迟到A审批不会清除B独立审批', modal.textContent.includes('Approve fixture B') && !!btn('确认'));
+  await until(() => !btn('允许一次').disabled);
+  ok('迟到A审批不会清除B独立审批', modal.textContent.includes('Approve fixture B') && !!btn('允许一次'));
   const focusables = [...modal.querySelectorAll('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),[tabindex="0"]')];
   focusables.at(-1).focus(); document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
   ok('Tab不逃出dialog', document.activeElement === focusables[0]);

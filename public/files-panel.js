@@ -114,6 +114,7 @@ export function mountFilesPanel(host, view, options = {}) {
   let tabs = [];
   let activeKey = null;
   let tree = null;
+  let treeRecheckTimer = null;
   let persistTimer = null;
   let restored = readFilesState(identity, options.storage);
   let restoring = false;
@@ -189,11 +190,13 @@ export function mountFilesPanel(host, view, options = {}) {
     clearTimeout(persistTimer);
     persistTimer = setTimeout(() => { if (isCurrent()) persistNow(); }, 160);
   }
+  const showInitialTreeFor = (state) => state?.layout?.treeVisible !== false && !state?.tabs?.length && !options.openRequest;
   const geometry = createFilesLayout(host, {
-    state: restored?.layout, onChange: persistSoon,
+    state: restored?.layout, showInitialTree: showInitialTreeFor(restored), onChange: persistSoon,
     onTreeVisibility(shown) {
       if (shown) tree?.resumeRecheck();
       else tree?.pauseRecheck();
+      scheduleTreeRecheck();
     },
   });
   host.append(geometry.element);
@@ -359,7 +362,7 @@ export function mountFilesPanel(host, view, options = {}) {
       });
     } catch { if (current()) failure(tab, '无法预览此文件，请重新打开。'); }
   }
-  async function activate(key, { validate = true, focus = false, resume = false } = {}) {
+  async function activate(key, { validate = true, focus = false, resume = false, restoreOverlay = false } = {}) {
     const tab = tabs.find((item) => item.key === key);
     if (!tab) return;
     disposePreview();
@@ -370,7 +373,7 @@ export function mountFilesPanel(host, view, options = {}) {
     if (!resume) {
       tree.select(tab.request.external || localSource(tab.request) ? null : tab.request.path, { user: !restoring });
       if (!tab.request.external && !localSource(tab.request)) void tree.reveal(tab.request.path);
-      geometry.hideOverlay();
+      if (!restoreOverlay) geometry.hideOverlay({ user: true });
     }
     const run = scopeEpoch;
     const sequence = previewSequence;
@@ -543,14 +546,28 @@ export function mountFilesPanel(host, view, options = {}) {
       : (existing.size ? null : tabs[0].key);
     restoring = true;
     const finish = () => { restoring = false; };
-    if (key) void activate(key).finally(finish);
+    if (key) void activate(key, { restoreOverlay: true }).finally(finish);
     else { renderTabs(); finish(); }
     persistSoon();
   }
   const treeVisible = () => !document.hidden && isVisible() && !geometry.sidebar.hidden && scopeCurrent(scopeEpoch);
+  function scheduleTreeRecheck() {
+    if (!treeVisible()) {
+      window.clearTimeout(treeRecheckTimer);
+      treeRecheckTimer = null;
+      return;
+    }
+    if (treeRecheckTimer !== null) return;
+    treeRecheckTimer = window.setTimeout(() => {
+      treeRecheckTimer = null;
+      if (treeVisible()) tree?.recheck(treeVisible, { refreshSearch: false });
+      scheduleTreeRecheck();
+    }, 4000);
+  }
   function checkVisibleTree() {
     if (!treeVisible()) tree?.pauseRecheck();
     tree?.recheck(treeVisible);
+    scheduleTreeRecheck();
   }
   function installTree(treeState) {
     tree?.dispose(); geometry.sidebar.replaceChildren();
@@ -578,6 +595,7 @@ export function mountFilesPanel(host, view, options = {}) {
       },
     });
     void tree.loadRoot();
+    scheduleTreeRecheck();
   }
   function reset(event) {
     // Identity invalidation can reach the manager before this event listener.
@@ -592,6 +610,7 @@ export function mountFilesPanel(host, view, options = {}) {
     }
     identity = effectiveIdentity();
     restored = event?.type === 'pi-gui:workspace-generation' ? null : readFilesState(identity, options.storage);
+    geometry.resetState(restored?.layout, { showInitialTree: showInitialTreeFor(restored) });
     renderTabs(); empty(); installTree(restored?.tree);
   }
   function onContext() {
@@ -656,6 +675,7 @@ export function mountFilesPanel(host, view, options = {}) {
      * applies it around the surviving user tabs, deduplicated by request key. */
     const liveTree = tree?.getState?.();
     restored = readFilesState(identity, options.storage);
+    geometry.restoreState(restored?.layout);
     installTree(mergeTreeState(liveTree, restored?.tree));
     persistSoon();
   }
@@ -719,10 +739,12 @@ export function mountFilesPanel(host, view, options = {}) {
       tree?.resumeRecheck();
       if (run === scopeEpoch && activeTab()) void activate(activeKey, { resume: true });
     }
+    scheduleTreeRecheck();
   });
   if (options.openRequest) void openFromReference(options.openRequest);
   view.onDispose(() => {
     persistNow(); alive = false; scopeEpoch++; openSequence++;
+    window.clearTimeout(treeRecheckTimer);
     cancelMetadata(); disposePreview(); clearTimeout(persistTimer);
     tree.dispose(); tabsUI.dispose(); geometry.dispose();
     for (const name of resetEvents) document.removeEventListener(name, reset);

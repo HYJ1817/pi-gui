@@ -38,6 +38,8 @@ async function main() {
   const dom = new JSDOM(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8'), { url: 'http://127.0.0.1/' });
   global.document = dom.window.document;
   global.window = dom.window;
+  global.CustomEvent = dom.window.CustomEvent;
+  global.localStorage = dom.window.localStorage;
   Object.defineProperty(global, 'navigator', { value: dom.window.navigator, configurable: true });
 
   /* ---------- 可控的 /api/command 桩 ---------- */
@@ -63,6 +65,7 @@ async function main() {
 
   const approval = await import('../public/approval.js');
   const modal = await import('../public/ui/modal.js');
+  const { setUiLanguage } = await import('../public/ui-language.js');
   const { S } = await import('../public/state.js');
 
   const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
@@ -567,7 +570,7 @@ async function main() {
     });
     assert.ok(view);
     assert.equal(row.querySelector('p').textContent, 'Runtime confirm');
-    const yes = buttonByText(row, '确认');
+    const yes = buttonByText(row, '允许一次');
     yes.click(); yes.click();
     await tick(5);
     assert.equal(calls, 1, '重复点击只能调用一次 respond');
@@ -590,11 +593,11 @@ async function main() {
       approval: { id: 'rt2', method: 'confirm', title: 'Fails once' },
       respond: async () => (++calls === 1 ? { ok: false, error: 'stale_approval' } : { ok: true }),
     });
-    buttonByText(row, '确认').click();
+    buttonByText(row, '允许一次').click();
     await tick(10);
     assert.equal(row.querySelector('.ui4-confirm-status').dataset.state, 'error');
-    assert.ok(!buttonByText(row, '确认').disabled, '失败后可重试');
-    buttonByText(row, '确认').click();
+    assert.ok(!buttonByText(row, '允许一次').disabled, '失败后可重试');
+    buttonByText(row, '允许一次').click();
     await tick(10);
     assert.equal(calls, 2);
     assert.equal(row.dataset.state, 'sent');
@@ -609,7 +612,7 @@ async function main() {
       approval: { id: 'rt3', method: 'confirm', title: 'Owner changed' },
       respond: async () => null,
     });
-    buttonByText(row, '确认').click();
+    buttonByText(row, '允许一次').click();
     await tick(10);
     assert.equal(row.dataset.state, 'stale');
     assert.ok(row.textContent.includes('没有发送任何应答'));
@@ -643,6 +646,31 @@ async function main() {
     await tick(10);
     assert.deepEqual(sent2, [{ value: 'typed' }]);
     row.remove(); row2.remove();
+  });
+
+  await check('Runtime 接口：英文模式完整切换标签和状态说明', async () => {
+    const row = document.createElement('div');
+    document.body.appendChild(row);
+    try {
+      assert.equal(setUiLanguage('en'), true);
+      let release;
+      approval.renderRuntimeApproval(row, {
+        approval: { id: 'rt-en', method: 'confirm', title: 'Runtime approval' },
+        respond: () => new Promise((resolve) => { release = () => resolve({ ok: true }); }),
+      });
+      assert.deepEqual([...row.querySelectorAll('button')].map((b) => b.textContent),
+        ['Allow once', 'Reject', 'Cancel']);
+      assert.ok(row.textContent.includes('One-time decision. Cancel rejects this request.'));
+      buttonByText(row, 'Allow once').click();
+      await tick(5);
+      assert.ok(row.textContent.includes('Sending the decision to Pi'));
+      release();
+      await tick(10);
+      assert.ok(row.textContent.includes('Response delivered to Pi.'));
+    } finally {
+      row.remove();
+      assert.equal(setUiLanguage('zh-CN'), true);
+    }
   });
 
   /* ================= 9. 模型 / 静态边界 ================= */
@@ -830,8 +858,11 @@ async function runElectronScreenshots() {
           win.setContentSize(width, 900);
           await sleep(80);
           await read(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}`);
-          if (pane) { await read(`document.querySelector('#navChanges').click()`); await sleep(240); }
-          else { await read(`document.querySelector('#rightPane .secondary-close')?.click()`); await sleep(100); }
+          const paneOpen = await read(`document.querySelector('#btnWorkPanel').getAttribute('aria-expanded') === 'true'`);
+          if (pane !== paneOpen) {
+            await read(`document.querySelector('#btnWorkPanel').click()`);
+            await sleep(240);
+          }
           await read(`document.getElementById('toasts').replaceChildren(); __ui4.mode = 'ok'; __pushApproval({ title: 'Run a shell command?', message: ${JSON.stringify(longMessage)} })`);
           await sleep(260);
           const label = `approval-${theme}-${width}-pane-${pane ? 'open' : 'closed'}`;
@@ -857,7 +888,10 @@ async function runElectronScreenshots() {
         }
       }
     }
-    await read(`document.querySelector('#rightPane .secondary-close')?.click()`);
+    if (await read(`document.querySelector('#btnWorkPanel').getAttribute('aria-expanded') === 'true'`)) {
+      await read(`document.querySelector('#btnWorkPanel').click()`);
+      await sleep(100);
+    }
     win.setContentSize(900, 900);
 
     /* 提交中：按钮禁用、状态可见、重复点击不追加命令。 */

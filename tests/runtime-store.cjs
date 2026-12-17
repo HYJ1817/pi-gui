@@ -8,6 +8,23 @@ const assert = require('node:assert/strict');
   const { projectRuntimeEvent } = await import('../server/session-runtime.js');
   const { OPTION_VALUE_MAX, OPTION_TOTAL_MAX_BYTES } = await import('../public/approval-model.js');
   const { MAX_BLOCKS, MAX_TIMELINE_CHARS, blockChars, timelineFromMessages } = await import('../public/runtime-timeline.js');
+  {
+    const draft = { conversationId: '1c88326d-304a-4a91-bc06-fedb3c1ddc07', owner: null, independentDraft: true, provisional: true };
+    const backendInstance = 'backend', snapshot = { backendInstance, items: [draft] };
+    const discard = { backendInstance, type: 'runtime_draft_discarded', conversationId: draft.conversationId };
+    store.seed(snapshot);
+    assert.equal(store.apply({ ...discard, backendInstance: 'other' }), false); checks++;
+    assert.ok(store.get(draft.conversationId)); checks++;
+    assert.equal(store.apply(discard), true); checks++;
+    store.seed(snapshot);
+    assert.equal(store.get(draft.conversationId), undefined); checks++;
+    assert.equal(store.apply(discard), false); checks++;
+    const disconnected = createRuntimeStore();
+    disconnected.seed(snapshot);
+    disconnected.seed({ backendInstance, liveCount: 0, totalCount: 0, items: [], discardedDrafts: [draft.conversationId] });
+    assert.equal(disconnected.get(draft.conversationId), undefined); checks++;
+    assert.equal(disconnected.isDiscardedDraft(draft.conversationId), true); checks++;
+  }
   function streamingStore() {
     const live = createRuntimeStore();
     const execution = { startSequence: 0, branchEpoch: 3 };

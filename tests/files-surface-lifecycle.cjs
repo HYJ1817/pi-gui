@@ -302,6 +302,91 @@ test('right-side divider keyboard and drag enlarge the tree towards the content'
   assert.equal(f.host.querySelector('.rp-head-title'), null); f.dispose();
 });
 
+test('first opening a narrow Files panel shows the tree and remembers its overlay', async () => {
+  const f = await fixture({ width: 500 });
+  const sidebar = f.host.querySelector('.files-sidebar');
+  try {
+    assert.equal(sidebar.hidden, false);
+    assert.ok(sidebar.querySelector('[data-file-path="a.txt"]'));
+    sidebar.querySelector('[data-file-path="a.txt"]').click();
+    await until(() => f.calls.preview.length);
+    assert.equal(sidebar.hidden, true, 'selecting a file returns to its preview');
+    f.host.querySelector('.files-tree-toggle').click();
+    assert.equal(sidebar.hidden, false);
+  } finally { f.dispose(); }
+  const [, { readFilesState }] = await imports;
+  assert.equal(readFilesState(f.identity(), localStorage).layout.overlayOpen, true);
+});
+
+test('a late native session adopts the saved overlay unless the user changed it', async () => {
+  const [, { writeFilesState }] = await imports;
+  for (const touched of [false, true]) {
+    const f = await fixture({ width: 500 });
+    try {
+      const sidebar = f.host.querySelector('.files-sidebar');
+      const settled = f.identity();
+      f.change({ sessionId: '' }, 'pi-gui:workspace-generation');
+      await tick();
+      writeFilesState(settled, { layout: { overlayOpen: false } }, localStorage);
+      if (touched) {
+        const toggle = f.host.querySelector('.files-tree-toggle');
+        toggle.click(); toggle.click();
+      }
+      f.change(settled, 'pi-gui:session-evidence-context');
+      await tick();
+      assert.equal(sidebar.hidden, !touched);
+    } finally { f.dispose(); }
+  }
+});
+
+test('a known-session switch drops the previous layout gestures and restores each session snapshot', async () => {
+  const [, { readFilesState, writeFilesState }] = await imports;
+  const f = await fixture({ width: 1000 });
+  try {
+    const targetA = f.identity();
+    const targetB = { ...f.identity(), sessionId: 'surface-B' };
+    const sidebar = f.host.querySelector('.files-sidebar');
+    const divider = f.host.querySelector('.files-tree-resizer');
+    const toggle = f.host.querySelector('.files-tree-toggle');
+    writeFilesState(targetB, {
+      layout: { treeVisible: true, treeWidth: 360, overlayOpen: true },
+    }, localStorage);
+
+    // Session A deliberately touches the tree and width, then ends with its
+    // narrow overlay closed. Those gesture markers must die at the scope edge.
+    toggle.click();
+    divider.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    f.size.width = 500;
+    window.dispatchEvent(new window.Event('resize'));
+    assert.equal(sidebar.hidden, true);
+    assert.equal(divider.getAttribute('aria-valuenow'), '236');
+
+    f.change({ sessionId: targetB.sessionId });
+    assert.equal(readFilesState(targetA, localStorage).layout.overlayOpen, false, 'A saved its closed overlay before leaving');
+    assert.equal(sidebar.hidden, false, 'B adopts its own saved overlay');
+    assert.equal(divider.getAttribute('aria-valuenow'), '360', 'B adopts its own saved width');
+
+    // B now touches every layout field and ends with the opposite values from
+    // A. Switching back must restore A's snapshot instead of carrying B forward.
+    toggle.click();
+    f.size.width = 1000;
+    window.dispatchEvent(new window.Event('resize'));
+    toggle.click();
+    toggle.click();
+    divider.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    f.size.width = 500;
+    window.dispatchEvent(new window.Event('resize'));
+    toggle.click();
+    assert.equal(sidebar.hidden, false);
+    assert.equal(divider.getAttribute('aria-valuenow'), '376');
+
+    f.change({ sessionId: targetA.sessionId });
+    assert.equal(sidebar.hidden, true, 'A restores its saved closed overlay');
+    assert.equal(divider.getAttribute('aria-valuenow'), '236', 'A restores its saved width');
+    assert.equal(readFilesState({ ...f.identity(), sessionId: 'surface-B' }, localStorage).layout.treeWidth, 376);
+  } finally { f.dispose(); }
+});
+
 test('message image preview click A then B with out-of-order response keeps B and revokes opened originals on branch/session lifecycle', async () => {
   const [{ createMessageImagePreviews }, { runtimeStore, seedRuntimeSnapshot }] = await Promise.all([
     import('../public/ui/message-image-preview.js'),
@@ -574,6 +659,29 @@ test('window return rechecks the visible tree and expanded folders under the sam
   } finally { f.dispose(); }
 });
 
+test('an external file change is picked up while Files remains visible', async () => {
+  const workspace = { id: 'external-change', generation: '3' };
+  let external = false, checks = 0;
+  const f = await fixture({ transport: {
+    async list() {
+      checks++;
+      return { ok: true, workspace, entries: [
+        { path: 'a.txt', type: 'file' }, ...(external ? [{ path: 'outside.txt', type: 'file' }] : []),
+      ] };
+    },
+  } });
+  try {
+    await f.open();
+    external = true;
+    const appeared = () => f.host.querySelector('[data-file-path="outside.txt"]');
+    const deadline = Date.now() + 6500;
+    while (!appeared() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100));
+    assert.ok(appeared(), 'open Files should pick up changes without a focus event');
+    assert.ok(checks > 1);
+    assert.equal(f.calls.preview[0].disposed, false);
+  } finally { f.dispose(); }
+});
+
 test('failed or stale automatic listings cannot discard the reader or install an unrelated tree', async () => {
   const workspace = { id: 'bound', generation: '3' }, waiting = deferred();
   const file = path => ({ path, type: 'file' });
@@ -650,6 +758,7 @@ test('a focus check while the responsive drawer is hidden runs once when width m
     },
   } });
   try {
+    f.host.querySelector('.files-tree-toggle').click();
     assert.equal(f.host.querySelector('.files-sidebar').hidden, true);
     file = 'after.txt';
     window.dispatchEvent(new window.Event('focus'));
