@@ -1158,6 +1158,51 @@ const { JSDOM } = require('jsdom');
     restarted.dispose();
   }
 
+  // An active turn can start before this renderer subscribes. Its first visible
+  // frame may be an approval; use the server's exact turn ID, never mere idle.
+  {
+    const { interruptedRuns } = await import('../public/runtime-draft.js');
+    for (const [phase, receipt, terminal, outcome, remains] of [
+      ['settled', 'approval-turn', 'approval-turn', 'success', false],
+      ['unrelated', 'approval-turn', 'another-turn', 'success', true],
+      ['anonymous', undefined, 'another-turn', 'success', true],
+      ['unknown', 'approval-turn', 'approval-turn', 'unknown', true],
+      ['aborted', 'approval-turn', 'approval-turn', 'success', true],
+      ['interrupted', 'approval-turn', undefined, undefined, true],
+      ['notification', undefined, undefined, undefined, false],
+    ]) {
+      const id = 'restored-approval-' + phase, prior = owner(id);
+      const row = { conversationId: id, kind: 'project', workspace: workspace(id),
+        owner: prior, nativeSessionId: prior.sessionId, lifecycle: 'ready', activity: 'idle', hasHistory: true, revision: 1 };
+      runtimeStore.seed({ backendInstance: prior.backendInstance, items: [row] });
+      const current = createRuntimeConversation({ host });
+      current.show(id);
+      const emit = (eventSequence, event) => assert.equal(observeRuntimeFrame({
+        type: 'runtime_event', owner: prior, eventSequence, event,
+      }), true);
+      if (phase === 'notification') {
+        // Unsupported extension UI requests project to a bare frame; these are
+        // not approvals and must never create a recovery record.
+        emit(1, { type: 'extension_ui_request' });
+        assert.equal(interruptedRuns(runtimeStore.get(id), 'fresh-backend'), null);
+      } else {
+        emit(1, { type: 'extension_ui_request', method: 'confirm', id: 'approval-id',
+          title: 'Fixture approval', ...(receipt ? { generationRequestId: receipt } : {}) });
+        assert.ok(interruptedRuns(runtimeStore.get(id), 'fresh-backend'), 'an unresolved approval stays reviewable');
+      }
+      if (terminal) emit(2, { type: 'agent_settled', generationRequestId: terminal, aborted: phase === 'aborted',
+        generationResult: { requestId: terminal, outcome, hasVisibleOutput: true } });
+      current.dispose();
+      const fresh = { ...prior, backendInstance: 'fresh-backend', runtimeId: 'fresh-writer' };
+      runtimeStore.seed({ backendInstance: fresh.backendInstance, items: [{ ...row, owner: fresh }] });
+      const reopened = createRuntimeConversation({ host });
+      reopened.show(id);
+      ok('restored approval after missed start respects exact terminal: ' + phase,
+        host.querySelector('.rtc-run-review').hidden === !remains);
+      reopened.dispose();
+    }
+  }
+
   // Two local gates make the three stale-settlement windows deterministic.
   // The transport may acknowledge before native persistence or after settlement.
   {

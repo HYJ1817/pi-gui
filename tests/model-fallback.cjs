@@ -96,6 +96,23 @@ async function backendChecks(){
   await check('generation owner module available',async()=>{({createModelGeneration:create}=await import('../server/model-generation.js'));assert.equal(typeof create,'function');});
   if(!create)return;
   const start=()=>{const o=create();o.noteCommandAccepted({type:'prompt',id:'owned'});o.observe({type:'response',command:'prompt',id:'owned',success:true,data:{disposition:'started'}});return o;};
+  await check('interactive approval carries only an observed current host prompt ID',async()=>{
+    const { projectRuntimeEvent } = await import('../server/session-runtime.js');
+    const approval={type:'extension_ui_request',id:'approval',method:'confirm',title:'confirm'};
+    const o=start();
+    assert.equal(projectRuntimeEvent(o.observe(approval)).generationRequestId,undefined);
+    o.observe({type:'agent_start'});
+    assert.equal(projectRuntimeEvent(o.observe(approval)).generationRequestId,'owned');
+    assert.equal(projectRuntimeEvent(o.observe({...approval,method:'notify'})).generationRequestId,undefined);
+    assert.equal(o.observe({type:'agent_settled'}).generationRequestId,'owned');
+    assert.equal(projectRuntimeEvent(o.observe(approval)).generationRequestId,undefined);
+    for(const type of ['steer','abort','switch_session']){
+      const cut=start();cut.observe({type:'agent_start'});cut.noteCommandAccepted({type});
+      assert.equal(projectRuntimeEvent(cut.observe(approval)).generationRequestId,undefined);
+    }
+    const cut=start();cut.observe({type:'agent_start'});cut.revokeReplay();
+    assert.equal(projectRuntimeEvent(cut.observe(approval)).generationRequestId,undefined);
+  });
   await check('only settled current owned generation yields safe failure',()=>{const o=start();const end=o.observe({type:'message_end',message:{role:'assistant',content:[],stopReason:'error',errorMessage:'429 {"apiKey":"SECRET"}'}});assert.ok(!JSON.stringify(end).includes('SECRET'));assert.equal(o.observe({type:'agent_end',messages:[]}).generationResult,undefined);const done=o.observe({type:'agent_settled'}).generationResult;assert.equal(done.requestId,'owned');assert.equal(done.failure.class,'rate_limited');assert.equal(done.hasVisibleOutput,false);});
   await check('visible text / thinking / tool activity blocks replay',()=>{for(const event of [{type:'message_update',assistantMessageEvent:{type:'text_delta',delta:'part'}},{type:'message_start',message:{role:'assistant',content:[{type:'thinking',thinking:'private'}]}},{type:'tool_execution_start'}]){const o=start();o.observe(event);o.observe({type:'message_end',message:{role:'assistant',content:[],stopReason:'error',errorMessage:'503 x'}});assert.equal(o.observe({type:'agent_settled'}).generationResult.hasVisibleOutput,true);}});
   await check('transport interruption settles once without replay authority, with or without a prior tool',()=>{

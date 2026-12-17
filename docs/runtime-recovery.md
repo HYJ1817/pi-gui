@@ -41,3 +41,12 @@ AuthResult 含 apiKey 才请求接口；OAuth 转换仍由 Pi 完成，无 apiKe
 回归入口：`npm test` 内的 bridge-state-recovery、native-provider-quota、
 stable-session-order。真实 Chromium 夹具：P25_2_HARNESS=1 启动 visual-harness，
 再运行 recovery-shot；它使用生产 SSE bus 验证 >800 事件后的新页面和重连。
+
+
+### 审批与运行结果核对
+
+会话恢复记录不保存审批内容，也不自动重发。在已经观察到启动的、后端持有
+请求身份的一轮任务中，交互审批沿用这一请求身份，即使当前窗口错过了启动帧。
+只有同一会话、写入者和请求的明确成功终态能清除这条审批恢复记录；未知、
+失败、中断、无归属审批、终态未收到以及旧版本没有请求身份的记录仍需人工核对。
+不使用空闲状态、旧回复文本或新后端的状态推断旧审批已执行完毕。

@@ -1,6 +1,7 @@
 /* Main chat generation ownership and safe error normalization, before SSE.
  * Never stores user message/images. Pi's own retries finish at agent_settled. */
 import { classifyGenerationError } from '../lib/model-fallback.js';
+const INTERACTIVE_APPROVALS=new Set(['select','confirm','input','editor']);
 const TURN_EVENTS=new Set(['agent_start','agent_end','agent_settled','message_start','message_update','message_end','auto_retry_start','auto_retry_end','tool_execution_start','tool_execution_update','tool_execution_end']);
 export function safeMessage(message) {
   if(!message || typeof message!=='object') return message;
@@ -46,9 +47,14 @@ export function createModelGeneration() {
   function observe(event) {
     let out={...event};
     if(event.type==='bridge_status' && event.state!=='ready'){reset();busy=false;}
-    if(event.type==='agent_start'){busy=true;if(!owner)replayOwner=null;}
+    if(event.type==='agent_start'){busy=true;if(owner)owner.observedStart=true;else replayOwner=null;}
     if(event.type==='response' && ['new_session','fork','clone','switch_session'].includes(event.command) && event.success){reset();busy=false;}
-    if(owner && TURN_EVENTS.has(event.type)) out.generationRequestId=owner.id;
+    // Correlate an approval only to an already observed, host-admitted
+    // prompt. A renderer may subscribe after agent_start. The relation is
+    // retired by the same cuts as generation ownership (including Stop).
+    const ownedApproval=event.type==='extension_ui_request' && INTERACTIVE_APPROVALS.has(event.method)
+      && owner?.observedStart && !owner.replayRevoked;
+    if(owner && (TURN_EVENTS.has(event.type) || ownedApproval)) out.generationRequestId=owner.id;
     if(event.type==='message_update') {
       const ae=event.assistantMessageEvent;
       if(owner && ((['text_delta','thinking_delta'].includes(ae?.type) && typeof ae.delta==='string' && ae.delta.length)

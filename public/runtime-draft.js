@@ -359,7 +359,7 @@ export function runtimePromptId() {
   return 'prompt-' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function runWriter(record, requestId) {
+function runWriter(record, requestId, approval) {
   const owner = record?.owner;
   if (!owner?.backendInstance || !owner?.runtimeId || !owner?.runtimeGeneration
     || owner.conversationId !== record.item?.conversationId) return null;
@@ -369,13 +369,14 @@ function runWriter(record, requestId) {
   if (requestId != null) {
     if (typeof requestId !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/.test(requestId)) return null;
     parts.push(requestId);
-  }
+    if (approval) parts.push('approval');
+  } else if (approval) return null;
   const writer = JSON.stringify(parts);
   return isValidIdentity(writer) ? writer : null;
 }
 
-export function markPendingRun(record, text = '', requestId = null) {
-  const key = runScope(record), writer = runWriter(record, requestId);
+export function markPendingRun(record, text = '', requestId = null, { approval = false } = {}) {
+  const key = runScope(record), writer = runWriter(record, requestId, approval);
   if (!key || !writer) return false;
   const rows = runRows(key);
   let row = rows.find(entry => entry.writer === writer);
@@ -384,8 +385,8 @@ export function markPendingRun(record, text = '', requestId = null) {
   return writeRuns(key, rows);
 }
 
-export function settlePendingRun(record, requestId = null) {
-  const key = runScope(record), writer = runWriter(record, requestId);
+export function settlePendingRun(record, requestId = null, { approval = false } = {}) {
+  const key = runScope(record), writer = runWriter(record, requestId, approval);
   if (!key || !writer) return;
   const rows = runRows(key);
   if (rows.some(row => row.writer === writer)) writeRuns(key, rows.filter(row => row.writer !== writer));
