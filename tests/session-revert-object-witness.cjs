@@ -5,6 +5,7 @@ const matrix=['explicit','inherited','protected','mixed'].flatMap(auditProfile=>
 async function runWitness(){
  const helper=await fs.readFile(path.join(h.base,'server/session-revert-object-write-native.ps1'));
  const result={version:1,tool:'p33-d2-object-witness',helperHash:h.hash(helper),targetAccessMask:'0x12008b',apis:['CreateFileW','GetFileInformationByHandle','ReadFile','WriteFile','SetFilePointerEx','SetEndOfFile','FlushFileBuffers'],productionQualified:false,passed:0,failed:0,skipped:0,cases:[]};
+ if(!await h.supportsObservedObjectPlatform()){result.reason='object_platform_unsupported';result.skipped=8;result.cases=matrix.map(spec=>({...spec,status:'unverified',stage:'platform',reason:result.reason}));return result;}
  let probe;
  if(process.platform==='win32')await h.fixture(Buffer.from('audit probe'),async root=>{const {observeFileObject}=await import('../server/session-revert-object-observer.js');probe=await observeFileObject({root,relativePath:'workspace/file.txt',scope:h.scope,operationId:'probe'});result.osVersion=probe.platform?.osVersion;result.fileSystem=probe.platform?.fileSystem;});
  if(probe?.security?.sacl?.state!=='known'){result.reason='existing_token_sacl_unavailable';result.skipped=8;result.cases=matrix.map(spec=>({...spec,status:'unverified',stage:'privilege',reason:result.reason}));return result;}

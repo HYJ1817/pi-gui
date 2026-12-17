@@ -8,6 +8,12 @@ async function internal(file,name){
  const resolved=source.replace(/from '(\.\.?\/[^']+)'/g,(_,p)=>"from '"+pathToFileURL(path.resolve(base,'server',p)).href+"'");
  return import('data:text/javascript;base64,'+Buffer.from(resolved+'\nexport { '+name+' };').toString('base64'));
 }
+async function supportsObservedObjectPlatform(){
+ if(process.platform!=='win32')return false;
+ const {OBJECT_PLATFORM_CANDIDATES}=await import(pathToFileURL(path.join(base,'server/session-revert-object-profile.js')).href);
+ const build=value=>value.split('.').slice(0,3).join('.');
+ return OBJECT_PLATFORM_CANDIDATES.some(candidate=>build(candidate)===build(os.release()));
+}
 async function loadWriter(){return writerCore??=await internal('session-revert-object-writer.js','createIsolatedWriter');}
 async function loadService(){return serviceCore??=await internal('session-revert-object-service.js','createObjectServiceCore, readObservedOriginal');}
 
@@ -57,7 +63,7 @@ async function diagnosePrivacy(root){
 }
 
 async function fixture(fn,{before=Buffer.from('base\nanchor\nuser\n'),after=Buffer.from('agent\nanchor\nuser\n'),current=Buffer.from('agent\nanchor\nuser-new\n'),relativePath='file.txt',storeOptions={},serviceOptions={},timeoutMs,spawnProcess,now=Date.now,ttlMs=60000}={}){
- if(process.platform!=='win32')throw Object.assign(Error('object_platform_unsupported'),{code:'object_platform_unsupported'});
+ if(!await supportsObservedObjectPlatform())throw Object.assign(Error('object_platform_unsupported'),{code:'object_platform_unsupported'});
  const tempRoot=await fs.realpath(os.tmpdir()),root=await fs.realpath(await fs.mkdtemp(path.join(tempRoot,'p33-D3-service-'))),attempts=[];activeRoots.add(root);
  let service;
  try{
@@ -132,4 +138,4 @@ async function fixture(fn,{before=Buffer.from('base\nanchor\nuser\n'),after=Buff
   if(!retainedRoots.has(root))await fs.rm(root,{recursive:true,force:true});
  }
 }
-module.exports={fixture,loadService,loadWriter,hash,base,computeInProcess};
+module.exports={fixture,loadService,loadWriter,supportsObservedObjectPlatform,hash,base,computeInProcess};

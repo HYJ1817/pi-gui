@@ -35,8 +35,8 @@ const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
    await closed.dispose();
   });
  }
- if(process.platform!=='win32'){
-  console.log(`Object qualification: ${passed}/${passed}; failed=0; skipped=8 (Windows observation only)`);return;
+ if(!await h.supportsObservedObjectPlatform()){
+  console.log(`Object qualification: ${passed}/${passed}; failed=0; skipped=8 (Windows observation on reviewed OS builds only)`);return;
  }
  await h.fixture(async x=>{
   const {observeFileObject}=await import('../server/session-revert-object-observer.js');

@@ -21,7 +21,7 @@ async function injected(name){let s=await fs.readFile(path.join(h.base,'server/s
 }
 module.exports={injected};
 if(require.main===module)(async()=>{
- if(process.platform!=='win32'){console.log('Object faults: 0/0; skipped=1 (Windows)');return;}
+ if(!await h.supportsObservedObjectPlatform()){console.log('Object faults: 0/0; failed=0; skipped=1 (Windows matrix on reviewed OS builds only)');return;}
  for(const [name,expected,status] of [['write',C,'recovery_required'],['partial',Buffer.from('RRCCCCCC'),'recovery_required'],['short',R,'verified'],['eof',Buffer.from('RRRRCCCC'),'recovery_required'],['flush',R,'recovery_required'],['before_crash',C,'recovery_required'],['mid_crash',Buffer.from('RRCCCCCC'),'recovery_required'],['after_crash',R,'recovery_required'],['timeout',C,'recovery_required'],['stdout',R,'recovery_required']])await check('native injected '+name,()=>h.fixture(C,async(root,attempts)=>{
   const m=await h.prepare(root,C,R,{helperBytes:await injected(name),timeoutMs:name==='timeout'?20000:30000}),a=await m.open(m.args);attempts.push(a);const result=await a.commit(m.binding(a));assert.equal(result.status,status);assert.equal(result.durable,false);assert.equal(result.retryAllowed,false);
   const actual=await fs.readFile(path.join(root,'workspace/file.txt'));assert.deepEqual(actual,expected);const reopened=await m.reopen();assert.deepEqual(await reopened.restoreRead(h.scope,m.currentRef),C);assert.deepEqual(await reopened.restoreRead(h.scope,m.candidateRef),R);

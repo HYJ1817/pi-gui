@@ -8,13 +8,66 @@ const { pathToFileURL } = require('node:url');
 const { test } = require('node:test');
 
 const entry = pathToFileURL(path.resolve(__dirname, '../server/provider-config-store.js')).href;
+function nativeStorageBase() {
+  return process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted'
+    ? os.homedir() : os.tmpdir();
+}
+// These four cases exercise the success path on an ordinary Windows ancestry.
+// Inspect the raw ACL allowlist independently of the production qualifier so
+// a regression there cannot skip its own coverage. A sandboxed shared TEMP can
+// legitimately grant other identities delete/write rights; production must
+// reject that host instead of the fixture weakening shared ancestor ACLs.
+function unsafeNativeStorageAncestry() {
+  if (process.platform !== 'win32') return false;
+  try {
+    const ancestors = [];
+    for (let current = path.resolve(nativeStorageBase());;) {
+      ancestors.push(current);
+      const parent = path.dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+    const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const modulePath = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'Modules');
+    const script = [
+      "$ErrorActionPreference='Stop'",
+      "$rules=@()",
+      "foreach($p in ($env:PI_GUI_ACL_ANCESTORS|ConvertFrom-Json)){",
+      "  $info=[IO.DirectoryInfo]::new([string]$p)",
+      "  if(-not $info.Exists){throw 'missing-ancestor'}",
+      "  $acl=$info.GetAccessControl()",
+      "  foreach($r in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){",
+      "    $rules+=,[ordered]@{sid=$r.IdentityReference.Value;type=[string]$r.AccessControlType;rights=([long]$r.FileSystemRights -band 0xffffffff);propagation=[int]$r.PropagationFlags}",
+      "  }",
+      "}",
+      "$rules|ConvertTo-Json -Compress -Depth 4",
+    ].join('\n');
+    const result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', script], {
+      encoding: 'utf8', windowsHide: true,
+      env: { ...process.env, PSModulePath: modulePath, PI_GUI_ACL_ANCESTORS: JSON.stringify(ancestors) },
+    });
+    const sidResult = spawnSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true });
+    if (result.status !== 0 || sidResult.status !== 0) return false;
+    const currentSid = sidResult.stdout.match(/S-1-[\d-]+/u)?.[0];
+    const rules = JSON.parse(result.stdout.trim() || '[]');
+    if (!currentSid || !Array.isArray(rules)) return false;
+    const trusted = new Set([currentSid, 'S-1-5-18', 'S-1-5-32-544',
+      'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464']);
+    const dangerous = (0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000) >>> 0;
+    return rules.some(rule => rule.type === 'Allow' && !trusted.has(rule.sid) &&
+      !(Number(rule.propagation) & 2) && (Number(rule.rights) & dangerous) !== 0)
+      ? 'shared Windows TEMP ancestry has untrusted write or delete grants' : false;
+  } catch {
+    // An inconclusive preflight must not convert a product failure into a skip.
+    return false;
+  }
+}
+const nativeStorageSkip = unsafeNativeStorageAncestry();
 async function fixture(t, { fault, io, nativeStorage = false, isolateSharedAncestorTimes = false, ...storeOptions } = {}) {
   // A hosted runner's general TEMP may inherit unrelated deletion rights.
   // The real ACL cases need a disposable directory inside the runner's
   // profile itself, not a looser policy or changes to shared ancestors.
-  const base = nativeStorage && process.platform === 'win32' &&
-    process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted'
-    ? os.homedir() : os.tmpdir();
+  const base = nativeStorage && process.platform === 'win32' ? nativeStorageBase() : os.tmpdir();
   const root = fs.mkdtempSync(path.join(base, 'pi-provider-store-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const options = { modelsJson: path.join(root, 'agent', 'models.json'), metadataPath: path.join(root, 'gui', 'provider-management.json') };
@@ -471,7 +524,8 @@ function readDacl(target) {
   return JSON.parse(result.stdout.trim());
 }
 
-test('prepareCredentialStorage creates a protected single-user native credential file', { skip: process.platform !== 'win32' }, async t => {
+test('prepareCredentialStorage creates a protected single-user native credential file',
+  { skip: process.platform !== 'win32' || nativeStorageSkip }, async t => {
   const f = await fixture(t, { nativeStorage: true });
   const directory = path.dirname(f.modelsJson);
   const authPath = path.join(directory, 'auth.json');
@@ -498,7 +552,8 @@ test('prepareCredentialStorage creates a protected single-user native credential
   assert.equal(fs.statSync(authPath, { bigint: true }).ctimeNs, before.ctimeNs, 'a qualified file is verified, not re-ACLed');
 });
 
-test('prepareCredentialStorage replaces an existing permissive file with a private copy on a new inode', { skip: process.platform !== 'win32' }, async t => {
+test('prepareCredentialStorage replaces an existing permissive file with a private copy on a new inode',
+  { skip: process.platform !== 'win32' || nativeStorageSkip }, async t => {
   const f = await fixture(t, { nativeStorage: true });
   const authPath = path.join(path.dirname(f.modelsJson), 'auth.json');
   const original = '{"fixture":"not-a-real-secret"}\n';
@@ -564,7 +619,8 @@ async function holdWithoutDeleteSharing(authPath) {
   };
 }
 
-test('prepareCredentialStorage fails closed when an existing file cannot be replaced atomically', { skip: process.platform !== 'win32' }, async t => {
+test('prepareCredentialStorage fails closed when an existing file cannot be replaced atomically',
+  { skip: process.platform !== 'win32' || nativeStorageSkip }, async t => {
   const f = await fixture(t, { nativeStorage: true });
   const authPath = path.join(path.dirname(f.modelsJson), 'auth.json');
   const original = '{"fixture":"not-a-real-secret"}\n';
@@ -588,7 +644,8 @@ test('prepareCredentialStorage fails closed when an existing file cannot be repl
     'after the independent handle closes the same fixture must permit private replacement');
 });
 
-test('prepareCredentialStorage never overwrites a credential file created concurrently', { skip: process.platform !== 'win32' }, async t => {
+test('prepareCredentialStorage never overwrites a credential file created concurrently',
+  { skip: process.platform !== 'win32' || nativeStorageSkip }, async t => {
   const f = await fixture(t, { nativeStorage: true });
   const directory = path.dirname(f.modelsJson);
   const authPath = path.join(directory, 'auth.json');

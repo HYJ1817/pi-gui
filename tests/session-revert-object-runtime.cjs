@@ -1,7 +1,9 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const {fixture}=require('./fixtures/session-revert-object-runtime-harness.cjs');
+const {supportsObservedObjectPlatform}=require('./fixtures/session-revert-object-harness.cjs');
 let checks=0;const check=async(name,fn)=>{await fn();checks++;console.log('ok '+name);};
 (async()=>{
+ const objectPlatform=await supportsObservedObjectPlatform();let skipped=0;
  if(process.platform==='win32')await check('Aliased TEMP canonicalizes the fixture before actual Classic scope binding',async()=>{
   const os=require('node:os'),{canonicalPath}=await import('../lib/safe-path.js'),tempRoot=canonicalPath(os.tmpdir()),root=fs.mkdtempSync(path.join(tempRoot,'p33-runtime-alias-')),alias=path.join(root,'alias');
   fs.symlinkSync(tempRoot,alias,'junction');const saved={TEMP:process.env.TEMP,TMP:process.env.TMP,TMPDIR:process.env.TMPDIR};
@@ -94,19 +96,19 @@ let checks=0;const check=async(name,fn)=>{await fn();checks++;console.log('ok '+
    assert.notEqual(x.registry.getOwner(resumed.conversationId).backendInstance,old.backendInstance);assert.deepEqual(x.baseline(),before);
   });
  });
- if(process.platform==='win32')await fixture(async x=>{
+ if(objectPlatform)await fixture(async x=>{
   const classic=await x.classicSession(),owner=classic.owner(),before=x.baseline(),object=await x.objectService(owner,{classic});
   await check('Classic actual RPC and Changes authority restores TEMP main project without changing Git',async()=>{
    const p=await object.service.prepareObjectRevert({},object.body),result=await object.service.applyObjectRevert({},object.confirmation(p));assert.equal(result.completion,'applied_verified');assert.equal(object.commits,1);assert.equal(fs.readFileSync(object.target,'utf8'),'base\nanchor\nuser-new\n');assert.deepEqual(x.baseline(),before);
    await classic.close();const replacement=await x.classicSession();assert.equal(replacement.owner().sessionId,owner.sessionId);assert.notEqual(replacement.owner().runtimeId,owner.runtimeId);await assert.rejects(object.service.applyObjectRevert({},object.confirmation(p)),{code:'stale_runtime'});assert.equal(object.binding.isCurrent(),false);
   });
- });
- if(process.platform==='win32')await fixture(async x=>{
+});else skipped++;
+ if(objectPlatform)await fixture(async x=>{
   const owner=await x.start(x.a),object=await x.objectService(owner),p=await object.service.prepareObjectRevert({},object.body),bytes=fs.readFileSync(object.target);
   await check('Same-byte replacement of an actual worktree file refuses old Plan before Native Ready',async()=>{fs.renameSync(object.target,object.target+'.old');fs.writeFileSync(object.target,bytes);const r=await object.service.applyObjectRevert({},object.confirmation(p));assert.equal(r.completion,'not_applied');assert.equal(object.opens,0);assert.ok(fs.readFileSync(object.target).equals(bytes));});
   await check('Closed Runtime plus moved/recreated worktree cannot replay an old Plan',async()=>{await x.registry.close(owner);fs.renameSync(x.a.path,x.a.path+'-moved');fs.mkdirSync(x.a.path);fs.writeFileSync(object.target,bytes);await assert.rejects(object.service.applyObjectRevert({},object.confirmation(p)));assert.equal(object.commits,0);assert.ok(fs.readFileSync(object.target).equals(bytes));});
- });
- if(process.platform==='win32')await fixture(async x=>{
+});else skipped++;
+ if(objectPlatform)await fixture(async x=>{
   const owner=await x.start(x.a),other=await x.start(x.b),before=x.baseline(),object=await x.objectService(owner);
   await check('Actual D3 core and unchanged D2 Native restore C to R under real Registry/Worktrees authority',async()=>{
    const prepared=await object.service.prepareObjectRevert({},object.body);assert.equal(prepared.backupReady,true);assert.equal((await object.get(prepared.planId)).runtimeContext,x.registry.contextRevision());
@@ -121,15 +123,15 @@ let checks=0;const check=async(name,fn)=>{await fn();checks++;console.log('ok '+
    const result=await second.service.applyObjectRevert({},second.confirmation(prepared));assert.equal(result.completion,'applied_verified');assert.equal(fs.readFileSync(second.target,'utf8'),'second-base\nanchor\nuser-new\n');assert.ok(fs.readFileSync(object.target).equals(firstBytes));
    await assert.rejects(object.read(plan.files[0].currentRef));assert.deepEqual(x.baseline(),before);
   });
- });
- if(process.platform==='win32')await fixture(async x=>{
+});else skipped++;
+ if(objectPlatform)await fixture(async x=>{
   const owner=await x.start(x.a),other=await x.start(x.b);let focusing;
   const object=await x.objectService(owner,{stopHook:async()=>{focusing=x.registry.focus(other);let timer;try{await Promise.race([focusing,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('focus_deadlock')),800);})]);}finally{clearTimeout(timer);}await x.registry.focus(owner);}});
   await check('Prepare with simultaneous focus revocation settles without lifecycle/disposal deadlock or returning token',async()=>{
    await assert.rejects(object.service.prepareObjectRevert({},object.body),{code:'stale_runtime'});await focusing;assert.equal(object.binding.isCurrent(),false);assert.equal(object.opens,0);x.admission.assertAllowed(x.a.path);
   });
- });
- if(process.platform==='win32')await fixture(async x=>{
+});else skipped++;
+ if(objectPlatform)await fixture(async x=>{
   const owner=await x.start(x.a),other=await x.start(x.b);let reached,release;const ready=new Promise(r=>reached=r),gate=new Promise(r=>release=r);
   const object=await x.objectService(owner,{openAttempt:async(args,native)=>{const attempt=await native(args);reached();await gate;return attempt;}}),prepared=await object.service.prepareObjectRevert({},object.body);
   await check('Close during actual Native Ready revokes owner while admission remains pinned until helper closes',async()=>{
@@ -139,8 +141,8 @@ let checks=0;const check=async(name,fn)=>{await fn();checks++;console.log('ok '+
    assert.equal(object.binding.isCurrent(),false);assert.equal(x.registry.inUse(x.a.path),true);assert.throws(()=>x.admission.enterWriter(x.a.path),{code:'workspace_revert_busy'});
    release();const result=await applying;await closing;assert.equal(result.completion,'not_applied');assert.equal(object.commits,0);assert.ok(fs.readFileSync(object.target).equals(object.current));x.admission.assertAllowed(x.a.path);
   });
- });
- if(process.platform==='win32')await fixture(async x=>{
+});else skipped++;
+ if(objectPlatform)await fixture(async x=>{
   const owner=await x.start(x.a),before=x.baseline(),object=await x.objectService(owner,{openAttempt:async(args,native)=>{const attempt=await native(args);return {...attempt,commit:async binding=>{await attempt.commit(binding);return {status:'protocol_unknown'};}};}});
   const prepared=await object.service.prepareObjectRevert({},object.body);
   await check('Actual Native write with damaged result retains recovery_required and C/R after Runtime close',async()=>{
@@ -157,7 +159,7 @@ let checks=0;const check=async(name,fn)=>{await fn();checks++;console.log('ok '+
    const resumed=await x.registry.resume(owner.conversationId);await x.until(()=>x.registry.getOwner(resumed.conversationId)?.sessionId);assert.notEqual(x.registry.getOwner(resumed.conversationId).backendInstance,owner.backendInstance);
    await assert.rejects(object.service.applyObjectRevert({},object.confirmation(prepared)),{code:'stale_runtime'});assert.deepEqual(x.baseline(),before);
   });
- });
+});else skipped++;
  let rejectFocus=false;
  await fixture(async x=>{
   const a=await x.start(x.a),b=await x.start(x.b);await x.registry.focus(a);let disposed=0;
@@ -179,5 +181,5 @@ let checks=0;const check=async(name,fn)=>{await fn();checks++;console.log('ok '+
    rejectCleanup=false;await x.registry.close(x.registry.getOwner(owner.conversationId));assert.equal(calls,2);assert.equal(x.registry.liveCount(),0);assert.equal(x.registry.inUse(x.a.path),false);
   });
  });
- console.log(`Session revert object runtime: ${checks}/${checks}; layer=real Registry/Worktrees + fakePi guardian; real-model=unverified`);
+ console.log(`Session revert object runtime: ${checks}/${checks}; failed=0; skipped=${skipped}; layer=real Registry/Worktrees + fakePi guardian; real-model=unverified`);
 })().catch(e=>{console.error(e);process.exitCode=1;});

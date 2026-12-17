@@ -16,7 +16,7 @@ let passed = 0, failed = 0, skipped = 0;
 function start(args) {
   const env = { ...process.env, PI_INPLACE_INPUT: Buffer.from(JSON.stringify(args)).toString('base64') };
   for (const key of Object.keys(env)) if (key.toLowerCase() === 'psmodulepath') delete env[key];
-  const child = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', helper], { windowsHide: true, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helper], { windowsHide: true, env, stdio: ['pipe', 'pipe', 'pipe'] });
   children.add(child);
   const lines = [], waiters = new Set(); let text = '', stderrBytes = 0, closed = false;
   const wake = () => { for (const next of [...waiters]) next(); };

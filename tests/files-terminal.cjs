@@ -44,14 +44,32 @@ async function serve({ files, terminal, token = 'surface-fixture-token' }) {
     files,
     terminal,
   }));
-  const request = async (url, { method = 'GET', headers = {}, body } = {}) => {
-    const response = await fetch(`http://127.0.0.1:${port}${url}`, {
-      method,
-      headers: { 'x-pi-gui-token': token, ...headers, ...(body ? { 'content-type': 'application/json' } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
+  const request = (url, { method = 'GET', headers = {}, body } = {}) => new Promise((resolve, reject) => {
+    const payload = body === undefined ? null : JSON.stringify(body);
+    const requestHeaders = {
+      'x-pi-gui-token': token,
+      ...headers,
+      ...(payload === null ? {} : {
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(payload),
+      }),
+    };
+    const outgoing = http.request({ hostname: '127.0.0.1', port, path: url, method, headers: requestHeaders }, (response) => {
+      const chunks = [];
+      response.on('data', (chunk) => chunks.push(chunk));
+      response.on('error', reject);
+      response.on('end', () => {
+        try {
+          resolve({ status: response.statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+        } catch (error) {
+          reject(error);
+        }
+      });
     });
-    return { status: response.status, body: await response.json() };
-  };
+    outgoing.on('error', reject);
+    if (payload !== null) outgoing.write(payload);
+    outgoing.end();
+  });
   return { port, request, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 

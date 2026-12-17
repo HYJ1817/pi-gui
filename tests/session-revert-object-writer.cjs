@@ -5,7 +5,7 @@ const assert=require('node:assert/strict');
  assert.deepEqual(Object.keys(api).sort(),['openOriginalAttempt']);
  await assert.rejects(()=>api.openOriginalAttempt({authority:{approved:true}}),e=>e.code==='production_allowlist_empty');
  const h=require('./fixtures/session-revert-object-harness.cjs'),fs=require('node:fs/promises'),path=require('node:path');
- if(process.platform!=='win32'){console.log('Object writer: 2/2; skipped=1 (Windows matrix)');return;}
+ if(!await h.supportsObservedObjectPlatform()){console.log('Object writer: 2/2; failed=0; skipped=1 (Windows matrix on reviewed OS builds only)');return;}
  let passed=2;const check=async(name,fn)=>{await fn();passed++;console.log('ok '+name);};
  const cases=[['LF','C\n','R\n'],['BOM CRLF','\ufeffC\r\n','\ufeffR\r\n'],['mixed','C\r\nX\n','R\r\nX\n'],['empty','C',''],['grow','','R longer'],... [1024,65536,2097152].map(n=>['size '+n,Buffer.alloc(n,67),Buffer.alloc(n,82)])];
  for(const [name,c,r] of cases)await check('real Win32 '+name,()=>h.fixture(Buffer.from(c),async(root,attempts)=>{

@@ -5,6 +5,12 @@ const base=path.resolve(__dirname,'../..'),hash=b=>crypto.createHash('sha256').u
 const owner={backendInstance:'D2',projectId:'fixture',repoId:null,workspaceId:'workspace',workspaceEpoch:'epoch',conversationId:'conversation',runtimeId:'runtime',runtimeGeneration:'generation',sessionId:'11111111-1111-4111-8111-111111111111'};
 const scope={runtimeOwner:owner,workspaceId:owner.workspaceId,workspaceEpoch:owner.workspaceEpoch,conversationId:owner.conversationId,nativeSessionId:owner.sessionId};
 let core;const activeRoots=new Set(),retainedRoots=new Set();
+async function supportsObservedObjectPlatform(){
+ if(process.platform!=='win32')return false;
+ const {OBJECT_PLATFORM_CANDIDATES}=await import(pathToFileURL(path.join(base,'server/session-revert-object-profile.js')).href);
+ const build=value=>value.split('.').slice(0,3).join('.');
+ return OBJECT_PLATFORM_CANDIDATES.some(candidate=>build(candidate)===build(os.release()));
+}
 async function load(){
  if(core)return core;
  const source=await fs.readFile(path.join(base,'server/session-revert-object-writer.js'),'utf8');
@@ -14,6 +20,7 @@ async function load(){
  core=await import('data:text/javascript;base64,'+Buffer.from(resolved+'\nexport { createIsolatedWriter };').toString('base64'));return core;
 }
 async function fixture(C,fn){
+ if(!await supportsObservedObjectPlatform())throw Object.assign(Error('object_platform_unsupported'),{code:'object_platform_unsupported'});
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'p33-inplace-D2-'));const attempts=[];activeRoots.add(root);
  try{await fs.mkdir(path.join(root,'workspace'));await fs.writeFile(path.join(root,'workspace/file.txt'),C);return await fn(root,attempts);}
  finally{await Promise.allSettled(attempts.map(a=>a.close()));activeRoots.delete(root);assert.equal(path.dirname(path.resolve(root)),path.resolve(os.tmpdir()));assert.match(path.basename(root),/^p33-inplace-D2-/);if(!retainedRoots.has(root))await fs.rm(root,{recursive:true,force:true});}
@@ -51,4 +58,4 @@ async function prepare(root,C,R,{relativePath='workspace/file.txt',helperBytes,e
   }
  };
 }
-module.exports={fixture,prepare,load,hash,scope,base};
+module.exports={fixture,prepare,load,supportsObservedObjectPlatform,hash,scope,base};

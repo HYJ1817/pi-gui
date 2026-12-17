@@ -6,7 +6,7 @@ const reject=(fn,code)=>assert.rejects(fn,e=>e.code===code);
 (async()=>{
  const c=await import('../server/session-revert-object-contract.js');
  await check('risk contract has distinct v3 semantics',async()=>assert.equal(c.OBJECT_RISK_VERSION,3));
- if(process.platform!=='win32'){console.log(`Object confirmation: ${passed}/${passed}; failed=0; skipped=1 (Windows contract integration)`);return;}
+ if(!await h.supportsObservedObjectPlatform()){console.log(`Object confirmation: ${passed}/${passed}; failed=0; skipped=1 (Windows contract integration on reviewed OS builds only)`);return;}
  await h.fixture(async x=>{
   const p=await x.service.prepareObjectRevert({},x.body),body={...x.confirmation(p),riskNoticeVersion:3,confirmation:Object.fromEntries(keys.map(k=>[k,true]))};
   await check('prepare safely projects v3 file sizes and runtime identity',async()=>{assert.equal(p.riskNoticeVersion,3);assert.equal(p.currentBytes,x.current.length);assert.equal(typeof p.candidateBytes,'number');assert.equal(p.workspaceFingerprint,x.scope.workspaceFingerprint);assert.equal(p.runtimeGeneration,x.scope.runtimeOwner.runtimeGeneration);assert.equal(p.objectId,(await x.store.objectGet(x.scope,p.planId,{capability:x.dependencies.capability})).files[0].currentObject.file.id);assert.equal(p.files[0].security,undefined);});
