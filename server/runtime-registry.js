@@ -1120,7 +1120,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         if (reuseDraft) reusableDrafts.add(record);
         try { save(); } catch (error) { records.delete(record.conversationId); provisional.delete(record.conversationId); throw error; }
       }
-      if (readOnly) return projectResult(record);
+      if (readOnly) return { ...projectResult(record), backendInstance };
       const live = lives.get(record.conversationId);
       if (live?.retired) throw fail('cleanup_pending');
       if (live) return projectResult(record);

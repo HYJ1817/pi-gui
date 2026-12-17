@@ -195,6 +195,8 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     const registered=await isolated.openProjectSession(args);
     const again=await isolated.openProjectSession(args);
     assert.equal(registered.conversationId,again.conversationId);
+    assert.equal(registered.backendInstance,isolated.snapshot().backendInstance);
+    assert.equal(again.backendInstance,registered.backendInstance);
     assert.equal(registered.item.lifecycle,'dormant');
     assert.equal(registered.owner,null);
     assert.equal(isolated.historyTarget(registered.conversationId).sessionLocator,sessionLocator);
