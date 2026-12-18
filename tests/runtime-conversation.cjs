@@ -2541,7 +2541,7 @@ const { JSDOM } = require('jsdom');
     const { interruptedRuns } = await import('../public/runtime-draft.js');
     const choices = ['a','b','c'].map(id => ({ provider: 'fixture', id, input: ['text'] }));
     holdImageReceipt = true;
-    for (const mode of ['accepted', 'edited', 'switch', 'exhausted', 'stop', 'restart', 'early', 'generation']) {
+    for (const mode of ['accepted', 'edited', 'switch', 'exhausted', 'stop', 'restart', 'early', 'generation', 'generation-chain', 'same-text']) {
       const key = 'retry-' + mode, original = 'original ' + mode, start = commands.length;
       seedRuntimeSnapshot({ backendInstance: 'backend', items: [{ ...ready(key), kind: 'project' }, ready(peer)] });
       const emit = event => observeRuntimeFrame({ type: 'runtime_event', owner: owner(key),
@@ -2573,7 +2573,7 @@ const { JSDOM } = require('jsdom');
         pressEnter(); await settle();
         assert.equal(commands.length, start + 1);
         const first = commands.at(-1);
-        if (mode === 'generation') {
+        if (mode.startsWith('generation')) {
           const id = first.command.id;
           emit({ type: 'execution_submission', command: 'prompt', id });
           acceptPrompt(first);
@@ -2585,7 +2585,7 @@ const { JSDOM } = require('jsdom');
         assert.equal(commands.length, start + 2, mode);
         assert.equal(commands.at(-1).command.__fallbackOwner, first.command.id);
         assert.ok(commands.at(-1).command.message.includes('新正文'));
-        if (mode === 'generation') {
+        if (mode.startsWith('generation')) {
           assert.equal(input().value, '');
           assert.equal(localStorage.getItem(attachKey(key)), null);
           emit({ type: 'execution_submission', command: 'prompt', id: commands.at(-1).command.id, fallbackOf: first.command.id });
@@ -2594,7 +2594,20 @@ const { JSDOM } = require('jsdom');
           assert.equal(input().value, original);
           assert.ok(localStorage.getItem(attachKey(key)));
         }
+        if (mode === 'generation-chain') {
+          const retry = commands.at(-1);
+          acceptPrompt(retry); await settle();
+          const id = retry.command.id;
+          emit({ type: 'agent_settled', generationRequestId: id, generationResult: { requestId: id,
+            outcome: 'failed', hasVisibleOutput: false, failure: { class: 'rate_limited', retryable: true, statusCode: 429 } } });
+          await settle();
+          assert.equal(commands.length, start + 3);
+          assert.equal(commands.at(-1).command.__fallbackOwner, id);
+          emit({ type: 'execution_submission', command: 'prompt', id: commands.at(-1).command.id, fallbackOf: id });
+          emit({ type: 'agent_start', generationRequestId: commands.at(-1).command.id });
+        }
         if (mode === 'edited') typeDraft('edited during fallback');
+        if (mode === 'same-text') { typeDraft('replacement'); typeDraft(original); }
         if (mode === 'switch') { view.show(peer); typeDraft('other conversation'); }
         if (mode === 'restart') seedRuntimeSnapshot({ backendInstance: 'backend', items: [{ ...ready(key, 'next', 2), kind: 'project' }, ready(peer)] });
         if (mode === 'stop') fallback.observeOperation({ action: 'command', owner: owner(key), command: { type: 'abort' } });
@@ -2614,14 +2627,14 @@ const { JSDOM } = require('jsdom');
         await settle();
         if (mode === 'switch') { assert.equal(input().value, 'other conversation'); view.show(key); await settle(); }
         const retained = ['stop','restart','exhausted'].includes(mode);
-        assert.equal(input().value, retained ? original : mode === 'edited' ? 'edited during fallback' : '', mode);
+        assert.equal(input().value, retained || mode === 'same-text' ? original : mode === 'edited' ? 'edited during fallback' : '', mode);
         assert.equal(Boolean(localStorage.getItem(attachKey(key))), retained, mode);
         if (!retained) {
           assert.equal(tray().hidden, true);
           assert.doesNotMatch(host.querySelector('.rtc-notice').textContent, /发送未获确认/);
           assert.equal(interruptedRuns(runtimeStore.get(key), 'restart'), null);
         }
-        assert.equal(commands.length - start, ['edited','exhausted'].includes(mode) ? 3 : 2);
+        assert.equal(commands.length - start, ['edited','exhausted','generation-chain'].includes(mode) ? 3 : 2);
         ok('备用回执、原文和附件归属 ' + mode, true);
       } finally { view.dispose(); fallback.dispose(); }
     }

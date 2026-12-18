@@ -516,8 +516,7 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
       const reuse=['resume','open'].includes(boundary);
       if(reuse){await registry.resume(id);await tick();await tick();await cut(boundary);}
       const result=boundary==='open'?registry.openProjectSession({workspace,requestId}):registry.resume(id);
-      if(boundary==='start')await result.catch(error=>assert.equal(error.code,'draft_unavailable'));
-      else await assert.rejects(result,error=>error.code==='draft_unavailable');
+      await assert.rejects(result,error=>error.code==='draft_unavailable');
       for(let i=0;i<10&&registry.liveCount();i++)await tick();
       assert.ok(revoked);
       assert.equal(created,['admission','profile'].includes(boundary)?0:1);
