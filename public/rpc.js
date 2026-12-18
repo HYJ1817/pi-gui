@@ -11,6 +11,7 @@
 import { el, S, confirmStop, invalidateStop, pageId } from './state.js';
 import { logRendererEvent } from './log-client.js';
 import { sendCommand, downloadSessionHtml, getClassicExecutionHistory, fetchStatus, checkClassicClone } from './api.js';
+import { uiText } from './ui-language.js';
 import { feedbackContext, toast, withNotificationSource } from './ui/toast.js';
 import { setStatus, setTitleText } from './shell.js';
 import { classicHistoryFence, classicHistoryHasLiveChanges, classicThreadSessionId, clearThread, rebuildFromMessages, noteLoadFailure,
@@ -780,7 +781,9 @@ export async function submit() {
     titleNotified = true;
     document.dispatchEvent(new window.CustomEvent('pi-gui:classic-prompt-sent', { detail: { text } }));
   };
-  const finishDraft = watchClassicDraft(key, original, () => toast('原消息超过暂存上限，请核对会话。', 'error'));
+  const finishDraft = watchClassicDraft(key, original, () => toast(uiText(
+    '未确认原文超过窗口暂存上限，本条未保存，请核对会话。', 'Review limit reached. This input was not saved. Check the session.',
+  ), 'error', { important: true }));
   const cleanup = () => {
     finishDraft(true);
     if (!current()) return;

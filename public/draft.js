@@ -169,17 +169,25 @@ export function draftEditRevision() { return editRevision; }
 // Keep a displaced, unconfirmed input separate from the editable draft.
 // Session storage is scoped to this window and survives a renderer reload.
 const displaced = new Map();
+const unsavedReviews = new Set();
 function reviewText(key) {
   if (displaced.has(key)) return displaced.get(key);
   try { return sessionStorage.getItem(key + ':unconfirmed') || ''; } catch { return ''; }
 }
 function saveReview(key, value) {
-  if (value) displaced.set(key, value);
-  else displaced.delete(key);
+  const storageKey = key + ':unconfirmed';
   try {
-    if (!value) sessionStorage.removeItem(key + ':unconfirmed');
-    else if (value.length <= DRAFT_MAX_CHARS) sessionStorage.setItem(key + ':unconfirmed', value);
-  } catch { displaced.set(key, value); }
+    if (value) sessionStorage.setItem(storageKey, value);
+    else sessionStorage.removeItem(storageKey);
+    if ((sessionStorage.getItem(storageKey) || '') !== value) throw Error('review_unconfirmed');
+    displaced.delete(key);
+    unsavedReviews.delete(key);
+  } catch {
+    // Keep the complete replacement in this renderer. The previous durable
+    // copy may still be all a reload can recover, even after a failed clear.
+    displaced.set(key, value);
+    unsavedReviews.add(key);
+  }
   refreshClassicDraftNotice();
 }
 
@@ -192,7 +200,10 @@ export function watchClassicDraft(key, text, onOverflow) {
     if (saved) return;
     saved = true;
     previous = reviewText(key);
-    if (previous === text) return;
+    if (previous === text) {
+      if (unsavedReviews.has(key)) saveReview(key, text);
+      return;
+    }
     const combined = previous ? previous + '\n\n' + text : text;
     if (combined.length > DRAFT_WINDOW_MAX_CHARS) return onOverflow();
     snapshot = combined;
@@ -230,6 +241,12 @@ function refreshClassicDraftNotice() {
     message = uiText('草稿仅在本次窗口保留，刷新前请复制完整文本。', 'This draft is kept only in this window. Copy the full text before refreshing.');
   }
   const key = currentKey || liveKey(), original = reviewText(key);
+  if (unsavedReviews.has(key)) {
+    const warning = original
+      ? uiText('未确认原文未能完整保存，刷新前请复制原文。', 'Could not save all unconfirmed input. Copy it before refreshing.')
+      : uiText('未能清除已保存的原文，刷新后可能再次显示。', 'Could not clear saved input. It may reappear after a reload.');
+    message = [message, warning].filter(Boolean).join(' ');
+  }
   notice.hidden = !message && !original;
   if (!original) {
     if (notice.textContent !== message) notice.textContent = message;

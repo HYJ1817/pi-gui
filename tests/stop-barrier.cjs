@@ -822,6 +822,41 @@ async function main() {
         assert.equal(w.sessionStorage.getItem(key + ':unconfirmed'), null);
       });
 
+      await check('Classic 累计未确认原文在刷新后完整恢复，存储异常和超限均有明确警告', async () => {
+        ready(false);
+        frontend.S.state = { sessionId: 'large-review' };
+        const key = frontend.draftSync(), storageKey = key + ':unconfirmed';
+        const notice = w.document.querySelector('#classicDraftNotice');
+        const keep = text => frontend.watchClassicDraft(key, text, () => assert.fail('unexpected overflow'))(false, true);
+        const a = 'a'.repeat(70000), b = 'b'.repeat(70000);
+        keep(a); keep(b);
+        assert.equal(notice.querySelector('textarea').value.length, 140002);
+        assert.equal(w.sessionStorage.getItem(storageKey)?.length, 140002);
+        const reloaded = w.eval(bundle(path.join(PUB, 'rpc.js')).code);
+        Object.assign(reloaded.S, { state: frontend.S.state, cwd: frontend.S.cwd });
+        reloaded.draftSync();
+        assert.equal(notice.querySelector('textarea').value === a + '\n\n' + b, true);
+        const prototype = w.Storage.prototype, set = prototype.setItem;
+        try {
+          prototype.setItem = function(k, v) {
+            if (k === storageKey) throw new w.DOMException('full', 'QuotaExceededError');
+            return set.call(this, k, v);
+          };
+          keep('third');
+          assert.match(notice.textContent, /刷新前请复制/);
+          assert.ok(notice.querySelector('textarea').value.endsWith('third'));
+          assert.equal(w.sessionStorage.getItem(storageKey).length, 140002);
+        } finally { prototype.setItem = set; }
+        keep('fourth');
+        assert.ok(w.sessionStorage.getItem(storageKey).endsWith('third\n\nfourth'));
+        assert.doesNotMatch(notice.textContent, /刷新前请复制/);
+        let warned = 0;
+        frontend.watchClassicDraft(key, 'x'.repeat(130000), () => ++warned)(false, true);
+        assert.equal(warned, 1);
+        assert.ok(w.sessionStorage.getItem(storageKey).endsWith('fourth'));
+        notice.querySelector('button').click();
+      });
+
       await check('Classic 未获回执时切换，原会话附件可以恢复且不转给新会话', async () => {
         ready(false); reply = { ok: true };
         frontend.S.state = { sessionId: 'classic-original' };
