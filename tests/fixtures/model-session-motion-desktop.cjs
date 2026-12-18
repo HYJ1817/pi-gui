@@ -33,10 +33,11 @@ const journal = () => fs.existsSync(path.join(out, 'tool-events.jsonl')) ? fs.re
 const outputHas = text => read(`document.querySelector('#runtimeView .rtc-output')?.textContent.includes(${JSON.stringify(text)})`);
 async function newChat() {
   const previous = await selected();
+  const fresh = (await api()).items.some(item => item.conversationId === previous && item.projectDraft);
   await click('#navNew');
   await until(async () => {
     const id = await selected(), item = (await api()).items.find(item => item.conversationId === id);
-    return item?.provisional === true && item.lifecycle === 'dormant' && !item.owner;
+    return (!fresh || id !== previous) && item?.provisional === true && item.lifecycle === 'dormant' && !item.owner;
   }, 'selected-draft');
   await until(() => visible('#runtimeView .rtc-composer textarea:enabled'), 'composer');
   const id = await selected();
@@ -207,10 +208,11 @@ async function measuredSend(conversationId, tag, expectedModel, expectedThinking
 async function runCloseout() {
   await observeNative();
   const first = await measuredDraft('closeout-cold-app');
-  const initialGetCount = report.http.filter(item => item.route === '/api/project-config/model-options').length;
-  await type('UNSENT_CLOSEOUT_DRAFT'); await newChat(); await newChat();
-  check(await selected() === first && await inputValue() === 'UNSENT_CLOSEOUT_DRAFT'
-    && report.http.filter(item => item.route === '/api/project-config/model-options').length === initialGetCount, 'repeated New reuses one draft directory and preserves text');
+  await type('UNSENT_CLOSEOUT_DRAFT');
+  const second = await newChat(); await type('SECOND_CLOSEOUT_DRAFT'); const third = await newChat();
+  check(new Set([first, second, third]).size === 3 && await inputValue() === '', 'repeated New opens independent drafts');
+  await focus(second); check(await inputValue() === 'SECOND_CLOSEOUT_DRAFT', 'second draft keeps its own text');
+  await focus(first); check(await inputValue() === 'UNSENT_CLOSEOUT_DRAFT', 'first draft keeps its own text');
   await measuredSend(first, 'CLOSEOUT_COLD', 'reasoner', 'medium');
   const warm = await measuredDraft('closeout-warm-backend');
   await measuredSend(warm, 'CLOSEOUT_WARM', 'reasoner', 'medium');
@@ -319,6 +321,19 @@ async function run() {
     win.webContents.on('console-message', (_event, level, message) => { if (level === 3) report.errors.push(String(message).slice(0, 200)); });
     const preferences = win.webContents.getLastWebPreferences(); check(preferences.sandbox && preferences.contextIsolation && !preferences.nodeIntegration && !app.commandLine.hasSwitch('no-sandbox'), 'production normal sandbox');
     await until(() => visible('#navNew'), 'new-button');
+    if (process.env.MOTION_CREDENTIAL === '1') {
+      stage = phase = 'credential';
+      await require('./stability-credential.cjs')({ win, world, report, save, check, shot, until, click, key, read, visible });
+      report.completed = true;
+      return;
+    }
+    if (process.env.MOTION_STABILITY === '1') {
+      stage = phase = 'stability-' + process.env.MOTION_PASS;
+      await require('./stability-desktop.cjs')({ win, world, out, report, save, check, shot, until, click, key, read, visible,
+        newChat, type, focus, send, choose, closePicker, api, facts, inputValue, trayCount, attachFixture, settled, outputHas, sleep, journal });
+      report.completed = true;
+      return;
+    }
     if (closeout) { await runCloseout(); return; }
     stage = phase = 'cold-draft'; const started = Date.now(), first = await newChat();
     const shown = await until(async () => /Motion/.test(await modelText()), 'default-model', baseline ? 2500 : 45000).then(() => true, () => false);
@@ -326,7 +341,10 @@ async function run() {
     if (!baseline) check(shown, 'new draft automatically displays default model');
     const draft = (await api()).items.find(item => item.conversationId === first);
     check(!draft.owner && draft.lifecycle === 'dormant' && draft.provisional, 'default display starts no runtime');
-    await type('UNSENT_MODEL_DRAFT'); await newChat(); check(await read(`document.querySelector('#runtimeView .rtc-composer textarea').value==='UNSENT_MODEL_DRAFT'`), 'repeated New preserves unsent draft and focus');
+    await type('UNSENT_MODEL_DRAFT'); const independent = await newChat();
+    check(independent !== first && await inputValue() === '', 'repeated New opens a separate blank draft');
+    await type('SECOND_MODEL_DRAFT'); await focus(first);
+    check(await inputValue() === 'UNSENT_MODEL_DRAFT', 'returning to original draft restores unsent text');
     await shot('cold-draft-dark');
     stage = phase = 'first-send'; const sendStart = Date.now(); await send('MOTION_QUICK'); await settled(first);
     await until(() => read(`document.querySelector('#runtimeView .rtc-output').textContent.includes('MOTION_DONE QUICK')`), 'first-real-reply', 90000);

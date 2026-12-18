@@ -15,11 +15,18 @@ async function main() {
   if (process.platform !== 'win32' || process.argv.includes('--no-sandbox')) throw Error('normal_windows_sandbox_required');
   const world = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-model-motion-'));
   for (const name of ['home', 'appdata', 'localappdata', 'tmp', 'agent', 'data', 'runtime', 'logs', 'profile', 'evidence', 'project']) fs.mkdirSync(path.join(world, name));
+  if (process.env.MODEL_MOTION_CREDENTIAL === '1') {
+    const sid = execFileSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true }).match(/S-1-[\d-]+/)?.[0];
+    if (!sid) throw Error('fixture_identity_unavailable');
+    execFileSync('icacls.exe', [path.join(world, 'agent'), '/inheritance:r', '/grant:r', '*' + sid + ':(OI)(CI)F'], { windowsHide: true });
+  }
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(PATH|SystemRoot|WINDIR|COMSPEC|PATHEXT|ProgramFiles(?:\(x86\))?)$/i.test(key)));
   Object.assign(env, { HOME: path.join(world, 'home'), USERPROFILE: path.join(world, 'home'), APPDATA: path.join(world, 'appdata'), LOCALAPPDATA: path.join(world, 'localappdata'),
     TEMP: path.join(world, 'tmp'), TMP: path.join(world, 'tmp'), TMPDIR: path.join(world, 'tmp'), PI_CODING_AGENT_DIR: path.join(world, 'agent'), PI_GUI_DATA: path.join(world, 'data'),
     PI_GUI_RUNTIME_DIR: path.join(world, 'runtime'), PI_GUI_LOG_DIR: path.join(world, 'logs'), PI_OFFLINE: '1', PI_GUI_OFFLINE: '1', PI_TELEMETRY: '0', PI_GUI_OPEN: '0',
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(world, 'no-global'), GIT_TERMINAL_PROMPT: '0', MOTION_WORLD: world, MOTION_ROOT: ROOT,
+    MOTION_CREDENTIAL: process.env.MODEL_MOTION_CREDENTIAL === '1' ? '1' : '0',
+    MOTION_STABILITY: process.env.MODEL_MOTION_STABILITY === '1' ? '1' : '0',
     MOTION_BASELINE: process.env.MODEL_MOTION_BASELINE === '1' ? '1' : '0',
     MOTION_CLOSEOUT: process.env.MODEL_MOTION_CLOSEOUT === '1' ? '1' : '0' });
   const project = path.join(world, 'project'); fs.writeFileSync(path.join(project, 'sample.txt'), 'Original fixture input\n');
@@ -30,6 +37,7 @@ async function main() {
   const textOf = value => typeof value === 'string' ? value : (value || []).filter(part => part.type === 'text').map(part => part.text).join('');
   const modelServer = http.createServer(async (req, res) => {
     if (req.url === '/facts') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(requests.map(({ tag, model, thinking, toolResults, start, firstDelta, end }) => ({ tag, model, thinking, toolResults, start, firstDelta, end })))); return; }
+    if (req.url === '/releaseA') { holds.get('HOLDA')?.(); holds.delete('HOLDA'); res.end('ok'); return; }
     if (req.url === '/release') { for (const release of holds.values()) release(); holds.clear(); res.end('ok'); return; }
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     let body; try { body = JSON.parse(Buffer.concat(chunks)); } catch { res.writeHead(400); res.end(); return; }
@@ -51,6 +59,9 @@ async function main() {
     if (tag === 'PARALLEL' && !toolResults) {
       delta({ reasoning_content: 'Run two independent commands concurrently.' });
       setTimeout(() => calls([['bash', { command: 'node -e "setTimeout(()=>console.log(\'PARALLEL_A\'),3200)"' }], ['bash', { command: 'node -e "setTimeout(()=>console.log(\'PARALLEL_B\'),3200)"' }]]), 700); return;
+    }
+    if (tag === 'CRASH' && !toolResults && env.MOTION_STABILITY === '1') {
+      setTimeout(() => calls([['read', { path: 'crash-fixture.txt' }]]), 600); return;
     }
     if (tag === 'APPROVAL' && !toolResults) {
       delta({ reasoning_content: 'Ask for approval before writing the isolated fixture.' });
@@ -95,7 +106,7 @@ async function main() {
   fs.writeFileSync(path.join(world, 'agent/settings.json'), JSON.stringify({ defaultProvider: provider, defaultModel: 'reasoner', defaultThinkingLevel: 'medium',
     packages: [], extensions: [], skills: [], promptTemplates: [], themes: [], retry: { enabled: false }, quietStartup: true }));
   const extension = path.join(world, 'motion-extension.mjs');
-  fs.writeFileSync(extension, `import fs from 'node:fs';\nimport {createRequire} from 'node:module';\nprocess.env.Z4_NETWORK_ROLE='pi';createRequire(import.meta.url)(${JSON.stringify(path.join(__dirname, 'fixtures/z4-offline-network.cjs'))});\nexport default function(pi){\nconst journal=entry=>fs.appendFileSync(${JSON.stringify(path.join(world, 'evidence/tool-events.jsonl'))},JSON.stringify({...entry,time:Date.now()})+'\\n');\njournal({event:'public-extension-loaded'});\npi.on('tool_execution_start',event=>journal({event:'start',id:event.toolCallId,name:event.toolName}));\npi.on('tool_execution_end',event=>journal({event:'end',id:event.toolCallId,name:event.toolName,error:event.isError===true}));\npi.on('tool_call',async(event,ctx)=>{if(event.toolName==='write'&&event.input.path==='approval.txt'){const confirmed=await ctx.ui.confirm('Isolated fixture approval','Allow writing approval.txt inside the temporary fixture?');journal({event:'approval',confirmed});if(!confirmed)return{block:true,reason:'Fixture denied'};}if(['read','write','edit'].includes(event.toolName))await new Promise(resolve=>setTimeout(resolve,1800));});\n}\n`);
+  fs.writeFileSync(extension, `import fs from 'node:fs';\nimport {createRequire} from 'node:module';\nprocess.env.Z4_NETWORK_ROLE='pi';createRequire(import.meta.url)(${JSON.stringify(path.join(__dirname, 'fixtures/z4-offline-network.cjs'))});\nexport default function(pi){\nconst journal=entry=>fs.appendFileSync(${JSON.stringify(path.join(world, 'evidence/tool-events.jsonl'))},JSON.stringify({...entry,time:Date.now()})+'\\n');\njournal({event:'public-extension-loaded'});\npi.on('tool_execution_start',event=>journal({event:'start',id:event.toolCallId,name:event.toolName}));\npi.on('tool_execution_end',event=>journal({event:'end',id:event.toolCallId,name:event.toolName,error:event.isError===true}));\npi.on('tool_call',async(event,ctx)=>{if(process.env.MOTION_STABILITY==='1'&&event.toolName==='read'&&event.input.path==='crash-fixture.txt'){journal({event:'fixture-exit'});process.exit(27);}if(event.toolName==='write'&&event.input.path==='approval.txt'){const confirmed=await ctx.ui.confirm('Isolated fixture approval','Allow writing approval.txt inside the temporary fixture?');journal({event:'approval',confirmed});if(!confirmed)return{block:true,reason:'Fixture denied'};}if(['read','write','edit'].includes(event.toolName))await new Promise(resolve=>setTimeout(resolve,1800));});\n}\n`);
   const isolatedSettings = JSON.parse(fs.readFileSync(path.join(world, 'agent/settings.json'))); isolatedSettings.extensions = [extension];
   fs.writeFileSync(path.join(world, 'agent/settings.json'), JSON.stringify(isolatedSettings));
   const { createPiLaunch } = await import(pathToFileURL(path.join(ROOT, 'server/pi-launch.js')).href);
@@ -126,14 +137,24 @@ async function main() {
   manifest.main = 'motion-observer.cjs'; fs.writeFileSync(path.join(appDir, manifest.main), 'require(' + JSON.stringify(OBSERVER) + ');\n'); fs.writeFileSync(manifestPath, JSON.stringify(manifest));
   const reserve = http.createServer(); await new Promise(resolve => reserve.listen(0, '127.0.0.1', resolve)); env.PORT = String(reserve.address().port); await new Promise(resolve => reserve.close(resolve));
   console.log('MODEL_MOTION_EVIDENCE=' + path.join(world, 'evidence'));
-  fs.writeFileSync(path.join(world, 'evidence/identity.json'), JSON.stringify({ root: ROOT, piVersion: entry.version, hashes, backendSha256: sha(path.join(appDir, 'server.cjs')), publicDigest, mode: env.MOTION_CLOSEOUT === '1' ? 'closeout' : env.MOTION_BASELINE === '1' ? 'baseline' : 'full-motion', drivers: { launcher: sha(__filename), observer: sha(OBSERVER) }, sandbox: 'normal', layer: 'packaged production bytes with observation bootstrap; real Pi; loopback deterministic model' }, null, 2));
+  fs.writeFileSync(path.join(world, 'evidence/identity.json'), JSON.stringify({ root: ROOT, piVersion: entry.version, hashes, backendSha256: sha(path.join(appDir, 'server.cjs')), publicDigest, mode: env.MOTION_STABILITY === '1' ? 'stability' : env.MOTION_CREDENTIAL === '1' ? 'credential' : env.MOTION_CLOSEOUT === '1' ? 'closeout' : env.MOTION_BASELINE === '1' ? 'baseline' : 'full-motion',
+    drivers: { launcher: sha(__filename), observer: sha(OBSERVER),
+      stability: sha(path.join(__dirname, 'fixtures/stability-desktop.cjs')), credential: sha(path.join(__dirname, 'fixtures/stability-credential.cjs')) }, sandbox: 'normal', layer: 'packaged production bytes with observation bootstrap; real Pi; loopback deterministic model' }, null, 2));
   proxy = http.createServer((_req, res) => { res.writeHead(502); res.end(); });
   proxy.on('connect', (_req, socket) => socket.end('HTTP/1.1 502 Offline fixture\r\n\r\n'));
   await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  for (const pass of (env.MOTION_STABILITY === '1' ? ['exercise', 'restart'] : ['single'])) {
+  env.MOTION_PASS = pass;
   const child = spawn(path.join(copy, 'Pi GUI.exe'), ['--disable-background-networking', '--proxy-server=http://127.0.0.1:' + proxy.address().port, '--proxy-bypass-list=127.0.0.1;localhost;[::1]', '--user-data-dir=' + path.join(world, 'profile')], { cwd: world, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const tracker = createTracker({ pid: child.pid, marker: copy });
   let trackingError = null;
-  const capture = () => { try { tracker.capture(); } catch (error) { trackingError = error.safeCode || error.code || 'process_identity_unknown'; } };
+  const capture = () => {
+    try { tracker.capture(); }
+    catch (error) {
+      trackingError = error.safeCode || error.code || 'process_identity_unknown';
+      console.error('Process evidence unavailable', trackingError, error.observation || { rootObserved: !!tracker.root });
+    }
+  };
   capture(); const tracking = setInterval(capture, 4000);
   child.stdout.pipe(process.stdout); child.stderr.pipe(process.stderr);
   try {
@@ -142,6 +163,7 @@ async function main() {
     if (code !== 0) throw Error('desktop_failed:' + code);
     const report = JSON.parse(fs.readFileSync(path.join(world, 'evidence/report.json'), 'utf8'));
     if (report.completed !== true || report.failed !== 0) throw Error('desktop_report_failed');
+    if (pass === 'exercise') fs.renameSync(path.join(world, 'evidence/report.json'), path.join(world, 'evidence/exercise.json'));
   } finally {
     clearInterval(tracking); capture();
     const cleanup = await stopObserved(tracker.observed);
@@ -150,6 +172,8 @@ async function main() {
     const network = fs.existsSync(env.Z4_NETWORK_TRACE) ? fs.readFileSync(env.Z4_NETWORK_TRACE, 'utf8') : '';
     fs.writeFileSync(path.join(world, 'evidence/network.jsonl'), network);
     if (!cleanup.confirmed || trackingError) throw Error('process_cleanup_unconfirmed');
+    if (pass === 'exercise') fs.renameSync(path.join(world, 'evidence/cleanup.json'), path.join(world, 'evidence/exercise-cleanup.json'));
+  }
   }
   } finally {
     for (const release of holds.values()) release(); modelServer.closeAllConnections(); proxy?.closeAllConnections();

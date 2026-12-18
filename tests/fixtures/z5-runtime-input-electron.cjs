@@ -89,6 +89,9 @@ window.__runtimeStore = runtimeStore;
 
 window.__z5 = {
   show: id => view.show(id),
+  receipt: (id, success) => observeRuntimeFrame({ type: 'runtime_event', owner: ownerA,
+    eventSequence: runtimeStore.get('conv-a').cursor + 1,
+    event: { type: 'response', command: 'prompt', id, success, ...(success ? { data: { disposition: 'started' } } : {}) } }),
   leave: () => view.leave(),
   getInputValue: () => host.querySelector('textarea')?.value || '',
   setInputValue: val => {
@@ -216,15 +219,39 @@ async function runElectron() {
     const lastPrompt = await win.webContents.executeJavaScript('window.__z5.getLastPrompt()');
     check('compositionend 后正常 Enter 发送恰好一次', reqAfter === 1 && lastPrompt === '草稿 A：并行分析任务');
 
+    // A second sandboxed renderer shares this origin's storage. Its edit
+    // lands between the first renderer's HTTP return and the native frame.
+    const peer = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    const run = source => win.webContents.executeJavaScript(source);
+    const readPeer = source => peer.webContents.executeJavaScript(source);
+    try {
+      await peer.loadURL(url);
+      await readPeer('__z5.show("conv-a")');
+      check('第二窗口读取同一会话原稿', await readPeer('__z5.getInputValue()') === lastPrompt);
+      await readPeer('__z5.setInputValue("第二窗口的新稿"); __z5.leave()');
+      const id = await run('__requests[0].command.id');
+      await run('__z5.receipt("unrelated", true)');
+      check('其他窗口回执不能清稿', await run('__z5.getInputValue()') === lastPrompt);
+      await run('__z5.receipt(' + JSON.stringify(id) + ', true)');
+      check('匹配的原生接纳只清理本窗口提交', await run('__z5.getInputValue()') === '');
+      await run('__z5.leave()');
+      await peer.loadURL(url);
+      await readPeer('__z5.show("conv-a")');
+      check('迟到接纳与旧窗口导航不覆盖另一窗口的新稿', await readPeer('__z5.getInputValue()') === '第二窗口的新稿'
+        && await readPeer('__z5.getRequestsCount()') === 0);
+      await run('__z5.show("conv-a")');
+    } finally { peer.destroy(); }
+
     // 5. 跨刷新恢复验证：在 A 输入新草稿，然后 reload()
     const reloadDraft = 'abc中🌱'.repeat(5120); // exactly 50 KiB in UTF-8
     await win.webContents.executeJavaScript(`window.__z5.setInputValue(${JSON.stringify(reloadDraft)})`);
     await sleep(450); // 防抖保存到 localStorage
     await win.webContents.executeJavaScript('window.__z5.leave()');
 
-    await win.reload();
-    await win.webContents.executeJavaScript('Boolean(window.__z5Ready)');
-    check('窗口重新加载成功', true);
+    const loaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
+    win.reload();
+    await loaded;
+    check('窗口重新加载成功', await win.webContents.executeJavaScript('Boolean(window.__z5Ready)'));
 
     // 重新进入 A，验证自动恢复
     await win.webContents.executeJavaScript('window.__z5.show("conv-a")');
