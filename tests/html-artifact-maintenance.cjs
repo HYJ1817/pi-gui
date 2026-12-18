@@ -114,6 +114,33 @@ async function check(name, action) { await action(); checks++; console.log('  ok
         assert.deepEqual(snapshot(f.root), before);
       }
     });
+    await check('candidate plan tolerates sibling churn but rejects a changed root, parent or listed inventory', async () => {
+      for (const change of ['sibling', 'root', 'parent', 'inventory', 'overlap']) {
+        const f = await fixture(), before = snapshot(f.root);
+        const sessions = path.join(f.agentDir, 'sessions');
+        if (change === 'inventory') fs.mkdirSync(sessions);
+        let injected = false;
+        const store = createHtmlArtifactStore({ dataDir: f.dataDir, checkpoint(stage) {
+          if (stage !== 'scan-complete') return;
+          injected = true;
+          if (change === 'sibling') fs.mkdirSync(path.join(world, 'unrelated'));
+          if (change === 'root') fs.mkdirSync(sessions);
+          if (change === 'parent') {
+            fs.renameSync(f.agentDir, f.agentDir + '-original');
+            fs.mkdirSync(f.agentDir); // The sessions root is still missing.
+          }
+          if (change === 'inventory') fs.writeFileSync(path.join(sessions, 'new.jsonl'), '{');
+          if (change === 'overlap') fs.mkdirSync(path.join(f.agentDir, 'other'));
+        } });
+        const roots = change === 'overlap' ? () => [f.agentDir, sessions] : f.roots;
+        const plan = await createHtmlArtifactMaintenance({ ...f.options, roots, store }).run();
+        assert.equal(injected, true);
+        assert.equal(plan.ok, change === 'sibling', change);
+        assert.equal(plan.complete, change === 'sibling', change);
+        assert.equal(plan.removed, 0);
+        assert.deepEqual(snapshot(f.root), before);
+      }
+    });
     await check('scan inventory changes in the await gap keep pending and snapshots intact', async () => {
       const f = await fixture(), before = snapshot(f.root);
       const result = await createHtmlArtifactMaintenance({ ...f.options,

@@ -71,7 +71,7 @@ export function createHtmlArtifactMaintenance({ store, roots, maintenance = null
         if (action === 'recover-lock') return await store.recoverLock();
         if (action === 'cleanup-temporary') return { ok: true, ...await store.cleanupTemporary() };
         const result = await store.collect({ dryRun: true, scan: () => {
-          const snapshot = scan(roots());
+          const snapshot = scan(roots(), { candidatesOnly: true });
           if (snapshot?.complete !== true) return { complete: false };
           return { complete: true, referencedIds: snapshot.referencedIds,
             beforeMs: Math.max(0, now() - graceMs), isCurrent: snapshot.isCurrent,

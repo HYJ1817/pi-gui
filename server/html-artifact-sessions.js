@@ -44,8 +44,16 @@ export function readHtmlArtifactSession(file, expected) {
 // This is a retention scan, not read authorization. Every physical toolResult
 // on every leaf (including recoverable trash and copied forks) retains bytes.
 // Any unreadable/truncated/linked/unstable input makes the entire scan incomplete.
-export function scanHtmlArtifactReferences(roots) {
-  const referencedIds = new Set(), observed = new Map();
+export function scanHtmlArtifactReferences(roots, { candidatesOnly = false } = {}) {
+  const referencedIds = new Set(), observed = new Map(), ancestors = new Map();
+  // A read-only plan observes a parent only to reach a session root. Its
+  // unrelated children can change directory timestamps. Pin the directory
+  // itself, separately from any full inventory observed under another root.
+  const parentKey = target => {
+    const stat = fs.lstatSync(target, { bigint: true });
+    if (!stat.isDirectory() || stat.isSymbolicLink() || !stat.ino) return null;
+    return [stat.dev, stat.ino, stat.birthtimeNs, stat.mode, stat.uid, stat.gid].join(':');
+  };
   let complete = true, files = 0;
   const observe = (target, list = true) => {
     try {
@@ -86,8 +94,16 @@ export function scanHtmlArtifactReferences(roots) {
   for (const root of new Set(roots)) {
     let safe = true;
     for (let parent = path.dirname(root); ; parent = path.dirname(parent)) {
-      const found = observe(parent, false);
-      if (!found?.entry.directory) { complete = false; safe = false; break; }
+      if (candidatesOnly) {
+        let key;
+        try { key = parentKey(parent); } catch { key = null; }
+        if (!key || ancestors.has(parent) && ancestors.get(parent) !== key) {
+          complete = false; safe = false; break;
+        }
+        ancestors.set(parent, key);
+      } else if (!observe(parent, false)?.entry.directory) {
+        complete = false; safe = false; break;
+      }
       if (path.dirname(parent) === parent) break;
     }
     if (safe) walk(root);
@@ -96,6 +112,9 @@ export function scanHtmlArtifactReferences(roots) {
   // every delete. It detects observed external changes, not uncooperative native
   // exclusion; automatic GC still cannot be enabled using this check alone.
   const isCurrent = () => {
+    try {
+      for (const [target, key] of ancestors) if (parentKey(target) !== key) return false;
+    } catch { return false; }
     for (const [target, before] of observed) {
       try {
         const stat = fs.lstatSync(target);
