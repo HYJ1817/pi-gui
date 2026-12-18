@@ -7,7 +7,7 @@ const { EventEmitter } = require('node:events');
 const { randomUUID, createHash } = require('node:crypto');
 const { readSelectedConfig, prepareIsolatedModel } = require('./fixtures/native-subagent-live-config.cjs');
 const { createRpcWaiters } = require('./fixtures/native-subagent-live-rpc.cjs');
-const { known, same, descendants, exitVerdict, createTracker, waitForVerdict, stopObserved, workloadIdentity } = require('./fixtures/native-subagent-live-process.cjs');
+const { known, same, descendants, desktopSnapshot, exitVerdict, createTracker, waitForVerdict, stopObserved, workloadIdentity } = require('./fixtures/native-subagent-live-process.cjs');
 const { hashJson, nativeEntries, findFixtureSession, liveHoldCall, mapBatch, validatePhases, observedWaiting, coordinateCancellation, transientHistory } = require('./fixtures/native-subagent-live-evidence.cjs');
 const { readLocal, scanIsolation, safeReport, writeEvidence } = require('./fixtures/native-subagent-live-privacy.cjs');
 const openBrowser = require('./fixtures/native-subagent-live-browser.cjs');
@@ -222,6 +222,17 @@ test('unknown descendant identity fails closed rather than disappearing from fam
     const result = await stopObserved([workProcess], {snapshot,terminate:()=>assert.fail('exited process must not be signaled')});
     assert.equal(result.confirmed, true);
   });
+test('desktop helper needs an exit signal and zero handles, and still links surviving children', () => {
+  const retired = { ...workProcess, kind: 'pi gui.exe', commandKnown: false, drained: true, exitSignaled: true };
+  const read = patch => desktopSnapshot({ snapshot: () => [rootProcess, { ...retired, ...patch }, leafProcess] });
+  assert.deepEqual(descendants(read({}), rootProcess).map(p => p.pid), [101, 103]);
+  for (const patch of [{ drained: false }, { exitSignaled: false }, { exitSignaled: null },
+    { birth: '' }, { kind: 'other' }]) {
+    assert.throws(() => descendants(read(patch), rootProcess), /process_identity_unknown/);
+  }
+  assert.equal(read({ commandKnown: true })[1].exited, undefined);
+  assert.throws(() => desktopSnapshot({ snapshot() { throw Error('unavailable'); } }), /unavailable/);
+});
 test('tracker remembers orphan identities observed BEFORE abort', () => {
   const tracker = createTracker({ pid: 101, marker: '--owned-fixture' });
   tracker.capture([rootProcess, workProcess, leafProcess]);

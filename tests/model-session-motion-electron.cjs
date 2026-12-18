@@ -2,7 +2,7 @@
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http');
 const { spawn, execFileSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url'), { createHash } = require('node:crypto');
-const { createTracker, stopObserved } = require('./fixtures/native-subagent-live-process.cjs');
+const { createTracker, stopObserved, desktopSnapshot } = require('./fixtures/native-subagent-live-process.cjs');
 const ROOT = process.env.MODEL_MOTION_ROOT || path.resolve(__dirname, '..');
 const OBSERVER = path.join(__dirname, 'fixtures/model-session-motion-desktop.cjs');
 const sha = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -146,7 +146,7 @@ async function main() {
   for (const pass of (env.MOTION_STABILITY === '1' ? ['exercise', 'restart'] : ['single'])) {
   env.MOTION_PASS = pass;
   const child = spawn(path.join(copy, 'Pi GUI.exe'), ['--disable-background-networking', '--proxy-server=http://127.0.0.1:' + proxy.address().port, '--proxy-bypass-list=127.0.0.1;localhost;[::1]', '--user-data-dir=' + path.join(world, 'profile')], { cwd: world, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  const tracker = createTracker({ pid: child.pid, marker: copy });
+  const tracker = createTracker({ pid: child.pid, marker: copy, snapshot: desktopSnapshot });
   let trackingError = null;
   const capture = () => {
     try { tracker.capture(); }
