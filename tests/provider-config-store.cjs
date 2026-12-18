@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn, spawnSync } = require('node:child_process');
+const { spawn, spawnSync, execFileSync } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { test } = require('node:test');
@@ -12,7 +12,7 @@ function nativeStorageBase() {
   return process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted'
     ? os.homedir() : os.tmpdir();
 }
-// These four cases exercise the success path on an ordinary Windows ancestry.
+// These cases exercise the success path on an ordinary Windows ancestry.
 // Inspect the raw ACL allowlist independently of the production qualifier so
 // a regression there cannot skip its own coverage. A sandboxed shared TEMP can
 // legitimately grant other identities delete/write rights; production must
@@ -523,6 +523,40 @@ function readDacl(target) {
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout.trim());
 }
+
+test('Windows qualification survives sibling churn but rejects a changed ancestor ACL',
+  { skip: process.platform !== 'win32' || nativeStorageSkip }, async t => {
+  const { runWindowsStorageScript } = await import('../server/provider-storage-acl.js');
+  let changeAcl = false, injected = false;
+  const f = await fixture(t, { nativeStorage: true, runStorageScript: async (...args) => {
+    const result = await runWindowsStorageScript(...args);
+    if (changeAcl && !injected) {
+      injected = true;
+      execFileSync('icacls.exe', [root, '/grant', '*S-1-1-0:(DC)'], { windowsHide: true });
+    }
+    return result;
+  } });
+  const root = path.dirname(path.dirname(f.modelsJson));
+  const authPath = path.join(path.dirname(f.modelsJson), 'auth.json');
+  assert.equal(await f.store.prepareCredentialStorage({ authPath }), true);
+  const sibling = path.join(root, 'other');
+  let cycles = 0;
+  const timer = setInterval(() => {
+    fs.mkdirSync(sibling); fs.rmdirSync(sibling); cycles++;
+  }, 10);
+  try {
+    for (const method of ['qualifyCredentialStorage', 'authorizeCredentialStorage', 'authorizeCredentialStorage']) {
+      const before = cycles;
+      assert.equal(await f.store[method]({ authPath }), true, method);
+      assert.ok(cycles > before, 'simultaneous activity on the real filesystem');
+    }
+  } finally { clearInterval(timer); }
+  changeAcl = true;
+  assert.equal(await f.store.authorizeCredentialStorage({ authPath }), false);
+  assert.ok(injected);
+  assert.equal(await f.store.qualifyCredentialStorage({ authPath }), false);
+  assert.equal(fs.readFileSync(authPath, 'utf8'), '{}\n');
+});
 
 test('prepareCredentialStorage creates a protected single-user native credential file',
   { skip: process.platform !== 'win32' || nativeStorageSkip }, async t => {

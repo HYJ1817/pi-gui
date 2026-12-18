@@ -55,6 +55,7 @@ public static class ProviderPrivateDirectory {
 }
 '@
 }
+$ancestorDescriptors = @{}
 foreach ($item in @($request.targets)) {
   if ($item.create) { [ProviderPrivateDirectory]::Create($item.path,$sid.Value) }
   $info = if ($item.directory) { [IO.DirectoryInfo]::new($item.path) } else { [IO.FileInfo]::new($item.path) }
@@ -78,6 +79,9 @@ foreach ($item in @($request.targets)) {
     try {
       if (@(DirectoryAnalysis ($check.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]'Owner,Access')) ([bool]$item.credentialDirectory) $false).Count) { Deny "ancestor-danger $($item.path)" }
     } catch { Deny "unsupported-directory-acl $($item.path)" }
+    if ($item.ancestor) {
+      $ancestorDescriptors[$item.path] = $check.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]'Owner,Access')
+    }
     continue
   }
   if ((($item.directory -or $item.requireProtected) -and -not $check.AreAccessRulesProtected) -or -not $owned -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid.Value -or $rules[0].AccessControlType -ne 'Allow') {
@@ -88,6 +92,20 @@ foreach ($item in @($request.targets)) {
         $rules[0].PropagationFlags -ne 'None' -or
         ($item.directory -and -not ($rules[0].InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ObjectInherit))) { Deny "native-storage $($item.path) rights=$($rules[0].FileSystemRights)" }
   }
+}
+if ($ancestorDescriptors.Count) {
+  # A shared ancestor can have continuous directory entry churn. Verify its
+  # actual owner and DACL again, returning only a digest for the two probes.
+  $descriptors = foreach ($item in @($request.targets)) {
+    if (-not $item.ancestor) { continue }
+    $dir = [IO.DirectoryInfo]::new($item.path)
+    if (-not $dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Deny 'changed-directory' }
+    $current = $dir.GetAccessControl().GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]'Owner,Access')
+    if ($ancestorDescriptors[$item.path] -cne $current) { Deny 'changed-descriptor' }
+    $current
+  }
+  $hash = [Security.Cryptography.SHA256]::Create()
+  [Console]::Write([Convert]::ToBase64String($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes(($descriptors -join '|')))))
 }
 `;
 async function windowsAcl(targets, verifyOnly = false) {
@@ -150,6 +168,7 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
   async function windowsAcl(targets, verifyOnly = false) {
     const result = await runStorageScript(PRIVATE_ACL, { targets, verifyOnly }, { timeoutMs: 10000 });
     if (!result.ok) fail('config_unsafe');
+    return result.stdout;
   }
   function aclWitness(targets) {
     return JSON.stringify(targets.map(target => [target, (() => {
@@ -535,11 +554,13 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       if (process.platform === 'win32' && !auth && !allowMissing) return false;
       if (auth?.size > 8n * 1024n * 1024n) return false;
       const ancestors = storageAncestors(directory);
-      const witnesses = ancestors.map(p => [p, stamp(stat(p))]);
+      const witnesses = ancestors.map(p => [p, stat(p)]);
+      let acl, targets;
       if (process.platform === 'win32') {
-        await windowsAcl([...ancestors.map(p => ({ path: p, directory: true, ancestor: true })),
+        targets = [...ancestors.map(p => ({ path: p, directory: true, ancestor: true })),
           { path: directory, directory: true, credentialDirectory: true },
-          ...(auth ? [{ path: authPath, directory: false, nativeStorage: true, requireProtected: true }] : [])], true);
+          ...(auth ? [{ path: authPath, directory: false, nativeStorage: true, requireProtected: true }] : [])];
+        acl = await windowsAcl(targets, true);
       } else {
         // Linux ACL masks participate in the mode bits. Other platforms need
         // an ACL-specific witness before the Unix-mode check can qualify them.
@@ -553,27 +574,45 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
               ((ancestor.mode & 0o022n) && !(ancestor.uid === 0n && (ancestor.mode & 0o1000n)))) return false;
         }
       }
-      const after = plain(authPath);
-      return Boolean(parents(directory)) && stamp(stat(directory)) === stamp(parent) &&
-        (after ? stamp(after) : null) === (auth ? stamp(auth) : null) &&
-        witnesses.every(([p, before]) => stamp(stat(p)) === before);
+      const unchanged = () => {
+        const after = plain(authPath);
+        return Boolean(parents(directory)) && stamp(stat(directory)) === stamp(parent)
+          && (after ? stamp(after) : null) === (auth ? stamp(auth) : null);
+      };
+      if (!unchanged()) return false;
+      if (witnesses.every(([p, before]) => stamp(stat(p)) === stamp(before))) return true;
+      // NTFS updates both clocks on unrelated child creation. A timestamp
+      // alone cannot grant access. Require two independent, identical ACL
+      // proofs and keep the pinned ancestry and all private stamps intact.
+      if (!targets || !/^[A-Za-z0-9+/]{43}=$/.test(acl)) return false;
+      const stable = () => witnesses.every(([p, before]) => {
+        const now = stat(p);
+        return identity(now) === identity(before) && now.mode === before.mode && now.size === before.size
+          && (stamp(now) === stamp(before) || now.mtimeNs !== before.mtimeNs && now.mtimeNs === now.ctimeNs);
+      });
+      return stable() && await windowsAcl(targets, true) === acl && unchanged() && stable();
     } catch { return false; }
   }
   async function authorizeCredentialStorage({ authPath }) {
     return checkCredentialStorage({ authPath });
   }
-  function credentialStorageWitness(authPath) {
+  function credentialStorageWitness(authPath, { clocks = true } = {}) {
     const directory = path.dirname(files.models);
     if (path.resolve(String(authPath)) !== path.join(directory, 'auth.json') || !parents(directory)) return null;
-    return JSON.stringify([qualificationGeneration, ...[...storageAncestors(directory), directory, authPath,
+    const ancestors = storageAncestors(directory);
+    return JSON.stringify([qualificationGeneration, ...[...ancestors, directory, authPath,
       files.models, files.metadata].map(file => {
       const current = stat(file);
+      if (!clocks && process.platform === 'win32' && ancestors.includes(file)) return [file, identity(current), String(current.mode)];
       return [file, current ? stamp(current) : null];
     })]);
   }
   async function qualifyCredentialStorage({ authPath } = {}) {
-    let witness;
-    try { witness = credentialStorageWitness(authPath); } catch { return false; }
+    let witness, pinned;
+    try {
+      witness = credentialStorageWitness(authPath);
+      pinned = credentialStorageWitness(authPath, { clocks: false });
+    } catch { return false; }
     if (!witness) return false;
     if (storageQualification?.witness === witness && (storageQualification.pending || storageQualification.expiresAt > now())) return storageQualification.promise;
     const entry = { witness, pending: true, expiresAt: 0 };
@@ -583,7 +622,9 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       // actual authorization still requires the file and bypasses this cache.
       const qualified = await checkCredentialStorage({ authPath }, true);
       let current = false;
-      try { current = qualified && credentialStorageWitness(authPath) === witness; } catch { /* Replacement stays unqualified. */ }
+      // Cache lookup still requires the full clocks. Never transfer a
+      // positive verdict to a new clock witness after a busy probe.
+      try { current = qualified && credentialStorageWitness(authPath, { clocks: false }) === pinned; } catch { /* Replacement stays unqualified. */ }
       entry.pending = false;
       entry.expiresAt = now() + Math.min(Math.max(qualificationTtlMs, 0), 5000);
       if (!current && storageQualification === entry) storageQualification = null;
