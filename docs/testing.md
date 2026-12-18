@@ -42,6 +42,10 @@ SIGTERM、拒绝停止、桌面父子握手后再收到信号。观察同组命�
 
 `PI_GUI_MODEL_MOTION_REAL=1 node tests/model-session-motion-electron.cjs` 是独立 Windows 正常沙箱打包专项；先重建 `dist-app`，再将包复制到唯一 TEMP，用观察 bootstrap 加载生产 main/backend/renderer。它使用真实 Pi、隔离 agent/project/data 与确定性回环模型服务，通过公开扩展 hook 保持实际工具步骤可观测，并记录原速视频、RPC 时序及身份清理结果。`MODEL_MOTION_ROOT` 可显式选择基线产物；`MODEL_MOTION_BASELINE=1` 运行基线比较。它不使用真实账号、外部付费模型或用户项目；模拟模型服务、真实 Pi 工具执行、正常沙箱和包内 UI 分别记录，不据此声称外部供应商性能。`node tests/fixtures/model-loading-measure.cjs` 另测真实 Pi stdio 控制面读取，零 prompt；其亚毫秒结果不能代替 Electron 交互耗时。
 
+在上述 Windows 专项中另设 `MODEL_MOTION_STABILITY=1`，同一隔离目录先跑多会话、附件、审批、追加、停止和单个 Pi 进程退出，再冷启动核对历史与第三份草稿。单独设 `MODEL_MOTION_CREDENTIAL=1` 验证合成凭据在同级目录持续变化时的保存。每个阶段须分别检查界面报告、资源清单和进程清理结果。Windows 上退出中的 Electron 子进程可能仍在进程列表中且已释放命令行，仅当系统明确报告退出、句柄数为零且创建时间已知时，桌面驱动才按已退出处理，继续保留其父子链。身份不明的活动进程不得终止，也不能通过验收。
+
+`node tests/z5-runtime-input-electron.cjs` 在正常沙箱的独立 Chromium 窗口中使用同源存储和模拟 RPC，覆盖另一窗口改稿、无关回执、导航与刷新。该证据独立于生产单主窗口和真实 Pi 的专项。
+
 Browser P3 的 `npm run test:browser-live-preview` 随同唯一 `npm test` 链执行，验证共享 screencast、背压/ACK、作用域和生命周期拒绝，以及会话小窗的解码、可见性与活动投影。`npm run test:browser-live-preview:electron` 是独立离线桌面专项，通过 TEMP 站点、真实 Runtime Browser Host、生产 preload 和真实 Chromium 页面获取连续帧，不依赖真实 Pi 或模型。专项包含多 Runtime、隐藏/结束释放、同页工作台及有界资源观测；源码参考、实测范围和未验证项见 [P3 实施计划](https://github.com/HYJ1817/pi-gui/blob/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/browser-live-preview-p3-plan.md) 与对应验收材料。真实桌面结果与完整 canonical CI 分别记录。
 
 `npm run test:session-concurrency` 仍从 `package.json` 进入 canonical，包含工具 scheduler、
