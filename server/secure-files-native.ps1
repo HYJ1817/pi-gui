@@ -1008,10 +1008,20 @@ public sealed class SecureFilesNative : IDisposable {
       foreach(var payload in payloads){string bytes=Str(payload,"bytes");if(bytes==null)continue;encoded+=bytes.Length;long count=3L*(bytes.Length/4)-(bytes.EndsWith("==")?2:bytes.EndsWith("=")?1:0);if(count<0||count>LIMIT)Refuse("secure_files_budget","write_bytes");raw+=count;}
       if(raw>LIMIT)Refuse("secure_files_batch_budget","write_bytes");
       if(inputBytes-encoded>METADATA_LIMIT)Refuse("secure_files_metadata_budget","request");
+      string op=Str(r,"op");
+      if(rawId!=null&&(op=="read"||op=="readMany")){
+        // Execute captures checked bytes and witnesses under the directory
+        // handles. Release them before publishing the complete raw frame:
+        // the receiver may immediately move or replace the sessions root.
+        object snapshot;List<object> scopes;
+        using(var reader=new SecureFilesNative(r,compact)){
+          snapshot=reader.Execute();scopes=reader.wireScopes;
+        }
+        EmitRawRead(json,rawId,snapshot,scopes);return null;
+      }
       using(var operation=new SecureFilesNative(r,compact)){
       try {
-      var value=operation.Execute();string op=Str(r,"op");
-      if(rawId!=null&&(op=="read"||op=="readMany")){EmitRawRead(json,rawId,value,operation.wireScopes);return null;}
+      var value=operation.Execute();
       var envelope=new Dictionary<string,object>{{"ok",true},{"value",value}};
       if(operation.wireScopes!=null){envelope.Add("witnessFormat","scopes-v1");envelope.Add("witnessScopes",operation.wireScopes);}
       string scopeHeader=operation.wireScopes==null?"":",\"witnessFormat\":\"scopes-v1\",\"witnessScopes\":"+json.Serialize(operation.wireScopes);

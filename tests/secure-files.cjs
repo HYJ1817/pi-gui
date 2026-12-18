@@ -101,6 +101,37 @@ public static class JunctionAttack {
       } finally { clearInterval(timer); }
       assert.ok(ticks > 5, `event-loop timer advanced only ${ticks} times during native capture`);
     });
+    await test('completed raw reads release root handles before the caller can replace the directory', async root => {
+      const sessions = path.join(root, 'sessions'), parked = path.join(root, 'parked');
+      await fsp.mkdir(sessions);
+      await fsp.writeFile(path.join(sessions, 'empty'), '');
+      // The empty body makes the header the entire raw frame. Keep the
+      // helper alive after delivery, without adding any delay to the reader.
+      const ready = path.join(root, 'sent'), release = path.join(root, 'release');
+      const literal = value => '@"' + value.replace(/"/g, '""') + '"';
+      const marker = 'stream.Flush();';
+      const hold = marker + `System.IO.File.WriteAllText(${literal(ready)},"sent");var stop=DateTime.UtcNow.AddSeconds(20);while(!System.IO.File.Exists(${literal(release)})){if(DateTime.UtcNow>stop)Environment.Exit(2);System.Threading.Thread.Sleep(5);}`;
+      const pending = await copiedHelper(root, hold, {
+        version: 1, id: 'raw-release', responseFormat: 'raw-v1',
+        request: { version: 1, op: 'readMany', root: sessions, readOnly: true, items: [{ path: 'empty' }], maxBytes: 8 },
+      }, marker);
+      let frame;
+      try {
+        const deadline = Date.now() + 15000;
+        while (!fs.existsSync(ready) && pending.child.exitCode === null && Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        assert.ok(fs.existsSync(ready), 'native raw response has been flushed');
+        fs.renameSync(sessions, parked);
+      } finally {
+        fs.writeFileSync(release, 'release');
+        frame = await pending.completion;
+      }
+      assert.equal(frame.format, 'raw-v1');
+      assert.equal(frame.rawByteCount, 0);
+      assert.equal(frame.response.value[0].bytesRead, 0);
+      assert.equal(fs.statSync(path.join(parked, 'empty')).size, 0);
+    });
     await test('pure reads allow a real Pi append while the authorized leaf is open', async root => {
       const file = path.join(root, 'live.jsonl'), ready = path.join(root, 'read-ready'), release = path.join(root, 'read-release');
       const original = Buffer.alloc(1024 * 1024, 0x61);

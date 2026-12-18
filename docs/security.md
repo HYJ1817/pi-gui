@@ -825,7 +825,7 @@ mutate 全部 write 的原始字节之和、readMany 实际返回原始字节之
 必须是连续、非负安全整数，长度等于 bytesRead，行数绑定原请求，长度之和严格等于
 header 的 rawByteCount；失败行不占正文。Node 收齐并校验前不交付任何正文，raw 中
 的 LF/CR/NUL 不参与分帧。未协商的 binary、缺失/多余字节或不匹配响应终止租约。
-原生端完成全部身份和预算检查后才输出；部分输出失败直接退出，不向 raw 追加 JSON。
+原生端在目录句柄保护下完成身份核验并取得字节及见证快照，释放本次读取持有的句柄后再发送 raw 帧。接收完整响应后，调用方可立即对原目录执行换名操作。响应中的见证仍只描述读取时的对象，后续操作须再次核验。原生端完成全部身份和预算检查后才输出。部分输出失败直接退出，不向 raw 追加 JSON。
   异步 read/readMany/list 可协商 `scopes-v1`，仅在一条消息内合并相同的
   root/rootChain/parents 值，path/target 留在每项 witness。表索引不具授权含义：
   原生展开原 expected 值后仍按原时点逐项 Resolve/Info/Bytes/Hash/Match；响应编码也
