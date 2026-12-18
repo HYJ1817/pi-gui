@@ -42,7 +42,7 @@ SIGTERM、拒绝停止、桌面父子握手后再收到信号。观察同组命�
 
 `PI_GUI_MODEL_MOTION_REAL=1 node tests/model-session-motion-electron.cjs` 是独立 Windows 正常沙箱打包专项；先重建 `dist-app`，再将包复制到唯一 TEMP，用观察 bootstrap 加载生产 main/backend/renderer。它使用真实 Pi、隔离 agent/project/data 与确定性回环模型服务，通过公开扩展 hook 保持实际工具步骤可观测，并记录原速视频、RPC 时序及身份清理结果。`MODEL_MOTION_ROOT` 可显式选择基线产物；`MODEL_MOTION_BASELINE=1` 运行基线比较。它不使用真实账号、外部付费模型或用户项目；模拟模型服务、真实 Pi 工具执行、正常沙箱和包内 UI 分别记录，不据此声称外部供应商性能。`node tests/fixtures/model-loading-measure.cjs` 另测真实 Pi stdio 控制面读取，零 prompt；其亚毫秒结果不能代替 Electron 交互耗时。
 
-在上述 Windows 专项中另设 `MODEL_MOTION_STABILITY=1`，同一隔离目录先跑多会话、附件、审批、追加、停止和单个 Pi 进程退出，再冷启动核对历史与第三份草稿。单独设 `MODEL_MOTION_CREDENTIAL=1` 验证合成凭据在同级目录持续变化时的保存。每个阶段须分别检查界面报告、资源清单和进程清理结果。Windows 上退出中的 Electron 子进程可能仍在进程列表中且已释放命令行，仅当系统明确报告退出、句柄数为零且创建时间已知时，桌面驱动才按已退出处理，继续保留其父子链。身份不明的活动进程不得终止，也不能通过验收。
+在上述 Windows 专项中另设 `MODEL_MOTION_STABILITY=1`，同一隔离目录先跑多会话、附件、回环模型 429 后的自动切换与核对记录清理、审批、追加、停止和单个 Pi 进程退出，再冷启动核对历史与第三份草稿。单独设 `MODEL_MOTION_CREDENTIAL=1` 验证合成凭据在同级目录持续变化时的保存。每个阶段须分别检查界面报告、资源清单和进程清理结果。Windows 上退出中的 Electron 子进程可能仍在进程列表中且已释放命令行，仅当系统明确报告退出、句柄数为零且创建时间已知时，桌面驱动才按已退出处理，继续保留其父子链。身份不明的活动进程不得终止，也不能通过验收。
 
 `node tests/z5-runtime-input-electron.cjs` 在正常沙箱的独立 Chromium 窗口中使用同源存储和模拟 RPC，覆盖另一窗口改稿、无关回执、导航与刷新。该证据独立于生产单主窗口和真实 Pi 的专项。
 
