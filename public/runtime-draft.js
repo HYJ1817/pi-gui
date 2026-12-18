@@ -392,6 +392,37 @@ export function markPendingRun(record, text = '', requestId = null, { approval =
   return writeRuns(key, rows);
 }
 
+// Save the original at the first displacing edit. The store may replace
+// the owner before HTTP returns, and the next writer must never inherit it.
+export function watchSubmittedPrompt(record, text, lease) {
+  if (!['project', 'worktree'].includes(record.item.kind) || !lease.promptId) return null;
+  const origin = { item: record.item, owner: record.owner }, id = lease.promptId;
+  let saved = false, finished = false;
+  const preserve = () => {
+    if (!saved && !lease.settled && lease.current()) saved = markPendingRun(origin, text, id);
+  };
+  const onEdit = changed => {
+    if (changed === record && record.draft !== text && text) preserve();
+  };
+  const unsubscribe = onRuntimeTextChange(onEdit);
+  // An edit can also precede dispatch during model and attachment checks.
+  onEdit(record);
+  return (disposition = 'unknown') => {
+    if (finished) return true;
+    finished = true;
+    unsubscribe();
+    if (lease.settled) return true;
+    if (disposition === 'handled') {
+      if (saved) settlePendingRun(origin, id);
+      return true;
+    }
+    const accepted = disposition === 'started' || disposition === 'queued';
+    if (accepted || (record.draft !== text && text)) preserve();
+    if (saved && (!accepted || lease.interrupted)) interruptPendingRun(origin, id);
+    return saved || !accepted && record.draft === text;
+  };
+}
+
 export function settlePendingRun(record, requestId = null, { approval = false } = {}) {
   const key = runScope(record), writer = runWriter(record, requestId, approval);
   if (!key || !writer) return;

@@ -112,7 +112,7 @@ import {
   clearRuntimeDraft,
   createRuntimeDraftCoordinator, textDraftKey, onRuntimeTextChange, editRuntimeText, writeRuntimeText,
   captureRuntimeTextDraft, textDraftPromoted,
-  runtimePromptId, markPendingRun, settlePendingRun, interruptPendingRun, interruptedRuns, dismissInterruptedRuns,
+  runtimePromptId, watchSubmittedPrompt, markPendingRun, settlePendingRun, interruptPendingRun, interruptedRuns, dismissInterruptedRuns,
   DRAFT_MAX_CHARS,
 } from './runtime-draft.js';
 import { isMemoryOnlyDraft } from './draft.js';
@@ -1854,7 +1854,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const scope = view.uploadScope, backendEpoch = store.backendEpoch();
     const controller = new AbortController();
     view.submitController = controller;
-    let armedId, modelIntent, suggestionReceipt = false, accepted = false;
+    let armedId, modelIntent, finishReview, suggestionReceipt = false, accepted = false;
     const ownsBackend = () => alive && !controller.signal.aborted && store.backendEpoch() === backendEpoch && lease.current();
     const attached = () => !controller.signal.aborted && view.attachments.length === attachments.length
       && (!attachments.length || ownsUpload(target, scope)
@@ -2020,6 +2020,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       // capture is handled synchronously by the adapter, outside Pi.
       if (!steer && command.message.trim() !== '/gui-capture disable') {
         lease.receipt = createTurnReceipt(command, ownsBackend);
+        finishReview = watchSubmittedPrompt(currentRecord, draft, lease);
       }
       // The fallback coordinator has its own submission deadline and must
       // retain cancellation authority over the entire attempt.
@@ -2050,11 +2051,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
             'Follow-up queued. Stop or Esc clears all queued messages.',
           ), 'info', { important: true });
         }
-        if (!lease.settled && disposition !== 'handled' && ['project', 'worktree'].includes(currentRecord.item.kind)
-          && (steer || lease.receipt) && !markPendingRun(currentRecord, draft, lease.promptId)) {
+        const saveSteer = steer && !lease.settled && ['project', 'worktree'].includes(currentRecord.item.kind);
+        if (finishReview?.(disposition) === false || saveSteer && !markPendingRun(currentRecord, draft, lease.promptId)) {
           view.notice = uiText('已提交，但暂存失败。请在重启前核对会话记录。', 'Submitted. Could not save a review copy. Check history before restarting.');
         }
-        if (lease.interrupted) interruptPendingRun(currentRecord, lease.promptId);
+        if (saveSteer && lease.interrupted) interruptPendingRun(currentRecord, lease.promptId);
         const cleared = clearSubmittedDraft(target, owner, submittedLocator, draft, revision);
         suggestionReceipt = cleared && !steer && !attachments.length;
         if (firstProjectSend) {
@@ -2083,9 +2084,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     } finally {
       try { if (armedId) fallback?.submissionResult?.(target, armedId, false); } catch { /* feedback only */ }
       if (view.submission === lease && view.notice === '发送未获确认，草稿已保留。') view.unconfirmedPromptId = lease.promptId;
-      // Retain an unconfirmed submission separately when the composer now
-      // contains a later edit, including an HTTP failure or an aborted read.
-      if (!accepted && ownsBackend() && view.dispatching && record.draft !== draft
+      finishReview?.();
+      if (steer && !accepted && ownsBackend() && view.dispatching && record.draft !== draft
         && draft && lease.promptId && !lease.settled && ['project', 'worktree'].includes(record.item.kind)) {
         if (markPendingRun(record, draft, lease.promptId)) interruptPendingRun(record, lease.promptId);
       }

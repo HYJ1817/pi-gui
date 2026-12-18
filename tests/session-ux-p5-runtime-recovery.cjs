@@ -798,6 +798,33 @@ for (const early of [false, true]) test('dialog preserves accepted worktree prom
   assert.equal(afterCrash(), null);
 });
 
+for (const surface of ['central', 'dialog']) test(surface + ' preserves displaced input when the runtime exits before HTTP and Pi acknowledgement', async t => {
+  const { a, b, host, view, modal, open, type, held, tick, calls, runtimeStore, seedRuntimeSnapshot, snapshot } =
+    await sessionSurfaces(t, 'lost-owner-' + surface, { kind: 'worktree', receipt: null });
+  const { interruptedRuns } = await import('../public/runtime-draft.js');
+  view.show(a.conversationId);
+  const isDialog = surface === 'dialog';
+  if (isDialog) await open(a);
+  const input = isDialog ? modal.querySelector('.runtime-body textarea') : host.querySelector('.rtc-composer textarea');
+  const http = defer();
+  held.set('command:' + a.conversationId, http);
+  type(input, 'unconfirmed input');
+  (isDialog ? modal.querySelector('.runtime-controls .primary') :
+    [...host.querySelectorAll('button')].find(button => button.textContent === '发送')).click();
+  await tick();
+  assert.equal(calls.filter(call => call.command?.type === 'prompt').length, 1);
+  type(input, 'newer draft');
+  snapshot.items[0] = { ...snapshot.items[0], lifecycle: 'dormant', owner: null, error: 'runtime_unavailable', revision: 2 };
+  assert.ok(seedRuntimeSnapshot(snapshot));
+  http.resolve({ ok: true });
+  await tick();
+  const after = runtimeStore.get(a.conversationId);
+  assert.equal(after.owner, null);
+  assert.equal(after.draft, 'newer draft');
+  assert.equal(interruptedRuns(runtimeStore.get(b.conversationId), a.backendInstance), null);
+  assert.deepEqual(interruptedRuns(after, a.backendInstance)?.texts, ['unconfirmed input']);
+});
+
 test('isolated session dialog keeps the exact draft after dispatch followed by native rejection', async t => {
   const { a, view, modal, open, type, tick, calls, runtimeStore } = await sessionSurfaces(t, 'reject', { receipt: 'reject' });
   view.show(a.conversationId);

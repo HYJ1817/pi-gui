@@ -6,7 +6,7 @@ import { launchRuntimeSession, resourceText, runtimeActionNotice,
 import { isRuntimeCompacting } from './runtime-store.js';
 import { createRuntimeDraftCoordinator, textDraftKey, onRuntimeTextChange, editRuntimeText, writeRuntimeText,
   clearRuntimeDraft, restoreRuntimeDraft, saveRuntimeDraft, captureRuntimeTextDraft, textDraftPromoted,
-  DRAFT_MAX_CHARS, pendingProjectDraftSend, runtimePromptId, markPendingRun, interruptPendingRun } from './runtime-draft.js';
+  DRAFT_MAX_CHARS, pendingProjectDraftSend, runtimePromptId, watchSubmittedPrompt } from './runtime-draft.js';
 import { createTurnReceipt } from './turn-receipt.js';
 import { isMemoryOnlyDraft } from './draft.js';
 import { openModal } from './ui/modal.js';
@@ -149,12 +149,16 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       const draft = input.value, draftRevision = r.draftRevision;
       const captured = captureDraft(r), lease = beginRuntimeSubmission(id);
       if (!lease) return;
+      let finishReview;
       try {
         flush();
         const command = { type: 'prompt', id: runtimePromptId(), message: text };
         const local = text === '/gui-capture disable';
         lease.promptId = command.id;
-        if (!local) lease.receipt = createTurnReceipt(command, lease.current);
+        if (!local) {
+          lease.receipt = createTurnReceipt(command, lease.current);
+          finishReview = watchSubmittedPrompt(r, draft, lease);
+        }
         const result = await action({ action: 'command', owner, command }, null, lease);
         const disposition = result?.ok ? (local ? 'handled' : await lease.receipt.result) : 'unknown';
         const current = store.get(id);
@@ -164,11 +168,8 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
         if (!accepted && alive && selected === id && result?.ok) {
           notice.textContent = uiText('消息未确认接纳，草稿已保留。请核对会话后再发送。', 'Send unconfirmed. Check the session before resending your draft.');
         }
-        if (!lease.settled && (accepted ? disposition !== 'handled' : current.draft !== draft)
-          && ['project', 'worktree'].includes(current.item.kind)) {
-          if (!markPendingRun(current, draft, command.id)) {
-            if (alive && selected === id) notice.textContent = uiText('核对副本暂存失败，请在重启前核对会话。', 'Could not save a review copy. Check the session before restarting.');
-          } else if (!accepted || lease.interrupted) interruptPendingRun(current, command.id);
+        if (finishReview?.(disposition) === false && alive && selected === id) {
+          notice.textContent = uiText('核对副本暂存失败，请在重启前核对会话。', 'Could not save a review copy. Check history before restarting.');
         }
         const promoted = textDraftPromoted(captured, latest), sameKey = latest.key === captured.key;
         if (!promoted && !sameKey) return;
@@ -186,7 +187,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
         } else if (promoted && migratePromotedDraft(current, captured, latest) && oldKeyOwned) {
           clearRuntimeDraft(captured.key, draft);
         }
-      } finally { lease.receipt?.cancel(); lease.release(); }
+      } finally { finishReview?.(); lease.receipt?.cancel(); lease.release(); }
     }); send.classList.add('primary'); controls.append(send);
     const stop = button(uiText('停止', 'Stop'), () => {
       const record = store.get(selected);
