@@ -1,5 +1,114 @@
 # v1.2 稳定性回归与 Windows 验收
 
+## PR #175 第二次整改
+
+[草稿 PR 及最新检查](https://github.com/HYJ1817/pi-gui/pull/175/checks) · [上一轮交付快照](https://github.com/HYJ1817/pi-gui/blob/7583ac045ad997ab9d9ff1c7e1ac3d3dc9d925c0/docs/v12-stability-acceptance.md)
+
+### 本轮范围与证据归属
+
+- 风险为高。远端 main 为 `5d23584c088eb2e86da571c12fc0d1d41b1ddb41`，整改起点为 `7583ac045ad997ab9d9ff1c7e1ac3d3dc9d925c0`。上轮 [CI 50352856573](https://github.com/HYJ1817/pi-gui/actions/runs/50352856573) 仅作基线。用户首轮验收发现的三项 P1 和 Windows 风险均实测复现。
+- 重建和运行 Windows 包时为 `2e97e96f6a0f5f2f98f53f50098f21d2c7389759`。后续 `a1389908b03b73a5f23140ed83ab947f8b447921` 只增加两处测试，产品文件相同。含本报告及截图的交付提交用 `git log -1 --format=%H -- docs/v12-stability-acceptance.md` 查询。最终 SHA、该 SHA 对应的 PR CI 运行及检查结论在 PR 正文和交付消息记录。
+- 本次不改变正式安装、全局 npm、用户数据、存储格式、UI 布局或思考动效。所有可写操作针对隔离工作树及临时测试数据。以下按代码变更、Windows 真实操作、模拟故障、独立审查和远端检查分别记录。
+
+### 故障复现与修复
+
+| 问题及日志 | 修复前的可复现行为 | 修改及复验 |
+| --- | --- | --- |
+| P1-01，`redRetry` | Runtime 首发收到 Pi 预检 429 拒绝，备用接纳，输入仍为原文，附件与未确认状态没有随备用请求结算。 | `73a1170e` 在备用派发前登记本次提交的原生回执，核对相同后端、运行代次、会话及请求。等待期间沿用同一提交锁，连续拒绝仍可切换。全部拒绝、停止、换代或结果未知不清稿，接纳时只清提交版本及其附件。 |
+| P1-01 关联，`preBuild`、`redGen` | 真实 Pi 先接纳，回环主模型生成失败，备用成功。打包界面仍提示上轮待核对。离线复现发现旧请求的中断行残留。 | 按服务端 `execution_submission.fallbackOf` 关联请求，只在匹配成功终态清除该链的旧行。发出后执行失败时保留原文供只读核对。两次生成失败再成功、原生接纳早于 HTTP、等待期间改稿或同文重输、切换、停止、重启及全部预检拒绝均已回归。 |
+| P1-02，`redClassic` | `stop-barrier` 26/27。两次各 70,000 字符的原文在页面累计为 140,002，窗口存储仅有 70,000。 | `c69da86a` 将未确认文本累计上限统一为 262,144 个 UTF-16 码元，包含分隔符。配额不足时保留页面副本并提示刷新前复制。已测超限、配额、清除失败、后续可写和真实刷新，未截断原文。 |
+| P1-02 关联，`redReview` | Runtime 旧行和新原文各 70,000 字符，超过核对上限，首次改稿零警告。 | 两个输入界面共用 `watchSubmittedPrompt`。首次失败即时提示一次，允许后续补存。容量释放后可写回，原有行保留。Runtime 上限仍为 131,072 个码元。 |
+| 读取异常，`redRead`、`redDismiss` | 旧版只对目标键的 `getItem` 注入异常，写入仍可用。Classic 和 Runtime 均覆盖未读出的旧正文。查看后另一窗口新增一行，旧版清除返回成功，两行一起消失。 | `a710d4bd` 区分键不存在与不可读。Classic 新原文单独保留并告警，清除此副本只重新显示旧记录。Runtime 读取或解析失败拒绝修改，写入与删除均回读。复测 `read-confirm` 保留 140,002 字符及原 Runtime 行并提示一次。`greenDismiss` 拒绝删除且保留两行。恢复读取后只删除已核对行。 |
+| P1-03，`redLaunch` | 初次校验后异步删除索引，启动意外成功。 | `48d2afc7` 复核内存对象、请求、类别与磁盘，覆盖准入、配置解析、工厂、启动、ready 回调、resume 和 open 复用。失效后同步撤销归属，清理确认后释放租约。六种注入均须拒绝，清单不变，损坏或缺失的索引未被改写，历史可开，恢复原索引后可显式重试。另测其他项目与并行实例隔离。 |
+| Windows ACL，`redWin` | 在隔离目录第二次原生权限读取后改变祖先 ACL 并增删同级目录，写授权得到 true，紧接着重新检查得到 false。 | `423ecd73` 保留路径、对象身份及私有文件检查。两次权限摘要一致但目录时钟仍变时，在 PowerShell 进程就绪后用完整见证包围实时权限读取，返回前再核对。仅纯时钟变化最多重新取样 16 次，无法确认即拒绝。原生复验拒绝变更，合成凭据字节未变。 |
+
+### Windows 实测
+
+Windows x64 10.0.26300，Node 24.22.1，Electron 44.4.3，Pi 1.10.0。用本机已有 Electron 缓存运行 `npm run build:app -- --rebuild`，以 `dist-app/Pi GUI-win32-x64/Pi GUI.exe` 的隔离副本、正常沙箱和真实 Pi 执行。五阶段分别核验 763 个 public 文件、后端、原生助手、驱动身份和进程清理。以下为最终包的结果。
+
+| 运行及证据目录后缀 | 操作和结果 | 观察进程数 |
+| --- | --- | ---: |
+| `stableR3 / 12kTqv` | 回环模型，连续操作 17/17，冷重启 6/6。三个会话，附件，限流后仅一次备用请求，审批，追加和停止，文件树保留预览，Pi 异常退出，重启核对。共 7 次回环请求，重启及核对未重发。 | 23、15 |
+| `credR3 / ONdZfa` | 原生凭据管理 3/3。538 次同级活动期间成功保存，合成密钥未进入模型配置，模型请求为零。 | 16 |
+| `motionR3 / FdWYQo` | 真实 Pi 配合回环模型，38/38。模型选择、并发工具、审批、停止、失败后再次发送、滚动和减少动态效果，16 次回环请求。 | 40 |
+| `dsR3175 / zjIT2G` | 用户授权的 WorkBuddy DeepSeek 专项 9/9。隔离驱动只选 `magpie/workbuddy/deepseek-v4.1-flash`。本地 small 模型返回一次 429，携合成附件的备用请求真实返回 77，Pi 读回目标模型。直接发送真实返回 219。切回另一个会话仍有新稿及附件。目标会话共三条 prompt 命令，包含首次本地模型的生成失败，无工具调用。 | 18 |
+
+每阶段均退出 0，清理报告确认，无残留、身份未知、强制终止或跟踪错误。真实模型只接收隔离测试内容，未对真实供应商制造限流。两次真实回答只证明所测请求，不推断服务稳定性与计费。早期 `ds1` 在旧包也得到两次回答，不计入本表。
+
+- 入口 SHA-256 为 `5d9149de7b415d93e7325a09d1286cbe860563f1091c53964fbf3c6c9fd5e7ce`，包内后端为 `9a2734b5e3f7b44a36b68d1791d78f7ae3648192d5b487c62a538a535e11db16`，public 清单为 `bf7b997a49659c515294fe3e5ae72164952890f828a8a76362c3fedf19de7b39`。
+- [正常沙箱桌面截图](ui/evidence/v12-stability/desktop.jpg) 上排为回环备用完成及冷重启核对，下排为 WorkBuddy 回退成功和独立会话未发送稿。使用 1320×820 与约 700×600 的窗口，DPR 1.5，图片按比例缩小，均为合成数据。
+
+### 真实渲染与模拟边界
+
+- `classR3175` 加载包内页面及模块，模拟 HTTP 和 Pi 拒绝。累计 140,002 字符在同窗口真实刷新后逐字一致，保留新稿，零自动发送。深浅色、中英文、1320×820 与 700×600 共 8 组，DPR 1.5。窄窗 4 组用 Enter 展开，Tab 到只读字段和按钮，鼠标清除后新稿仍在。初次启动临时驱动继承了 Electron 的 Node 模式，退出 9，清除该进程的模式变量后按正常沙箱重跑。
+- `rtcFinal` 在相同尺寸对主界面和独立面板注入配额错误，中文深色和英文浅色合计 8 组。首次改稿即时警告，拒绝后对应界面仍有提示，每组一次派发且保留新编辑。临时 HTTP 驱动最初重复返回同一对象，触发 `_runtimeReadSequence` 重定义错误。改为逐次返回独立解析对象后按原断言通过。[窄窗存储告警截图](ui/evidence/v12-stability/review-storage.jpg) 上排为 Classic，下排为 Runtime 弹窗和主界面。
+- `doubleR3175` 真实 Chromium 152.0.7977.130，两个沙箱窗口与模拟回执，19/19。检查跨窗口改稿、无关回执、迟到接纳、导航与刷新。保留生产单主窗口限制。
+- `suiteR3` 的真实 Pi 编辑专项 16/16，使用回环模型，8 次请求、1 个会话文件，覆盖丢弃真实导航回执、丢弃已接纳发送回执、重启和分支恢复。未实际安装、升级、签名发布或接触真实用户会话。
+
+### 本地定向回归
+
+- `regression175final` 针对 `a1389908` 使用 `node --test --test-concurrency=1` 串行跑 23 个测试文件。Node 报告 190 项通过，失败、取消和跳过均为零。独立脚本内的断言与 Node 用例有包含关系，不相加。覆盖普通发送、steer、停止与重发、换代和迟到回执、标题和输入预测、附件及核对、历史编辑与分支、文件树刷新。
+- 代表性脚本内结果包括 Runtime 对话 314/314、回退 70/70、Classic 回退 93/93、停止屏障 27/27、附件 82/82、Runtime 附件 39/39、草稿 50/50、普通会话 49/49、注册表 103/103、刷新回归 23/23、消息编辑服务和界面分别 60/60、52/52，高风险回归 28/28。新增断言在已有用例内执行，部分套件计数不变。
+- 同一命令链继续执行 `npm run test:session-title-ai`、`npm run test:surfaces`、`npm run test:session-ux-p5-recovery`，退出 0。文件面板生命周期 30/30，文件恢复竞态 37/37，Runtime 恢复 45/45，含弹窗和主界面的配额告警。
+- `provider175final` 在 `a1389908` 运行供应商管理、OAuth、授权集成和界面、认证、网络策略、凭据打开与修复专项，依次通过 417、84、81、158、41、28 项。最后的凭据桌面驱动 24 个断言通过，整个命令链退出 0。
+- `aclFull` 的供应商存储 46/46、认证 158/158、集成 33/33。第二轮独立审查后，`aclRepeat175` 在未插桩 Windows 代码上连续执行两个原生场景 5 轮，均 2/2，无跳过。每轮含每 10 ms 增删无关同级目录时的一次资格判断和两次写授权，以及变更权限后的拒绝。
+- `helper175` 在临时模块副本中用三种独立的真实 PowerShell 脚本代替权限查询，观察原有进程处理的失败分支。意外输出、退出码 12 和挂起分别在 481、419、10,057 ms 返回 false，均观察到进程关闭，原超时值保持 10,000 ms。这是进程故障模拟，权限正确性由原版 Windows 原生测试单独证明。
+- `node scripts/run-test-group.mjs --validate` 解析 460 条命令，Core 79、UI 73、Security 69、Native 39、Faults 68、Integration 66、Runtime 66。按[测试执行政策](testing.md#测试执行政策)，本轮完整证明使用当前 PR CI。本地定向结果及上一轮的串行结果均不作本轮完整证明。
+
+<details>
+<summary>重跑本轮定向测试</summary>
+
+在隔离 Windows TEMP 中执行，PATH 优先使用 System32 和 Git 的 cmd 目录。真实 Pi 编辑及桌面专项需另按测试文档准备环境。
+
+```sh
+node --test --test-concurrency=1 tests/stop-barrier.cjs tests/model-fallback.cjs tests/runtime-fallback.cjs tests/runtime-conversation.cjs tests/runtime-draft.cjs tests/runtime-attachment-draft.cjs tests/runtime-store.cjs tests/runtime-registry.cjs tests/runtime-http.cjs tests/ordinary-session-runtime.cjs tests/session-ux-p5-runtime-recovery.cjs tests/high-risk-regressions.cjs tests/conversation-flow.cjs tests/attachments.cjs tests/runtime-prompt-suggestion.cjs tests/session-title-ui.cjs tests/files-surface-lifecycle.cjs tests/message-edit-service.cjs tests/message-edit-ui.cjs tests/session-runtime.cjs tests/runtime-nav.cjs tests/runtime-finish-ui.cjs tests/session-tree-scope.cjs
+npm run test:session-title-ai
+npm run test:surfaces
+npm run test:session-ux-p5-recovery
+npm run test:provider-management
+node tests/provider-auth.cjs
+npm run test:provider-p2
+```
+
+</details>
+
+### 独立审查与处置
+
+第二轮由两个独立的 WorkBuddy DeepSeek 上下文只读核验 `7583ac04..2b0004e679ddd1cda25cd5a59df020ef8f431887`，并回看 main 以来的相关代码。两项审查均判定该中间提交不通过。两份报告各列两项 Blocker，去重后为同一组读故障。无 Important。审查期间分支继续前进，旧结论按目标快照归属。
+
+| 编号 | 证据与处置 |
+| --- | --- |
+| 功能 B-01、故障 F2 | Classic 已存 140,002 字符遇读取异常被 5 个字符覆盖。已在 `a710d4bd` 修复，复跑同一探针保留完整旧值。 |
+| 功能 B-02、故障 F1 | Runtime 写入与清除把不可读当成空列表。已在 `a710d4bd` 修复，`a1389908` 增加清除与双界面回归。 |
+| 故障 F3，Nit | start 阶段测试曾允许意外成功。已在 `2e97e96f` 与其他阶段统一为 `assert.rejects`。 |
+
+独立故障审查另测 Windows 配置存储 46/46、OAuth 158/158、原生文件 59/59、HTML 只读维护 36/36 场景共 299 断言，以及权限摘要不匹配、成功和见证异常时子进程退出。插入同步日志增加延迟后，连续目录活动场景曾出现一次保守拒绝，未见错误授权。极端持续变动下若无法取得稳定见证，存储仍会拒绝操作。最后一次核验之后的外部权限变化也无法由先前结果保证。
+
+第三轮复审范围为 `2b0004e6..a1389908b03b73a5f23140ed83ab947f8b447921`。两轮之间后端代码未改变。功能复审独立执行 5 套测试和自有故障探针，B-01、B-02 已关闭，Blocker、Important 和 Nit 均为 0。独立故障注入复审另跑 6 套测试和 32 项探针，F1、F2、F3 均已关闭，Blocker 0、Important 0、Nit 1。两项增量复审均通过。合并与发布均未授权。
+
+**N-1，非阻断，已复现，未修复。** `public/runtime-draft.js` 的 `writeRuns` 写入成功后，若紧随的验证读取恰好抛错，调用者会收到失败提示。下一次编辑或拒绝收尾时，`watchSubmittedPrompt` 可能对同一请求再次追加相同正文。作者用 `duplicate175` 在第二次读取注入一次异常，实际为一条警告、原文从一份变两份，“只有一份”的断言失败。新稿仍在，没有额外命令。该情况影响只读核对显示和可用容量。第三轮保留已复审代码，后续处理需区分同次保存重试与用户有意输入相同的追加指令。
+
+### 限制与回滚
+
+- 已验证另一窗口在查看后、清除前新增记录的时序。浏览器的 `localStorage` 跨进程读改写没有原子比较交换，本次未证明任意两次同时写入均不会冲突。
+- 此专项没有验证不同 Windows 版本、非 Windows 原生权限、硬件断电、正式安装升级、外部供应商真实限流或其他模型。Classic 附件只能在尚存的原页面按身份恢复。超容量或禁用存储时请按提示在刷新前复制。独立弹窗使用共享提交与恢复机制，仍按既有设计由中央会话提供自动模型回退。
+- 先退出应用、确认后端停止，按[索引与备份](runtime-recovery.md#项目草稿索引与备份)保存同一时点的数据和浏览器配置副本。在干净交付提交上新建本地回滚分支，确认区间后逐一反向撤销本轮提交。若需撤销整个 PR，将起点改为 `5d23584c088eb2e86da571c12fc0d1d41b1ddb41`。恢复数据须单独核查，回滚代码不能复原存储内容。
+- 在 `a1389908` 重跑 `rollback175final`，索引替换后子进程以 79 退出。原清单逐字节不变，只恢复两份有依据的草稿，孤立索引无效。用 `425eb18a576036dcf5aa667d0dd78316c3307f6f` 读取并新增一条历史再升级，原两份独立身份保留，成对备份恢复逐字节一致。
+- 已在 `a1389908` 对本轮与整个 PR 两个范围执行 `git diff --binary` 配合 `git apply --reverse --check --whitespace=error -`，并在隔离 Git 索引反向应用补丁，均与起点文件树完全相同。未对工作区或用户数据执行回滚。以下操作仅在决定回滚后进行。
+
+```sh
+git switch -c rollback/v12-review
+git log --oneline 7583ac045ad997ab9d9ff1c7e1ac3d3dc9d925c0..HEAD
+git revert --no-commit 7583ac045ad997ab9d9ff1c7e1ac3d3dc9d925c0..HEAD
+git diff --cached --check
+```
+
+---
+
+## 上轮历史材料，截止 7583ac04
+
+下方保留上次交付时的记录。文中的“本轮”、测试统计、独立审查状态及回滚范围均指首次交付，后续结果以上方整改记录为准。
+
 **本地验证完成，独立审查待补。** 串行 `npm test` 退出 0，七组共 460 条命令通过。Windows 包内真实 Pi 验证 61 项通过，另有真实 Pi 消息编辑 16 项通过。平台跳过及交付限制见下文。
 
 ## 范围与版本
