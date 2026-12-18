@@ -193,6 +193,25 @@ const { JSDOM } = require('jsdom');
     assert.equal(finish('rejected'), true);
     assert.deepEqual(interruptedRuns(dormant, 'backend-2').texts, [original]);
     settlePendingRun(old, lease.promptId);
+    for (const fault of ['getItem', 'setItem']) {
+      assert.ok(markPendingRun(old, 'retained copy', prior));
+      const method = dom.window.Storage.prototype[fault];
+      const copy = watchSubmittedPrompt(record, record.draft, lease, () => warnings++);
+      warnings = 0;
+      let result;
+      try {
+        dom.window.Storage.prototype[fault] = function(key, ...args) {
+          if (key.endsWith(':unsettled')) throw new dom.window.DOMException('storage unavailable', 'SecurityError');
+          return method.call(this, key, ...args);
+        };
+        writeRuntimeText(record, 'later ' + fault);
+        result = copy('rejected');
+      } finally { dom.window.Storage.prototype[fault] = method; }
+      assert.deepEqual(interruptedRuns(dormant, 'backend-2').texts, ['retained copy'], fault);
+      assert.equal(warnings, 1);
+      assert.equal(result, false);
+      settlePendingRun(old, prior);
+    }
   }
   ok('D4-1: save an unflushed prompt and queued text separately from the active draft',
     markPendingRun(old, 'first input') && markPendingRun(old, 'queued one') && markPendingRun(old, 'queued two'));

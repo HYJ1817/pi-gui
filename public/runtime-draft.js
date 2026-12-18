@@ -335,25 +335,29 @@ function runScope(record) {
 function runRows(key) {
   try {
     const raw = key && localStorage.getItem(key);
-    if (!raw || raw.length > DRAFT_MAX_CHARS * 6 + 4096) return [];
+    // Only a missing key is an empty list. An unreadable list cannot
+    // authorize an overwrite or a dismissal of older review copies.
+    if (raw === null) return [];
+    if (!raw || raw.length > DRAFT_MAX_CHARS * 6 + 4096) return null;
     const rows = JSON.parse(raw);
     return Array.isArray(rows) && rows.every(row => isValidIdentity(row?.backend)
       && isValidIdentity(row?.writer) && Array.isArray(row.texts)
-      && row.texts.every(text => typeof text === 'string')) ? rows : [];
-  } catch { return []; }
+      && row.texts.every(text => typeof text === 'string')) ? rows : null;
+  } catch { return null; }
 }
 
 function writeRuns(key, rows) {
   try {
     if (!key) return false;
-    if (!rows.length) localStorage.removeItem(key);
-    else {
-      if (rows.reduce((n, row) => n + row.texts.reduce((m, text) => m + text.length, 0), 0) > DRAFT_MAX_CHARS) return false;
-      const value = JSON.stringify(rows);
-      if (value.length > DRAFT_MAX_CHARS * 6 + 4096) return false;
-      localStorage.setItem(key, value);
+    if (!rows.length) {
+      localStorage.removeItem(key);
+      return localStorage.getItem(key) === null;
     }
-    return true;
+    if (rows.reduce((n, row) => n + row.texts.reduce((m, text) => m + text.length, 0), 0) > DRAFT_MAX_CHARS) return false;
+    const value = JSON.stringify(rows);
+    if (value.length > DRAFT_MAX_CHARS * 6 + 4096) return false;
+    localStorage.setItem(key, value);
+    return localStorage.getItem(key) === value;
   } catch { return false; }
 }
 
@@ -386,6 +390,7 @@ export function markPendingRun(record, text = '', requestId = null, { approval =
   const key = runScope(record), writer = runWriter(record, requestId, approval);
   if (!key || !writer) return false;
   const rows = runRows(key);
+  if (!rows) return false;
   let row = rows.find(entry => entry.writer === writer);
   if (!row) rows.push(row = { backend: record.owner.backendInstance, writer, texts: [] });
   if (text.trim()) row.texts.push(text);
@@ -425,6 +430,7 @@ export function watchSubmittedPrompt(record, text, lease, onFailure) {
     const accepted = disposition === 'started' || disposition === 'queued';
     if (accepted && id !== lease.promptId) {
       const key = runScope(origin), rows = runRows(key);
+      if (!rows) return false;
       const prior = runWriter(origin, id), next = runWriter(origin, lease.promptId);
       const retained = rows.filter(row => row.writer !== prior);
       let row = retained.find(entry => entry.writer === next);
@@ -443,11 +449,12 @@ export function settlePendingRun(record, requestId = null, { approval = false } 
   const key = runScope(record), writer = runWriter(record, requestId, approval);
   if (!key || !writer) return;
   const rows = runRows(key);
-  if (rows.some(row => row.writer === writer)) writeRuns(key, rows.filter(row => row.writer !== writer));
+  if (rows?.some(row => row.writer === writer)) writeRuns(key, rows.filter(row => row.writer !== writer));
 }
 
 export function interruptPendingRun(record, requestId) {
   const key = runScope(record), rows = runRows(key);
+  if (!rows) return;
   const writers = [runWriter(record, requestId, false), runWriter(record, requestId, true)];
   let changed = false;
   for (const row of rows) {
@@ -459,7 +466,7 @@ export function interruptPendingRun(record, requestId) {
 export function interruptedRuns(record, backend) {
   if (!backend) return null;
   const key = runScope(record), owner = record?.owner;
-  const rows = runRows(key).filter(row => {
+  const rows = runRows(key)?.filter(row => {
     if (row.backend !== backend || row.interrupted || !owner || record.item.lifecycle === 'error') return true;
     let writer;
     try { writer = JSON.parse(row.writer); } catch { return true; }
@@ -470,12 +477,13 @@ export function interruptedRuns(record, backend) {
     // request. Surface the uncertainty once the writer is no longer active.
     return record.item.activity === 'idle' && record.settled === true && !record.activePromptId;
   });
-  return rows.length ? { key, rows, texts: rows.flatMap(row => row.texts),
+  return rows?.length ? { key, rows, texts: rows.flatMap(row => row.texts),
     restarted: rows.some(row => row.backend !== backend) } : null;
 }
 
 export function dismissInterruptedRuns({ key, rows }) {
   // A newer draft, or another window adding to this record, must survive.
   const reviewed = new Set(rows.map(row => JSON.stringify(row)));
-  return writeRuns(key, runRows(key).filter(row => !reviewed.has(JSON.stringify(row))));
+  const current = runRows(key);
+  return Boolean(current && writeRuns(key, current.filter(row => !reviewed.has(JSON.stringify(row)))));
 }

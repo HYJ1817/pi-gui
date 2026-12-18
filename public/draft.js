@@ -169,24 +169,30 @@ export function draftEditRevision() { return editRevision; }
 // Keep a displaced, unconfirmed input separate from the editable draft.
 // Session storage is scoped to this window and survives a renderer reload.
 const displaced = new Map();
-const unsavedReviews = new Set();
-function reviewText(key) {
+function readReview(key) {
   if (displaced.has(key)) return displaced.get(key);
-  try { return sessionStorage.getItem(key + ':unconfirmed') || ''; } catch { return ''; }
+  try { return { value: sessionStorage.getItem(key + ':unconfirmed') || '' }; }
+  catch { return { value: '', unread: true }; }
 }
-function saveReview(key, value) {
+function saveReview(key, value, unread = false) {
   const storageKey = key + ':unconfirmed';
+  // Never replace or dismiss an unseen older copy. This overlay contains
+  // only the new input. Once reviewed, reveal the older copy separately.
+  if (unread) {
+    if (value) displaced.set(key, { value, unread });
+    else displaced.delete(key);
+    refreshClassicDraftNotice();
+    return;
+  }
   try {
     if (value) sessionStorage.setItem(storageKey, value);
     else sessionStorage.removeItem(storageKey);
     if ((sessionStorage.getItem(storageKey) || '') !== value) throw Error('review_unconfirmed');
     displaced.delete(key);
-    unsavedReviews.delete(key);
   } catch {
     // Keep the complete replacement in this renderer. The previous durable
     // copy may still be all a reload can recover, even after a failed clear.
-    displaced.set(key, value);
-    unsavedReviews.add(key);
+    displaced.set(key, { value });
   }
   refreshClassicDraftNotice();
 }
@@ -195,19 +201,19 @@ function saveReview(key, value) {
 // Preserve the displaced text before the editor's next save overwrites it.
 export function watchClassicDraft(key, text, onOverflow) {
   if (!text.trim()) return () => {};
-  let saved = false, finished = false, previous, snapshot;
+  let saved = false, finished = false, previous, snapshot, unread;
   const preserve = () => {
     if (saved) return;
     saved = true;
-    previous = reviewText(key);
+    ({ value: previous, unread } = readReview(key));
     if (previous === text) {
-      if (unsavedReviews.has(key)) saveReview(key, text);
+      if (displaced.has(key)) saveReview(key, text, unread);
       return;
     }
     const combined = previous ? previous + '\n\n' + text : text;
     if (combined.length > DRAFT_WINDOW_MAX_CHARS) return onOverflow();
     snapshot = combined;
-    saveReview(key, snapshot);
+    saveReview(key, snapshot, unread);
   };
   const onEdit = () => {
     if (liveKey() === key && el.input.value !== text) preserve();
@@ -224,7 +230,7 @@ export function watchClassicDraft(key, text, onOverflow) {
     window.removeEventListener('storage', onStorage);
     if (!accepted && changed) preserve();
     // An explicit dismissal or a newer record wins over a late receipt.
-    if (accepted && snapshot && reviewText(key) === snapshot) saveReview(key, previous);
+    if (accepted && snapshot && readReview(key).value === snapshot) saveReview(key, previous, unread);
   };
 }
 
@@ -240,8 +246,10 @@ function refreshClassicDraftNotice() {
   } else if (isMemoryOnlyDraft(currentKey, text)) {
     message = uiText('草稿仅在本次窗口保留，刷新前请复制完整文本。', 'This draft is kept only in this window. Copy the full text before refreshing.');
   }
-  const key = currentKey || liveKey(), original = reviewText(key);
-  if (unsavedReviews.has(key)) {
+  const key = currentKey || liveKey(), { value: original, unread } = readReview(key);
+  if (unread && !original) {
+    message = [message, uiText('无法读取未确认原文，请先核对会话。', 'Could not read unconfirmed input. Check the session first.')].filter(Boolean).join(' ');
+  } else if (displaced.has(key)) {
     const warning = original
       ? uiText('未确认原文未能完整保存，刷新前请复制原文。', 'Could not save all unconfirmed input. Copy it before refreshing.')
       : uiText('未能清除已保存的原文，刷新后可能再次显示。', 'Could not clear saved input. It may reappear after a reload.');
@@ -265,8 +273,8 @@ function refreshClassicDraftNotice() {
   done.className = 'btn ghost tiny';
   done.textContent = uiText('已核对，清除记录', 'Checked, clear record');
   done.onclick = () => {
-    if (reviewText(key) !== original) return;
-    saveReview(key, '');
+    if (readReview(key).value !== original) return;
+    saveReview(key, '', unread);
   };
   details.open = Boolean(notice.querySelector('details[open]'));
   details.append(summary, field, done);

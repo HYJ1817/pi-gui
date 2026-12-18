@@ -854,7 +854,29 @@ async function main() {
         frontend.watchClassicDraft(key, 'x'.repeat(130000), () => ++warned)(false, true);
         assert.equal(warned, 1);
         assert.ok(w.sessionStorage.getItem(storageKey).endsWith('fourth'));
+        const get = prototype.getItem;
+        try {
+          prototype.getItem = function(k) {
+            if (k === storageKey) throw new w.DOMException('unavailable', 'SecurityError');
+            return get.call(this, k);
+          };
+          keep('fifth');
+          assert.match(notice.textContent, /刷新前请复制/);
+        } finally { prototype.getItem = get; }
+        assert.ok(w.sessionStorage.getItem(storageKey).endsWith('fourth'), 'read failure cannot overwrite previously saved copies');
+        assert.ok(notice.querySelector('textarea').value.endsWith('fifth'));
         notice.querySelector('button').click();
+        assert.ok(notice.querySelector('textarea').value.endsWith('fourth'), 'clear only the reviewed overlay');
+        const remove = prototype.removeItem;
+        try {
+          prototype.removeItem = function(k) {
+            if (k === storageKey) throw new w.DOMException('unavailable', 'SecurityError');
+            return remove.call(this, k);
+          };
+          notice.querySelector('button').click();
+          assert.match(notice.textContent, /刷新后可能再次显示/);
+          assert.ok(w.sessionStorage.getItem(storageKey).endsWith('fourth'));
+        } finally { prototype.removeItem = remove; }
       });
 
       await check('Classic 未获回执时切换，原会话附件可以恢复且不转给新会话', async () => {
