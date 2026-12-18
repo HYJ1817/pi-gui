@@ -229,7 +229,20 @@ const { JSDOM } = require('jsdom');
   markPendingRun(next, 'other run');
   settlePendingRun(next);
   assert.deepEqual(interruptedRuns(dormant, 'backend-3')?.texts, recovered.texts);
-  dismissInterruptedRuns(recovered);
+  const added = runtimePromptId();
+  assert.ok(markPendingRun(next, 'new-after-review', added));
+  const get = dom.window.Storage.prototype.getItem;
+  try {
+    dom.window.Storage.prototype.getItem = function(key) {
+      if (key === recovered.key) throw new dom.window.DOMException('unavailable', 'SecurityError');
+      return get.call(this, key);
+    };
+    assert.equal(dismissInterruptedRuns(recovered), false);
+  } finally { dom.window.Storage.prototype.getItem = get; }
+  assert.deepEqual(interruptedRuns(dormant, 'backend-2').texts, [...recovered.texts, 'new-after-review']);
+  assert.ok(dismissInterruptedRuns(recovered));
+  assert.deepEqual(interruptedRuns(dormant, 'backend-2').texts, ['new-after-review']);
+  settlePendingRun(next, added);
   ok('D4-1: an explicit dismissal clears only the exact pending run', !interruptedRuns(dormant, 'backend-2'));
   markPendingRun(old);
   ok('D4-1: a pending approval leaves a notice but no approval payload', interruptedRuns(dormant, 'backend-2')?.texts.length === 0);

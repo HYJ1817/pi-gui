@@ -825,6 +825,37 @@ for (const surface of ['central', 'dialog']) test(surface + ' preserves displace
   assert.deepEqual(interruptedRuns(after, a.backendInstance)?.texts, ['unconfirmed input']);
 });
 
+for (const surface of ['central', 'dialog']) test(surface + ' warns when a review copy cannot be persisted and keeps the new edit', async t => {
+  const { a, w, host, view, modal, open, type, tick, calls, runtimeStore } =
+    await sessionSurfaces(t, 'quota-' + surface, { kind: 'worktree', receipt: null });
+  const { observeRuntimeFrame } = await import('../public/runtime-state.js');
+  view.show(a.conversationId);
+  const dialog = surface === 'dialog';
+  if (dialog) await open(a);
+  const field = dialog ? modal.querySelector('.runtime-body textarea') : host.querySelector('.rtc-composer textarea');
+  const set = w.Storage.prototype.setItem;
+  try {
+    w.Storage.prototype.setItem = function(key, value) {
+      if (key.endsWith(':unsettled')) throw new w.DOMException('full', 'QuotaExceededError');
+      return set.call(this, key, value);
+    };
+    type(field, 'original');
+    (dialog ? modal.querySelector('.runtime-controls .primary') : host.querySelector('.rtc-send')).click();
+    await tick();
+    type(field, 'new input');
+    const prompts = calls.filter(body => body.command?.type === 'prompt');
+    assert.equal(prompts.length, 1);
+    assert.ok(observeRuntimeFrame(frame(a, runtimeStore.get(a.conversationId).cursor + 1, {
+      type: 'response', command: 'prompt', id: prompts[0].command.id, success: false,
+    })));
+    await tick();
+    const warning = dialog ? modal.querySelector('.wt-notice') : host.querySelector('.rtc-notice');
+    assert.match(warning.textContent, /暂存失败|未能保存发送原文/);
+    assert.equal(field.value, 'new input');
+    assert.equal(runtimeStore.get(a.conversationId).draft, 'new input');
+  } finally { w.Storage.prototype.setItem = set; }
+});
+
 test('isolated session dialog keeps the exact draft after dispatch followed by native rejection', async t => {
   const { a, view, modal, open, type, tick, calls, runtimeStore } = await sessionSurfaces(t, 'reject', { receipt: 'reject' });
   view.show(a.conversationId);
