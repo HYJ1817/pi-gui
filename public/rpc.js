@@ -775,6 +775,12 @@ export async function submit() {
 
   S.submitting = true;
   updateSendState();
+  let titleNotified = false;
+  const notifyPrompt = () => {
+    if (titleNotified || !text || !current()) return;
+    titleNotified = true;
+    document.dispatchEvent(new window.CustomEvent('pi-gui:classic-prompt-sent', { detail: { text } }));
+  };
   const cleanup = () => {
     confirmed = true;
     if (!current()) return;
@@ -794,7 +800,7 @@ export async function submit() {
   retainSubmittedUploads(atts);
   try {
     playSendFlight();
-    if (!S.streaming && await startFallbackRequest({ type: 'prompt', ...cmd }, cleanup, retain)) return;
+    if (!S.streaming && await startFallbackRequest({ type: 'prompt', ...cmd }, cleanup, retain, notifyPrompt)) return;
     if (!current()) return;
     const steer = S.streaming, steerContext = feedbackContext();
     const command = { type: steer ? 'steer' : 'prompt', id: runtimePromptId(), ...cmd };
@@ -822,9 +828,7 @@ export async function submit() {
     /* 首条消息已经交给 pi：让侧栏把「新会话」就地换成临时兜底标题。
      * 走 DOM 事件而不是 import —— sessions.js 在上游，反向 import 会成环。
      * 只在新会话（titleSource=default）上有可见效果，普通后续消息不改标题。 */
-    if (!steer && text && disposition !== 'handled') {
-      document.dispatchEvent(new window.CustomEvent('pi-gui:classic-prompt-sent', { detail: { text } }));
-    }
+    if (!steer && disposition !== 'handled') notifyPrompt();
   } finally {
     if (dispatched && !confirmed) retain();
     classicReceipt?.cancel();

@@ -719,6 +719,31 @@ async function main() {
         assert.equal(frontend.S.attachments[0], attachment);
       });
 
+      await check('Classic 回执超时保留输入和附件，迟到接纳不能清稿或重发', async () => {
+        ready(false); reply = { ok: true };
+        const attachment = { id: 'timeout', name: 'timeout.md', kind: 'text', text: 'fixture' };
+        frontend.S.attachments = [attachment];
+        const schedule = w.setTimeout;
+        let expire;
+        w.setTimeout = (fn, ms, ...args) => {
+          if (ms === 15000) { expire = fn; return -1; }
+          return schedule(fn, ms, ...args);
+        };
+        try {
+          const pending = frontend.submit();
+          await waitFor('awaiting native acceptance', () => sentOf('prompt').length === 1);
+          assert.equal(typeof expire, 'function');
+          expire();
+          await pending;
+          frontend.onResponse({ type: 'response', command: 'prompt', id: sentOf('prompt')[0].body.id,
+            success: true, bridgeRun: 1, data: { disposition: 'started' } });
+          assert.equal(frontend.el.input.value, '准备发送');
+          assert.equal(frontend.S.attachments[0], attachment);
+          assert.equal(frontend.S.submitting, false);
+          assert.equal(sentOf('prompt').length, 1);
+        } finally { w.setTimeout = schedule; }
+      });
+
       await check('Classic 快速发送不会恢复防抖前的旧草稿，迟到回执不会删掉新稿', async () => {
         ready(false); reply = { ok: true };
         frontend.S.state = { sessionId: 'debounce' };

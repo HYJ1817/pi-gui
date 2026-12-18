@@ -232,6 +232,23 @@ async function uiChecks(){
   await check('restart immediately invalidates fallback',async()=>{await begin();await w.restartBackend();assert.equal(w.S.fallbackActive,false);});
   await check('changed session readback cannot replay',async()=>{const cmd=await begin();await failed(cmd.id);w.applyState({model:B,sessionId:'other'});await confirm(B);assert.equal(calls.filter(c=>c.type==='prompt').length,1);});
   await check('steer and slash command retain normal send semantics',async()=>{reset();w.S.streaming=true;await w.submit();assert.equal(calls.at(-1).type,'steer');assert.equal(w.S.fallbackActive,false);reset();w.el.input.value='/skill';await w.submit();assert.equal(w.S.fallbackActive,false);});
+  await check('fallback-enabled Classic prompt signals the temporary title once after Pi acceptance', async () => {
+    const titles=[];
+    const record=e=>titles.push(e.detail.text);
+    w.document.addEventListener('pi-gui:classic-prompt-sent',record);
+    try {
+      const cmd=await begin();
+      assert.deepEqual(titles,[]);
+      const response={type:'response',command:'prompt',id:cmd.id,success:true,bridgeRun:1,data:{disposition:'started'}};
+      emit({...response,_replay:true});
+      emit({...response,id:'unrelated'});
+      assert.deepEqual(titles,[]);
+      emit(response); emit(response);
+      emit({type:'agent_settled',bridgeRun:1,generationResult:{requestId:cmd.id,outcome:'success',hasVisibleOutput:true}});
+      await tick();
+      assert.deepEqual(titles,['original']);
+    } finally { w.document.removeEventListener('pi-gui:classic-prompt-sent',record); }
+  });
   await check('unclassified Pi preflight rejection stops fallback and releases the original input',async()=>{
     const request=await begin();
     emit({type:'response',command:'prompt',id:request.id,bridgeRun:1,success:false});

@@ -28,7 +28,7 @@ function finish(s,result,{cleanup=false,notice=''}={}) {
   else s.retain?.();
   s.runtime.finish(result);active=null;publish(s);
   // Release large request/image buffers at the terminal boundary.
-  s.command=null;s.cleanup=null;s.retain=null;
+  s.command=null;s.cleanup=null;s.retain=null;s.notifyPrompt=null;
   if(notice)toast(notice,result==='completed'?'info':'warn');
 }
 export function cancelFallback(reason='user-operation') {
@@ -50,7 +50,7 @@ async function dispatchAttempt(s, previous) {
   if (active === s && s.requestId === id && !result?.ok) finish(s, 'stopped');
 }
 
-export async function startFallbackRequest(command,cleanup,retain) {
+export async function startFallbackRequest(command,cleanup,retain,notifyPrompt) {
   if(command.type!=='prompt' || command.message.trimStart().startsWith('/') || !sessionIdentity() || !switchModel) return false;
   if(S.transportOnline === false || S.transportRecovering) return true;
   const before=identity(),startEpoch=epoch;
@@ -63,7 +63,7 @@ export async function startFallbackRequest(command,cleanup,retain) {
   const model=modelIdentity(S.state?.model);
   if(!model.providerId || !model.modelId || S.streaming)return false;
   const s=active={epoch,identity:before,config,command:{...command,images:command.images?.map(i=>({...i}))},cleanup,
-    requestId:requestPrefix+(++sequence),processing:false,retain,
+    requestId:requestPrefix+(++sequence),processing:false,retain,notifyPrompt,
     requirements:{textInput:true,imageInput:!!command.images?.length},runtime:createFallbackRuntime({generation:epoch,originalModel:model})};
   publish(s);
   await dispatchAttempt(s);
@@ -81,6 +81,7 @@ export function observeFallbackEvent(evt) {
   if(evt.type==='agent_settled' && !evt.generationResult){finish(s,'stopped',{notice:'Pi 未提供可归属的生成结果，自动备用未执行。'});return;}
   const result=evt.generationResult;
   if (evt.type === 'response' && evt.command === 'prompt' && evt.id === s.requestId) {
+    if (evt.success === true && ['started', 'queued'].includes(evt.data?.disposition)) s.notifyPrompt?.();
     if (evt.success === true && ['queued', 'handled'].includes(evt.data?.disposition)) return finish(s, 'completed', { cleanup: true });
     if (evt.success === true && evt.data?.disposition === 'started') clearTimeout(s.receiptTimer);
     if (evt.success === false && result?.requestId !== s.requestId) return finish(s, 'stopped');
