@@ -1685,7 +1685,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!transport.online || transport.recovering) return null;
     const record = store.get(target);
     if (!record || record.owner || record.item.lifecycle !== 'dormant' || record.item.error === 'cleanup_pending'
-      || (record.item.provisional === true && !(force && runnerRecoveryRequired(record)))) return null;
+      || record.item.draftUnavailable || (record.item.provisional === true && !(force && runnerRecoveryRequired(record)))) return null;
     const workspace = resumeWorkspace(record.item);
     if (!workspace) return null;
     const view = viewOf(target);
@@ -2277,6 +2277,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const messages = [
       transport.recovering ? uiText('正在重连并同步会话，执行状态未知。', 'Reconnecting and syncing sessions. Execution status is unknown.')
         : !transport.online ? uiText('与后端断开，正在重连，执行状态未知。', 'Disconnected from the backend. Reconnecting. Execution status is unknown.') : '',
+      record?.item.draftUnavailable ? uiText('草稿身份无法确认。请从同一份备份恢复会话和草稿索引后重启。', 'Draft identity is unavailable. Restore the conversation and draft indexes from the same backup, then restart.') : '',
       review || record?.runtimeUncertain
         ? uiText('后端已重启，旧审批失效，输入未自动重发。外部命令可能仍在运行，请核对工作区。', 'Backend restarted. Old approvals expired; no input was replayed. External commands may still be running. Check the workspace.') : '',
       !view.pending && runtimeSubmissionPending(id)
@@ -4301,7 +4302,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     /* 断线只锁定发送/停止，草稿仍可继续编辑并持久化。 */
     input.disabled = !channelCurrent();
     const selecting = navigationPending();
-    input.readOnly = selecting || awaitingDraftReview || Boolean(view.pendingSteer);
+    input.readOnly = selecting || Boolean(r?.item.draftUnavailable) || awaitingDraftReview || Boolean(view.pendingSteer);
     draftReviewButton.hidden = !awaitingDraftReview;
     draftReviewButton.disabled = view.pending;
     input.placeholder = channel ? uiText('给子代理发送消息…', 'Message the subagent…')
@@ -4327,10 +4328,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (steer) input.placeholder = uiText('向当前任务追加指令…', 'Add an instruction to the current task…');
       const compacting = isRuntimeCompacting(r);
       const submitting = runtimeSubmissionPending(id);
-      send.disabled = selecting || transportBlocked || busy || submitting || Boolean(modelBlocked) || awaitingDraftReview || Boolean(attachmentsInvalid) || compacting || (live && !restoringInFlight
+      send.disabled = selecting || Boolean(r?.item.draftUnavailable) || transportBlocked || busy || submitting || Boolean(modelBlocked) || awaitingDraftReview || Boolean(attachmentsInvalid) || compacting || (live && !restoringInFlight
         ? !r.owner.sessionId || r.item.lifecycle !== 'ready' || (r.item.activity !== 'idle' && !steer)
         : !restoringInFlight && (r?.item?.lifecycle !== 'dormant' || !resumeWorkspace(r.item) || (!curLoc && r.item.hasHistory === true)));
-      attach.disabled = selecting || busy || submitting || awaitingDraftReview || !uploadScope(id);
+      attach.disabled = selecting || Boolean(r?.item.draftUnavailable) || busy || submitting || awaitingDraftReview || !uploadScope(id);
       attach.title = blocked
         ? uiText('添加文件：当前模型不支持图片，普通文件仍可用', 'Add files. This model does not support images, but regular files are available.')
         : uiText('添加文件：图片 / PDF / Word / 文本', 'Add files: image / PDF / Word / text');

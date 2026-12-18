@@ -103,7 +103,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   function loadDraftIndex() {
     const stat = fs.lstatSync(draftIndexFile, { throwIfNoEntry: false });
     if (!stat) return new Map();
-    if (!stat.isFile()) throw Error();
+    if (!stat.isFile() || stat.nlink !== 1) throw Error();
     const value = readJson(draftIndexFile);
     if (value.version !== 1 || !Array.isArray(value.drafts)) throw Error();
     const index = new Map();
@@ -114,6 +114,27 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       index.set(row[0], { requestId: row[1], kind: row[2] });
     }
     return index;
+  }
+  // An orphan in the sidecar cannot create a conversation. Conversely a
+  // manifest row without a native identity is never proof of a draft kind.
+  const unavailableDrafts = new WeakSet();
+  let draftIndex, incompleteIndex = false;
+  try { draftIndex = loadDraftIndex(); }
+  catch { incompleteIndex = true; }
+  function guardDraftIndex() {
+    try {
+      if (incompleteIndex) throw Error();
+      const disk = loadDraftIndex();
+      if (disk.size !== draftIndex.size) throw Error();
+      for (const [id, proof] of draftIndex) {
+        const actual = disk.get(id);
+        if (actual?.requestId !== proof.requestId || actual.kind !== proof.kind) throw Error();
+      }
+    } catch { throw fail('draft_unavailable'); }
+  }
+  function guardDraft(record) {
+    if (unavailableDrafts.has(record)) throw fail('draft_unavailable');
+    if (storedDraftKinds.has(record) && provisional.has(record.conversationId)) guardDraftIndex();
   }
   function loadBranchPending(record) {
     const stat = fs.lstatSync(branchPendingFile(record.conversationId), { throwIfNoEntry: false });
@@ -143,7 +164,6 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       if (!manifestStat.isFile()) throw Error();
       const value = readJson(manifest);
       if (value.version !== 1 || !Array.isArray(value.items)) throw Error();
-      const draftIndex = loadDraftIndex();
       for (const r of value.items) {
         if (!closed(r, ['conversationId', 'workspace', 'sessionId', 'sessionLocator', 'sessionIdentity', 'sessionName', 'nameSource', 'createdAt', 'requestId']) || typeof r.conversationId !== 'string'
           || !/^[\da-f-]{36}$/.test(r.conversationId) || records.has(r.conversationId)
@@ -159,12 +179,16 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
          * get_state 明确读到原生名后再升级为 native。 */
         r.nameSource = r.nameSource === 'native' ? 'native' : 'seed';
         if (loadBranchPending(r)) r.unflushedBranch = true;
-        const draft = draftIndex.get(r.conversationId);
-        if (draft && draft.requestId === r.requestId && projectWorkspace(r.workspace) && !isSubagentRequestId(r.requestId)) {
-          const unsent = !r.sessionId && !r.sessionLocator && !r.sessionIdentity && !r.unflushedBranch;
+        const draft = draftIndex?.get(r.conversationId);
+        const ordinary = projectWorkspace(r.workspace) && !isSubagentRequestId(r.requestId);
+        const unsent = !r.sessionId && !r.sessionLocator && !r.sessionIdentity && !r.unflushedBranch;
+        if (draft && draft.requestId === r.requestId && ordinary) {
           if (draft.kind === 'reusable' && unsent) reusableDrafts.add(r);
           storedDraftKinds.set(r, draft.kind);
           if (unsent) provisional.add(r.conversationId);
+        } else if (ordinary && unsent && r.requestId) {
+          unavailableDrafts.add(r);
+          incompleteIndex = true;
         }
         records.set(r.conversationId, r);
       }
@@ -205,15 +229,15 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     // The sidecar marks records before they become durable. An orphaned mark
     // from an interrupted save cannot create a record or grant authority.
     if (writeDraftIndex) {
-      const previous = fs.lstatSync(draftIndexFile, { throwIfNoEntry: false });
-      if (previous && !previous.isFile()) throw fail('metadata_write_failed');
+      guardDraftIndex();
       replaceMetadata(draftIndexFile, { version: 1, drafts });
+      draftIndex = new Map(drafts.map(([id, requestId, kind]) => [id, { requestId, kind }]));
     }
     replaceMetadata(manifest, { version: 1, items });
   }
   function replaceMetadata(target, value) {
     const tmp = path.join(dataRoot, `.conversations-${randomUUID()}.tmp`);
-    try { fs.writeFileSync(tmp, JSON.stringify(value), { flag: 'wx', mode: 0o600 }); fs.renameSync(tmp, target); }
+    try { fs.writeFileSync(tmp, JSON.stringify(value), { flag: 'wx', mode: 0o600, flush: true }); fs.renameSync(tmp, target); }
     catch { throw fail('metadata_write_failed'); }
     finally { try { fs.unlinkSync(tmp); } catch {} }
   }
@@ -369,7 +393,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     const independentDraft = storedDraftKinds.get(record) === 'independent';
     // Keep the legacy record durable. The sidebar can still show it if a
     // native listing or a saved draft supplies evidence missing from this row.
-    const unstartedProjectSession = project && !live && !provisional.has(record.conversationId)
+    const unstartedProjectSession = project && !live && !unavailableDrafts.has(record) && !provisional.has(record.conversationId)
       && record.requestId && !isSubagentRequestId(record.requestId) && !record.unflushedBranch
       && !record.sessionLocator && !record.sessionIdentity && record.nameSource === 'seed'
       && (!record.sessionName || record.sessionName === '新会话') && title.revision === 0;
@@ -380,6 +404,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
        * 那正是「点一下行就跳位置」的来源。 */
       createdAt: typeof record.createdAt === 'string' ? record.createdAt : null,
       nativeSessionId: record.sessionId || null, hasHistory: Boolean(record.sessionLocator), provisional: provisional.has(record.conversationId),
+      ...(unavailableDrafts.has(record) ? { draftUnavailable: true } : {}),
       ...(independentDraft ? { independentDraft: true } : {}),
       ...(provisional.has(record.conversationId) && (reusableDrafts.has(record) || independentDraft) ? { projectDraft: true } : {}),
       sessionName: record.sessionName || null, title: title.title,
@@ -814,6 +839,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       } }).ok) throw fail('session_unavailable');
   }
   async function launchRecord(record, options = {}) {
+    guardDraft(record);
     guardStore(); const blocked = beforeStart(record.workspace); if (blocked) throw fail(blocked);
     if (!options.workspaceChecked) await validateWorkspace(record.workspace, record.sessionId); guardStore();
     const afterValidation = beforeStart(record.workspace); if (afterValidation) throw fail(afterValidation);
@@ -1160,7 +1186,13 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         && r.workspace.workspaceEpoch === workspace.workspaceEpoch);
       const reusable = () => peers.find(r => reusableDrafts.has(r) && provisional.has(r.conversationId));
       let record = peers.find(r => sessionId ? r.sessionId === sessionId : requestId && r.requestId === requestId);
+      if (freshDraft || reuseDraft) guardDraftIndex();
       if (!record && reuseDraft) record = reusable();
+      if (record && !sessionId) {
+        guardDraft(record);
+        if (freshDraft && storedDraftKinds.get(record) !== 'independent'
+          || reuseDraft && !reusableDrafts.has(record)) throw fail('draft_unavailable');
+      }
       if (record && sessionLocator && record.sessionLocator && rootKey(sessionLocator) !== rootKey(record.sessionLocator)) {
         throw fail('session_unavailable');
       }
@@ -1205,6 +1237,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       await validateWorkspace(record.workspace);
       if (!available()) throw fail('draft_unavailable');
       if (!requestConnected()) throw fail('cancelled');
+      guardDraft(record);
       records.delete(id);
       provisional.delete(id);
       try { save(); }
@@ -1453,6 +1486,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       if (live.lifecycle !== 'ready' || live.sessionRefreshBlocked) throw fail('runtime_not_ready');
       if (!provisional.has(live.record.conversationId) || !TURNS.has(cmd.type) || isLocalCommand(cmd)) return;
       if (!(typeof cmd.message === 'string' && cmd.message.trim()) && !(Array.isArray(cmd.images) && cmd.images.length)) throw fail('empty_message');
+      guardDraft(live.record);
       provisional.delete(live.record.conversationId);
       try { save(); }
       catch (error) { provisional.add(live.record.conversationId); throw error; }

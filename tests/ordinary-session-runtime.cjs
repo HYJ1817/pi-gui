@@ -502,6 +502,21 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     const {version,items}=JSON.parse(fs.readFileSync(metadata,'utf8'));
     fs.writeFileSync(metadata,JSON.stringify({version,items})); // An older release writes only these fields.
     await drafts.dispose();drafts=createRuntimeRegistry(draftOptions);
+    const indexFile=path.join(draftData,'project-drafts.json');
+    const original=fs.readFileSync(indexFile);
+    for(const damaged of [null,'{broken',JSON.stringify({version:1,drafts:[]})]){
+      await drafts.dispose();
+      if(damaged===null)fs.unlinkSync(indexFile);else fs.writeFileSync(indexFile,damaged);
+      drafts=createRuntimeRegistry(draftOptions);
+      const rows=drafts.snapshot().items;
+      assert.ok(rows.some(item=>item.conversationId===legacy.conversationId),'history must survive index failure');
+      assert.equal(rows.find(item=>item.conversationId===a.conversationId)?.draftUnavailable,true);
+      await assert.rejects(()=>drafts.resume(a.conversationId),error=>error.code==='draft_unavailable');
+      await assert.rejects(()=>drafts.discardDraft(a.conversationId),error=>error.code==='draft_unavailable');
+      await assert.rejects(()=>drafts.openProjectSession(makeArgs()),error=>error.code==='draft_unavailable');
+      assert.equal(fs.existsSync(indexFile)?fs.readFileSync(indexFile,'utf8'):null,damaged);
+      await drafts.dispose();fs.writeFileSync(indexFile,original);drafts=createRuntimeRegistry(draftOptions);
+    }
     const loaded=drafts.snapshot().items.filter(item=>item.independentDraft);
     assert.deepEqual(loaded.map(item=>item.conversationId).sort(),[a.conversationId,b.conversationId].sort());
     assert.ok(loaded.every(item=>item.owner===null&&item.projectDraft&&item.provisional));

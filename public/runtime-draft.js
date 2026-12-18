@@ -148,7 +148,7 @@ export function runtimeDraftKey(locator) {
  * have a durable GUI conversation ID and keep their own first-send record. */
 export function projectRuntimeDraftKey(item) {
   const workspace = item?.workspace;
-  if (item?.kind !== 'project' || !isValidIdentity(workspace?.workspaceId) || !isValidIdentity(workspace?.workspaceEpoch)) return null;
+  if (item?.draftUnavailable || item?.kind !== 'project' || !isValidIdentity(workspace?.workspaceId) || !isValidIdentity(workspace?.workspaceEpoch)) return null;
   const parts = [workspace.workspaceId, workspace.workspaceEpoch];
   if (item.independentDraft === true) {
     if (!isValidIdentity(item.conversationId)) return null;
