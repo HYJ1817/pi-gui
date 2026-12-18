@@ -24,7 +24,7 @@ import { attachmentImages, buildMessage, renderAttachments, retainSubmittedUploa
 import { attachmentSendBlocked } from './attachment-types.js';
 import { clearChanges } from './changes.js';
 import { showChat, workspaceView } from './ui/workspace-surface.js';
-import { clearDraft, draftSync, draftKey, flushPendingDraft, rememberUnconfirmedText } from './draft.js';
+import { clearDraft, draftSync, draftKey, draftEditRevision, flushPendingDraft, rememberUnconfirmedText } from './draft.js';
 import { createTurnReceipt } from './turn-receipt.js';
 import { runtimePromptId } from './runtime-draft.js';
 import { closePop, currentAnchor } from './ui/popover.js';
@@ -756,8 +756,8 @@ export async function submit() {
   const initial = scope(), key = draftKey();
   const current = () => scope() === initial && !S.switching && S.bridgeState === 'ready'
     && S.transportOnline !== false && !S.transportRecovering;
-  let edited = false, dispatched = false, confirmed = false;
-  const changed = () => { edited = true; };
+  const revision = draftEditRevision();
+  let dispatched = false, confirmed = false;
   if (!text && !atts.length) return;
   if (atts.some(a => a.loading)) return toast('附件正在上传或解析，请稍后发送。', 'info');
   if (atts.some(attachmentSendBlocked)) return toast('有附件未能上传，请移除后重新添加。', 'error');
@@ -784,19 +784,18 @@ export async function submit() {
   const cleanup = () => {
     confirmed = true;
     if (!current()) return;
-    const unchanged = !edited && el.input.value === original;
+    const unchanged = revision === draftEditRevision() && el.input.value === original;
     if (unchanged) el.input.value = '';
     S.attachments = S.attachments.filter(item => !atts.includes(item));
     renderAttachments();autoGrow();
     if (unchanged) clearDraft(original);
   };
   const retain = () => {
-    if ((edited || scope() === initial && el.input.value !== original) && original && !rememberUnconfirmedText(key, original)) {
+    if ((revision !== draftEditRevision() || scope() === initial && el.input.value !== original) && original && !rememberUnconfirmedText(key, original)) {
       toast('原消息超过暂存上限，请核对会话。', 'error');
     }
   };
   flushPendingDraft();
-  el.input.addEventListener('input', changed);
   retainSubmittedUploads(atts);
   try {
     playSendFlight();
@@ -833,7 +832,6 @@ export async function submit() {
     if (dispatched && !confirmed) retain();
     classicReceipt?.cancel();
     classicReceipt = null;
-    el.input.removeEventListener('input', changed);
     S.submitting = false;
     updateSendState();
   }

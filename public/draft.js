@@ -161,6 +161,10 @@ let lastSavedText = '';
 let currentKey = null;
 let timer = null;
 let installed = false;
+// Fallback can outlive the submit call. Count edits across the full round,
+// including typing that brings the input back to its original value.
+let editRevision = 0;
+export function draftEditRevision() { return editRevision; }
 
 // Keep a displaced, unconfirmed input separate from the editable draft.
 // Session storage is scoped to this window and survives a renderer reload.
@@ -315,6 +319,7 @@ export function initDraft() {
   if (installed || !el.input) return false;
   installed = true;
   el.input.addEventListener('input', () => {
+    editRevision++;
     if (currentKey === null) currentKey = liveKey();
     // 跨过上限时立即撤掉旧快照并取消待写的短稿，不能等到刷新或切换才提示。
     if (el.input.value.length > DRAFT_MAX_CHARS && lastSavedText.length <= DRAFT_MAX_CHARS) {

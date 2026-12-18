@@ -249,6 +249,19 @@ async function uiChecks(){
       assert.deepEqual(titles,['original']);
     } finally { w.document.removeEventListener('pi-gui:classic-prompt-sent',record); }
   });
+  await check('fallback keeps edits made after dispatch even when the new text equals the submitted text',async()=>{
+    const request=await begin();
+    for (const text of ['edited', 'original']) {
+      w.el.input.value=text;
+      w.el.input.dispatchEvent(new w.Event('input'));
+    }
+    emit({type:'response',command:'prompt',id:request.id,bridgeRun:1,success:true,data:{disposition:'started'}});
+    emit({type:'agent_settled',bridgeRun:1,generationResult:{requestId:request.id,outcome:'success',hasVisibleOutput:true}});
+    await tick();
+    assert.equal(w.S.fallbackActive,false);
+    assert.equal(w.el.input.value,'original');
+    assert.equal(calls.filter(c=>c.type==='prompt').length,1);
+  });
   await check('unclassified Pi preflight rejection stops fallback and releases the original input',async()=>{
     const request=await begin();
     emit({type:'response',command:'prompt',id:request.id,bridgeRun:1,success:false});
