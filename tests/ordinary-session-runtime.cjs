@@ -524,6 +524,10 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
       assert.deepEqual(drafts.snapshot().items.filter(row=>row.independentDraft).map(row=>row.conversationId).sort(),
         [a.conversationId,b.conversationId].sort());
     }
+    const { createUploadConversationGuard } = await import('../server/uploads.js');
+    const uploadScope=JSON.stringify({conversationId:a.conversationId, workspaceId:workspace.workspaceId, workspaceEpoch:workspace.workspaceEpoch});
+    const uploadGuard=()=>createUploadConversationGuard({registry:drafts,withWorkspace:(_identity,fn)=>fn()})(uploadScope);
+    assert.ok(await uploadGuard());
     for(const damaged of [null,'{broken',JSON.stringify({version:1,drafts:[]})]){
       await drafts.dispose();
       if(damaged===null)fs.unlinkSync(indexFile);else fs.writeFileSync(indexFile,damaged);
@@ -531,12 +535,19 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
       const rows=drafts.snapshot().items;
       assert.ok(rows.some(item=>item.conversationId===legacy.conversationId),'history must survive index failure');
       assert.equal(rows.find(item=>item.conversationId===a.conversationId)?.draftUnavailable,true);
+      assert.equal(await uploadGuard(),false,'unverified draft must not authorize a new attachment');
+      assert.ok(drafts.workspaceIdentityOf(legacy.conversationId));
       await assert.rejects(()=>drafts.resume(a.conversationId),error=>error.code==='draft_unavailable');
       await assert.rejects(()=>drafts.discardDraft(a.conversationId),error=>error.code==='draft_unavailable');
       await assert.rejects(()=>drafts.openProjectSession(makeArgs()),error=>error.code==='draft_unavailable');
       assert.equal(fs.existsSync(indexFile)?fs.readFileSync(indexFile,'utf8'):null,damaged);
       await drafts.dispose();fs.writeFileSync(indexFile,original);drafts=createRuntimeRegistry(draftOptions);
     }
+    assert.ok(await uploadGuard());
+    fs.unlinkSync(indexFile);
+    try {
+      assert.equal(await uploadGuard(),false,'loss of index after boot revokes draft authority');
+    } finally { fs.writeFileSync(indexFile,original); }
     const loaded=drafts.snapshot().items.filter(item=>item.independentDraft);
     assert.deepEqual(loaded.map(item=>item.conversationId).sort(),[a.conversationId,b.conversationId].sort());
     assert.ok(loaded.every(item=>item.owner===null&&item.projectDraft&&item.provisional));

@@ -2082,8 +2082,15 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     searchTargets: projectId => { guardStore(); return [...records.values()].filter(r => r.workspace.projectId === projectId && r.sessionLocator && r.sessionId).map(historyTarget); },
     /* 持久记录只提供身份，不能授权 Git 访问。实际 cwd/root 及 lifecycle lock
      * 由 P32.2 withWorkspace 验证和持有，dormant 会话也走同一 authority。 */
-    workspaceIdentityOf: id => { guardStore(); const workspace = records.get(id)?.workspace;
-      return workspace ? { id: workspace.workspaceId, epoch: workspace.workspaceEpoch } : null; } };
+    workspaceIdentityOf: id => {
+      guardStore();
+      const record = records.get(id);
+      if (!record) return null;
+      // Draft uploads and other workspace operations may run without a live
+      // Pi process. They must observe the same proof as launch and discard.
+      guardDraft(record);
+      return { id: record.workspace.workspaceId, epoch: record.workspace.workspaceEpoch };
+    } };
 
   function historyTarget(record) {
     const w = record.workspace;
