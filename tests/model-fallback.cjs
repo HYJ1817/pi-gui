@@ -171,7 +171,7 @@ async function uiChecks(){
   w.fetch=async(url,opts={})=>{if(url==='/api/provider-management')return{status:422,json:async()=>({ok:false,code:'unsupported'})};if(url==='/api/command'){
       const command=JSON.parse(opts.body);
       calls.push(command);
-      if (['steer','prompt'].includes(command.type)) queueMicrotask(()=>emit({type:'response',
+      if (!w.S.fallbackActive && ['steer','prompt'].includes(command.type)) queueMicrotask(()=>emit({type:'response',
         command:command.type,bridgeRun:1,id:command.id,success:true,data:{disposition:command.type==='steer'?'queued':'started'}}));
     }
     if(url==='/api/project-config'&&holdProjectConfig)return new Promise(resolve=>{releaseProjectConfig=()=>resolve({ok:true,json:async()=>({ok:true,hasProject:true,cwd:'fixture',config:cfg,defaults:{},thinkingLevels:[]})});});
@@ -232,6 +232,14 @@ async function uiChecks(){
   await check('restart immediately invalidates fallback',async()=>{await begin();await w.restartBackend();assert.equal(w.S.fallbackActive,false);});
   await check('changed session readback cannot replay',async()=>{const cmd=await begin();await failed(cmd.id);w.applyState({model:B,sessionId:'other'});await confirm(B);assert.equal(calls.filter(c=>c.type==='prompt').length,1);});
   await check('steer and slash command retain normal send semantics',async()=>{reset();w.S.streaming=true;await w.submit();assert.equal(calls.at(-1).type,'steer');assert.equal(w.S.fallbackActive,false);reset();w.el.input.value='/skill';await w.submit();assert.equal(w.S.fallbackActive,false);});
+  await check('unclassified Pi preflight rejection stops fallback and releases the original input',async()=>{
+    const request=await begin();
+    emit({type:'response',command:'prompt',id:request.id,bridgeRun:1,success:false});
+    await tick();
+    assert.equal(w.S.fallbackActive,false);
+    assert.equal(w.el.input.value,'original');
+    assert.equal(calls.filter(c=>c.type==='prompt').length,1);
+  });
   await check('disabled fallback clears the draft after native acceptance',async()=>{reset();cfg={fallback:{enabled:false,chain:[B]}};await w.submit();assert.equal(w.el.input.value,'');assert.equal(w.S.fallbackActive,false);});
   await check('project settings exposes ordered fallback editor',async()=>{reset();await w.openProjectSettings();assert.ok(w.document.querySelector('.fallback-settings'));assert.ok(w.document.querySelector('[data-fallback-add]'));});
   await check('settings option retains identity across live catalog reorder',()=>{reset();const ed=w.createFallbackSettings({chain:[]},()=>A);w.el.modalCard.appendChild(ed.element);assert.ok(ed.element.querySelector('.fallback-model-picker button'));assert.equal(ed.element.querySelector('select'),null);w.S.models=[A,C,B];ed.element.querySelector('[data-fallback-add]').click();assert.equal(ed.value().chain[0].providerId,'b');});

@@ -1067,6 +1067,10 @@ window.fetch = async (url, opts) => {
   if (u.includes('/api/command')) {
     const body = JSON.parse(opts.body);
     commands.push(body);
+    if (body.type === 'prompt' || body.type === 'steer') {
+      queueMicrotask(() => es.emit({ type: 'response', command: body.type, id: body.id,
+        bridgeRun: body.__bridgeRun, success: true, data: { disposition: body.type === 'steer' ? 'queued' : 'started' } }));
+    }
     return { json: async () => ({ ok: true }) };
   }
   if (u.includes('/api/project-config')) {

@@ -243,6 +243,12 @@ export function flushDraft() {
   return currentKey;
 }
 
+// A rapid Enter can precede the debounce. Commit only a local edit here.
+// A page merely displaying a draft must not overwrite a newer peer copy.
+export function flushPendingDraft() {
+  if (timer && currentKey === liveKey()) flushDraft();
+}
+
 function scheduleSave() {
   if (timer) clearTimeout(timer);
   timer = setTimeout(() => {

@@ -204,6 +204,10 @@ test('Classic Escape closes a fuzzy @ or slash menu and sends the full ordinary 
     const prompt = prompts[0].body.command || prompts[0].body;
     assert.equal(prompt.type, 'prompt');
     assert.equal(prompt.message, text);
+    f.w.onResponse({ type: 'response', command: 'prompt', id: prompt.id, bridgeRun: f.w.S.bridgeRun,
+      success: true, data: { disposition: 'started' } });
+    await tick();
+    assert.equal(c.prompts().length, 1);
 
     c.set(text);
     assert.ok(c.menu());

@@ -719,6 +719,60 @@ async function main() {
         assert.equal(frontend.S.attachments[0], attachment);
       });
 
+      await check('Classic 快速发送不会恢复防抖前的旧草稿，迟到回执不会删掉新稿', async () => {
+        ready(false); reply = { ok: true };
+        frontend.S.state = { sessionId: 'debounce' };
+        frontend.S.cwd = 'C:/fixture-project';
+        frontend.initDraft();
+        const type = value => {
+          frontend.el.input.value = value;
+          frontend.el.input.dispatchEvent(new w.Event('input'));
+        };
+        type('partial');
+        const key = frontend.flushDraft();
+        type('partial complete');
+        const pending = frontend.submit();
+        await waitFor('fast prompt', () => sentOf('prompt').length === 1);
+        const response = { type: 'response', command: 'prompt', bridgeRun: 1, success: true,
+          id: sentOf('prompt')[0].body.id, data: { disposition: 'started' } };
+        frontend.onResponse({ ...response, _replay: true });
+        await Promise.resolve();
+        assert.equal(frontend.el.input.value, 'partial complete');
+        frontend.onResponse(response);
+        await pending;
+        assert.equal(frontend.readDraftText(key), '');
+        assert.equal(frontend.el.input.value, '');
+        type('next');
+        const follow = frontend.submit();
+        await waitFor('next prompt', () => sentOf('prompt').length === 2);
+        type('newer');
+        frontend.onResponse(response);
+        frontend.onResponse({ ...response, id: sentOf('prompt')[1].body.id, success: false, data: undefined });
+        await follow;
+        assert.equal(frontend.el.input.value, 'newer');
+        assert.equal(w.document.querySelector('#classicDraftNotice textarea[readonly]')?.value, 'next');
+        assert.equal(sentOf('prompt').length, 2);
+      });
+
+      await check('Classic 未获回执时切换，原会话附件可以恢复且不转给新会话', async () => {
+        ready(false); reply = { ok: true };
+        frontend.S.state = { sessionId: 'classic-original' };
+        frontend.S.cwd = 'C:/fixture-project';
+        frontend.S.bridgeInstance = 'bridge';
+        frontend.S.attachments = [{ id: 'original-file', kind: 'text', name: 'original.txt', text: 'fixture' }];
+        const submit = frontend.submit();
+        await waitFor('original dispatch', () => sentOf('prompt').length === 1);
+        w.document.dispatchEvent(new w.CustomEvent('pi-gui:session-switch'));
+        frontend.S.state = { sessionId: 'classic-other' };
+        frontend.draftSync();
+        assert.equal(frontend.S.attachments.length, 0);
+        frontend.disconnectClassicSubmission();
+        await submit;
+        frontend.applyState({ sessionId: 'classic-original' });
+        assert.equal(frontend.S.attachments[0]?.id, 'original-file');
+        assert.equal(sentOf('prompt').length, 1);
+      });
+
       await check('17. 运行中追加会说明排队语义，Stop/Esc 清空全部排队消息且标题同步', async () => {
         ready(true); reply = { ok: true };
         frontend.el.input.value = '追加方向';

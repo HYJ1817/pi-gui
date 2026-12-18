@@ -20,11 +20,11 @@ import { applyTree } from './tree.js';
 import { applyState, applyStats, onModels, onThinkingLevels, renderUsageState } from './usage.js';
 import { invalidateSessionStats, requestSessionStats, takeSessionStatsRequest } from './session-stats.js';
 import { autoGrow, updateSendState, renderModelControls, imageInputBlocked, playSendFlight } from './composer.js';
-import { attachmentImages, buildMessage, renderAttachments } from './attachments.js';
+import { attachmentImages, buildMessage, renderAttachments, retainSubmittedUploads } from './attachments.js';
 import { attachmentSendBlocked } from './attachment-types.js';
 import { clearChanges } from './changes.js';
 import { showChat, workspaceView } from './ui/workspace-surface.js';
-import { clearDraft, draftSync, draftKey, rememberUnconfirmedText } from './draft.js';
+import { clearDraft, draftSync, draftKey, flushPendingDraft, rememberUnconfirmedText } from './draft.js';
 import { createTurnReceipt } from './turn-receipt.js';
 import { runtimePromptId } from './runtime-draft.js';
 import { closePop, currentAnchor } from './ui/popover.js';
@@ -751,7 +751,8 @@ export async function submit() {
   }
   const original = el.input.value, text = original.trim();
   const atts = S.attachments.slice();
-  const scope = () => JSON.stringify([S.bridgeInstance, S.bridgeRun, S.workspaceGeneration, draftKey(), S.legacyOwner]);
+  const scope = () => JSON.stringify([S.bridgeInstance, S.bridgeRun, S.workspaceGeneration, S.cwd,
+    S.state?.sessionId || S.localUsage?.sessionId, Object.entries(S.legacyOwner || {}).sort(([a], [b]) => a.localeCompare(b))]);
   const initial = scope(), key = draftKey();
   const current = () => scope() === initial && !S.switching && S.bridgeState === 'ready'
     && S.transportOnline !== false && !S.transportRecovering;
@@ -783,10 +784,17 @@ export async function submit() {
     renderAttachments();autoGrow();
     if (unchanged) clearDraft(original);
   };
+  const retain = () => {
+    if ((edited || scope() === initial && el.input.value !== original) && original && !rememberUnconfirmedText(key, original)) {
+      toast('原消息超过暂存上限，请核对会话。', 'error');
+    }
+  };
+  flushPendingDraft();
   el.input.addEventListener('input', changed);
+  retainSubmittedUploads(atts);
   try {
     playSendFlight();
-    if (!S.streaming && await startFallbackRequest({ type: 'prompt', ...cmd }, cleanup)) return;
+    if (!S.streaming && await startFallbackRequest({ type: 'prompt', ...cmd }, cleanup, retain)) return;
     if (!current()) return;
     const steer = S.streaming, steerContext = feedbackContext();
     const command = { type: steer ? 'steer' : 'prompt', id: runtimePromptId(), ...cmd };
@@ -818,9 +826,7 @@ export async function submit() {
       document.dispatchEvent(new window.CustomEvent('pi-gui:classic-prompt-sent', { detail: { text } }));
     }
   } finally {
-    if (dispatched && !confirmed && edited && original && !rememberUnconfirmedText(key, original)) {
-      toast('原消息超过暂存上限，请核对会话。', 'error');
-    }
+    if (dispatched && !confirmed) retain();
     classicReceipt?.cancel();
     classicReceipt = null;
     el.input.removeEventListener('input', changed);
@@ -995,7 +1001,10 @@ export function afterSessionSwitch(previousSessionId = classicThreadSessionId(),
 // after this page disconnects. A slow response never authorizes a second copy.
 let cloneReply = null, cloneSequence = 0;
 for (const name of ['pi-gui:session-switch', 'pi-gui:workspace-generation']) {
-  document.addEventListener(name, () => cloneReply?.finish({ success: false, code: 'stale_session' }));
+  document.addEventListener(name, () => {
+    disconnectClassicSubmission();
+    cloneReply?.finish({ success: false, code: 'stale_session' });
+  });
 }
 
 // A replayed event alone cannot tell us whether a later session switch won.

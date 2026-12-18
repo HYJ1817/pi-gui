@@ -15,7 +15,7 @@ import { draftSync } from './draft.js';
 import { withModelCapability, modelCapability, modelIdentity } from './model-capabilities.js';
 import { thinkingAvailability } from './thinking-availability.js';
 import { renderModelControls } from './composer.js';
-import { renderAttachments } from './attachments.js';
+import { renderAttachments, restoreSubmittedUploads } from './attachments.js';
 import { observeFallbackState } from './fallback.js';
 import { logRendererEvent } from './log-client.js';
 import { setTitleText } from './shell.js';
@@ -414,6 +414,7 @@ export function applyState(d) {
   }
   // 身份写入后再对齐；draftSync 用内部旧 key 归档输入，不会把旧文本带入新会话。
   draftSync();
+  if (nextSessionId) restoreSubmittedUploads(nextSessionId);
 
   if (d.model) {
     const modelName = d.model.name || d.model.id || '模型';

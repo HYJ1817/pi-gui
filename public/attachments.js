@@ -249,10 +249,45 @@ export function renderAttachments({ animateLayout = false } = {}) {
   });
 }
 
-function resetAttachmentIntake() {
+// Classic has no durable upload authority. Hold only already-submitted
+// entries in this renderer, never a URL/path in browser storage. A verified
+// get_state for the same session is required before showing the tray again.
+const submittedOwner = new WeakMap();
+const parkedUploads = new Map();
+function classicUploadOwner(sessionId) {
+  if (!sessionId || !S.cwd || !S.bridgeInstance || !Number.isInteger(S.bridgeRun)) return null;
+  return JSON.stringify([S.cwd, S.workspaceGeneration, S.bridgeInstance, S.bridgeRun, sessionId]);
+}
+export function retainSubmittedUploads(files) {
+  const owner = classicUploadOwner(S.state?.sessionId);
+  if (owner) for (const file of files) submittedOwner.set(file, owner);
+}
+export function restoreSubmittedUploads(sessionId) {
+  const owner = classicUploadOwner(sessionId);
+  const files = parkedUploads.get(owner);
+  if (!files || S.switching || S.legacyOwner?.sessionId && S.legacyOwner.sessionId !== sessionId) return;
+  parkedUploads.delete(owner);
+  for (const file of files) {
+    if (S.attachments.includes(file)) continue;
+    S.attachments.push(file);
+    if (file.file) prepareAttachmentPreview(file, file.file, attachmentFileType(file.name, file.mimeType), () => {
+      if (S.attachments.includes(file)) renderAttachments();
+    });
+  }
+  renderAttachments(); updateSendState();
+}
+
+function resetAttachmentIntake(event) {
   intakeGeneration++;
   const old = S.attachments;
   S.attachments = [];
+  if (event.type === 'pi-gui:workspace-generation') parkedUploads.clear();
+  else for (const file of old) {
+    const owner = submittedOwner.get(file);
+    if (!owner) continue;
+    if (!parkedUploads.has(owner)) parkedUploads.set(owner, []);
+    parkedUploads.get(owner).push(file);
+  }
   old.forEach(releaseAttachment);
   renderAttachments(); updateSendState();
 }
