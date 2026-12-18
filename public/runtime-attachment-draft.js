@@ -21,6 +21,8 @@ import { attachmentMimeType, nativeImageMime } from './attachment-types.js';
 const PREFIX = 'pi-gui.attach-draft.v1:runtime:';
 
 const TEMP = 'new-project:';
+const INDEPENDENT = 'independent-project:';
+const provisional = key => key.startsWith(TEMP) || key.startsWith(INDEPENDENT);
 // Temporary window receipts only; never discard a larger native v1 draft.
 const MAX_ITEMS = 128;
 const MAX_RAW = 128 * 1024;
@@ -32,12 +34,21 @@ const validId = id => typeof id === 'string' && /^[a-f0-9]{24}_[^\x00-\x1f<>:"/\
 // server only authorizes the exact conversation and workspace that sent it.
 export function provisionalAttachmentKey(record, backendInstance, { binding = false } = {}) {
   const item = record?.item, owner = record?.owner, ws = item?.workspace;
-  if (item?.kind !== 'project' || !binding && (item.projectDraft !== true || item.provisional !== true || item.hasHistory === true)) return null;
+  if (item?.kind !== 'project' || item.draftUnavailable || !binding && (item.projectDraft !== true || item.provisional !== true || item.hasHistory === true)) return null;
   const scope = { backendInstance, projectId: ws?.projectId, workspaceId: ws?.workspaceId,
     workspaceEpoch: ws?.workspaceEpoch, conversationId: item.conversationId };
   if (!Object.values(scope).every(validIdentity) || owner && !Object.keys(scope).every(key => owner[key] === scope[key])) return null;
   if (item.nativeSessionId && owner?.sessionId && item.nativeSessionId !== owner.sessionId) return null;
-  try { return TEMP + Object.values(scope).map(encodeURIComponent).join(':'); } catch { return null; }
+  // Only a separately indexed conversation has a restart-stable draft ID.
+  // The server still verifies the original upload receipt and workspace
+  // epoch before a restored item can be sent or used as a preview.
+  try {
+    if (item.independentDraft === true) {
+      return INDEPENDENT + [scope.projectId, scope.workspaceId, scope.workspaceEpoch, scope.conversationId]
+        .map(encodeURIComponent).join(':');
+    }
+    return TEMP + Object.values(scope).map(encodeURIComponent).join(':');
+  } catch { return null; }
 }
 
 function storage(draftKey) {
@@ -68,7 +79,7 @@ export function saveAttachmentDraft(draftKey, attachments) {
   const key = attachmentDraftKey(draftKey), store = storage(draftKey);
   if (!key || !store) return false;
   if (!attachments?.length) return clearAttachmentDraft(draftKey);
-  const temporary = draftKey.startsWith(TEMP), payload = { v: 1, items: [] };
+  const temporary = provisional(draftKey), payload = { v: 1, items: [] };
   if (temporary) payload.at = Date.now();
   try {
     if (temporary && attachments.length > MAX_ITEMS) throw Error('draft_limit');
@@ -96,7 +107,7 @@ export function readAttachmentSnapshot(draftKey) {
   let raw;
   try { raw = store.getItem(key); } catch { return { items: [], unavailable: true }; }
   if (raw === null) return { items: [] };
-  const temporary = draftKey.startsWith(TEMP);
+  const temporary = provisional(draftKey);
   try {
     if (!raw || temporary && raw.length > MAX_RAW) throw Error('draft_limit');
     const value = JSON.parse(raw);

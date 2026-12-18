@@ -328,7 +328,7 @@ export function createRuntimeDraftCoordinator({ onStatus } = {}) {
 // settles. No wire command, attachment metadata or approval content is stored.
 function runScope(record) {
   const locator = extractStableLocator(record?.item, record?.owner);
-  const key = record?.item.kind === 'project' && runtimeDraftKey(locator);
+  const key = ['project', 'worktree'].includes(record?.item.kind) && runtimeDraftKey(locator);
   return key ? key + ':unsettled' : null;
 }
 

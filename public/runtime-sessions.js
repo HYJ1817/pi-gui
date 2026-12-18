@@ -6,7 +6,8 @@ import { launchRuntimeSession, resourceText, runtimeActionNotice,
 import { isRuntimeCompacting } from './runtime-store.js';
 import { createRuntimeDraftCoordinator, textDraftKey, onRuntimeTextChange, editRuntimeText, writeRuntimeText,
   clearRuntimeDraft, restoreRuntimeDraft, saveRuntimeDraft, captureRuntimeTextDraft, textDraftPromoted,
-  DRAFT_MAX_CHARS, pendingProjectDraftSend } from './runtime-draft.js';
+  DRAFT_MAX_CHARS, pendingProjectDraftSend, runtimePromptId, markPendingRun, interruptPendingRun } from './runtime-draft.js';
+import { createTurnReceipt } from './turn-receipt.js';
 import { isMemoryOnlyDraft } from './draft.js';
 import { openModal } from './ui/modal.js';
 import { onUiLanguageChange, uiText } from './ui-language.js';
@@ -143,24 +144,39 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
     const send = button(uiText('发送', 'Send'), async () => {
       const transport = getRuntimeTransport();
       const r = store.get(selected), text = input.value.trim();
-      if (!transport.online || transport.recovering || !r?.owner || !text || busy || pendingReview(r) || r.item.activity !== 'idle' || isRuntimeCompacting(r)) return;
+      if (!transport.online || transport.recovering || !r?.owner || r.item.draftUnavailable || !text || busy || pendingReview(r) || r.item.activity !== 'idle' || isRuntimeCompacting(r)) return;
       const owner = { ...r.owner }, id = selected;
       const draft = input.value, draftRevision = r.draftRevision;
       const captured = captureDraft(r), lease = beginRuntimeSubmission(id);
       if (!lease) return;
       try {
         flush();
-        const result = await action({ action: 'command', owner, command: { type: 'prompt', message: text } }, null, lease);
+        const command = { type: 'prompt', id: runtimePromptId(), message: text };
+        const local = text === '/gui-capture disable';
+        lease.promptId = command.id;
+        if (!local) lease.receipt = createTurnReceipt(command, lease.current);
+        const result = await action({ action: 'command', owner, command }, null, lease);
+        const disposition = result?.ok ? (local ? 'handled' : await lease.receipt.result) : 'unknown';
         const current = store.get(id);
         const latest = captureDraft(current);
         if (!lease.current() || !transportReady(transport.epoch) || !same(current?.owner, owner) || !same(owner, current.owner)) return;
+        const accepted = ['started', 'handled', 'queued'].includes(disposition);
+        if (!accepted && alive && selected === id && result?.ok) {
+          notice.textContent = uiText('消息未确认接纳，草稿已保留。请核对会话后再发送。', 'Send unconfirmed. Check the session before resending your draft.');
+        }
+        if (!lease.settled && (accepted ? disposition !== 'handled' : current.draft !== draft)
+          && ['project', 'worktree'].includes(current.item.kind)) {
+          if (!markPendingRun(current, draft, command.id)) {
+            if (alive && selected === id) notice.textContent = uiText('核对副本暂存失败，请在重启前核对会话。', 'Could not save a review copy. Check the session before restarting.');
+          } else if (!accepted || lease.interrupted) interruptPendingRun(current, command.id);
+        }
         const promoted = textDraftPromoted(captured, latest), sameKey = latest.key === captured.key;
         if (!promoted && !sameKey) return;
         const oldKeyOwned = !captured.project || ownsProjectKey(current, captured.key);
         // A consumed project draft can disappear or gain a native storage key
         // before HTTP settles. Do not clear newer edits (even identical text
         // typed again), an unconfirmed request, or a sibling's project draft.
-        if (result?.ok && current.draftRevision === draftRevision && current.draft === draft) {
+        if (accepted && current.draftRevision === draftRevision && current.draft === draft) {
           drafts.cancelFor(captured.key, current);
           if (promoted) drafts.cancelFor(latest.key, current);
           writeRuntimeText(current, '', drafts);
@@ -170,7 +186,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
         } else if (promoted && migratePromotedDraft(current, captured, latest) && oldKeyOwned) {
           clearRuntimeDraft(captured.key, draft);
         }
-      } finally { lease.release(); }
+      } finally { lease.receipt?.cancel(); lease.release(); }
     }); send.classList.add('primary'); controls.append(send);
     const stop = button(uiText('停止', 'Stop'), () => {
       const record = store.get(selected);
@@ -227,7 +243,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       if (!transport.online || transport.recovering || busy || !alive || (submission && !submission.current())) return;
       if (!submission) busy = true;
       draw();
-      try { const result = await (['start', 'resume'].includes(payload.action) ? launchRuntimeSession(payload) : runtimeSessionAction(payload)); if (!alive) return result;
+      try { const result = await (['start', 'resume'].includes(payload.action) ? launchRuntimeSession(payload) : runtimeSessionAction(payload, submission ? { signal: AbortSignal.timeout(30000) } : undefined)); if (!alive) return result;
         if (!transportReady(transport.epoch)) return result;
         const owner = store.get(payload.owner?.conversationId)?.owner;
         const staleApproval = payload.command?.type === 'extension_ui_response'
@@ -327,7 +343,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       renderedDraft = latestDraft;
       if (input.value !== r.draft) input.value = r.draft;
       renderedId = selected;
-      input.readOnly = Boolean(pendingReview(r));
+      input.readOnly = Boolean(r.item.draftUnavailable || pendingReview(r));
       draftStatus();
       send.disabled = transportBlocked || busy || runtimeSubmissionPending(selected) || input.readOnly || r.item.lifecycle !== 'ready' || r.item.activity !== 'idle' || compacting;
       stop.disabled = transportBlocked || busy || !r.owner || (compacting ? compactionStopPending(r) : r.item.activity === 'idle');
@@ -394,7 +410,11 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       }
     }
     render = draw;
-    offSubmission = onRuntimeSubmissionChange(target => { if (alive && selected === target) draw(); });
+    offSubmission = onRuntimeSubmissionChange(target => {
+      if (!alive || selected !== target) return;
+      if (runtimeSubmissionPending(target)) flush();
+      draw();
+    });
     void refresh();
   }, () => {
     window.removeEventListener('beforeunload', flush);

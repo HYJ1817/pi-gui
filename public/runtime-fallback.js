@@ -221,7 +221,7 @@ export function createRuntimeFallback({ store, subscribe, action, models, config
   }
 
   function observe(frame) {
-    if (!alive) return;
+    if (!alive || frame?._replay || frame?.event?._replay) return;
     const id = frame?.owner?.conversationId || frame?.conversationId;
     if (!id) {
       for (const slot of [...slots.values()]) {

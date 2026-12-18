@@ -112,6 +112,15 @@ const { JSDOM } = require('jsdom');
   ok('临时附件只写当前窗口，不写本地持久存储或原始字段',
     saveAttachmentDraft(temporary, [privateItem]) && !localStorage.getItem(tempKey)
     && !!tab.getItem(tempKey) && !/正文|C:|data:image/.test(tab.getItem(tempKey)));
+  const indexed = { item: { ...draft.item, independentDraft: true } };
+  const durable = provisionalAttachmentKey(indexed, 'backend'), durableKey = attachmentDraftKey(durable);
+  ok('独立草稿仅持久化可复核的收据，后端重启后按完整会话身份定位',
+    saveAttachmentDraft(durable, [privateItem]) && !!localStorage.getItem(durableKey)
+      && !/正文|C:|data:image/.test(localStorage.getItem(durableKey))
+      && provisionalAttachmentKey(indexed, 'restarted') === durable
+      && provisionalAttachmentKey({ item: { ...indexed.item, conversationId: 'draft-B' } }, 'backend') !== durable
+      && !provisionalAttachmentKey({ item: { ...indexed.item, draftUnavailable: true } }, 'backend'));
+  clearAttachmentDraft(durable);
   tab.setItem(tempKey, JSON.stringify({ v: 1, at: Date.now(), items: [privateItem] }));
   ok('不接受客户端数据自带正文、路径或预览权限', !/正文|C:|data:image/.test(JSON.stringify(readAttachmentDraft(temporary))));
   const large = Array.from({ length: 650 }, (_, i) => ready({ name: 'n'.repeat(115), serverId: 'aaaaaaaaaaaaaaaaaaaaaaaa_' + i + '.txt' }));

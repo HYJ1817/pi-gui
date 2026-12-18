@@ -53,7 +53,7 @@ import { attachmentFileType, attachmentSendBlocked } from './attachment-types.js
 import { prepareAttachmentPreview } from './attachment-preview.js';
 import { renderAttachmentTray } from './attachment-view.js';
 import { runtimeStore as store, getRuntimeTransport, onRuntimeChange, respondToRuntimeApproval, refreshRuntimeViews, seedRuntimeSnapshot,
-  beginRuntimeSubmission, runtimeSubmissionPending, onRuntimeSubmissionChange } from './runtime-state.js';
+  beginRuntimeSubmission, runtimeSubmissionPending, onRuntimeSubmissionChange, settleRuntimeSubmission } from './runtime-state.js';
 import { launchRuntimeSession, runtimeActionNotice, runRuntimeLifecycleAction, runtimeLifecyclePending,
   compactionStopPending, runtimeCompactionStatus, stopRuntimeCompaction } from './runtime-resources.js';
 import { createRuntimePromptSuggestion } from './runtime-prompt-suggestion.js';
@@ -618,10 +618,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         if (event.generationResult?.requestId === id) settlePendingRun(record, id, { approval: true });
       }
       if (run?.id === id) reviewRuns.delete(record);
-      if (sending?.current() && sending.promptId === id) {
-        sending.settled = !abnormal;
-        sending.interrupted = Boolean(abnormal);
-      }
+      settleRuntimeSubmission(record.item.conversationId, id, abnormal);
     }
   }
   let promptSuggestion = null;
@@ -632,16 +629,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const transport = getRuntimeTransport();
       if (!transport.online || transport.recovering) {
         resetSpokenRun();
-        for (const candidate of views.values()) {
-          candidate.autoResumeController?.abort();
-          candidate.submission?.receipt?.cancel();
-        }
+        for (const candidate of views.values()) candidate.autoResumeController?.abort();
       }
     }
     if (spokenRun && !spokenRunCurrent(spokenRun)) resetSpokenRun();
     if (!channel && frame?.type === 'runtime_event') {
       const source = store.get(frame.owner?.conversationId);
-      if (source?.item.kind === 'project' && same(frame.owner, source.owner) && same(source.owner, frame.owner)) {
+      if (['project', 'worktree'].includes(source?.item.kind) && same(frame.owner, source.owner) && same(source.owner, frame.owner)) {
         trackReviewRun(source, frame.event);
       }
       const delta = frame.event?.type === 'message_update' && frame.event.assistantMessageEvent;
@@ -680,7 +674,6 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       // No event can belong to an unsent lease. A stop_state or an older
       // terminal on the same owner does not identify the newly sent prompt.
       if (lease?.promptId && lease.current()) {
-        if (!frame._replay) lease.receipt?.observe(event);
         const requestId = event?.type === 'response' && event.command === 'prompt' && event.success === false
           ? event.id : event?.type === 'agent_settled' ? terminalPromptId(event)
             : event?.type === 'agent_start' || event?.type === 'message_start' ? event.generationRequestId : null;
@@ -711,7 +704,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
   });
   const offSubmission = onRuntimeSubmissionChange(target => {
-    if (alive && active && !channel && target === id) draw();
+    if (alive && active && !channel && target === id) {
+      if (runtimeSubmissionPending(target)) flushCurrentDraft(target);
+      draw();
+    }
   });
   const unsubscribeLanguage = onUiLanguageChange(() => {
     if (!alive) return;
@@ -1155,7 +1151,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const imageBlocked = target => models?.get(target)?.capability?.capabilities?.imageInput === false;
   const uploadScope = target => {
     const item = store.get(target)?.item;
-    if (!resumeWorkspace(item)) return null;
+    if (item?.draftUnavailable || !resumeWorkspace(item)) return null;
     return { conversationId: target, workspaceId: item.workspace.workspaceId, workspaceEpoch: item.workspace.workspaceEpoch };
   };
   let attachmentPageActive = true, attachmentPageEpoch = 0;
@@ -2054,7 +2050,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
             'Follow-up queued. Stop or Esc clears all queued messages.',
           ), 'info', { important: true });
         }
-        if (!lease.settled && disposition !== 'handled' && currentRecord.item.kind === 'project'
+        if (!lease.settled && disposition !== 'handled' && ['project', 'worktree'].includes(currentRecord.item.kind)
           && (steer || lease.receipt) && !markPendingRun(currentRecord, draft, lease.promptId)) {
           view.notice = uiText('已提交，但暂存失败。请在重启前核对会话记录。', 'Submitted. Could not save a review copy. Check history before restarting.');
         }
@@ -2090,7 +2086,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       // Retain an unconfirmed submission separately when the composer now
       // contains a later edit, including an HTTP failure or an aborted read.
       if (!accepted && ownsBackend() && view.dispatching && record.draft !== draft
-        && draft && lease.promptId && !lease.settled && record.item.kind === 'project') {
+        && draft && lease.promptId && !lease.settled && ['project', 'worktree'].includes(record.item.kind)) {
         if (markPendingRun(record, draft, lease.promptId)) interruptPendingRun(record, lease.promptId);
       }
       const owned = finishSubmission(view, lease);
