@@ -53,6 +53,15 @@ module.exports = async function stability(t) {
   await focus(ids.a);
   await fetch(process.env.MOTION_MODEL_ORIGIN + '/releaseA');
   await settled(ids.a);
+  await type('MOTION_FALLBACK'); await attachFixture();
+  await click('#runtimeView .rtc-send:enabled');
+  await until(() => outputHas('MOTION_DONE FALLBACK'), 'automatic fallback'); await settled(ids.a);
+  const retries = (await facts()).filter(item => item.tag === 'FALLBACK');
+  check(retries.map(item => item.model).join(',') === 'small,plain', 'one limited request and one automatic retry');
+  check(await inputValue() === '' && !await trayCount(), 'fallback consumes only the submitted input and attachment');
+  await shot('fallback-complete');
+  check(!await visible(review) && !await read("document.querySelector('#runtimeView .rtc-notice').textContent.includes('发送未获确认')"),
+    'successful retry leaves no false interruption or unconfirmed notice');
   await send('MOTION_APPROVAL');
   await until(() => visible('#runtimeView .rtc-approval button.primary'), 'real approval');
   check(!fs.existsSync(path.join(world, 'project/approval.txt')), 'write is gated by the live approval');

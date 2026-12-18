@@ -46,6 +46,11 @@ async function main() {
     const lastUserIndex = (body.messages || []).findLastIndex(message => message.role === 'user');
     const toolResults = (body.messages || []).slice(lastUserIndex + 1).filter(message => message.role === 'tool').length;
     const fact = { tag, model: body.model, thinking: body.reasoning_effort || null, toolResults, start: Date.now(), tools: (body.tools || []).map(tool => tool.function.name) }; requests.push(fact);
+    if (tag === 'FALLBACK' && body.model === 'small') {
+      res.writeHead(429, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Synthetic rate limit', code: 'rate_limit_exceeded' } }));
+      return;
+    }
     if (tag === 'ERROR') { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'Synthetic isolated failure' } })); return; }
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
     const delta = (value, finish = null) => { if (!res.destroyed) { if (!fact.firstDelta && (value.content || value.reasoning_content)) fact.firstDelta = Date.now(); res.write('data: ' + JSON.stringify({ id: 'motion-' + requests.length, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: body.model,
@@ -97,6 +102,12 @@ async function main() {
   await new Promise((resolve, reject) => { modelServer.once('error', reject); modelServer.listen(0, '127.0.0.1', resolve); });
   const modelOrigin = 'http://127.0.0.1:' + modelServer.address().port; env.MOTION_MODEL_ORIGIN = modelOrigin;
   const provider = 'motion-local';
+  if (env.MOTION_STABILITY === '1') {
+    fs.mkdirSync(path.join(project, '.pi-gui'), { recursive: true });
+    fs.writeFileSync(path.join(project, '.pi-gui/config.json'), JSON.stringify({
+      version: 2, fallback: { enabled: true, chain: [{ providerId: provider, modelId: 'plain' }] },
+    }));
+  }
   fs.writeFileSync(path.join(world, 'agent/models.json'), JSON.stringify({ providers: { [provider]: { baseUrl: modelOrigin + '/v1', api: 'openai-completions', apiKey: 'synthetic-local-only',
     compat: { supportsDeveloperRole: false, supportsStore: false }, models: [
       { id: 'reasoner', name: 'Motion Reasoner', reasoning: true, input: ['text'], contextWindow: 128000, maxTokens: 4096 },
