@@ -92,7 +92,7 @@ async function main() {
     const { JSDOM } = require('jsdom');
     const dom = new JSDOM('<div id="host"></div><div id="modal" hidden><div id="modalCard"></div></div><div id="confirmLayer" hidden><div id="confirmCard"></div></div><div id="toasts"></div>', { url: 'http://fixture.invalid/' });
     global.window = dom.window; global.document = dom.window.document; global.localStorage = dom.window.localStorage;
-    const { runtimeStore: store, seedRuntimeSnapshot } = await import('../public/runtime-state.js');
+    const { runtimeStore: store, seedRuntimeSnapshot, observeRuntimeFrame } = await import('../public/runtime-state.js');
     const { createRuntimeConversation } = await import('../public/runtime-conversation.js');
     const { openRuntimeSessions } = await import('../public/runtime-sessions.js');
     const { closeModal } = await import('../public/ui/modal.js');
@@ -102,11 +102,11 @@ async function main() {
         const records = ['A', 'B'].map(id => ({ conversationId: id, owner: owner(id), workspace: { branch: id, projectId: 'p' }, lifecycle: 'ready', activity: 'idle' }));
         store.seed({ backendInstance: 'reset-' + surface + scenario, items: [] });
         seedRuntimeSnapshot({ ok: true, backendInstance: 'fixture', items: records });
-        let finish, calls = 0;
+        let finish, submitted, calls = 0;
         global.fetch = async (_url, options = {}) => ({ json: async () => {
           if (!options.body) return { ok: true, backendInstance: 'fixture', items: records };
           const body = JSON.parse(options.body);
-          if (body.command?.type === 'prompt') { calls++; return new Promise(resolve => { finish = resolve; }); }
+          if (body.command?.type === 'prompt') { calls++; submitted = body; return new Promise(resolve => { finish = resolve; }); }
           if (body.action === 'read') return { ok: true, data: { messages: [] } };
           return { ok: true };
         } });
@@ -132,7 +132,15 @@ async function main() {
             if (view) view.show('B'); else host.querySelector('[data-conversation-id="B"]').click();
             type('B independent draft');
           }
+          const receipt = () => observeRuntimeFrame({ type: 'runtime_event', owner: submitted.owner, eventSequence: 1,
+            event: { type: 'response', command: 'prompt', id: submitted.command.id, success: true, data: { disposition: 'started' } } });
+          if (surface === 'modal' && scenario !== 'failure') assert.equal(receipt(), scenario !== 'new owner');
           finish({ ok: scenario !== 'failure' }); await tick();
+          if (surface === 'central' && scenario !== 'failure') {
+            if (scenario === 'unchanged') assert.equal(store.get('A').draft, '  submitted draft  ');
+            assert.equal(receipt(), scenario !== 'new owner');
+            await tick();
+          }
           assert.equal(store.get('A').draft, expected);
           assert.equal(input.value, scenario === 'switch target' ? 'B independent draft' : expected);
           if (scenario === 'switch target') assert.equal(store.get('B').draft, 'B independent draft');
