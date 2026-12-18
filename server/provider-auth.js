@@ -159,8 +159,11 @@ export function createProviderAuth({ adapter, busyReason = () => null, synchroni
       stopped = error?.nativeUnconfirmed !== true;
       errorCode = !stopped ? 'unconfirmed' : Object.hasOwn(ERRORS, error?.code) ? error.code : 'native-auth-failed';
     } finally {
-      try { await release?.(stopped, attempted); } catch { stopped = false; errorCode = 'unconfirmed'; }
+      // The native call has settled. A slow journal flush must not turn a
+      // completed write into a login timeout and invite a duplicate retry.
+      // Keep ownership until release and the mandatory readback both finish.
       clearTimeout(op.timer);
+      try { await release?.(stopped, attempted); } catch { stopped = false; errorCode = 'unconfirmed'; }
       if (op.answer) { op.answer.reject(new Error('auth ended')); op.answer = null; }
       if (active === op && !disposed) {
         await refresh();
