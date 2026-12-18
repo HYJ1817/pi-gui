@@ -2537,6 +2537,96 @@ const { JSDOM } = require('jsdom');
     for (const key of ['RA', 'RB', 'RC', 'RD', 'RE', target, peer, late, firstBind, handoff]) localStorage.removeItem(attachKey(key));
 
     seedRuntimeSnapshot({ backendInstance: 'backend', items: [ready(target), ready(peer)] });
+    const { createRuntimeFallback } = await import('../public/runtime-fallback.js');
+    const { interruptedRuns } = await import('../public/runtime-draft.js');
+    const choices = ['a','b','c'].map(id => ({ provider: 'fixture', id, input: ['text'] }));
+    holdImageReceipt = true;
+    for (const mode of ['accepted', 'edited', 'switch', 'exhausted', 'stop', 'restart', 'early', 'generation']) {
+      const key = 'retry-' + mode, original = 'original ' + mode, start = commands.length;
+      seedRuntimeSnapshot({ backendInstance: 'backend', items: [{ ...ready(key), kind: 'project' }, ready(peer)] });
+      const emit = event => observeRuntimeFrame({ type: 'runtime_event', owner: owner(key),
+        eventSequence: runtimeStore.get(key).cursor + 1, event });
+      const reject = id => emit({ type: 'response', command: 'prompt', id, success: false,
+        generationResult: { requestId: id, outcome: 'failed', hasVisibleOutput: false,
+          failure: { class: 'rate_limited', retryable: true, reason: '限流', source: 'pi-prompt-preflight', statusCode: 429 } } });
+      let chosen = choices[0], release;
+      const fallback = createRuntimeFallback({
+        store: runtimeStore, subscribe: onRuntimeChange,
+        config: async () => ({ ok: true, config: { fallback: { enabled: true, chain: choices.slice(1) } } }),
+        models: { get: () => ({ model: chosen, models: choices, readStatus: 'success' }), refresh: async () => true },
+        action: async payload => {
+          const { command } = payload;
+          if (command.type === 'set_model') {
+            chosen = choices.find(m => m.id === command.modelId);
+            emit({ type: 'response', command: 'set_model', id: command.id, success: true });
+          } else {
+            commands.push(payload);
+            if (mode === 'early') return new Promise(resolve => { release = () => resolve({ ok: true }); });
+          }
+          return { ok: true };
+        },
+      });
+      const view = createRuntimeConversation({ host, fallback });
+      try {
+        view.show(key); await settle(); typeDraft(original);
+        host.querySelector('.rtc-composer').dispatchEvent(drop); await settle();
+        pressEnter(); await settle();
+        assert.equal(commands.length, start + 1);
+        const first = commands.at(-1);
+        if (mode === 'generation') {
+          const id = first.command.id;
+          emit({ type: 'execution_submission', command: 'prompt', id });
+          acceptPrompt(first);
+          emit({ type: 'agent_start', generationRequestId: id }); await settle();
+          emit({ type: 'agent_settled', generationRequestId: id, generationResult: { requestId: id,
+            outcome: 'failed', hasVisibleOutput: false, failure: { class: 'rate_limited', retryable: true, statusCode: 429 } } });
+        } else reject(first.command.id);
+        await settle();
+        assert.equal(commands.length, start + 2, mode);
+        assert.equal(commands.at(-1).command.__fallbackOwner, first.command.id);
+        assert.ok(commands.at(-1).command.message.includes('新正文'));
+        if (mode === 'generation') {
+          assert.equal(input().value, '');
+          assert.equal(localStorage.getItem(attachKey(key)), null);
+          emit({ type: 'execution_submission', command: 'prompt', id: commands.at(-1).command.id, fallbackOf: first.command.id });
+          emit({ type: 'agent_start', generationRequestId: commands.at(-1).command.id });
+        } else {
+          assert.equal(input().value, original);
+          assert.ok(localStorage.getItem(attachKey(key)));
+        }
+        if (mode === 'edited') typeDraft('edited during fallback');
+        if (mode === 'switch') { view.show(peer); typeDraft('other conversation'); }
+        if (mode === 'restart') seedRuntimeSnapshot({ backendInstance: 'backend', items: [{ ...ready(key, 'next', 2), kind: 'project' }, ready(peer)] });
+        if (mode === 'stop') fallback.observeOperation({ action: 'command', owner: owner(key), command: { type: 'abort' } });
+        if (mode === 'exhausted' || mode === 'edited') {
+          reject(commands.at(-1).command.id); await settle();
+          assert.equal(commands.length, start + 3);
+        }
+        const last = commands.at(-1);
+        if (mode === 'exhausted') reject(last.command.id);
+        else {
+          acceptPrompt(last);
+          if (mode === 'early') { await settle(); assert.equal(input().value, original); release(); }
+          await settle();
+          emit({ type: 'agent_settled', generationRequestId: last.command.id,
+            generationResult: { requestId: last.command.id, outcome: 'success', hasVisibleOutput: true } });
+        }
+        await settle();
+        if (mode === 'switch') { assert.equal(input().value, 'other conversation'); view.show(key); await settle(); }
+        const retained = ['stop','restart','exhausted'].includes(mode);
+        assert.equal(input().value, retained ? original : mode === 'edited' ? 'edited during fallback' : '', mode);
+        assert.equal(Boolean(localStorage.getItem(attachKey(key))), retained, mode);
+        if (!retained) {
+          assert.equal(tray().hidden, true);
+          assert.doesNotMatch(host.querySelector('.rtc-notice').textContent, /发送未获确认/);
+          assert.equal(interruptedRuns(runtimeStore.get(key), 'restart'), null);
+        }
+        assert.equal(commands.length - start, ['edited','exhausted'].includes(mode) ? 3 : 2);
+        ok('备用回执、原文和附件归属 ' + mode, true);
+      } finally { view.dispose(); fallback.dispose(); }
+    }
+    holdImageReceipt = false;
+    seedRuntimeSnapshot({ backendInstance: 'backend', items: [ready(target), ready(peer)] });
     const pickerView = createRuntimeConversation({ host, onNotice: () => {} });
     // File selection can emit change without an earlier button click. It must
     // use the visible draft. A dialog already opened in A still belongs to A.

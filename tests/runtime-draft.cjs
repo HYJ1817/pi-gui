@@ -176,6 +176,24 @@ const { JSDOM } = require('jsdom');
   const peer = { ...old, item: { ...old.item, workspace: { ...old.item.workspace, workspaceEpoch: 'other' } }, owner: null };
   const dormant = { item: old.item, owner: null };
   const next = { ...old, owner: { ...validOwner, backendInstance: 'backend-2' } };
+  {
+    const { writeRuntimeText, watchSubmittedPrompt } = await import('../public/runtime-draft.js');
+    const lease = { current: () => true, promptId: runtimePromptId() };
+    const prior = runtimePromptId(), original = 'a'.repeat(70000);
+    assert.ok(markPendingRun(old, 'b'.repeat(70000), prior));
+    const record = { ...old, draft: original, draftRevision: 0 };
+    let warnings = 0;
+    const finish = watchSubmittedPrompt(record, original, lease, () => warnings++);
+    writeRuntimeText(record, 'newer');
+    assert.equal(warnings, 1, 'warn before reload when the cumulative review limit prevents saving');
+    writeRuntimeText(record, 'newer still');
+    assert.equal(warnings, 1);
+    assert.deepEqual(interruptedRuns(dormant, 'backend-2').texts.map(t => t.length), [70000]);
+    settlePendingRun(old, prior);
+    assert.equal(finish('rejected'), true);
+    assert.deepEqual(interruptedRuns(dormant, 'backend-2').texts, [original]);
+    settlePendingRun(old, lease.promptId);
+  }
   ok('D4-1: save an unflushed prompt and queued text separately from the active draft',
     markPendingRun(old, 'first input') && markPendingRun(old, 'queued one') && markPendingRun(old, 'queued two'));
   ok('D4-1: same backend and different workspaces never see a recovery card',

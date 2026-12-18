@@ -394,12 +394,17 @@ export function markPendingRun(record, text = '', requestId = null, { approval =
 
 // Save the original at the first displacing edit. The store may replace
 // the owner before HTTP returns, and the next writer must never inherit it.
-export function watchSubmittedPrompt(record, text, lease) {
+export function watchSubmittedPrompt(record, text, lease, onFailure) {
   if (!['project', 'worktree'].includes(record.item.kind) || !lease.promptId) return null;
   const origin = { item: record.item, owner: record.owner }, id = lease.promptId;
-  let saved = false, finished = false;
+  let saved = false, finished = false, warned = false;
   const preserve = () => {
-    if (!saved && !lease.settled && lease.current()) saved = markPendingRun(origin, text, id);
+    if (saved || lease.settled || !lease.current()) return;
+    saved = markPendingRun(origin, text, id);
+    if (!saved && !warned) {
+      warned = true;
+      onFailure?.();
+    }
   };
   const onEdit = changed => {
     if (changed === record && record.draft !== text && text) preserve();
@@ -411,12 +416,23 @@ export function watchSubmittedPrompt(record, text, lease) {
     if (finished) return true;
     finished = true;
     unsubscribe();
-    if (lease.settled) return true;
-    if (disposition === 'handled') {
+    // A preflight rejection can hand the lease to a new request. Preserve
+    // the original record through switching and retire it only on acceptance.
+    if (lease.settled || disposition === 'handled') {
       if (saved) settlePendingRun(origin, id);
       return true;
     }
     const accepted = disposition === 'started' || disposition === 'queued';
+    if (accepted && id !== lease.promptId) {
+      const key = runScope(origin), rows = runRows(key);
+      const prior = runWriter(origin, id), next = runWriter(origin, lease.promptId);
+      const retained = rows.filter(row => row.writer !== prior);
+      let row = retained.find(entry => entry.writer === next);
+      if (!row) retained.push(row = { backend: origin.owner.backendInstance, writer: next, texts: [] });
+      if (text.trim()) row.texts.push(text);
+      if (lease.interrupted) row.interrupted = true;
+      return Boolean(next && writeRuns(key, retained));
+    }
     if (accepted || (record.draft !== text && text)) preserve();
     if (saved && (!accepted || lease.interrupted)) interruptPendingRun(origin, id);
     return saved || !accepted && record.draft === text;

@@ -10,6 +10,7 @@ import { createRuntimeDraftCoordinator, textDraftKey, onRuntimeTextChange, editR
 import { createTurnReceipt } from './turn-receipt.js';
 import { isMemoryOnlyDraft } from './draft.js';
 import { openModal } from './ui/modal.js';
+import { toast } from './ui/toast.js';
 import { onUiLanguageChange, uiText } from './ui-language.js';
 import { approvalResponseCommand } from './approval-model.js';
 
@@ -157,7 +158,9 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
         lease.promptId = command.id;
         if (!local) {
           lease.receipt = createTurnReceipt(command, lease.current);
-          finishReview = watchSubmittedPrompt(r, draft, lease);
+          finishReview = watchSubmittedPrompt(r, draft, lease, () => {
+            toast(uiText('未能保存发送原文，刷新前请核对会话。', 'Could not save the original input. Check the session before refreshing.'), 'warn', { important: true });
+          });
         }
         const result = await action({ action: 'command', owner, command }, null, lease);
         const disposition = result?.ok ? (local ? 'handled' : await lease.receipt.result) : 'unknown';

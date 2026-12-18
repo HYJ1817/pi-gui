@@ -593,11 +593,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const run = reviewRun(record);
     const sending = views.get(record.item.conversationId)?.submission;
     if (event.type === 'execution_submission' && event.command === 'prompt') {
-      reviewRuns.set(record, { owner: record.owner, id: event.id, started: false });
+      // Only a server-admitted retry links a failed request to its successor.
+      // Keep the old recovery copy until that exact chain succeeds.
+      const previous = event.fallbackOf && event.fallbackOf === run?.id
+        ? [...(run.previous || []), run.id] : [];
+      reviewRuns.set(record, { owner: record.owner, id: event.id, started: false, previous });
     } else if (event.type === 'agent_start' && event.generationRequestId) {
       const id = event.generationRequestId;
       if (run?.id && !run.started && run.id !== id) return;
-      reviewRuns.set(record, { owner: record.owner, id, started: true });
+      reviewRuns.set(record, { owner: record.owner, id, started: true, previous: run?.id === id ? run.previous : [] });
       markPendingRun(record, '', id);
     } else if (event.type === 'extension_ui_request' && typeof event.id === 'string' && event.id
       && ['select', 'confirm', 'input', 'editor'].includes(event.method)) {
@@ -615,9 +619,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (abnormal) interruptPendingRun(record, id);
       else {
         settlePendingRun(record, id);
-        if (event.generationResult?.requestId === id) settlePendingRun(record, id, { approval: true });
+        if (event.generationResult?.requestId === id) {
+          settlePendingRun(record, id, { approval: true });
+          if (run?.id === id) for (const previous of run.previous || []) settlePendingRun(record, previous);
+        }
       }
-      if (run?.id === id) reviewRuns.delete(record);
+      const retryable = abnormal && !event.aborted && event.generationResult?.hasVisibleOutput === false
+        && safeFallbackFailure(event.generationResult.failure).retryable;
+      if (run?.id === id && !retryable) reviewRuns.delete(record);
       settleRuntimeSubmission(record.item.conversationId, id, abnormal);
     }
   }
@@ -2020,7 +2029,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       // capture is handled synchronously by the adapter, outside Pi.
       if (!steer && command.message.trim() !== '/gui-capture disable') {
         lease.receipt = createTurnReceipt(command, ownsBackend);
-        finishReview = watchSubmittedPrompt(currentRecord, draft, lease);
+        finishReview = watchSubmittedPrompt(currentRecord, draft, lease, () => {
+          toast(uiText('未能保存发送原文，刷新前请核对会话。', 'Could not save the original input. Check the session before refreshing.'), 'warn', { important: true });
+        });
       }
       // The fallback coordinator has its own submission deadline and must
       // retain cancellation authority over the entire attempt.
@@ -2030,10 +2041,22 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       // A receipt from a retired writer cannot consume the durable draft or attachments.
       const latestOwner = store.get(target)?.owner;
       if (!ownsBackend() || !same(owner, latestOwner) || !same(latestOwner, owner)) return;
-      fallback?.submissionResult?.(target, armedId, result?.ok === true);
-      armedId = undefined;
-      const disposition = result.ok && lease.receipt ? await lease.receipt.result : null;
+      let disposition = result.ok && lease.receipt ? await lease.receipt.result : null;
       if (!ownsBackend()) return;
+      if (armedId) {
+        const watchRetry = retry => {
+          if (!ownsBackend() || getRuntimeTransport().epoch !== transportAtStart.epoch) return null;
+          lease.promptId = retry.id;
+          lease.settled = lease.interrupted = false;
+          lease.receipt = createTurnReceipt(retry, ownsBackend);
+          return lease.receipt;
+        };
+        const following = fallback.submissionResult?.(target, armedId, result.ok && disposition !== 'unknown',
+          disposition === 'rejected' ? watchRetry : undefined);
+        armedId = undefined;
+        if (following) disposition = await following;
+        if (!ownsBackend()) return;
+      }
       if (disposition === 'unknown' || disposition === 'rejected' || !result.ok && result.network) {
         if (firstProjectSend && disposition === 'rejected') {
           const nativeKey = runtimeDraftKey(submittedLocator);
@@ -2084,7 +2107,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     } finally {
       try { if (armedId) fallback?.submissionResult?.(target, armedId, false); } catch { /* feedback only */ }
       if (view.submission === lease && view.notice === '发送未获确认，草稿已保留。') view.unconfirmedPromptId = lease.promptId;
-      finishReview?.();
+      if (finishReview?.() === false && view.submission === lease) {
+        view.notice = uiText('未能保存发送原文，刷新前请核对会话。', 'Could not save the original input. Check the session before refreshing.');
+      }
       if (steer && !accepted && ownsBackend() && view.dispatching && record.draft !== draft
         && draft && lease.promptId && !lease.settled && ['project', 'worktree'].includes(record.item.kind)) {
         if (markPendingRun(record, draft, lease.promptId)) interruptPendingRun(record, lease.promptId);

@@ -32,6 +32,8 @@ export function createRuntimeFallback({ store, subscribe, action, models, config
       slot.active = false;
       slot.runtime?.finish(phase);
       clearTimeout(slot.attempt?.timer);
+      slot.follow?.resolve(slot.attempt?.rejected ? 'rejected' : 'unknown');
+      slot.follow = null;
       slot.attempt = slot.modelResponse = slot.command = null;
       slot.controller.abort();
     }
@@ -128,16 +130,23 @@ export function createRuntimeFallback({ store, subscribe, action, models, config
     });
   }
 
-  function submissionResult(id, requestId, accepted) {
+  // Keep the original composer lease only while Pi has rejected every
+  // attempt. Once one is accepted, generation recovery owns later failures.
+  function submissionResult(id, requestId, dispatched, watchRetry) {
     const slot = slots.get(id), attempt = slot?.attempt;
     if (!attempt || attempt.id !== requestId || !owns(slot)) return;
-    if (!accepted) {
+    if (!dispatched) {
       finish(slot, 'stopped');
       return;
+    }
+    if (watchRetry) {
+      attempt.rejected = true;
+      slot.follow = { ...Promise.withResolvers(), watchRetry };
     }
     attempt.accepted = true;
     if (attempt.nativeReceipt) clearTimeout(attempt.timer);
     processAttempt(slot, attempt);
+    return slot.follow?.promise;
   }
 
   async function completeAttempt(slot, result) {
@@ -180,8 +189,25 @@ export function createRuntimeFallback({ store, subscribe, action, models, config
     }
     const previous = slot.attempt.id;
     const attempt = beginAttempt(slot);
-    const response = await bounded(slot, signal => action({ action: 'command', owner: { ...slot.owner },
-      command: { ...slot.command, id: attempt.id, __fallbackOwner: previous } }, { signal }), submissionTimeoutMs);
+    const command = { ...slot.command, id: attempt.id, __fallbackOwner: previous };
+    // Register before dispatch. A native reply or even settlement may
+    // arrive before the HTTP promise completes.
+    const follow = slot.follow;
+    const receipt = follow?.watchRetry(command);
+    if (follow && !receipt) return finish(slot, 'cancelled');
+    const response = await bounded(slot, signal => action({ action: 'command', owner: { ...slot.owner }, command },
+      { signal }), submissionTimeoutMs);
+    if (!owns(slot) || slot.attempt !== attempt) return;
+    if (response?.ok && follow) {
+      const disposition = await receipt.result;
+      if (!owns(slot) || slot.attempt !== attempt) return;
+      if (disposition === 'unknown') return finish(slot, 'stopped');
+      if (disposition === 'rejected') attempt.rejected = true;
+      else {
+        slot.follow = null;
+        follow.resolve(disposition);
+      }
+    }
     submissionResult(slot.conversationId, attempt.id, response?.ok === true);
   }
 
