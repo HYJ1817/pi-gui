@@ -376,17 +376,22 @@ export function createFilesTree(sidebar, { transport, getIdentity, isCurrent, st
   // its error and owner-change paths can tear down a perfectly valid editor.
   function recheck(stillVisible, { refreshSearch = true } = {}) {
     if (!alive) return;
-    if (recheckFlight) {
-      if (refreshSearch) recheckFlight.intent.refreshSearch = true;
-      return;
-    }
+    // Periodic probes never queue behind a slow read. An explicit change
+    // after dispatch must observe a new snapshot, even if this read fails.
+    if (recheckFlight && !refreshSearch) return;
     // Coalesce events while a drawer or folder is busy. Visibility and the
     // operation's own completion wake the same epoch.
     if (!waitingRecheck) {
       const { cwd, conversationId } = getIdentity();
       waitingRecheck = { run: epoch, cwd, conversationId, workspace, stillVisible, refreshSearch };
     } else if (refreshSearch) waitingRecheck.refreshSearch = true;
-    resumeRecheck();
+    if (!recheckFlight && !waitingRecheck.scheduled) {
+      waitingRecheck.scheduled = true;
+      queueMicrotask(() => {
+        if (waitingRecheck) waitingRecheck.scheduled = false;
+        resumeRecheck();
+      });
+    }
   }
   function resumeRecheck() {
     if (!waitingRecheck || recheckFlight) return;
@@ -448,7 +453,12 @@ export function createFilesTree(sidebar, { transport, getIdentity, isCurrent, st
         await runSearch({ parentSignal: controller.signal, visible: valid });
       }
     } catch { /* Retain the last good snapshot on transient failures. */ }
-    finally { if (recheckFlight === flight) recheckFlight = null; }
+    finally {
+      if (recheckFlight === flight) {
+        recheckFlight = null;
+        resumeRecheck();
+      }
+    }
   }
   function loadRoot() {
     cancelRecheck();
