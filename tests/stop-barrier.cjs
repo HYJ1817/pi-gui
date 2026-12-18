@@ -779,6 +779,49 @@ async function main() {
         assert.equal(sentOf('prompt').length, 2);
       });
 
+      await check('Classic 改稿刷新前已留存待确认原文，接纳只移除本次副本', async () => {
+        ready(false); reply = { ok: true };
+        frontend.S.state = { sessionId: 'reload' };
+        const key = frontend.draftSync();
+        const type = value => {
+          frontend.el.input.value = value;
+          frontend.el.input.dispatchEvent(new w.Event('input'));
+        };
+        const submitAndEdit = async (text, next, accepted) => {
+          type(text);
+          const count = sentOf('prompt').length;
+          const pending = frontend.submit();
+          await waitFor('Classic dispatch', () => sentOf('prompt').length === count + 1);
+          type(next);
+          w.dispatchEvent(new w.Event('beforeunload'));
+          const copy = w.sessionStorage.getItem(key + ':unconfirmed');
+          frontend.onResponse({ type: 'response', command: 'prompt', bridgeRun: 1,
+            id: sentOf('prompt')[count].body.id, success: accepted,
+            data: accepted ? { disposition: 'started' } : undefined });
+          await pending;
+          assert.equal(frontend.readDraftText(key), next);
+          assert.ok(copy?.includes(text), 'the former input must survive a reload before the receipt');
+        };
+        await submitAndEdit('first pending', 'second pending', false);
+        await submitAndEdit('second pending', 'latest edit', true);
+        assert.equal(w.sessionStorage.getItem(key + ':unconfirmed'), 'first pending');
+        assert.equal(w.document.querySelector('#classicDraftNotice textarea[readonly]').value, 'first pending');
+        assert.equal(frontend.el.input.value, 'latest edit');
+        assert.equal(sentOf('prompt').length, 2);
+
+        const third = frontend.submit();
+        await waitFor('peer dispatch', () => sentOf('prompt').length === 3);
+        frontend.writeDraftText(key, 'saved by peer');
+        w.dispatchEvent(new w.StorageEvent('storage', { key, storageArea: w.localStorage }));
+        assert.ok(w.sessionStorage.getItem(key + ':unconfirmed').includes('latest edit'));
+        w.document.querySelector('#classicDraftNotice button').click();
+        frontend.onResponse({ type: 'response', command: 'prompt', bridgeRun: 1,
+          id: sentOf('prompt')[2].body.id, success: true, data: { disposition: 'started' } });
+        await third;
+        assert.equal(frontend.readDraftText(key), 'saved by peer');
+        assert.equal(w.sessionStorage.getItem(key + ':unconfirmed'), null);
+      });
+
       await check('Classic 未获回执时切换，原会话附件可以恢复且不转给新会话', async () => {
         ready(false); reply = { ok: true };
         frontend.S.state = { sessionId: 'classic-original' };

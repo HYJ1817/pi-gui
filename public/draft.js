@@ -173,17 +173,48 @@ function reviewText(key) {
   if (displaced.has(key)) return displaced.get(key);
   try { return sessionStorage.getItem(key + ':unconfirmed') || ''; } catch { return ''; }
 }
-export function rememberUnconfirmedText(key, text) {
-  if (!key || !text?.trim()) return;
-  const previous = reviewText(key);
-  const value = previous && previous !== text ? previous + '\n\n' + text : text;
-  if (value.length > DRAFT_WINDOW_MAX_CHARS) return false;
-  displaced.set(key, value);
+function saveReview(key, value) {
+  if (value) displaced.set(key, value);
+  else displaced.delete(key);
   try {
-    if (value.length <= DRAFT_MAX_CHARS) sessionStorage.setItem(key + ':unconfirmed', value);
-  } catch { /* still available in this window */ }
+    if (!value) sessionStorage.removeItem(key + ':unconfirmed');
+    else if (value.length <= DRAFT_MAX_CHARS) sessionStorage.setItem(key + ':unconfirmed', value);
+  } catch { displaced.set(key, value); }
   refreshClassicDraftNotice();
-  return true;
+}
+
+// A reload can end the page before either the HTTP reply or Pi's receipt.
+// Preserve the displaced text before the editor's next save overwrites it.
+export function watchClassicDraft(key, text, onOverflow) {
+  if (!text.trim()) return () => {};
+  let saved = false, finished = false, previous, snapshot;
+  const preserve = () => {
+    if (saved) return;
+    saved = true;
+    previous = reviewText(key);
+    if (previous === text) return;
+    const combined = previous ? previous + '\n\n' + text : text;
+    if (combined.length > DRAFT_WINDOW_MAX_CHARS) return onOverflow();
+    snapshot = combined;
+    saveReview(key, snapshot);
+  };
+  const onEdit = () => {
+    if (liveKey() === key && el.input.value !== text) preserve();
+  };
+  const onStorage = event => {
+    if (event.key === key && readDraftText(key) !== text) preserve();
+  };
+  el.input.addEventListener('input', onEdit);
+  window.addEventListener('storage', onStorage);
+  return (accepted, changed) => {
+    if (finished) return;
+    finished = true;
+    el.input.removeEventListener('input', onEdit);
+    window.removeEventListener('storage', onStorage);
+    if (!accepted && changed) preserve();
+    // An explicit dismissal or a newer record wins over a late receipt.
+    if (accepted && snapshot && reviewText(key) === snapshot) saveReview(key, previous);
+  };
 }
 
 function refreshClassicDraftNotice() {
@@ -218,9 +249,7 @@ function refreshClassicDraftNotice() {
   done.textContent = uiText('已核对，清除记录', 'Checked, clear record');
   done.onclick = () => {
     if (reviewText(key) !== original) return;
-    try { sessionStorage.removeItem(key + ':unconfirmed'); } catch { /* memory only */ }
-    displaced.delete(key);
-    refreshClassicDraftNotice();
+    saveReview(key, '');
   };
   details.open = Boolean(notice.querySelector('details[open]'));
   details.append(summary, field, done);

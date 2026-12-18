@@ -24,7 +24,7 @@ import { attachmentImages, buildMessage, renderAttachments, retainSubmittedUploa
 import { attachmentSendBlocked } from './attachment-types.js';
 import { clearChanges } from './changes.js';
 import { showChat, workspaceView } from './ui/workspace-surface.js';
-import { clearDraft, draftSync, draftKey, draftEditRevision, flushPendingDraft, rememberUnconfirmedText } from './draft.js';
+import { clearDraft, draftSync, draftKey, draftEditRevision, flushPendingDraft, watchClassicDraft } from './draft.js';
 import { createTurnReceipt } from './turn-receipt.js';
 import { runtimePromptId } from './runtime-draft.js';
 import { closePop, currentAnchor } from './ui/popover.js';
@@ -757,7 +757,6 @@ export async function submit() {
   const current = () => scope() === initial && !S.switching && S.bridgeState === 'ready'
     && S.transportOnline !== false && !S.transportRecovering;
   const revision = draftEditRevision();
-  let dispatched = false, confirmed = false;
   if (!text && !atts.length) return;
   if (atts.some(a => a.loading)) return toast('附件正在上传或解析，请稍后发送。', 'info');
   if (atts.some(attachmentSendBlocked)) return toast('有附件未能上传，请移除后重新添加。', 'error');
@@ -781,8 +780,9 @@ export async function submit() {
     titleNotified = true;
     document.dispatchEvent(new window.CustomEvent('pi-gui:classic-prompt-sent', { detail: { text } }));
   };
+  const finishDraft = watchClassicDraft(key, original, () => toast('原消息超过暂存上限，请核对会话。', 'error'));
   const cleanup = () => {
-    confirmed = true;
+    finishDraft(true);
     if (!current()) return;
     const unchanged = revision === draftEditRevision() && el.input.value === original;
     if (unchanged) el.input.value = '';
@@ -790,11 +790,7 @@ export async function submit() {
     renderAttachments();autoGrow();
     if (unchanged) clearDraft(original);
   };
-  const retain = () => {
-    if ((revision !== draftEditRevision() || scope() === initial && el.input.value !== original) && original && !rememberUnconfirmedText(key, original)) {
-      toast('原消息超过暂存上限，请核对会话。', 'error');
-    }
-  };
+  const retain = () => finishDraft(false, revision !== draftEditRevision() || scope() === initial && el.input.value !== original);
   flushPendingDraft();
   retainSubmittedUploads(atts);
   try {
@@ -806,7 +802,6 @@ export async function submit() {
     const local = !steer && message.trim() === '/gui-capture disable';
     const receipt = local ? null : createTurnReceipt(command, current);
     classicReceipt = receipt;
-    dispatched = true;
     const result = await sendCommand(command, { signal: AbortSignal.timeout(30000) });
     if (!result?.ok || !current()) return;
     const disposition = receipt ? await receipt.result : 'handled';
@@ -829,7 +824,8 @@ export async function submit() {
      * 只在新会话（titleSource=default）上有可见效果，普通后续消息不改标题。 */
     if (!steer && disposition !== 'handled') notifyPrompt();
   } finally {
-    if (dispatched && !confirmed) retain();
+    // An active fallback owns both callbacks until its own terminal boundary.
+    if (!S.fallbackActive) retain();
     classicReceipt?.cancel();
     classicReceipt = null;
     S.submitting = false;
