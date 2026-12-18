@@ -134,7 +134,26 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   }
   function guardDraft(record) {
     if (unavailableDrafts.has(record)) throw fail('draft_unavailable');
-    if (storedDraftKinds.has(record) && provisional.has(record.conversationId)) guardDraftIndex();
+    if (!storedDraftKinds.has(record) || !provisional.has(record.conversationId)) return;
+    const proof = draftIndex?.get(record.conversationId);
+    if (records.get(record.conversationId) !== record || proof?.requestId !== record.requestId
+      || proof?.kind !== storedDraftKinds.get(record)) throw fail('draft_unavailable');
+    guardDraftIndex();
+  }
+  function guardLaunch(live) {
+    try { guardDraft(live.record); }
+    catch (error) {
+      // Invalidate synchronously, including during ready callbacks. Retirement
+      // waits for a pending factory and keeps the lease until cleanup is proven.
+      void retire(live).catch(() => {});
+      throw error;
+    }
+    if (!belongs(live)) throw fail('stale_runtime');
+  }
+  async function startAdapter(live) {
+    guardLaunch(live);
+    await live.adapter.start();
+    guardLaunch(live);
   }
   function loadBranchPending(record) {
     const stat = fs.lstatSync(branchPendingFile(record.conversationId), { throwIfNoEntry: false });
@@ -534,6 +553,9 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   }
   function emit(live, event) {
     if (!belongs(live) || live.branching || !event || typeof event.type !== 'string') return;
+    if (event.type === 'bridge_status' && event.state === 'ready') {
+      try { guardLaunch(live); } catch { return; }
+    }
     if (event.type === 'runtime_pull_request_observed') {
       const pr = githubPullRequest(event.url);
       const scope = owner(live), workspace = live.record.workspace, gitCommon = live.gitCommon;
@@ -841,7 +863,9 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   async function launchRecord(record, options = {}) {
     guardDraft(record);
     guardStore(); const blocked = beforeStart(record.workspace); if (blocked) throw fail(blocked);
-    if (!options.workspaceChecked) await validateWorkspace(record.workspace, record.sessionId); guardStore();
+    if (!options.workspaceChecked) await validateWorkspace(record.workspace, record.sessionId);
+    guardStore();
+    guardDraft(record);
     const afterValidation = beforeStart(record.workspace); if (afterValidation) throw fail(afterValidation);
     if (conflictingNativeSession(record.sessionId, record.conversationId)) throw fail('session_in_use');
     const key = rootKey(fs.realpathSync(record.workspace.root));
@@ -874,9 +898,11 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         };
       }));
       if (!current()) throw fail('stale_runtime');
+      guardDraft(record);
       // Startup/hello waits may outlive workspace, native-session or maintenance authority.
       await validateWorkspace(record.workspace, record.sessionId);
       guardStore();
+      guardDraft(record);
       const blocked = beforeStart(record.workspace); if (blocked) throw fail(blocked);
       if (typeof sharedCurrent !== 'function' || !sharedCurrent()) throw fail('tool_guard_unavailable');
       sharedProof = sharedCurrent;
@@ -924,7 +950,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         try { await Promise.race([proveShared(() => belongs(live)), cancelled.promise]); }
         finally { delete live.cancelSharedProof; }
       }
-      if (!belongs(live)) throw fail('stale_runtime');
+      guardLaunch(live);
       // The task store, not this v1 record, owns child policy. Consult it on
       // every launch (including ordinary resume), never just the initial call.
       let executionProfile = resolveExecutionProfile ? await resolveExecutionProfile({
@@ -933,6 +959,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       }) : null;
       if (isSubagentRequestId(record.requestId)) executionProfile = validateSubagentExecutionProfile(executionProfile, record.requestId);
       if (draining || !belongs(live)) throw fail('stale_runtime');
+      guardLaunch(live);
       if (record.sessionIdentity) verifyStoredSession(record, record.sessionLocator);
       live.adapter = await factory({ cwd: record.workspace.cwd, workspace: { ...record.workspace }, owner: owner(live),
         sessionId: record.sessionId, sessionLocator: record.sessionLocator, sessionIdentity: record.sessionIdentity,
@@ -941,6 +968,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         executionProfile: executionProfile || null, isCurrent: () => belongs(live) && !live.branching,
         isBranchCurrent: () => belongs(live) && Boolean(live.branching), getOwner: () => owner(live) }, event => emit(live, event));
       if (draining) throw fail('stale_runtime');
+      guardLaunch(live);
     });
     changed(live);
     try {
@@ -959,12 +987,11 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
        * 启动过程通过事件推进 —— 否则同项目 B 的共享启动准入只能排在 A
        * 完整启动之后，多个会话的启动被无谓地串行化。 */
       if (options.awaitStart) {
-        await live.adapter.start();
-        if (!belongs(live)) throw fail('stale_runtime');
+        await startAdapter(live);
       } else {
         /* 异步 start 的拒绝仍然必须有人观察：它只属于这个 live，退掉它自己，
          * 不能变成未处理的 rejection 把整个后端带走。 */
-        void Promise.resolve().then(() => live.adapter.start()).catch(e => {
+        void Promise.resolve().then(() => startAdapter(live)).catch(e => {
           if (!belongs(live)) return;
           live.lifecycle = 'error'; live.error = 'runtime_start_failed';
           safeLog('runtime.start_failed', { phase: 'start', code: e && e.code ? e.code : 'runtime_start_failed' });
@@ -996,8 +1023,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
      * 回收这一个 live，并回滚它新建的持久记录。 */
     return reserved.then(async ({ live, conversationId, owner: reservedOwner, item }) => {
       try {
-        await live.adapter.start();
-        if (!belongs(live)) throw fail('stale_runtime');
+        await startAdapter(live);
         return { ok: true, conversationId, owner: reservedOwner, item };
       } catch (e) {
         live.lifecycle = 'error'; live.error = 'runtime_start_failed';
@@ -1101,8 +1127,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         if (!belongs(live)) throw fail('stale_runtime');
         const blocked = beforeStart(live.record.workspace); if (blocked) throw fail(blocked);
         if (!live.launchCurrent()) throw fail('tool_guard_unavailable');
-        await live.adapter.start();
-        if (!belongs(live)) throw fail('stale_runtime');
+        await startAdapter(live);
         return live.adapter;
       } catch (error) {
         safeLog('runtime.start_failed', { phase: 'reserved_launch', code: error?.code || 'runtime_start_failed' });
@@ -1112,7 +1137,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     }
     const promise = reserved.then(async ({ live, existing }) => {
       if (!existing) await live.started;
-      if (!belongs(live)) throw fail('stale_runtime');
+      guardLaunch(live);
       return reservationHandle(live.record);
     }).finally(() => { if (reservedLaunches.get(conversationId)?.promise === promise) reservedLaunches.delete(conversationId); });
     reservedLaunches.set(conversationId, { requestId, promise });
@@ -1125,15 +1150,14 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   async function reserveProjectLaunch(record, { workspaceChecked = false, fresh = false } = {}) {
     const { live } = await launchRecord(record, { workspaceChecked, deferFactory: true });
     const prepared = live.adapterReady.then(() => {
-      if (!belongs(live)) throw fail('stale_runtime');
+      guardLaunch(live);
       if (!live.launchCurrent()) throw fail('tool_guard_unavailable');
       const blocked = beforeStart(record.workspace); if (blocked) throw fail(blocked);
     });
     // Overlapping peers need the adapter to have begun startup before they can
     // ask for its native tool proof. Unrelated peers never wait on this.
     live.started = prepared.then(async () => {
-      await live.adapter.start();
-      if (!belongs(live)) throw fail('stale_runtime');
+      await startAdapter(live);
       return live.adapter;
     }).catch(async error => {
       if (belongs(live)) {
@@ -1151,8 +1175,11 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (!result.prepared) return result;
     const { live, fresh } = result;
     try {
-      await result.prepared;
-      if (!belongs(live)) throw fail('stale_runtime');
+      // Only indexed drafts depend on a revocable sidecar throughout start.
+      // This wait is outside serialization, so other projects can progress.
+      if (storedDraftKinds.has(live.record) && provisional.has(live.record.conversationId)) await live.started;
+      else await result.prepared;
+      guardLaunch(live);
       return projectResult(live.record);
     } catch (error) {
       safeLog('runtime.start_failed', { phase: 'factory', code: error?.code || 'runtime_start_failed' });
@@ -1186,8 +1213,10 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         && r.workspace.workspaceEpoch === workspace.workspaceEpoch);
       const reusable = () => peers.find(r => reusableDrafts.has(r) && provisional.has(r.conversationId));
       let record = peers.find(r => sessionId ? r.sessionId === sessionId : requestId && r.requestId === requestId);
-      if (freshDraft || reuseDraft) guardDraftIndex();
       if (!record && reuseDraft) record = reusable();
+      const existing = record && lives.get(record.conversationId);
+      if (existing && !existing.retired) guardLaunch(existing);
+      if (freshDraft || reuseDraft) guardDraftIndex();
       if (record && !sessionId) {
         guardDraft(record);
         if (freshDraft && storedDraftKinds.get(record) !== 'independent'
@@ -1265,7 +1294,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         if (live.branching) throw fail('runtime_busy');
         if (!project || isSubagentRequestId(record.requestId) || live.retired || !['starting', 'ready'].includes(live.lifecycle)) throw fail('workspace_in_use');
         await validateWorkspace(record.workspace);
-        if (!belongs(live)) throw fail('stale_runtime');
+        guardLaunch(live);
         return projectResult(record);
       }
       return admission({ id: record.workspace.workspaceId, epoch: record.workspace.workspaceEpoch }, admitted => {
