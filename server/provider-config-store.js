@@ -4,7 +4,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isModelId, isOpaqueId, isProviderId } from '../public/provider-management/contract.js';
 import { defaultMetadata, safeReceipt, validateMetadata, RECEIPT_LIMIT } from '../lib/provider-management-metadata.mjs';
-import { createWindowsStorageAcl, runWindowsStorageScript, WINDOWS_STORAGE_ACL_POLICY } from './provider-storage-acl.js';
+import { createWindowsStorageAcl, runWindowsStorageScript, WINDOWS_STORAGE_ACL_POLICY, confirmWindowsAncestors } from './provider-storage-acl.js';
 
 const LIMIT = 16 * 1024 * 1024;
 const OPERATIONS_LIMIT = 128 * 1024;
@@ -585,12 +585,19 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       // alone cannot grant access. Require two independent, identical ACL
       // proofs and keep the pinned ancestry and all private stamps intact.
       if (!targets || !/^[A-Za-z0-9+/]{43}=$/.test(acl)) return false;
-      const stable = () => witnesses.every(([p, before]) => {
+      const witness = () => JSON.stringify(witnesses.map(([p, before]) => {
         const now = stat(p);
-        return identity(now) === identity(before) && now.mode === before.mode && now.size === before.size
-          && (stamp(now) === stamp(before) || now.mtimeNs !== before.mtimeNs && now.mtimeNs === now.ctimeNs);
-      });
-      return stable() && await windowsAcl(targets, true) === acl && unchanged() && stable();
+        if (identity(now) !== identity(before) || now.mode !== before.mode || now.size !== before.size
+          || stamp(now) !== stamp(before) && (now.mtimeNs === before.mtimeNs || now.mtimeNs !== now.ctimeNs)) fail('config_conflict');
+        return stamp(now);
+      }));
+      const before = witness();
+      if (await windowsAcl(targets, true) !== acl || !unchanged()) return false;
+      if (witness() === before) return true;
+      // Churn can mask an ACL edit even when both directory clocks agree.
+      // Never authorize a changed witness from a completed process's digest.
+      const confirmed = await confirmWindowsAncestors(ancestors, acl, witness);
+      return Boolean(confirmed && unchanged() && witness() === confirmed);
     } catch { return false; }
   }
   async function authorizeCredentialStorage({ authPath }) {

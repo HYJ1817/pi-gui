@@ -558,6 +558,35 @@ test('Windows qualification survives sibling churn but rejects a changed ancesto
   assert.equal(fs.readFileSync(authPath, 'utf8'), '{}\n');
 });
 
+test('Windows must reject an ancestor ACL changed after the second read even with sibling churn',
+  { skip: process.platform !== 'win32' || nativeStorageSkip }, async t => {
+  const { runWindowsStorageScript } = await import('../server/provider-storage-acl.js');
+  let probe = false, reads = 0, changed = false;
+  const f = await fixture(t, { nativeStorage: true, runStorageScript: async (...args) => {
+    const result = await runWindowsStorageScript(...args);
+    if (probe && result.ok) {
+      if (++reads === 2) {
+        execFileSync('icacls.exe', [root, '/grant', '*S-1-1-0:(DC)'], { windowsHide: true });
+        changed = true;
+      }
+      fs.mkdirSync(sibling);
+      fs.rmdirSync(sibling);
+    }
+    return result;
+  } });
+  const root = path.dirname(path.dirname(f.modelsJson));
+  const sibling = path.join(root, 'unrelated');
+  const authPath = path.join(path.dirname(f.modelsJson), 'auth.json');
+  assert.equal(await f.store.prepareCredentialStorage({ authPath }), true);
+  probe = true;
+  const authorized = await f.store.authorizeCredentialStorage({ authPath });
+  probe = false;
+  assert.ok(changed);
+  assert.equal(await f.store.qualifyCredentialStorage({ authPath }), false);
+  assert.equal(authorized, false, 'stale second descriptor cannot authorize a write');
+  assert.equal(fs.readFileSync(authPath, 'utf8'), '{}\n');
+});
+
 test('prepareCredentialStorage creates a protected single-user native credential file',
   { skip: process.platform !== 'win32' || nativeStorageSkip }, async t => {
   const f = await fixture(t, { nativeStorage: true });
