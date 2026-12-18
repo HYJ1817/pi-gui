@@ -180,6 +180,11 @@ const { JSDOM } = require('jsdom');
     markPendingRun(old, 'first input') && markPendingRun(old, 'queued one') && markPendingRun(old, 'queued two'));
   ok('D4-1: same backend and different workspaces never see a recovery card',
     !interruptedRuns(old, 'backend-1') && !interruptedRuns(peer, 'backend-2'));
+  for (const stopped of [dormant, { ...old, item: { ...old.item, lifecycle: 'error' } },
+    { ...old, owner: { ...old.owner, runtimeGeneration: 'next' } },
+    { ...old, owner: { ...old.owner, runtimeId: 'replacement' } }]) {
+    assert.deepEqual(interruptedRuns(stopped, 'backend-1')?.texts, ['first input', 'queued one', 'queued two']);
+  }
   const recovered = interruptedRuns(dormant, 'backend-2');
   assert.deepEqual(recovered.texts, ['first input', 'queued one', 'queued two']);
   ok('D4-1: an expired backend only offers text; no new composer draft or executable receipt',

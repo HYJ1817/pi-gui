@@ -162,6 +162,26 @@ let currentKey = null;
 let timer = null;
 let installed = false;
 
+// Keep a displaced, unconfirmed input separate from the editable draft.
+// Session storage is scoped to this window and survives a renderer reload.
+const displaced = new Map();
+function reviewText(key) {
+  if (displaced.has(key)) return displaced.get(key);
+  try { return sessionStorage.getItem(key + ':unconfirmed') || ''; } catch { return ''; }
+}
+export function rememberUnconfirmedText(key, text) {
+  if (!key || !text?.trim()) return;
+  const previous = reviewText(key);
+  const value = previous && previous !== text ? previous + '\n\n' + text : text;
+  if (value.length > DRAFT_WINDOW_MAX_CHARS) return false;
+  displaced.set(key, value);
+  try {
+    if (value.length <= DRAFT_MAX_CHARS) sessionStorage.setItem(key + ':unconfirmed', value);
+  } catch { /* still available in this window */ }
+  refreshClassicDraftNotice();
+  return true;
+}
+
 function refreshClassicDraftNotice() {
   const notice = $('classicDraftNotice');
   if (!notice || !el.input) return;
@@ -174,8 +194,33 @@ function refreshClassicDraftNotice() {
   } else if (isMemoryOnlyDraft(currentKey, text)) {
     message = uiText('草稿仅在本次窗口保留，刷新前请复制完整文本。', 'This draft is kept only in this window. Copy the full text before refreshing.');
   }
-  if (notice.textContent !== message) notice.textContent = message;
-  notice.hidden = !message;
+  const key = currentKey || liveKey(), original = reviewText(key);
+  notice.hidden = !message && !original;
+  if (!original) {
+    if (notice.textContent !== message) notice.textContent = message;
+    return;
+  }
+  const details = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = uiText('查看未确认发送的原文', 'Review unconfirmed input');
+  const field = document.createElement('textarea');
+  field.readOnly = true;
+  field.className = 'ds-input';
+  field.setAttribute('aria-label', summary.textContent);
+  field.value = original;
+  const done = document.createElement('button');
+  done.type = 'button';
+  done.className = 'btn ghost tiny';
+  done.textContent = uiText('已核对，清除记录', 'Checked, clear record');
+  done.onclick = () => {
+    if (reviewText(key) !== original) return;
+    try { sessionStorage.removeItem(key + ':unconfirmed'); } catch { /* memory only */ }
+    displaced.delete(key);
+    refreshClassicDraftNotice();
+  };
+  details.open = Boolean(notice.querySelector('details[open]'));
+  details.append(summary, field, done);
+  notice.replaceChildren(message, details);
 }
 onUiLanguageChange(refreshClassicDraftNotice);
 
@@ -192,7 +237,7 @@ export function flushDraft() {
   }
   if (currentKey === null) currentKey = liveKey();
   const text = el.input ? el.input.value : '';
-  writeDraftText(currentKey, text);
+  if (text !== lastSavedText) writeDraftText(currentKey, text);
   lastSavedText = text;
   refreshClassicDraftNotice();
   return currentKey;
@@ -248,13 +293,13 @@ export function draftSync() {
 }
 
 /** 发送成功后调用：清掉当前身份的草稿（内存与磁盘）。 */
-export function clearDraft() {
+export function clearDraft(expected) {
   if (timer) {
     clearTimeout(timer);
     timer = null;
   }
   if (currentKey === null) currentKey = liveKey();
-  removeDraft(currentKey);
+  if (expected === undefined || readDraftText(currentKey) === expected) removeDraft(currentKey);
   lastSavedText = el.input ? el.input.value : '';
   refreshClassicDraftNotice();
 }

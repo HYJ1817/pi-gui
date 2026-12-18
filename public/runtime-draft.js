@@ -83,6 +83,7 @@ function isValidIdentity(str) {
  */
 export function extractStableLocator(item, owner) {
   if (!item && !owner) return null;
+  if (item?.conversationId && owner?.conversationId && item.conversationId !== owner.conversationId) return null;
   const conversationId = item?.conversationId || owner?.conversationId;
   const itemWs = item?.workspace;
   if (itemWs && owner) {
@@ -398,11 +399,32 @@ export function settlePendingRun(record, requestId = null, { approval = false } 
   if (rows.some(row => row.writer === writer)) writeRuns(key, rows.filter(row => row.writer !== writer));
 }
 
+export function interruptPendingRun(record, requestId) {
+  const key = runScope(record), rows = runRows(key);
+  const writers = [runWriter(record, requestId, false), runWriter(record, requestId, true)];
+  let changed = false;
+  for (const row of rows) {
+    if (writers.includes(row.writer) && !row.interrupted) row.interrupted = changed = true;
+  }
+  if (changed) writeRuns(key, rows);
+}
+
 export function interruptedRuns(record, backend) {
   if (!backend) return null;
-  const key = runScope(record);
-  const rows = runRows(key).filter(row => row.backend !== backend);
-  return rows.length ? { key, rows, texts: rows.flatMap(row => row.texts) } : null;
+  const key = runScope(record), owner = record?.owner;
+  const rows = runRows(key).filter(row => {
+    if (row.backend !== backend || row.interrupted || !owner || record.item.lifecycle === 'error') return true;
+    let writer;
+    try { writer = JSON.parse(row.writer); } catch { return true; }
+    if (!Array.isArray(writer) || writer[0] !== owner.backendInstance
+      || writer[1] !== owner.runtimeId || writer[2] !== owner.runtimeGeneration) return true;
+    if (writer[3] && record.activePromptId) return writer[3] !== record.activePromptId;
+    // A terminal without attribution cannot safely retire any particular
+    // request. Surface the uncertainty once the writer is no longer active.
+    return record.item.activity === 'idle' && record.settled === true && !record.activePromptId;
+  });
+  return rows.length ? { key, rows, texts: rows.flatMap(row => row.texts),
+    restarted: rows.some(row => row.backend !== backend) } : null;
 }
 
 export function dismissInterruptedRuns({ key, rows }) {

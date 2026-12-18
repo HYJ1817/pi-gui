@@ -168,7 +168,12 @@ async function uiChecks(){
   w.matchMedia=()=>({matches:false,addEventListener(){}});w.ResizeObserver=class{observe(){}};w.HTMLElement.prototype.scrollIntoView=()=>{};
   w.EventSource=class{constructor(){eventSource=this;emit=e=>this.onmessage?.({data:JSON.stringify(e)});}close(){}};
   let cfg={fallback:{enabled:true,chain:[B,C]}};
-  w.fetch=async(url,opts={})=>{if(url==='/api/provider-management')return{status:422,json:async()=>({ok:false,code:'unsupported'})};if(url==='/api/command')calls.push(JSON.parse(opts.body));
+  w.fetch=async(url,opts={})=>{if(url==='/api/provider-management')return{status:422,json:async()=>({ok:false,code:'unsupported'})};if(url==='/api/command'){
+      const command=JSON.parse(opts.body);
+      calls.push(command);
+      if (['steer','prompt'].includes(command.type)) queueMicrotask(()=>emit({type:'response',
+        command:command.type,bridgeRun:1,id:command.id,success:true,data:{disposition:command.type==='steer'?'queued':'started'}}));
+    }
     if(url==='/api/project-config'&&holdProjectConfig)return new Promise(resolve=>{releaseProjectConfig=()=>resolve({ok:true,json:async()=>({ok:true,hasProject:true,cwd:'fixture',config:cfg,defaults:{},thinkingLevels:[]})});});
     return {ok:true,json:async()=>url==='/api/project-config'?{ok:true,hasProject:true,cwd:'fixture',config:cfg,defaults:{},thinkingLevels:[]}:({ok:true,items:[],sessions:[]})};};
   w.eval(bundle(path.join(pub,'app.js')).code);await new Promise(r=>setTimeout(r,30));
@@ -227,7 +232,7 @@ async function uiChecks(){
   await check('restart immediately invalidates fallback',async()=>{await begin();await w.restartBackend();assert.equal(w.S.fallbackActive,false);});
   await check('changed session readback cannot replay',async()=>{const cmd=await begin();await failed(cmd.id);w.applyState({model:B,sessionId:'other'});await confirm(B);assert.equal(calls.filter(c=>c.type==='prompt').length,1);});
   await check('steer and slash command retain normal send semantics',async()=>{reset();w.S.streaming=true;await w.submit();assert.equal(calls.at(-1).type,'steer');assert.equal(w.S.fallbackActive,false);reset();w.el.input.value='/skill';await w.submit();assert.equal(w.S.fallbackActive,false);});
-  await check('disabled config retains legacy immediate cleanup',async()=>{reset();cfg={fallback:{enabled:false,chain:[B]}};await w.submit();assert.equal(w.el.input.value,'');assert.equal(w.S.fallbackActive,false);});
+  await check('disabled fallback clears the draft after native acceptance',async()=>{reset();cfg={fallback:{enabled:false,chain:[B]}};await w.submit();assert.equal(w.el.input.value,'');assert.equal(w.S.fallbackActive,false);});
   await check('project settings exposes ordered fallback editor',async()=>{reset();await w.openProjectSettings();assert.ok(w.document.querySelector('.fallback-settings'));assert.ok(w.document.querySelector('[data-fallback-add]'));});
   await check('settings option retains identity across live catalog reorder',()=>{reset();const ed=w.createFallbackSettings({chain:[]},()=>A);w.el.modalCard.appendChild(ed.element);assert.ok(ed.element.querySelector('.fallback-model-picker button'));assert.equal(ed.element.querySelector('select'),null);w.S.models=[A,C,B];ed.element.querySelector('[data-fallback-add]').click();assert.equal(ed.value().chain[0].providerId,'b');});
   await check('attachments survive retries and original images clean only after actual success',async()=>{reset();const att={kind:'image',name:'original.png',dataUrl:'data:image/png;base64,'+TINY_PNG_BASE64,data:TINY_PNG_BASE64,mimeType:'image/png'};w.S.attachments=[att];w.onModels({models:[A,{...B,input:['text']},C]});await w.submit();const cmd=calls.find(c=>c.type==='prompt');assert.equal(w.S.attachments.length,1);await failed(cmd.id);assert.equal(calls.filter(c=>c.type==='set_model').at(-1).provider,'c');await confirm(C);const replay=calls.filter(c=>c.type==='prompt').at(-1);assert.deepEqual(replay.images,cmd.images);assert.equal(w.S.attachments.length,1);emit({type:'agent_settled',bridgeRun:1,generationResult:{requestId:replay.id,outcome:'success',hasVisibleOutput:true}});await tick();assert.equal(w.S.attachments.length,0);emit({type:'agent_settled',bridgeRun:1,generationResult:{requestId:replay.id,outcome:'success',hasVisibleOutput:true}});await tick();assert.equal(calls.filter(c=>c.type==='prompt').length,2);});

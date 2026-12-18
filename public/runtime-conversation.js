@@ -112,10 +112,11 @@ import {
   clearRuntimeDraft,
   createRuntimeDraftCoordinator, textDraftKey, onRuntimeTextChange, editRuntimeText, writeRuntimeText,
   captureRuntimeTextDraft, textDraftPromoted,
-  runtimePromptId, markPendingRun, settlePendingRun, interruptedRuns, dismissInterruptedRuns,
+  runtimePromptId, markPendingRun, settlePendingRun, interruptPendingRun, interruptedRuns, dismissInterruptedRuns,
   DRAFT_MAX_CHARS,
 } from './runtime-draft.js';
 import { isMemoryOnlyDraft } from './draft.js';
+import { createTurnReceipt } from './turn-receipt.js';
 import { hasRuntimeStartupGap, isRuntimeCompacting, runtimeCompactionId } from './runtime-store.js';
 import {
   saveAttachmentDraft,
@@ -610,14 +611,17 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       // start cannot prove an anonymous terminal; keep its read-only copy.
       const id = terminalPromptId(event);
       if (!id) return;
-      settlePendingRun(record, id);
-      // A terminal boundary retires the ordinary prompt copy as before. An
-      // approval can have side effects, so retire its separate uncertainty only
-      // on a positively identified, successful terminal for that same turn.
-      if (event.generationResult?.requestId === id && event.generationResult.outcome === 'success'
-        && event.aborted !== true) settlePendingRun(record, id, { approval: true });
+      const abnormal = event.aborted === true || event.generationResult && event.generationResult.outcome !== 'success';
+      if (abnormal) interruptPendingRun(record, id);
+      else {
+        settlePendingRun(record, id);
+        if (event.generationResult?.requestId === id) settlePendingRun(record, id, { approval: true });
+      }
       if (run?.id === id) reviewRuns.delete(record);
-      if (sending?.current() && sending.promptId === id) sending.settled = true;
+      if (sending?.current() && sending.promptId === id) {
+        sending.settled = !abnormal;
+        sending.interrupted = Boolean(abnormal);
+      }
     }
   }
   let promptSuggestion = null;
@@ -628,7 +632,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const transport = getRuntimeTransport();
       if (!transport.online || transport.recovering) {
         resetSpokenRun();
-        for (const candidate of views.values()) candidate.autoResumeController?.abort();
+        for (const candidate of views.values()) {
+          candidate.autoResumeController?.abort();
+          candidate.submission?.receipt?.cancel();
+        }
       }
     }
     if (spokenRun && !spokenRunCurrent(spokenRun)) resetSpokenRun();
@@ -673,6 +680,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       // No event can belong to an unsent lease. A stop_state or an older
       // terminal on the same owner does not identify the newly sent prompt.
       if (lease?.promptId && lease.current()) {
+        if (!frame._replay) lease.receipt?.observe(event);
         const requestId = event?.type === 'response' && event.command === 'prompt' && event.success === false
           ? event.id : event?.type === 'agent_settled' ? terminalPromptId(event)
             : event?.type === 'agent_start' || event?.type === 'message_start' ? event.generationRequestId : null;
@@ -1010,9 +1018,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       draftCoordinator.cancelFor(key, r);
       return;
     }
-    const text = r.draft || '';
-    const res = draftCoordinator.flush();
-    if (!res && key) saveRuntimeDraft(key, text);
+    // Navigation is not an edit. A different window may have written this
+    // key after the last local keystroke (including during a send).
+    draftCoordinator.flush();
   }
 
   function maybeRestoreDraft(targetId) {
@@ -1810,6 +1818,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   }
 
   function finishSubmission(view, lease) {
+    lease.receipt?.cancel();
     if (view.submission !== lease) return false;
     if (spokenRun?.lease === lease) {
       if (!spokenRun.requestId) resetSpokenRun();
@@ -1849,7 +1858,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const scope = view.uploadScope, backendEpoch = store.backendEpoch();
     const controller = new AbortController();
     view.submitController = controller;
-    let armedId, modelIntent, suggestionReceipt = false;
+    let armedId, modelIntent, suggestionReceipt = false, accepted = false;
     const ownsBackend = () => alive && !controller.signal.aborted && store.backendEpoch() === backendEpoch && lease.current();
     const attached = () => !controller.signal.aborted && view.attachments.length === attachments.length
       && (!attachments.length || ownsUpload(target, scope)
@@ -1998,7 +2007,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       view.dispatching = true; view.attachmentRevision++;
       if (active && id === target) draw();
       if (!currentOwner() || !attached()) return;
-      if (!steer && (currentRecord.item.kind === 'project' || !command.message.trimStart().startsWith('/'))) {
+      if (!steer) {
         // One ID for startup, review and settlement. Preserve the fallback's
         // ID if armed; runtimePromptId also works on non-secure LAN origins.
         if (!command.id) command = { ...command, id: runtimePromptId() };
@@ -2011,24 +2020,45 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (spokenRun?.lease === lease && lease.promptId) {
         Object.assign(spokenRun, { requestId: lease.promptId, originalRequestId: lease.promptId, owner, branch: currentRecord.branchEpoch });
       }
+      // Cursor-bound steers already wait for Pi in the registry. Local
+      // capture is handled synchronously by the adapter, outside Pi.
+      if (!steer && command.message.trim() !== '/gui-capture disable') {
+        lease.receipt = createTurnReceipt(command, ownsBackend);
+      }
+      // The fallback coordinator has its own submission deadline and must
+      // retain cancellation authority over the entire attempt.
+      const signal = fallback?.signal?.(target, armedId) ?? AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
       const result = await runtimeSessionAction({ action: 'command', owner, command, ...(steer ? { cursor: steerCursor } : {}) },
-        { signal: fallback?.signal?.(target, armedId) });
+        { signal });
       // A receipt from a retired writer cannot consume the durable draft or attachments.
       const latestOwner = store.get(target)?.owner;
       if (!ownsBackend() || !same(owner, latestOwner) || !same(latestOwner, owner)) return;
       fallback?.submissionResult?.(target, armedId, result?.ok === true);
       armedId = undefined;
+      const disposition = result.ok && lease.receipt ? await lease.receipt.result : null;
+      if (!ownsBackend()) return;
+      if (disposition === 'unknown' || disposition === 'rejected' || !result.ok && result.network) {
+        if (firstProjectSend && disposition === 'rejected') {
+          const nativeKey = runtimeDraftKey(submittedLocator);
+          if (currentRecord.draft === draft && nativeKey && !restoreRuntimeDraft(nativeKey)) saveRuntimeDraft(nativeKey, draft);
+          finishProjectDraftSend(currentRecord.item, target);
+        }
+        view.notice = '发送未获确认，草稿已保留。';
+        return;
+      }
       if (result.ok) {
+        accepted = true;
         if (steer && alive && active && id === target) {
           toast(uiText(
             '追加指令已排队；停止或 Esc 会清空全部排队消息。',
             'Follow-up queued. Stop or Esc clears all queued messages.',
           ), 'info', { important: true });
         }
-        if (!lease.settled && currentRecord.item.kind === 'project' && (steer || !currentRecord.item.hasHistory)
-          && !markPendingRun(currentRecord, draft, lease.promptId)) {
+        if (!lease.settled && disposition !== 'handled' && currentRecord.item.kind === 'project'
+          && (steer || lease.receipt) && !markPendingRun(currentRecord, draft, lease.promptId)) {
           view.notice = uiText('已提交，但暂存失败。请在重启前核对会话记录。', 'Submitted. Could not save a review copy. Check history before restarting.');
         }
+        if (lease.interrupted) interruptPendingRun(currentRecord, lease.promptId);
         const cleared = clearSubmittedDraft(target, owner, submittedLocator, draft, revision);
         suggestionReceipt = cleared && !steer && !attachments.length;
         if (firstProjectSend) {
@@ -2057,6 +2087,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     } finally {
       try { if (armedId) fallback?.submissionResult?.(target, armedId, false); } catch { /* feedback only */ }
       if (view.submission === lease && view.notice === '发送未获确认，草稿已保留。') view.unconfirmedPromptId = lease.promptId;
+      // Retain an unconfirmed submission separately when the composer now
+      // contains a later edit, including an HTTP failure or an aborted read.
+      if (!accepted && ownsBackend() && view.dispatching && record.draft !== draft
+        && draft && lease.promptId && !lease.settled && record.item.kind === 'project') {
+        if (markPendingRun(record, draft, lease.promptId)) interruptPendingRun(record, lease.promptId);
+      }
       const owned = finishSubmission(view, lease);
       promptSuggestion?.confirm(lease, owned && suggestionReceipt);
       if (owned && view.unsent) {
@@ -2278,7 +2314,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       transport.recovering ? uiText('正在重连并同步会话，执行状态未知。', 'Reconnecting and syncing sessions. Execution status is unknown.')
         : !transport.online ? uiText('与后端断开，正在重连，执行状态未知。', 'Disconnected from the backend. Reconnecting. Execution status is unknown.') : '',
       record?.item.draftUnavailable ? uiText('草稿身份无法确认。请从同一份备份恢复会话和草稿索引后重启。', 'Draft identity is unavailable. Restore the conversation and draft indexes from the same backup, then restart.') : '',
-      review || record?.runtimeUncertain
+      review && !review.restarted
+        ? uiText('上轮执行结果待核对，输入未自动重发。', 'Check the previous run. No input was replayed.')
+        : review || record?.runtimeUncertain
         ? uiText('后端已重启，旧审批失效，输入未自动重发。外部命令可能仍在运行，请核对工作区。', 'Backend restarted. Old approvals expired; no input was replayed. External commands may still be running. Check the workspace.') : '',
       !view.pending && runtimeSubmissionPending(id)
         ? uiText('正在确认消息发送，草稿仍可编辑。', 'Confirming the send. You can keep editing the draft.') : '',

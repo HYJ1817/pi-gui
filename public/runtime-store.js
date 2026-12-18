@@ -110,7 +110,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
        * 新的 agent_start。不要用「看到一条 user 消息」当新回合判据。 */
       settled: true, retry: null, compacting: false, compactionId: null, compactionSequence: 0,
       compactionRevision: 0, compactionResult: null,
-      generationFailure: null, generationInputId: null,
+      generationFailure: null, generationInputId: null, activePromptId: null,
       // Presentation only: a running snapshot may precede the first Pi frame.
       waitingForOutput: item.activity === 'running',
       runReceivedInput: false,
@@ -704,6 +704,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       r.settledAt = Date.now();
     }
     r.settled = true;
+    r.activePromptId = null;
     r.generationInputId = null;
     r.executionLive = { frame: null, input: null, echo: null, responseSequence: null };
   }
@@ -824,6 +825,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
           clearCompaction(priorRecord);
           clearOperationResults(priorRecord);
           priorRecord.settled = true;
+          priorRecord.activePromptId = null;
           priorRecord.activeTurnInput = null;
           priorRecord.executionLive = { frame: null, input: null, echo: null, responseSequence: null };
           priorRecord.runtimeUncertain = oldActive || priorRecord.runtimeUncertain;
@@ -942,6 +944,12 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
         r.executionLive.submissionId = submissionId;
       }
     }
+    if (e.type === 'execution_submission' && e.command === 'prompt') r.activePromptId = e.id;
+    if (e.type === 'agent_start' && e.generationRequestId) r.activePromptId = e.generationRequestId;
+    if (e.type === 'execution_branch' || e.type === 'execution_stop'
+      || e.type === 'agent_settled' && (!e.generationRequestId || r.activePromptId === e.generationRequestId)
+      || e.type === 'response' && e.command === 'prompt' && e.id === r.activePromptId
+        && (e.success === false || e.data?.disposition === 'handled')) r.activePromptId = null;
     observeCompaction(r, e);
     if (e.type === 'agent_settled' || e.type === 'response' && e.command === 'prompt') rememberFailure(r, e);
 

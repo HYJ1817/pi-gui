@@ -68,6 +68,12 @@ const { JSDOM } = require('jsdom');
     return [...document.querySelectorAll('#actionMenu button')].find(button => button.textContent === label);
   };
   const requests = [];
+  function acceptPrompt({ owner, command }) {
+    if (command?.type !== 'prompt') return;
+    const record = runtimeStore.get(owner.conversationId);
+    observeRuntimeFrame({ type: 'runtime_event', owner, eventSequence: record.cursor + 1,
+      event: { type: 'response', command: 'prompt', id: command.id, success: true, data: { disposition: 'started' } } });
+  }
   let historyResult = { ok: true, messages: [{ role: 'user', text: '历史问题' }, { role: 'assistant', text: '历史回答' }] };
   global.fetch = async (url, opts = {}) => ({ json: async () => {
     const u = String(url);
@@ -77,6 +83,7 @@ const { JSDOM } = require('jsdom');
       : { ok: true, backendInstance: 'backend', items: [] };
     const body = JSON.parse(opts.body); requests.push(body);
     if (body.command?.type === 'abort') return new Promise(resolve => { global.__stopResolve = resolve; });
+    acceptPrompt(body);
     return { ok: true };
   } });
 
@@ -852,6 +859,7 @@ const { JSDOM } = require('jsdom');
     if (!opts.body) return String(url).includes('conversationId=') ? new Promise(resolve => { releaseColdHistory = resolve; })
       : { ok: true, backendInstance: 'backend', items: [coldItem] };
     const body = JSON.parse(opts.body); coldCalls.push(body);
+    acceptPrompt(body);
     if (body.action === 'resume') {
       coldItem = { ...coldItem, owner: reservedColdOwner, lifecycle: 'starting', revision: 2 };
       return { ok: true, conversationId: coldId, owner: reservedColdOwner };
@@ -1052,6 +1060,7 @@ const { JSDOM } = require('jsdom');
   global.fetch = async (url, opts = {}) => ({ json: async () => {
     if (!opts.body) return { ok: true, backendInstance: 'backend', items: [] };
     const body = JSON.parse(opts.body); requests.push(body);
+    acceptPrompt(body);
     return { ok: true };
   } });
   runtimeStore.seed({ backendInstance: 'backend', items: [
@@ -1255,6 +1264,7 @@ const { JSDOM } = require('jsdom');
             'an anonymous approval cannot activate a newer admitted prompt');
           emit({ type: 'agent_settled' });
         }
+        emit({ type: 'response', command: 'prompt', id, success: true, data: { disposition: 'started' } });
         if (phase === 'early-done') emit({ type: 'agent_settled', generationRequestId: id });
         releaseHttp(); await tick();
         assert.equal(input().value, '');
@@ -1423,7 +1433,7 @@ const { JSDOM } = require('jsdom');
   global.fetch = async (url, opts = {}) => ({ json: async () => {
     if (!opts.body) return { ok: true, backendInstance: 'backend-new', items: [] };
     const body = JSON.parse(opts.body); requests.push(body);
-    return new Promise(resolve => { finishSend = resolve; });
+    return new Promise(resolve => { finishSend = result => { if (result.ok) acceptPrompt(body); resolve(result); }; });
   } });
 
   requests.length = 0;
@@ -1472,6 +1482,7 @@ const { JSDOM } = require('jsdom');
     const body = JSON.parse(opts.body);
     if (body.action === 'command' && body.command?.type === 'prompt') {
       submissions.push(body);
+      if (!submitCode) acceptPrompt(body);
       return submitCode ? { ok: false, code: submitCode } : { ok: true };
     }
     return { ok: true };
@@ -1661,7 +1672,7 @@ const { JSDOM } = require('jsdom');
   global.fetch = async (url, opts = {}) => ({ json: async () => {
     if (!opts.body) return { ok: true, backendInstance: 'backend-new', items: [] };
     const body = JSON.parse(opts.body); requests.push(body);
-    return new Promise(resolve => { finishRaceSend = resolve; });
+    return new Promise(resolve => { finishRaceSend = result => { if (result.ok) acceptPrompt(body); resolve(result); }; });
   } });
 
   requests.length = 0;
@@ -2250,6 +2261,7 @@ const { JSDOM } = require('jsdom');
     const deleted = [];
     const pickedImages = [];
     let rehydrateResponse = () => ({ ok: true, results: [] });
+    let holdImageReceipt = false;
     let readImage = async () => new dom.window.Blob([Buffer.from(TINY_PNG_BASE64, 'base64')], { type: 'image/png' });
     global.File = dom.window.File;
     global.FileReader = dom.window.FileReader;
@@ -2283,7 +2295,10 @@ const { JSDOM } = require('jsdom');
         return { ok: true, sessionId: 's-' + target, locator: locator(target), messages: [{ role: 'user', text: '历史 ' + target }], truncated: false };
       }
       const payload = JSON.parse(opts.body);
-      if (payload.command?.type === 'prompt') commands.push(payload);
+      if (payload.command?.type === 'prompt') {
+        commands.push(payload);
+        if (!holdImageReceipt) acceptPrompt(payload);
+      }
       return { ok: true };
       } };
     };
@@ -2539,6 +2554,23 @@ const { JSDOM } = require('jsdom');
       && pickedImages.length === 1 && pickedImages[0].scope.conversationId === peer
       && pickedImages[0].scope.workspaceId === 'ws-' + peer && pickedImages[0].scope.workspaceEpoch === 'epoch'
       && pickedImages[0].legacyOwner === undefined);
+    holdImageReceipt = true;
+    const beforeRejected = commands.length;
+    pressEnter();
+    for (let i = 0; commands.length === beforeRejected && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    await settle();
+    const denied = commands.at(-1);
+    assert.equal(denied.owner.conversationId, peer);
+    assert.equal(input().value, '图片是什么？');
+    assert.equal(tray().hidden, false, 'HTTP dispatch alone must not consume an upload');
+    const reject = id => observeRuntimeFrame({ type: 'runtime_event', owner: denied.owner,
+      eventSequence: runtimeStore.get(peer).cursor + 1, event: { type: 'response', command: 'prompt', id, success: false } });
+    reject('another-window'); await settle();
+    assert.ok(btn('发送').disabled, 'an unrelated window cannot settle the request');
+    reject(denied.command.id); await settle();
+    ok('派发后拒绝且无回显时，原文与图片仍可手动重试', !tray().hidden && !btn('发送').disabled
+      && input().value === '图片是什么？' && commands.length === beforeRejected + 1);
+    holdImageReceipt = false;
     const beforePrompt = commands.length;
     pressEnter();
     for (let i = 0; commands.length === beforePrompt && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 5));
@@ -2763,7 +2795,7 @@ const { JSDOM } = require('jsdom');
       }
       const body = JSON.parse(opts.body);
       if (body.action === 'resume') { started = true; return { ok: true, owner: intentOwner }; }
-      if (body.command?.type === 'prompt') { prompts.push({ ...body, model: native.model.id }); return { ok: true }; }
+      if (body.command?.type === 'prompt') { prompts.push({ ...body, model: native.model.id }); acceptPrompt(body); return { ok: true }; }
       return { ok: true };
     } });
     const intentModels = createRuntimeModels({ onChange: () => intentView?.draw(), draftRequest: async scope => ({

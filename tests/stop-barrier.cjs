@@ -649,7 +649,11 @@ async function main() {
         assert.equal(frontend.el.statusText.textContent, '已停止');
         commands.length = 0;
         frontend.el.input.value = '在项目里创建一个 hello.txt';
-        await frontend.submit();
+        const sending = frontend.submit();
+        await waitFor('new prompt', () => sentOf('prompt').length === 1);
+        frontend.onResponse({ type: 'response', command: 'prompt', id: sentOf('prompt')[0].body.id,
+          bridgeRun: 1, success: true, data: { disposition: 'started' } });
+        await sending;
         const sent = sentOf('prompt');
         assert.equal(sent.length, 1, 'Stop 完成后必须是 prompt');
         assert.equal(sentOf('steer').length, 0);
@@ -702,10 +706,27 @@ async function main() {
         assert.equal(plain.querySelector('.msg-note')?.textContent, '已中断');
       });
 
+      await check('Classic HTTP 派发后 Pi 拒绝，正文与附件必须仍可手动发送', async () => {
+        ready(false); reply = { ok: true };
+        const attachment = { id: 'fixture', kind: 'file', name: 'test.txt', ready: true };
+        frontend.S.attachments = [attachment];
+        const submit = frontend.submit();
+        await waitFor('prompt dispatched', () => sentOf('prompt').length === 1);
+        const { id } = sentOf('prompt')[0].body;
+        frontend.onResponse({ type: 'response', command: 'prompt', id, success: false, bridgeRun: 1 });
+        await submit;
+        assert.equal(frontend.el.input.value, '准备发送');
+        assert.equal(frontend.S.attachments[0], attachment);
+      });
+
       await check('17. 运行中追加会说明排队语义，Stop/Esc 清空全部排队消息且标题同步', async () => {
         ready(true); reply = { ok: true };
         frontend.el.input.value = '追加方向';
-        await frontend.submit();
+        const sending = frontend.submit();
+        await waitFor('steer queued', () => sentOf('steer').length === 1);
+        frontend.onResponse({ type: 'response', command: 'steer', id: sentOf('steer')[0].body.id,
+          bridgeRun: 1, success: true, data: { disposition: 'queued' } });
+        await sending;
         assert.equal(sentOf('steer').length, 1);
         assert.equal(frontend.el.toasts.querySelectorAll('.ui4-feedback-toast').length, 1);
         assert.match(frontend.el.toasts.textContent, /停止或 Esc 会清空全部排队消息/);
