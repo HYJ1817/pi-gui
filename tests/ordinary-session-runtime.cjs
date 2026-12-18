@@ -504,6 +504,26 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     await drafts.dispose();drafts=createRuntimeRegistry(draftOptions);
     const indexFile=path.join(draftData,'project-drafts.json');
     const original=fs.readFileSync(indexFile);
+    const originalManifest=fs.readFileSync(metadata);
+    for(const target of [indexFile, metadata]){
+      const rename=fs.renameSync;
+      fs.renameSync=(from,to)=>{
+        if(to===target)throw Object.assign(new Error('injected replacement failure'),{code:'EACCES'});
+        return rename(from,to);
+      };
+      const attempted=makeArgs();
+      try {
+        await assert.rejects(()=>drafts.openProjectSession(attempted),error=>error.code==='metadata_write_failed');
+      } finally { fs.renameSync=rename; }
+      assert.deepEqual(fs.readFileSync(metadata),originalManifest);
+      const index=JSON.parse(fs.readFileSync(indexFile,'utf8'));
+      assert.equal(index.drafts.some(([,request])=>request===attempted.requestId),target===metadata);
+      // Restart from the exact cut after publishing only the index. The
+      // orphan must be inert. Neither the old manifest nor its peers change.
+      await drafts.dispose();drafts=createRuntimeRegistry(draftOptions);
+      assert.deepEqual(drafts.snapshot().items.filter(row=>row.independentDraft).map(row=>row.conversationId).sort(),
+        [a.conversationId,b.conversationId].sort());
+    }
     for(const damaged of [null,'{broken',JSON.stringify({version:1,drafts:[]})]){
       await drafts.dispose();
       if(damaged===null)fs.unlinkSync(indexFile);else fs.writeFileSync(indexFile,damaged);
