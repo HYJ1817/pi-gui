@@ -63,8 +63,14 @@ export function scrollIntent(scroller, event) {
 // A gesture may cancel a queued jump without releasing bottom follow. Only a
 // move towards older messages releases it. A scrollbar press alone has no direction.
 export function bindReadingIntent(scroller, cancelQueued = () => {}) {
-  let touchY = null, dragTop = null, readingFrom = null;
+  let touchY = null, dragTop = null, readingFrom = null, autoscroll = null;
   const listen = (name, fn) => scroller.addEventListener(name, fn, { passive: true });
+  // Chromium can begin middle-button scrolling after pointerup and after a
+  // previous paint's scrollend. Only movement of this transcript releases follow.
+  const endAutoscroll = () => {
+    autoscroll?.controller.abort();
+    autoscroll = null;
+  };
   const move = (event, deltaY) => {
     const direction = scrollDirection(scroller, event, deltaY);
     if (!direction) return;
@@ -81,10 +87,20 @@ export function bindReadingIntent(scroller, cancelQueued = () => {}) {
     touchY = next;
   });
   listen('pointerdown', event => {
+    if (event.button === 1 && event.pointerType === 'mouse') {
+      if (event.defaultPrevented || event.target.closest?.('a[href]')) return;
+      const view = scroller.ownerDocument.defaultView;
+      const controller = new view.AbortController();
+      autoscroll = { controller, top: scroller.scrollTop };
+      for (const name of ['pointerdown', 'pointercancel', 'wheel', 'keydown', 'blur']) {
+        view.addEventListener(name, endAutoscroll, { capture: name !== 'blur', passive: true, signal: controller.signal });
+      }
+      return;
+    }
     dragTop = scrollbarPress(scroller, event) ? scroller.scrollTop : null;
     if (dragTop !== null) cancelQueued();
   });
-  const reset = () => { dragTop = touchY = readingFrom = null; };
+  const reset = () => { endAutoscroll(); dragTop = touchY = readingFrom = null; };
   const atBottom = () => scroller.clientHeight > 0
     && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= FOLLOW_RESUME_PX;
   for (const name of ['pointerup', 'pointercancel']) listen(name, () => { dragTop = null; });
@@ -100,6 +116,15 @@ export function bindReadingIntent(scroller, cancelQueued = () => {}) {
   listen('scroll', () => {
     if (!scroller.clientHeight) return;
     if (!releasedFollow(scroller)) readingFrom = null;
+    if (autoscroll) {
+      const up = scroller.scrollTop < autoscroll.top;
+      autoscroll.top = scroller.scrollTop;
+      if (up && !atBottom()) {
+        endAutoscroll();
+        cancelQueued();
+        setFollowReleased(scroller, true);
+      }
+    }
     // A queued scroll from the last streamed paint can arrive between wheel
     // and movement. Wait for displacement before accepting a near-bottom event.
     if (atBottom()) {

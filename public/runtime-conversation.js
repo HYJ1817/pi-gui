@@ -4572,6 +4572,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     },
     dispose() {
       cancelPendingPaint();
+      resetReadingIntent();
       alive = false;
       inlineCommandMenu?.destroy();
       setThinkingFloatPaused(output, true);
