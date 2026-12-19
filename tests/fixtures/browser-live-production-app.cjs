@@ -21,7 +21,11 @@ exports.run=async()=>{
   fs.writeFileSync(path.join(pkg,'dist/core/session-manager.d.ts'),'export declare class SessionManager { getSessionId(): string; getLeafId(): string | null; getBranch(): SessionEntry[]; }');
   fs.writeFileSync(path.join(pkg,'dist/cli/args.js'),'if (arg === "--extension") {}');
   fs.copyFileSync(path.join(__dirname,'browser-live-pi.cjs'),path.join(pkg,'cli.cjs'));
-  const shim=path.join(world,'pi.cmd');fs.writeFileSync(shim,'@echo off\r\n"'+process.env.PI_GUI_P3_NODE+'" "'+path.join(pkg,'cli.cjs')+'" %*\r\n');
+  // Production verifies the npm launcher and its bin.pi target before probing
+  // the package's extension hooks. Use the same launcher shape as a real install.
+  const shim=path.join(world,'pi.cmd');
+  fs.writeFileSync(shim,require('./pi-npm-shim.cjs').npmShim('cli.cjs'));
+  process.env.PATH=path.dirname(process.env.PI_GUI_P3_NODE)+path.delimiter+process.env.PATH;
   // A local refusing proxy is the saved production policy for all external
   // requests, including automatic registry checks. Loopback stays available.
   let proxyRequests=0;

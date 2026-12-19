@@ -58,7 +58,7 @@ function identity(moduleRoot) {
     ? {main:path.join(moduleRoot,'main.cjs'),backend:path.join(moduleRoot,'server.cjs')}
     : Object.fromEntries(['electron/main.cjs','server.js','server/runtime-registry.js','server/session-runtime.js'].map(file=>[file,path.join(ROOT,file)])) : {};
   const composition={paths:compositionPaths,files:Object.fromEntries(Object.entries(compositionPaths).map(([file,target])=>[file,shaFile(target)]))};
-  const testPaths=['tests/browser-live-electron.cjs','tests/fixtures/browser-live-page.cjs','tests/fixtures/browser-live-shell.html','tests/fixtures/browser-live-full-app.js',...(process.argv.includes('--production-app')?['tests/fixtures/browser-live-production-app.cjs','tests/fixtures/browser-live-pi.cjs']:[])];
+  const testPaths=['tests/browser-live-electron.cjs','tests/fixtures/browser-live-page.cjs','tests/fixtures/browser-live-shell.html','tests/fixtures/browser-live-full-app.js',...(process.argv.includes('--production-app')?['tests/fixtures/browser-live-production-app.cjs','tests/fixtures/browser-live-pi.cjs','tests/fixtures/pi-npm-shim.cjs']:[])];
   return {head:command(['rev-parse','HEAD']),branch:command(['branch','--show-current']),status:command(['status','--short']),moduleRoot:moduleRoot||ROOT,paths,files:Object.fromEntries(Object.entries(paths).map(([file,target])=>[file,fs.existsSync(target)?shaFile(target):null])),composition,testFiles:Object.fromEntries(testPaths.map(file=>[file,shaFile(path.join(ROOT,file))]))};
 }
 async function driver() {
