@@ -73,6 +73,10 @@
 .runtime-conversation>.ui2-runtime-thinking-wrap>.ui2-runtime-thinking{max-height:24vh;overflow:auto}
 .runtime-conversation>.ui2-runtime-tools{flex-shrink:0;max-height:100px;overflow:auto}
 .runtime-conversation>.rtc-approvals{flex-shrink:0;max-height:30vh;overflow:auto}
+.rtc-approvals:not(:empty) + .rtc-composer > .scroll-bottom{
+  top:auto;
+  bottom:calc(100% + var(--rtc-approval-height,0px) + 2 * var(--rtc-gap));
+}
 .rtc-composer{flex-shrink:0;min-width:0;padding:10px 12px 8px;border:0;border-radius:var(--ds-composer-radius);background:var(--ds-material-background, var(--ds-bg-composer));box-shadow:var(--ds-shadow-composer)}
 .runtime-conversation .rtc-composer>textarea{display:block;min-height:62px;max-height:min(200px,25vh);height:64px;padding:2px 4px 8px;border:0;border-radius:0;resize:none;background:transparent;font-size:var(--text-base);font-weight:var(--font-weight-control);line-height:var(--leading-message);outline:none}
 .runtime-conversation .rtc-composer>textarea:focus-visible{outline:none}

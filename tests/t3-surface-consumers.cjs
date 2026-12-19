@@ -120,7 +120,9 @@ test('the underlay selector follows the live approval slot without remounting ou
   const b = { ...a, conversationId: 'B', runtimeId: 'b', sessionId: 'sb' };
   w.seedRuntimeSnapshot({ backendInstance: 'fixture', items: [a, b].map(owner => ({ conversationId: owner.conversationId, owner,
     workspace: { branch: 'fixture', projectId: owner.projectId }, lifecycle: 'ready', activity: 'idle' })) });
-  const view = w.createRuntimeConversation({ host: w.document.querySelector('#runtimeView') });
+  const host = w.document.querySelector('#runtimeView');
+  host.hidden = false; // The workspace activates the surface before view.show().
+  const view = w.createRuntimeConversation({ host });
   try {
     view.show('A');
     const output = view.element.querySelector('[role="log"]');
@@ -136,6 +138,9 @@ test('the underlay selector follows the live approval slot without remounting ou
       event: { type: 'extension_ui_request', id: 'approve', method: 'confirm', title: 'Fixture approval' } }), true);
     const approvals = output.nextElementSibling;
     assert.equal(approvals.nextElementSibling, field);
+    const jump = '.rtc-approvals:not(:empty) + .rtc-composer > .scroll-bottom';
+    assert.ok(back.matches(jump));
+    assert.match(style(rtc, jump)('bottom'), /var\(--rtc-approval-height/);
     assert.ok(approvals.querySelector('.rtc-approval button:not(:disabled)'));
     assert.equal(output.matches(active.selectorText), false, 'a visible approval cancels the overlap');
     view.show('B');

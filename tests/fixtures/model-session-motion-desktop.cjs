@@ -442,8 +442,36 @@ async function run() {
       await send('MOTION_APPROVAL'); await until(() => visible('#runtimeView .rtc-approval button.primary'), 'approval'); await sleep(600);
       const pending = await snapshot(); check(pending.active.length === 0 && pending.orbit.every(item => item.playing !== 'true'), 'real approval pauses step text and orbit');
       check(!fs.existsSync(path.join(world, 'project/approval.txt')), 'real approval blocks temporary write');
-      await shot('approval-light', 1320, 820, 'light'); await click('#runtimeView .rtc-approval button.primary'); await until(() => outputHas('MOTION_DONE APPROVAL'), 'approval-done'); await settled(first); await sleep(500);
+      await shot('approval-light', 1320, 820, 'light');
     });
+    const approvalLayout = () => read(`(()=>{
+      const o=document.querySelector('#runtimeView .rtc-output'),rect=o.getBoundingClientRect();
+      const a=document.querySelector('#runtimeView .rtc-approvals').getBoundingClientRect();
+      const b=document.querySelector('#runtimeView .scroll-bottom'),r=b.getBoundingClientRect();
+      return {gap:o.scrollHeight-o.clientHeight-o.scrollTop,top:o.scrollTop,
+        button:b.classList.contains('is-visible'),clearance:a.top-r.bottom,inside:r.top>=rect.top,
+        x:Math.round(rect.x+rect.width/2),y:Math.round(rect.y+rect.height/2)};
+    })()`);
+    const wide = await approvalLayout();
+    await shot('approval-narrow', 700, 600);
+    const narrow = await approvalLayout();
+    await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',
+      {type:'mouseWheel', x:narrow.x, y:narrow.y, deltaY:-180, deltaX:0});
+    await sleep(320); await shot('approval-reading', 700, 600);
+    const reading = await approvalLayout();
+    win.setContentSize(700, 660); await sleep(320);
+    const taller = await approvalLayout();
+    report.approvalLayouts = { wide, narrow, reading, taller }; save();
+    check(wide.gap <= 8 && narrow.gap <= 8 && !wide.button && !narrow.button,
+      'approval and window resize keep a following transcript pinned', { wide, narrow });
+    check(reading.gap >= 100 && reading.button && reading.inside && reading.clearance >= 6
+      && taller.button && taller.clearance >= 6 && Math.abs(taller.top - reading.top) <= 1,
+    'while reading, the jump button stays above approval and resize preserves position', { reading, taller });
+    await click('#runtimeView .scroll-bottom.is-visible');
+    await until(async () => (await approvalLayout()).gap <= 8, 'jump to approval');
+    win.setContentSize(1320, 820); await sleep(500);
+    await click('#runtimeView .rtc-approval button.primary');
+    await until(() => outputHas('MOTION_DONE APPROVAL'), 'approval-done'); await settled(first); await sleep(500);
     check(fs.existsSync(path.join(world, 'project/approval.txt')) && journal().some(item => item.event === 'approval' && item.confirmed), 'real confirm allows blocked write');
     stage = phase = 'failure-recovery'; await send('MOTION_ERROR');
     await until(async () => (await (await fetch(process.env.MOTION_MODEL_ORIGIN + '/facts')).json()).some(item => item.tag === 'ERROR'), 'real-provider-error-request');

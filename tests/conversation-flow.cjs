@@ -458,7 +458,7 @@ test('Classic live steers close each work fold at its own observed end', async t
   assert.ok(steers.every(node => node.parentElement && !node.closest('[hidden]')), 'supplemental inputs stay visible');
 });
 
-async function runtimeSurface(t, { extraItems = [], fetchHistory = null, batchToolUpdates = false, hasHistory, conversationId = 'focus', fetch, fallback, makeFallback,
+async function runtimeSurface(t, { extraItems = [], fetchHistory = null, batchToolUpdates = false, hasHistory, conversationId = 'focus', fetch, fallback, makeFallback, ResizeObserver,
   workspace = { projectId: 'project', workspaceId: 'workspace', workspaceEpoch: 1 } } = {}) {
   // Use the real document and an isolated renderer module graph. state.js caches
   // modal references at import time; reusing another test's document is not valid.
@@ -470,6 +470,7 @@ async function runtimeSurface(t, { extraItems = [], fetchHistory = null, batchTo
   const w = dom.window, d = w.document;
   w.TextEncoder = TextEncoder;
   w.TextDecoder = TextDecoder;
+  if (ResizeObserver) w.ResizeObserver = ResizeObserver;
   w.fetch = fetch || (async () => ({ json: async () => fetchHistory || ({ ok: true, items: [], files: [], isRepo: false }) }));
   w.eval(bundle(path.join(PUB, 'runtime-conversation.js')).code);
   const { projectRuntimeEvent } = await import('../server/session-runtime.js');
@@ -816,6 +817,43 @@ test('desktop commits every delta but paints once per frame and flushes on a bou
   view.show('other');
   await new Promise(resolve => w.requestAnimationFrame(resolve));
   assert.doesNotMatch(output.textContent, /answer|final/);
+});
+
+test('Runtime viewport changes follow the selected live bookmark without stealing a reader’s position', async t => {
+  const listeners = new Set();
+  class ResizeObserver {
+    constructor(notify) { this.notify = notify; this.targets = new Set(); listeners.add(this); }
+    observe(target) { this.targets.add(target); }
+    unobserve(target) { this.targets.delete(target); }
+    disconnect() { this.targets.clear(); }
+  }
+  const { w, view, output } = await runtimeSurface(t, { ResizeObserver, extraItems: [{ conversationId: 'other', lifecycle: 'dormant' }] });
+  let height = 500, top = 1000;
+  Object.defineProperties(output, {
+    clientHeight: { get: () => height }, scrollHeight: { value: 1500 },
+    scrollTop: { get: () => top, set: n => { top = Math.min(1500 - height, n); } },
+  });
+  const resize = next => {
+    height = next;
+    for (const observer of listeners) if (observer.targets.has(output)) {
+      observer.notify([{ target: output, contentRect: { width: 700, height } }]);
+    }
+  };
+  output.dispatchEvent(new w.Event('scroll'));
+  resize(260);
+  assert.equal(top, 1240, 'a shorter viewport keeps the last output in view');
+  output.dispatchEvent(new w.WheelEvent('wheel', { deltaY: -56 }));
+  resize(240);
+  assert.equal(top, 1240, 'a resize cannot undo an upward gesture before its scroll event');
+  output.scrollTop -= 56; output.dispatchEvent(new w.Event('scroll'));
+  resize(210);
+  assert.equal(top, 1184, 'no jump during approval or input growth');
+  view.show('other'); resize(150);
+  assert.equal(top, 1350, 'the other session has its own follow state');
+  view.show('focus'); resize(200);
+  assert.equal(top, 1184, 'switching back and resizing retain the reader bookmark');
+  view.leave(); resize(110);
+  assert.equal(top, 1184, 'a hidden view does not scroll');
 });
 
 test('a short upward scroll keeps its own bookmark and cancels a jump across sessions', async t => {

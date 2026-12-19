@@ -897,16 +897,31 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   inlineCommandMenu.attach();
   let inputWidth = 0;
   let inputLayoutFrame = 0;
-  const inputSizeObserver = typeof window.ResizeObserver === 'function' ? new window.ResizeObserver(entries => {
-    const width = entries[0]?.contentRect.width;
-    if (!active || !(width > 0) || width === inputWidth) return;
-    inputWidth = width;
-    if (!inputLayoutFrame) inputLayoutFrame = window.requestAnimationFrame(() => {
-      inputLayoutFrame = 0;
-      if (alive && active) autoGrowTextarea(input);
-    });
+  const layoutObserver = typeof window.ResizeObserver === 'function' ? new window.ResizeObserver(entries => {
+    if (!alive) return;
+    for (const { target, contentRect } of entries) {
+      if (target === approvals) {
+        // The jump button belongs to the composer, but must clear any approval
+        // above it, including multi-line choices and the capped scroll area.
+        root.style.setProperty('--rtc-approval-height', approvals.offsetHeight + 'px');
+      } else if (target === output) {
+        // A new approval, taller input or narrower window can consume the
+        // viewport without adding a single pixel of content. Use the bookmark
+        // from before layout, never the already enlarged distance to the end.
+        if (active && id && renderedId === id && output.clientHeight && !current().history
+          && scrollTops.get(id)?.isPinned && !releasedFollow(output) && !isScrollNavigationPending(output)) {
+          output.scrollTop = output.scrollHeight;
+        }
+      } else if (active && contentRect.width > 0 && contentRect.width !== inputWidth) {
+        inputWidth = contentRect.width;
+        if (!inputLayoutFrame) inputLayoutFrame = window.requestAnimationFrame(() => {
+          inputLayoutFrame = 0;
+          if (alive && active) autoGrowTextarea(input);
+        });
+      }
+    }
   }) : null;
-  inputSizeObserver?.observe(input);
+  for (const target of [input, output, approvals]) layoutObserver?.observe(target);
   const draftNotice = el('div', 'rtc-draft-notice');
   draftNotice.setAttribute('role', 'status'); draftNotice.hidden = true;
   function updateDraftNotice() {
@@ -4429,6 +4444,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     } else if (entered) {
       const bookmark = scrollTops.get(id);
       if (!restoreOutput(bookmark)) output.scrollTop = output.scrollHeight;
+      // A short transcript may fit without emitting its first scroll event.
+      if (output.clientHeight > 0) scrollTops.set(id, captureOutput());
     } else if (wasNearBottom && (output.scrollHeight || 0) > prevScrollHeight) {
       output.scrollTop = output.scrollHeight;
     } else if (reading && !view.history?.match) {
@@ -4555,7 +4572,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       inlineCommandMenu?.destroy();
       setThinkingFloatPaused(output, true);
       modelPicker.dispose();
-      inputSizeObserver?.disconnect();
+      layoutObserver?.disconnect();
       if (inputLayoutFrame) window.cancelAnimationFrame(inputLayoutFrame);
       composing = false;
       flushCurrentDraft(id);
