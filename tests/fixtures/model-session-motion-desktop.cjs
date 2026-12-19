@@ -427,9 +427,19 @@ async function run() {
     await until(async () => (await (await fetch(process.env.MOTION_MODEL_ORIGIN + '/facts')).json()).some(item => item.tag === 'ERROR'), 'real-provider-error-request');
     await settled(first); await until(async () => (await snapshot()).active.length === 0 && !(await snapshot()).orbit.length, 'error-ui-settled');
     check((await snapshot()).active.length === 0 && !(await snapshot()).orbit.length, 'failed response leaves static terminal state');
+    const retry = '#runtimeView .rtc-retry-generation';
+    await until(() => visible(retry), 'retry-action');
     await shot('failure-retry-dark');
+    const failedRequests = (await facts()).filter(item => item.tag === 'ERROR').length;
+    await fetch(process.env.MOTION_MODEL_ORIGIN + '/resolve-error', { method: 'POST' });
+    await click(retry);
+    await until(() => outputHas('MOTION_DONE ERROR'), 'explicit-retry'); await settled(first);
+    check((await facts()).filter(item => item.tag === 'ERROR').length === failedRequests + 1
+      && await selected() === first && !await visible(retry) && await inputValue() === '',
+      'explicit retry resends the failed prompt once and retires the action');
+    await shot('retry-completed-light', 1320, 820, 'light');
     await send('MOTION_RECOVER'); await until(() => outputHas('MOTION_DONE RECOVER'), 'failure-recovery'); await settled(first);
-    check(true, 'real model failure recovers on next message');
+    check(true, 'a subsequent message succeeds in the same conversation');
     stage = phase = 'long-stream';
     await record('long-stream-scroll', async () => {
       await send('MOTION_LONG'); await until(() => outputHas('Fixture paragraph 12:'), 'long-stream-start');

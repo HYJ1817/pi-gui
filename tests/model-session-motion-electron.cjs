@@ -34,9 +34,11 @@ async function main() {
   fs.writeFileSync(path.join(world, 'data/projects.json'), JSON.stringify({ active: project, items: [{ path: project, name: '模型与运行状态验收' }] }));
   fs.writeFileSync(path.join(world, 'data/session-title-settings.json'), JSON.stringify({ version: 1, autoEnabled: false, revision: 1, enabledAt: new Date().toISOString() }));
   const requests = [], holds = new Map();
+  let failureResolved = false;
   const textOf = value => typeof value === 'string' ? value : (value || []).filter(part => part.type === 'text').map(part => part.text).join('');
   const modelServer = http.createServer(async (req, res) => {
     if (req.url === '/facts') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(requests.map(({ tag, model, thinking, toolResults, start, firstDelta, end }) => ({ tag, model, thinking, toolResults, start, firstDelta, end })))); return; }
+    if (req.method === 'POST' && req.url === '/resolve-error') { failureResolved = true; res.end('ok'); return; }
     if (req.url === '/releaseA') { holds.get('HOLDA')?.(); holds.delete('HOLDA'); res.end('ok'); return; }
     if (req.url === '/release') { for (const release of holds.values()) release(); holds.clear(); res.end('ok'); return; }
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
@@ -51,7 +53,7 @@ async function main() {
       res.end(JSON.stringify({ error: { message: 'Synthetic rate limit', code: 'rate_limit_exceeded' } }));
       return;
     }
-    if (tag === 'ERROR') { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'Synthetic isolated failure' } })); return; }
+    if (tag === 'ERROR' && !failureResolved) { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'Synthetic isolated failure' } })); return; }
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
     const delta = (value, finish = null) => { if (!res.destroyed) { if (!fact.firstDelta && (value.content || value.reasoning_content)) fact.firstDelta = Date.now(); res.write('data: ' + JSON.stringify({ id: 'motion-' + requests.length, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: body.model,
       choices: [{ index: 0, delta: value, finish_reason: finish }] }) + '\n\n'); } };
