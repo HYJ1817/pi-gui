@@ -12,6 +12,7 @@ const http = require('node:http');
 const { spawn, spawnSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const { createHash } = require('node:crypto');
+const listen = require('./fixtures/chromium-loopback.cjs');
 const ROOT = path.resolve(__dirname, '..');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const digest = data => createHash('sha256').update(data).digest('hex');
@@ -26,15 +27,7 @@ async function until(read, label, timeout = 14000) {
   while (Date.now() - start < timeout) { const value = await read(); if (value) return value; await delay(50); }
   throw Error('Timed out: ' + label);
 }
-async function listen(server) {
-  const blocked = new Set([1719,1720,1723,2049,3659,4045,5060,5061,6000,6566,6665,6666,6667,6668,6669,6697,10080]);
-  for (let attempt=0; attempt<16; attempt++) {
-    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
-    if (!blocked.has(server.address().port)) return 'http://127.0.0.1:'+server.address().port;
-    await new Promise(resolve=>server.close(resolve));
-  }
-  throw Error('No Chromium-safe fixture port');
-}
+
 function percentile(values,p) { if(!values.length)return null;const sorted=[...values].sort((a,b)=>a-b);return sorted[Math.min(sorted.length-1,Math.floor((sorted.length-1)*p))]; }
 function summary(values) { return {n:values.length,min:values.length?Math.min(...values):null,p50:percentile(values,.5),p95:percentile(values,.95),p99:percentile(values,.99),max:values.length?Math.max(...values):null}; }
 function resourceSummary(samples) {
@@ -58,7 +51,7 @@ function identity(moduleRoot) {
     ? {main:path.join(moduleRoot,'main.cjs'),backend:path.join(moduleRoot,'server.cjs')}
     : Object.fromEntries(['electron/main.cjs','server.js','server/runtime-registry.js','server/session-runtime.js'].map(file=>[file,path.join(ROOT,file)])) : {};
   const composition={paths:compositionPaths,files:Object.fromEntries(Object.entries(compositionPaths).map(([file,target])=>[file,shaFile(target)]))};
-  const testPaths=['tests/browser-live-electron.cjs','tests/fixtures/browser-live-page.cjs','tests/fixtures/browser-live-shell.html','tests/fixtures/browser-live-full-app.js',...(process.argv.includes('--production-app')?['tests/fixtures/browser-live-production-app.cjs','tests/fixtures/browser-live-pi.cjs','tests/fixtures/pi-npm-shim.cjs']:[])];
+  const testPaths=['tests/browser-live-electron.cjs','tests/fixtures/chromium-loopback.cjs','tests/fixtures/browser-live-page.cjs','tests/fixtures/browser-live-shell.html','tests/fixtures/browser-live-full-app.js',...(process.argv.includes('--production-app')?['tests/fixtures/browser-live-production-app.cjs','tests/fixtures/browser-live-pi.cjs','tests/fixtures/pi-npm-shim.cjs']:[])];
   return {head:command(['rev-parse','HEAD']),branch:command(['branch','--show-current']),status:command(['status','--short']),moduleRoot:moduleRoot||ROOT,paths,files:Object.fromEntries(Object.entries(paths).map(([file,target])=>[file,fs.existsSync(target)?shaFile(target):null])),composition,testFiles:Object.fromEntries(testPaths.map(file=>[file,shaFile(path.join(ROOT,file))]))};
 }
 async function driver() {

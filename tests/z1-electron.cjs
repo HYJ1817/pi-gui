@@ -18,6 +18,7 @@ if (!process.versions.electron) {
 } else {
   const { app, BrowserWindow } = require('electron');
   const http = require('node:http');
+  const listen = require('./fixtures/chromium-loopback.cjs');
   app.setPath('userData', path.join(process.env.Z1_WORLD, 'profile'));
   let win, server, checks = 0, failed = 0;
   const evidence = [];
@@ -35,7 +36,7 @@ if (!process.versions.electron) {
       if (rel === 'index.html') body = body.toString().replace('<script type="module" src="/app.js"></script>', '');
       res.end(body);
     });
-    await new Promise(r => server.listen(0, '127.0.0.1', r));
+    const origin = await listen(server);
     win = new BrowserWindow({ width: 1300, height: 850, show: true,
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     const read = code => win.webContents.executeJavaScript(`(async () => {
@@ -47,7 +48,7 @@ if (!process.versions.electron) {
       await read('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
       fs.writeFileSync(path.join(OUT, name + '.png'), (await win.webContents.capturePage()).toPNG());
     };
-    await win.loadURL(`http://127.0.0.1:${server.address().port}/`);
+    await win.loadURL(origin);
     await read(`(async () => {
       const { S } = await import('/state.js');
       const git = await import('/git.js'), specs = await import('/specs-panel.js');
