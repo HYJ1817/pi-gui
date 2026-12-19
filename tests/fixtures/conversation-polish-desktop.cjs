@@ -102,6 +102,15 @@ module.exports = async ({ win, read, api, until, click, key, shot, requireCheck:
     await until(async () => (await current())?.activity === 'idle', 'nav_settled_' + label);
   }
   await until(() => read(`document.querySelectorAll('${marker}').length>=3`), 'runtime_nav_markers');
+  const overMarker = await read(`(()=>{
+    const m=document.querySelector('${marker}'),r=m.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+    return {x,y,hit:m.contains(document.elementFromPoint(x,y)),top:document.querySelector('${output}').scrollTop};
+  })()`);
+  check(overMarker.hit && overMarker.top > 120, 'real wheel gesture starts over the first question marker', overMarker);
+  await cdp.sendCommand('Input.dispatchMouseEvent', { type: 'mouseWheel', x:overMarker.x, y:overMarker.y, deltaX:0, deltaY:-96 });
+  await sleep(400);
+  const afterWheel = await read(`document.querySelector('${output}').scrollTop`);
+  check(afterWheel < overMarker.top - 45, 'wheel over a compact question rail scrolls the transcript', {before:overMarker.top, afterWheel});
   await click(marker);
   await until(() => read(`document.querySelector('${output}').scrollTop<60`), 'runtime_nav_reached_first_input');
   check(await read(`!!document.querySelector('${marker}[aria-current=true]')`), 'Runtime user rail tracks its own scroller');

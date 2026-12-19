@@ -120,6 +120,23 @@ check('500 navigation targets have distinct 12px hit areas and retain exact scro
   assert.equal(markers[320].getAttribute('aria-current'), 'true');
   markers[320].dispatchEvent(new w.KeyboardEvent('keydown', { key: 'End', bubbles: true }));
   assert.equal(w.document.activeElement, markers[499]);
+  // A long rail owns its scroll. A short rail sends vertical motion to the
+  // matching conversation without taking over zoom or horizontal gestures.
+  w.initConversationNav();
+  const spin = options => markers[320].dispatchEvent(new w.WheelEvent('wheel',
+    { bubbles: true, cancelable: true, deltaY: -56, ...options }));
+  Object.defineProperty(nav, 'scrollHeight', { configurable: true, value: 7000 });
+  assert.equal(spin(), true);
+  assert.equal(stream.scrollTop, 31980);
+  Object.defineProperty(nav, 'scrollHeight', { configurable: true, value: 300 });
+  for (const modifier of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { deltaX: 120 }]) {
+    assert.equal(spin(modifier), true);
+    assert.equal(stream.scrollTop, 31980);
+  }
+  assert.equal(spin(), false);
+  assert.equal(stream.scrollTop, 31924);
+  assert.equal(spin({ deltaY: 1, deltaMode: 2 }), false);
+  assert.equal(stream.scrollTop, 32224);
 });
 w.document.getElementById('toasts').replaceChildren();
 dom.window.close();
