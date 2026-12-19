@@ -174,6 +174,18 @@ test('restricted tool entries never expose raw args/output and updates retain cl
   assert.equal(toggle.getAttribute('aria-expanded'), 'true');
   assert.match(node.textContent, /失败.*当前视图无权读取原始参数与输出/);
   assert.doesNotMatch(node.outerHTML, /RAW_(ARGS|DETAILS|OUTPUT|RESULT)_SENTINEL/);
+  const { setUiLanguage } = await import('../public/ui-language.js');
+  const originalEvent = global.CustomEvent;
+  global.CustomEvent = window.CustomEvent;
+  t.after(() => { global.CustomEvent = originalEvent; });
+  try {
+    setUiLanguage('en'); s.refreshToolLanguage(s.parent);
+    assert.match(node.querySelector('.tl-detail-note').textContent, /Raw arguments and output/);
+    assert.doesNotMatch(node.outerHTML, /RAW_(ARGS|DETAILS|OUTPUT|RESULT)_SENTINEL/);
+    assert.equal(document.activeElement, toggle);
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  } finally { setUiLanguage('zh-CN'); s.refreshToolLanguage(s.parent); }
+  assert.match(node.textContent, /当前视图无权读取原始参数与输出/);
   const native = s.renderEntry({ ...entry, id: 'native', detailState: undefined, args: {}, output: 'same A' });
   s.updateEntry(native, { ...entry, detailState: undefined, args: {}, output: 'same B', resultLine: 'result fact' });
   assert.equal(native.querySelector('.tl-out').textContent, 'same B', 'same-length authority replaces the previous text');

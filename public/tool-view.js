@@ -64,12 +64,21 @@ function syncToolLabel(node, p, entry, moving) {
   setText(p.statusText, p.nativeState || label);
   setText(p.outHead, uiText('输出', 'Output'));
   setText(p.argHead, uiText('详细信息', 'Details'));
+  const restricted = entry.detailState === 'restricted';
+  if (p.detailNote.hidden === restricted) p.detailNote.hidden = !restricted;
+  setText(p.detailNote, restricted ? uiText('当前视图无权读取原始参数与输出', 'Raw arguments and output are unavailable in this view.') : '');
 }
 
 export function refreshToolLanguage(host) {
   for (const node of host.querySelectorAll('.tl-item')) {
     const p = tl(node);
     if (!p || !node._tlEntry) continue;
+    if (p.subagents || p.nativeState) {
+      // Reformat the same allowlisted task facts without replacing controls or
+      // re-reading a task. Ordinary tools only need their static labels updated.
+      updateEntry(node, node._tlEntry);
+      continue;
+    }
     syncToolLabel(node, p, node._tlEntry, p.label.dataset.tfActive === 'true');
     syncToggle(p);
   }
@@ -78,19 +87,19 @@ export function refreshToolLanguage(host) {
 
 /* 子代理子项状态只映射白名单值；未知值保持「状态未知」，不猜完成度。 */
 const SUBAGENT_STATE_TEXT = {
-  pending: '等待',
-  queued: '排队',
-  running: '运行中',
-  complete: '成功',
-  completed: '成功',
-  failed: '失败',
-  partial: '部分完成',
-  paused: '已暂停',
-  stopped: '已停止',
-  detached: '已脱离',
-  rejected: '已拒绝',
-  interrupted: '已中断',
-  unknown: '状态未知',
+  pending: ['等待', 'Pending'],
+  queued: ['排队', 'Queued'],
+  running: ['运行中', 'Running'],
+  complete: ['成功', 'Succeeded'],
+  completed: ['成功', 'Succeeded'],
+  failed: ['失败', 'Failed'],
+  partial: ['部分完成', 'Partially complete'],
+  paused: ['已暂停', 'Paused'],
+  stopped: ['已停止', 'Stopped'],
+  detached: ['已脱离', 'Detached'],
+  rejected: ['已拒绝', 'Rejected'],
+  interrupted: ['已中断', 'Interrupted'],
+  unknown: ['状态未知', 'Unknown'],
 };
 
 /** 详细参数里最多铺多少字符。原始 JSON 可能有几十 KB（write 的 content 全文），
@@ -197,7 +206,7 @@ function syncToggle(p) {
   const label = !p.more.hidden ? uiText('收起', 'Collapse') : p.hasOutput ? uiText('展开输出', 'Show output')
     : p.subagents ? uiText('子代理', 'Subagents') : uiText('详细信息', 'Details');
   setText(p.toggleCaption, label);
-  p.toggle.setAttribute('aria-label', p.nativeName ? `${label}：${p.nativeName}` : label);
+  p.toggle.setAttribute('aria-label', p.nativeName ? label + uiText('：', ': ') + p.nativeName : label);
   p.toggle.title = label;
 }
 
@@ -212,10 +221,10 @@ function syncTitle(node, p) {
 function subagentProgressText(progress) {
   if (!progress) return '';
   const bits = [];
-  if (progress.currentTool) bits.push('当前 ' + progress.currentTool);
-  if (Number.isFinite(progress.toolCount)) bits.push('工具 ' + progress.toolCount);
-  if (Number.isFinite(progress.turnCount)) bits.push('轮次 ' + progress.turnCount);
-  if (Number.isFinite(progress.tokens)) bits.push('Token ' + progress.tokens);
+  if (progress.currentTool) bits.push(uiText('当前 ', 'Current tool ') + progress.currentTool);
+  if (Number.isFinite(progress.toolCount)) bits.push(uiText('工具 ', 'Tools ') + progress.toolCount);
+  if (Number.isFinite(progress.turnCount)) bits.push(uiText('轮次 ', 'Turns ') + progress.turnCount);
+  if (Number.isFinite(progress.tokens)) bits.push(uiText('Token ', 'Tokens ') + progress.tokens);
   if (Number.isFinite(progress.durationMs)) bits.push(formatDuration(progress.durationMs));
   return bits.join(' · ');
 }
@@ -240,7 +249,7 @@ function updateSubagentRow(item, row, moving) {
   const { agent, stateText, model, task, metrics } = item._subagent;
   updateThinkingFloatText(agent, row.agent, moving && state === 'running');
   agent.hidden = !row.agent;
-  setText(stateText, SUBAGENT_STATE_TEXT[state]);
+  setText(stateText, uiText(...SUBAGENT_STATE_TEXT[state]));
   setText(model, row.model);
   model.title = row.model || '';
   model.hidden = !row.model;
@@ -274,14 +283,14 @@ function syncSubagents(p, subagents, moving) {
     const list = document.createElement('div');
     list.className = 'tl-subagents';
     list.setAttribute('role', 'list');
-    list.setAttribute('aria-label', '子代理');
     p.more.insertBefore(list, p.more.firstChild);
     p.subList = list;
     p.subRows = new Map();
   }
-  const key = JSON.stringify([subagents, moving]);
+  const key = JSON.stringify([getUiLanguage(), subagents, moving]);
   if (key !== p.subKey) {
     p.subKey = key;
+    p.subList.setAttribute('aria-label', uiText('子代理', 'Subagents'));
     const wanted = new Set(subagents.rows.map(row => row.key));
     for (const [key, item] of p.subRows) {
       if (wanted.has(key)) continue;
@@ -306,8 +315,9 @@ export function updateEntry(node, entry) {
   const web = webActivity(entry);
   /* 语义适配器按工具名匹配，互不依赖包名：命中一个就接管，raw args/details
    * 一律不进 DOM（见下面的 argsText 分支）。 */
-  const native = nativeTaskActivity(entry);
-  const semantic = native || htmlArtifactActivity(entry) || processActivity(entry) || web || subagentActivity(entry) || memoryActivity(entry) || guiBrowserActivity(entry) || browserActivity(entry) || mcpActivity(entry);
+  const language = getUiLanguage();
+  const native = nativeTaskActivity(entry, language);
+  const semantic = native || htmlArtifactActivity(entry) || processActivity(entry) || web || subagentActivity(entry, language) || memoryActivity(entry) || guiBrowserActivity(entry) || browserActivity(entry) || mcpActivity(entry);
   /* P23：一个适配器都不认识的工具名 —— 走 generic fallback。
    * **这正是一条 schema/工具面漂移**（pi 或 Extension 加了新工具），
    * 记下来进诊断；只记「有个不认识的工具名」这件事，不记名字（名字是数据）。 */
@@ -439,8 +449,6 @@ export function updateEntry(node, entry) {
   }
 
   const restricted = entry.detailState === 'restricted';
-  p.detailNote.hidden = !restricted;
-  setText(p.detailNote, restricted ? '当前视图无权读取原始参数与输出' : '');
   p.hasOutput = hasOutput;
   p.output = output;
   p.hasMore = hasOutput || Boolean(argsText) || Boolean(entry.resultLine) || sources.length > 0 || Boolean(subagents) || restricted || Boolean(native && entry.nativeTask?.canViewDetails);
@@ -470,7 +478,6 @@ function syncNativeActions(node, entry) {
     p.nativeCancel = document.createElement('button');
     p.nativeCancel.type = 'button';
     p.nativeCancel.className = 'btn ghost micro native-subagent-cancel';
-    p.nativeCancel.textContent = '取消';
     p.toggle.parentNode.insertBefore(p.nativeCancel, p.toggle);
     p.nativeCancel.onclick = event => { event.stopPropagation(); if (p.nativeCancel.getAttribute('aria-disabled') !== 'true') actions.cancel?.(); };
     p.nativeCancel.onblur = () => {
@@ -479,7 +486,6 @@ function syncNativeActions(node, entry) {
     p.nativeDetails = document.createElement('button');
     p.nativeDetails.type = 'button';
     p.nativeDetails.className = 'btn ghost tiny native-subagent-details';
-    p.nativeDetails.textContent = '执行过程';
     p.nativeDetails.onclick = () => actions.details?.();
     p.more.append(p.nativeDetails);
   }
@@ -492,10 +498,12 @@ function syncNativeActions(node, entry) {
   p.nativeCancel.setAttribute('aria-disabled', String(!cancellable || entry.nativePending === true));
   p.nativeCancel.setAttribute('aria-busy', String(entry.nativePending === true));
   const cleanupRetry = needsNativeTaskCleanup(task);
-  setText(p.nativeCancel, cleanupRetry ? '重试清理' : '取消');
-  p.nativeCancel.setAttribute('aria-label', (cleanupRetry ? '重试清理子任务：' : '取消子任务：') + task.name);
+  setText(p.nativeCancel, cleanupRetry ? uiText('重试清理', 'Retry cleanup') : uiText('取消', 'Cancel'));
+  p.nativeCancel.setAttribute('aria-label', (cleanupRetry
+    ? uiText('重试清理子任务：', 'Retry task cleanup: ') : uiText('取消子任务：', 'Cancel task: ')) + task.name);
+  setText(p.nativeDetails, uiText('执行过程', 'Execution history'));
   p.nativeDetails.hidden = !task.canViewDetails;
-  p.nativeDetails.setAttribute('aria-label', '查看执行过程：' + task.name);
+  p.nativeDetails.setAttribute('aria-label', uiText('查看执行过程：', 'View execution history: ') + task.name);
   if (!p.nativeError) {
     p.nativeError = sub(p.more.parentNode, 'native-subagent-error', 'p');
     p.more.before(p.nativeError); // Keep failure next to the action, before long details.
