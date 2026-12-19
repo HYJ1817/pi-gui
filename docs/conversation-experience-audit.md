@@ -1,21 +1,111 @@
 # 会话阅读与执行反馈审计
 
-基线为 `origin/main` 的 `f3fdf26148ade0f66ac6244981f54ff70cd60d46`，与 #175 `7f0e20e2` 没有树差异。push [50432872968](https://github.com/HYJ1817/pi-gui/actions/runs/50432872968) attempt 1，计划、七组、Electron 和 gate 通过。Windows 本地基线 102 个 Node 测试项通过。以相同模型协议夹具运行重新构建的正常沙箱桌面，完整动效场景 38 项及稳定性首轮 17 项通过。测试范围和复验另记。
+普通会话以 Pi 的真实事件决定进度，读者决定是否跟到末尾。用户发言、最终回答、错误和审批各自可见。连续的思考、工具与中间说明共享工作记录，结束时收成一行耗时与动作，展开后仍可逐步查看。原生审批、任务、工具详情和编辑入口沿用各自的权限与身份检查。
 
-## 固定对照源
+## 对照范围
 
-[T3 Code main](https://github.com/pingdotgg/t3code/tree/4110f2899bc1b3355b34f721d862d2b72fc2f183) 为开始审计时的远端 HEAD，桌面源码版本 0.1.17。[MIT](https://github.com/pingdotgg/t3code/blob/4110f2899bc1b3355b34f721d862d2b72fc2f183/LICENSE) 允许复用、修改与分发，复制实质部分保留 T3 Tools Inc. 版权和许可声明，见 [随应用分发的声明](../public/ui/T3-MIT-LICENSE.txt)。不引入 React、LegendList、Effect、外部图标或第三方网络行为。下列客户端路径相对 `apps/web/src/components`。
+- pi-GUI 基线为 [main f3fdf261](https://github.com/HYJ1817/pi-gui/commit/f3fdf26148ade0f66ac6244981f54ff70cd60d46)。与 [#175](https://github.com/HYJ1817/pi-gui/pull/175) 的 `7f0e20e2` 同树 `bfc2e1a182ed506edab6e17dc58db5f439b73eed`。基线 [push CI 50432872968](https://github.com/HYJ1817/pi-gui/actions/runs/50432872968) attempt 1 的计划、七组、Electron 和 gate 全部通过。
+- T3 Code 从 [4110f289](https://github.com/pingdotgg/t3code/tree/4110f2899bc1b3355b34f721d862d2b72fc2f183) 开始审计，本次对照固定到 [108dedb4](https://github.com/pingdotgg/t3code/tree/108dedb4647f799153be3f24018633f7fcec9658)，[桌面源码](https://github.com/pingdotgg/t3code/blob/108dedb4647f799153be3f24018633f7fcec9658/apps/desktop/package.json) 版本 0.1.17。[MIT 许可](https://github.com/pingdotgg/t3code/blob/108dedb4647f799153be3f24018633f7fcec9658/LICENSE) 允许使用、修改和分发。复制实质性代码时保留 T3 Tools Inc. 的版权与许可声明，仓库已有[随应用分发的声明](../public/ui/T3-MIT-LICENSE.txt)。沿用已引入的界面基础样式和组件，在现有 DOM 与 Pi 事件模型中实现同类交互。没有添加框架、依赖或产品联网行为。
+- 实机对照用本机已安装的 **T3 Code 0.1.16**，隔离启动其生产服务和 Electron 窗口。T3 与前后两份 pi-GUI 都让真实 Pi 在临时 `Sketch` 项目里读取 `fixture.txt`。回环模型检查真实工具返回的 `Review the draft.` 后给出相同 Markdown 回答。T3 实机折叠标题为 `Worked for 6.1s`，保留了项目未信任提示。该观察只支持交互比较，版本与计时不用于性能排名。
 
-| 环节 | 对照源码与关键取舍 | 基线差距及整改方向 |
+## 从源码到改动
+
+以下 T3 路径以 [apps/web/src/components](https://github.com/pingdotgg/t3code/tree/108dedb4647f799153be3f24018633f7fcec9658/apps/web/src/components) 为起点，服务端和公共包注明独立路径。
+
+| 环节 | T3 Code 的实现依据 | pi-GUI 基线问题与本轮处理 |
 | --- | --- | --- |
-| 新建与恢复 | `ChatView.tsx` 按 displayedTimelineKey 交接草稿、工作区、历史和运行态，`ThreadTimeline.tsx` 单独订阅可见 turn items | `runtime-conversation.js` 的 launch lease、waiting、选中会话和模型确认分开，多个条件会覆盖状态。统一可见阶段及控制状态。保留 #175 原稿、附件接纳与 pending review。读取空窗不宣称空历史。 |
-| 流式和分页 | `../hooks/useIncrementalTimelineEntries.ts` 按 thread、locale、可见条目复用，`chat/MessagesTimeline.logic.ts` 的 `replaceStreamingMessageRows` 核对上下文再替换尾行 | Runtime 工具合帧，文字每次 delta 都测量并重绘。按显示帧合并，首次、类型改变、审批和终态及时呈现，保留顺序与原生 Markdown 解析。维持 240 块和字符预算，分页、定位沿原 reader。 |
-| 角色和工作段 | `TimelineUserMessageRow.tsx` 右对齐、80% 气泡、媒体与附件分层。`TimelineAssistantRows.tsx` 正文及动作分离。`MessagesTimeline.logic.ts` 以 run、attempt、steer 为界，用最后真实活动和异常决定 live row。`TimelineWorkGroupRows.tsx` 使用可点击短标题和折叠箭头 | 两套工作视图都算出动作摘要，但 `agent-execution.css` 把它们全部裁成 1px，标题与箭头分处两端。还原就近的时长、动作概览、可展开明细。保留并行和错误行、命令与文件的权限投影、Browser、子代理、引用及附件。保留思考动画和正在执行的浮字。 |
-| 停止 | `apps/server/src/orchestration-v2/Orchestrator.ts` 的 `run.interrupt` 请求、provider-turn.interrupt 和未响应处理分离。`ChatView.tsx` 等待中断结果 | Runtime 本地 pending 和服务端 stopping 判据不同，原生轮次投影固定 `stopped: false`。按本次尝试保留已确认停止，无法归因的恢复记录保持中断。不得为旧轮次的 steer、追加或停止解锁。 |
-| 错误与备用 | `chat/ThreadErrorBanner.tsx` 按 thread、来源、错误定界，简述、可展开说明与动作分离。时间线过滤已替代空回复 | 本项目已有闭合错误类别及重试资格。保留这层，避免原始错误、未认领回合重试和瞬时失败重复出现。回退 `<details>` 每次重建会丢焦点，启用但没切过模型也常驻，且切换伴随 toast。改为有实际切换才显示并按会话更新。 |
-| 上下文 | `chat/compaction.logic.ts` 和 `ChatView.tsx` 区分手动命令可用性和正在压缩。工作条目单独识别 context-compaction。`BackgroundCompaction.ts` 通过原会话和 head 验证工作仍有效 | Pi 自己决定自动压缩。运行内继续走原活动行，独立手动压缩结果目前下一次发送即丢失。以原生边界保留简短时间线标记，不读取摘要正文。继续用现有 stats、请求 ID 和确认屏障。 |
-| 阅读与动效 | `chat/useTimelineFollow.ts` 区分一次访问、离开末尾及重新跟随，`MessagesTimeline.logic.ts` 用 40px 在末尾重新武装。`useTimelinePositionRestore.ts` 按历史位置交接 | Runtime 单凭距离小于 160px 判断跟随，小幅上滚被下一帧取消。跳底定时器还可能落到下一会话。显式阅读意图高于近底检测，布局变化和切换保留锚点，照顾嵌套滚动区及减少动态效果。 |
+| 首次发送与恢复 | [ChatView](https://github.com/pingdotgg/t3code/blob/108dedb4647f799153be3f24018633f7fcec9658/apps/web/src/components/ChatView.tsx) 用 `displayedTimelineKey` 交接草稿、路由和会话。[ThreadTimeline](https://github.com/pingdotgg/t3code/blob/108dedb4647f799153be3f24018633f7fcec9658/apps/web/src/components/chat/ThreadTimeline.tsx) 单独消费当前时间线。 | 原有启动、等待、模型读取与选中条件互相覆盖。[runtime-feedback.js](../public/runtime-feedback.js) 统一派生可见阶段。[runtime-conversation.js](../public/runtime-conversation.js) 仅在未建立原生会话、无历史且未派发时允许原稿再次发送。回执不明仍须先核对。 |
+| 流式与长历史 | [增量条目](https://github.com/pingdotgg/t3code/blob/108dedb4647f799153be3f24018633f7fcec9658/apps/web/src/hooks/useIncrementalTimelineEntries.ts) 按会话和语言复用条目。[行投影](https://github.com/pingdotgg/t3code/blob/108dedb4647f799153be3f24018633f7fcec9658/apps/web/src/components/chat/MessagesTimeline.logic.ts) 的 `replaceStreamingMessageRows` 校验上下文再替换尾行。 | 过去每个正文增量都可能触发测量。现在首段、类型变化、审批和终态及时显示，同一段连续文字或思考按显示帧更新，原生事件仍逐个入库。设置或 Planner 覆盖时停画并保留回执与重连。保留 240 块执行窗口与字符预算，搜索命中更早正文时每页 20 条。 |
+| 用户、助手与执行 | `chat/TimelineUserMessageRow.tsx` 独立排列用户气泡和媒体。`TimelineAssistantRows.tsx` 区分过程与回答。[工作记录](https://github.com/pingdotgg/t3code/blob/108dedb4647f799153be3f24018633f7fcec9658/apps/web/src/components/chat/TimelineWorkGroupRows.tsx) 用短标题就地展开，按轮次、尝试与已进入正文的追加指令分段。 | Runtime 和 Classic 已计算动作，样式却把摘要裁到 1px。[共享工作记录](../public/conversation-work-log.js) 将耗时、摘要、箭头放在一起，单步状态独立结束，历史或等待步骤保持静态。能核实目标才去重。工具失败、计划与最终回答不被普通折叠吞掉。保留 Markdown、代码、媒体预览、可定位文件与引用。 |
+| 追加、停止与中断 | [Orchestrator](https://github.com/pingdotgg/t3code/blob/108dedb4647f799153be3f24018633f7fcec9658/apps/server/src/orchestration-v2/Orchestrator.ts) 区分中断请求、向供应商发出中断和实际结算。[共享工作流](https://github.com/pingdotgg/t3code/blob/108dedb4647f799153be3f24018633f7fcec9658/packages/client-runtime/src/work-log/threadFeed.ts) 保持未接收的追加指令与当前工作分离。 | 原来客户端待停与服务端停止中的发送条件不同，已停止轮次可能只显示中断。[运行状态](../public/runtime-store.js) 按当前分支、尝试与请求识别停止。匿名终态还须同次停止中事件。等待确认期间禁发，排队提示只属于发出它的输入区，等原生回声才进入时间线。 |
+| 报错与备用 | [ThreadErrorBanner](https://github.com/pingdotgg/t3code/blob/108dedb4647f799153be3f24018633f7fcec9658/apps/web/src/components/chat/ThreadErrorBanner.tsx) 按线程与错误来源呈现简短原因和可用操作。 | 过去未切换也可能常驻备用详情，重绘还会丢焦点。现在保留行内披露节点与重试资格，实际切换才提示。后台沿用 Registry 未读结果，按会话、请求及终态去重，设置覆盖时也能查看。全局提示不夹带标题、模型标识或供应商原文。 |
+| 压缩与用量 | `chat/compaction.logic.ts` 隔离手动命令可用性与实际进度。[BackgroundCompaction](https://github.com/pingdotgg/t3code/blob/108dedb4647f799153be3f24018633f7fcec9658/apps/server/src/orchestration-v2/BackgroundCompaction.ts) 用原会话与历史位置判断结果是否仍适用。 | 继续由 Pi 判定压缩阈值。识别固定的摘要失败包装，区分失败、取消、成功、跳过与未知。只在成功手动压缩后的下一次独立输入前加一条内存分隔，历史重建不推测。切换语言保持统计的未知、失败和有效读数。关闭已写入历史的后台会话后只补读它的项目。 |
+| 阅读与布局 | [useTimelineFollow](https://github.com/pingdotgg/t3code/blob/108dedb4647f799153be3f24018633f7fcec9658/apps/web/src/components/chat/useTimelineFollow.ts) 与 `useTimelinePositionRestore.ts` 按访问恢复位置。T3 当前重新跟随阈值是 40px。[中键处理](https://github.com/pingdotgg/t3code/blob/108dedb4647f799153be3f24018633f7fcec9658/apps/web/src/components/chat/timelineViewport.ts) 以实际向上位移为准。 | 过去距底 160px 内可能覆盖主动上翻。[阅读位置](../public/reading-position.js) 独立记录读者意图，主动离底后到 8px 内恢复。短导航列纵向滚轮交给所属正文，长列仍独立滚动。切换时取消旧动画，折叠、窗口、输入区与审批变高时保留阅读锚点。 |
 
-## 不变量
+### 对照时保留的 Pi 行为
 
-消息发出、Pi 接纳、工作结束、历史落盘分别取证。活动详情仍由既有 owner 提供。保留 `pi --mode rpc`、原生文件格式和审批路径，不修改 Pi、已安装的 T3 或用户数据。协议夹具只在 Windows 临时目录内创建项目，不调用外部模型。另行授权的真实 WorkBuddy DS 轮次使用独立合成项目。
+继续走 `pi --mode rpc` 和现有 Runtime Registry。一次发送的接纳、轮次结算、历史落盘各自确认，不从动画、耗时或摘要推断成功。工具详情、子任务和浏览器复用各自的权限与数据来源。语言切换只替换系统文案，不重取任务清单，不翻译用户输入、文件、命令和结果。保留 `thinking-dots` 与 `thinking-float` 四个源文件，继续响应减少动态效果偏好。
+
+上游后续变更还核对了单条命令结束、未聚焦快照、导航列滚轮、压缩后用量、未接纳的追加指令，以及用户行对无关环境更新的订阅。采用相同的行为边界。T3 的 React 列表、跨设备环境和后台压缩任务与 Pi 的数据契约不同，沿用本地有界记录、原生统计和分支身份。详细交互见[会话界面](conversation-ui.md)，共用规则见[全局 UI 规范](ui/design-system.md)。
+
+## 实机对照
+
+同一任务的宽窗折叠效果，点击缩略图可查看原尺寸。下方均为桌面截图的无损转码。浅色、英文与审批场景另列，避免把不同动作或主题误当成同一对照。
+
+| pi-GUI 基线 | 本次构建 | T3 Code 实机 |
+| --- | --- | --- |
+| [![原先的工作标题与右端箭头](assets/conversation-experience/before.webp)](assets/conversation-experience/before.webp) | [![耗时、读取次数与箭头相邻](assets/conversation-experience/after.webp)](assets/conversation-experience/after.webp) | [![T3 工作记录折叠状态](assets/conversation-experience/t3-finished.webp)](assets/conversation-experience/t3-finished.webp) |
+
+| 实测 | 之前 | 现在 |
+| --- | --- | --- |
+| 首次启动被拒 | 在尚无原生实例时提示重启 | 注入启动拒绝，模型请求数为 0，原稿可编辑。手动再发一次，只有一条提示和一次带读取结果的续答。 |
+| 动作摘要与折叠入口 | 摘要可见宽度 1px，箭头与摘要相距宽窗 665px、窄窗 361px | 中文摘要宽 54.22px，英文 130% 字号宽 50.55px，间距约 6px。深浅主题标题对比分别为 9.04∶1、5.45∶1，七组视图均无横向页面溢出。 |
+| 上翻与跟随 | 距底不足 160px 时，后到的贴底事件或下一帧可能将正文拉回 | 真实滚轮上翻 56px，再增长 305px，最大位移 0。按 End、在底部按向下键仍跟随。滚轮落在短导航列上同样生效。 |
+| 中键自动滚动 | Windows 中键放开后上移 84.67px，正文再增 610px 后回到距底 0 | 相同位置按下、松开中键、指针上移 65px 再停止，实际正文上翻 86.67px。正文再增 610px，`scrollTop` 保持 441.33px。单击不移动时仍跟随。 |
+| 审批出现和改窗 | 整改中间版本实测宽窗离底 165px、窄窗 381px，跳底按钮侵入审批区 154.58px | 已贴底时两种宽度离底均约 0.33px。上翻 180px 再调整窗口，`scrollTop` 保持 356.67px，按钮与审批区留出 10.42px。 |
+
+| 审批区修正前，按钮落入选项行 | 审批区修正后，按钮留在正文内 | 英文窄窗，展开与键盘焦点 |
+| --- | --- | --- |
+| [![修正前](assets/conversation-experience/approval-before.webp)](assets/conversation-experience/approval-before.webp) | [![修正后](assets/conversation-experience/approval-after.webp)](assets/conversation-experience/approval-after.webp) | [![英文字号 130%](assets/conversation-experience/narrow-en.webp)](assets/conversation-experience/narrow-en.webp) |
+
+## 打包验收
+
+行为提交 `a75414b4d29c20b9e71548fbb030c03f2a05f567`。Windows x64 上通过 `npm run build:app -- --rebuild` 离线重建 `dist-app/Pi GUI-win32-x64/Pi GUI.exe`。在独立 TEMP 副本上加载观察入口，生产 main、后端和渲染资源保持原样。Electron 44.4.3、Pi 1.10.0，正常沙箱，隔离项目、用户目录和会话数据。DPR 1.5，宽窗 1320×820。系统最小窗口实际为 701×602，比较组保留原生读数并校准至 700×600 CSS 像素复测。数字只描述该环境。
+
+| 身份 | SHA-256 |
+| --- | --- |
+| 桌面宿主 | `5d9149de7b415d93e7325a09d1286cbe860563f1091c53964fbf3c6c9fd5e7ce` |
+| 后端 | `754bfaabc6393b2ed714da6df85a0a0ebe51be76ab9854eae34233680084a16b` |
+| 764 个公开 UI 文件，源码与包内清单一致 | `94534b2a4784a9ce2de81d3974bbc61c349d01c1065a15e0ab501f3fead6cbfb` |
+
+基线从 `git archive f3fdf261` 在隔离目录重建。对照组 12/12、动效组 38/38、稳定性 17/17 加重启 6/6。基线与当前组的共同场景使用相同问题和回环协议。新增检查单独记入当前组，不能用项数差推断体验或速度提升。
+
+本轮命令和环境变量见[测试入口](testing.md)。下表各场景单独启动。除特别注明，均为真实 Pi、回环模型协议、实际工具与临时项目。各项同时核对检查结果、产物身份和进程清理，分母不跨组累加。
+
+| 专项 | 结果 | 实际操作和结果 |
+| --- | ---: | --- |
+| 模型、运行与动效 | 48/48 | 模型读取失败与重开、快速切换与确认、思考等级、read/write/edit/bash、并行命令、真实扩展审批、失败后单次重试并续发、三路后台任务、停止、减少动态效果。[展开记录](assets/conversation-experience/steps.webp) |
+| 中英文和尺寸矩阵 | 40/40 | 深浅宽窄、英文 130%、悬停与键盘焦点、设置返回、启动拒绝与手动重试。中文和英文来回切换未丢正文。 |
+| 压缩与关闭恢复 | 16/16 | 回环用量 116128/128000 触发真实 Pi 自动压缩。完成后未知显示「—」。手动取消保留草稿，503 只提示一次。[失败界面](assets/conversation-experience/compaction-error.webp) 重试成功后只有一条边界。续发后和关闭恢复后都为 6%，保持原 Session ID，Runtime 换代。 |
+| #175 稳定性与冷启动 | 23/23 + 6/6 | 并行草稿和附件、追加、停止清队列、429 后一次自动备用、设置覆盖时只出现一次结果、原会话核对、单个 Pi 异常退出、重启不重发。[备用详情](assets/conversation-experience/fallback.webp) |
+| 七会话与双子任务 | 51/51 + 12/12 | 七路真实 Pi 流重叠，16 次切换全部匹配标题、正文和输入。复制、分支、Planner 归属、停止和重启独立。两父会话的原生子任务同时流式输出，跨父取消被拒，取消 A 后 B 继续。重启只恢复选中会话，休眠会话续发只有一个写入实例。 |
+| 附件冷启动 | 13/13 + 17/17 | 发送前重启，校验恢复中的附件、就绪状态、原始图片字节、原生历史和接纳后的草稿清除。 |
+| 长历史 | 14/14 | 262 条原生消息，仅最近 240 块在执行窗口。搜索第一条、前后翻页、返回最近记录，焦点和另一份草稿保留，模型请求 0。[第一页](assets/conversation-experience/history.webp) |
+| 会话视觉与导航 | 35/35 | 草稿模型、图片预览与历史、文件链接与右键菜单、思考动画。标记上滚轮使正文从 278.67px 移到 182.67px。 |
+| 浏览器预览 | 18/18 | 生产 main、后端、Registry、Chromium 和官方浏览器扩展。用临时 Pi 夹具与本地页面，外部请求由拒绝代理处理。四个会话切换 A→B→C→D→A，无新工具调用仍能恢复预览。53 个预览帧、5 次聚焦、无渲染异常。[预览截图](assets/conversation-experience/browser.webp) |
+| WorkBuddy DS | 14/14 | 另行授权的真实模型，隔离启动器仅配置 `magpie/workbuddy/deepseek-v4.1-flash`。第一轮 16 + 9 得 25，第二轮读取临时 `alpha.txt` 和 `beta.txt` 中的 17 与 26，得 43。共 26 个流式片段，2 次成功读取，其他工具 0。未使用仓库默认真实模型。[结果截图](assets/conversation-experience/workbuddy-ds.webp) |
+
+另以同一打包入口和临时观察脚本补测 Markdown，10/10。宽浅和窄深均显示引用、列表、代码和表格，代码完成前没有复制按钮，完成后只有一个。窄窗正文宽 403px，代码内部宽 1396px，表格内部宽 1451px。横向滚轮使代码滚动 125.33px，页面横向位置仍为 0。未写系统剪贴板。
+
+七段原速 WebM 均为 1980×1230。重新逐帧解码，共 879 帧、约 51.6 秒，解码错误 0。采集侧记录 920 个帧样本，样本数与编码后可解码的帧数分开统计，不据此声称 60fps。完整录像和原始记录限本机，仓库只保存代表截图。动效主进程树观察到 49 个进程，清理确认、残余 0。浏览器预览单独核对启动退出码、沙箱与模块摘要。
+
+开发期间 29 个相关脚本退出码为 0。代表性结果包括会话交互 56/56、Runtime 会话 315/315、运行状态 133/133、备用 75/75、草稿 50/50、附件草稿 39/39、执行视图 266/266、用量 280/280、思考圆点 100/100。中键修正后复跑 7 个受影响脚本通过。以上均为定向验证，完整测试见 PR 对应的运行。
+
+## 独立审查与失败处置
+
+按恢复和会话隔离的高风险边界处理。三轮独立审查分为功能与故障两条线。下列处置与桌面数据由开发者复验。
+
+| 轮次 | 发现 | 处置与复验 |
+| --- | --- | --- |
+| 首轮，功能与故障各有 1 项 Important | 向下键、嵌套滚动和按下未移动的滚动条会解除跟随。历史末页焦点、匿名迟到停止和隐藏时备用通知也有缺口。 | 已修复。按实际方向和滚动容器判断，页边界移交可用控件。停止需要匹配请求或同次停止中事件。按未读结果通知。 |
+| 第二轮，`9dfa5730` 两份结论均未通过 | 滚轮上翻 56px 后，前一帧的贴底事件仍可夺回跟随。设置覆盖时备用结果仍可能漏报。 | 已修复。`0611ce50` 等待实际位移，`2c6c7b2a` 把活动会话可见性、备用与未读结算统一起来。第三轮复核了两条路径。 |
+| 第三轮功能，`eea4a30f` | 有条件通过。0 Blocker、1 Important、1 Nit、1 项既有问题。压缩失败小字直接使用状态色，滚动条在容器外松开可能留下拖动起点，英文子任务与受限详情残留中文。 | 已修复。`e13623c4` 改用公共错误前景，并在滚动结束时清拖动状态。`3438a931` 补齐子任务、操作和受限文案。浅色失败实测对比 14.44∶1。 |
+| 第三轮故障，`eea4a30f` | 通过。0 Blocker、0 Important、1 Nit。设置覆盖时增量已暂停，结构性事件仍可能触发隐藏时间线重绘。 | 已修复。`e13623c4` 对隐藏视图停止结构绘制，保留状态与回执更新。回切后补绘，后台备用结果仍可从通知进入。 |
+
+第三轮功能审查按指定提交核对源码，测试期间工作区曾前进。故障审查使用该提交的独立干净导出。两者均未独立跑外部模型或打包桌面。首发拒绝、审批区尺寸、上述审查修复、验收驱动和中键跟随的后续增量由作者核对与实测，未获得最终提交的独立签字。第二轮最初两次审查任务未完成，已重试并取得两份有效结论。三轮后未追加自动审查。
+
+### 复验中保留的失败
+
+- 首次基线的旧选择器超时。第二次基线 38 项界面检查完成，但一个短命 Git 进程身份未能确认，整次判失败。第三次 38 项通过且清理确认。早期比较驱动还遇到系统最小尺寸取整、键盘目标和悬停色干扰，现保留原生视口，另行校准精确窄窗，并分别观察悬停和键盘焦点。
+- 曾遇到首发阶段读取 `get_state` 超时，临时实例未建立、零模型请求、保留原稿，进程追踪也未通过。以确定性拒绝重现不合适的重启提示并改为手动发送。旧包与变更后源码不一致时专项拒绝运行，重新构建后才计入。固定观察 390ms 曾没有发生正文增长，现要求真实增长并计算期间最大漂移。
+- 修复短导航列滚轮前，落在标记上的滚轮使正文位置维持在 278.67px。修复后验证实际滚动，保留 500 条标记各自的命中区。隐藏结构重绘修复后，原有 DOM 夹具没有像生产入口那样显示宿主，UI4 曾为 54/57。补齐激活条件后 57/57，仍断言审批归属与通知内容。
+- 首次上下文观察器不识别空广播，修正后暴露关闭已落盘后台会话丢行。现在等待真实侧栏可用并通过菜单关闭、重新打开，核对同一个原生会话与新的 Runtime。失败读取与未知统计均保留。错误分类只剥离固定包装，不从动态文本搜数字。
+- 七会话验收先后在选择阶段停于 6/7 和 13/14。注册、HTTP 响应结束、原生结算和侧栏实际可点击并不同步。现等待选中身份、后台结算、稳定位置和命中目标，仍通过真实点击验证标题、输入与正文。浏览器验收最初通过 2 项后，旧版两行临时启动脚本无法证明包身份，触发 `tool_guard_unavailable`。改用仓库既有 npm 模板，生产守卫不变。
+- 中键缺陷由后续 T3 源码差异引出。临时桌面探针记录可信指针与原生滚动，比较静止正文和流式正文，结果见上表。既有 `conversation-flow` 脚本补入该场景后为 55/56，修复后 56/56，另验 Esc、失焦、链接和跨会话清理。
+
+### 交付与边界
+
+- 全局规则随 `66a6ee6a` 和本次文档提交更新。阅读意图、审批区避让和中键位移规则分别对应 `0611ce50`、`4cedda42`、`a75414b4`。依据为上表的真实窗口、滚动与审批复现。业务阶段、工作摘要、备用与用量边界留在会话文档。
+- 未改变 Pi 安装、会话文件、真实项目或凭据。匿名终止在缺少请求和停止握手时仍以中断表示。当前有序事件和停止期发送锁下，独立审查没有复现旧终态跨到新尝试。若将来更改事件顺序或解锁时机，应重验。独立手动压缩分隔只在当次运行中可证实，重载后保留原生历史，不合成摘要。
+- 真实供应商限流、网络故障和进程崩溃不在真实 DS 账户上诱发。故障检查使用临时服务、隔离进程或离线回归。没有逐项重跑其他操作系统、所有第三方扩展或安装器。构建沿用现有 [PDF 字体来源待核对项](pdf-font-license-verification.md)，此次交付不含安装、签名、Tag 或发布。
+- 完整测试按[项目政策](testing.md#测试执行政策)取最终 PR 对应提交的 CI 和 gate。运行号、attempt、提交和结论随 PR 记录，本文只列本地实测。局部回滚可按提交反向撤销测试和对应行为，整体回滚按相反顺序恢复至基线并重新构建，不回写会话或清空用户数据。
