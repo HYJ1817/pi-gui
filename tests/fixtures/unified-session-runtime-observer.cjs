@@ -67,10 +67,59 @@ const input='#runtimeView .rtc-composer textarea',send='#runtimeView .rtc-send',
 async function visible(s){return read(`!!document.querySelector(${JSON.stringify(s)})?.getClientRects().length`);}
 async function typeText(s,text){stage='type-wait-input';await until(()=>visible(s),'input_visible');stage='type-click-input';await click(s);stage='type-select-all';key('A',['control']);await sleep(50);stage='type-insert-text';await win.webContents.debugger.sendCommand('Input.insertText',{text});}
 async function sendText(text){await typeText(input,text);await until(()=>visible(send+':enabled'),'send_enabled');await click(send);}
-async function focus(id){const sel=row(id)+' .pj-sess-primary';if(!await visible(sel)){const item=(await api()).items.find(x=>x.conversationId===id);const collapsed=await read(`(()=>{const p=[...document.querySelectorAll('.project')].find(e=>e.dataset.projectPath===${JSON.stringify(item.workspace.cwd)});return p?.querySelector('.pj-select[aria-expanded="false"]')!=null;})()`);if(collapsed)await clickProject(item.workspace.cwd,'.pj-select[aria-expanded="false"]');}await until(()=>visible(sel),'sidebar_row');await click(sel);await until(()=>read(`document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId===${JSON.stringify(id)}`),'selected');}
+const sessionSelected = id => read(`document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId===${JSON.stringify(id)}`);
+async function focus(id) {
+ const sel = row(id) + ' .pj-sess-primary';
+ if (!await visible(sel)) {
+  const item = (await api()).items.find(x => x.conversationId === id);
+  const collapsed = await read(`(()=>{const p=[...document.querySelectorAll('.project')].find(e=>e.dataset.projectPath===${JSON.stringify(item.workspace.cwd)});return p?.querySelector('.pj-select[aria-expanded="false"]')!=null;})()`);
+  if (collapsed) await clickProject(item.workspace.cwd, '.pj-select[aria-expanded="false"]');
+ }
+ stage = 'sidebar-row';
+ await until(() => visible(sel), 'sidebar_row');
+ // A newly registered row can be visible while the old rows are still sliding
+ // over it. Never type into a conversation selected by a stale hit point.
+ const selector = JSON.stringify(sel);
+ let misses = 0;
+ await until(async () => {
+  const ready = await read(`(async()=>{
+   const row=document.querySelector(${selector});
+   if(!row)return false;
+   row.scrollIntoView({block:'nearest',inline:'nearest'});
+   const box=row.getBoundingClientRect();
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   const now=row.getBoundingClientRect();
+   return row.isConnected && Math.abs(now.y-box.y)<.5 && Math.abs(now.x-box.x)<.5
+    && row.contains(document.elementFromPoint(now.x+now.width/2,now.y+now.height/2));
+  })()`);
+  if (!ready) misses++;
+  return ready;
+ }, 'sidebar_row_stable');
+ if (misses) report.facts.unstableRowSamples = (report.facts.unstableRowSamples || 0) + misses;
+ stage = 'select-sidebar-row';
+ await click(sel);
+ await until(() => sessionSelected(id), 'selected');
+}
 async function ready(id,old){let item;await until(async()=>{item=(await api()).items.find(x=>x.conversationId===id);return item?.lifecycle==='ready'&&!!item.owner?.sessionId&&(!old||item.owner.runtimeId!==old.runtimeId);},'owner_ready');return item.owner;}
 async function state(owner){return api({action:'read',owner,command:{type:'get_state'}});}
-async function newOrdinary(cwd){const before=new Set((await api()).items.map(x=>x.conversationId));if(cwd)await clickProject(cwd,'.pj-header-action');else await click('#navNew');let item;await until(async()=>{if(await visible('#confirmLayer:not([hidden])'))throw Error('unexpected_quota_confirmation');item=(await api()).items.find(x=>!before.has(x.conversationId)&&x.kind==='project');return !!item;},'new_session');await focus(item.conversationId);return item;}
+async function newOrdinary(cwd) {
+ stage = 'new-session';
+ const before = new Set((await api()).items.map(x => x.conversationId));
+ if (cwd) await clickProject(cwd, '.pj-header-action');
+ else await click('#navNew');
+ let item;
+ await until(async () => {
+  if (await visible('#confirmLayer:not([hidden])')) throw Error('unexpected_quota_confirmation');
+  item = (await api()).items.find(x => !before.has(x.conversationId) && x.kind === 'project');
+  return !!item;
+ }, 'new_session');
+ // Let the production draft action complete its own selection before testing
+ // another explicit sidebar click. Registration can precede presentation.
+ stage = 'new-session-selected';
+ await until(() => sessionSelected(item.conversationId), 'new_session_selected');
+ await focus(item.conversationId);
+ return item;
+}
 async function menu(id,label){stage='menu-click-'+label;await click(row(id)+' .pj-sess-menu-trigger');let s;stage='menu-find-'+label;await until(async()=>{s=await read(`(()=>{const m=document.querySelector('#actionMenu[role="menu"]');if(!m?.getClientRects().length)return null;const i=[...m.querySelectorAll('button')].findIndex(b=>b.querySelector('.action-menu-label')?.textContent===${JSON.stringify(label)}&&!b.disabled);return i<0?null:'#actionMenu button:nth-of-type('+(i+1)+')';})()`);return !!s;},'menu_item');stage='menu-select-'+label;await click(s);}
 async function shot(name,w=1320,h=820,theme='dark',{preserveWindow=false}={}){
  if(!preserveWindow)win.setContentSize(w,h);await read(`document.documentElement.dataset.theme=${JSON.stringify(theme)}`);await sleep(200);
@@ -280,7 +329,22 @@ async function exercise(){
  stage='switching-and-drafts';let switches=0;for(const label of 'ABGCFEDGABGCDABG')if(await consistency(sessions[label],label,'DRAFT_'+label+'_独立草稿'))switches++;report.facts.switches={attempted:16,consistent:switches};requireCheck(switches===16,'sixteen trusted sidebar switches keep row title message input identity consistent',report.facts.switches);
  await focus(sessions.A.conversationId);const before=await read(`(async()=>{const {runtimeStore}=await import('./runtime-state.js');return runtimeStore.get(${JSON.stringify(sessions.B.conversationId)}).cursor;})()`);await sleep(2300);const after=await read(`(async()=>{const {runtimeStore}=await import('./runtime-state.js');return runtimeStore.get(${JSON.stringify(sessions.B.conversationId)}).cursor;})()`);
  requireCheck(after>before&&await awaitSelected()===sessions.A.conversationId,'background streaming advances its own store without stealing selected session',{before,after});
- await control('/control/release/D');await until(async()=>!(await control('/control/status')).requests.some(x=>x.label==='D'&&!x.finishedAt),'background_completion');requireCheck(await awaitSelected()===sessions.A.conversationId,'background completion does not steal focus');await focus(sessions.D.conversationId);await until(()=>hasOutput('D_DONE'),'background_completed_body');requireCheck(await hasOutput('D_DONE'),'background completed assistant body is available on return');
+ stage = 'background-completion';
+ await control('/control/release/D');
+ await until(async () => !(await control('/control/status')).requests.some(x => x.label === 'D' && !x.finishedAt), 'background_completion');
+ // HTTP EOF precedes native settlement and the sidebar's unread transition.
+ // Check that A still owns the screen after D has actually settled in the UI.
+ await until(() => read(`(async()=>{
+  const {runtimeStore}=await import('./runtime-state.js');
+  const record=runtimeStore.get(${JSON.stringify(sessions.D.conversationId)});
+  return record?.settled === true && record.item.activity === 'idle'
+   && record.owner?.runtimeId === ${JSON.stringify(sessions.D.owner.runtimeId)};
+ })()`), 'background_settled');
+ requireCheck(await awaitSelected() === sessions.A.conversationId, 'background completion does not steal focus');
+ await focus(sessions.D.conversationId);
+ stage = 'background-completed-body';
+ await until(() => hasOutput('D_DONE'), 'background_completed_body');
+ requireCheck(await hasOutput('D_DONE'), 'background completed assistant body is available on return');
  stage='clone-idle-source-with-live-peers';
  await until(async()=>(await ordinary(sessions.D.conversationId))?.activity==='idle','source_idle');
  await openTree();await clickText('.tree-surface button','复制当前分支');
