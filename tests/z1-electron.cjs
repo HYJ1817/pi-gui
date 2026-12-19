@@ -82,7 +82,8 @@ if (!process.versions.electron) {
       git.openChangesPanel();
     })()`);
     await until("document.querySelectorAll('.chg-row').length === 80", 'initial list');
-    await sleep(100);
+    // Measure the requested offset only after the final row font has laid out.
+    await read('document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))');
     evidence.push({ single: await read('fx.metrics()') });
     check('single panel has a genuinely scrollable .chg-list', await read("document.querySelector('.chg-list').scrollHeight > document.querySelector('.chg-list').clientHeight"));
     await read("document.querySelector('.chg-list').scrollTop = 650"); await sleep(70);
@@ -154,11 +155,14 @@ if (!process.versions.electron) {
 
     await read("document.querySelector('#input').value = 'Existing draft'; fx.openLogs()");
     await until("document.querySelector('.ui5-log-ref')", 'overview reference');
+    await read("document.querySelector('.ui5-logs-recent-error summary').click()");
+    await until("document.querySelector('.ui5-log-ref').getClientRects().length > 0", 'visible overview reference');
     await read("document.querySelector('.ui5-log-ref').click()");
     check('overview Classic success is visible and preserves draft', await read("document.querySelector('.ui5-logs-recent-error [role=status]')?.textContent.includes('已引用') && document.querySelector('#input').value.startsWith('Existing draft')"));
     await read("document.querySelector('.ui5-logs-recent-error').scrollIntoView({ block: 'center' })");
     await shot('04-log-success');
     win.focus(); await read("document.querySelector('.ui5-log-ref').focus()");
+    await until("document.activeElement === document.querySelector('.ui5-log-ref')", 'focused overview reference');
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
     win.webContents.sendInputEvent({ type: 'char', keyCode: '\r' });
     win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
@@ -169,9 +173,9 @@ if (!process.versions.electron) {
     await shot('05-log-failure');
     await read(`fx.S.bridgeState = 'ready'; fx.views.showRuntimeConversation(); fx.api.setGitConversationScope('A');
       fx.runtimeStore.seed({ backendInstance: 'fixture', items: [{ conversationId: 'A', owner: { backendInstance: 'fixture', conversationId: 'A', runtimeId: 'ra', runtimeGeneration: '1', sessionId: 'sa' }, lifecycle: 'ready' }] });
-      document.querySelector('#runtimeView').innerHTML = '<section class="runtime-conversation" data-conversation-id="A"><textarea aria-label="给当前会话的任务">Runtime draft</textarea></section>';
+      document.querySelector('#runtimeView').innerHTML = '<section class="runtime-conversation" data-conversation-id="A"><div class="rtc-composer ds-composer-field"><textarea aria-label="给当前会话的任务">Runtime draft</textarea></div></section>';
       document.querySelector('.ui5-log-ref').click()`);
-    check('overview Runtime success fills only its owned composer', await read("document.querySelector('.ui5-logs-recent-error [role=status]')?.textContent.includes('已引用') && document.querySelector('#runtimeView textarea').value.startsWith('Runtime draft')"));
+    check('overview Runtime success fills only its owned composer', await read("document.querySelector('.ui5-logs-recent-error [role=status]')?.textContent.includes('已引用') && document.querySelector('#runtimeView textarea').value.startsWith('Runtime draft\\n\\n日志引用')"));
     await read("document.querySelector('.runtime-conversation').dataset.conversationId = 'B'; document.querySelector('.ui5-log-ref').click()");
     check('overview mismatched Runtime identity reports failure without filling B', await read("document.querySelector('.ui5-logs-recent-error [role=status]')?.textContent.includes('身份不一致') && document.querySelector('#runtimeView textarea').value.split('日志引用').length === 2"));
     check('reference contains only safe fields and never sends or executes', await read("!document.querySelector('#runtimeView textarea').value.includes('secret-canary') && !fx.calls.some(c => /prompt|steer|follow.up|command|execute/.test(c.u))"));
