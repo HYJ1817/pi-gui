@@ -2890,7 +2890,7 @@ const { JSDOM } = require('jsdom');
     const native = { model: { provider: 'demo', id: 'a', reasoning: true }, thinkingLevel: 'low' };
     const catalog = ['a', 'b', 'c'].map(id => ({ provider: 'demo', id, reasoning: true }));
     const modelWrites = [], prompts = [];
-    let intentView, started = false, rejectModel = true, eventSequence = 0;
+    let intentView, started = false, rejectModel = true, eventSequence = 0, launches = 0;
     const priorFetch = global.fetch;
     global.fetch = async (url, opts = {}) => ({ json: async () => {
       if (!opts.body) {
@@ -2899,7 +2899,10 @@ const { JSDOM } = require('jsdom');
           : { ok: true, backendInstance: 'backend', items: [started ? ready : dormant] };
       }
       const body = JSON.parse(opts.body);
-      if (body.action === 'resume') { started = true; return { ok: true, owner: intentOwner }; }
+      if (body.action === 'resume') {
+        if (++launches === 1) return { ok: false, code: 'tool_guard_unavailable', error: 'fixture-detail' };
+        started = true; return { ok: true, owner: intentOwner };
+      }
       if (body.command?.type === 'prompt') { prompts.push({ ...body, model: native.model.id }); acceptPrompt(body); return { ok: true }; }
       return { ok: true };
     } });
@@ -2923,6 +2926,12 @@ const { JSDOM } = require('jsdom');
       await intentModels.setModel(intentId, { providerId: 'demo', modelId: 'b' });
       const composer = intentHost.querySelector('textarea'), send = intentHost.querySelector('.rtc-send');
       composer.value = '保留首次模型意图'; composer.dispatchEvent(new dom.window.Event('input'));
+      send.click(); await tick(16);
+      const launchNotice = intentHost.querySelector('.rtc-notice').textContent;
+      ok('新草稿启动被拒时指向原发送入口，不要求重启不存在的会话或自动重试',
+        launches === 1 && !started && !send.disabled && !modelWrites.length && !prompts.length
+        && composer.value === '保留首次模型意图' && /未发送/.test(launchNotice) && /再次发送/.test(launchNotice)
+        && !/重启|fixture-detail/.test(launchNotice));
       send.click(); await tick(16);
       ok('首发原生模型失败只保留 ready Runtime 与原草稿，绝不发送 prompt', started && modelWrites.length === 1
         && native.model.id === 'a' && prompts.length === 0 && composer.value === '保留首次模型意图');

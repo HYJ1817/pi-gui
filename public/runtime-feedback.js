@@ -8,7 +8,23 @@ const HISTORY_TARGET_MISSING = '当前只读历史中找不到这次搜索命中
 export const historyTargetText = trimmed => trimmed
   ? uiText(HISTORY_TARGET_TRIMMED, 'The search match is outside the trimmed read-only history. Only recent content is kept, so it cannot be located.')
   : uiText(HISTORY_TARGET_MISSING, 'The search match is not in the current read-only history. It may have been changed or deleted.');
+// A first send can fail before a child or even a native session exists.
+// Keep the message beside this draft and point to Send, not a dead Restart action.
+const draftStartNotices = new Map([
+  ['tool_guard_unavailable', ['工作区写入保护暂不可用。消息未发送，草稿已保留，请稍后再次发送。',
+    'Workspace write protection is unavailable. Your draft was kept. Try sending again shortly.']],
+  ['runtime_start_failed', ['会话启动失败，消息未发送。草稿已保留，请稍后再次发送。',
+    'The session could not start. Your draft was kept. Try sending again shortly.']],
+  ['pi_entry_unproven', ['无法启动 Pi，消息未发送。请检查环境设置后再次发送。',
+    'Pi could not start. Nothing was sent. Check the environment settings before sending again.']],
+]);
+export function draftStartNotice(record, code) {
+  const item = record?.item;
+  if (record?.owner || item?.lifecycle !== 'dormant' || !item.provisional || item.hasHistory || item.nativeSessionId) return '';
+  return draftStartNotices.get(code)?.[0] || '';
+}
 const RUNTIME_NOTICE_TEXT = new Map([
+  ...draftStartNotices.values(),
   ['正在确认上次发送，请稍后再试。', 'Confirming the last send. Try again shortly.'],
   ['任务正在停止，消息未发送，草稿已保留。', 'The task is stopping. Your message is saved as a draft.'],
   ['压缩期间消息未发送，草稿已保留。', 'Compaction is in progress. Your message is saved as a draft.'],

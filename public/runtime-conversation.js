@@ -96,7 +96,7 @@ import { executionLivePreferenceKey, executionViewPreferences } from './executio
 import { deriveTurnOutcome, renderTurnOutcome, updateTurnOutcome } from './turn-outcome.js';
 import { safeFallbackFailure } from './model-fallback.js';
 import {
-  conversationPhase, generationFailureText, historyTargetText, runtimeNoticeText, stoppingRun, waitingForReply,
+  conversationPhase, draftStartNotice, generationFailureText, historyTargetText, runtimeNoticeText, stoppingRun, waitingForReply,
 } from './runtime-feedback.js';
 import { createScrollButton } from './scroll-button.js';
 import { captureReadingPosition, restoreReadingPosition, preserveScrollAround, isScrollNavigationPending,
@@ -1874,7 +1874,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
               : { ok: false });
             if (!ownsBackend()) return;
             if (!result?.ok) {
-              view.notice = runtimeActionNotice(result) || '会话恢复未获确认，草稿已保留。';
+              view.notice = draftStartNotice(store.get(target), result?.code)
+                || runtimeActionNotice(result) || '会话恢复未获确认，草稿已保留。';
               return;
             }
             owner = await waitForReadyOwner(target, result.owner, workspace, locator, view);
