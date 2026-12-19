@@ -829,15 +829,18 @@ test('a short upward scroll keeps its own bookmark and cancels a jump across ses
   output.dispatchEvent(new w.Event('pointerup'));
   scroll(992); assert.ok(pinned(), 'within 8px resumes following');
   press(output, ' ', true); assert.equal(pinned(), false);
-  scroll(1000);
+  scroll(700); scroll(1000);
   touch(output, 'touchstart', 10); touch(output, 'touchmove', 40);
   assert.equal(pinned(), false, 'dragging down reads previous content');
-  scroll(1000);
+  scroll(970); scroll(1000);
   assert.equal(w.captureReadingPosition(output, output).isPinned, true);
-  wheel(output); output.scrollTop = 950; output.dispatchEvent(new w.Event('scroll'));
+  wheel(output);
+  scroll(1000); // The previous paint's scroll event can arrive before Chromium applies the wheel.
+  scroll(944);
+  assert.equal(pinned(), false, 'a late bottom scroll cannot reclaim the first upward wheel step');
   assert.equal(w.captureReadingPosition(output, output).isPinned, false);
   view.show('other'); output.scrollTop = 400;
-  view.show('focus'); assert.equal(output.scrollTop, 950);
+  view.show('focus'); assert.equal(output.scrollTop, 944);
   let timer;
   const defer = w.setTimeout;
   w.setTimeout = (callback, ms, ...args) => {

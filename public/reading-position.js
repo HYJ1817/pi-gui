@@ -63,13 +63,15 @@ export function scrollIntent(scroller, event) {
 // A gesture may cancel a queued jump without releasing bottom follow. Only a
 // move towards older messages releases it. A scrollbar press alone has no direction.
 export function bindReadingIntent(scroller, cancelQueued = () => {}) {
-  let touchY = null, dragTop = null;
+  let touchY = null, dragTop = null, readingFrom = null;
   const listen = (name, fn) => scroller.addEventListener(name, fn, { passive: true });
   const move = (event, deltaY) => {
     const direction = scrollDirection(scroller, event, deltaY);
     if (!direction) return;
     cancelQueued();
-    if (direction < 0 && scroller.scrollTop > 0) setFollowReleased(scroller, true);
+    readingFrom = direction < 0 && scroller.scrollTop > 0 ? scroller.scrollTop : null;
+    if (readingFrom !== null) setFollowReleased(scroller, true);
+    else if (direction > 0 && atBottom()) setFollowReleased(scroller, false);
   };
   for (const name of ['keydown', 'wheel']) listen(name, event => move(event));
   listen('touchstart', event => { touchY = event.touches?.length === 1 ? event.touches[0].clientY : null; });
@@ -82,13 +84,28 @@ export function bindReadingIntent(scroller, cancelQueued = () => {}) {
     dragTop = scrollbarPress(scroller, event) ? scroller.scrollTop : null;
     if (dragTop !== null) cancelQueued();
   });
-  const reset = () => { dragTop = touchY = null; };
-  for (const name of ['pointerup', 'pointercancel', 'scrollend', 'pi-gui:thread-reset']) listen(name, reset);
+  const reset = () => { dragTop = touchY = readingFrom = null; };
+  const atBottom = () => scroller.clientHeight > 0
+    && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= FOLLOW_RESUME_PX;
+  for (const name of ['pointerup', 'pointercancel']) listen(name, () => { dragTop = null; });
+  listen('pi-gui:thread-reset', reset);
+  listen('scrollend', () => {
+    if (readingFrom !== null && scroller.scrollTop < readingFrom && atBottom()) {
+      readingFrom = null;
+      setFollowReleased(scroller, false);
+    }
+  });
   listen('scroll', () => {
     if (!scroller.clientHeight) return;
-    if (scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= FOLLOW_RESUME_PX) {
-      setFollowReleased(scroller, false);
-    } else if (dragTop !== null && scroller.scrollTop < dragTop) setFollowReleased(scroller, true);
+    if (!releasedFollow(scroller)) readingFrom = null;
+    // A queued scroll from the last streamed paint can arrive between wheel
+    // and movement. Wait for displacement before accepting a near-bottom event.
+    if (atBottom()) {
+      if (readingFrom === null) setFollowReleased(scroller, false);
+    } else {
+      if (readingFrom !== null || dragTop !== null && scroller.scrollTop < dragTop) setFollowReleased(scroller, true);
+      readingFrom = null;
+    }
   });
   return reset;
 }
