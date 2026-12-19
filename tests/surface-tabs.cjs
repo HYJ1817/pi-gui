@@ -180,6 +180,13 @@ let dom, surfaces;
   const layoutOwner = open('specs');
   const borrowHost = document.createElement('div'); layoutOwner.host.append(borrowHost);
   assert.equal(surfaces.borrowSecondarySurface('files', borrowHost, layoutOwner), true);
+  check('presenting the same split again keeps focus inside the borrowed tool', () => {
+    const field = liveFiles.host.querySelector('input');
+    field.focus();
+    assert.equal(document.activeElement, field);
+    assert.equal(surfaces.borrowSecondarySurface('files', borrowHost, layoutOwner), true);
+    assert.equal(document.activeElement, field);
+  });
   menu('files', '关闭其它标签页');
   check('close-others on a borrowed child keeps the child and rehomes its host', () => {
     assert.deepEqual(all().map(tab => tab.view), ['files']);

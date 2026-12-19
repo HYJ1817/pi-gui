@@ -126,8 +126,10 @@ if (!process.versions.electron) {
     check('retry restores list position after a status failure', await read("document.querySelector('.chg-list').scrollTop === 500"));
 
     await read('fx.count = 80; fx.git.refreshGitNow()'); await sleep(150);
+    await read("fx.changesList = document.querySelector('.chg-list')");
     await read('fx.openSplitWorkbench({ returnSurface: "changes" })'); await sleep(200);
     evidence.push({ split: await read('fx.metrics()') });
+    check('entering split keeps the current list and scroll position', await read("document.querySelector('.chg-list') === fx.changesList && fx.changesList.scrollTop === 500"));
     check('split panel also scrolls the actual .chg-list', await read("document.querySelector('.chg-list').scrollHeight > document.querySelector('.chg-list').clientHeight"));
     await read("document.querySelector('.chg-list').scrollTop = 400"); await sleep(70);
     evidence.push({ beforeSplitReopen: await read('fx.metrics()') });
@@ -136,7 +138,8 @@ if (!process.versions.electron) {
     check('split reopen restores actual list position', await read("Math.abs(document.querySelector('.chg-list').scrollTop - 400) < 2"));
     await shot('03-split-reopen');
     await read("document.querySelector('.workbench-exit').click()"); await sleep(120);
-    check('split-to-single transition preserves list scroll', await read("!document.querySelector('.workbench-split') && document.querySelector('.chg-list').scrollTop === 400"));
+    evidence.push({ afterSplitExit: await read('fx.metrics()') });
+    check('split-to-single transition preserves list scroll', await read("!document.querySelector('.workbench-split') && document.querySelector('.chg-list') === fx.changesList && fx.changesList.scrollTop === 400"));
 
     await read('fx.delay = 1; fx.count = 15; fx.specs.openSpecsPanel(); fx.git.openChangesPanel()'); await sleep(60);
     await read("fx.delay = 0; fx.count = 80; fx.S.workspaceGeneration++; document.dispatchEvent(new CustomEvent('pi-gui:workspace-generation')); fx.specs.openSpecsPanel(); fx.git.openChangesPanel()"); await sleep(100);
