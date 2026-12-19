@@ -343,7 +343,16 @@ async function exercise(){
  stage='two-native-parent-sessions';for(const [label,child] of [['A','UA'],['B','UB']]){await focus(sessions[label].conversationId);await sendText('UNIFIED_SUBAGENT_'+child);await until(()=>hasOutput(child+'_DONE'),'parent_spawn_complete_'+label);}
  const query=id=>api({parent:{kind:'runtime',conversationId:id},limit:100},'/api/subagents/query');let qa,qb;await until(async()=>{qa=await query(sessions.A.conversationId);qb=await query(sessions.B.conversationId);return qa.tasks?.some(t=>t.state==='running')&&qb.tasks?.some(t=>t.state==='running');},'two_children_running',90000);
  const ta=qa.tasks[0],tb=qb.tasks[0];report.facts.nativeTasks={A:ta,B:tb};requireCheck(ta.taskId!==tb.taskId&&!qa.tasks.some(t=>t.taskId===tb.taskId)&&!qb.tasks.some(t=>t.taskId===ta.taskId),'two normal parent sessions expose disjoint native child task ledgers');
- requireCheck((await control('/control/status')).requests.filter(x=>x.kind==='CHILD'&&!x.finishedAt).length===2,'two real native child Pi processes concurrently stream through local protocol fixture');
+ // A task becomes running before Pi reads seed.txt and opens the held SSE
+ // response. Require both identified responses to be live in one observation.
+ stage='child-stream-overlap';
+ let streams;
+ await until(async()=>{
+   streams=(await control('/control/status')).requests.filter(x=>x.kind==='CHILD'&&!x.finishedAt);
+   return ['UA','UB'].every(label=>streams.some(x=>x.label===label&&!x.called));
+ },'both_native_children_streaming',90000);
+ requireCheck(streams.length===2,'two real native child Pi processes concurrently stream through local protocol fixture',
+   {labels:streams.map(x=>x.label)});
  const foreign=await api({parent:{kind:'runtime',conversationId:sessions.A.conversationId},taskIds:[tb.taskId]},'/api/subagents/cancel');requireCheck(!foreign.ok,'parent A cannot cancel parent B child',{ok:foreign.ok,code:foreign.code});
  const cancel=await api({parent:{kind:'runtime',conversationId:sessions.A.conversationId},taskIds:[ta.taskId]},'/api/subagents/cancel');await until(async()=>(await query(sessions.A.conversationId)).tasks.some(x=>x.taskId===ta.taskId&&x.state==='cancelled'),'child_A_cancelled');requireCheck(cancel.ok&&(await query(sessions.B.conversationId)).tasks.some(x=>x.taskId===tb.taskId&&x.state==='running'),'cancelling native child A leaves native child B running');await focus(sessions.B.conversationId);await shot('two-parent-native-child-isolation');await control('/control/release/UB');await until(async()=>(await query(sessions.B.conversationId)).tasks.some(x=>x.taskId===tb.taskId&&x.state==='completed'),'child_B_completed',90000);
  stage='legacy-surface-absence';requireCheck(await read(`!document.querySelector('#runtimeSessionsPanel:not([hidden]),.runtime-manager:not([hidden]),.runtime-waiting:not([hidden])')&&[...document.querySelectorAll('.pj-sess[data-conversation-id]')].map(e=>e.dataset.conversationId).filter((x,i,a)=>a.indexOf(x)!==i).length===0`),'ordinary sidebar has no duplicate runtime rows or visible legacy manager/waiting task panel');
