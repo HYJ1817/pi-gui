@@ -4,6 +4,7 @@
 const fs=require('node:fs'),path=require('node:path');
 const {createHash}=require('node:crypto');
 const {isDeepStrictEqual}=require('node:util');
+const clickSessionRow = require('./session-row-click.cjs');
 const {app,BrowserWindow,nativeImage}=require('electron');
 const world=process.env.UNIFIED_WORLD,ROOT=process.env.UNIFIED_ROOT,phase=process.env.UNIFIED_PHASE;
 if(!world||!path.basename(world).startsWith('pi-unified-runtime-'))process.exit(2);
@@ -77,27 +78,9 @@ async function focus(id) {
  }
  stage = 'sidebar-row';
  await until(() => visible(sel), 'sidebar_row');
- // A newly registered row can be visible while the old rows are still sliding
- // over it. Never type into a conversation selected by a stale hit point.
- const selector = JSON.stringify(sel);
- let misses = 0;
- await until(async () => {
-  const ready = await read(`(async()=>{
-   const row=document.querySelector(${selector});
-   if(!row)return false;
-   row.scrollIntoView({block:'nearest',inline:'nearest'});
-   const box=row.getBoundingClientRect();
-   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-   const now=row.getBoundingClientRect();
-   return row.isConnected && Math.abs(now.y-box.y)<.5 && Math.abs(now.x-box.x)<.5
-    && row.contains(document.elementFromPoint(now.x+now.width/2,now.y+now.height/2));
-  })()`);
-  if (!ready) misses++;
-  return ready;
- }, 'sidebar_row_stable');
- if (misses) report.facts.unstableRowSamples = (report.facts.unstableRowSamples || 0) + misses;
  stage = 'select-sidebar-row';
- await click(sel);
+ const misses = await clickSessionRow({ read, until, win }, sel);
+ if (misses) report.facts.unstableRowSamples = (report.facts.unstableRowSamples || 0) + misses;
  await until(() => sessionSelected(id), 'selected');
 }
 async function ready(id,old){let item;await until(async()=>{item=(await api()).items.find(x=>x.conversationId===id);return item?.lifecycle==='ready'&&!!item.owner?.sessionId&&(!old||item.owner.runtimeId!==old.runtimeId);},'owner_ready');return item.owner;}

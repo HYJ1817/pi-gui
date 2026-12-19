@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('node:fs'), path = require('node:path');
 const { app, BrowserWindow } = require('electron');
+const clickSessionRow = require('./session-row-click.cjs');
 const world = process.env.MOTION_WORLD, ROOT = process.env.MOTION_ROOT, baseline = process.env.MOTION_BASELINE === '1', closeout = process.env.MOTION_CLOSEOUT === '1';
 if (!world || !path.basename(world).startsWith('pi-model-motion-')) throw Error('invalid_world');
 const out = path.join(world, 'evidence');
@@ -46,7 +47,12 @@ async function newChat() {
 }
 async function type(text) { await click('#runtimeView .rtc-composer textarea'); await key('A', ['control']); await win.webContents.debugger.sendCommand('Input.insertText', { text }); }
 async function send(text) { await type(text); await click('#runtimeView .rtc-send:enabled'); }
-async function focus(id) { await click('.pj-sess[data-conversation-id=' + JSON.stringify(id) + '] .pj-sess-primary'); await until(async () => await selected() === id, 'focused'); }
+async function focus(id) {
+  const selector = '.pj-sess[data-conversation-id=' + JSON.stringify(id) + '] .pj-sess-primary';
+  const misses = await clickSessionRow({ read, until, win }, selector);
+  if (misses) report.unstableRowSamples = (report.unstableRowSamples || 0) + misses;
+  await until(async () => await selected() === id, 'focused');
+}
 async function settled(id) { await until(async () => { const item = (await api()).items.find(item => item.conversationId === id); return item?.owner?.sessionId && item.activity === 'idle'; }, 'settled', 90000); }
 async function shot(name, width = 1320, height = 820, theme = 'dark') {
   win.setContentSize(width, height); await read(`import('/theme.js').then(module=>module.setThemePreference(${JSON.stringify(theme)}))`); await sleep(220);

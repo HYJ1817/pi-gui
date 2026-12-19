@@ -19,7 +19,11 @@ function environment(world){
  const env={};for(const k of ['PATH','Path','SystemRoot','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','ProgramFiles','ProgramFiles(x86)'])if(process.env[k])env[k]=process.env[k];
  return {...env,HOME:path.join(world,'home'),USERPROFILE:path.join(world,'home'),APPDATA:path.join(world,'appdata'),LOCALAPPDATA:path.join(world,'localappdata'),TEMP:path.join(world,'tmp'),TMP:path.join(world,'tmp'),TMPDIR:path.join(world,'tmp'),PI_GUI_DATA:path.join(world,'data'),PI_CODING_AGENT_DIR:path.join(world,'agent'),PI_GUI_RUNTIME_DIR:path.join(world,'runtime'),PI_GUI_LOG_DIR:path.join(world,'logs'),PI_GUI_OPEN:'0',PI_OFFLINE:'1',PI_GUI_OFFLINE:'1',PI_TELEMETRY:'0',PI_THINKING:'off',Z4_NETWORK_ROLE:'backend',Z4_NETWORK_TRACE:path.join(world,'tmp/network/trace.jsonl'),NODE_OPTIONS:'--require="'+path.join(ROOT,'tests/fixtures/z4-offline-network.cjs').replaceAll('\\','/')+'"',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:path.join(world,'no-global'),GIT_TERMINAL_PROMPT:'0'};
 }
-function syntax(){for(const f of [__filename,FIXTURE,REAL_FIXTURE,PICKER_FIXTURE,POLISH_FIXTURE])new(require('node:vm').Script)(fs.readFileSync(f,'utf8'),{filename:path.basename(f)});console.log('Unified driver syntax: 5/5');}
+function syntax() {
+ const files = [__filename, FIXTURE, REAL_FIXTURE, PICKER_FIXTURE, POLISH_FIXTURE, path.join(__dirname, 'fixtures/session-row-click.cjs')];
+ for (const file of files) new (require('node:vm').Script)(fs.readFileSync(file, 'utf8'), { filename: path.basename(file) });
+ console.log(`Unified driver syntax: ${files.length}/${files.length}`);
+}
 function largePng(width=2048,height=1536){
  const {crc32,deflateSync}=require('node:zlib');
  const stride=1+3*width,header=Buffer.alloc(13),pixels=Buffer.alloc(stride*height);

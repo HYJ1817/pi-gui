@@ -7,9 +7,10 @@ const ROOT = process.env.MODEL_MOTION_ROOT || path.resolve(__dirname, '..');
 const OBSERVER = path.join(__dirname, 'fixtures/model-session-motion-desktop.cjs');
 const COMPARISON = path.join(__dirname, 'fixtures/conversation-comparison.cjs');
 const CONTEXT = path.join(__dirname, 'fixtures/conversation-compaction.cjs');
+const ROW_CLICK = path.join(__dirname, 'fixtures/session-row-click.cjs');
 const sha = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 if (process.argv.includes('--check-driver')) {
-  const files = [__filename, OBSERVER, COMPARISON, CONTEXT];
+  const files = [__filename, OBSERVER, COMPARISON, CONTEXT, ROW_CLICK];
   for (const file of files) new (require('node:vm').Script)(fs.readFileSync(file, 'utf8'));
   console.log(`Model/session motion driver: ${files.length}/${files.length}`); process.exit(0);
 }
@@ -190,7 +191,7 @@ async function main() {
   const reserve = http.createServer(); await new Promise(resolve => reserve.listen(0, '127.0.0.1', resolve)); env.PORT = String(reserve.address().port); await new Promise(resolve => reserve.close(resolve));
   console.log('MODEL_MOTION_EVIDENCE=' + path.join(world, 'evidence'));
   fs.writeFileSync(path.join(world, 'evidence/identity.json'), JSON.stringify({ root: ROOT, piVersion: entry.version, hashes, backendSha256: sha(path.join(appDir, 'server.cjs')), publicDigest, mode: env.MOTION_STABILITY === '1' ? 'stability' : env.MOTION_CREDENTIAL === '1' ? 'credential' : env.MOTION_CONVERSATION === '1' ? 'conversation' : env.MOTION_CONTEXT === '1' ? 'context' : env.MOTION_CLOSEOUT === '1' ? 'closeout' : env.MOTION_BASELINE === '1' ? 'baseline' : 'full-motion',
-    drivers: { launcher: sha(__filename), observer: sha(OBSERVER), conversation: sha(COMPARISON), context: sha(CONTEXT),
+    drivers: { launcher: sha(__filename), observer: sha(OBSERVER), rowClick: sha(ROW_CLICK), conversation: sha(COMPARISON), context: sha(CONTEXT),
       stability: sha(path.join(__dirname, 'fixtures/stability-desktop.cjs')), credential: sha(path.join(__dirname, 'fixtures/stability-credential.cjs')) }, sandbox: 'normal', layer: 'packaged production bytes with observation bootstrap; real Pi; loopback deterministic model' }, null, 2));
   proxy = http.createServer((_req, res) => { res.writeHead(502); res.end(); });
   proxy.on('connect', (_req, socket) => socket.end('HTTP/1.1 502 Offline fixture\r\n\r\n'));
