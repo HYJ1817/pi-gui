@@ -283,7 +283,12 @@ function projectedGenerationResult(result) {
 function compactionFailure(event) {
   const raw = event.errorMessage || event.error;
   if (!raw && event.success !== false) return {};
-  const message = typeof raw === 'string' ? raw.replace(/^Compaction failed: /, '') : '';
+  // Pi wraps the provider failure first in a summary error, then in the
+  // compaction error. Strip only these known prefixes, never search user text
+  // for an HTTP code. The response frame may lack the outer wrapper.
+  const message = typeof raw === 'string' ? raw
+    .replace(/^(?:Compaction|Auto-compaction|Context overflow recovery) failed: /, '')
+    .replace(/^(?:Summarization|Turn prefix summarization) failed: /, '') : '';
   if (message === 'Nothing to compact (session too small)') return { compactionCode: 'too_small' };
   if (message === 'Already compacted') return { compactionCode: 'already_compacted' };
   if (message === 'Compaction cancelled') return { aborted: true };

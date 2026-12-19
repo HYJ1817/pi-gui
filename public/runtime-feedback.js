@@ -109,7 +109,8 @@ function compactionStatus(result) {
     case 'completed': return uiText('上下文压缩完成。', 'Context compaction completed.');
     case 'failed': {
       const reason = failureReason(result.failure) || uiText('请检查模型后重试', 'Check the model and try again');
-      return uiText(`上下文压缩失败，${reason}。`, `Context compaction failed. ${reason}.`);
+      const retry = result.failure?.retryable ? uiText('请稍后重试。', ' Try again later.') : '';
+      return uiText(`上下文压缩失败，${reason}。`, `Context compaction failed. ${reason}.`) + retry;
     }
     case 'unknown': return uiText('上下文压缩结果未确认，请检查会话状态。', 'Compaction is unconfirmed. Check the session status.');
     default: return '';
@@ -189,7 +190,12 @@ export function conversationPhase(record, view, {
     }
     if (waiting) return phase('waiting', record.activeTurnInput ? '' : uiText('正在处理…', 'Working…'), true);
     if (record.compactionResult && !item.error && !failure?.preflight) {
-      return phase('compacted', compactionStatus(record.compactionResult));
+      const result = record.compactionResult;
+      const kind = result.code === 'completed' ? 'compacted'
+        : result.code === 'failed' ? 'compaction-failed'
+        : result.code === 'cancelled' ? 'compaction-cancelled'
+        : result.code === 'unknown' ? 'compaction-unknown' : 'compaction-skipped';
+      return phase(kind, compactionStatus(result));
     }
   }
   if (!view.history && (item?.error || failure?.preflight) && record.settled && item.activity !== 'running' && !fallbackBusy) {

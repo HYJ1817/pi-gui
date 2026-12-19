@@ -17,6 +17,7 @@
 .runtime-conversation .rtc-controls>.btn{min-height:28px;height:28px;padding:0 8px;font-size:11px}
 .rtc-composer .rtc-feedback{max-block-size:20vh;overflow:auto;overflow-wrap:anywhere}
 .rtc-composer .rtc-feedback>.rtc-state{margin-block-start:var(--ui-space-1);font-size:var(--text-sm);line-height:var(--leading-caption);color:var(--ds-text-secondary)}
+.runtime-conversation[data-phase="compaction-failed"] .rtc-feedback>.rtc-state{color:var(--ds-error)}
 .rtc-composer .rtc-feedback>.rtc-notice:not(:empty){margin-block-start:var(--ui-space-1)}
 .runtime-conversation .rtc-working{font-size:var(--text-md);line-height:var(--leading-message);color:var(--ds-text-secondary)}
 .runtime-conversation[data-phase="draft"] .rtc-history-empty{

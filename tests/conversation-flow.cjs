@@ -539,7 +539,7 @@ test('Runtime text selection survives streamed Markdown growth and unchanged ter
 });
 
 test('Runtime first mount resolves the fold owner from ordered detached nodes and refreshes it on settle', async t => {
-  const { emit, output } = await runtimeSurface(t);
+  const { w, emit, output } = await runtimeSurface(t);
   emit({ type: 'agent_start' });
   const input = { role: 'user', content: [text('timing fixture')] };
   emit({ type: 'message_start', message: input }); emit({ type: 'message_end', message: input });
@@ -560,6 +560,12 @@ test('Runtime first mount resolves the fold owner from ordered detached nodes an
   assert.strictEqual(output.querySelector('.conversation-work-log'), log, 'settle updates the same fold');
   assert.match(log.querySelector('.conversation-work-title').textContent, /执行了/);
   assert.equal(log.querySelector('.conversation-work-head'), head);
+  assert.ok(w.setUiLanguage('en'));
+  assert.match(output.querySelector('.conversation-work-title').textContent, /^Worked for /);
+  assert.match(output.querySelector('.conversation-work-summary').textContent, /^2 reads$|^Read 2 files$/);
+  assert.match(output.querySelector('.tl-label').textContent, /^Read file$/);
+  assert.ok(w.setUiLanguage('zh-CN'));
+  assert.match(output.querySelector('.conversation-work-summary').textContent, /读取 2/);
 });
 
 test('Runtime session switches never borrow timing from the conversation left behind', async t => {
@@ -914,7 +920,10 @@ test('Runtime manual compaction shows its own result without exposing native out
   for (const [fields, expected] of [
     [{ errorMessage: 'Compaction failed: Nothing to compact (session too small)' }, /上下文较短.*无需压缩/],
     [{ errorMessage: 'Compaction failed: Already compacted' }, /已压缩.*无需重复/],
+    [{ errorMessage: 'Compaction failed: Summarization failed: 503 SENSITIVE_RAW_ERROR' }, /压缩失败.*模型服务暂时不可用.*HTTP 503/],
+    [{ errorMessage: 'Compaction failed: Turn prefix summarization failed: 429 SENSITIVE_RAW_ERROR' }, /压缩失败.*HTTP 429/],
     [{ errorMessage: 'Compaction failed: SENSITIVE_RAW_ERROR' }, /压缩失败/],
+    [{ errorMessage: 'Compaction failed: user content 503 SENSITIVE' }, /压缩失败.*检查模型/],
     [{ aborted: true }, /压缩已取消/],
     [{ result: { summary: 'SENSITIVE_SUMMARY', tokensBefore: 123 } }, /上下文压缩完成/],
   ]) {
@@ -922,6 +931,10 @@ test('Runtime manual compaction shows its own result without exposing native out
     assert.match(status(), /正在压缩上下文/);
     emit({ type: 'compaction_end', reason: 'manual', ...fields });
     assert.match(status(), expected);
+    const phase = host.querySelector('.runtime-conversation').dataset.phase;
+    if (fields.aborted) assert.equal(phase, 'compaction-cancelled');
+    if (fields.result) assert.equal(phase, 'compacted');
+    if (fields.errorMessage?.includes('SENSITIVE')) assert.equal(phase, 'compaction-failed');
     assert.doesNotMatch(host.textContent, /SENSITIVE/);
     view.show('other'); assert.doesNotMatch(status(), /压缩/);
     view.show('focus'); assert.match(status(), expected);
