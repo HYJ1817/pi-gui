@@ -484,6 +484,13 @@ const click = (d, text, id = 'confirmCard') => {
       assert.equal(f.calls.length, 1); assert.equal(f.calls[0].confirmed, false);
     } finally { f.close(); }
   });
+  function showRuntime({ w, d }) {
+    const host = d.getElementById('runtimeView');
+    host.hidden = false;
+    const view = w.createRuntimeConversation({ host });
+    view.show('runtime-fixture');
+    return view;
+  }
   const runtimeOwner = generation => ({ backendInstance: 'fixture-backend', projectId: 'project', repoId: 'repo', workspaceId: 'workspace', workspaceEpoch: 'epoch', conversationId: 'runtime-fixture', runtimeId: 'rt-' + generation, runtimeGeneration: generation, sessionId: 's-' + generation });
   const runtimeSnapshot = generation => ({ ok: true, backendInstance: 'fixture-backend', items: [{ conversationId: 'runtime-fixture', revision: generation === 'one' ? 1 : 2, createdAt: '2026-01-01T00:00:00.000Z', workspace: { branch: 'fixture', projectId: 'project', workspaceId: 'workspace', workspaceEpoch: 'epoch' }, owner: runtimeOwner(generation), lifecycle: 'ready', activity: 'running', attention: false, focused: true, error: null, stop: null }] });
   for (const dialog of [false, true]) {
@@ -493,7 +500,7 @@ const click = (d, text, id = 'confirmCard') => {
         const { w, d } = f;
         f.runtimeSnapshot(runtimeSnapshot('one')); w.seedRuntimeSnapshot(runtimeSnapshot('one'));
         if (dialog) w.openRuntimeSessions({ path: '/fixture' });
-        else { view = w.createRuntimeConversation({ host: d.getElementById('runtimeView') }); view.show('runtime-fixture'); }
+        else view = showRuntime(f);
         await tick(); await tick();
         w.observeRuntimeFrame({ type: 'runtime_event', owner: runtimeOwner('one'), eventSequence: 1, event: { type: 'extension_ui_request', id: 'fixture-approval', method: 'confirm', title: 'fixture question' } });
         await tick();
@@ -515,7 +522,7 @@ const click = (d, text, id = 'confirmCard') => {
         const { w, d } = f; const snapshot = runtimeSnapshot('one');
         f.runtimeSnapshot(snapshot); w.seedRuntimeSnapshot(snapshot);
         if (dialog) w.openRuntimeSessions({ path: '/fixture' });
-        else { view = w.createRuntimeConversation({ host: d.getElementById('runtimeView') }); view.show('runtime-fixture'); }
+        else view = showRuntime(f);
         await tick(); await tick();
         w.observeRuntimeFrame({ type: 'runtime_event', owner: runtimeOwner('one'), eventSequence: 1, event: { type: 'extension_ui_request', id: 'current', method: 'confirm', title: 'current' } });
         await tick(); if (!accepted) f.reject('CURRENT_OWNER_FAILURE');

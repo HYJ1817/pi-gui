@@ -4046,6 +4046,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   function draw() {
     cancelPendingPaint();
     if (!host || !alive) return;
+    // Settings and Planner keep the selected conversation alive. Store updates,
+    // receipts and reconnect handling continue. show() paints the current cut
+    // on return, including a first selection where root.hidden is still true.
+    if (!channel && (host.hidden || !root.isConnected)) return;
     const r = store.get(id), view = current(), child = channelState();
     const transport = getRuntimeTransport();
     const transportBlocked = !transport.online || transport.recovering;

@@ -52,6 +52,25 @@ async function shot(name, width = 1320, height = 820, theme = 'dark') {
   win.setContentSize(width, height); await read(`import('/theme.js').then(module=>module.setThemePreference(${JSON.stringify(theme)}))`); await sleep(220);
   fs.writeFileSync(path.join(out, name + '.png'), (await win.webContents.capturePage()).toPNG()); report.shots.push(name + '.png'); save();
 }
+// Executed in the renderer. Composite computed CSS fills over the theme canvas,
+// including a translucent composer. This measures the text tokens, not blur or antialiasing.
+function textContrast(node) {
+  const pixel = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const fill = color => { pixel.fillStyle = color; pixel.fillRect(0, 0, 1, 1); };
+  const luminance = () => {
+    const [r, g, b] = [...pixel.getImageData(0, 0, 1, 1).data].slice(0, 3)
+      .map(c => c / 255).map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4);
+    return .2126 * r + .7152 * g + .0722 * b;
+  };
+  fill(getComputedStyle(node).getPropertyValue('--ds-bg-primary').trim());
+  const layers = [];
+  for (let p = node; p; p = p.parentElement) layers.push(getComputedStyle(p).backgroundColor);
+  layers.reverse().forEach(fill);
+  const bg = luminance();
+  fill(getComputedStyle(node).color);
+  const ink = luminance();
+  return (Math.max(bg, ink) + .05) / (Math.min(bg, ink) + .05);
+}
 async function snapshot() {
   const value = await read(`(()=>{const output=document.querySelector('#runtimeView .rtc-output');return {time:Date.now(),active:[...document.querySelectorAll('.thinking-float-text[data-tf-active="true"]')].filter(node=>node.getClientRects().length&&!node.closest('[data-tf-paused="true"]')).map(node=>({text:node.textContent,activityAnchor:node.closest('[data-anchor-id]')?.dataset.anchorId,top:node.getBoundingClientRect().top,height:node.getBoundingClientRect().height,animations:node.getAnimations({subtree:true}).filter(animation=>animation.playState==='running').length})),orbit:[...document.querySelectorAll('.pj-sess .session-orbit')].map(node=>({conversationId:node.closest('.pj-sess').dataset.conversationId,playing:node.dataset.playing,animations:node.getAnimations({subtree:true}).filter(animation=>animation.playState==='running').length})),scroll:output?.scrollTop,scrollHeight:output?.scrollHeight,tail:!!document.querySelector('#runtimeView .thinking-float:not([hidden])'),focus:document.activeElement?.tagName};})()`);
   value.stage = stage; value.phase = phase;
@@ -350,14 +369,14 @@ async function run() {
     if (closeout) { await runCloseout(); return; }
     if (process.env.MOTION_CONTEXT === '1') {
       stage = phase = 'compaction';
-      await require('./conversation-compaction.cjs')({ win, report, save, check, shot, until, click, key,
+      await require('./conversation-compaction.cjs')({ textContrast, win, report, save, check, shot, until, click, key,
         read, visible, newChat, type, send, api, facts, inputValue, selected, settled, outputHas, sleep, focus });
       report.completed = true;
       return;
     }
     if (process.env.MOTION_CONVERSATION === '1') {
       stage = phase = 'conversation';
-      await require('./conversation-comparison.cjs')({ win, world, report, save, check, shot, until, click, key,
+      await require('./conversation-comparison.cjs')({ textContrast, win, world, report, save, check, shot, until, click, key,
         read, visible, newChat, type, send, api, facts, inputValue, selected, settled, outputHas, sleep, journal, interceptRuntime });
       report.completed = true;
       return;

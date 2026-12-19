@@ -38,18 +38,7 @@ module.exports = async function comparison(t) {
       const h=document.querySelector('${head}'), o=document.querySelector('${root}'),
         title=h.querySelector('.execution-head-title'), summary=h.querySelector('.execution-activity-summary'),
         arrow=h.querySelector('.execution-chevron'), box=node=>node.getBoundingClientRect();
-      const pixel=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
-      const luminance=color=>{
-        pixel.fillStyle=color; pixel.fillRect(0,0,1,1);
-        const [r,g,b]=[...pixel.getImageData(0,0,1,1).data].slice(0,3).map(c=>c/255)
-          .map(c=>c<=.04045?c/12.92:((c+.055)/1.055)**2.4);
-        return .2126*r+.7152*g+.0722*b;
-      };
-      const bg=luminance(getComputedStyle(o).getPropertyValue('--ds-bg-primary').trim());
-      const contrast=node=>{
-        const ink=luminance(getComputedStyle(node).color);
-        return (Math.max(bg,ink)+.05)/(Math.min(bg,ink)+.05);
-      };
+      const contrast=${t.textContrast};
       const rail=document.querySelector('#runtimeView .rtc-convo-nav'), mark=rail.querySelector('.cn-marker');
       return {width:innerWidth,height:innerHeight,dpr:devicePixelRatio,language:document.documentElement.lang,
         titleContrast:contrast(title),summaryContrast:contrast(summary),answerContrast:contrast(o.querySelector('li')),

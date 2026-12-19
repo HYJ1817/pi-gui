@@ -116,6 +116,19 @@ module.exports = async function compaction(t) {
   check(failed.phase==='compaction-failed' && failed.state.includes('HTTP 503') && failed.events.at(-1).failure && !failed.events.at(-1).aborted && !failed.leaked && failed.errors===1
     && await inputValue()==='MOTION_CANCEL_DRAFT', 'one concise failure after a 503, with no raw error or draft loss', failed);
   await shot('manual-failed', 1320, 820, 'light');
+  const ink = await read(`(()=>{
+    const label=document.querySelector('${root} .rtc-feedback > .rtc-state');
+    const probe=document.createElement('span');
+    probe.hidden=true;
+    probe.style.color='var(--ds-text-danger)';
+    label.append(probe);
+    const expected=getComputedStyle(probe).color;
+    probe.remove();
+    return {theme:document.documentElement.dataset.theme, color:getComputedStyle(label).color,
+      expected, contrast:(${t.textContrast})(label), visible:label.getClientRects().length>0};
+  })()`);
+  check(ink.visible && ink.theme==='light' && ink.color===ink.expected && ink.contrast>=4.5,
+    'light compaction error uses readable Composer danger text', ink);
   await mode('pass'); await manual(); await waitFor(4, 'end'); await waitIdle();
   const retried = await capture('manual-retried');
   check(retried.events.at(-1).success && retried.state.includes('压缩完成') && !retried.errors && !retried.leaked,

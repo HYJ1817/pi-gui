@@ -785,6 +785,19 @@ test('Runtime streams into the current block without touching history or a hidde
   assert.equal(view.activeConversationId, 'focus');
   assert.match(output.textContent, /paragraph more covered background/);
   observer.disconnect();
+
+  host.hidden = true;
+  observer.observe(output, { attributes: true, childList: true, subtree: true, characterData: true });
+  emit({ type: 'message_end', message: { role: 'assistant', content: [text('covered final')], stopReason: 'stop' } });
+  emit({ type: 'message_start', message: { role: 'user', content: 'next input' } });
+  assert.ok(w.runtimeStore.get('focus').timeline.some(block => block.text === 'covered final'));
+  assert.equal(observer.takeRecords().length, 0, 'structural messages also wait for a visible surface');
+  assert.doesNotMatch(output.textContent, /covered final|next input/);
+  observer.disconnect();
+  host.hidden = false;
+  view.show('focus');
+  assert.match(output.textContent, /covered final/);
+  assert.match(output.textContent, /next input/);
 });
 
 test('desktop commits every delta but paints once per frame and flushes on a boundary', async t => {
@@ -879,6 +892,10 @@ test('a short upward scroll keeps its own bookmark and cancels a jump across ses
   const scroll = top => { output.scrollTop = top; output.dispatchEvent(new w.Event('scroll')); };
   output.dispatchEvent(new w.MouseEvent('pointerdown', { clientX: 1 }));
   assert.ok(pinned(), 'pressing the scrollbar or navigating down at bottom keeps following');
+  output.dispatchEvent(new w.Event('scrollend')); // Released outside the scroller, no local pointerup.
+  scroll(977); assert.ok(pinned(), 'a later layout shift must not count as an active drag');
+  scroll(1000);
+  output.dispatchEvent(new w.MouseEvent('pointerdown', { clientX: 1 }));
   scroll(977); assert.equal(pinned(), false, 'dragging the scrollbar up releases');
   output.dispatchEvent(new w.Event('pointerup'));
   scroll(992); assert.ok(pinned(), 'within 8px resumes following');

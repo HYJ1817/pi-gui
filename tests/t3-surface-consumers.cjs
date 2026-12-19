@@ -91,6 +91,7 @@ test('Runtime extends only its own scrollport and reserves the same distance at 
   assert.equal(style(rtc, '.rtc-output + .rtc-approvals:empty + .rtc-composer')('margin-inline-end'), 'var(--ui-space-3)');
   assert.equal(style(base, '.runtime-conversation .rtc-output')('overflow'), 'auto');
   assert.equal(style(rtc, '.rtc-composer')('flex-shrink'), '0');
+  assert.equal(style(rtc, '.runtime-conversation[data-phase="compaction-failed"] .rtc-feedback>.rtc-state')('color'), 'var(--ds-text-danger)');
   const narrow = rules(rtc).find(r => r.media?.mediaText.replace(/\s/g, '') === '(max-width:700px)');
   const mobileOutput = [...narrow.cssRules].find(r => r.selectorText === '.runtime-conversation .rtc-output').style;
   assert.ok(mobileOutput.getPropertyValue('padding-inline'));

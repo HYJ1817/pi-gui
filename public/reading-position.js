@@ -90,6 +90,8 @@ export function bindReadingIntent(scroller, cancelQueued = () => {}) {
   for (const name of ['pointerup', 'pointercancel']) listen(name, () => { dragTop = null; });
   listen('pi-gui:thread-reset', reset);
   listen('scrollend', () => {
+    // A native scrollbar drag may finish outside the element without a local pointerup.
+    dragTop = null;
     if (readingFrom !== null && scroller.scrollTop < readingFrom && atBottom()) {
       readingFrom = null;
       setFollowReleased(scroller, false);
