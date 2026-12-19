@@ -373,6 +373,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   root.dataset.conversationId = '';
   if (channel) root.dataset.channel = 'subagent';
   host.append(root);
+  // Settings and Planner retain the session scope while hiding its host.
+  // Keep reducing events there, but don't treat it as a visible conversation.
+  const presented = () => alive && active && !host.hidden && !root.hidden && root.isConnected;
   /* store 一变就重画。本模块只**订阅**、不自己 apply —— 各视图各自 apply 会把
    * eventSequence 游标吃两遍，第二个视图就再也看不到那一帧。 */
   const historyStamp = record => JSON.stringify([record?.owner, record?.item?.lifecycle, record?.item?.revision,
@@ -442,7 +445,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const type = pendingTail;
       pendingTail = null;
       paintFrame = 0;
-      if (alive && active && epoch === focusEpoch && !(type && updateStreamingTail(type))) draw();
+      if (presented() && epoch === focusEpoch && !(type && updateStreamingTail(type))) draw();
     });
   }
   // Follow the server-admitted prompt, not the selected view or the most
@@ -469,7 +472,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   }
   function spokenRunCurrent(run) {
     const record = store.get(run.target);
-    return alive && active && root.isConnected && !root.hidden && id === run.target
+    return presented() && id === run.target
       && store.backendEpoch() === run.epoch && (!run.owner || same(run.owner, record?.owner)
         && same(record?.owner, run.owner) && record.branchEpoch === run.branch);
   }
@@ -597,7 +600,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       const delta = frame.event?.type === 'message_update' && frame.event.assistantMessageEvent;
       if (delta?.type === 'text_delta' || delta?.type === 'thinking_delta') {
-        if (!active || frame.owner?.conversationId !== id) return;
+        if (!presented() || frame.owner?.conversationId !== id) return;
         // First visible token and changes of role/type take the structural path.
         const stream = current().timeline?.stream;
         if (batchToolUpdates && stream && stream.tail === source?.assistant?.tail
@@ -4441,7 +4444,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     element: root,
     presentAttachmentPicker,
     get conversationId() { return id; },
-    get activeConversationId() { return alive && active ? id : null; },
+    get activeConversationId() { return presented() ? id : null; },
     /** 会话选择只影响显示。普通历史会话立即呈现历史并在后台自动恢复运行实例。 */
     show(next, { automaticHistory = true, autoResume = true } = {}) {
       if (next !== id) {

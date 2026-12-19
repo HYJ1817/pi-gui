@@ -436,7 +436,9 @@ const { JSDOM } = require('jsdom');
   setRuntimeFocusHandler(id => picks.push(id));
   outside.focus();
   let selectedId = 'A';
-  const notifications = initSidebarNotifications({ selected: () => selectedId });
+  let fallbackStatus = null;
+  const notifications = initSidebarNotifications({ selected: () => selectedId,
+    fallbackState: (owner, cursor) => owner?.conversationId === 'B' && cursor === 44 ? fallbackStatus : null });
   let revision = 30;
   const publish = (id, result, over = {}) => {
     const item = record(id, '2026-01-01T00:00:00.000Z', { owner: owner(id), lifecycle: 'ready',
@@ -638,6 +640,27 @@ const { JSDOM } = require('jsdom');
   settleAway();
   activeState('idle', { owner: { ...owner('A'), runtimeGeneration: 'other' } });
   ok('新序号或 owner 已取代待确认的结束帧，不补发过期提醒', toasts().length === beforeWake + 1);
+  publish('B', null, newerB);
+  const beforeFallback = toasts().length;
+  const retryState = { ...newerB, eventSequence: 44 };
+  fallbackStatus = 'retrying';
+  publish('B', outcome('failed', 12), retryState);
+  refreshRuntimeViews();
+  ok('自动备用尚在进行，首个失败不产生全局误报', toasts().length === beforeFallback && !bell.hasAttribute('data-has-notices'));
+  fallbackStatus = null;
+  notifications.fallbackChanged('B');
+  ok('备用终止且原错误仍未读时只恢复一次失败提醒', toasts().length === beforeFallback + 1
+    && toasts().at(-1).textContent === '后台会话失败查看');
+  publish('B', null, newerB);
+  fallbackStatus = 'completed';
+  publish('B', outcome('completed', 13), retryState);
+  publish('B', outcome('completed', 13), { ...newerB, eventSequence: 45 });
+  ok('同一备用结果的后续状态只保留一条匿名可操作通知', toasts().length === beforeFallback + 1
+    && toasts().at(-1).textContent === '后台会话已由备用模型完成查看'
+    && bell.title.includes('后台会话已由备用模型完成'));
+  publish('B', outcome('completed', 14), { ...newerB, eventSequence: 46 });
+  ok('下一次普通结果不继承备用说明', toasts().length === beforeFallback + 1
+    && toasts().at(-1).textContent === '后台会话已完成查看');
   notifications.dispose();
   setRuntimeFocusHandler(null);
 

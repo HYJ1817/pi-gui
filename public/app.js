@@ -206,12 +206,15 @@ const runtimeFallback = createRuntimeFallback({
   models: runtimeModels,
   config: (scope, options) => fetchProjectConfig({ kind: 'runtime', scope }, options),
   notify: (text, kind, id) => {
-    // The active conversation already has a stable disclosure for each switch.
-    if (kind === 'info' && runtimeConversation.activeConversationId === id && runtimeFallback.snapshot(id)?.history.length) return;
-    toast(text, kind || 'info');
+    // The timeline owns visible results. Only surface an otherwise unreported
+    // local failure here. Background results belong to the notification bell.
+    if (kind === 'info' || runtimeConversation.activeConversationId !== id
+      || runtimeFallback.snapshot(id)?.history.length || runtimeStore.get(id)?.generationFailure) return;
+    toast(text, kind);
   },
   onStatusChange: conversationId => {
-    if (runtimeConversation.conversationId === conversationId) runtimeConversation.draw();
+    if (runtimeConversation.activeConversationId === conversationId) runtimeConversation.draw();
+    if (!runtimeFallback.active(conversationId)) sidebarNotifications?.fallbackChanged(conversationId);
   },
 });
 setRuntimeOperationObserver(runtimeFallback.observeOperation);
@@ -2274,6 +2277,7 @@ async function restoreStartupProject(epoch) {
  * 不弹 Modal、不重复打扰。详见 public/update.js。 */
 const sidebarNotifications = initSidebarNotifications({
   selected: () => workspaceView() === 'runtime' ? sessionSelection.selected : null,
+  fallbackState: runtimeFallback.noticeState,
 });
 initUpdateAuto();
 

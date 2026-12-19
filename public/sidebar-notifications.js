@@ -3,7 +3,7 @@ import { applicationNotices, subscribeApplicationNotices } from './ui/applicatio
 import { createAnchoredMenu } from './ui/anchored-menu.js';
 import { createBackgroundTaskNotices } from './background-task-notices.js';
 
-export function initSidebarNotifications({ selected = () => null } = {}) {
+export function initSidebarNotifications({ selected = () => null, fallbackState } = {}) {
   const button = $('sidebarNotifications'), home = $('sidebarNoticeHome');
   const content = $('sidebarNoticeContent'), list = $('sidebarNoticeList'), empty = $('sidebarNoticeEmpty');
   if (!button || !home || !content || !list || !empty) return;
@@ -57,14 +57,14 @@ export function initSidebarNotifications({ selected = () => null } = {}) {
     button.setAttribute('aria-label', button.title);
     if (panel.isOpen()) render(notices, result);
   };
-  const tasks = createBackgroundTaskNotices({ selected, changed: refresh });
+  const tasks = createBackgroundTaskNotices({ selected, changed: refresh, fallbackState });
   const unsubscribe = subscribeApplicationNotices(refresh);
   tasks.restore();
   button.onclick = () => {
     if (panel.isOpen()) panel.close();
     else if (panel.open()) (list.querySelector('button') || panel.element())?.focus({ preventScroll: true });
   };
-  return { settledWhileAway: tasks.settledWhileAway, dispose() {
+  return { settledWhileAway: tasks.settledWhileAway, fallbackChanged: tasks.fallbackChanged, dispose() {
     tasks.dispose(); unsubscribe(); panel.destroy(); button.onclick = null;
   } };
 }

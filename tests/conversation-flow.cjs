@@ -760,13 +760,23 @@ test('Runtime streams into the current block without touching history or a hidde
   delta(' more');
   assert.equal(observer.takeRecords().length, 0);
   assert.equal(output.querySelector('.rtc-markdown strong'), prefix);
+  const host = view.element.parentElement;
+  host.hidden = true; // Settings and Planner cover the conversation without leaving it.
+  assert.equal(view.conversationId, 'focus', 'the workspace still owns the session');
+  assert.equal(view.activeConversationId, null, 'a covered view cannot present inline feedback');
+  delta(' covered');
+  assert.doesNotMatch(output.textContent, /covered/);
+  host.hidden = false;
+  view.show('focus');
+  assert.equal(view.activeConversationId, 'focus');
+  assert.match(output.textContent, /paragraph more covered/);
   view.leave();
   assert.equal(view.activeConversationId, null, 'a hidden conversation cannot replace a background notice');
   delta(' background');
   assert.doesNotMatch(output.textContent, /background/);
   view.show('focus');
   assert.equal(view.activeConversationId, 'focus');
-  assert.match(output.textContent, /paragraph more background/);
+  assert.match(output.textContent, /paragraph more covered background/);
   observer.disconnect();
 });
 

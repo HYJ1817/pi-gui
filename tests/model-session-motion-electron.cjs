@@ -40,6 +40,7 @@ async function main() {
     if (req.url === '/facts') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(requests.map(({ tag, model, thinking, toolResults, start, firstDelta, end }) => ({ tag, model, thinking, toolResults, start, firstDelta, end })))); return; }
     if (req.method === 'POST' && req.url === '/resolve-error') { failureResolved = true; res.end('ok'); return; }
     if (req.url === '/releaseA') { holds.get('HOLDA')?.(); holds.delete('HOLDA'); res.end('ok'); return; }
+    if (req.url === '/release-fallback') { holds.get('HOLD_FALLBACK')?.(); res.end('ok'); return; }
     if (req.url === '/release') { for (const release of holds.values()) release(); holds.clear(); res.end('ok'); return; }
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     let body; try { body = JSON.parse(Buffer.concat(chunks)); } catch { res.writeHead(400); res.end(); return; }
@@ -48,7 +49,7 @@ async function main() {
     const lastUserIndex = (body.messages || []).findLastIndex(message => message.role === 'user');
     const toolResults = (body.messages || []).slice(lastUserIndex + 1).filter(message => message.role === 'tool').length;
     const fact = { tag, model: body.model, thinking: body.reasoning_effort || null, toolResults, start: Date.now(), tools: (body.tools || []).map(tool => tool.function.name) }; requests.push(fact);
-    if (tag === 'FALLBACK' && body.model === 'small') {
+    if ((tag === 'FALLBACK' || tag === 'HOLD_FALLBACK') && body.model === 'small') {
       res.writeHead(429, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'Synthetic rate limit', code: 'rate_limit_exceeded' } }));
       return;
