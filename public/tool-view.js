@@ -1,6 +1,6 @@
-import { uiText } from './ui-language.js';
+import { getUiLanguage, uiText } from './ui-language.js';
 import { iconMarkup } from './ui/icons.js';
-import { workIconName } from './ui/work-presentation.js';
+import { englishWorkStatus, workActionLabel, workIconName } from './ui/work-presentation.js';
 import { updateThinkingFloatText } from './thinking-float.js';
 /* Tool Timeline 的视图层。
  *
@@ -47,8 +47,34 @@ const STATUS_TEXT = {
   incomplete: '未完成',
   interrupted: '已中断',
   cancelled: '已取消',
-  get unknown() { return uiText('状态未知', 'Status unknown'); },
+  unknown: '状态未知',
 };
+
+function statusText(status) {
+  return uiText(Object.hasOwn(STATUS_TEXT, status) ? STATUS_TEXT[status] : STATUS_TEXT.unknown,
+    status === 'waiting' ? 'Waiting to write' : englishWorkStatus(status));
+}
+
+function syncToolLabel(node, p, entry, moving) {
+  const status = node.dataset.status === 'running' && entry.waiting ? 'waiting' : node.dataset.status;
+  const title = p.customLabel ? entry.label : workActionLabel(entry.label, getUiLanguage(), status);
+  updateThinkingFloatText(p.label, title + (entry.known ? '' : ' ' + entry.name), moving);
+  const label = statusText(status);
+  if (p.dot.title !== label) p.dot.title = label;
+  setText(p.statusText, p.nativeState || label);
+  setText(p.outHead, uiText('输出', 'Output'));
+  setText(p.argHead, uiText('详细信息', 'Details'));
+}
+
+export function refreshToolLanguage(host) {
+  for (const node of host.querySelectorAll('.tl-item')) {
+    const p = tl(node);
+    if (!p || !node._tlEntry) continue;
+    syncToolLabel(node, p, node._tlEntry, p.label.dataset.tfActive === 'true');
+    syncToggle(p);
+  }
+  for (const group of host.querySelectorAll('.tl-group')) syncGroup(group);
+}
 
 /* 子代理子项状态只映射白名单值；未知值保持「状态未知」，不猜完成度。 */
 const SUBAGENT_STATE_TEXT = {
@@ -117,13 +143,11 @@ export function renderEntry(entry, onExpanded, nativeActions = null) {
   detailNote.hidden = true;
   const result = sub(more, 'tl-result');
   const outHead = sub(more, 'tl-sec', 'div');
-  outHead.textContent = '输出';
   const out = sub(more, 'tl-out', 'pre');
   const argHead = sub(more, 'tl-sec', 'div');
-  argHead.textContent = '详细信息';
   const args = sub(more, 'tl-args', 'pre');
 
-  node._tl = { dot, label, statusText, arg, stat, time, result, toggle, toggleCaption, more, detailNote, out, outHead, args, argHead, hasOutput: false, hasMore: false, output: '', subMeta: null, subList: null, subKey: '', subagents: null, toggleLabel: '' };
+  node._tl = { dot, label, statusText, arg, stat, time, result, toggle, toggleCaption, more, detailNote, out, outHead, args, argHead, hasOutput: false, hasMore: false, output: '', subMeta: null, subList: null, subKey: '', subagents: null };
   const disclosure = createDisclosureMotion(more, { anchor: toggle, container: node });
   node._tl.motion = disclosure;
 
@@ -170,7 +194,8 @@ function syncToggle(p) {
     p.toggle.removeAttribute('aria-label');
     return;
   }
-  const label = p.hasOutput ? (p.more.hidden ? '展开输出' : '收起') : p.more.hidden ? (p.toggleLabel || '详细信息') : '收起';
+  const label = !p.more.hidden ? uiText('收起', 'Collapse') : p.hasOutput ? uiText('展开输出', 'Show output')
+    : p.subagents ? uiText('子代理', 'Subagents') : uiText('详细信息', 'Details');
   setText(p.toggleCaption, label);
   p.toggle.setAttribute('aria-label', p.nativeName ? `${label}：${p.nativeName}` : label);
   p.toggle.title = label;
@@ -314,14 +339,14 @@ export function updateEntry(node, entry) {
     p.dot.dataset.s = status;
     p.dot.dataset.i = iconName;
     p.dot.innerHTML = iconMarkup(iconName); // 自写常量，不含任何外部文本
-    p.dot.title = STATUS_TEXT[status] || status;
   }
+  p.customLabel = Boolean(semantic);
+  p.nativeState = native?.nativeState;
 
   const moving = entry.fromHistory !== true && entry.nativeReadOnly !== true && status === 'running' && entry.waiting !== true
     && (!subagents || subagents.rows.some(row => row.state === 'running'))
     && (!entry.nativeTask || entry.nativeTask.state === 'running');
-  updateThinkingFloatText(p.label, entry.label + (entry.known ? '' : ' ' + entry.name), moving);
-  setText(p.statusText, native?.nativeState || (status==='running'&&entry.waiting ? '等待写入' : STATUS_TEXT[status] || STATUS_TEXT.unknown));
+  syncToolLabel(node, p, entry, moving);
   node.classList.toggle('tl-native-subagent', Boolean(native));
   if (native) syncNativeActions(node, entry);
   updateThinkingFloatText(p.arg, entry.summary, moving && Boolean(entry.summary));
@@ -352,7 +377,6 @@ export function updateEntry(node, entry) {
   setText(p.time, formatDuration(entry.durationMs));
   setText(p.result, entry.resultLine || '');
   p.result.hidden = !entry.resultLine;
-  p.toggleLabel = subagents ? '子代理' : '';
   syncSubagents(p, subagents, moving);
 
   const output = String(entry.output || '');
@@ -552,6 +576,8 @@ function groupElapsed(children) {
 function syncGroup(group) {
   const g = group?._tlGroup;
   if (!g) return;
+  const label = uiText('工具调用', 'Tool calls');
+  if (group.getAttribute('aria-label') !== label) group.setAttribute('aria-label', label);
   const multiple = g.count >= 2;
   const children = groupEntries(group);
   const hasRunning = children.some(node => node.dataset.status === 'running' && node.dataset.waiting !== 'true');
@@ -584,7 +610,7 @@ function syncGroup(group) {
   g.meta.hidden = !multiple || g.embedded === true;
   g.state.hidden = !multiple;
   g.time.hidden = !multiple;
-  setText(g.head, multiple ? `工具调用 · ${g.count} 次` : '');
+  setText(g.head, multiple ? uiText(`工具调用 · ${g.count} 次`, `Tool calls · ${g.count}`) : '');
 
   const counts = new Map();
   for (const node of children) {
@@ -593,7 +619,7 @@ function syncGroup(group) {
     counts.set(key, (counts.get(key) || 0) + 1);
   }
   const summary = ['running', 'waiting', 'error', 'incomplete', 'interrupted', 'cancelled', 'unknown', 'success']
-    .filter(status => counts.has(status)).map(status => `${STATUS_TEXT[status]} ${counts.get(status)}`).join(' · ');
+    .filter(status => counts.has(status)).map(status => `${statusText(status)} ${counts.get(status)}`).join(' · ');
   setText(g.state, multiple ? summary : '');
 
   const elapsed = multiple ? groupElapsed(children) : null;
@@ -608,7 +634,7 @@ function syncGroup(group) {
 export function createGroup(onExpanded) {
   const g = document.createElement('section');
   g.className = 'tl-group';
-  g.setAttribute('aria-label', '工具调用');
+  g.setAttribute('aria-label', uiText('工具调用', 'Tool calls'));
 
   const head = document.createElement('button');
   head.type = 'button';

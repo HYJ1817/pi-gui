@@ -138,3 +138,26 @@ test('continued abnormal outcomes never use ordinary completion wording', async 
   assert.equal(turnFoldLabel({ ...input, status: 'cancelled' }), '继续执行已停止 · 用时 2 秒');
   assert.equal(turnFoldLabel({ ...input, status: 'detached' }), '继续执行已分离 · 用时 2 秒');
 });
+
+test('English work folds keep timing, interruption and target evidence distinct', async () => {
+  const { turnFoldLabel, activityNote } = await foldModule;
+  const { workActionLabel, workSummary } = await workModule;
+  const label = (status, extra) => turnFoldLabel({ language: 'en', status, timing: timing(0, 207000), ...extra });
+  assert.equal(label('completed'), 'Worked for 3m 27s');
+  assert.equal(label('completed', { timing: null }), 'Worked');
+  assert.equal(label('complete', { continued: true, timing: timing(0, 1500) }), 'Continued for 1.5s');
+  assert.equal(label('running', { timing: timing(0, null), now: 5000 }), 'Working · 5s');
+  assert.equal(label('running', { timing: timing(0, null), frozenAt: 1500 }), 'Status unknown · Last recorded: 1.5s');
+  assert.equal(label('stopped'), 'You stopped after 3m 27s');
+  assert.equal(label('interrupted'), 'Interrupted · 3m 27s');
+  assert.equal(label('failed', { continued: true }), 'Continuation failed · 3m 27s');
+  assert.equal(activityNote(['error', 'failed', 'cancelled'], 'en'), '2 failed · 1 cancelled');
+  const file = { name: 'read', targetId: 'private' };
+  assert.equal(workSummary([file, file, { name: 'bash' }], 'en'), '1 command · Read 1 file');
+  assert.equal(workSummary([file, { name: 'read' }, { name: 'grep' }], 'en'), '2 reads · 1 search');
+  assert.equal(workSummary([{ kind: 'thinking' }], 'en'), '1 reasoning step');
+  assert.equal(workActionLabel('执行命令', 'en', 'running'), 'Running command');
+  assert.equal(workActionLabel('执行命令', 'en', 'completed'), 'Ran command');
+  assert.equal(workActionLabel('执行命令', 'en', 'failed'), 'Command');
+  assert.equal(workActionLabel('custom title', 'en', 'completed'), 'custom title');
+});

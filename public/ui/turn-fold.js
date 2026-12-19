@@ -40,23 +40,23 @@ export function segmentFoldState({ turn, index, lastPart, localStatuses = [], st
   } };
 }
 
-/** Chinese wall-clock duration. Missing / negative evidence returns ''. */
-export function formatElapsed(ms) {
+/** Wall-clock duration. Missing / negative evidence returns ''. */
+export function formatElapsed(ms, english = false) {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
-  if (ms < 1000) return '不到 1 秒';
+  if (ms < 1000) return english ? 'under 1s' : '不到 1 秒';
   const seconds = ms / 1000;
   if (seconds < 10) {
     const tenths = Math.round(seconds * 10) / 10;
-    return (Number.isInteger(tenths) ? String(tenths) : tenths.toFixed(1)) + ' 秒';
+    return tenths + (english ? 's' : ' 秒');
   }
   const total = Math.round(seconds);
-  if (total < 60) return total + ' 秒';
+  if (total < 60) return total + (english ? 's' : ' 秒');
   const minutes = Math.floor(total / 60);
   const rest = total % 60;
-  if (minutes < 60) return rest ? minutes + ' 分 ' + rest + ' 秒' : minutes + ' 分';
   const hours = Math.floor(minutes / 60);
   const minute = minutes % 60;
-  return [hours + ' 小时', minute ? minute + ' 分' : '', rest ? rest + ' 秒' : '']
+  return [hours ? hours + (english ? 'h' : ' 小时') : '', minute ? minute + (english ? 'm' : ' 分') : '',
+    rest ? rest + (english ? 's' : ' 秒') : '']
     .filter(Boolean).join(' ');
 }
 
@@ -72,13 +72,8 @@ export function elapsedOf(timing, { now = Date.now(), status = '', english = fal
     if (endedAt === null || endedAt < startedAt) return '';
     ms = endedAt - startedAt;
   }
-  if (english) {
-    if (ms < 0) return '';
-    const duration = ms < 1000 ? 'under 1s' : (Math.round(ms / 100) / 10) + 's';
-    return timing.evidence === 'estimated' ? 'about ' + duration : duration;
-  }
-  const formatted = formatElapsed(ms);
-  return formatted && timing.evidence === 'estimated' ? '约 ' + formatted : formatted;
+  const formatted = formatElapsed(ms, english);
+  return formatted && timing.evidence === 'estimated' ? (english ? 'about ' : '约 ') + formatted : formatted;
 }
 
 function tight(duration) {
@@ -95,6 +90,25 @@ function joinMeta(prefix, duration) {
   return prefix + ' · 用时' + (tight(duration) ? '' : ' ') + duration;
 }
 
+function englishFold(state, duration, continued) {
+  const withTime = text => duration ? text + ' · ' + duration : text;
+  switch (state) {
+    case 'queued': return continued ? 'Queued to continue' : 'Queued';
+    case 'running': return withTime(continued ? 'Continuing' : 'Working');
+    case 'waiting': return withTime(continued ? 'Waiting to continue' : 'Waiting');
+    case 'stopping': return 'Stopping';
+    case 'failed': return withTime(continued ? 'Continuation failed' : 'Failed');
+    case 'interrupted': return withTime(continued ? 'Continuation interrupted' : 'Interrupted');
+    case 'cancelled':
+    case 'stopped': return duration ? 'You stopped after ' + duration : 'You stopped this run';
+    case 'detached': return withTime(continued ? 'Continuation detached' : 'Detached');
+    case 'incomplete': return withTime(continued ? 'Continuation incomplete' : 'Incomplete');
+    case 'unknown': return withTime('Status unknown');
+    case 'completed': return (continued ? 'Continued' : 'Worked') + (duration ? ' for ' + duration : '');
+    default: return withTime('Work log');
+  }
+}
+
 /**
  * @param {{
  *   status?: string,
@@ -109,11 +123,12 @@ function joinMeta(prefix, duration) {
 export function turnFoldLabel({ status = '', timing = null, now = Date.now(), continued = false, frozenAt = null, language = 'zh-CN' } = {}) {
   const state = status === 'complete' ? 'completed' : status;
   const frozen = frozenAt !== null && ACTIVE.has(state);
-  const duration = elapsedOf(timing, { now: frozenAt ?? now, status: state, english: frozen && language === 'en' });
+  const duration = elapsedOf(timing, { now: frozenAt ?? now, status: state, english: language === 'en' });
   if (frozen) {
     if (language === 'en') return duration ? 'Status unknown · Last recorded: ' + duration : 'Status unknown';
     return duration ? joinDuration('状态未知 · 上次记录', duration) : '状态未知';
   }
+  if (language === 'en') return englishFold(state, duration, continued);
   if (continued) {
     if (state === 'running' || state === 'waiting' || state === 'queued' || state === 'stopping') {
       const waiting = state === 'waiting' ? '继续等待中' : state === 'queued' ? '准备继续执行'
@@ -147,7 +162,7 @@ export function turnFoldLabel({ status = '', timing = null, now = Date.now(), co
 }
 
 /** Per-tool abnormal note for an otherwise completed turn. Counts only. */
-export function activityNote(statuses = []) {
+export function activityNote(statuses = [], language = 'zh-CN') {
   const counts = new Map();
   for (const status of statuses) {
     if (status === 'error' || status === 'failed') counts.set('failed', (counts.get('failed') || 0) + 1);
@@ -155,10 +170,9 @@ export function activityNote(statuses = []) {
     else if (status === 'cancelled') counts.set('cancelled', (counts.get('cancelled') || 0) + 1);
     else if (status === 'incomplete') counts.set('incomplete', (counts.get('incomplete') || 0) + 1);
   }
-  return [
-    counts.has('failed') ? counts.get('failed') + ' 项失败' : '',
-    counts.has('interrupted') ? counts.get('interrupted') + ' 项中断' : '',
-    counts.has('cancelled') ? counts.get('cancelled') + ' 项取消' : '',
-    counts.has('incomplete') ? counts.get('incomplete') + ' 项未完成' : '',
-  ].filter(Boolean).join(' · ');
+  const parts = [];
+  for (const [key, label] of [['failed', '项失败'], ['interrupted', '项中断'], ['cancelled', '项取消'], ['incomplete', '项未完成']]) {
+    if (counts.has(key)) parts.push(counts.get(key) + ' ' + (language === 'en' ? key : label));
+  }
+  return parts.join(' · ');
 }

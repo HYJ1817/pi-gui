@@ -10,7 +10,7 @@ import { createDisclosureMotion } from './ui/disclosure-motion.js';
 import { preserveTextSelection, selectionIntersects } from './ui/text-selection.js';
 import { iconMarkup } from './ui/icons.js';
 import { activityNote, isAbnormalTurnStatus, isActiveTurnStatus, segmentFoldState, turnFoldLabel } from './ui/turn-fold.js';
-import { workSummary, workSummaryIcon } from './ui/work-presentation.js';
+import { englishCount, englishWorkStatus, workSummary, workSummaryIcon } from './ui/work-presentation.js';
 import { updateThinkingFloatText } from './thinking-float.js';
 
 const CONTROLS = 'button:not(:disabled), a[href], summary, [tabindex="0"]';
@@ -228,7 +228,7 @@ function createLog(document, first, preferences) {
   icon.setAttribute('aria-hidden', 'true');
   const title = document.createElement('span');
   title.className = 'conversation-work-title';
-  title.textContent = '工作记录';
+  title.textContent = uiText('工作记录', 'Work log');
   const summary = document.createElement('span');
   summary.className = 'conversation-work-summary';
   const currentStep = document.createElement('span');
@@ -296,8 +296,8 @@ function createLog(document, first, preferences) {
     const note = timing && isAbnormalTurnStatus(timing.status) ? '' : latestNote;
     const label = turnFoldLabel({ status: timing?.status || '', timing, now, frozenAt,
       language: getUiLanguage(), continued: timing?.continued === true });
-    const parallel = parallelCount > 1 && runningText ? parallelCount + ' 项并行' : '';
-    const text = [label || '工作记录', parallel, note].filter(Boolean).join(' · ');
+    const parallel = parallelCount > 1 && runningText ? parallelCount + uiText(' 项并行', ' in parallel') : '';
+    const text = [label || uiText('工作记录', 'Work log'), parallel, note].filter(Boolean).join(' · ');
     if (title.textContent !== text) title.textContent = text;
     const accessible = [text, summary.textContent, state.textContent].filter(Boolean).join(' · ');
     if (head.title !== accessible) head.title = accessible;
@@ -322,7 +322,7 @@ function createLog(document, first, preferences) {
       adopted = groups;
       orderConversationNodes(list, nodes);
       const descriptors = workDescriptors(nodes);
-      const summaryText = workSummary(descriptors) || nodes.length + ' 项工作记录';
+      const summaryText = workSummary(descriptors, getUiLanguage()) || uiText(nodes.length + ' 项工作记录', englishCount(nodes.length, 'work item'));
       if (summary.textContent !== summaryText) summary.textContent = summaryText;
       const tools = [...groups].flatMap(groupEntries);
       runningText = frozenAt === null ? activeNativeWorkStep(nodes) : '';
@@ -353,8 +353,10 @@ function createLog(document, first, preferences) {
         const key = frozenAt !== null && isActiveTurnStatus(status) ? 'unknown' : status;
         counts.set(key, (counts.get(key) || 0) + 1);
       }
-      count.textContent = tools.length ? tools.length + ' 次工具' : nodes.length + ' 条记录';
-      state.textContent = [...counts].map(([status, total]) => (STATUS[status] || STATUS.unknown) + ' ' + total).join(' · ');
+      count.textContent = tools.length ? uiText(tools.length + ' 次工具', englishCount(tools.length, 'tool call'))
+        : uiText(nodes.length + ' 条记录', englishCount(nodes.length, 'entry', 'entries'));
+      state.textContent = [...counts].map(([status, total]) =>
+        uiText(STATUS[status] || STATUS.unknown, englishWorkStatus(status)) + ' ' + total).join(' · ');
       const active = statuses.some(isActiveTurnStatus) || Boolean(runningText);
       /* Every abnormal tool state opens by default, including cancellation.
        * The P5 timeline uses the same set (failed/interrupted/cancelled/
@@ -369,7 +371,7 @@ function createLog(document, first, preferences) {
       timingOwnerNode = owner;
       const timing = foldTiming();
       if (timing?.status && timing.status !== 'running') runningText = '';
-      const note = activityNote(statuses);
+      const note = activityNote(statuses, getUiLanguage());
       latestNote = note;
       paintClock();
       node.dataset.turnStatus = timing?.status || '';

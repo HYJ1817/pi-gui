@@ -474,7 +474,13 @@ const tick = () => new Promise(r => setTimeout(r, 40));
       assert.deepEqual(actions.find(action => action.action === 'focus').owner, owner);
       assert.equal(d.querySelector('#runtimeView textarea[aria-label="给当前会话的任务"]'), input);
       assert.equal(input.value, 'Runtime draft'); assert.equal(d.activeElement, input);
-    } finally { w.fetch = fetchBefore; $('navHome').click(); }
+      $('navGlobalMore').click(); await tick();
+      w.setUiLanguage('en');
+      $('settingsReturn').click(); await tick();
+      assert.equal(input.getAttribute('aria-label'), 'Task for the current session');
+      assert.equal(d.activeElement, input, 'settings return must not depend on translated accessible names');
+      assert.equal(input.value, 'Runtime draft');
+    } finally { w.setUiLanguage('zh-CN'); w.fetch = fetchBefore; $('navHome').click(); }
   });
   await check('Rejected resource focus preserves the selected Runtime and retries on a new intent', async () => {
     await w.focusRuntimeById('A'); await tick();

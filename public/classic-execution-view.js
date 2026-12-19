@@ -8,6 +8,7 @@ import { createExecutionTurnView, executionTurnForInput } from './execution-time
 import { executionLivePreferenceKey, executionViewPreferences } from './execution-view-preferences.js';
 import { isPlanTool } from './plan-model.js';
 import { safeToolName } from './runtime-timeline.js';
+import { refreshToolLanguage } from './tool-view.js';
 
 const UPDATE = new Set([
   'agent_start', 'agent_settled', 'message_start', 'message_end', 'tool_execution_start',
@@ -66,6 +67,7 @@ function release(round) {
   round.groups.clear();
   round.view?.release();
   round.view = null;
+  round.viewInput = null;
 }
 
 export function resetClassicExecutionView({ restore = false } = {}) {
@@ -329,6 +331,20 @@ document.addEventListener('pi-gui:classic-transport', () => {
   }
 });
 
+// Settled and historical turns do not receive another live frame. Use only
+// their existing view inputs so changing language cannot rebind a native turn.
+document.addEventListener('pi-gui:language-change', () => {
+  if (!S.thread) return;
+  const bookmark = el.stream?.clientHeight > 0
+    ? captureReadingPosition(el.stream, S.thread, { pinnedThreshold: 24 }) : null;
+  for (const round of rounds) {
+    if (round.viewInput && round.view?.node.isConnected) round.view.update(round.viewInput);
+  }
+  refreshToolLanguage(S.thread);
+  renderClassicConversationFlow();
+  if (bookmark) restoreReadingPosition(el.stream, S.thread, bookmark);
+});
+
 function renderRound(round, turn, group, items, scope = null) {
   const details = new Map();
   for (const item of items) {
@@ -422,7 +438,7 @@ function renderRound(round, turn, group, items, scope = null) {
     round.groups.set(tool.group, marker);
   }
   for (const outcome of round.outcomes) outcome.hidden = waitingForFallback;
-  round.view.update({
+  round.viewInput = {
     turn: { ...turn, status: waitingForFallback ? 'waiting' : turn.status },
     group, items, frozenAt: round.historical ? null : S.transportFrozenAt, input: round.input, plan, progress, steers: steers.map(entry => entry.node),
     answer, outcomes: round.outcomes, details, boundaries: artifacts.map(entry => entry.node),
@@ -436,7 +452,8 @@ function renderRound(round, turn, group, items, scope = null) {
         startedAt: steerByNode.get(entry.node).at,
         steerKey: entry.node.dataset.anchorId || entry.node.dataset.blockId || String(entry.sequence) })),
     ].sort((first, second) => first.sequence - second.sequence || first.part - second.part),
-  });
+  };
+  round.view.update(round.viewInput);
   const firstGroup = round.tools.values().next().value?.group;
   if (firstGroup?.dataset.anchorId) {
     round.view.node.querySelector('[data-execution-part="activity"]').dataset.anchorId = firstGroup.dataset.anchorId;

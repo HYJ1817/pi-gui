@@ -2,7 +2,7 @@ import { iconMarkup } from './icons.js';
 /* Settings owns page lifetimes. Form builders retain persistence/auth ownership;
  * each detail has its own card and disposal, separate from the global modal. */
 import { $ } from '../state.js';
-import { openWorkSurface, showChat, workspaceView } from './workspace-surface.js';
+import { openWorkSurface, runtimeComposerInput, showChat, workspaceView } from './workspace-surface.js';
 import { registerUiText } from '../ui-language.js';
 
 /* 保留历史目的地的归属解析，不保留隐藏导航按钮或第二份页面。
@@ -44,7 +44,7 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
     back.setAttribute('aria-busy', 'true');
     const result = await resumeRuntime({ isCurrent });
     if (result === 'restored' && workspaceView() === 'runtime') {
-      $('runtimeView').querySelector('textarea[aria-label="给当前会话的任务"]:not([disabled])')?.focus();
+      runtimeComposerInput()?.focus();
     } else if (isCurrent()) {
       if (result === 'missing') showChat({ focusComposer: true });
       else { returnStatus.hidden = false; returnStatus.textContent = '暂时无法返回会话，请重试。'; }

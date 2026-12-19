@@ -33,6 +33,45 @@ const ACTION = {
   other: { icon: 'tool', label: count => `执行 ${count} 项工具` },
 };
 
+const ENGLISH_COUNTS = {
+  command: 'command', read: 'read', search: 'search', edit: 'edit', write: 'write',
+  web: 'web request', mcp: 'MCP call', skill: 'skill call', compaction: 'compaction',
+  subagent: 'subagent', other: 'tool call',
+};
+const ENGLISH_TARGETS = { read: 'Read', edit: 'Edited', write: 'Wrote', web: 'Visited' };
+
+export function englishCount(count, noun, plural = noun + 's') {
+  return count + ' ' + (count === 1 ? noun : plural);
+}
+
+// Only the fixed labels produced by labelFor() and the execution projection
+// are eligible. Filenames, tool arguments and provider text pass through.
+const ACTION_LABELS = {
+  '执行命令': ['Command', 'Running command', 'Ran command'],
+  '读取文件': ['Read file', 'Reading file', 'Read file'],
+  '写入文件': ['Write file', 'Writing file', 'Wrote file'],
+  '修改文件': ['Edit file', 'Editing file', 'Edited file'],
+  '搜索内容': ['Search contents', 'Searching contents', 'Searched contents'],
+  '查找文件': ['Find files', 'Finding files', 'Searched for files'],
+  '列出目录': ['List directory', 'Listing directory', 'Listed directory'],
+  '执行工具': ['Tool call', 'Running tool', 'Ran tool'],
+  '子代理': ['Subagent', 'Running subagent', 'Ran subagent'],
+};
+export function workActionLabel(label, language, status) {
+  if (language !== 'en' || !Object.hasOwn(ACTION_LABELS, label)) return label;
+  const [neutral, active, done] = ACTION_LABELS[label];
+  return status === 'running' ? active : ['success', 'complete', 'completed'].includes(status) ? done : neutral;
+}
+
+const ENGLISH_STATUS = {
+  queued: 'Queued', running: 'Running', waiting: 'Waiting', stopping: 'Stopping',
+  completed: 'Completed', complete: 'Completed', success: 'Succeeded', failed: 'Failed', error: 'Failed',
+  cancelled: 'Cancelled', stopped: 'Stopped', interrupted: 'Interrupted', incomplete: 'Incomplete', detached: 'Detached',
+};
+export function englishWorkStatus(status) {
+  return Object.hasOwn(ENGLISH_STATUS, status) ? ENGLISH_STATUS[status] : 'Status unknown';
+}
+
 function nameOf(value) {
   if (typeof value === 'string') return value.toLowerCase();
   if (!value || typeof value !== 'object') return '';
@@ -111,7 +150,7 @@ export function thinkingPreview(text, maximum = 180) {
  * A distinct file/page count is used only when every call of that kind carries
  * an explicit, reliable target identity. Otherwise the label counts calls, so
  * repeated reads of one file are never reported as multiple files. */
-export function workSummary(descriptors = []) {
+export function workSummary(descriptors = [], language = 'zh-CN') {
   const counts = new Map();
   const targets = new Map();
   const incompleteIdentity = new Set();
@@ -135,10 +174,15 @@ export function workSummary(descriptors = []) {
     .map(kind => {
       const action = ACTION[kind];
       const distinct = targets.get(kind);
-      return distinct && !incompleteIdentity.has(kind)
-        ? action.distinct(distinct.size) : action.label(counts.get(kind));
+      if (distinct && !incompleteIdentity.has(kind)) {
+        return language === 'en' ? ENGLISH_TARGETS[kind] + ' ' + englishCount(distinct.size, action.identity === 'web' ? 'page' : 'file')
+          : action.distinct(distinct.size);
+      }
+      if (language === 'en') return englishCount(counts.get(kind), ENGLISH_COUNTS[kind], kind === 'search' ? 'searches' : undefined);
+      return action.label(counts.get(kind));
     });
   if (parts.length) return parts.join(' · ');
+  if (language === 'en') return reasoning ? englishCount(reasoning, 'reasoning step') : total ? englishCount(total, 'work item') : '';
   if (reasoning) return `思考 ${reasoning} 次`;
   return total ? `${total} 项工作记录` : '';
 }

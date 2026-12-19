@@ -9,7 +9,7 @@ import { formatTurnDuration } from './turn-outcome.js';
 import { activeNativeWorkStep, orderConversationNodes as order } from './conversation-work-log.js';
 import { iconMarkup } from './ui/icons.js';
 import { activityNote, isAbnormalTurnStatus, isActiveTurnStatus, segmentFoldState, turnFoldLabel } from './ui/turn-fold.js';
-import { workActionKind, workIconName, workSummary, workSummaryIcon } from './ui/work-presentation.js';
+import { englishCount, englishWorkStatus, workActionKind, workActionLabel, workIconName, workSummary, workSummaryIcon } from './ui/work-presentation.js';
 import { setThinkingFloatPaused, updateThinkingFloatText } from './thinking-float.js';
 
 const ACTIVITY_PAGE = 40;
@@ -39,6 +39,7 @@ export function executionTurnForInput(snapshot, sequence) {
 }
 
 function label(status) {
+  if (getUiLanguage() === 'en') return englishWorkStatus(status);
   return Object.hasOwn(LABEL, status) ? LABEL[status] : LABEL.unknown;
 }
 
@@ -52,7 +53,7 @@ function rowDuration(timing, status, now) {
     ? (timing.endedAt ?? (ACTIVE.has(status) ? now : NaN)) - timing.startedAt
     : NaN);
   const formatted = formatTurnDuration(milliseconds);
-  return formatted && timing.evidence === 'estimated' ? '约 ' + formatted : formatted;
+  return formatted && timing.evidence === 'estimated' ? uiText('约 ', 'about ') + formatted : formatted;
 }
 
 /* T3 ends each post-steer segment at its own last entry, not at the end of the
@@ -84,14 +85,15 @@ function rangeText(range) {
   return range.end == null || range.end === range.start ? String(range.start) : range.start + '–' + range.end;
 }
 
-function activityTitle(item) {
-  if (item.kind === 'compaction') return '压缩上下文';
-  if (item.title !== '执行工具') return item.title;
+function activityTitle(item, status = item.status) {
+  if (item.kind === 'compaction') return uiText('压缩上下文', 'Context compaction');
+  const title = workActionLabel(item.title, getUiLanguage(), status);
+  if (item.title !== '执行工具') return title;
   switch (workActionKind(item)) {
-    case 'web': return '浏览网页';
-    case 'mcp': return '调用 MCP 工具';
-    case 'skill': return '调用技能';
-    default: return item.title;
+    case 'web': return uiText('浏览网页', 'Browse web');
+    case 'mcp': return uiText('调用 MCP 工具', 'MCP tool call');
+    case 'skill': return uiText('调用技能', 'Skill call');
+    default: return title;
   }
 }
 
@@ -103,15 +105,15 @@ function summaryText(summary = {}, title = '', frozen = false) {
   const withoutTitle = value => value && !(` ${title} `).includes(' ' + value + ' ') ? value : '';
   return [
     withoutTitle(summary.fileName),
-    summary.lineRange ? '行 ' + rangeText(summary.lineRange) : '',
-    !summary.lineRange && summary.requestedRange ? '请求 ' + rangeText(summary.requestedRange) : '',
+    summary.lineRange ? uiText('行 ', 'Lines ') + rangeText(summary.lineRange) : '',
+    !summary.lineRange && summary.requestedRange ? uiText('请求 ', 'Requested ') + rangeText(summary.requestedRange) : '',
     withoutTitle(actionFact),
-    Number.isInteger(summary.hitCount) ? summary.hitCount + ' 个命中' : '',
-    Number.isInteger(summary.fileCount) ? summary.fileCount + ' 个文件' : '',
-    Number.isInteger(summary.exitCode) ? '退出码 ' + summary.exitCode : '',
+    Number.isInteger(summary.hitCount) ? uiText(summary.hitCount + ' 个命中', englishCount(summary.hitCount, 'match', 'matches')) : '',
+    Number.isInteger(summary.fileCount) ? uiText(summary.fileCount + ' 个文件', englishCount(summary.fileCount, 'file')) : '',
+    Number.isInteger(summary.exitCode) ? uiText('退出码 ', 'Exit code ') + summary.exitCode : '',
     Number.isSafeInteger(added) && Number.isSafeInteger(removed) ? `+${added} −${removed}` : '',
-    summary.children?.length ? summary.children.length + ' 个子代理' : '',
-    runningChildren ? runningChildren + ' 个运行中' : '',
+    summary.children?.length ? uiText(summary.children.length + ' 个子代理', englishCount(summary.children.length, 'subagent')) : '',
+    runningChildren ? runningChildren + uiText(' 个运行中', ' running') : '',
   ].filter(Boolean).join(' · ');
 }
 
@@ -211,7 +213,7 @@ function taskPreview(host, toggle, preferences) {
       remaining = Math.max(0, remaining - height);
     }
     toggle.hidden = !long;
-    write(toggle, expanded ? '收起全文' : '展开全文');
+    write(toggle, expanded ? uiText('收起全文', 'Show less') : uiText('展开全文', 'Show more'));
     toggle.setAttribute('aria-expanded', String(expanded));
   }
 
@@ -355,10 +357,12 @@ function supportPlan(make, preferences) {
     const visible = active && !choice.all ? PLAN_PAGE : tasks.length;
     for (const [index, row] of tasks.entries()) row.hidden = index >= visible;
     more.hidden = list.hidden || tasks.length <= visible;
-    write(more, '显示其余 ' + Math.max(0, tasks.length - visible) + ' 项');
+    const remaining = Math.max(0, tasks.length - visible);
+    write(more, uiText('显示其余 ' + remaining + ' 项', 'Show ' + remaining + ' more'));
     const activeOutsidePage = tasks.slice(visible).some(row => row.dataset.status === 'in_progress');
     const confirmed = !head.closest('.plan-card[data-unconfirmed]');
-    write(parallel, confirmed && (activeCount > 1 || activeOutsidePage) ? activeCount + (active ? ' 项进行中' : ' 项未完成') : '');
+    write(parallel, confirmed && (activeCount > 1 || activeOutsidePage)
+      ? activeCount + (active ? uiText(' 项进行中', ' in progress') : uiText(' 项未完成', ' incomplete')) : '');
     parallel.hidden = !parallel.textContent;
   }
 
@@ -470,7 +474,8 @@ function makeActivityRow(make, item, expanded, onToggle) {
     if (available) return;
     const restricted = latest.detailRef?.state === 'restricted';
     const pending = !restricted && (latest.detailRef?.state === 'pending' || ACTIVE.has(latest.status));
-    write(notice, restricted ? '当前视图无权读取详情' : pending ? '详情暂未返回' : '详情暂不可用');
+    write(notice, restricted ? uiText('当前视图无权读取详情', 'Access to details is restricted in this view')
+      : pending ? uiText('详情暂未返回', 'Waiting for details') : uiText('详情暂不可用', 'Details unavailable'));
   }
 
   function paintDetails() {
@@ -494,7 +499,7 @@ function makeActivityRow(make, item, expanded, onToggle) {
     error.hidden = !latest.issue?.displayText;
     write(error, latest.issue?.displayText || '');
     const children = adopted ? [] : latest.summary?.children ?? [];
-    const signature = JSON.stringify([frozen, children]);
+    const signature = JSON.stringify([getUiLanguage(), frozen, children]);
     childList.hidden = children.length === 0;
     if (signature !== childSignature) {
       childSignature = signature;
@@ -529,7 +534,7 @@ function makeActivityRow(make, item, expanded, onToggle) {
       row.node.toggleAttribute('data-frozen', frozen);
       row.node.dataset.anchorId = 'activity-' + value.id;
       const moving = !frozen && live && value.position?.domain === 'live' && value.status === 'running';
-      updateThinkingFloatText(row.title, activityTitle(value), moving);
+      updateThinkingFloatText(row.title, activityTitle(value, row.node.dataset.status), moving);
       const iconName = workIconName({
         kind: value.kind === 'tool' ? undefined : value.kind,
         name: value.toolName,
@@ -701,7 +706,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
       }
       alignWork();
       earlier.hidden = visible.size === items.length;
-      write(earlier, shownTail ? '显示更早记录' : '显示更多记录');
+      write(earlier, shownTail ? uiText('显示更早记录', 'Show earlier activity') : uiText('显示更多记录', 'Show more activity'));
     }
 
     earlier.addEventListener('click', () => {
@@ -728,7 +733,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
     function paintLabel(instant) {
       labelText = turnFoldLabel({ status: turnStatus, timing, now: instant, continued, frozenAt, language: getUiLanguage() });
       const visible = labelText + (note ? ' · ' + note : '');
-      write(disclosure.title, visible || '工作记录');
+      write(disclosure.title, visible || uiText('工作记录', 'Work log'));
       const accessible = [visible, turnStatus === 'running' ? activeStep : '', summaryTextValue, countText].filter(Boolean).join(' · ');
       if (disclosure.head.title !== accessible) disclosure.head.title = accessible;
       write(status, '');
@@ -761,16 +766,18 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
         statusValue = segmentActivityStatus(states, group?.status);
         const running = frozenAt === null && turnStatus === 'running' ? items.filter(item => item.status === 'running'
           && item.position?.domain === 'live').length : 0;
-        note = [running > 1 ? running + ' 项并行' : '', nextNote].filter(Boolean).join(' · ');
+        note = [running > 1 ? running + uiText(' 项并行', ' in parallel') : '', nextNote].filter(Boolean).join(' · ');
         disclosure.node.dataset.status = frozenAt !== null && ACTIVE.has(statusValue) ? 'unknown' : statusValue;
         disclosure.node.dataset.turnStatus = turnStatus;
         disclosure.node.dataset.attention = nextNote || hasFailureStatus(statusValue) ? 'true' : 'false';
         disclosure.node.dataset.continued = continued ? 'true' : 'false';
         disclosure.node.dataset.single = work.length <= 1 ? 'true' : 'false';
         const descriptors = workDescriptors(work, items);
-        summaryTextValue = workSummary(descriptors) || (work.length ? work.length + ' 项工作记录' : '');
+        summaryTextValue = workSummary(descriptors, getUiLanguage())
+          || (work.length ? uiText(work.length + ' 项工作记录', englishCount(work.length, 'work item')) : '');
         write(summary, summaryTextValue);
-        countText = items.length ? items.length + ' 项' : work.length ? work.length + ' 条记录' : '';
+        countText = items.length ? uiText(items.length + ' 项', englishCount(items.length, 'item'))
+          : work.length ? uiText(work.length + ' 条记录', englishCount(work.length, 'entry', 'entries')) : '';
         write(meta, countText);
         const summaryIcon = workSummaryIcon(descriptors);
         const iconName = turnStatus === 'failed' || statusValue === 'failed' ? 'circleAlert'
@@ -921,7 +928,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
         .map(entry => itemsById.get(entry.activityId)).filter(Boolean);
       const normalizedWork = part.entries.filter(entry => entry.node || itemsById.has(entry.activityId));
       const states = [...partItems.map(item => item.status), ...nativeStatuses(normalizedWork)];
-      const notes = activityNote(states);
+      const notes = activityNote(states, getUiLanguage());
       const segmentNote = isAbnormalTurnStatus(turn.status) ? '' : notes;
       const partEnd = latestEnd(part.entries, partItems);
       const lastPart = index === parts.length - 1;
