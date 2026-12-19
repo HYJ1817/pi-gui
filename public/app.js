@@ -205,7 +205,11 @@ const runtimeFallback = createRuntimeFallback({
   action: runtimeSessionAction,
   models: runtimeModels,
   config: (scope, options) => fetchProjectConfig({ kind: 'runtime', scope }, options),
-  notify: (text, kind) => toast(text, kind || 'info'),
+  notify: (text, kind, id) => {
+    // The active conversation already has a stable disclosure for each switch.
+    if (kind === 'info' && runtimeConversation.activeConversationId === id && runtimeFallback.snapshot(id)?.history.length) return;
+    toast(text, kind || 'info');
+  },
   onStatusChange: conversationId => {
     if (runtimeConversation.conversationId === conversationId) runtimeConversation.draw();
   },

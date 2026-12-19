@@ -53,7 +53,7 @@ import { deriveTurnOutcome, renderTurnOutcome } from './turn-outcome.js';
 import { classicNativeThreadChildren, indexClassicHistoryTurns, mountClassicHistoryTurn, releaseClassicExecutionTail, resetClassicExecutionView,
   renderClassicConversationFlow, resumeClassicExecutionFallback, settleClassicExecutionView, trackClassicExecutionMessage } from './classic-execution-view.js';
 import {
-  saveSessionBookmark,
+  saveSessionBookmark, bindReadingIntent, releasedFollow, setFollowReleased,
   restoreSessionBookmark,
   captureReadingPosition,
   restoreReadingPosition,
@@ -86,36 +86,10 @@ let streamScrollBound = false;
 let streamScrollRaf = null;
 let followFrame = null;
 let followTop = 0;
-let followReleased = false;
 
 function cancelQueuedFollow() {
   if (followFrame !== null) cancelAnimationFrame(followFrame);
   followFrame = null;
-}
-
-function wheelStaysInside(event) {
-  if (!event.deltaY) return true;
-  const view = el.stream?.ownerDocument.defaultView;
-  for (let node = event.target?.nodeType === 1 ? event.target : event.target?.parentElement;
-    node && node !== el.stream; node = node.parentElement) {
-    if (node.scrollHeight <= node.clientHeight + 1) continue;
-    const style = view.getComputedStyle(node);
-    if (!['auto', 'scroll', 'overlay'].includes(style.overflowY)) continue;
-    const remaining = event.deltaY < 0 ? node.scrollTop : node.scrollHeight - node.clientHeight - node.scrollTop;
-    if (remaining > 1 || ['contain', 'none'].includes(style.overscrollBehaviorY)) return true;
-  }
-  return false;
-}
-
-function releaseFollow(event) {
-  // Inspecting a bounded command/output pane is not navigation of the transcript.
-  if (event.type === 'wheel' && wheelStaysInside(event)) return;
-  if (event.type === 'keydown') {
-    if (event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
-    if (!['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) return;
-  }
-  cancelQueuedFollow();
-  if (event.type !== 'wheel' || event.deltaY < 0) followReleased = true;
 }
 
 /* P4-D：长历史（800 条消息起）分块构建并挂载。
@@ -185,7 +159,7 @@ export function saveClassicReadingPosition(sessionId) {
 function onStreamScroll() {
   const stream = el.stream;
   if (followFrame !== null && Math.abs(stream.scrollTop - followTop) > 1) cancelQueuedFollow();
-  if (stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 8) followReleased = false;
+
   if (streamScrollRaf) return;
   const sessionId = threadSessionId;
   streamScrollRaf = requestAnimationFrame(() => {
@@ -197,10 +171,8 @@ function onStreamScroll() {
 export function bindStreamReadingPosition() {
   if (streamScrollBound || !el.stream) return;
   streamScrollBound = true;
+  bindReadingIntent(el.stream, cancelQueuedFollow);
   el.stream.addEventListener('scroll', onStreamScroll, { passive: true });
-  el.stream.addEventListener('wheel', releaseFollow, { passive: true });
-  el.stream.addEventListener('touchmove', releaseFollow, { passive: true });
-  el.stream.addEventListener('keydown', releaseFollow);
 }
 
 /* 当前 session 级 run 的证据。只在 app.js 收到真实 agent_start（上一轮已 settled）
@@ -243,7 +215,8 @@ export function syncWelcome() {
 export function clearThread() {
   cancelPendingPaint();
   cancelQueuedFollow();
-  followReleased = false;
+  setFollowReleased(el.stream, false);
+  el.stream?.dispatchEvent?.(new el.stream.ownerDocument.defaultView.Event('pi-gui:thread-reset'));
   resetThroughput();
   disposeHtmlArtifacts(S.thread);
   for (const viewer of classicArtifacts.values()) viewer.dispose();
@@ -354,15 +327,15 @@ export function scrollBottom(force) {
   if (!stream) return;
   bindStreamReadingPosition();
   const nearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 160;
-  if (!force && (followReleased || !nearBottom)) return;
-  if (force) followReleased = false;
+  if (!force && (releasedFollow(stream) || !nearBottom)) return;
+  if (force) setFollowReleased(stream, false);
   followTop = stream.scrollTop;
   if (followFrame !== null) return; // One follow per paint, not one per delta.
   const generation = threadGeneration;
   followFrame = requestAnimationFrame(() => {
     followFrame = null;
     // Search, scrollbar navigation and later user input all supersede this request.
-    if (generation !== threadGeneration || el.stream !== stream || followReleased
+    if (generation !== threadGeneration || el.stream !== stream || releasedFollow(stream)
         || Math.abs(stream.scrollTop - followTop) > 1) return;
     stream.scrollTop = stream.scrollHeight;
   });
@@ -384,7 +357,7 @@ function classicArtifactNode(reference) {
     preserveLayout(change) {
       const stream = el.stream;
       const bookmark = stream?.clientHeight > 0 ? captureReadingPosition(stream, S.thread,
-        { isPinned: !followReleased && stream.scrollHeight - stream.scrollTop - stream.clientHeight < 160 }) : null;
+        { isPinned: !releasedFollow(stream) && stream.scrollHeight - stream.scrollTop - stream.clientHeight < 160 }) : null;
       change();
       if (bookmark) restoreReadingPosition(stream, S.thread, bookmark);
     },
@@ -2041,6 +2014,7 @@ function finishHistoryRender(t, sessionId, generation, { userScrolled = false } 
   }
   if (!handled && !userScrolled) {
     if (sessionId && restoreSessionBookmark(sessionId, el.stream, t)) {
+      setFollowReleased(el.stream, el.stream.scrollHeight - el.stream.scrollTop - el.stream.clientHeight > 8);
       handled = true;
     }
   }

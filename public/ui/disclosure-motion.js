@@ -1,4 +1,4 @@
-import { findScrollContainer, preserveScrollAround } from '../reading-position.js';
+import { findScrollContainer, releasedFollow, preserveScrollAround } from '../reading-position.js';
 
 // Local layout motion only. Callers commit their own disclosure/preferences and
 // keep their original DOM. Automatic state, history and stream paints never run
@@ -81,7 +81,7 @@ export function createDisclosureMotion(body, { anchor, container = body.parentEl
     const headOffset = viewport ? anchor.getBoundingClientRect().top - viewport.top : 0;
     const containerHeight = viewport ? container.getBoundingClientRect().height : 0;
     const above = viewport && container.getBoundingClientRect().bottom <= viewport.top + 1;
-    const pinned = scroll && scroll.scrollHeight - top - scroll.clientHeight <= 24;
+    const pinned = scroll && !releasedFollow(scroll) && scroll.scrollHeight - top - scroll.clientHeight <= 24;
     cancel();
     if (mayAnimate) container.dataset.disclosureMoving = '';
     // Only the visual interval extends the existing one-shot compensation.

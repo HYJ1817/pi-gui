@@ -364,14 +364,15 @@ const assert = require('node:assert/strict');
     } else if (terminal === 'runtime_state') {
       assert.equal(live.apply({ type: terminal, owner: A, item: { ...item, lifecycle: 'error', error: 'runtime_unavailable', activity: 'idle' } }), true);
     } else if (terminal === 'stop_state' || terminal === 'execution_stop') {
-      send('stop_state', { pending: true });
+      send('stop_state', { state: 'stopping', pending: true });
       assert.equal(record.settled, false);
       send(terminal, { pending: false });
     } else send('bridge_status', { state: terminal });
     assert.equal(record.settled, true, terminal);
     assert.ok(Number.isFinite(record.settledAt));
     assert.equal(record.activeTurnInput, null);
-    assert.deepEqual(live.turnSettlement(record, input), { ...attempt, settled: true });
+    assert.deepEqual(live.turnSettlement(record, input), { ...attempt, settled: true,
+      ...(terminal === 'execution_stop' ? { stopped: true } : {}) }, terminal);
     assert.deepEqual(record.executionLive, { frame: null, input: null, echo: null, responseSequence: null });
     assert.equal(record.thinkingActive, false);
     assert.equal(record.timeline[1].state, 'complete');
@@ -379,6 +380,30 @@ const assert = require('node:assert/strict');
     assert.deepEqual(record.tools.map(tool => tool.state), ['done', 'interrupted', 'interrupted']);
     assert.deepEqual(record.timeline[2].tools.map(tool => tool.state), ['success', 'interrupted', 'interrupted']);
     assert.ok(record.timeline[2].tools.every(tool => !tool.waiting));
+    checks++;
+  }
+  for (const [terminal, fields, pending, expected] of [
+    ['agent_settled', { aborted: true }, false, false],
+    ['agent_settled', { aborted: true, generationRequestId: 'older' }, true, false],
+    ['agent_settled', { aborted: true, generationRequestId: 'current' }, false, true],
+    ['execution_stop', {}, false, false],
+    ['execution_stop', {}, true, true],
+    ['stop_state', { state: 'stopped', pending: false }, false, false],
+    ['stop_state', { state: 'stopped', pending: false }, true, true],
+    ['stop_state', { state: 'reset', pending: false }, true, false],
+  ]) {
+    const { live, record, send, delta } = streamingStore();
+    for (const generationRequestId of ['older', 'current']) {
+      send('agent_start', { generationRequestId });
+      send('message_start', { generationRequestId, message: { role: 'user', content: generationRequestId } });
+      send('message_start', { message: { role: 'assistant' } });
+      delta('text', 0, 'partial');
+      if (generationRequestId === 'older' || pending) send('stop_state', { state: 'stopping', pending: true });
+      if (generationRequestId === 'older') send('agent_settled', { aborted: true, generationRequestId });
+    }
+    const current = record.activeTurnInput;
+    send(terminal, fields);
+    assert.equal(live.turnSettlement(record, current).stopped === true, expected, terminal);
     checks++;
   }
   {

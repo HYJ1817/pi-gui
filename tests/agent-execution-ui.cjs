@@ -1162,7 +1162,8 @@ runSessionSuite(async ({ ok, equal, deep, stats, mountPage }) => {
     && !/\.usage-pop-bar\s*\{[^}]*(?:background|border\s*:)/s.test(baseCss));
   ok('折叠头图标/箭头固定，标题与摘要按主次分配', /\.conversation-work-icon,[\s\S]*?flex:\s*0 0 24px/.test(css)
     && /\.conversation-work-chevron,[\s\S]*?flex:\s*0 0 16px/.test(css)
-    && /\.conversation-work-title,\s*\.execution-activity-group > \.execution-head > \.execution-head-title \{\s*flex:\s*1 1 auto/.test(css));
+    && /\.conversation-work-title,\s*\.execution-activity-group > \.execution-head > \.execution-head-title \{\s*flex:\s*0 0 auto/.test(css)
+    && /\.execution-activity-summary\) \{\s*flex:\s*0 1 auto[^}]*text-overflow:\s*ellipsis/.test(css));
   ok('工作行动作名不让位给参数，参数吸收剩余宽度',
     /\.execution-activity-item > \.execution-head > \.execution-head-title \{[^}]*flex:\s*0 0 auto[^}]*max-inline-size:\s*45%/s.test(css)
     && /\.execution-activity-item > \.execution-head > \.execution-activity-facts \{[^}]*flex:\s*1 1 0[^}]*min-inline-size:\s*0/s.test(css));

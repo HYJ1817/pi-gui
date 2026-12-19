@@ -761,11 +761,121 @@ test('Runtime streams into the current block without touching history or a hidde
   assert.equal(observer.takeRecords().length, 0);
   assert.equal(output.querySelector('.rtc-markdown strong'), prefix);
   view.leave();
+  assert.equal(view.activeConversationId, null, 'a hidden conversation cannot replace a background notice');
   delta(' background');
   assert.doesNotMatch(output.textContent, /background/);
   view.show('focus');
+  assert.equal(view.activeConversationId, 'focus');
   assert.match(output.textContent, /paragraph more background/);
   observer.disconnect();
+});
+
+test('desktop commits every delta but paints once per frame and flushes on a boundary', async t => {
+  const { w, emit, output, view } = await runtimeSurface(t, { batchToolUpdates: true, extraItems: [
+    { conversationId: 'other', lifecycle: 'dormant' },
+  ] });
+  const record = w.runtimeStore.get('focus');
+  emit({ type: 'agent_start' });
+  emit({ type: 'message_start', message: { role: 'user', content: 'one' } });
+  emit({ type: 'message_start', message: { role: 'assistant', content: [] } });
+  const delta = (type, value, contentIndex = 0) => emit({ type: 'message_update',
+    assistantMessageEvent: { type: type + '_delta', contentIndex, delta: value } });
+  delta('thinking', 'first');
+  const visible = output.textContent;
+  delta('thinking', ' thought');
+  assert.equal(record.assistant.tail.text, 'first thought');
+  assert.equal(output.textContent, visible);
+  delta('text', '**answer**\n\ndetails', 1);
+  const strong = output.querySelector('.rtc-markdown strong');
+  assert.equal(strong.textContent, 'answer', 'no first-token delay at a segment change');
+  for (let i = 0; i < 32; i++) delta('text', ' ' + i, 1);
+  assert.match(record.assistant.tail.text, / 30 31$/);
+  assert.doesNotMatch(output.textContent, / 30 31/);
+  await new Promise(resolve => w.requestAnimationFrame(resolve));
+  assert.equal(output.querySelector('.rtc-markdown strong'), strong);
+  assert.match(output.textContent, / 30 31/);
+  delta('text', ' final', 1);
+  emit({ type: 'agent_settled' });
+  assert.match(output.textContent, /31 final/);
+  view.show('other');
+  await new Promise(resolve => w.requestAnimationFrame(resolve));
+  assert.doesNotMatch(output.textContent, /answer|final/);
+});
+
+test('a short upward scroll keeps its own bookmark and cancels a jump across sessions', async t => {
+  const { w, output, view, host } = await runtimeSurface(t, { extraItems: [{ conversationId: 'other', lifecycle: 'dormant' }] });
+  Object.defineProperties(output, { clientHeight: { value: 500 }, scrollHeight: { value: 1500 } });
+  output.scrollTop = 1000;
+  const wheel = node => node.dispatchEvent(new w.WheelEvent('wheel', { deltaY: -50, bubbles: true }));
+  const inside = w.document.createElement('div');
+  inside.style.overflowY = 'auto'; inside.scrollTop = 70;
+  Object.defineProperties(inside, { clientHeight: { value: 20 }, scrollHeight: { value: 200 } });
+  const press = (node, key, shiftKey = false) => node.dispatchEvent(new w.KeyboardEvent('keydown', { key, shiftKey, bubbles: true }));
+  const touch = (node, name, y) => {
+    const event = new w.Event(name, { bubbles: true });
+    Object.defineProperty(event, 'touches', { value: [{ clientY: y }] });
+    node.dispatchEvent(event);
+  };
+  output.append(inside); wheel(inside);
+  press(inside, 'ArrowUp');
+  touch(inside, 'touchstart', 10); touch(inside, 'touchmove', 40);
+  touch(output, 'touchstart', 40); touch(output, 'touchmove', 10);
+  for (const key of ['ArrowDown', 'End', 'PageDown', ' ']) press(output, key);
+  const pinned = () => w.captureReadingPosition(output, output).isPinned;
+  const scroll = top => { output.scrollTop = top; output.dispatchEvent(new w.Event('scroll')); };
+  output.dispatchEvent(new w.MouseEvent('pointerdown', { clientX: 1 }));
+  assert.ok(pinned(), 'pressing the scrollbar or navigating down at bottom keeps following');
+  scroll(977); assert.equal(pinned(), false, 'dragging the scrollbar up releases');
+  output.dispatchEvent(new w.Event('pointerup'));
+  scroll(992); assert.ok(pinned(), 'within 8px resumes following');
+  press(output, ' ', true); assert.equal(pinned(), false);
+  scroll(1000);
+  touch(output, 'touchstart', 10); touch(output, 'touchmove', 40);
+  assert.equal(pinned(), false, 'dragging down reads previous content');
+  scroll(1000);
+  assert.equal(w.captureReadingPosition(output, output).isPinned, true);
+  wheel(output); output.scrollTop = 950; output.dispatchEvent(new w.Event('scroll'));
+  assert.equal(w.captureReadingPosition(output, output).isPinned, false);
+  view.show('other'); output.scrollTop = 400;
+  view.show('focus'); assert.equal(output.scrollTop, 950);
+  let timer;
+  const defer = w.setTimeout;
+  w.setTimeout = (callback, ms, ...args) => {
+    if (ms === 900) timer = callback;
+    return defer(callback, ms, ...args);
+  };
+  output.scrollTo = () => {};
+  host.querySelector('.scroll-bottom').click();
+  assert.ok(timer);
+  view.show('other');
+  assert.equal(output.scrollTop, 400);
+  await wait(950);
+  assert.equal(output.scrollTop, 400, 'the cancelled 900ms follow cannot write into the next conversation');
+});
+
+test('Runtime confirmed Stop belongs only to the matching attempt and never a disconnected run', async t => {
+  const { w, emit, host, owner, output } = await runtimeSurface(t);
+  const record = w.runtimeStore.get('focus');
+  const state = activity => w.observeRuntimeFrame({ type: 'runtime_state', owner,
+    item: { ...record.item, activity, revision: (record.item.revision || 0) + 1, eventSequence: record.cursor } });
+  const start = id => {
+    state('running');
+    emit({ type: 'agent_start', generationRequestId: id });
+    emit({ type: 'message_start', generationRequestId: id, message: { role: 'user', content: id } });
+    emit({ type: 'message_start', message: { role: 'assistant', content: [] } });
+    emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'partial' } });
+  };
+  start('first');
+  state('stopping');
+  assert.equal(host.querySelector('.rtc-stop').disabled, true);
+  assert.equal(host.querySelector('.rtc-send').disabled, true);
+  assert.equal(viewPhase(), 'stopping');
+  function viewPhase() { return host.querySelector('.runtime-conversation').dataset.phase; }
+  emit({ type: 'agent_settled', generationRequestId: 'first', aborted: true });
+  state('idle');
+  start('second');
+  emit({ type: 'bridge_status', state: 'exited' });
+  assert.deepEqual(Array.from(output.querySelectorAll('.turn-outcome-label'), node => node.textContent), ['已停止', '已中断']);
 });
 
 test('Runtime retry and preflight compaction have visible lifetimes without an assistant body', async t => {
@@ -805,6 +915,15 @@ test('Runtime manual compaction shows its own result without exposing native out
   }
   emit({ type: 'agent_start' });
   assert.doesNotMatch(status(), /压缩/);
+
+  const output = host.querySelector('.rtc-output');
+  emit({ type: 'message_start', message: { role: 'user', content: 'after compact' } });
+  assert.equal(output.querySelectorAll('.rtc-compaction-boundary').length, 1);
+  emit({ type: 'agent_settled' });
+  emit({ type: 'agent_start' });
+  emit({ type: 'message_start', message: { role: 'user', content: 'next turn' } });
+  assert.equal(output.querySelectorAll('.rtc-compaction-boundary').length, 1);
+  assert.doesNotMatch(output.textContent, /SENSITIVE/);
 });
 
 test('Runtime compaction keeps the draft and scopes Stop to the active request across A→B→A', async t => {
@@ -1314,6 +1433,7 @@ test('Runtime waits for an authorized fallback chain before announcing that gene
       generationResult: { requestId, outcome, hasVisibleOutput: false, failure } });
     const start = requestId => emit({ type: 'agent_start', generationRequestId: requestId });
     start(first.id);
+    assert.equal(host.querySelector('.rtc-fallback').hidden, true, 'enabling fallback alone stays silent');
     generation(first.id, 'failed', originalFailure);
     if (result === 'not authorized') {
       assert.match(live(), /限流.*429/, 'an ordinary failure remains immediate when no fallback was authorized');
@@ -1328,6 +1448,13 @@ test('Runtime waits for an authorized fallback chain before announcing that gene
       continue;
     }
     assert.equal(typeof acceptModel, 'function');
+    const detail = host.querySelector('.rtc-fallback');
+    const summary = detail.querySelector('summary');
+    assert.ok(summary && !detail.hidden);
+    detail.open = true; summary.focus(); view.draw();
+    assert.equal(detail.querySelector('summary'), summary);
+    assert.equal(w.document.activeElement, summary);
+    assert.equal(detail.open, true);
     if (result === 'switch failure') {
       acceptModel(false); await wait(0);
       assert.equal(fallback.snapshot('focus').phase, 'stopped');
@@ -1337,6 +1464,7 @@ test('Runtime waits for an authorized fallback chain before announcing that gene
     if (result === 'offscreen') {
       view.show('other', { automaticHistory: false });
       assert.equal(live(), '');
+      assert.ok(!detail.open && detail.hidden && !detail.textContent);
     }
     acceptModel(true);
     const next = await retryObserved;

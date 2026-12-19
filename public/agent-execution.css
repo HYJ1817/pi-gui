@@ -483,8 +483,7 @@
 .execution-tool-native > .tl-item > .tl-body > .tl-head { display: none; }
 .execution-tool-native .tl-more { background: var(--ds-surface-input); }
 @media (max-width: 700px) {
-  .execution-activity-group > .execution-head { flex-wrap: wrap; }
-  .execution-activity-group > .execution-head > .execution-head-title { flex: 1 1 auto; }
+  .execution-activity-group > .execution-head { flex-wrap: nowrap; }
 }
 
 /* ---------- T3 Code 对照：扁平工作行 ----------
@@ -537,7 +536,8 @@
 .execution-activity-icon svg { inline-size: 16px; block-size: 16px; }
 .conversation-work-title,
 .execution-activity-group > .execution-head > .execution-head-title {
-  flex: 1 1 auto;
+  flex: 0 0 auto;
+  max-inline-size: 65%;
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -551,10 +551,23 @@
   max-inline-size: 58%;
 }
 :is(.conversation-work-head, .execution-activity-group > .execution-head) > .execution-current-step:not([hidden]) {
-  flex: 1 1 0;
+  flex: 0 1 auto;
 }
-.conversation-work-summary,
-.execution-activity-summary,
+/* Keep the complete summary in the accessible name. The live preview owns
+ * this space while a real step is running. */
+:is(.conversation-work-head, .execution-activity-group > .execution-head) > :is(.conversation-work-summary, .execution-activity-summary) {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ds-text-secondary);
+  font-size: var(--text-sm);
+}
+:is(.conversation-work-summary, .execution-activity-summary)::before { content: "· "; }
+:is(.conversation-work-head, .execution-activity-group > .execution-head):has(> .execution-current-step:not([hidden]))
+  > :is(.conversation-work-summary, .execution-activity-summary),
+:is(.conversation-work-summary, .execution-activity-summary):empty { display: none; }
 .conversation-work-count,
 .conversation-work-state,
 .execution-activity-group > .execution-head > .execution-activity-status,

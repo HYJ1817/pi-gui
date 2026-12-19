@@ -20,7 +20,7 @@ export function createRuntimeFallback({ store, subscribe, action, models, config
     return item?.title || item?.sessionName || item?.workspace?.branch || '并行会话';
   };
   const publish = id => { if (alive) onStatusChange(id); };
-  const notice = (slot, message, kind = 'warn') => notify(`${titleOf(slot.conversationId)}：${message}`, kind);
+  const notice = (slot, message, kind = 'warn') => notify(`${titleOf(slot.conversationId)}：${message}`, kind, slot.conversationId);
   const eligible = (id, owner) => {
     const record = recordOf(id);
     return sameOwner(record?.owner, owner) && record.item?.lifecycle === 'ready' && record.item?.activity !== 'stopping';

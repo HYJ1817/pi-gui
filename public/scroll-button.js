@@ -1,13 +1,11 @@
 import { iconMarkup } from './ui/icons.js';
+import { cancelScrollNavigation, isScrollNavigationPending, releasedFollow, scrollIntent, setFollowReleased, FOLLOW_RESUME_PX } from './reading-position.js';
 /* 「回到底部」悬浮按钮。
  *
  * 铁律：只滚**传进来的那个**滚动容器。Classic 是 #stream，Runtime 是
  * .rtc-output；这里没有 document.documentElement / window 的任何滚动调用，
  * 所以切会话、开分栏、多个工作区同时更新时都不会滚错地方。
- *
- * 可见性用「远底 160px 出现 / 近底 8px 消失」两条线，而不是同一个阈值：
- * 同一条线会在边界上反复开关，看起来像闪。判据与 messages.js /
- * runtime-display.js 的 follow 阈值一致（160px）。
+ * 远底 160px 或用户主动向上阅读时出现，近底 8px 消失。
  *
  * 运行中显示复用 thinking-dots 的四点/三点动画；非运行态显示下箭头。
  * 悬停时动画切箭头是纯 CSS（不重建节点，所以按钮尺寸不会跳）。点击后
@@ -18,7 +16,7 @@ import { iconMarkup } from './ui/icons.js';
 import { startThinkingDotsCycle, stopThinkingDotsCycle, thinkingDots } from './thinking-dots.js';
 
 const AWAY_PX = 160;
-const BACK_PX = 8;
+
 const FOLLOW_MS = 900;
 
 export function isAwayFromBottom(node, away = AWAY_PX) {
@@ -68,6 +66,9 @@ export function createScrollButton({ host, scroller, running = () => false, labe
   let observer = null;
 
   const clearFollow = () => {
+    if (following && typeof scroller.scrollTo === 'function') {
+      scroller.scrollTo({ top: scroller.scrollTop, behavior: 'instant' });
+    }
     following = false;
     if (followTimer) { clearTimeout(followTimer); followTimer = null; }
   };
@@ -76,7 +77,7 @@ export function createScrollButton({ host, scroller, running = () => false, labe
     if (!alive) return;
     const metricsAway = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
     /* 两段阈值：已在显示时允许更贴近底部才消失，避免边界抖动。 */
-    const show = button.classList.contains('is-visible') ? metricsAway > BACK_PX : metricsAway > AWAY_PX;
+    const show = releasedFollow(scroller) || button.classList.contains('is-visible') ? metricsAway > FOLLOW_RESUME_PX : metricsAway > AWAY_PX;
     button.classList.toggle('is-visible', show);
     button.setAttribute('aria-hidden', String(!show));
     button.tabIndex = show ? 0 : -1;
@@ -105,6 +106,9 @@ export function createScrollButton({ host, scroller, running = () => false, labe
   }
 
   function onClick() {
+    cancelScrollNavigation(scroller);
+    setFollowReleased(scroller, false);
+
     const bottom = scroller.scrollHeight;
     if (reducedMotion()) {
       clearFollow();
@@ -119,7 +123,7 @@ export function createScrollButton({ host, scroller, running = () => false, labe
     followTimer = setTimeout(() => {
       followTimer = null;
       following = false;
-      /* 平滑滚动期间可能又追加了内容：到底时补一次，别停在旧底部。 */
+      if (!alive || releasedFollow(scroller) || isScrollNavigationPending(scroller)) return;
       scroller.scrollTop = scroller.scrollHeight;
       schedule();
     }, FOLLOW_MS);
@@ -127,11 +131,15 @@ export function createScrollButton({ host, scroller, running = () => false, labe
 
   function onScroll() { schedule(); }
 
-  function onUserIntent() { clearFollow(); schedule(); }
+  function onUserIntent(event) {
+    if (event.type === 'touchstart' || scrollIntent(scroller, event)) { clearFollow(); schedule(); }
+  }
 
   button.addEventListener('click', onClick);
   scroller.addEventListener('scroll', onScroll, { passive: true });
+  scroller.addEventListener('pi-gui:thread-reset', clearFollow);
   scroller.addEventListener('wheel', onUserIntent, { passive: true });
+  scroller.addEventListener('pointerdown', onUserIntent, { passive: true });
   scroller.addEventListener('touchstart', onUserIntent, { passive: true });
   scroller.addEventListener('keydown', onUserIntent);
   window.addEventListener('resize', schedule);
@@ -152,6 +160,7 @@ export function createScrollButton({ host, scroller, running = () => false, labe
   return {
     element: button,
     update: schedule,
+    cancelFollow: clearFollow,
     setRunning,
     dispose() {
       alive = false;
@@ -162,7 +171,9 @@ export function createScrollButton({ host, scroller, running = () => false, labe
       resizeObserver?.disconnect();
       button.removeEventListener('click', onClick);
       scroller.removeEventListener('scroll', onScroll);
+      scroller.removeEventListener('pi-gui:thread-reset', clearFollow);
       scroller.removeEventListener('wheel', onUserIntent);
+      scroller.removeEventListener('pointerdown', onUserIntent);
       scroller.removeEventListener('touchstart', onUserIntent);
       scroller.removeEventListener('keydown', onUserIntent);
       window.removeEventListener('resize', schedule);

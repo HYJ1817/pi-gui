@@ -1286,12 +1286,14 @@ const { JSDOM } = require('jsdom');
             assert.equal(commands[1]?.type, 'steer');
             emit({ type: 'execution_submission', command: 'steer', id: 'native-steer' });
             releaseHttp(); await tick();
-            assert.match(document.querySelector('#toasts').textContent, /停止或 Esc 会清空全部排队消息/);
+            assert.match(host.querySelector('.rtc-state').textContent, /停止或 Esc 会清空全部排队消息/);
+            assert.doesNotMatch(document.querySelector('#toasts').textContent, /追加指令已排队/);
             assert.ok(!host.querySelector('.rtc-notice').textContent.includes('追加指令已排队'),
               'queued follow-up feedback is transient instead of occupying the persistent status line');
             assert.match(host.querySelector('.rtc-stop').title, /清空全部排队消息/);
             assert.deepEqual(interruptedRuns(runtimeStore.get(target), 'restarted')?.texts, [text, 'follow-up']);
             emit({ type: 'agent_settled' });
+            assert.doesNotMatch(host.querySelector('.rtc-state').textContent, /追加指令已排队/);
             assert.deepEqual(interruptedRuns(runtimeStore.get(target), 'restarted')?.texts, [text, 'follow-up'],
               'steering can revoke attribution; keep the original inputs for review');
             emit({ type: 'agent_settled', generationRequestId: id }); // No UI failure detail required.
