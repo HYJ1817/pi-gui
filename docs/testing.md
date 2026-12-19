@@ -40,6 +40,8 @@ SIGTERM、拒绝停止、桌面父子握手后再收到信号。观察同组命�
 
 模型加载与执行动效的离线回归由 `npm run test:model-session-motion` 纳入既有 `test:motion` 链，覆盖草稿目录与偏好、执行步骤原位浮字和真实运行侧栏双星。可选真实环境驱动在 canonical 中只运行 `--check-driver`，不加载本机 Pi、Chrome、Electron 或模型配置。
 
+运行 `node tests/unified-session-runtime-electron.cjs --packaged --history-pages` 可单独验证正常沙箱的长历史定位。它在隔离项目中通过 Pi SessionManager 生成 262 条消息，核对 240 块执行投影，再从另一份未发送草稿搜索第一条提问、前后翻页并返回最近时间线。检查焦点、草稿、模型调用数与进程清理。该专项使用本地模型协议夹具，不能与其他模式混用。
+
 `PI_GUI_MODEL_MOTION_REAL=1 node tests/model-session-motion-electron.cjs` 是独立 Windows 正常沙箱打包专项；先重建 `dist-app`，再将包复制到唯一 TEMP，用观察 bootstrap 加载生产 main/backend/renderer。它使用真实 Pi、隔离 agent/project/data 与确定性回环模型服务，通过公开扩展 hook 保持实际工具步骤可观测，并记录原速视频、RPC 时序及身份清理结果。`MODEL_MOTION_ROOT` 可显式选择基线产物；`MODEL_MOTION_BASELINE=1` 运行基线比较。它不使用真实账号、外部付费模型或用户项目；模拟模型服务、真实 Pi 工具执行、正常沙箱和包内 UI 分别记录，不据此声称外部供应商性能。`node tests/fixtures/model-loading-measure.cjs` 另测真实 Pi stdio 控制面读取，零 prompt；其亚毫秒结果不能代替 Electron 交互耗时。
 
 在上述 Windows 专项中另设 `MODEL_MOTION_STABILITY=1`，同一隔离目录先跑多会话、附件、回环模型 429 后的自动切换与核对记录清理、审批、追加、停止和单个 Pi 进程退出，再冷启动核对历史与第三份草稿。单独设 `MODEL_MOTION_CREDENTIAL=1` 验证合成凭据在同级目录持续变化时的保存。每个阶段须分别检查界面报告、资源清单和进程清理结果。Windows 上退出中的 Electron 子进程可能仍在进程列表中且已释放命令行，仅当系统明确报告退出、句柄数为零且创建时间已知时，桌面驱动才按已退出处理，继续保留其父子链。身份不明的活动进程不得终止，也不能通过验收。

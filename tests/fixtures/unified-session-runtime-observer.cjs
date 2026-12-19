@@ -212,6 +212,49 @@ async function soakSessions(sessions) {
  }
  requireCheck(stable&&Date.now()-started>=soakMs,'seven packaged Pi streams keep their owners throughout the ten-minute soak',{samples:samples.length,durationMs:Date.now()-started});
 }
+async function historyPages(){
+ await appReady();
+ stage='history-pages';
+ await until(()=>hasOutput('History response 130'),'recent_history');
+ const seed=await awaitSelected();
+ await ready(seed);
+ await until(async()=>(await ordinary(seed))?.activity==='idle','seed_loaded');
+ await click('#navNew');
+ await until(async()=>{const id=await awaitSelected();return id&&id!==seed&&await visible(input+':enabled');},'selected_draft',12000);
+ const draft=await ordinary(await awaitSelected());
+ await typeText(input,'UNSENT_HISTORY_DRAFT');
+ await until(()=>read('document.querySelector('+JSON.stringify(input)+').value==="UNSENT_HISTORY_DRAFT"'),'draft_typed',8000);
+ await click('#navSearch');
+ await until(()=>read(`(()=>{const e=document.querySelector('#projectSidebar .pj-search-input'),b=e?.getBoundingClientRect();
+   return b?.height>0&&!e.closest('[inert]')&&document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)===e})()`),'search_interactive');
+ await click('#projectSidebar .pj-search-input');
+ await until(()=>read("document.activeElement.matches('.pj-search-input')"),'search_focus');
+ await win.webContents.debugger.sendCommand('Input.insertText',{text:'Seeded synthetic prior conversation'});
+ await until(()=>visible('#projectSidebar .pj-sr-hit[data-match-type="user"]'),'user_hit',12000);
+ const history=await api(null,'/api/runtime-sessions?conversationId='+encodeURIComponent(seed));
+ requireCheck(history.ok&&history.messages.length===262&&history.messages[0].userIndex===0
+   &&history.execution?.truncated&&history.execution.timeline.length===240&&history.execution.timeline[0].userIndex===11,
+   'native search hit is retained outside the execution window');
+ await click('#projectSidebar .pj-sr-hit[data-match-type="user"]');
+ const page=key=>'#runtimeView [data-history-page="'+key+'"]';
+ stage='search-history-pages';
+ await until(()=>visible(page('next')),'retained_page',15000);
+ const count=()=>read("document.querySelectorAll('#runtimeView .rtc-history-message').length");
+ requireCheck(await count()===20&&await hasOutput('Seeded synthetic prior conversation'),'early hit opens its twenty-message page');
+ await shot('history-page-first',700,600,'light');
+ await click(page('next'));
+ requireCheck(await count()===20&&await hasOutput('History question 11')&&await read("document.activeElement.dataset.historyPage==='next'"),
+   'next page preserves navigation focus at narrow width');
+ await click(page('prev'));
+ requireCheck(await hasOutput('Seeded synthetic prior conversation'),'previous page restores the original question');
+ await click(page('recent'));await until(()=>hasOutput('History response 130'),'latest_turn');
+ requireCheck(!(await visible(page('next')))&&await read("document.activeElement.classList.contains('rtc-output')"),'return to timeline clears pagination and focuses the log');
+ await shot('history-recent');
+ if(await visible('#projectSidebar .pj-search-input'))await click('#navSearch');
+ await focus(draft.conversationId);
+ requireCheck(await read('document.querySelector('+JSON.stringify(input)+').value')==='UNSENT_HISTORY_DRAFT','history navigation retains the unsent peer draft');
+ requireCheck(!(await control('/control/status')).requests.length,'history paging never sends a model request');
+}
 async function exercise(){
  await appReady();stage='seven-live-sessions';const sessions={};
  for(const [i,label] of [...'ABCDEFG'].entries()){
@@ -221,7 +264,13 @@ async function exercise(){
  const all=Object.values(sessions),snap=await api();report.facts.seven=snap.items.filter(x=>all.some(s=>s.conversationId===x.conversationId)).map(x=>({conversationId:x.conversationId,workspace:x.workspace,owner:x.owner,lifecycle:x.lifecycle,activity:x.activity}));
  requireCheck(all.length===7&&new Set(all.map(x=>x.owner.runtimeId)).size===7&&new Set(all.map(x=>x.owner.sessionId)).size===7,'seven independent ordinary runtime and native session identities');
  const held=(await control('/control/status')).requests.filter(x=>x.kind==='HOLD'&&'ABCDEFG'.includes(x.label)&&!x.finishedAt);
- requireCheck(held.length===7&&snap.liveCount===7,'seven real Pi streams overlap without quota confirmation',{held:held.length,liveCount:snap.liveCount,totalCount:snap.totalCount});
+ // The restored selection can already have an idle writer (sessions.md §18).
+ // Count the seven distinct streams and account for every extra owner by identity.
+ const seed=JSON.parse(fs.readFileSync(path.join(world,'seed.json')));
+ const extra=snap.items.filter(x=>x.owner&&!all.some(s=>s.conversationId===x.conversationId));
+ requireCheck(held.length===7&&all.every(x=>held.some(r=>r.label===x.label))&&snap.liveCount===7+extra.length
+   &&extra.length<=1&&extra.every(x=>x.owner.sessionId===seed.sessionId&&x.activity==='idle'),
+   'seven real Pi streams overlap without quota confirmation',{held:held.length,liveCount:snap.liveCount,totalCount:snap.totalCount,restored:extra.length});
  requireCheck(all.every((x,i)=>path.resolve(x.workspace.cwd).toLowerCase()===path.resolve(projects[i%2]).toLowerCase()),'global and per-project create entries preserve their own project cwd');
  const selections=await Promise.all(all.map(async entry=>(await state(entry.owner)).data));
  requireCheck(selections.every((value,i)=>i%2===0?value?.model?.provider==='unified-local-fixture'&&value.thinkingLevel==='off'
@@ -303,7 +352,9 @@ async function exercise(){
 async function renameProbe(){await appReady();stage='rename-probe-create';const item=await newOrdinary(projects[0]);await sendText('UNIFIED_HOLD_RENAME');const owner=await ready(item.conversationId);await until(()=>hasOutput('RENAME_STREAM'),'rename_probe_stream');await focus(item.conversationId);stage='rename-probe-edit';const title='Long English title isolated rename probe during a live stream';await rename(item.conversationId,title);requireCheck((await ordinary(item.conversationId)).owner.runtimeId===owner.runtimeId,'live rename preserves the same runtime owner');await shot('rename-probe');}
 async function recovery(){
  await appReady();stage='restart-dormant-history';const saved=JSON.parse(fs.readFileSync(path.join(world,'exercise-state.json'))),id=saved.recovery;await until(async()=>(await api()).items.some(x=>x.conversationId===id),'restored_registry');
- const snap=await api();requireCheck(snap.liveCount===0&&snap.items.filter(x=>x.kind==='project').every(x=>!x.owner),'app restart restores ordinary records dormant without automatically starting writers');await focus(id);await until(()=>hasOutput('TOOLS_DONE'),'automatic_history_on_select');requireCheck(await hasOutput('TOOLS_DONE'),'dormant session automatically renders native tool turn history before resume');const draft=await read(`document.querySelector(${JSON.stringify(input)}).value`);requireCheck(draft==='RECOVERY_DRAFT_独立恢复','per-session draft survives app restart',{matches:draft==='RECOVERY_DRAFT_独立恢复'});
+ const snap=await api(),selected=await awaitSelected(),live=snap.items.filter(x=>x.owner);
+ requireCheck(snap.liveCount===live.length&&live.length<=1&&live.every(x=>x.conversationId===selected&&x.activity==='idle'),
+   'app restart restores only the selected conversation, leaving all peers dormant',{live:live.length});await focus(id);await until(()=>hasOutput('TOOLS_DONE'),'automatic_history_on_select');requireCheck(await hasOutput('TOOLS_DONE'),'dormant session automatically renders native tool turn history on selection');const draft=await read(`document.querySelector(${JSON.stringify(input)}).value`);requireCheck(draft==='RECOVERY_DRAFT_独立恢复','per-session draft survives app restart',{matches:draft==='RECOVERY_DRAFT_独立恢复'});
  await until(()=>visible('#runtimeView .rtc-output .msg-att-chip'),'restored_attachment_chip');
  requireCheck(await hasOutput('ATTACHMENT_DONE'),'cold history restores the sent image and its assistant reply before resume');
  stage='dormant-first-send';await sendText('UNIFIED_ONCE_RECOVERY');const owner=await ready(id);await until(()=>hasOutput('RECOVERY_DONE'),'resumed_turn');requireCheck(owner.sessionId===saved.sessions.D.owner.sessionId&&owner.runtimeId!==saved.sessions.D.owner.runtimeId,'first dormant send resumes same native session with a new runtime identity');requireCheck((await api()).items.filter(x=>x.owner?.sessionId===owner.sessionId).length===1,'first dormant send creates exactly one writer owner');await shot('recovery-history-and-live');
@@ -395,7 +446,7 @@ async function main(){
   // Network policy is test-only and does not replace production APIs.
   win.webContents.session.webRequest.onBeforeRequest((d,done)=>{let ok=false;try{const u=new URL(d.url);ok=['127.0.0.1','localhost','[::1]'].includes(u.hostname)||['devtools:','data:','blob:','file:'].includes(u.protocol);}catch{}done({cancel:!ok});});
   await traceHistory();await observer();await read(`(()=>{window.__unifiedErrors=[];const pack=e=>({name:e?.name||'unknown',frames:String(e?.stack||'').split('\\n').filter(x=>/^\\s+at /.test(x)).slice(0,8)});window.addEventListener('error',e=>window.__unifiedErrors.push(pack(e.error)));window.addEventListener('unhandledrejection',e=>window.__unifiedErrors.push(pack(e.reason)));})()`);win.webContents.on('console-message',(_e,m)=>{if(m.level>=2)report.consoleErrors=(report.consoleErrors||[]).concat({level:m.level,line:m.lineNumber,source:m.sourceId});});report.electron=process.versions.electron;
-  if(phase==='preflight')await preflight();else if(phase==='exercise')await exercise();else if(phase==='recovery')await recovery();else if(phase==='rename-probe')await renameProbe();
+  if(phase==='history-pages')await historyPages();else if(phase==='preflight')await preflight();else if(phase==='exercise')await exercise();else if(phase==='recovery')await recovery();else if(phase==='rename-probe')await renameProbe();
   else if(phase==='model-picker')await require('./unified-model-picker-scenarios.cjs')({win,read,api,until,click,key,shot,requireCheck,report,appReady,sendText,ready,awaitSelected,newOrdinary,focus,projects,hasOutput,sleep});
   else if(phase==='conversation-polish')await require('./conversation-polish-desktop.cjs')({win,read,api,until,click,clickAt,key,shot,requireCheck,report,appReady,sendText,ready,awaitSelected,newOrdinary,focus,projects,hasOutput,sleep,world,dropAttachments,control});
   else if(phase==='attachment-prepare')await prepareColdAttachments();else if(phase==='attachment-recover')await recoverColdAttachments();else throw Error('unknown_phase');

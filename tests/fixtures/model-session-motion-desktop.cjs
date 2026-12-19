@@ -114,7 +114,12 @@ async function interceptRead(command, mode, perform) {
 async function choose(modelId) {
   if (!await visible('#composerPopover .ui3-model-item')) { await until(() => visible('#runtimeView .rtc-model-trigger:enabled'), 'model-trigger-enabled'); await click('#runtimeView .rtc-model-trigger:enabled'); }
   report.picker = await read(`({hidden:document.getElementById('composerPopover')?.hidden,html:document.getElementById('composerPopover')?.innerText,button:document.querySelector('#runtimeView .rtc-model-trigger')?.outerHTML})`); save();
-  if (!await visible('#composerPopover .ui3-model-item[data-model-id=' + JSON.stringify(modelId) + ']')) await click('#composerPopover .model-rail-item[data-provider="motion-local"]');
+  if (!await visible('#composerPopover .ui3-model-item[data-model-id=' + JSON.stringify(modelId) + ']')) {
+    const provider = '#composerPopover .model-rail-item[data-provider="motion-local"]';
+    await until(() => read(`(()=>{const e=document.querySelector(${JSON.stringify(provider)}),r=e?.getBoundingClientRect();
+      return r?.height>0 && !e.closest('[inert]') && e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()`), 'provider-ready');
+    await click(provider);
+  }
   await until(() => visible('#composerPopover .ui3-model-item[data-model-id=' + JSON.stringify(modelId) + ']'), 'model-row');
   await click('#composerPopover .ui3-model-item[data-model-id=' + JSON.stringify(modelId) + ']');
   await until(() => read(`(()=>{const button=document.querySelector('#runtimeView .rtc-model-trigger');return button&&!button.disabled&&button.getAttribute('aria-busy')!=='true'})()`), 'model-confirmation');
@@ -395,6 +400,15 @@ async function run() {
     }
     check((await snapshot()).active.length === 0, 'completed steps return to static text');
     await shot('steps-completed-light', 1320, 820, 'light');
+    const groupHead = '#runtimeView .execution-turn:last-of-type .execution-activity-group > .execution-head';
+    const actionGroup = await read(`(()=>{const heads=[...document.querySelectorAll('#runtimeView .execution-activity-group > .execution-head')];const head=heads.at(-1);if(!head)return null;const summary=head.querySelector('.execution-activity-summary'),arrow=head.querySelector('.execution-chevron');const box=n=>n.getBoundingClientRect();return {label:summary.textContent,width:box(summary).width,gap:box(arrow).left-box(summary).right,open:head.getAttribute('aria-expanded')}})()`);
+    check(actionGroup?.width > 10 && actionGroup.gap >= 0 && actionGroup.gap < 16 && /读取|命令/.test(actionGroup.label), 'collapsed group shows adjacent action summary and chevron', actionGroup);
+    await shot('steps-narrow-dark', 700, 600);
+    check(await read(`(()=>{const o=document.querySelector('#runtimeView .rtc-output');return o.scrollWidth<=o.clientWidth+1})()`), 'narrow group does not overflow');
+    await click(groupHead);
+    await until(() => read(`document.querySelector('${groupHead}').getAttribute('aria-expanded')==='true'`), 'expanded actions');
+    await shot('steps-expanded-light', 1320, 820, 'light');
+    await click(groupHead);
     stage = phase = 'parallel-tools';
     await record('parallel-tools', async () => { await send('MOTION_PARALLEL'); await until(() => outputHas('MOTION_DONE PARALLEL'), 'parallel-done'); await settled(first); await sleep(700); });
     const parallel = journal().filter(item => item.event === 'start' && item.id.includes('PARALLEL'));
@@ -413,17 +427,50 @@ async function run() {
     await until(async () => (await (await fetch(process.env.MOTION_MODEL_ORIGIN + '/facts')).json()).some(item => item.tag === 'ERROR'), 'real-provider-error-request');
     await settled(first); await until(async () => (await snapshot()).active.length === 0 && !(await snapshot()).orbit.length, 'error-ui-settled');
     check((await snapshot()).active.length === 0 && !(await snapshot()).orbit.length, 'failed response leaves static terminal state');
+    await shot('failure-retry-dark');
     await send('MOTION_RECOVER'); await until(() => outputHas('MOTION_DONE RECOVER'), 'failure-recovery'); await settled(first);
     check(true, 'real model failure recovers on next message');
     stage = phase = 'long-stream';
     await record('long-stream-scroll', async () => {
       await send('MOTION_LONG'); await until(() => outputHas('Fixture paragraph 12:'), 'long-stream-start');
+      await read("document.querySelector('#runtimeView .rtc-output').focus({preventScroll:true})");
+      const beforeEnd = await snapshot();
+      await key('End'); await key('Down');
+      await until(() => outputHas('Fixture paragraph 16:'), 'stream-after-end');
+      const pinned = await read(`(()=>{const o=document.querySelector('#runtimeView .rtc-output');
+        return {focused:o===document.activeElement,height:o.scrollHeight,gap:o.scrollHeight-o.clientHeight-o.scrollTop}})()`);
+      check(pinned.focused && pinned.height > beforeEnd.scrollHeight && pinned.gap <= 8,
+        'End and ArrowDown at bottom keep following new paragraphs', pinned);
+      const wheel = await read(`(()=>{const o=document.querySelector('#runtimeView .rtc-output'),r=o.getBoundingClientRect();return{x:Math.round(r.x+r.width/2),y:Math.round(r.bottom-140)}})()`);
+      await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {type:'mouseWheel',...wheel,deltaY:-56,deltaX:0});
+      await sleep(200);
+      const released = await snapshot(); await sleep(390); const still = await snapshot();
+      check(still.scrollHeight > released.scrollHeight && Math.abs(still.scroll - released.scroll) <= 1,
+        'one small upward wheel step releases follow before the next streamed paragraphs',
+        {before:released.scroll,after:still.scroll,growth:still.scrollHeight-released.scrollHeight});
+      await shot('stream-reading-dark');
+      await click('#runtimeView .scroll-bottom.is-visible');
+      await focus(independent); await sleep(960);
+      check(await inputValue()==='SECOND_MODEL_DRAFT' && await selected()===independent, 'jump then switch preserves the other draft');
+      await focus(first);
       await read(`(()=>{const output=document.querySelector('#runtimeView .rtc-output');output.scrollTop=0;output.dispatchEvent(new Event('scroll'));return true})()`); await sleep(350); const before = await snapshot();
       await sleep(1800); const after = await snapshot();
       check(Math.abs(before.scroll - after.scroll) <= 1, 'long streaming reply preserves deliberate scroll position');
       check(await read(`[...document.querySelectorAll('#runtimeView .rtc-markdown')].some(node=>node.textContent.includes('Fixture paragraph 12:'))&&!document.querySelector('#runtimeView .rtc-markdown .thinking-float-text')`), 'streamed answer is normal text');
       await until(() => outputHas('MOTION_DONE LONG'), 'long-stream-done'); await settled(first);
     });
+    stage = phase = 'manual-compact';
+    await click('#runtimeView .scroll-bottom.is-visible'); await sleep(1050);
+    await click('#btnMore');
+    const compactIndex = await read(`[...document.querySelectorAll('#modal .modal-list button')].findIndex(button=>button.textContent.includes('压缩上下文'))+1`);
+    check(compactIndex > 0, 'manual compaction is available on the selected live session');
+    await click('#modal .modal-list button:nth-child(' + compactIndex + ')');
+    await until(() => read(`document.querySelector('#runtimeView .rtc-state').textContent.includes('上下文压缩完成')`), 'manual compaction result', 30000);
+    await shot('manual-compact');
+    await send('MOTION_AFTER_COMPACT'); await until(() => outputHas('MOTION_DONE AFTER_COMPACT'), 'first post-compaction response');
+    await settled(first);
+    check(await visible('#runtimeView .rtc-compaction-boundary'), 'confirmed compaction boundary survives the next accepted message');
+    await shot('compact-boundary-light', 1320, 820, 'light');
     const ids = [];
     stage = phase = 'three-background';
     const chosenModels = ['small', 'plain', 'reasoner'];
@@ -456,6 +503,7 @@ async function run() {
     check((await snapshot()).active.every(item => item.animations === 0), 'reduced motion keeps real thinking text static');
     await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [] });
     stage = phase = 'stop'; await focus(ids[0]); await click('#runtimeView .rtc-stop:enabled'); await settled(ids[0]); check(!(await snapshot()).orbit.some(orbit => orbit.conversationId === ids[0]), 'Stop removes only the stopped orbit');
+    await until(() => read(`document.querySelector('#runtimeView .turn-outcome-label')?.textContent==='已停止'`), 'consistent stop outcome', 8000);
     await fetch(process.env.MOTION_MODEL_ORIGIN + '/release'); await Promise.all(ids.slice(1).map(settled));
     check((await snapshot()).orbit.length === 0, 'completion removes background orbit nodes');
     await shot('background-completed-light', 1320, 820, 'light');

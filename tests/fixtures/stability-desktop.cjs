@@ -49,6 +49,7 @@ module.exports = async function stability(t) {
   await send('MOTION_QUEUED');
   await until(async () => report.rpc.some(row => row.command === 'steer' && row.conversationId === ids.b), 'steer RPC');
   await empty(); check(true, 'running request queues a follow-up');
+  check(await read(`document.querySelector('#runtimeView .rtc-state').textContent.includes('已排队')`), 'only the owning composer announces a queued instruction');
   await shot('parallel-narrow', 700, 600, 'light'); win.setContentSize(1320, 820);
   await focus(ids.a);
   await fetch(process.env.MOTION_MODEL_ORIGIN + '/releaseA');
@@ -60,6 +61,10 @@ module.exports = async function stability(t) {
   check(retries.map(item => item.model).join(',') === 'small,plain', 'one limited request and one automatic retry');
   check(await inputValue() === '' && !await trayCount(), 'fallback consumes only the submitted input and attachment');
   await shot('fallback-complete');
+  check(!await read(`document.body.innerText.includes('追加指令已排队')`), 'no queue feedback from another session');
+  await click('#runtimeView .rtc-fallback summary');
+  await shot('fallback-detail-light', 700, 600, 'light');
+  win.setContentSize(1320, 820);
   check(!await visible(review) && !await read("document.querySelector('#runtimeView .rtc-notice').textContent.includes('发送未获确认')"),
     'successful retry leaves no false interruption or unconfirmed notice');
   await send('MOTION_APPROVAL');
