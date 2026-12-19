@@ -4,7 +4,7 @@
 // Use the visible Appearance controls, including when switching back from English.
 module.exports = async function comparison(t) {
   const { win, report, save, check, shot, until, click, key, read, visible, newChat, send,
-    selected, settled, outputHas, sleep, journal } = t;
+    selected, settled, outputHas, sleep, journal, interceptRuntime, api, facts, inputValue } = t;
   const head = '#runtimeView .execution-activity-group > .execution-head';
   const root = '#runtimeView .rtc-output';
   const settings = async (language, scale) => {
@@ -83,13 +83,36 @@ module.exports = async function comparison(t) {
   const id = await newChat();
   await until(() => read("document.querySelector('#runtimeView .rtc-model-trigger')?.innerText.includes('Motion')"), 'default model');
   await shot('draft-dark');
-  await send('Read fixture.txt and summarize the task.');
+  const prompt = 'Read fixture.txt and summarize the task.';
+  if (report.baseline) await send(prompt);
+  else {
+    await interceptRuntime(body => body.action === 'resume' && body.conversationId === id, 'guard', async () => {
+      await send(prompt);
+      await until(() => read("document.querySelector('#runtimeView .rtc-notice')?.textContent.includes('再次发送')"),
+        'startup rejection points to Send');
+      await shot('start-refused-dark');
+      const item = (await api()).items.find(row => row.conversationId === id);
+      check(item?.lifecycle === 'dormant' && !item.owner && await selected() === id
+        && await inputValue() === prompt && await visible('#runtimeView .rtc-send:enabled')
+        && !(await facts()).some(row => row.tag === 'REFERENCE')
+        && !await read("document.querySelector('#runtimeView .rtc-notice').textContent.includes('重启')"),
+      'guard refusal keeps the editable draft without starting a model request or offering Restart');
+    });
+    await click('#runtimeView .rtc-send:enabled');
+  }
   await until(() => read("!!document.querySelector('#runtimeView .thinking-float-text[data-tf-active=true]')"), 'live thinking', 30000);
   await shot('thinking-dark');
   await until(() => read("!!document.querySelector('#runtimeView .execution-activity-item[data-status=running]')"), 'live Pi read', 20000);
   await shot('reading-dark');
   await until(() => outputHas('Review the draft.'), 'answer from actual tool result', 30000);
   await settled(id); await sleep(500);
+  if (!report.baseline) {
+    const calls = (await facts()).filter(row => row.tag === 'REFERENCE');
+    check(calls.length === 2 && calls[0].toolResults === 0 && calls[1].toolResults === 1
+      && await selected() === id && await inputValue() === ''
+      && !await read("document.querySelector('#runtimeView .rtc-notice').textContent.includes('再次发送')"),
+    'one manual retry dispatches exactly one prompt and one continuation with its read result');
+  }
   check(journal().some(e => e.event === 'end' && e.name === 'read' && !e.error) && !await isOpen()
     && await read(`document.querySelector('${root} strong')?.textContent === 'one' && !!document.querySelector('${root} li')`),
   'real read folds on success, with bold text and list outside the fold');

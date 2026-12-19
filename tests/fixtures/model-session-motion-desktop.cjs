@@ -86,26 +86,34 @@ async function level(value) {
   await openPicker(); await click('#composerPopover .model-thinking-tick[data-level=' + JSON.stringify(value) + ']:enabled');
   await until(() => read(`document.querySelector('#composerPopover .model-thinking-tick[data-level=${JSON.stringify(value)}]')?.getAttribute('aria-checked')==='true'&&!!document.querySelector('#composerPopover .model-thinking-range:enabled')`), 'thinking-level-' + value);
 }
-async function interceptRead(command, mode, perform) {
+function interceptRead(command, mode, perform) {
+  return interceptRuntime(body => body.action === 'read' && body.command?.type === command, mode, perform);
+}
+async function interceptRuntime(matches, mode, perform) {
   let intercepted = false, resolveSeen, resolveRelease;
   const seen = new Promise(resolve => { resolveSeen = resolve; }), released = new Promise(resolve => { resolveRelease = resolve; });
   const pending = new Set();
   const handler = (_event, method, data) => {
     if (method !== 'Fetch.requestPaused') return;
     let body; try { body = JSON.parse(data.request.postData || '{}'); } catch { body = {}; }
-    const match = !intercepted && body.action === 'read' && body.command?.type === command;
+    const match = !intercepted && matches(body);
     if (!match) { void win.webContents.debugger.sendCommand('Fetch.continueRequest', { requestId: data.requestId }).catch(() => {}); return; }
     intercepted = true; pending.add(data.requestId); resolveSeen();
     void (async () => {
-      if (mode === 'fail') await win.webContents.debugger.sendCommand('Fetch.fulfillRequest', { requestId: data.requestId, responseCode: 503,
-        responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: Buffer.from(JSON.stringify({ ok: false, error: 'isolated_read_failure' })).toString('base64') });
-      else { await released; await win.webContents.debugger.sendCommand('Fetch.continueRequest', { requestId: data.requestId }); }
+      if (mode === 'fail' || mode === 'guard') {
+        const failure = mode === 'guard'
+          ? { ok: false, code: 'tool_guard_unavailable', error: '会话操作未完成，请刷新状态后重试。' }
+          : { ok: false, error: 'isolated_read_failure' };
+        await win.webContents.debugger.sendCommand('Fetch.fulfillRequest', { requestId: data.requestId,
+          responseCode: mode === 'guard' ? 409 : 503, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
+          body: Buffer.from(JSON.stringify(failure)).toString('base64') });
+      } else { await released; await win.webContents.debugger.sendCommand('Fetch.continueRequest', { requestId: data.requestId }); }
       pending.delete(data.requestId);
     })().catch(() => {});
   };
   win.webContents.debugger.on('message', handler);
   await win.webContents.debugger.sendCommand('Fetch.enable', { patterns: [{ urlPattern: '*/api/runtime-sessions', requestStage: 'Request' }] });
-  try { await perform({ seen, release: resolveRelease }); check(intercepted, 'loopback read transport interception ' + mode); }
+  try { await perform({ seen, release: resolveRelease }); check(intercepted, 'loopback runtime transport interception ' + mode); }
   finally {
     resolveRelease(); for (const requestId of pending) await win.webContents.debugger.sendCommand('Fetch.continueRequest', { requestId }).catch(() => {});
     win.webContents.debugger.removeListener('message', handler); await win.webContents.debugger.sendCommand('Fetch.disable');
@@ -350,7 +358,7 @@ async function run() {
     if (process.env.MOTION_CONVERSATION === '1') {
       stage = phase = 'conversation';
       await require('./conversation-comparison.cjs')({ win, world, report, save, check, shot, until, click, key,
-        read, visible, newChat, type, send, api, facts, inputValue, selected, settled, outputHas, sleep, journal });
+        read, visible, newChat, type, send, api, facts, inputValue, selected, settled, outputHas, sleep, journal, interceptRuntime });
       report.completed = true;
       return;
     }
@@ -468,10 +476,22 @@ async function run() {
       const wheel = await read(`(()=>{const o=document.querySelector('#runtimeView .rtc-output'),r=o.getBoundingClientRect();return{x:Math.round(r.x+r.width/2),y:Math.round(r.bottom-140)}})()`);
       await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {type:'mouseWheel',...wheel,deltaY:-56,deltaX:0});
       await sleep(200);
-      const released = await snapshot(); await sleep(390); const still = await snapshot();
-      check(still.scrollHeight > released.scrollHeight && Math.abs(still.scroll - released.scroll) <= 1,
+      const released = await snapshot();
+      const gap = await read(`(()=>{const o=document.querySelector('#runtimeView .rtc-output');
+        return o.scrollHeight-o.clientHeight-o.scrollTop})()`);
+      // Measure movement across actual added paragraphs. A slow producer can
+      // pause longer than 390 ms, during which a stable scroll proves nothing.
+      await sleep(390);
+      let still;
+      await until(async () => {
+        still = await snapshot();
+        return still.scrollHeight > released.scrollHeight;
+      }, 'growth after upward wheel', 5000);
+      const drift = Math.max(...report.samples.filter(s => s.time >= released.time)
+        .map(s => Math.abs(s.scroll - released.scroll)));
+      check(gap >= 40 && still.scrollHeight > released.scrollHeight && drift <= 1,
         'one small upward wheel step releases follow before the next streamed paragraphs',
-        {before:released.scroll,after:still.scroll,growth:still.scrollHeight-released.scrollHeight});
+        {before:released.scroll,after:still.scroll,growth:still.scrollHeight-released.scrollHeight,gap,drift});
       await shot('stream-reading-dark');
       await click('#runtimeView .scroll-bottom.is-visible');
       await focus(independent); await sleep(960);
