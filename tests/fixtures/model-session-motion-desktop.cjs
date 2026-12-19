@@ -340,6 +340,20 @@ async function run() {
       return;
     }
     if (closeout) { await runCloseout(); return; }
+    if (process.env.MOTION_CONTEXT === '1') {
+      stage = phase = 'compaction';
+      await require('./conversation-compaction.cjs')({ win, report, save, check, shot, until, click, key,
+        read, visible, newChat, type, send, api, facts, inputValue, selected, settled, outputHas, sleep, focus });
+      report.completed = true;
+      return;
+    }
+    if (process.env.MOTION_CONVERSATION === '1') {
+      stage = phase = 'conversation';
+      await require('./conversation-comparison.cjs')({ win, world, report, save, check, shot, until, click, key,
+        read, visible, newChat, type, send, api, facts, inputValue, selected, settled, outputHas, sleep, journal });
+      report.completed = true;
+      return;
+    }
     stage = phase = 'cold-draft'; const started = Date.now(), first = await newChat();
     const shown = await until(async () => /Motion/.test(await modelText()), 'default-model', baseline ? 2500 : 45000).then(() => true, () => false);
     report.timings.firstModelMs = shown ? Date.now() - started : null; report.timings.firstModelObservationMs = Date.now() - started;
