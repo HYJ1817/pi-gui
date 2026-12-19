@@ -161,6 +161,78 @@ let lastSavedText = '';
 let currentKey = null;
 let timer = null;
 let installed = false;
+// Fallback can outlive the submit call. Count edits across the full round,
+// including typing that brings the input back to its original value.
+let editRevision = 0;
+export function draftEditRevision() { return editRevision; }
+
+// Keep a displaced, unconfirmed input separate from the editable draft.
+// Session storage is scoped to this window and survives a renderer reload.
+const displaced = new Map();
+function readReview(key) {
+  if (displaced.has(key)) return displaced.get(key);
+  try { return { value: sessionStorage.getItem(key + ':unconfirmed') || '' }; }
+  catch { return { value: '', unread: true }; }
+}
+function saveReview(key, value, unread = false) {
+  const storageKey = key + ':unconfirmed';
+  // Never replace or dismiss an unseen older copy. This overlay contains
+  // only the new input. Once reviewed, reveal the older copy separately.
+  if (unread) {
+    if (value) displaced.set(key, { value, unread });
+    else displaced.delete(key);
+    refreshClassicDraftNotice();
+    return;
+  }
+  try {
+    if (value) sessionStorage.setItem(storageKey, value);
+    else sessionStorage.removeItem(storageKey);
+    if ((sessionStorage.getItem(storageKey) || '') !== value) throw Error('review_unconfirmed');
+    displaced.delete(key);
+  } catch {
+    // Keep the complete replacement in this renderer. The previous durable
+    // copy may still be all a reload can recover, even after a failed clear.
+    displaced.set(key, { value });
+  }
+  refreshClassicDraftNotice();
+}
+
+// A reload can end the page before either the HTTP reply or Pi's receipt.
+// Preserve the displaced text before the editor's next save overwrites it.
+export function watchClassicDraft(key, text, onOverflow) {
+  if (!text.trim()) return () => {};
+  let saved = false, finished = false, previous, snapshot, unread;
+  const preserve = () => {
+    if (saved) return;
+    saved = true;
+    ({ value: previous, unread } = readReview(key));
+    if (previous === text) {
+      if (displaced.has(key)) saveReview(key, text, unread);
+      return;
+    }
+    const combined = previous ? previous + '\n\n' + text : text;
+    if (combined.length > DRAFT_WINDOW_MAX_CHARS) return onOverflow();
+    snapshot = combined;
+    saveReview(key, snapshot, unread);
+  };
+  const onEdit = () => {
+    if (liveKey() === key && el.input.value !== text) preserve();
+  };
+  const onStorage = event => {
+    if (event.key === key && readDraftText(key) !== text) preserve();
+  };
+  el.input.addEventListener('input', onEdit);
+  window.addEventListener('storage', onStorage);
+  return (accepted, changed) => {
+    if (finished) return;
+    finished = true;
+    el.input.removeEventListener('input', onEdit);
+    window.removeEventListener('storage', onStorage);
+    if (!accepted && changed) preserve();
+    // An explicit dismissal or a newer record wins over a late receipt.
+    if (accepted && snapshot && readReview(key).value === snapshot) saveReview(key, previous, unread);
+  };
+}
 
 function refreshClassicDraftNotice() {
   const notice = $('classicDraftNotice');
@@ -174,8 +246,39 @@ function refreshClassicDraftNotice() {
   } else if (isMemoryOnlyDraft(currentKey, text)) {
     message = uiText('草稿仅在本次窗口保留，刷新前请复制完整文本。', 'This draft is kept only in this window. Copy the full text before refreshing.');
   }
-  if (notice.textContent !== message) notice.textContent = message;
-  notice.hidden = !message;
+  const key = currentKey || liveKey(), { value: original, unread } = readReview(key);
+  if (unread && !original) {
+    message = [message, uiText('无法读取未确认原文，请先核对会话。', 'Could not read unconfirmed input. Check the session first.')].filter(Boolean).join(' ');
+  } else if (displaced.has(key)) {
+    const warning = original
+      ? uiText('未确认原文未能完整保存，刷新前请复制原文。', 'Could not save all unconfirmed input. Copy it before refreshing.')
+      : uiText('未能清除已保存的原文，刷新后可能再次显示。', 'Could not clear saved input. It may reappear after a reload.');
+    message = [message, warning].filter(Boolean).join(' ');
+  }
+  notice.hidden = !message && !original;
+  if (!original) {
+    if (notice.textContent !== message) notice.textContent = message;
+    return;
+  }
+  const details = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = uiText('查看未确认发送的原文', 'Review unconfirmed input');
+  const field = document.createElement('textarea');
+  field.readOnly = true;
+  field.className = 'ds-input';
+  field.setAttribute('aria-label', summary.textContent);
+  field.value = original;
+  const done = document.createElement('button');
+  done.type = 'button';
+  done.className = 'btn ghost tiny';
+  done.textContent = uiText('已核对，清除记录', 'Checked, clear record');
+  done.onclick = () => {
+    if (readReview(key).value !== original) return;
+    saveReview(key, '', unread);
+  };
+  details.open = Boolean(notice.querySelector('details[open]'));
+  details.append(summary, field, done);
+  notice.replaceChildren(message, details);
 }
 onUiLanguageChange(refreshClassicDraftNotice);
 
@@ -192,10 +295,16 @@ export function flushDraft() {
   }
   if (currentKey === null) currentKey = liveKey();
   const text = el.input ? el.input.value : '';
-  writeDraftText(currentKey, text);
+  if (text !== lastSavedText) writeDraftText(currentKey, text);
   lastSavedText = text;
   refreshClassicDraftNotice();
   return currentKey;
+}
+
+// A rapid Enter can precede the debounce. Commit only a local edit here.
+// A page merely displaying a draft must not overwrite a newer peer copy.
+export function flushPendingDraft() {
+  if (timer && currentKey === liveKey()) flushDraft();
 }
 
 function scheduleSave() {
@@ -248,13 +357,13 @@ export function draftSync() {
 }
 
 /** 发送成功后调用：清掉当前身份的草稿（内存与磁盘）。 */
-export function clearDraft() {
+export function clearDraft(expected) {
   if (timer) {
     clearTimeout(timer);
     timer = null;
   }
   if (currentKey === null) currentKey = liveKey();
-  removeDraft(currentKey);
+  if (expected === undefined || readDraftText(currentKey) === expected) removeDraft(currentKey);
   lastSavedText = el.input ? el.input.value : '';
   refreshClassicDraftNotice();
 }
@@ -264,6 +373,7 @@ export function initDraft() {
   if (installed || !el.input) return false;
   installed = true;
   el.input.addEventListener('input', () => {
+    editRevision++;
     if (currentKey === null) currentKey = liveKey();
     // 跨过上限时立即撤掉旧快照并取消待写的短稿，不能等到刷新或切换才提示。
     if (el.input.value.length > DRAFT_MAX_CHARS && lastSavedText.length <= DRAFT_MAX_CHARS) {

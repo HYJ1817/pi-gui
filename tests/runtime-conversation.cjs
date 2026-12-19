@@ -68,6 +68,12 @@ const { JSDOM } = require('jsdom');
     return [...document.querySelectorAll('#actionMenu button')].find(button => button.textContent === label);
   };
   const requests = [];
+  function acceptPrompt({ owner, command }) {
+    if (command?.type !== 'prompt') return;
+    const record = runtimeStore.get(owner.conversationId);
+    observeRuntimeFrame({ type: 'runtime_event', owner, eventSequence: record.cursor + 1,
+      event: { type: 'response', command: 'prompt', id: command.id, success: true, data: { disposition: 'started' } } });
+  }
   let historyResult = { ok: true, messages: [{ role: 'user', text: '历史问题' }, { role: 'assistant', text: '历史回答' }] };
   global.fetch = async (url, opts = {}) => ({ json: async () => {
     const u = String(url);
@@ -77,6 +83,7 @@ const { JSDOM } = require('jsdom');
       : { ok: true, backendInstance: 'backend', items: [] };
     const body = JSON.parse(opts.body); requests.push(body);
     if (body.command?.type === 'abort') return new Promise(resolve => { global.__stopResolve = resolve; });
+    acceptPrompt(body);
     return { ok: true };
   } });
 
@@ -852,6 +859,7 @@ const { JSDOM } = require('jsdom');
     if (!opts.body) return String(url).includes('conversationId=') ? new Promise(resolve => { releaseColdHistory = resolve; })
       : { ok: true, backendInstance: 'backend', items: [coldItem] };
     const body = JSON.parse(opts.body); coldCalls.push(body);
+    acceptPrompt(body);
     if (body.action === 'resume') {
       coldItem = { ...coldItem, owner: reservedColdOwner, lifecycle: 'starting', revision: 2 };
       return { ok: true, conversationId: coldId, owner: reservedColdOwner };
@@ -1052,6 +1060,7 @@ const { JSDOM } = require('jsdom');
   global.fetch = async (url, opts = {}) => ({ json: async () => {
     if (!opts.body) return { ok: true, backendInstance: 'backend', items: [] };
     const body = JSON.parse(opts.body); requests.push(body);
+    acceptPrompt(body);
     return { ok: true };
   } });
   runtimeStore.seed({ backendInstance: 'backend', items: [
@@ -1255,6 +1264,7 @@ const { JSDOM } = require('jsdom');
             'an anonymous approval cannot activate a newer admitted prompt');
           emit({ type: 'agent_settled' });
         }
+        emit({ type: 'response', command: 'prompt', id, success: true, data: { disposition: 'started' } });
         if (phase === 'early-done') emit({ type: 'agent_settled', generationRequestId: id });
         releaseHttp(); await tick();
         assert.equal(input().value, '');
@@ -1423,7 +1433,7 @@ const { JSDOM } = require('jsdom');
   global.fetch = async (url, opts = {}) => ({ json: async () => {
     if (!opts.body) return { ok: true, backendInstance: 'backend-new', items: [] };
     const body = JSON.parse(opts.body); requests.push(body);
-    return new Promise(resolve => { finishSend = resolve; });
+    return new Promise(resolve => { finishSend = result => { if (result.ok) acceptPrompt(body); resolve(result); }; });
   } });
 
   requests.length = 0;
@@ -1472,6 +1482,7 @@ const { JSDOM } = require('jsdom');
     const body = JSON.parse(opts.body);
     if (body.action === 'command' && body.command?.type === 'prompt') {
       submissions.push(body);
+      if (!submitCode) acceptPrompt(body);
       return submitCode ? { ok: false, code: submitCode } : { ok: true };
     }
     return { ok: true };
@@ -1661,7 +1672,7 @@ const { JSDOM } = require('jsdom');
   global.fetch = async (url, opts = {}) => ({ json: async () => {
     if (!opts.body) return { ok: true, backendInstance: 'backend-new', items: [] };
     const body = JSON.parse(opts.body); requests.push(body);
-    return new Promise(resolve => { finishRaceSend = resolve; });
+    return new Promise(resolve => { finishRaceSend = result => { if (result.ok) acceptPrompt(body); resolve(result); }; });
   } });
 
   requests.length = 0;
@@ -2250,6 +2261,7 @@ const { JSDOM } = require('jsdom');
     const deleted = [];
     const pickedImages = [];
     let rehydrateResponse = () => ({ ok: true, results: [] });
+    let holdImageReceipt = false;
     let readImage = async () => new dom.window.Blob([Buffer.from(TINY_PNG_BASE64, 'base64')], { type: 'image/png' });
     global.File = dom.window.File;
     global.FileReader = dom.window.FileReader;
@@ -2283,7 +2295,10 @@ const { JSDOM } = require('jsdom');
         return { ok: true, sessionId: 's-' + target, locator: locator(target), messages: [{ role: 'user', text: '历史 ' + target }], truncated: false };
       }
       const payload = JSON.parse(opts.body);
-      if (payload.command?.type === 'prompt') commands.push(payload);
+      if (payload.command?.type === 'prompt') {
+        commands.push(payload);
+        if (!holdImageReceipt) acceptPrompt(payload);
+      }
       return { ok: true };
       } };
     };
@@ -2522,6 +2537,109 @@ const { JSDOM } = require('jsdom');
     for (const key of ['RA', 'RB', 'RC', 'RD', 'RE', target, peer, late, firstBind, handoff]) localStorage.removeItem(attachKey(key));
 
     seedRuntimeSnapshot({ backendInstance: 'backend', items: [ready(target), ready(peer)] });
+    const { createRuntimeFallback } = await import('../public/runtime-fallback.js');
+    const { interruptedRuns } = await import('../public/runtime-draft.js');
+    const choices = ['a','b','c'].map(id => ({ provider: 'fixture', id, input: ['text'] }));
+    holdImageReceipt = true;
+    for (const mode of ['accepted', 'edited', 'switch', 'exhausted', 'stop', 'restart', 'early', 'generation', 'generation-chain', 'same-text']) {
+      const key = 'retry-' + mode, original = 'original ' + mode, start = commands.length;
+      seedRuntimeSnapshot({ backendInstance: 'backend', items: [{ ...ready(key), kind: 'project' }, ready(peer)] });
+      const emit = event => observeRuntimeFrame({ type: 'runtime_event', owner: owner(key),
+        eventSequence: runtimeStore.get(key).cursor + 1, event });
+      const reject = id => emit({ type: 'response', command: 'prompt', id, success: false,
+        generationResult: { requestId: id, outcome: 'failed', hasVisibleOutput: false,
+          failure: { class: 'rate_limited', retryable: true, reason: '限流', source: 'pi-prompt-preflight', statusCode: 429 } } });
+      let chosen = choices[0], release;
+      const fallback = createRuntimeFallback({
+        store: runtimeStore, subscribe: onRuntimeChange,
+        config: async () => ({ ok: true, config: { fallback: { enabled: true, chain: choices.slice(1) } } }),
+        models: { get: () => ({ model: chosen, models: choices, readStatus: 'success' }), refresh: async () => true },
+        action: async payload => {
+          const { command } = payload;
+          if (command.type === 'set_model') {
+            chosen = choices.find(m => m.id === command.modelId);
+            emit({ type: 'response', command: 'set_model', id: command.id, success: true });
+          } else {
+            commands.push(payload);
+            if (mode === 'early') return new Promise(resolve => { release = () => resolve({ ok: true }); });
+          }
+          return { ok: true };
+        },
+      });
+      const view = createRuntimeConversation({ host, fallback });
+      try {
+        view.show(key); await settle(); typeDraft(original);
+        host.querySelector('.rtc-composer').dispatchEvent(drop); await settle();
+        pressEnter(); await settle();
+        assert.equal(commands.length, start + 1);
+        const first = commands.at(-1);
+        if (mode.startsWith('generation')) {
+          const id = first.command.id;
+          emit({ type: 'execution_submission', command: 'prompt', id });
+          acceptPrompt(first);
+          emit({ type: 'agent_start', generationRequestId: id }); await settle();
+          emit({ type: 'agent_settled', generationRequestId: id, generationResult: { requestId: id,
+            outcome: 'failed', hasVisibleOutput: false, failure: { class: 'rate_limited', retryable: true, statusCode: 429 } } });
+        } else reject(first.command.id);
+        await settle();
+        assert.equal(commands.length, start + 2, mode);
+        assert.equal(commands.at(-1).command.__fallbackOwner, first.command.id);
+        assert.ok(commands.at(-1).command.message.includes('新正文'));
+        if (mode.startsWith('generation')) {
+          assert.equal(input().value, '');
+          assert.equal(localStorage.getItem(attachKey(key)), null);
+          emit({ type: 'execution_submission', command: 'prompt', id: commands.at(-1).command.id, fallbackOf: first.command.id });
+          emit({ type: 'agent_start', generationRequestId: commands.at(-1).command.id });
+        } else {
+          assert.equal(input().value, original);
+          assert.ok(localStorage.getItem(attachKey(key)));
+        }
+        if (mode === 'generation-chain') {
+          const retry = commands.at(-1);
+          acceptPrompt(retry); await settle();
+          const id = retry.command.id;
+          emit({ type: 'agent_settled', generationRequestId: id, generationResult: { requestId: id,
+            outcome: 'failed', hasVisibleOutput: false, failure: { class: 'rate_limited', retryable: true, statusCode: 429 } } });
+          await settle();
+          assert.equal(commands.length, start + 3);
+          assert.equal(commands.at(-1).command.__fallbackOwner, id);
+          emit({ type: 'execution_submission', command: 'prompt', id: commands.at(-1).command.id, fallbackOf: id });
+          emit({ type: 'agent_start', generationRequestId: commands.at(-1).command.id });
+        }
+        if (mode === 'edited') typeDraft('edited during fallback');
+        if (mode === 'same-text') { typeDraft('replacement'); typeDraft(original); }
+        if (mode === 'switch') { view.show(peer); typeDraft('other conversation'); }
+        if (mode === 'restart') seedRuntimeSnapshot({ backendInstance: 'backend', items: [{ ...ready(key, 'next', 2), kind: 'project' }, ready(peer)] });
+        if (mode === 'stop') fallback.observeOperation({ action: 'command', owner: owner(key), command: { type: 'abort' } });
+        if (mode === 'exhausted' || mode === 'edited') {
+          reject(commands.at(-1).command.id); await settle();
+          assert.equal(commands.length, start + 3);
+        }
+        const last = commands.at(-1);
+        if (mode === 'exhausted') reject(last.command.id);
+        else {
+          acceptPrompt(last);
+          if (mode === 'early') { await settle(); assert.equal(input().value, original); release(); }
+          await settle();
+          emit({ type: 'agent_settled', generationRequestId: last.command.id,
+            generationResult: { requestId: last.command.id, outcome: 'success', hasVisibleOutput: true } });
+        }
+        await settle();
+        if (mode === 'switch') { assert.equal(input().value, 'other conversation'); view.show(key); await settle(); }
+        const retained = ['stop','restart','exhausted'].includes(mode);
+        assert.equal(input().value, retained || mode === 'same-text' ? original : mode === 'edited' ? 'edited during fallback' : '', mode);
+        assert.equal(Boolean(localStorage.getItem(attachKey(key))), retained, mode);
+        if (!retained) {
+          assert.equal(tray().hidden, true);
+          assert.doesNotMatch(host.querySelector('.rtc-notice').textContent, /发送未获确认/);
+          assert.equal(interruptedRuns(runtimeStore.get(key), 'restart'), null);
+        }
+        assert.equal(commands.length - start, ['edited','exhausted','generation-chain'].includes(mode) ? 3 : 2);
+        ok('备用回执、原文和附件归属 ' + mode, true);
+      } finally { view.dispose(); fallback.dispose(); }
+    }
+    holdImageReceipt = false;
+    seedRuntimeSnapshot({ backendInstance: 'backend', items: [ready(target), ready(peer)] });
     const pickerView = createRuntimeConversation({ host, onNotice: () => {} });
     // File selection can emit change without an earlier button click. It must
     // use the visible draft. A dialog already opened in A still belongs to A.
@@ -2539,6 +2657,23 @@ const { JSDOM } = require('jsdom');
       && pickedImages.length === 1 && pickedImages[0].scope.conversationId === peer
       && pickedImages[0].scope.workspaceId === 'ws-' + peer && pickedImages[0].scope.workspaceEpoch === 'epoch'
       && pickedImages[0].legacyOwner === undefined);
+    holdImageReceipt = true;
+    const beforeRejected = commands.length;
+    pressEnter();
+    for (let i = 0; commands.length === beforeRejected && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    await settle();
+    const denied = commands.at(-1);
+    assert.equal(denied.owner.conversationId, peer);
+    assert.equal(input().value, '图片是什么？');
+    assert.equal(tray().hidden, false, 'HTTP dispatch alone must not consume an upload');
+    const reject = id => observeRuntimeFrame({ type: 'runtime_event', owner: denied.owner,
+      eventSequence: runtimeStore.get(peer).cursor + 1, event: { type: 'response', command: 'prompt', id, success: false } });
+    reject('another-window'); await settle();
+    assert.ok(btn('发送').disabled, 'an unrelated window cannot settle the request');
+    reject(denied.command.id); await settle();
+    ok('派发后拒绝且无回显时，原文与图片仍可手动重试', !tray().hidden && !btn('发送').disabled
+      && input().value === '图片是什么？' && commands.length === beforeRejected + 1);
+    holdImageReceipt = false;
     const beforePrompt = commands.length;
     pressEnter();
     for (let i = 0; commands.length === beforePrompt && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 5));
@@ -2763,7 +2898,7 @@ const { JSDOM } = require('jsdom');
       }
       const body = JSON.parse(opts.body);
       if (body.action === 'resume') { started = true; return { ok: true, owner: intentOwner }; }
-      if (body.command?.type === 'prompt') { prompts.push({ ...body, model: native.model.id }); return { ok: true }; }
+      if (body.command?.type === 'prompt') { prompts.push({ ...body, model: native.model.id }); acceptPrompt(body); return { ok: true }; }
       return { ok: true };
     } });
     const intentModels = createRuntimeModels({ onChange: () => intentView?.draw(), draftRequest: async scope => ({

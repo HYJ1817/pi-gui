@@ -650,7 +650,7 @@ async function makeSidebarWorld(handler = null) {
     const sessionsSrc = read('public/sessions.js');
     const appearanceSrc = read('public/appearance.js');
     const styles = read('public/styles.css');
-    const rpcSrc = read('public/rpc.js');
+    const rpcCode = bundle(path.join(ROOT, 'public/rpc.js')).code;
 
     check('D1. app.js 在项目 / bridgeRun 过滤之前路由标题事件', () => {
       const start = appSrc.indexOf('function handleEvent(evt, frameLength)');
@@ -683,10 +683,33 @@ async function makeSidebarWorld(handler = null) {
       return /target\.titleSource !== 'default'/.test(listener)
         && /target\.title = title/.test(listener) && !listener.includes('paintList');
     });
-    check('D7. rpc.js 在首条 prompt 成功后才发兜底标题事件', () =>
-      /promptSent = result\?\.ok === true/.test(rpcSrc)
-      && /pi-gui:classic-prompt-sent/.test(rpcSrc)
-      && /if \(promptSent && text\)/.test(rpcSrc));
+    // Exercise actual submit and receipt handlers. Dispatch alone cannot
+    // promote a pending message to a temporary conversation title.
+    const dom = new JSDOM(indexHtml, { runScripts: 'outside-only', url: 'http://fixture/', pretendToBeVisual: true });
+    const win = dom.window, sent = [], titles = [];
+    win.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+    win.ResizeObserver = class { observe() {} disconnect() {} };
+    win.fetch = async (url, options) => {
+      if (url === '/api/command') sent.push(JSON.parse(options.body));
+      return jsonResponse({ ok: true });
+    };
+    try {
+      const rpc = win.eval(rpcCode);
+      Object.assign(rpc.S, { hasProject: true, bridgeState: 'ready', bridgeRun: 1, transportOnline: true,
+        state: { sessionId: S1 }, switching: false, streaming: false });
+      win.document.addEventListener('pi-gui:classic-prompt-sent', e => titles.push(e.detail.text));
+      for (const [success, disposition] of [[false], [true, 'handled'], [true, 'started']]) {
+        rpc.el.input.value = 'first prompt';
+        const pending = rpc.submit();
+        await tick();
+        check('D7. HTTP 已派发但 Pi 尚未确认，不发标题 ' + (disposition || 'rejected'),
+          sent.at(-1)?.type === 'prompt' && !!sent.at(-1).id && titles.length === 0);
+        rpc.onResponse({ type: 'response', command: 'prompt', bridgeRun: 1, id: sent.at(-1)?.id,
+          success, ...(success ? { data: { disposition } } : {}) });
+        await pending;
+      }
+      check('D7. 仅已接纳的首条消息发出一次兜底标题', titles.length === 1 && titles[0] === 'first prompt');
+    } finally { dom.window.close(); }
     check('D8. 「常规」页新增会话标题卡，复用 Settings 原语与真实开关', () =>
       appearanceSrc.includes("title: uiText('会话标题', 'Session titles')")
       && /registerText\(titleCard\.querySelector\('\.ds-settings-card-title'\), '会话标题', 'Session titles'\)/.test(appearanceSrc)

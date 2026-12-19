@@ -11,6 +11,7 @@
 import { el, S, confirmStop, invalidateStop, pageId } from './state.js';
 import { logRendererEvent } from './log-client.js';
 import { sendCommand, downloadSessionHtml, getClassicExecutionHistory, fetchStatus, checkClassicClone } from './api.js';
+import { uiText } from './ui-language.js';
 import { feedbackContext, toast, withNotificationSource } from './ui/toast.js';
 import { setStatus, setTitleText } from './shell.js';
 import { classicHistoryFence, classicHistoryHasLiveChanges, classicThreadSessionId, clearThread, rebuildFromMessages, noteLoadFailure,
@@ -20,11 +21,13 @@ import { applyTree } from './tree.js';
 import { applyState, applyStats, onModels, onThinkingLevels, renderUsageState } from './usage.js';
 import { invalidateSessionStats, requestSessionStats, takeSessionStatsRequest } from './session-stats.js';
 import { autoGrow, updateSendState, renderModelControls, imageInputBlocked, playSendFlight } from './composer.js';
-import { attachmentImages, buildMessage, renderAttachments } from './attachments.js';
+import { attachmentImages, buildMessage, renderAttachments, retainSubmittedUploads } from './attachments.js';
 import { attachmentSendBlocked } from './attachment-types.js';
 import { clearChanges } from './changes.js';
 import { showChat, workspaceView } from './ui/workspace-surface.js';
-import { clearDraft, draftSync } from './draft.js';
+import { clearDraft, draftSync, draftKey, draftEditRevision, flushPendingDraft, watchClassicDraft } from './draft.js';
+import { createTurnReceipt } from './turn-receipt.js';
+import { runtimePromptId } from './runtime-draft.js';
 import { closePop, currentAnchor } from './ui/popover.js';
 import { thinkingAvailability } from './thinking-availability.js';
 import { modelIdentity } from './model-capabilities.js';
@@ -655,7 +658,13 @@ function acceptModelResponse(evt) {
   return S.modelSwitchPending && (evt.command === 'get_state' || evt.command === 'get_available_thinking_levels');
 }
 
+let classicReceipt = null;
+export function disconnectClassicSubmission() {
+  classicReceipt?.cancel();
+}
+
 export function onResponse(evt) {
+  if (evt.bridgeRun === S.bridgeRun) classicReceipt?.observe(evt);
   // Only the matching page may present this server-verified clone.
   if (evt.command === 'clone') {
     if (!evt._replay && cloneReply && evt.id === cloneReply.id) cloneReply.finish(evt);
@@ -741,8 +750,14 @@ export async function submit() {
     toast('还没有选择项目：先在左侧「添加文件夹」选一个目录。', 'info');
     return;
   }
-  const text = el.input.value.trim();
+  const original = el.input.value, text = original.trim();
   const atts = S.attachments.slice();
+  const scope = () => JSON.stringify([S.bridgeInstance, S.bridgeRun, S.workspaceGeneration, S.cwd,
+    S.state?.sessionId || S.localUsage?.sessionId, Object.entries(S.legacyOwner || {}).sort(([a], [b]) => a.localeCompare(b))]);
+  const initial = scope(), key = draftKey();
+  const current = () => scope() === initial && !S.switching && S.bridgeState === 'ready'
+    && S.transportOnline !== false && !S.transportRecovering;
+  const revision = draftEditRevision();
   if (!text && !atts.length) return;
   if (atts.some(a => a.loading)) return toast('附件正在上传或解析，请稍后发送。', 'info');
   if (atts.some(attachmentSendBlocked)) return toast('有附件未能上传，请移除后重新添加。', 'error');
@@ -760,43 +775,62 @@ export async function submit() {
 
   S.submitting = true;
   updateSendState();
+  let titleNotified = false;
+  const notifyPrompt = () => {
+    if (titleNotified || !text || !current()) return;
+    titleNotified = true;
+    document.dispatchEvent(new window.CustomEvent('pi-gui:classic-prompt-sent', { detail: { text } }));
+  };
+  const finishDraft = watchClassicDraft(key, original, () => toast(uiText(
+    '未确认原文超过窗口暂存上限，本条未保存，请核对会话。', 'Review limit reached. This input was not saved. Check the session.',
+  ), 'error', { important: true }));
   const cleanup = () => {
-    if (el.input.value.trim() === text) el.input.value = '';
+    finishDraft(true);
+    if (!current()) return;
+    const unchanged = revision === draftEditRevision() && el.input.value === original;
+    if (unchanged) el.input.value = '';
     S.attachments = S.attachments.filter(item => !atts.includes(item));
     renderAttachments();autoGrow();
-    if (!el.input.value.trim()) clearDraft();
+    if (unchanged) clearDraft(original);
   };
+  const retain = () => finishDraft(false, revision !== draftEditRevision() || scope() === initial && el.input.value !== original);
+  flushPendingDraft();
+  retainSubmittedUploads(atts);
   try {
     playSendFlight();
-    if (!S.streaming && await startFallbackRequest({ type: 'prompt', ...cmd }, cleanup)) return;
-    let result;
-    let promptSent = false;
-    if (S.streaming) {
-      // 运行中发送 → 作为引导消息插话
-      const steerContext = feedbackContext();
-      result = await sendCommand({ type: 'steer', ...cmd });
-      if (result.ok && feedbackContext() === steerContext) {
+    if (!S.streaming && await startFallbackRequest({ type: 'prompt', ...cmd }, cleanup, retain, notifyPrompt)) return;
+    if (!current()) return;
+    const steer = S.streaming, steerContext = feedbackContext();
+    const command = { type: steer ? 'steer' : 'prompt', id: runtimePromptId(), ...cmd };
+    const local = !steer && message.trim() === '/gui-capture disable';
+    const receipt = local ? null : createTurnReceipt(command, current);
+    classicReceipt = receipt;
+    const result = await sendCommand(command, { signal: AbortSignal.timeout(30000) });
+    if (!result?.ok || !current()) return;
+    const disposition = receipt ? await receipt.result : 'handled';
+    if (!current() || disposition === 'rejected') return;
+    if (disposition === 'unknown') {
+      toast('发送未获确认，草稿已保留。请核对会话后再发送。', 'error');
+      return;
+    }
+    if (steer) {
+      if (disposition === 'queued' && feedbackContext() === steerContext) {
         toast('已作为引导消息排队；停止或 Esc 会清空全部排队消息', 'info', {
           important: true,
           context: steerContext,
         });
       }
-    } else {
-      result = await sendCommand({ type: 'prompt', ...cmd });
-      promptSent = result?.ok === true;
     }
-    if (!result?.ok) return; // 失败时保留输入和附件，用户可以重试
     cleanup();
     /* 首条消息已经交给 pi：让侧栏把「新会话」就地换成临时兜底标题。
      * 走 DOM 事件而不是 import —— sessions.js 在上游，反向 import 会成环。
      * 只在新会话（titleSource=default）上有可见效果，普通后续消息不改标题。 */
-    if (promptSent && text) {
-      document.dispatchEvent(new window.CustomEvent('pi-gui:classic-prompt-sent', { detail: { text } }));
-    }
-    /* P24：这一条真的发出去了 → 当前身份的草稿作废（不然刷新之后
-     * 会把已经发出去的内容再填回输入框，看起来像「发重了」）。 */
-    if (!el.input.value.trim()) clearDraft();
+    if (!steer && disposition !== 'handled') notifyPrompt();
   } finally {
+    // An active fallback owns both callbacks until its own terminal boundary.
+    if (!S.fallbackActive) retain();
+    classicReceipt?.cancel();
+    classicReceipt = null;
     S.submitting = false;
     updateSendState();
   }
@@ -968,7 +1002,10 @@ export function afterSessionSwitch(previousSessionId = classicThreadSessionId(),
 // after this page disconnects. A slow response never authorizes a second copy.
 let cloneReply = null, cloneSequence = 0;
 for (const name of ['pi-gui:session-switch', 'pi-gui:workspace-generation']) {
-  document.addEventListener(name, () => cloneReply?.finish({ success: false, code: 'stale_session' }));
+  document.addEventListener(name, () => {
+    disconnectClassicSubmission();
+    cloneReply?.finish({ success: false, code: 'stale_session' });
+  });
 }
 
 // A replayed event alone cannot tell us whether a later session switch won.

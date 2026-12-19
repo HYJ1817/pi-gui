@@ -717,6 +717,7 @@ export function mountFilesPanel(host, view, options = {}) {
   renderTabs(); empty(); installTree(restored?.tree);
   window.addEventListener('focus', checkVisibleTree);
   document.addEventListener('visibilitychange', checkVisibleTree);
+  document.addEventListener('pi-gui:files-refresh', checkVisibleTree);
   geometry.treeButton.addEventListener('click', checkVisibleTree);
   activePanel = { isCurrent, open: openFromReference };
   const unsubscribeVisibility = view.onVisibility?.((shown) => {
@@ -754,6 +755,7 @@ export function mountFilesPanel(host, view, options = {}) {
     window.removeEventListener('pagehide', onPageHide);
     window.removeEventListener('focus', checkVisibleTree);
     document.removeEventListener('visibilitychange', checkVisibleTree);
+    document.removeEventListener('pi-gui:files-refresh', checkVisibleTree);
     geometry.treeButton.removeEventListener('click', checkVisibleTree);
     host.removeEventListener('keydown', onPanelKey);
     preview.removeEventListener('scroll', persistSoon, true);

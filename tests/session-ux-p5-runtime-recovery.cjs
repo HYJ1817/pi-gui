@@ -684,7 +684,8 @@ test('reconnect settles only the captured idle generation, cursor and branch', a
   }
 });
 
-async function sessionSurfaces(t, suffix, { sleeping = false } = {}) {
+async function sessionSurfaces(t, suffix, { sleeping = false, receipt = 'started', kind } = {}) {
+  const { observeRuntimeFrame } = await import('../public/runtime-state.js');
   const w = new JSDOM(fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8'), {
     url: 'http://fixture.invalid/', pretendToBeVisual: true,
   }).window;
@@ -698,7 +699,7 @@ async function sessionSurfaces(t, suffix, { sleeping = false } = {}) {
   const { closeModal } = await import('../public/ui/modal.js');
   const [a, b, c] = ['a', 'b', 'c'].map(key => owner(key + '-' + suffix));
   const snapshot = { ok: true, backendInstance: a.backendInstance,
-    items: [a, b, c].map(o => ({ ...(sleeping ? dormant(o) : liveItem(o)),
+    items: [a, b, c].map(o => ({ ...(sleeping ? dormant(o) : liveItem(o)), ...(kind ? { kind } : {}),
       workspace: { ...locator(o), repoId: o.repoId, branch: o.conversationId } })) };
   seedRuntimeSnapshot(snapshot);
   const host = document.createElement('div');
@@ -711,7 +712,15 @@ async function sessionSurfaces(t, suffix, { sleeping = false } = {}) {
     if (body) calls.push(body);
     const reply = body ? held.get(body.action + ':' + body.owner?.conversationId) : target && defer();
     if (!body && target) reads.push(reply);
-    return { ok: true, json: async () => reply ? reply.promise : body ? { ok: true, data: { messages: [] } } : { ...snapshot } };
+    return { ok: true, json: async () => {
+      const result = reply ? await reply.promise : body ? { ok: true, data: { messages: [] } } : { ...snapshot };
+      if (result.ok && body?.command?.type === 'prompt' && receipt) {
+        const cursor = runtimeStore.get(body.owner.conversationId)?.cursor || 0;
+        observeRuntimeFrame(frame(body.owner, cursor + 1, { type: 'response', command: 'prompt',
+          id: body.command.id, success: receipt !== 'reject', ...(receipt === 'reject' ? {} : { data: { disposition: receipt } }) }));
+      }
+      return result;
+    } };
   };
   const view = createRuntimeConversation({ host });
   configureRuntimeSessions({ focusView: id => view.show(id) });
@@ -755,6 +764,111 @@ test('old modal focus receipts cannot replace the newest central choice or start
   await tick();
   assert.equal(view.conversationId, c.conversationId);
   assert.equal(calls.some(body => body.action === 'read' && body.owner.conversationId === b.conversationId), false);
+});
+
+for (const early of [false, true]) test('dialog preserves accepted worktree prompt until attributed settlement, early=' + early, async t => {
+  const { a, view, modal, open, type, tick, calls, runtimeStore, closeModal, held } =
+    await sessionSurfaces(t, 'interrupt-' + early, { kind: 'worktree', receipt: null });
+  const { interruptedRuns } = await import('../public/runtime-draft.js');
+  const { observeRuntimeFrame } = await import('../public/runtime-state.js');
+  view.show(a.conversationId);
+  await open(a);
+  const http = defer();
+  held.set('command:' + a.conversationId, http);
+  type(modal.querySelector('.runtime-body textarea'), 'review from dialog');
+  modal.querySelector('.runtime-controls .primary').click();
+  await tick();
+  const id = calls.find(body => body.command?.type === 'prompt').command.id;
+  closeModal();
+  const emit = (n, event) => assert.ok(observeRuntimeFrame(frame(a, n, event)));
+  emit(1, { type: 'execution_submission', command: 'prompt', id });
+  emit(2, { type: 'response', command: 'prompt', id, success: true, data: { disposition: 'started' } });
+  emit(3, { type: 'agent_start', generationRequestId: id });
+  const terminal = () => emit(4, { type: 'agent_settled', generationRequestId: id, generationResult: { requestId: id, outcome: 'success' } });
+  if (early) terminal();
+  http.resolve({ ok: true });
+  await tick();
+  const record = runtimeStore.get(a.conversationId);
+  assert.equal(record.draft, '');
+  const afterCrash = () => interruptedRuns({ ...record, owner: null }, a.backendInstance);
+  if (!early) {
+    assert.deepEqual(afterCrash()?.texts, ['review from dialog']);
+    terminal();
+  }
+  assert.equal(afterCrash(), null);
+});
+
+for (const surface of ['central', 'dialog']) test(surface + ' preserves displaced input when the runtime exits before HTTP and Pi acknowledgement', async t => {
+  const { a, b, host, view, modal, open, type, held, tick, calls, runtimeStore, seedRuntimeSnapshot, snapshot } =
+    await sessionSurfaces(t, 'lost-owner-' + surface, { kind: 'worktree', receipt: null });
+  const { interruptedRuns } = await import('../public/runtime-draft.js');
+  view.show(a.conversationId);
+  const isDialog = surface === 'dialog';
+  if (isDialog) await open(a);
+  const input = isDialog ? modal.querySelector('.runtime-body textarea') : host.querySelector('.rtc-composer textarea');
+  const http = defer();
+  held.set('command:' + a.conversationId, http);
+  type(input, 'unconfirmed input');
+  (isDialog ? modal.querySelector('.runtime-controls .primary') :
+    [...host.querySelectorAll('button')].find(button => button.textContent === '发送')).click();
+  await tick();
+  assert.equal(calls.filter(call => call.command?.type === 'prompt').length, 1);
+  type(input, 'newer draft');
+  snapshot.items[0] = { ...snapshot.items[0], lifecycle: 'dormant', owner: null, error: 'runtime_unavailable', revision: 2 };
+  assert.ok(seedRuntimeSnapshot(snapshot));
+  http.resolve({ ok: true });
+  await tick();
+  const after = runtimeStore.get(a.conversationId);
+  assert.equal(after.owner, null);
+  assert.equal(after.draft, 'newer draft');
+  assert.equal(interruptedRuns(runtimeStore.get(b.conversationId), a.backendInstance), null);
+  assert.deepEqual(interruptedRuns(after, a.backendInstance)?.texts, ['unconfirmed input']);
+});
+
+for (const surface of ['central', 'dialog']) test(surface + ' warns when a review copy cannot be persisted and keeps the new edit', async t => {
+  const { a, w, host, view, modal, open, type, tick, calls, runtimeStore } =
+    await sessionSurfaces(t, 'quota-' + surface, { kind: 'worktree', receipt: null });
+  const { observeRuntimeFrame } = await import('../public/runtime-state.js');
+  view.show(a.conversationId);
+  const dialog = surface === 'dialog';
+  if (dialog) await open(a);
+  const field = dialog ? modal.querySelector('.runtime-body textarea') : host.querySelector('.rtc-composer textarea');
+  const set = w.Storage.prototype.setItem;
+  try {
+    w.Storage.prototype.setItem = function(key, value) {
+      if (key.endsWith(':unsettled')) throw new w.DOMException('full', 'QuotaExceededError');
+      return set.call(this, key, value);
+    };
+    type(field, 'original');
+    (dialog ? modal.querySelector('.runtime-controls .primary') : host.querySelector('.rtc-send')).click();
+    await tick();
+    type(field, 'new input');
+    const prompts = calls.filter(body => body.command?.type === 'prompt');
+    assert.equal(prompts.length, 1);
+    assert.ok(observeRuntimeFrame(frame(a, runtimeStore.get(a.conversationId).cursor + 1, {
+      type: 'response', command: 'prompt', id: prompts[0].command.id, success: false,
+    })));
+    await tick();
+    const warning = dialog ? modal.querySelector('.wt-notice') : host.querySelector('.rtc-notice');
+    assert.match(warning.textContent, /暂存失败|未能保存发送原文/);
+    assert.equal(field.value, 'new input');
+    assert.equal(runtimeStore.get(a.conversationId).draft, 'new input');
+  } finally { w.Storage.prototype.setItem = set; }
+});
+
+test('isolated session dialog keeps the exact draft after dispatch followed by native rejection', async t => {
+  const { a, view, modal, open, type, tick, calls, runtimeStore } = await sessionSurfaces(t, 'reject', { receipt: 'reject' });
+  view.show(a.conversationId);
+  await open(a);
+  const field = modal.querySelector('.runtime-body textarea');
+  type(field, 'keep on rejection');
+  const send = modal.querySelector('.runtime-controls .primary');
+  send.click();
+  await tick();
+  assert.equal(calls.filter(body => body.command?.type === 'prompt').length, 1);
+  assert.equal(runtimeStore.get(a.conversationId).draft, 'keep on rejection');
+  assert.equal(field.value, 'keep on rejection');
+  assert.equal(send.disabled, false);
 });
 
 test('central and modal share one text revision through pending persistence, navigation and a late ACK', async t => {

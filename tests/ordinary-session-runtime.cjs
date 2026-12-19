@@ -488,6 +488,54 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     assert.equal(items.some(item=>item.conversationId===legacy.conversationId),true);
     assert.equal(items.every(item=>item.provisional===false),true);
    });
+   for (const boundary of ['admission','profile','factory','start','resume','open']) {
+    await check('draft index revoked during '+boundary+' fails closed and releases its lease',async()=>{
+     const dataDir=path.join(world,'cut-'+boundary), file=path.join(dataDir,'project-drafts.json');
+     let created=0,started=0,disposed=0,revoked=false;
+     const cut=async phase=>{
+      await tick();
+      if(phase===boundary&&!revoked){
+       revoked=true;
+       if(phase==='factory')fs.writeFileSync(file,'{broken');else fs.unlinkSync(file);
+      }
+     };
+     const registry=createRuntimeRegistry({...draftOptions,dataDir,
+      sharedAdmission:async()=>{await cut('admission');return ()=>true;},
+      resolveExecutionProfile:async()=>{await cut('profile');return null;},
+      factory:async(context,emit)=>{
+       created++;await cut('factory');
+       let closed=false;
+       return {async start(){started++;await cut('start');emit({type:'bridge_status',state:'ready',bridgeRun:1});},
+        getState:()=>({state:'ready'}),request:async()=>({sessionId:'cut-'+boundary}),
+        sessionLocator:async()=>null,dispose:async()=>{closed=true;disposed++;},cleanupConfirmed:()=>closed};
+      }});
+     try{
+      const requestId=require('node:crypto').randomUUID();
+      const {conversationId:id}=await registry.openProjectSession({workspace,requestId,readOnly:true,freshDraft:true});
+      const original=fs.readFileSync(file),manifest=fs.readFileSync(path.join(dataDir,'conversations.json'));
+      const reuse=['resume','open'].includes(boundary);
+      if(reuse){await registry.resume(id);await tick();await tick();await cut(boundary);}
+      const result=boundary==='open'?registry.openProjectSession({workspace,requestId}):registry.resume(id);
+      await assert.rejects(result,error=>error.code==='draft_unavailable');
+      for(let i=0;i<10&&registry.liveCount();i++)await tick();
+      assert.ok(revoked);
+      assert.equal(created,['admission','profile'].includes(boundary)?0:1);
+      assert.equal(started,reuse||boundary==='start'?1:0);
+      assert.equal(disposed,created);
+      assert.equal(registry.liveCount(),0);
+      assert.equal(registry.inUse(workspace.root),false);
+      assert.equal(registry.getOwner(id),null);
+      if(boundary==='factory')assert.equal(fs.readFileSync(file,'utf8'),'{broken');
+      else assert.equal(fs.existsSync(file),false);
+      assert.deepEqual(fs.readFileSync(path.join(dataDir,'conversations.json')),manifest);
+      const history=await registry.openProjectSession({workspace,sessionId:'unrelated-'+boundary});
+      assert.ok(history.owner);
+      await registry.close(history.owner);
+      fs.writeFileSync(file,original);
+      assert.ok((await registry.resume(id)).owner,'restoring the proof permits an explicit retry');
+     }finally{await registry.dispose();}
+    });
+   }
    await check('separately opened draft identities survive restart without starting Pi',async()=>{
     const makeArgs=()=>({workspace,requestId:require('node:crypto').randomUUID(),readOnly:true,freshDraft:true});
     const before=draftChildren.length, first=makeArgs(), second=makeArgs();
@@ -502,6 +550,52 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     const {version,items}=JSON.parse(fs.readFileSync(metadata,'utf8'));
     fs.writeFileSync(metadata,JSON.stringify({version,items})); // An older release writes only these fields.
     await drafts.dispose();drafts=createRuntimeRegistry(draftOptions);
+    const indexFile=path.join(draftData,'project-drafts.json');
+    const original=fs.readFileSync(indexFile);
+    const originalManifest=fs.readFileSync(metadata);
+    for(const target of [indexFile, metadata]){
+      const rename=fs.renameSync;
+      fs.renameSync=(from,to)=>{
+        if(to===target)throw Object.assign(new Error('injected replacement failure'),{code:'EACCES'});
+        return rename(from,to);
+      };
+      const attempted=makeArgs();
+      try {
+        await assert.rejects(()=>drafts.openProjectSession(attempted),error=>error.code==='metadata_write_failed');
+      } finally { fs.renameSync=rename; }
+      assert.deepEqual(fs.readFileSync(metadata),originalManifest);
+      const index=JSON.parse(fs.readFileSync(indexFile,'utf8'));
+      assert.equal(index.drafts.some(([,request])=>request===attempted.requestId),target===metadata);
+      // Restart from the exact cut after publishing only the index. The
+      // orphan must be inert. Neither the old manifest nor its peers change.
+      await drafts.dispose();drafts=createRuntimeRegistry(draftOptions);
+      assert.deepEqual(drafts.snapshot().items.filter(row=>row.independentDraft).map(row=>row.conversationId).sort(),
+        [a.conversationId,b.conversationId].sort());
+    }
+    const { createUploadConversationGuard } = await import('../server/uploads.js');
+    const uploadScope=JSON.stringify({conversationId:a.conversationId, workspaceId:workspace.workspaceId, workspaceEpoch:workspace.workspaceEpoch});
+    const uploadGuard=()=>createUploadConversationGuard({registry:drafts,withWorkspace:(_identity,fn)=>fn()})(uploadScope);
+    assert.ok(await uploadGuard());
+    for(const damaged of [null,'{broken',JSON.stringify({version:1,drafts:[]})]){
+      await drafts.dispose();
+      if(damaged===null)fs.unlinkSync(indexFile);else fs.writeFileSync(indexFile,damaged);
+      drafts=createRuntimeRegistry(draftOptions);
+      const rows=drafts.snapshot().items;
+      assert.ok(rows.some(item=>item.conversationId===legacy.conversationId),'history must survive index failure');
+      assert.equal(rows.find(item=>item.conversationId===a.conversationId)?.draftUnavailable,true);
+      assert.equal(await uploadGuard(),false,'unverified draft must not authorize a new attachment');
+      assert.ok(drafts.workspaceIdentityOf(legacy.conversationId));
+      await assert.rejects(()=>drafts.resume(a.conversationId),error=>error.code==='draft_unavailable');
+      await assert.rejects(()=>drafts.discardDraft(a.conversationId),error=>error.code==='draft_unavailable');
+      await assert.rejects(()=>drafts.openProjectSession(makeArgs()),error=>error.code==='draft_unavailable');
+      assert.equal(fs.existsSync(indexFile)?fs.readFileSync(indexFile,'utf8'):null,damaged);
+      await drafts.dispose();fs.writeFileSync(indexFile,original);drafts=createRuntimeRegistry(draftOptions);
+    }
+    assert.ok(await uploadGuard());
+    fs.unlinkSync(indexFile);
+    try {
+      assert.equal(await uploadGuard(),false,'loss of index after boot revokes draft authority');
+    } finally { fs.writeFileSync(indexFile,original); }
     const loaded=drafts.snapshot().items.filter(item=>item.independentDraft);
     assert.deepEqual(loaded.map(item=>item.conversationId).sort(),[a.conversationId,b.conversationId].sort());
     assert.ok(loaded.every(item=>item.owner===null&&item.projectDraft&&item.provisional));

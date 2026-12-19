@@ -170,6 +170,36 @@ async function controllerEdgeCases(flow, sdk, meta, descriptor) {
       check('OAuth without a worker acknowledgement does not release its isolation record', () => { assert.equal(calls, 1); assert.deepEqual(releases, [false]); });
     } finally { fx.controller.dispose(); }
   }
+  for (const releaseFails of [false, true]) {
+    let resume, signal;
+    const fx = make(async (_provider, _type, callbacks) => { signal = callbacks.signal; }, undefined, {
+      timeoutMs: 25,
+      acquireMutation: () => async () => {
+        await new Promise(resolve => { resume = resolve; });
+        if (releaseFails) throw Error('fixture journal unavailable');
+      },
+    });
+    try {
+      await fx.controller.start('openai', 'oauth');
+      await until(() => !!resume);
+      // The SDK has returned. Keep journal cleanup pending past the login deadline.
+      await new Promise(resolve => setTimeout(resolve, 60));
+      check('journal cleanup retains exclusive ownership without expiring the completed login', () => {
+        assert.equal(fx.controller.inFlight(), true);
+        assert.notEqual(fx.controller.snapshot().flow.state, 'success');
+        assert.equal(signal.aborted, false);
+      });
+      assert.equal((await fx.controller.start('openai', 'oauth')).code, 'busy');
+      resume();
+      await until(() => !fx.controller.inFlight());
+      check('final OAuth result respects journal cleanup and fresh readback, releaseFails=' + releaseFails, () => {
+        const current = fx.controller.snapshot();
+        assert.equal(current.flow.state, releaseFails ? 'failed' : 'success');
+        assert.equal(current.flow.errorCode, releaseFails ? 'unconfirmed' : null);
+        assert.ok(fx.reads() >= 2);
+      });
+    } finally { resume?.(); fx.controller.dispose(); }
+  }
   {
     let maintenance = true; let nativeCalls = 0;
     const fx = make(async () => { nativeCalls++; }, async () => { nativeCalls++; }, { startBlocked: () => maintenance, busyReason: () => 'chat task' });

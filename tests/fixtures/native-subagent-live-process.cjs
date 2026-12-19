@@ -17,7 +17,7 @@ function windowsSnapshot({ exec = execFileSync } = {}) {
   const script = String.raw`
 $rows = @(Get-CimInstance Win32_Process -ErrorAction Stop)
 $live = @{}
-Get-Process -ErrorAction Stop | ForEach-Object { $live[[int]$_.Id] = $true }
+Get-Process -ErrorAction Stop | ForEach-Object { $live[[int]$_.Id] = $_ }
 $rows | ForEach-Object {
   [pscustomobject]@{
     pid = $_.ProcessId
@@ -26,6 +26,10 @@ $rows | ForEach-Object {
     name = $_.Name
     command = $_.CommandLine
     exited = -not $live.ContainsKey([int]$_.ProcessId)
+    drained = ($_.HandleCount -eq 0)
+    exitSignaled = $(if ($_.Name -eq 'Pi GUI.exe' -and -not $_.CommandLine -and $_.HandleCount -eq 0) {
+      try { $live[[int]$_.ProcessId].HasExited -eq $true } catch { $false }
+    } else { $false })
   }
 } | ConvertTo-Json -Compress`;
   let value;
@@ -34,9 +38,17 @@ $rows | ForEach-Object {
   const rows = Array.isArray(value) ? value : value ? [value] : [];
   if (!rows.length || rows.some(row => !Number.isSafeInteger(row?.pid)) || new Set(rows.map(p => p.pid)).size !== rows.length) fail('process_snapshot_unknown');
   return rows.map(p => ({ pid: p.pid, parent: p.parent, birth: p.birth, exited: p.exited === true,
-    kind: /^(?:node|cmd|bash|conhost|OpenConsole|powershell|git|chrome|electron)\.exe$/i.test(p.name) ? p.name.toLowerCase() : 'other',
+    drained: p.drained === true, exitSignaled: p.exitSignaled === true,
+    kind: /^(?:node|cmd|bash|conhost|OpenConsole|powershell|git|chrome|electron|Pi GUI)\.exe$/i.test(p.name) ? p.name.toLowerCase() : 'other',
     command: typeof p.command === 'string' ? p.command : '', commandKnown: typeof p.command === 'string' && Boolean(p.command.trim()),
     commandSha256: sha(typeof p.command === 'string' ? p.command : '') }));
+}
+// Exited Electron helpers can linger in both CIM and Get-Process with
+// their command line already released. Require the OS exit signal AND
+// a drained handle table. Keep the original parent link for descendants.
+function desktopSnapshot({ snapshot = windowsSnapshot } = {}) {
+  return snapshot().map(p => p.kind === 'pi gui.exe' && hasBirth(p) && p.commandKnown === false
+    && p.drained === true && p.exitSignaled === true ? { ...p, exited: true } : p);
 }
 function descendants(all, root) {
   if (!known(root) || !all.some(p => same(p, root))) fail('process_identity_unknown');
@@ -149,4 +161,4 @@ function workloadIdentity(all, family, marker, label, mode) {
   if (!/\bnode(?:\.exe)?\s/i.test(command) || !command.endsWith('workload.cjs ' + label + ' ' + mode + ' 1')) fail('workload_identity_unknown');
   return p;
 }
-module.exports = { known, same, identityKey, windowsSnapshot, descendants, exitVerdict, createTracker, waitForVerdict, waitForExit, stopObserved, workloadIdentity };
+module.exports = { known, same, identityKey, windowsSnapshot, desktopSnapshot, descendants, exitVerdict, createTracker, waitForVerdict, waitForExit, stopObserved, workloadIdentity };

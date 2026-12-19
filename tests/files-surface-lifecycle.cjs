@@ -659,6 +659,27 @@ test('window return rechecks the visible tree and expanded folders under the sam
   } finally { f.dispose(); }
 });
 
+test('a burst after the listing started gets one trailing read, even after a transient failure', async () => {
+  const workspace = { id: 'burst', generation: '8' }, pending = deferred();
+  let calls = 0;
+  const f = await fixture({ transport: { async list() {
+    if (++calls === 2) return pending.promise;
+    return { ok: true, workspace, entries: [{ path: calls > 2 ? 'last.txt' : 'first.txt', type: 'file' }] };
+  } } });
+  try {
+    await f.open();
+    const change = () => window.dispatchEvent(new window.Event('focus'));
+    change(); await tick();
+    assert.equal(calls, 2);
+    for (let n = 0; n < 20; n++) change();
+    await tick(); assert.equal(calls, 2, 'no parallel reads');
+    pending.resolve({ ok: false }); await tick(); await tick();
+    assert.equal(calls, 3);
+    assert.ok(f.host.querySelector('[data-file-path="last.txt"]'));
+    assert.equal(f.calls.preview[0].disposed, false);
+  } finally { f.dispose(); }
+});
+
 test('an external file change is picked up while Files remains visible', async () => {
   const workspace = { id: 'external-change', generation: '3' };
   let external = false, checks = 0;

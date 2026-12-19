@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 
 export function runWindowsStorageScript(script, input, { timeoutMs = 20_000, maxBuffer = 1024 * 1024 } = {}) {
   const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -11,6 +12,55 @@ export function runWindowsStorageScript(script, input, { timeoutMs = 20_000, max
     child.stdin.on('error', () => {});
     child.stdin.end(JSON.stringify(input));
   });
+}
+
+// Process startup/shutdown itself can touch TEMP. For a busy ancestor,
+// bracket a *live* descriptor read with Node's full filesystem witnesses.
+// Only a clock-only miss can request another sample. A descriptor mismatch,
+// a failed check or a missing response terminates the proof immediately.
+const READ_ANCESTORS = String.raw`
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+$paths = [Console]::In.ReadLine() | ConvertFrom-Json
+$hash = [Security.Cryptography.SHA256]::Create()
+$sections = [Security.AccessControl.AccessControlSections]'Owner,Access'
+[Console]::WriteLine('ready')
+while ([Console]::In.ReadLine() -ceq 'read') {
+  $descriptors = foreach ($path in $paths) {
+    $dir = [IO.DirectoryInfo]::new($path)
+    if (-not $dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { exit 1 }
+    $dir.GetAccessControl().GetSecurityDescriptorSddlForm($sections)
+  }
+  [Console]::WriteLine([Convert]::ToBase64String($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes(($descriptors -join '|')))))
+}
+`;
+
+export async function confirmWindowsAncestors(paths, digest, witness) {
+  const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const child = spawn(shell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', READ_ANCESTORS],
+    { windowsHide: true, timeout: 10000, stdio: ['pipe', 'pipe', 'ignore'] });
+  const lines = createInterface({ input: child.stdout });
+  child.on('error', () => lines.close());
+  child.stdin.on('error', () => lines.close());
+  try {
+    child.stdin.write(JSON.stringify(paths) + '\n');
+    let before, samples = 0;
+    for await (const line of lines) {
+      if (!samples) {
+        if (line !== 'ready') return false;
+      } else {
+        if (line !== digest) return false;
+        const after = witness();
+        if (after && after === before) return after;
+      }
+      if (++samples > 16 || !(before = witness())) return false;
+      child.stdin.write('read\n');
+    }
+    return false;
+  } finally {
+    lines.close();
+    child.stdin.end();
+  }
 }
 
 // Both the ordinary qualifier and the confirmed repair use this conservative

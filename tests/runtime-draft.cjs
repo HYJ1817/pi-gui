@@ -176,10 +176,52 @@ const { JSDOM } = require('jsdom');
   const peer = { ...old, item: { ...old.item, workspace: { ...old.item.workspace, workspaceEpoch: 'other' } }, owner: null };
   const dormant = { item: old.item, owner: null };
   const next = { ...old, owner: { ...validOwner, backendInstance: 'backend-2' } };
+  {
+    const { writeRuntimeText, watchSubmittedPrompt } = await import('../public/runtime-draft.js');
+    const lease = { current: () => true, promptId: runtimePromptId() };
+    const prior = runtimePromptId(), original = 'a'.repeat(70000);
+    assert.ok(markPendingRun(old, 'b'.repeat(70000), prior));
+    const record = { ...old, draft: original, draftRevision: 0 };
+    let warnings = 0;
+    const finish = watchSubmittedPrompt(record, original, lease, () => warnings++);
+    writeRuntimeText(record, 'newer');
+    assert.equal(warnings, 1, 'warn before reload when the cumulative review limit prevents saving');
+    writeRuntimeText(record, 'newer still');
+    assert.equal(warnings, 1);
+    assert.deepEqual(interruptedRuns(dormant, 'backend-2').texts.map(t => t.length), [70000]);
+    settlePendingRun(old, prior);
+    assert.equal(finish('rejected'), true);
+    assert.deepEqual(interruptedRuns(dormant, 'backend-2').texts, [original]);
+    settlePendingRun(old, lease.promptId);
+    for (const fault of ['getItem', 'setItem']) {
+      assert.ok(markPendingRun(old, 'retained copy', prior));
+      const method = dom.window.Storage.prototype[fault];
+      const copy = watchSubmittedPrompt(record, record.draft, lease, () => warnings++);
+      warnings = 0;
+      let result;
+      try {
+        dom.window.Storage.prototype[fault] = function(key, ...args) {
+          if (key.endsWith(':unsettled')) throw new dom.window.DOMException('storage unavailable', 'SecurityError');
+          return method.call(this, key, ...args);
+        };
+        writeRuntimeText(record, 'later ' + fault);
+        result = copy('rejected');
+      } finally { dom.window.Storage.prototype[fault] = method; }
+      assert.deepEqual(interruptedRuns(dormant, 'backend-2').texts, ['retained copy'], fault);
+      assert.equal(warnings, 1);
+      assert.equal(result, false);
+      settlePendingRun(old, prior);
+    }
+  }
   ok('D4-1: save an unflushed prompt and queued text separately from the active draft',
     markPendingRun(old, 'first input') && markPendingRun(old, 'queued one') && markPendingRun(old, 'queued two'));
   ok('D4-1: same backend and different workspaces never see a recovery card',
     !interruptedRuns(old, 'backend-1') && !interruptedRuns(peer, 'backend-2'));
+  for (const stopped of [dormant, { ...old, item: { ...old.item, lifecycle: 'error' } },
+    { ...old, owner: { ...old.owner, runtimeGeneration: 'next' } },
+    { ...old, owner: { ...old.owner, runtimeId: 'replacement' } }]) {
+    assert.deepEqual(interruptedRuns(stopped, 'backend-1')?.texts, ['first input', 'queued one', 'queued two']);
+  }
   const recovered = interruptedRuns(dormant, 'backend-2');
   assert.deepEqual(recovered.texts, ['first input', 'queued one', 'queued two']);
   ok('D4-1: an expired backend only offers text; no new composer draft or executable receipt',
@@ -187,7 +229,20 @@ const { JSDOM } = require('jsdom');
   markPendingRun(next, 'other run');
   settlePendingRun(next);
   assert.deepEqual(interruptedRuns(dormant, 'backend-3')?.texts, recovered.texts);
-  dismissInterruptedRuns(recovered);
+  const added = runtimePromptId();
+  assert.ok(markPendingRun(next, 'new-after-review', added));
+  const get = dom.window.Storage.prototype.getItem;
+  try {
+    dom.window.Storage.prototype.getItem = function(key) {
+      if (key === recovered.key) throw new dom.window.DOMException('unavailable', 'SecurityError');
+      return get.call(this, key);
+    };
+    assert.equal(dismissInterruptedRuns(recovered), false);
+  } finally { dom.window.Storage.prototype.getItem = get; }
+  assert.deepEqual(interruptedRuns(dormant, 'backend-2').texts, [...recovered.texts, 'new-after-review']);
+  assert.ok(dismissInterruptedRuns(recovered));
+  assert.deepEqual(interruptedRuns(dormant, 'backend-2').texts, ['new-after-review']);
+  settlePendingRun(next, added);
   ok('D4-1: an explicit dismissal clears only the exact pending run', !interruptedRuns(dormant, 'backend-2'));
   markPendingRun(old);
   ok('D4-1: a pending approval leaves a notice but no approval payload', interruptedRuns(dormant, 'backend-2')?.texts.length === 0);

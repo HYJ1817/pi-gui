@@ -33,6 +33,14 @@ function submissionChanged(id) {
 export function runtimeSubmissionPending(id) {
   return submissions.get(id)?.current() === true;
 }
+// A short generation may settle while either composer still awaits HTTP.
+// Never resurrect that run when the late transport acknowledgement arrives.
+export function settleRuntimeSubmission(id, requestId, interrupted) {
+  const lease = submissions.get(id);
+  if (!requestId || lease?.promptId !== requestId || !lease.current()) return;
+  lease.settled = !interrupted;
+  lease.interrupted = Boolean(interrupted);
+}
 // The reusable project draft and its first-send journal share a workspace
 // key. A new draft must wait for that submission to finish handing it off.
 export function projectDraftSubmission(projectPath) {
@@ -102,6 +110,7 @@ export function setRuntimeTransport({ online, recovering } = {}) {
   runtimeTransport.online = nextOnline;
   runtimeTransport.recovering = nextRecovering;
   runtimeTransport.epoch++;
+  for (const lease of submissions.values()) lease.receipt?.cancel();
   broadcast({ type: 'runtime_transport', online: nextOnline, recovering: nextRecovering, epoch: runtimeTransport.epoch });
   return true;
 }
@@ -135,6 +144,7 @@ export function seedRuntimeSnapshot(snapshot) {
   // the old submission, clear its journal, or treat its request as rejected.
   const epoch = runtimeStore.backendEpoch();
   for (const lease of submissions.values()) {
+    if (!lease.current()) lease.receipt?.cancel();
     if (lease.backendEpoch !== epoch) lease.wakeDraftWaiters();
   }
   try {
@@ -164,6 +174,15 @@ export function observeRuntimeFrame(frame) {
   } catch { /* Legacy rendering remains available without the execution hint. */ }
   if (!runtimeStore.apply(frame, { fallbackInputSequence })) return false;
   const next = runtimeStore.get(id);
+  // Both composers share the lease. Closing a dialog cannot turn dispatch
+  // into acceptance, nor should it lose a subsequent live response.
+  const lease = submissions.get(id);
+  if (lease?.receipt) {
+    if (!lease.current()) lease.receipt.cancel();
+    else if (frame.type === 'runtime_event' && !frame._replay && ownerIdentity(frame.owner) === ownerIdentity(next.owner)) {
+      lease.receipt.observe(frame.event);
+    }
+  }
   try {
     if (frame.type === 'runtime_state') seedRuntimeExecution(next?.item);
     else if (frame.type === 'runtime_closed') retireRuntimeExecution(frame.owner);

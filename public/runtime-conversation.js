@@ -53,7 +53,7 @@ import { attachmentFileType, attachmentSendBlocked } from './attachment-types.js
 import { prepareAttachmentPreview } from './attachment-preview.js';
 import { renderAttachmentTray } from './attachment-view.js';
 import { runtimeStore as store, getRuntimeTransport, onRuntimeChange, respondToRuntimeApproval, refreshRuntimeViews, seedRuntimeSnapshot,
-  beginRuntimeSubmission, runtimeSubmissionPending, onRuntimeSubmissionChange } from './runtime-state.js';
+  beginRuntimeSubmission, runtimeSubmissionPending, onRuntimeSubmissionChange, settleRuntimeSubmission } from './runtime-state.js';
 import { launchRuntimeSession, runtimeActionNotice, runRuntimeLifecycleAction, runtimeLifecyclePending,
   compactionStopPending, runtimeCompactionStatus, stopRuntimeCompaction } from './runtime-resources.js';
 import { createRuntimePromptSuggestion } from './runtime-prompt-suggestion.js';
@@ -112,10 +112,11 @@ import {
   clearRuntimeDraft,
   createRuntimeDraftCoordinator, textDraftKey, onRuntimeTextChange, editRuntimeText, writeRuntimeText,
   captureRuntimeTextDraft, textDraftPromoted,
-  runtimePromptId, markPendingRun, settlePendingRun, interruptedRuns, dismissInterruptedRuns,
+  runtimePromptId, watchSubmittedPrompt, markPendingRun, settlePendingRun, interruptPendingRun, interruptedRuns, dismissInterruptedRuns,
   DRAFT_MAX_CHARS,
 } from './runtime-draft.js';
 import { isMemoryOnlyDraft } from './draft.js';
+import { createTurnReceipt } from './turn-receipt.js';
 import { hasRuntimeStartupGap, isRuntimeCompacting, runtimeCompactionId } from './runtime-store.js';
 import {
   saveAttachmentDraft,
@@ -592,11 +593,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const run = reviewRun(record);
     const sending = views.get(record.item.conversationId)?.submission;
     if (event.type === 'execution_submission' && event.command === 'prompt') {
-      reviewRuns.set(record, { owner: record.owner, id: event.id, started: false });
+      // Only a server-admitted retry links a failed request to its successor.
+      // Keep the old recovery copy until that exact chain succeeds.
+      const previous = event.fallbackOf && event.fallbackOf === run?.id
+        ? [...(run.previous || []), run.id] : [];
+      reviewRuns.set(record, { owner: record.owner, id: event.id, started: false, previous });
     } else if (event.type === 'agent_start' && event.generationRequestId) {
       const id = event.generationRequestId;
       if (run?.id && !run.started && run.id !== id) return;
-      reviewRuns.set(record, { owner: record.owner, id, started: true });
+      reviewRuns.set(record, { owner: record.owner, id, started: true, previous: run?.id === id ? run.previous : [] });
       markPendingRun(record, '', id);
     } else if (event.type === 'extension_ui_request' && typeof event.id === 'string' && event.id
       && ['select', 'confirm', 'input', 'editor'].includes(event.method)) {
@@ -610,14 +615,19 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       // start cannot prove an anonymous terminal; keep its read-only copy.
       const id = terminalPromptId(event);
       if (!id) return;
-      settlePendingRun(record, id);
-      // A terminal boundary retires the ordinary prompt copy as before. An
-      // approval can have side effects, so retire its separate uncertainty only
-      // on a positively identified, successful terminal for that same turn.
-      if (event.generationResult?.requestId === id && event.generationResult.outcome === 'success'
-        && event.aborted !== true) settlePendingRun(record, id, { approval: true });
-      if (run?.id === id) reviewRuns.delete(record);
-      if (sending?.current() && sending.promptId === id) sending.settled = true;
+      const abnormal = event.aborted === true || event.generationResult && event.generationResult.outcome !== 'success';
+      if (abnormal) interruptPendingRun(record, id);
+      else {
+        settlePendingRun(record, id);
+        if (event.generationResult?.requestId === id) {
+          settlePendingRun(record, id, { approval: true });
+          if (run?.id === id) for (const previous of run.previous || []) settlePendingRun(record, previous);
+        }
+      }
+      const retryable = abnormal && !event.aborted && event.generationResult?.hasVisibleOutput === false
+        && safeFallbackFailure(event.generationResult.failure).retryable;
+      if (run?.id === id && !retryable) reviewRuns.delete(record);
+      settleRuntimeSubmission(record.item.conversationId, id, abnormal);
     }
   }
   let promptSuggestion = null;
@@ -634,7 +644,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (spokenRun && !spokenRunCurrent(spokenRun)) resetSpokenRun();
     if (!channel && frame?.type === 'runtime_event') {
       const source = store.get(frame.owner?.conversationId);
-      if (source?.item.kind === 'project' && same(frame.owner, source.owner) && same(source.owner, frame.owner)) {
+      if (['project', 'worktree'].includes(source?.item.kind) && same(frame.owner, source.owner) && same(source.owner, frame.owner)) {
         trackReviewRun(source, frame.event);
       }
       const delta = frame.event?.type === 'message_update' && frame.event.assistantMessageEvent;
@@ -703,7 +713,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
   });
   const offSubmission = onRuntimeSubmissionChange(target => {
-    if (alive && active && !channel && target === id) draw();
+    if (alive && active && !channel && target === id) {
+      if (runtimeSubmissionPending(target)) flushCurrentDraft(target);
+      draw();
+    }
   });
   const unsubscribeLanguage = onUiLanguageChange(() => {
     if (!alive) return;
@@ -1010,9 +1023,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       draftCoordinator.cancelFor(key, r);
       return;
     }
-    const text = r.draft || '';
-    const res = draftCoordinator.flush();
-    if (!res && key) saveRuntimeDraft(key, text);
+    // Navigation is not an edit. A different window may have written this
+    // key after the last local keystroke (including during a send).
+    draftCoordinator.flush();
   }
 
   function maybeRestoreDraft(targetId) {
@@ -1147,7 +1160,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const imageBlocked = target => models?.get(target)?.capability?.capabilities?.imageInput === false;
   const uploadScope = target => {
     const item = store.get(target)?.item;
-    if (!resumeWorkspace(item)) return null;
+    if (item?.draftUnavailable || !resumeWorkspace(item)) return null;
     return { conversationId: target, workspaceId: item.workspace.workspaceId, workspaceEpoch: item.workspace.workspaceEpoch };
   };
   let attachmentPageActive = true, attachmentPageEpoch = 0;
@@ -1685,7 +1698,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!transport.online || transport.recovering) return null;
     const record = store.get(target);
     if (!record || record.owner || record.item.lifecycle !== 'dormant' || record.item.error === 'cleanup_pending'
-      || (record.item.provisional === true && !(force && runnerRecoveryRequired(record)))) return null;
+      || record.item.draftUnavailable || (record.item.provisional === true && !(force && runnerRecoveryRequired(record)))) return null;
     const workspace = resumeWorkspace(record.item);
     if (!workspace) return null;
     const view = viewOf(target);
@@ -1810,6 +1823,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   }
 
   function finishSubmission(view, lease) {
+    lease.receipt?.cancel();
     if (view.submission !== lease) return false;
     if (spokenRun?.lease === lease) {
       if (!spokenRun.requestId) resetSpokenRun();
@@ -1849,7 +1863,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const scope = view.uploadScope, backendEpoch = store.backendEpoch();
     const controller = new AbortController();
     view.submitController = controller;
-    let armedId, modelIntent, suggestionReceipt = false;
+    let armedId, modelIntent, finishReview, suggestionReceipt = false, accepted = false;
     const ownsBackend = () => alive && !controller.signal.aborted && store.backendEpoch() === backendEpoch && lease.current();
     const attached = () => !controller.signal.aborted && view.attachments.length === attachments.length
       && (!attachments.length || ownsUpload(target, scope)
@@ -1998,7 +2012,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       view.dispatching = true; view.attachmentRevision++;
       if (active && id === target) draw();
       if (!currentOwner() || !attached()) return;
-      if (!steer && (currentRecord.item.kind === 'project' || !command.message.trimStart().startsWith('/'))) {
+      if (!steer) {
         // One ID for startup, review and settlement. Preserve the fallback's
         // ID if armed; runtimePromptId also works on non-secure LAN origins.
         if (!command.id) command = { ...command, id: runtimePromptId() };
@@ -2011,24 +2025,60 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (spokenRun?.lease === lease && lease.promptId) {
         Object.assign(spokenRun, { requestId: lease.promptId, originalRequestId: lease.promptId, owner, branch: currentRecord.branchEpoch });
       }
+      // Cursor-bound steers already wait for Pi in the registry. Local
+      // capture is handled synchronously by the adapter, outside Pi.
+      if (!steer && command.message.trim() !== '/gui-capture disable') {
+        lease.receipt = createTurnReceipt(command, ownsBackend);
+        finishReview = watchSubmittedPrompt(currentRecord, draft, lease, () => {
+          toast(uiText('未能保存发送原文，刷新前请核对会话。', 'Could not save the original input. Check the session before refreshing.'), 'warn', { important: true });
+        });
+      }
+      // The fallback coordinator has its own submission deadline and must
+      // retain cancellation authority over the entire attempt.
+      const signal = fallback?.signal?.(target, armedId) ?? AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
       const result = await runtimeSessionAction({ action: 'command', owner, command, ...(steer ? { cursor: steerCursor } : {}) },
-        { signal: fallback?.signal?.(target, armedId) });
+        { signal });
       // A receipt from a retired writer cannot consume the durable draft or attachments.
       const latestOwner = store.get(target)?.owner;
       if (!ownsBackend() || !same(owner, latestOwner) || !same(latestOwner, owner)) return;
-      fallback?.submissionResult?.(target, armedId, result?.ok === true);
-      armedId = undefined;
+      let disposition = result.ok && lease.receipt ? await lease.receipt.result : null;
+      if (!ownsBackend()) return;
+      if (armedId) {
+        const watchRetry = retry => {
+          if (!ownsBackend() || getRuntimeTransport().epoch !== transportAtStart.epoch) return null;
+          lease.promptId = retry.id;
+          lease.settled = lease.interrupted = false;
+          lease.receipt = createTurnReceipt(retry, ownsBackend);
+          return lease.receipt;
+        };
+        const following = fallback.submissionResult?.(target, armedId, result.ok && disposition !== 'unknown',
+          disposition === 'rejected' ? watchRetry : undefined);
+        armedId = undefined;
+        if (following) disposition = await following;
+        if (!ownsBackend()) return;
+      }
+      if (disposition === 'unknown' || disposition === 'rejected' || !result.ok && result.network) {
+        if (firstProjectSend && disposition === 'rejected') {
+          const nativeKey = runtimeDraftKey(submittedLocator);
+          if (currentRecord.draft === draft && nativeKey && !restoreRuntimeDraft(nativeKey)) saveRuntimeDraft(nativeKey, draft);
+          finishProjectDraftSend(currentRecord.item, target);
+        }
+        view.notice = '发送未获确认，草稿已保留。';
+        return;
+      }
       if (result.ok) {
+        accepted = true;
         if (steer && alive && active && id === target) {
           toast(uiText(
             '追加指令已排队；停止或 Esc 会清空全部排队消息。',
             'Follow-up queued. Stop or Esc clears all queued messages.',
           ), 'info', { important: true });
         }
-        if (!lease.settled && currentRecord.item.kind === 'project' && (steer || !currentRecord.item.hasHistory)
-          && !markPendingRun(currentRecord, draft, lease.promptId)) {
+        const saveSteer = steer && !lease.settled && ['project', 'worktree'].includes(currentRecord.item.kind);
+        if (finishReview?.(disposition) === false || saveSteer && !markPendingRun(currentRecord, draft, lease.promptId)) {
           view.notice = uiText('已提交，但暂存失败。请在重启前核对会话记录。', 'Submitted. Could not save a review copy. Check history before restarting.');
         }
+        if (saveSteer && lease.interrupted) interruptPendingRun(currentRecord, lease.promptId);
         const cleared = clearSubmittedDraft(target, owner, submittedLocator, draft, revision);
         suggestionReceipt = cleared && !steer && !attachments.length;
         if (firstProjectSend) {
@@ -2057,6 +2107,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     } finally {
       try { if (armedId) fallback?.submissionResult?.(target, armedId, false); } catch { /* feedback only */ }
       if (view.submission === lease && view.notice === '发送未获确认，草稿已保留。') view.unconfirmedPromptId = lease.promptId;
+      if (finishReview?.() === false && view.submission === lease) {
+        view.notice = uiText('未能保存发送原文，刷新前请核对会话。', 'Could not save the original input. Check the session before refreshing.');
+      }
+      if (steer && !accepted && ownsBackend() && view.dispatching && record.draft !== draft
+        && draft && lease.promptId && !lease.settled && ['project', 'worktree'].includes(record.item.kind)) {
+        if (markPendingRun(record, draft, lease.promptId)) interruptPendingRun(record, lease.promptId);
+      }
       const owned = finishSubmission(view, lease);
       promptSuggestion?.confirm(lease, owned && suggestionReceipt);
       if (owned && view.unsent) {
@@ -2277,7 +2334,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const messages = [
       transport.recovering ? uiText('正在重连并同步会话，执行状态未知。', 'Reconnecting and syncing sessions. Execution status is unknown.')
         : !transport.online ? uiText('与后端断开，正在重连，执行状态未知。', 'Disconnected from the backend. Reconnecting. Execution status is unknown.') : '',
-      review || record?.runtimeUncertain
+      record?.item.draftUnavailable ? uiText('草稿身份无法确认。请从同一份备份恢复会话和草稿索引后重启。', 'Draft identity is unavailable. Restore the conversation and draft indexes from the same backup, then restart.') : '',
+      review && !review.restarted
+        ? uiText('上轮执行结果待核对，输入未自动重发。', 'Check the previous run. No input was replayed.')
+        : review || record?.runtimeUncertain
         ? uiText('后端已重启，旧审批失效，输入未自动重发。外部命令可能仍在运行，请核对工作区。', 'Backend restarted. Old approvals expired; no input was replayed. External commands may still be running. Check the workspace.') : '',
       !view.pending && runtimeSubmissionPending(id)
         ? uiText('正在确认消息发送，草稿仍可编辑。', 'Confirming the send. You can keep editing the draft.') : '',
@@ -4301,7 +4361,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     /* 断线只锁定发送/停止，草稿仍可继续编辑并持久化。 */
     input.disabled = !channelCurrent();
     const selecting = navigationPending();
-    input.readOnly = selecting || awaitingDraftReview || Boolean(view.pendingSteer);
+    input.readOnly = selecting || Boolean(r?.item.draftUnavailable) || awaitingDraftReview || Boolean(view.pendingSteer);
     draftReviewButton.hidden = !awaitingDraftReview;
     draftReviewButton.disabled = view.pending;
     input.placeholder = channel ? uiText('给子代理发送消息…', 'Message the subagent…')
@@ -4327,10 +4387,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (steer) input.placeholder = uiText('向当前任务追加指令…', 'Add an instruction to the current task…');
       const compacting = isRuntimeCompacting(r);
       const submitting = runtimeSubmissionPending(id);
-      send.disabled = selecting || transportBlocked || busy || submitting || Boolean(modelBlocked) || awaitingDraftReview || Boolean(attachmentsInvalid) || compacting || (live && !restoringInFlight
+      send.disabled = selecting || Boolean(r?.item.draftUnavailable) || transportBlocked || busy || submitting || Boolean(modelBlocked) || awaitingDraftReview || Boolean(attachmentsInvalid) || compacting || (live && !restoringInFlight
         ? !r.owner.sessionId || r.item.lifecycle !== 'ready' || (r.item.activity !== 'idle' && !steer)
         : !restoringInFlight && (r?.item?.lifecycle !== 'dormant' || !resumeWorkspace(r.item) || (!curLoc && r.item.hasHistory === true)));
-      attach.disabled = selecting || busy || submitting || awaitingDraftReview || !uploadScope(id);
+      attach.disabled = selecting || Boolean(r?.item.draftUnavailable) || busy || submitting || awaitingDraftReview || !uploadScope(id);
       attach.title = blocked
         ? uiText('添加文件：当前模型不支持图片，普通文件仍可用', 'Add files. This model does not support images, but regular files are available.')
         : uiText('添加文件：图片 / PDF / Word / 文本', 'Add files: image / PDF / Word / text');

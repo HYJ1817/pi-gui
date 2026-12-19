@@ -59,7 +59,7 @@ import {
   forkFrom, cloneCurrentBranch,
   newSession,
   setNewSessionNavigator,
-  onResponse,
+  onResponse, disconnectClassicSubmission,
   onStopState,
   recoverClassicClone,
   recoverClassicExecutionHistory,
@@ -597,6 +597,7 @@ function connect() {
     setRuntimeTransport({ online: false, recovering: false });
     /* A Classic submit may be suspended while its fallback configuration is
      * read. Invalidate that intent before the read can resume and dispatch. */
+    disconnectClassicSubmission();
     cancelFallback('transport-loss');
     if (!sseWasDown) {
       runtimeFallback.cancelAll();

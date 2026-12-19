@@ -23,10 +23,12 @@ function publish(s){
 }
 function finish(s,result,{cleanup=false,notice=''}={}) {
   if(active!==s)return;
+  clearTimeout(s.receiptTimer);
   if(cleanup && owns(s))s.cleanup();
+  else s.retain?.();
   s.runtime.finish(result);active=null;publish(s);
   // Release large request/image buffers at the terminal boundary.
-  s.command=null;s.cleanup=null;
+  s.command=null;s.cleanup=null;s.retain=null;s.notifyPrompt=null;
   if(notice)toast(notice,result==='completed'?'info':'warn');
 }
 export function cancelFallback(reason='user-operation') {
@@ -37,11 +39,22 @@ export function cancelFallback(reason='user-operation') {
   }
 }
 S.cancelFallback=cancelFallback;
-export async function startFallbackRequest(command,cleanup) {
+async function dispatchAttempt(s, previous) {
+  const id = s.requestId;
+  clearTimeout(s.receiptTimer);
+  s.receiptTimer = setTimeout(() => {
+    if (owns(s) && s.requestId === id) finish(s, 'stopped', { notice: '提交未获 Pi 确认，自动备用已停止。' });
+  }, 45000);
+  const result = await sendCommand({ ...s.command, id, ...(previous ? { __fallbackOwner: previous } : {}) },
+    { signal: AbortSignal.timeout(30000) });
+  if (active === s && s.requestId === id && !result?.ok) finish(s, 'stopped');
+}
+
+export async function startFallbackRequest(command,cleanup,retain,notifyPrompt) {
   if(command.type!=='prompt' || command.message.trimStart().startsWith('/') || !sessionIdentity() || !switchModel) return false;
   if(S.transportOnline === false || S.transportRecovering) return true;
   const before=identity(),startEpoch=epoch;
-  const j=await fetchProjectConfig();
+  const j=await fetchProjectConfig(null, { signal: AbortSignal.timeout(30000) });
   if(startEpoch!==epoch || Object.keys(before).some(k=>before[k]!==identity()[k]) || S.switching || S.bridgeState!=='ready'
     || S.transportOnline === false || S.transportRecovering)return true;
   if(!j?.ok || !j.hasProject || !j.config || (j.cwd && j.cwd!==S.cwd))return false;
@@ -50,11 +63,10 @@ export async function startFallbackRequest(command,cleanup) {
   const model=modelIdentity(S.state?.model);
   if(!model.providerId || !model.modelId || S.streaming)return false;
   const s=active={epoch,identity:before,config,command:{...command,images:command.images?.map(i=>({...i}))},cleanup,
-    requestId:requestPrefix+(++sequence),processing:false,
+    requestId:requestPrefix+(++sequence),processing:false,retain,notifyPrompt,
     requirements:{textInput:true,imageInput:!!command.images?.length},runtime:createFallbackRuntime({generation:epoch,originalModel:model})};
   publish(s);
-  const result=await sendCommand({...s.command,id:s.requestId});
-  if(active===s && !result?.ok)finish(s,'stopped');
+  await dispatchAttempt(s);
   return true;
 }
 export function observeFallbackState(data) {
@@ -67,10 +79,15 @@ export function observeFallbackEvent(evt) {
   if(!owns(s)){cancelFallback('identity-changed');return;}
   if(evt.type==='agent_start' && evt.generationRequestId!==s.requestId){cancelFallback('other-generation');return;}
   if(evt.type==='agent_settled' && !evt.generationResult){finish(s,'stopped',{notice:'Pi 未提供可归属的生成结果，自动备用未执行。'});return;}
-  if(evt.type==='response' && evt.command==='prompt' && evt.id===s.requestId && evt.success
-    && ['queued','handled'].includes(evt.data?.disposition)) {finish(s,'completed',{cleanup:true});return;}
   const result=evt.generationResult;
+  if (evt.type === 'response' && evt.command === 'prompt' && evt.id === s.requestId) {
+    if (evt.success === true && ['started', 'queued'].includes(evt.data?.disposition)) s.notifyPrompt?.();
+    if (evt.success === true && ['queued', 'handled'].includes(evt.data?.disposition)) return finish(s, 'completed', { cleanup: true });
+    if (evt.success === true && evt.data?.disposition === 'started') clearTimeout(s.receiptTimer);
+    if (evt.success === false && result?.requestId !== s.requestId) return finish(s, 'stopped');
+  }
   if(!result || result.requestId!==s.requestId || s.processing)return;
+  clearTimeout(s.receiptTimer);
   s.processing=true;
   // Let agent_settled UI finish first; Pi native retry lifecycle has priority.
   queueMicrotask(()=>completeAttempt(s,result));
@@ -98,8 +115,7 @@ async function completeAttempt(s,result) {
   if(!check.candidate){s.processing=false;return completeAttempt(s,{transitionType:'capability_mismatch',capability:check.skipped[0]?.capability});}
   if(S.streaming)return finish(s,'stopped',{notice:'Pi 已开始另一轮工作，自动备用未执行。'});
   const previous=s.requestId;s.requestId=requestPrefix+(++sequence);s.processing=false;
-  const response=await sendCommand({...s.command,id:s.requestId,__fallbackOwner:previous});
-  if(active===s && !response?.ok)finish(s,'stopped');
+  await dispatchAttempt(s,previous);
 }
 export function renderFallbackStatus() {
   let box=document.getElementById('fallbackStatus');

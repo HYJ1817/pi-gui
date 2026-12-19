@@ -649,7 +649,11 @@ async function main() {
         assert.equal(frontend.el.statusText.textContent, '已停止');
         commands.length = 0;
         frontend.el.input.value = '在项目里创建一个 hello.txt';
-        await frontend.submit();
+        const sending = frontend.submit();
+        await waitFor('new prompt', () => sentOf('prompt').length === 1);
+        frontend.onResponse({ type: 'response', command: 'prompt', id: sentOf('prompt')[0].body.id,
+          bridgeRun: 1, success: true, data: { disposition: 'started' } });
+        await sending;
         const sent = sentOf('prompt');
         assert.equal(sent.length, 1, 'Stop 完成后必须是 prompt');
         assert.equal(sentOf('steer').length, 0);
@@ -702,10 +706,206 @@ async function main() {
         assert.equal(plain.querySelector('.msg-note')?.textContent, '已中断');
       });
 
+      await check('Classic HTTP 派发后 Pi 拒绝，正文与附件必须仍可手动发送', async () => {
+        ready(false); reply = { ok: true };
+        const attachment = { id: 'fixture', kind: 'file', name: 'test.txt', ready: true };
+        frontend.S.attachments = [attachment];
+        const submit = frontend.submit();
+        await waitFor('prompt dispatched', () => sentOf('prompt').length === 1);
+        const { id } = sentOf('prompt')[0].body;
+        frontend.onResponse({ type: 'response', command: 'prompt', id, success: false, bridgeRun: 1 });
+        await submit;
+        assert.equal(frontend.el.input.value, '准备发送');
+        assert.equal(frontend.S.attachments[0], attachment);
+      });
+
+      await check('Classic 回执超时保留输入和附件，迟到接纳不能清稿或重发', async () => {
+        ready(false); reply = { ok: true };
+        const attachment = { id: 'timeout', name: 'timeout.md', kind: 'text', text: 'fixture' };
+        frontend.S.attachments = [attachment];
+        const schedule = w.setTimeout;
+        let expire;
+        w.setTimeout = (fn, ms, ...args) => {
+          if (ms === 15000) { expire = fn; return -1; }
+          return schedule(fn, ms, ...args);
+        };
+        try {
+          const pending = frontend.submit();
+          await waitFor('awaiting native acceptance', () => sentOf('prompt').length === 1);
+          assert.equal(typeof expire, 'function');
+          expire();
+          await pending;
+          frontend.onResponse({ type: 'response', command: 'prompt', id: sentOf('prompt')[0].body.id,
+            success: true, bridgeRun: 1, data: { disposition: 'started' } });
+          assert.equal(frontend.el.input.value, '准备发送');
+          assert.equal(frontend.S.attachments[0], attachment);
+          assert.equal(frontend.S.submitting, false);
+          assert.equal(sentOf('prompt').length, 1);
+        } finally { w.setTimeout = schedule; }
+      });
+
+      await check('Classic 快速发送不会恢复防抖前的旧草稿，迟到回执不会删掉新稿', async () => {
+        ready(false); reply = { ok: true };
+        frontend.S.state = { sessionId: 'debounce' };
+        frontend.S.cwd = 'C:/fixture-project';
+        frontend.initDraft();
+        const type = value => {
+          frontend.el.input.value = value;
+          frontend.el.input.dispatchEvent(new w.Event('input'));
+        };
+        type('partial');
+        const key = frontend.flushDraft();
+        type('partial complete');
+        const pending = frontend.submit();
+        await waitFor('fast prompt', () => sentOf('prompt').length === 1);
+        const response = { type: 'response', command: 'prompt', bridgeRun: 1, success: true,
+          id: sentOf('prompt')[0].body.id, data: { disposition: 'started' } };
+        frontend.onResponse({ ...response, _replay: true });
+        await Promise.resolve();
+        assert.equal(frontend.el.input.value, 'partial complete');
+        frontend.onResponse(response);
+        await pending;
+        assert.equal(frontend.readDraftText(key), '');
+        assert.equal(frontend.el.input.value, '');
+        type('next');
+        const follow = frontend.submit();
+        await waitFor('next prompt', () => sentOf('prompt').length === 2);
+        type('newer');
+        frontend.onResponse(response);
+        frontend.onResponse({ ...response, id: sentOf('prompt')[1].body.id, success: false, data: undefined });
+        await follow;
+        assert.equal(frontend.el.input.value, 'newer');
+        assert.equal(w.document.querySelector('#classicDraftNotice textarea[readonly]')?.value, 'next');
+        assert.equal(sentOf('prompt').length, 2);
+      });
+
+      await check('Classic 改稿刷新前已留存待确认原文，接纳只移除本次副本', async () => {
+        ready(false); reply = { ok: true };
+        frontend.S.state = { sessionId: 'reload' };
+        const key = frontend.draftSync();
+        const type = value => {
+          frontend.el.input.value = value;
+          frontend.el.input.dispatchEvent(new w.Event('input'));
+        };
+        const submitAndEdit = async (text, next, accepted) => {
+          type(text);
+          const count = sentOf('prompt').length;
+          const pending = frontend.submit();
+          await waitFor('Classic dispatch', () => sentOf('prompt').length === count + 1);
+          type(next);
+          w.dispatchEvent(new w.Event('beforeunload'));
+          const copy = w.sessionStorage.getItem(key + ':unconfirmed');
+          frontend.onResponse({ type: 'response', command: 'prompt', bridgeRun: 1,
+            id: sentOf('prompt')[count].body.id, success: accepted,
+            data: accepted ? { disposition: 'started' } : undefined });
+          await pending;
+          assert.equal(frontend.readDraftText(key), next);
+          assert.ok(copy?.includes(text), 'the former input must survive a reload before the receipt');
+        };
+        await submitAndEdit('first pending', 'second pending', false);
+        await submitAndEdit('second pending', 'latest edit', true);
+        assert.equal(w.sessionStorage.getItem(key + ':unconfirmed'), 'first pending');
+        assert.equal(w.document.querySelector('#classicDraftNotice textarea[readonly]').value, 'first pending');
+        assert.equal(frontend.el.input.value, 'latest edit');
+        assert.equal(sentOf('prompt').length, 2);
+
+        const third = frontend.submit();
+        await waitFor('peer dispatch', () => sentOf('prompt').length === 3);
+        frontend.writeDraftText(key, 'saved by peer');
+        w.dispatchEvent(new w.StorageEvent('storage', { key, storageArea: w.localStorage }));
+        assert.ok(w.sessionStorage.getItem(key + ':unconfirmed').includes('latest edit'));
+        w.document.querySelector('#classicDraftNotice button').click();
+        frontend.onResponse({ type: 'response', command: 'prompt', bridgeRun: 1,
+          id: sentOf('prompt')[2].body.id, success: true, data: { disposition: 'started' } });
+        await third;
+        assert.equal(frontend.readDraftText(key), 'saved by peer');
+        assert.equal(w.sessionStorage.getItem(key + ':unconfirmed'), null);
+      });
+
+      await check('Classic 累计未确认原文在刷新后完整恢复，存储异常和超限均有明确警告', async () => {
+        ready(false);
+        frontend.S.state = { sessionId: 'large-review' };
+        const key = frontend.draftSync(), storageKey = key + ':unconfirmed';
+        const notice = w.document.querySelector('#classicDraftNotice');
+        const keep = text => frontend.watchClassicDraft(key, text, () => assert.fail('unexpected overflow'))(false, true);
+        const a = 'a'.repeat(70000), b = 'b'.repeat(70000);
+        keep(a); keep(b);
+        assert.equal(notice.querySelector('textarea').value.length, 140002);
+        assert.equal(w.sessionStorage.getItem(storageKey)?.length, 140002);
+        const reloaded = w.eval(bundle(path.join(PUB, 'rpc.js')).code);
+        Object.assign(reloaded.S, { state: frontend.S.state, cwd: frontend.S.cwd });
+        reloaded.draftSync();
+        assert.equal(notice.querySelector('textarea').value === a + '\n\n' + b, true);
+        const prototype = w.Storage.prototype, set = prototype.setItem;
+        try {
+          prototype.setItem = function(k, v) {
+            if (k === storageKey) throw new w.DOMException('full', 'QuotaExceededError');
+            return set.call(this, k, v);
+          };
+          keep('third');
+          assert.match(notice.textContent, /刷新前请复制/);
+          assert.ok(notice.querySelector('textarea').value.endsWith('third'));
+          assert.equal(w.sessionStorage.getItem(storageKey).length, 140002);
+        } finally { prototype.setItem = set; }
+        keep('fourth');
+        assert.ok(w.sessionStorage.getItem(storageKey).endsWith('third\n\nfourth'));
+        assert.doesNotMatch(notice.textContent, /刷新前请复制/);
+        let warned = 0;
+        frontend.watchClassicDraft(key, 'x'.repeat(130000), () => ++warned)(false, true);
+        assert.equal(warned, 1);
+        assert.ok(w.sessionStorage.getItem(storageKey).endsWith('fourth'));
+        const get = prototype.getItem;
+        try {
+          prototype.getItem = function(k) {
+            if (k === storageKey) throw new w.DOMException('unavailable', 'SecurityError');
+            return get.call(this, k);
+          };
+          keep('fifth');
+          assert.match(notice.textContent, /刷新前请复制/);
+        } finally { prototype.getItem = get; }
+        assert.ok(w.sessionStorage.getItem(storageKey).endsWith('fourth'), 'read failure cannot overwrite previously saved copies');
+        assert.ok(notice.querySelector('textarea').value.endsWith('fifth'));
+        notice.querySelector('button').click();
+        assert.ok(notice.querySelector('textarea').value.endsWith('fourth'), 'clear only the reviewed overlay');
+        const remove = prototype.removeItem;
+        try {
+          prototype.removeItem = function(k) {
+            if (k === storageKey) throw new w.DOMException('unavailable', 'SecurityError');
+            return remove.call(this, k);
+          };
+          notice.querySelector('button').click();
+          assert.match(notice.textContent, /刷新后可能再次显示/);
+          assert.ok(w.sessionStorage.getItem(storageKey).endsWith('fourth'));
+        } finally { prototype.removeItem = remove; }
+      });
+
+      await check('Classic 未获回执时切换，原会话附件可以恢复且不转给新会话', async () => {
+        ready(false); reply = { ok: true };
+        frontend.S.state = { sessionId: 'classic-original' };
+        frontend.S.cwd = 'C:/fixture-project';
+        frontend.S.bridgeInstance = 'bridge';
+        frontend.S.attachments = [{ id: 'original-file', kind: 'text', name: 'original.txt', text: 'fixture' }];
+        const submit = frontend.submit();
+        await waitFor('original dispatch', () => sentOf('prompt').length === 1);
+        w.document.dispatchEvent(new w.CustomEvent('pi-gui:session-switch'));
+        frontend.S.state = { sessionId: 'classic-other' };
+        frontend.draftSync();
+        assert.equal(frontend.S.attachments.length, 0);
+        frontend.disconnectClassicSubmission();
+        await submit;
+        frontend.applyState({ sessionId: 'classic-original' });
+        assert.equal(frontend.S.attachments[0]?.id, 'original-file');
+        assert.equal(sentOf('prompt').length, 1);
+      });
+
       await check('17. 运行中追加会说明排队语义，Stop/Esc 清空全部排队消息且标题同步', async () => {
         ready(true); reply = { ok: true };
         frontend.el.input.value = '追加方向';
-        await frontend.submit();
+        const sending = frontend.submit();
+        await waitFor('steer queued', () => sentOf('steer').length === 1);
+        frontend.onResponse({ type: 'response', command: 'steer', id: sentOf('steer')[0].body.id,
+          bridgeRun: 1, success: true, data: { disposition: 'queued' } });
+        await sending;
         assert.equal(sentOf('steer').length, 1);
         assert.equal(frontend.el.toasts.querySelectorAll('.ui4-feedback-toast').length, 1);
         assert.match(frontend.el.toasts.textContent, /停止或 Esc 会清空全部排队消息/);

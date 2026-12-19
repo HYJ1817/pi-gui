@@ -400,6 +400,18 @@ const assert = require('node:assert/strict');
     w.fallback.dispose();
   }
 
+  {
+    const w = world(); w.store.seed('A');
+    const cmd = await w.arm('A', { type: 'prompt', message: 'pending' });
+    const event = { type: 'agent_settled', generationResult: { requestId: cmd.id, outcome: 'failed',
+      hasVisibleOutput: false, failure: { class: 'rate_limited', retryable: true, source: 'pi-assistant', statusCode: 429 } } };
+    w.emit({ type: 'runtime_event', owner: owner('A'), _replay: true, event });
+    w.emit({ type: 'runtime_event', owner: owner('A'), event: { ...event, _replay: true } });
+    await tick();
+    ok('history replay cannot authorize a model switch or another prompt', w.actions.length === 0);
+    w.fallback.dispose();
+  }
+
   console.log(`Runtime fallback tests: ${checks}/${checks}`);
 })().catch(e => {
   console.error(e);

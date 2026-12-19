@@ -917,7 +917,16 @@ runSessionSuite(async ({ ok, equal, deep, stats, mountPage }) => {
       items = items.map(entry => entry === prior ? starting : entry);
       return { ok: true, json: async () => ({ ok: true, owner: starting.owner, item: starting }) };
     }
-    if (request?.command?.type === 'prompt') return new Promise(resolve => { releasePrompt = () => resolve({ ok: true, json: async () => ({ ok: true }) }); });
+    if (request?.command?.type === 'prompt') return new Promise(resolve => {
+      releasePrompt = () => {
+        const { owner, command } = request;
+        const record = runtimeStore.get(owner.conversationId);
+        const accepted = observeRuntimeFrame({ type: 'runtime_event', owner, eventSequence: record.cursor + 1,
+          event: { type: 'response', id: command.id, command: 'prompt', success: true, data: { disposition: 'started' } } });
+        assert.equal(accepted, true);
+        resolve({ ok: true, json: async () => ({ ok: true }) });
+      };
+    });
     return { ok: true, json: async () => ({ ok: true, backendInstance: 'backend', items }) };
   };
   const unifiedHost = d.createElement('div'); d.body.appendChild(unifiedHost);
@@ -959,7 +968,7 @@ runSessionSuite(async ({ ok, equal, deep, stats, mountPage }) => {
   equal(unifiedInput.value, 'B 独立草稿', '后台发送操作不覆盖 B 的草稿');
   releasePrompt?.(); await tick(20);
   const drawsBeforeBackgroundEvent = titleDraws;
-  frame('UA', 1, { type: 'message_start', message: { role: 'user', content: [text('休眠会话新任务')] } });
+  assert.equal(frame('UA', 2, { type: 'message_start', message: { role: 'user', content: [text('休眠会话新任务')] } }), true);
   equal(titleDraws, drawsBeforeBackgroundEvent, '后台输出不重画无关会话');
   unifiedView.show('UA'); await tick(20);
   ok('回到 A 看到归档前缀和一次实时消息', unifiedOutput.textContent.includes('归档答复 UA')

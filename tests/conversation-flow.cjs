@@ -1141,10 +1141,12 @@ test('only the dispatched lease can retire startup; HTTP and structured prefligh
     emit({ type: 'agent_settled', generationRequestId: 'old',
       generationResult: { requestId: command.id, outcome: 'success' } });
     assert.match(field(), /正在启动/, 'a conflicting terminal has no proven request');
-    const finish = async () => { receipt({ json: async () => ({ ok: false, code: 'prompt_rejected' }) }); await wait(0); };
+    // Production HTTP only confirms dispatch. Rejection is a Pi RPC event.
+    const finish = async () => { receipt({ json: async () => ({ ok: true }) }); await wait(0); };
     if (httpFirst) await finish();
     reject(command.id, 401);
     if (!httpFirst) await finish();
+    await wait(0);
     assert.equal(host.querySelector('.rtc-composer-announcer').textContent.match(/401/g)?.length, 1);
     assert.match(field(), /认证失败.*401/);
     assert.equal(field().match(/401/g)?.length, 1);
@@ -1187,7 +1189,10 @@ test('Runtime announces only the current live submit from one pre-mounted compos
     if (command?.type === 'prompt') return new Promise(resolve => { sends.push({ command, resolve }); });
     return { json: async () => ({ ok: true, items: [] }) };
   };
-  const receipt = async ({ resolve }) => { resolve({ json: async () => ({ ok: true }) }); await wait(0); };
+  const receipt = async ({ resolve, command }) => {
+    emit({ type: 'response', command: 'prompt', id: command.id, success: true, data: { disposition: 'started' } });
+    resolve({ json: async () => ({ ok: true }) }); await wait(0);
+  };
   function start(text) {
     input.focus(); input.value = text; input.dispatchEvent(new w.Event('input'));
     input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
@@ -1301,6 +1306,7 @@ test('Runtime waits for an authorized fallback chain before announcing that gene
     input.value = 'run with a fallback when authorized'; input.dispatchEvent(new w.Event('input'));
     host.querySelector('.rtc-send').click();
     const first = await originalObserved;
+    emit({ type: 'response', command: 'prompt', id: first.id, success: true, data: { disposition: 'started' } });
     await wait(0);
     const region = host.querySelector('.rtc-composer-announcer');
     const live = () => region?.textContent ?? '';
@@ -1437,6 +1443,8 @@ test('Runtime failed generation offers one owner-bound retry for empty-output te
   retry()?.click(); assert.equal(input.value, 'new draft'); assert.equal(commands.length, 0);
   input.value = ''; input.dispatchEvent(new w.Event('input'));
   const button = retry(); button.focus(); button.click(); button.click(); await wait(5);
+  emit({ type: 'response', command: 'prompt', id: commands[0].command.id, success: true, data: { disposition: 'started' } });
+  await wait(0);
   assert.equal(w.document.activeElement, input, 'focus returns to the composer when retry disappears');
   assert.deepEqual(commands.map(c => [c.owner.conversationId, c.command.type, c.command.message]), [['focus', 'prompt', 'retry fixture']]);
   assert.equal(retry(), null, 'the HTTP receipt does not re-enable retry before agent_start');
@@ -1459,12 +1467,13 @@ test('Runtime failed generation offers one owner-bound retry for empty-output te
 
 test('a second draft entered before the prompt response keeps its own unsent notice', async t => {
   for (const accepted of [true, false]) {
-    const { w, host } = await runtimeSurface(t);
+    const { w, host, emit } = await runtimeSurface(t);
     let release;
     const sent = [];
     w.fetch = async (_url, options) => {
       const command = JSON.parse(options.body).command;
       sent.push(command.message);
+      if (accepted) emit({ type: 'response', command: 'prompt', id: command.id, success: true, data: { disposition: 'started' } });
       return new Promise(resolve => { release = resolve; });
     };
     const input = host.querySelector('textarea');
@@ -1499,7 +1508,11 @@ for (const order of [['focus', 'other'], ['other', 'focus']]) {
         const body = options?.body && JSON.parse(options.body);
         if (body?.action !== 'command') return { ok: true, json: async () => ({ ok: true, items: [] }) };
         sent.push([body.owner, body.command.type, body.command.message]);
-        return new Promise(resolve => replies.set(body.owner.conversationId, resolve));
+        return new Promise(resolve => replies.set(body.owner.conversationId, result => {
+          if (result.ok) w.observeRuntimeFrame({ type: 'runtime_event', owner: body.owner, eventSequence: 1,
+            event: { type: 'response', command: 'prompt', id: body.command.id, success: true, data: { disposition: 'started' } } });
+          resolve(result);
+        }));
       };
       const input = host.querySelector('textarea');
       const notice = () => host.querySelector('.rtc-notice').textContent;
@@ -1689,6 +1702,7 @@ test('prediction holds only the exact submitted draft while successful SSE beats
       const emit = event => w.observeRuntimeFrame({type:'runtime_event',owner,eventSequence:++cursor,event,
         execution:{startSequence:0,branchEpoch:0,observedAt:Date.now()}});
       emit({type:'execution_submission',command:'prompt',id:dispatch.id});
+      if(outcome!=='not-confirmed') emit({type:'response',command:'prompt',id:dispatch.id,success:true,data:{disposition:'started'}});
       emit({type:'agent_start',generationRequestId:dispatch.id});
       emit({type:'agent_settled',generationRequestId:dispatch.id,generationResult:{requestId:dispatch.id,outcome:'success',hasVisibleOutput:true}});
       assert.equal(offers.length,0);
