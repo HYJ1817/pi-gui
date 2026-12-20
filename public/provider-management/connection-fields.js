@@ -87,11 +87,9 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, keyI
   const staged = draft.nativeStage?.action === 'set';
   const statusText = nativeClearing
     ? '保存后清除密钥'
-    : staged
-      ? '新密钥已就绪，保存后生效'
-      : clearing
-        ? `保存后移除配置中的${clear.label || '凭据'}`
-        : hasCredential ? serviceCredentialText({ credentialState: draft.credentialState }) : '未配置凭据';
+    : clearing
+      ? `保存后移除配置中的${clear.label || '凭据'}`
+      : hasCredential ? serviceCredentialText({ credentialState: draft.credentialState }) : '未配置凭据';
   const inputBlockedReason = !capability.available ? capability.reason
     : configOwned ? '请先清除现有配置凭据并保存；环境变量引用可在高级设置修改。'
     : unknownSource ? '凭据来源未知，无法安全替换；请先检查 Pi 中的认证来源。' : '';
@@ -102,6 +100,7 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, keyI
   const problemText = credentialStatus?.storageRepairError || (credentialStatus?.reasonCode === 'storage_unqualified'
     ? '凭据存储权限需要修复' : 'API Key 输入暂不可用');
   const key = keyInputState || { value: '', revealed: false };
+  const placeholder = hasCredential ? '输入新的 API Key' : '输入 API Key';
   const keyInput = h('input', {
     class: 'pm-input ds-input pm-api-key-input',
     type: key.revealed === true ? 'text' : 'password',
@@ -110,13 +109,17 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, keyI
     'aria-label': 'API Key',
     'aria-describedby': 'pmCredentialNote',
     'data-provider-api-key': 'true',
-    placeholder: inputDisabled ? (inputBlockedReason || 'API Key') : hasCredential || staged ? '输入新的 API Key' : '输入 API Key',
+    placeholder: inputBlockedReason || placeholder,
     title: committing ? waitingNote : inputBlockedReason,
   });
   keyInput.value = String(key.value || '');
+  const status = h('div', { class: 'pm-credential-status', text: statusText, title: statusText, hidden: Boolean(keyInput.value) });
+  const hint = h('span', { id: 'pmCredentialNote', class: 'pm-field-hint', text: '本地无密钥服务可留空。', hidden: Boolean(keyInput.value) });
   keyInput.addEventListener('input', () => {
-    if (keyInput.disabled || !keyInput.isConnected) { keyInput.value = String(key.value || ''); return; }
+    if (!keyInput.isConnected) { keyInput.value = ''; return; }
+    if (keyInput.disabled) { keyInput.value = String(key.value || ''); return; }
     onKeyInput?.(keyInput.value);
+    status.hidden = hint.hidden = Boolean(keyInput.value);
     reveal.disabled = inputDisabled || !keyInput.value;
     cancelInput.hidden = !keyInput.value;
     if (!keyInput.value) {
@@ -140,7 +143,8 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, keyI
       reveal.title = label;
     } },
   }, icon('eye', 15));
-  const cancelInput = button('取消输入', 'pm-btn-ghost pm-btn-small pm-cancel-key-input', () => {
+  const cancelInput = button('取消输入', 'pm-btn-ghost pm-btn-small pm-cancel-key-input' + (staged ? ' pm-discard-stage' : ''), () => {
+    if (staged) return onDiscardStage?.();
     keyInput.value = '';
     keyInput.dispatchEvent(new Event('input', { bubbles: true }));
     keyInput.focus();
@@ -149,7 +153,7 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, keyI
   return h('div', { class: 'pm-credential-block' },
     h('div', { class: 'pm-credential-head' },
       h('div', { class: 'pm-field-label', text: 'API Key' }),
-      h('div', { class: 'pm-credential-status', text: statusText, title: statusText }),
+      status,
     ),
     h('div', { class: 'pm-credential-controls' },
       h('div', { class: 'pm-api-key-control' }, keyInput, reveal),
@@ -157,8 +161,8 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, keyI
     h('div', { class: 'pm-credential-controls pm-credential-actions-row' },
       h('div', { class: 'pm-credential-actions' },
         cancelInput,
-        draft.nativeStage && !legacy
-          ? button('放弃暂存', 'pm-btn-ghost pm-btn-small pm-discard-stage', () => onDiscardStage?.(), { disabled: committing })
+        nativeClearing && !legacy
+          ? button('撤销清除', 'pm-btn-ghost pm-btn-small pm-discard-stage', () => onDiscardStage?.(), { disabled: committing })
           : null,
         hasCredential && !clearing
           ? button(clearLabel, 'pm-btn-ghost pm-btn-small pm-clear-credential', () => onClearCredential?.({ native: clear.native === true }), {
@@ -180,7 +184,7 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, keyI
     committing
       ? h('span', { id: 'pmCredentialNote', class: 'pm-field-hint', role: 'status', text: waitingNote })
       : capability.available && !repairAvailable
-        ? h('span', { id: 'pmCredentialNote', class: 'pm-field-hint', text: '本地无密钥服务可留空。' })
+        ? hint
       : [h('div', { class: 'pm-credential-recovery' },
         h('span', { class: 'pm-credential-problem', role: 'status', text: problemText }),
         repairAvailable ? button('修复存储权限', 'pm-btn pm-btn-small pm-credential-repair', () => onRepairCredentials?.()) : null),
@@ -247,7 +251,11 @@ export function renderConnectionFields({
     label: 'API 类型', tabBehavior: 'advance', disabled: locked,
     onSelect: value => { onDispatch({ type: 'connection-field', field: 'api', value }); },
   });
-  root.dispose = () => picker.destroy();
+  root.dispose = () => {
+    const input = root.querySelector('[data-provider-api-key]');
+    if (input) input.value = '';
+    picker.destroy();
+  };
   root.append(
     h('div', { class: 'pm-config-primary' },
       field('服务名称', nameInput, { error: errors.displayName }),
@@ -261,7 +269,7 @@ export function renderConnectionFields({
 }
 
 export function credentialSummary(draft) {
-  if (draft.nativeStage?.action === 'set') return '已暂存 Pi 本机凭据';
+  if (draft.nativeStage?.action === 'set') return 'API Key';
   if (draft.nativeStage?.action === 'clear') return '保存后清除 Pi 本机凭据';
   const text = serviceCredentialText({ credentialState: draft.credentialState });
   if (draft.credentialAction?.type === 'none') return '保存后清除凭据';

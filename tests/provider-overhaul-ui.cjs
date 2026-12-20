@@ -389,13 +389,14 @@ for (const action of ['refresh-models', 'test-connection', 'save']) {
         assert.ok(calls.findIndex(call => call.kind === expected) > calls.findIndex(call => call.kind === 'stage'));
         if (action === 'save') assert.equal(calls.find(call => call.kind === 'commit').request.credentialAction.type, 'apply-staged');
         else {
-          assert.equal(dom.window.document.querySelector('[data-provider-api-key]').value, '');
+          assert.ok(dom.window.document.querySelector('[data-provider-api-key]').value === value);
+          assert.equal(input.value, '', 'the detached input is scrubbed');
           assert.ok(dom.window.document.querySelector('.pm-discard-stage'));
         }
       } else {
         assert.deepEqual(calls.map(call => call.kind), ['draft', 'stage'], 'failed staging must not run the requested operation');
         assert.ok(dom.window.document.querySelector('[data-provider-api-key]').value === value, 'a failed request retains the input for retry');
-        assert.match(dom.window.document.querySelector('.pm-status-banner').textContent, /凭据暂存失败/);
+        assert.match(dom.window.document.querySelector('.pm-status-banner').textContent, /未能应用凭据/);
       }
     } finally { if (finishStage) finishStage({ ok: false }); dom.window.closeModal(); dom.window.close(); }
   });

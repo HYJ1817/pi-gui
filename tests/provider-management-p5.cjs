@@ -480,7 +480,7 @@ async function stageInlineFromPull(window, card, api, value) {
   await enterInlineKey(window, card, value);
   card.querySelector('[data-refresh-models]').click();
   assert.ok(await waitFor(() => api.calls.stages.length > before), 'explicit pull stages the entered Key first');
-  assert.ok(await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪')));
+  assert.ok(await waitFor(() => card.querySelector('.pm-discard-stage') && !card.querySelector('[data-provider-api-key]').disabled));
 }
 
 function confirmButton(window, text) {
@@ -1043,9 +1043,9 @@ test('a staged key is committed through apply-staged and closes only on a confir
   assert.equal(api.calls.stages[0].mode, 'set');
   assert.deepEqual(Object.keys(api.calls.stages[0]).sort(), ['draftId', 'draftRevision', 'input', 'mode', 'requestId']);
   assert.equal(api.calls.stages[0].input, 'P5_INLINE_KEY_SENTINEL');
-  assert.equal(card.querySelector('[data-provider-api-key]').value, '', 'successful staging clears the DOM input');
+  assert.equal(card.querySelector('[data-provider-api-key]').value, 'P5_INLINE_KEY_SENTINEL');
   assert.equal(JSON.stringify(api.calls.drafts).includes('P5_INLINE_KEY_SENTINEL'), false, 'draft payloads never contain the input');
-  assert.equal(card.querySelector('.pm-credential-status').textContent, '新密钥已就绪，保存后生效');
+  assert.doesNotMatch(card.querySelector('.pm-credential-block').textContent, /暂存|已就绪/);
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await waitFor(() => api.calls.commits.length === 1);
   assert.deepEqual(api.calls.commits[0].credentialAction, { type: 'apply-staged' });
@@ -1055,6 +1055,119 @@ test('a staged key is committed through apply-staged and closes only on a confir
   assert.equal(saved.length, 1);
   assert.ok(!('apiKey' in api.calls.commits[0]) && !('secret' in api.calls.commits[0]));
   assert.equal(JSON.stringify(api.calls.commits).includes('P5_INLINE_KEY_SENTINEL'), false);
+});
+
+test('failed pulls keep the entered key viewable and reuse it until edited', async () => {
+  const snapshot = p5Snapshot();
+  const service = plainService(snapshot);
+  const api = dialogApi({ snapshot, discover: async (_, calls) =>
+    ({ ok: false, code: calls.discover.length === 1 ? 'not_json' : 'http_401' }) });
+  const { window, card } = openDialog({ snapshot, api, bridge: fakeCredentialBridge(), service });
+  await stageInlineFromPull(window, card, api);
+  const key = () => card.querySelector('[data-provider-api-key]');
+  const error = () => card.querySelector('.pm-discovery-note.is-error')?.textContent || '';
+  assert.ok(await waitFor(error));
+  assert.equal(key().value, 'P5_INLINE_KEY_SENTINEL');
+  assert.equal(key().type, 'password');
+  assert.doesNotMatch(key().placeholder + card.querySelector('.pm-credential-block').textContent, /暂存|已就绪/);
+  card.querySelector('.pm-api-key-visibility').click();
+  assert.equal(key().type, 'text');
+  assert.equal(key().value, 'P5_INLINE_KEY_SENTINEL');
+  card.querySelector('.pm-api-key-visibility').click();
+  assert.match(error(), /Models URL/);
+  card.querySelector('[data-refresh-models]').click();
+  assert.ok(await waitFor(() => /401/.test(error())));
+  assert.equal(api.calls.stages.length, 1);
+  assert.equal(api.calls.discover.length, 2);
+  assert.equal(key().value, 'P5_INLINE_KEY_SENTINEL');
+  await stageInlineFromPull(window, card, api, 'different-size-key');
+  assert.ok(await waitFor(() => api.calls.discover.length === 3));
+  assert.equal(key().value, 'different-size-key');
+  assert.equal(api.calls.stages[1].input, 'different-size-key');
+  assert.doesNotMatch(JSON.stringify(api.calls.discover), /P5_INLINE_KEY_SENTINEL|different-size-key|••/);
+  assert.doesNotMatch(card.outerHTML, /P5_INLINE_KEY_SENTINEL|different-size-key/);
+});
+
+test('deleting a key after pulling never saves the removed value', async () => {
+  const snapshot = p5Snapshot();
+  const service = plainService(snapshot);
+  const api = dialogApi({ snapshot });
+  const { window, card } = openDialog({ snapshot, api, bridge: fakeCredentialBridge(), service });
+  await stageInlineFromPull(window, card, api);
+  const key = card.querySelector('[data-provider-api-key]');
+  key.focus();
+  key.value = '';
+  key.dispatchEvent(new window.Event('input', { bubbles: true }));
+  assert.equal(window.document.activeElement, card.querySelector('[data-provider-api-key]'));
+  assert.equal(card.querySelector('.pm-discard-stage'), null);
+  assert.doesNotMatch(card.textContent, /请重新输入 API Key/);
+  card.querySelector('.pm-dialog-actions .pm-primary').click();
+  assert.ok(await waitFor(() => api.calls.commits.length === 1));
+  assert.deepEqual(api.calls.commits[0].credentialAction, { type: 'keep' });
+  assert.equal(api.calls.drafts.at(-1).draft.authMode, 'none');
+});
+
+test('editing the visible key after a pull saves only the replacement', async () => {
+  const snapshot = p5Snapshot();
+  const service = plainService(snapshot);
+  const api = dialogApi({ snapshot });
+  const { window, card } = openDialog({ snapshot, api, bridge: fakeCredentialBridge(), service });
+  await stageInlineFromPull(window, card, api);
+  card.querySelector('.pm-api-key-visibility').click();
+  await enterInlineKey(window, card, 'P5_EDITED_INPUT');
+  card.querySelector('.pm-dialog-actions .pm-primary').click();
+  assert.ok(await waitFor(() => api.calls.commits.length === 1));
+  assert.deepEqual(api.calls.stages.map(request => request.input), ['P5_INLINE_KEY_SENTINEL', 'P5_EDITED_INPUT']);
+  assert.deepEqual(api.calls.commits[0].credentialAction, { type: 'apply-staged' });
+  assert.doesNotMatch(JSON.stringify([api.calls.commits, api.calls.drafts]), /P5_EDITED_INPUT|P5_INLINE_KEY_SENTINEL/);
+});
+
+test('editing the key invalidates a pending connection test immediately', async () => {
+  const snapshot = p5Snapshot();
+  const service = plainService(snapshot);
+  const api = dialogApi({ snapshot });
+  const response = deferred(), started = deferred();
+  api.testProviderConnection = () => { started.resolve(); return response.promise; };
+  const { window, card } = openDialog({ snapshot, api, bridge: fakeCredentialBridge(), service });
+  await enterInlineKey(window, card);
+  card.querySelector('[data-test-connection]').click();
+  await started.promise;
+  await enterInlineKey(window, card, 'replacement-key');
+  response.resolve({ ok: false, code: 'http_401' });
+  await tick(0);
+  assert.doesNotMatch(card.querySelector('.pm-discovery-text').textContent, /401|连接测试/);
+  assert.equal(card.querySelector('[data-provider-api-key]').value, 'replacement-key');
+});
+
+test('changing the target after a rejected key clears the attempted input', async () => {
+  const snapshot = p5Snapshot();
+  const service = plainService(snapshot);
+  const api = dialogApi({ snapshot, stageCredential: async () => ({ ok: false }) });
+  const { window, card } = openDialog({ snapshot, api, bridge: fakeCredentialBridge(), service });
+  await enterInlineKey(window, card);
+  card.querySelector('[data-refresh-models]').click();
+  assert.ok(await waitFor(() => card.querySelector('.pm-status-banner.is-error')));
+  assert.equal(card.querySelector('[data-provider-api-key]').value, 'P5_INLINE_KEY_SENTINEL');
+  const endpoint = card.querySelector('[data-connection-base-url]');
+  endpoint.value = 'https://replacement.invalid/v1';
+  endpoint.dispatchEvent(new window.Event('input', { bubbles: true }));
+  assert.equal(card.querySelector('[data-provider-api-key]').value, '');
+});
+
+test('replacing a staged key retires the previous connection test result', async () => {
+  const snapshot = p5Snapshot();
+  const service = plainService(snapshot);
+  const api = dialogApi({ snapshot, discover: async () => ({ ok: true, models: [], sourceKind: 'remote' }) });
+  api.testProviderConnection = async () => ({ ok: false, code: 'http_401' });
+  const { window, card } = openDialog({ snapshot, api, bridge: fakeCredentialBridge(), service });
+  const summary = () => card.querySelector('.pm-discovery-text')?.textContent || '';
+  await enterInlineKey(window, card);
+  card.querySelector('[data-test-connection]').click();
+  assert.ok(await waitFor(() => /401/.test(summary())));
+  assert.equal(card.querySelector('[data-provider-api-key]').value, 'P5_INLINE_KEY_SENTINEL');
+  await stageInlineFromPull(window, card, api, 'replacement-key');
+  assert.ok(await waitFor(() => api.calls.discover.length === 1 && /0 个模型/.test(summary())));
+  assert.doesNotMatch(summary(), /401|连接测试失败/);
 });
 
 test('a credential entered during draft preparation is not lost or silently ignored', async () => {
@@ -1100,13 +1213,13 @@ test('credential input and controls pause only until the final commit response',
     assert.match(card.querySelector('#pmCredentialNote').textContent, /等待保存结果/);
     key().value = 'SYNTHETIC_LATE_INPUT';
     key().dispatchEvent(new window.Event('input', { bubbles: true }));
-    assert.equal(key().value, '');
+    assert.equal(key().value, 'P5_INLINE_KEY_SENTINEL');
     save.click();
     assert.equal(api.calls.commits.length, 1);
     commit.resolve({ ok: false, network: true, aborted: true });
     assert.ok(await waitFor(() => card.querySelector('.pm-status-banner')?.textContent.includes('保存结果待确认')));
     assert.equal(key().disabled, false);
-    assert.equal(key().value, '');
+    assert.equal(key().value, 'P5_INLINE_KEY_SENTINEL');
     assert.equal(api.calls.stages.length, 1, 'no second staging request is sent');
     assert.equal(api.calls.commits.length, 1, 'no replacement or timed-out request is resent');
   } finally { dom.window.close(); }
@@ -1312,15 +1425,21 @@ test('discarding an inline staged key forgets its old credential target before t
   const snapshot = p5Snapshot();
   const service = plainService(snapshot);
   const bridge = fakeCredentialBridge();
-  const api = dialogApi({ snapshot });
+  const discarded = deferred();
+  const api = dialogApi({ snapshot, stageCredential: request => request.mode === 'discard'
+    ? discarded.promise : { ok: true, credentialState: 'staged' } });
   const { window, card } = openDialog({ snapshot, api, bridge, service });
   await stageInlineFromPull(window, card, api);
   const before = api.calls.drafts.length;
-  findButton(card, '放弃暂存').click();
+  findButton(card, '取消输入').click();
   await waitFor(() => window.document.getElementById('confirmLayer').hidden === false);
-  confirmButton(window, '放弃暂存').click();
+  confirmButton(window, '取消输入').click();
   await waitFor(() => api.calls.stages.some(request => request.mode === 'discard'));
+  assert.equal(card.querySelector('[data-provider-api-key]').disabled, true);
+  discarded.resolve({ ok: true, credentialState: 'none' });
   await waitFor(() => !card.querySelector('.pm-discard-stage'));
+  assert.equal(card.querySelector('[data-provider-api-key]').value, '');
+  assert.equal(card.querySelector('[data-provider-api-key]').disabled, false);
   assert.equal(bridge.calls.closeDraft.length, 1, 'restoring the original auth mode revokes the previous target');
   assert.equal(bridge.calls.closeDraft[0].draftId, 'p5-draft');
   card.querySelector('.pm-dialog-actions .pm-primary').click();
@@ -1387,8 +1506,9 @@ test('changing the authentication target discards the staged approval', async ()
   await waitFor(() => bridge.calls.closeDraft.length === 1);
   assert.equal(bridge.calls.closeDraft[0].draftId, 'p5-draft');
   await waitFor(() => card.querySelector('.pm-credential-status')?.textContent === '未配置凭据');
+  assert.doesNotMatch(card.querySelector('[data-provider-api-key]').placeholder, /已暂存|•/);
   assert.equal(card.querySelector('.pm-discard-stage'), null);
-  assert.ok(card.querySelector('.pm-status-banner')?.textContent.includes('已放弃暂存凭据'));
+  assert.ok(card.querySelector('.pm-status-banner')?.textContent.includes('请重新输入 API Key'));
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await waitFor(() => api.calls.commits.length === 1);
   assert.deepEqual(api.calls.commits[0].credentialAction, { type: 'env', reference: '$OTHER_KEY' });
@@ -1535,7 +1655,7 @@ test('rapid explicit pulls submit the inline Key only once', async () => {
   const pull = card.querySelector('[data-refresh-models]');
   pull.click();
   pull.click();
-  assert.ok(await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪')));
+  assert.ok(await waitFor(() => card.querySelector('.pm-discard-stage') && !card.querySelector('[data-provider-api-key]').disabled));
   await tick(30);
   assert.equal(api.calls.stages.length, 1, 'inline staging has a single-flight gate');
   assert.equal(bridge.calls.open.length, 0);

@@ -102,7 +102,7 @@ async function main() {
         const key=document.querySelector('[data-provider-api-key]'),visibility=document.querySelector('[data-toggle-api-key-visibility]');
         const candidates=document.querySelector('[data-model-pane="candidates"]'),chosen=document.querySelector('[data-model-pane="chosen"]');
         const rect=el=>{const r=el.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,right:r.right,bottom:r.bottom}};
-        return {card:rect(card),save:rect(save),width:innerWidth,height:innerHeight,overflow:card.scrollWidth>card.clientWidth+1,
+        return {card:rect(card),save:rect(save),width:innerWidth,height:innerHeight,dpr:devicePixelRatio,overflow:card.scrollWidth>card.clientWidth+1,
           key:key?rect(key):null,visibility:visibility?rect(visibility):null,
           candidates:candidates?rect(candidates):null,chosen:chosen?rect(chosen):null,
           modelRows:document.querySelectorAll('[data-model-row]').length,focused:document.activeElement?.tagName};
@@ -131,6 +131,9 @@ async function main() {
           closeDraft:async()=>({ok:true}),
           repairStorage:()=>new Promise(resolve=>{window.__finishRepair=resolve;})}};
         window.__fixture.capabilities.privateDesktopBridge=true;
+        window.__fixture.capabilities.discoveryModes=['none','pi-credential'];
+        window.__api.stageProviderCredential=async()=>({ok:true,credentialState:'staged'});
+        window.__api.discoverProviderModels=async()=>({ok:false,code:window.__directoryError});
         window.__fixture.capabilities.keyStaging=true;
         window.__fixture.capabilities.nativeCredentialPersistence=false;`);
       for (const theme of ['dark', 'light']) for (const narrow of [false, true]) {
@@ -174,11 +177,38 @@ async function main() {
           document.querySelector('[data-provider-api-key]').getAttribute('type')==='password' &&
           document.activeElement===document.querySelector('[data-provider-api-key]') &&
           document.querySelector('[data-toggle-api-key-visibility]').disabled && document.querySelector('.pm-cancel-key-input').hidden`), true); checks++;
+        await win.webContents.insertText('fixture-staged-key');
+        const pull = await evaluate(`(() => {
+          window.__directoryError='not_json';
+          const button=document.querySelector('[data-refresh-models]');
+          button.scrollIntoView({block:'nearest'});
+          const rect=button.getBoundingClientRect();
+          return {x:Math.round(rect.x+rect.width/2),y:Math.round(rect.y+rect.height/2)};
+        })()`);
+        for (const type of ['mouseDown', 'mouseUp']) win.webContents.sendInputEvent({type,...pull,button:'left',clickCount:1});
+        await tick(180);
+        assert.equal(await evaluate(`document.querySelector('[data-provider-api-key]').value==='fixture-staged-key' &&
+          document.querySelector('[data-provider-api-key]').type==='password' &&
+          !document.querySelector('.pm-credential-block').innerText.includes('暂存') &&
+          !document.querySelector('[data-toggle-api-key-visibility]').disabled &&
+          document.querySelector('.pm-discovery-text').textContent.includes('Models URL')`), true); checks++;
+        await capture(`${id}-retained`);
+        await evaluate(`document.querySelector('[data-toggle-api-key-visibility]').click();`);
+        assert.equal(await evaluate(`document.querySelector('[data-provider-api-key]').type==='text' &&
+          document.querySelector('[data-provider-api-key]').value==='fixture-staged-key'`), true); checks++;
+        await evaluate(`document.querySelector('[data-toggle-api-key-visibility]').click();`);
+        await evaluate(`window.__directoryError='http_401';
+          document.querySelector('[data-refresh-models]').click();`);
+        await tick(180);
+        assert.equal(await evaluate(`document.querySelector('[data-provider-api-key]').value==='fixture-staged-key' &&
+          document.querySelector('.pm-discovery-text').textContent.includes('认证失败（401）')`), true); checks++;
+        await capture(`${id}-unauthorized`);
         await evaluate(`window.closeModal();`);
       }
       const crypto = require('node:crypto');
       const sources = ['public/provider-management.css', 'public/provider-management/dialog.js',
-        'public/provider-management/connection-fields.js', 'public/provider-management/credentials.js', 'tests/provider-overhaul-electron.cjs'];
+        'public/provider-management/connection-fields.js', 'public/provider-management/discovery.js',
+        'public/provider-management/credentials.js', 'tests/provider-overhaul-electron.cjs'];
       fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify({
         head: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim(),
         kind: 'credential-repair-production-renderer-with-api-and-native-confirmation-doubles',
