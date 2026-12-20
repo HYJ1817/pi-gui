@@ -197,7 +197,7 @@ async function run() {
     await shot('04-project-context-menu'); await key('ESC');
     check('Escape closes menu and restores overflow trigger focus', await read(`!document.querySelector('#actionMenu') && document.activeElement.matches('.pj-row-menu-trigger')`));
     await click('.pj-sess-primary', 'right');
-    check('session right-click preserves rename/archive/delete and permissions', await read(`(()=>{const items=[...document.querySelectorAll('#actionMenu [role=menuitem]')];return items.length===3&&items[0].textContent==='重命名'&&!items[0].disabled&&items[1].disabled&&items[2].disabled})()`));
+    check('session right-click preserves rename/archive/delete and permissions', await read(`(()=>{const items=[...document.querySelectorAll('#actionMenu [role=menuitem]')];return items.length===4&&items[0].textContent==='重命名'&&!items[0].disabled&&items[1].textContent==='置顶'&&!items[1].disabled&&items[2].disabled&&items[3].disabled})()`));
     await shot('05-session-context-menu'); await key('ESC');
     await read(`M.rebuildFromMessages([{role:'user',content:'检查主界面导航，保留其它会话的运行状态。'}]);M.setStreaming(true);SH.setTitleText('主界面与项目导航')`);
     check('running dot reflects the production classic activity event', await read(`document.querySelector('[data-classic-current]').dataset.activity==='running'&&getComputedStyle(document.querySelector('[data-classic-current] .pj-sess-dot')).backgroundColor==='rgb(255, 133, 73)'`));

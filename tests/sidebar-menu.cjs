@@ -415,10 +415,10 @@ function section(title) {
     const session = /trigger\.onclick = \(e\) => \{[\s\S]{0,300}e\.preventDefault\(\);\s*e\.stopPropagation\(\);/.test(sessionsCode);
     return (project && session) || JSON.stringify({ project, session });
   });
-  check('D9. 菜单项只放真实已有功能（没有 Codex 的置顶 / 分区 / 分支 / 资源管理器）', () => {
-    const forbidden = /label:\s*['"`][^'"`\n]*(?:置顶|分区|分支|打开资源管理器|\bpin\b|\breveal\b)/gi;
+  check('D9. 置顶连接本地偏好，不显示未实现的分区 / 分支 / 资源管理器', () => {
+    const forbidden = /label:\s*['"`][^'"`\n]*(?:分区|分支|打开资源管理器|\breveal\b)/gi;
     const hit = [...(projectsCode + '\n' + sessionsCode).matchAll(forbidden)].map(match => match[0]);
-    return hit.length === 0 || hit.join(',');
+    return (hit.length === 0 && sessionsCode.includes('onClick: () => togglePin(s)')) || hit.join(',') || '置顶未接线';
   });
   check('D10. trigger 默认透明，hover / focus-within / 打开时可见', () => {
     const ok = /\.project:hover \.pj-row-menu-trigger,[\s\S]{0,120}\.pj-row-menu-trigger\[aria-expanded="true"\]\{opacity:1\}/.test(styles)

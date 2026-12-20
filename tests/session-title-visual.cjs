@@ -318,8 +318,8 @@ if (!process.versions.electron) {
       /* ---------- 1320 dark：会话菜单 ---------- */
       await openHistoryMenu();
       const menuDark = await menuState();
-      check(JSON.stringify(menuDark?.labels) === JSON.stringify(['AI 生成标题', '重命名', '归档', '删除会话']), 'session menu puts AI 生成标题 first', menuDark?.labels);
-      check(JSON.stringify(menuDark?.disabled) === JSON.stringify([false, false, false, false]), 'history row exposes rename without activating the session', menuDark?.disabled);
+      check(JSON.stringify(menuDark?.labels) === JSON.stringify(['AI 生成标题', '重命名', '置顶', '归档', '删除会话']), 'session menu puts AI 生成标题 first', menuDark?.labels);
+      check(JSON.stringify(menuDark?.disabled) === JSON.stringify([false, false, false, false, false]), 'history row exposes rename without activating the session', menuDark?.disabled);
       check(menuDark?.firstIcon && menuDark?.separators === 2, 'AI item carries the spark icon and its own separator', menuDark);
       check(menuDark?.focused && menuDark?.firstBg !== 'rgba(0, 0, 0, 0)', 'keyboard focus lands on the AI item with the shared hover surface', menuDark);
       check(menuDark?.inside && menuDark?.overflow, 'menu stays inside the 1320 viewport without page overflow', menuDark);

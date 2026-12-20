@@ -123,6 +123,46 @@ async function run(liveA, liveB, body) {
   finally { await f.close(); }
 }
 
+test('pinning reorders only the sidebar, survives reread and can be undone', () => run(false, true, async f => {
+  const first = () => f.d.querySelector('.pj-sess').dataset.conversationId;
+  equal(first(), A);
+  const pin = f.menuItem(f.open(B), '置顶');
+  ok(pin && !pin.disabled, 'pin available');
+  pin.click(); await f.settle();
+  equal(first(), B);
+  ok(f.row(B).querySelector('.pj-sess-primary').getAttribute('aria-label').includes('已置顶'));
+  await f.w.refreshSidebarSessions();
+  equal(first(), B);
+  const fetch = f.w.fetch;
+  f.w.fetch = (url, opts) => String(url).startsWith('/api/sessions?')
+    ? { ok: true, json: async () => ({ ok: true, sessions: [], nativeHistoryIssue: 'secure_files_unsupported' }) }
+    : fetch(url, opts);
+  await f.w.refreshSidebarSessions();
+  f.menuItem(f.open(B), '取消置顶').click(); await f.settle();
+  f.w.fetch = fetch;
+  await f.w.refreshSidebarSessions();
+  ok(!f.row(B).querySelector('.pj-sess-primary').getAttribute('aria-label').includes('已置顶'), 'unpin survives scanner recovery');
+  equal(first(), A);
+  equal(f.requests, []);
+  equal(f.shown, [A]);
+}));
+
+test('unlisted history explains unavailable actions and cannot mutate', () => run(true, true, async f => {
+  const fetch = f.w.fetch;
+  f.w.fetch = (url, opts) => String(url).startsWith('/api/sessions?')
+    ? { ok: true, json: async () => ({ ok: true, sessions: [], nativeHistoryIssue: 'secure_files_unsupported' }) }
+    : fetch(url, opts);
+  await f.w.refreshSidebarSessions();
+  const menu = f.open(B);
+  for (const name of ['归档', '删除会话']) {
+    const action = f.menuItem(menu, name);
+    ok(action?.disabled && action.title.includes('历史') && menu.textContent.includes('历史'), name);
+    action.click();
+  }
+  equal(f.requests, []);
+  ok(f.d.querySelector('.pj-search-input').placeholder.includes('正文'));
+}));
+
 test('resume is single-flight across retained buttons, reopened menus and readback', () => run(false, true, async f => {
   f.record(A).draft = 'draft A';
   f.hold();

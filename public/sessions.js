@@ -325,8 +325,54 @@ function moreBtn(text, onclick, cls) {
   return b;
 }
 
+// Local presentation preference only. Never retain a path, title or message.
+const PIN_KEY = 'pi-gui.sidebar-pins.v1';
+function pinIds(s) {
+  const ids = [];
+  if (s.conversationId) ids.push('runtime:' + s.conversationId);
+  if (s.id && (!s.conversationId || s.nativeListed)) ids.push('file:' + s.id);
+  return ids;
+}
+
+function readPins() {
+  const data = JSON.parse(localStorage.getItem(PIN_KEY) || '[]');
+  if (!Array.isArray(data) || data.length > 512 || !data.every(group => Array.isArray(group)
+    && group.length > 0 && group.length <= 2 && group.every(id => typeof id === 'string' && id.length <= 128))) {
+    throw new Error('invalid_sidebar_pins');
+  }
+  return data;
+}
+
+function pinnedRows(rows) {
+  let pins;
+  try { pins = new Set(readPins().flat()); } catch { return rows; }
+  if (!pins.size) return rows;
+  const first = [], rest = [];
+  for (const row of rows) {
+    if (!row.archived && pinIds(row).some(id => pins.has(id))) first.push({ ...row, pinned: true });
+    else rest.push(row);
+  }
+  return first.concat(rest);
+}
+
+function togglePin(s) {
+  try {
+    // A temporarily unavailable scanner can hide one of a row's aliases.
+    // Remove the whole preference even when only one identity is visible.
+    const ids = pinIds(s);
+    const pins = readPins().filter(group => !group.some(id => ids.includes(id)));
+    if (!s.pinned) pins.push(ids);
+    if (pins.length > 512) return toast(uiText('置顶已满，请先取消部分置顶。', 'Unpin a conversation first.'), 'warn');
+    localStorage.setItem(PIN_KEY, JSON.stringify(pins));
+  } catch {
+    toast(uiText('无法保存置顶设置，请检查本地存储。', 'Could not save pins. Check local storage.'), 'warn');
+    return;
+  }
+  updateProjectedRows();
+}
+
 /**
- * 已落盘会话统一显示四个动作，受限项禁用并解释原因。
+ * 已落盘会话统一显示管理动作，受限项禁用并解释原因。
  *
  * **重命名不再要求先打开会话**：它调用 `/api/session-titles/rename`，只写
  * pi-GUI 自己的标题元数据，不 switch_session、不重启 Pi、不碰 Pi 的 JSONL。
@@ -355,23 +401,30 @@ function sessionMenuItems(s, row, titleEl, project, preview = false, refresh = n
   const draft = runtimeStore.get(s.conversationId);
   const discardableDraft = draft?.item.independentDraft === true && draft.item.provisional === true;
   const discardDisabled = discardableDraft && (Boolean(draft.owner) || runtimeSubmissionPending(s.conversationId));
+  const unlisted = s.conversationId && !s.nativeListed;
+  const reason = unlisted ? uiText('没有可安全操作的原生历史文件，无法归档或删除。', 'No verified history file is available to archive or delete.')
+    : s.current || s.runtimeOwner ? currentReason : previewReason;
   return [
     ...lifecycle,
     ...aiTitleMenuItems(s, project),
     { label: '重命名', icon: MENU_ICONS.pencil, disabled: renameUnavailable,
       disabledReason: renameUnavailable ? '这条会话还没有可确认的 Pi 会话身份。' : '',
       onClick: () => startRename(row, titleEl, s, project) },
+    ...(!s.archived && !s.withoutHistory && pinIds(s).length ? [{
+      label: s.pinned ? uiText('取消置顶', 'Unpin') : uiText('置顶', 'Pin'),
+      icon: iconMarkup('pin'), onClick: () => togglePin(s),
+    }] : []),
     ...(discardableDraft ? [{ label: '丢弃草稿', icon: MENU_ICONS.trash, danger: true, disabled: discardDisabled,
       disabledReason: '请等发送状态确认，并关闭草稿的运行实例后再试。',
       onClick: () => void doDiscardRuntimeDraft(draft) }] : []),
-    ...(s.conversationId && !s.nativeListed ? [] : [s.archived
-      ? { label: '取消归档', icon: MENU_ICONS.restore, disabled: s.current || previewBlocked || Boolean(s.runtimeOwner),
-        disabledReason: s.current || s.runtimeOwner ? currentReason : previewReason, onClick: () => doArchive(mutationTarget, false, capturedProject, mutationView) }
-      : { label: '归档', icon: MENU_ICONS.archive, disabled: s.current || previewBlocked || Boolean(s.runtimeOwner),
-        disabledReason: s.current || s.runtimeOwner ? currentReason : previewReason, onClick: () => doArchive(mutationTarget, true, capturedProject, mutationView) },
+    ...(discardableDraft ? [] : [s.archived
+      ? { label: '取消归档', icon: MENU_ICONS.restore, disabled: s.current || previewBlocked || Boolean(s.runtimeOwner) || unlisted,
+        disabledReason: reason, onClick: () => doArchive(mutationTarget, false, capturedProject, mutationView) }
+      : { label: '归档', icon: MENU_ICONS.archive, disabled: s.current || previewBlocked || Boolean(s.runtimeOwner) || unlisted,
+        disabledReason: reason, onClick: () => doArchive(mutationTarget, true, capturedProject, mutationView) },
     { separator: true },
-    { label: '删除会话', icon: MENU_ICONS.trash, danger: true, disabled: s.current || previewBlocked || Boolean(s.runtimeOwner),
-      disabledReason: s.current || s.runtimeOwner ? currentReason : previewReason, onClick: () => doDelete(mutationTarget, capturedProject, mutationView) }]),
+    { label: '删除会话', icon: MENU_ICONS.trash, danger: true, disabled: s.current || previewBlocked || Boolean(s.runtimeOwner) || unlisted,
+      disabledReason: reason, onClick: () => doDelete(mutationTarget, capturedProject, mutationView) }]),
   ];
 }
 
@@ -788,7 +841,7 @@ function paintList({ animate = false } = {}) {
 
 function paintOrdinaryRows(area) {
   const all = currentProjectRows();
-  const live = all.filter(s => !s.archived && !s.withoutHistory);
+  const live = pinnedRows(all.filter(s => !s.archived && !s.withoutHistory));
   const arch = all.filter(s => s.archived);
   const withoutHistory = all.filter(s => !s.archived && s.withoutHistory);
 
@@ -801,7 +854,7 @@ function paintOrdinaryRows(area) {
     return;
   }
 
-  const shown = expanded ? live : live.filter((session, index) => index < COLLAPSED
+  const shown = expanded ? live : live.filter((session, index) => session.pinned || index < COLLAPSED
     || session.conversationId === selectedConversation || Boolean(session.activity && session.activity !== 'idle'));
   const existingRows = new Map([...area.children].map(row => [row.dataset.rowKey, row]));
   const rows = shown.map(session => cachedRow(area, existingRows, session, null, currentProject?.path));
@@ -968,7 +1021,7 @@ export function renderProjectPreviewRows(area, sessions, project, pick, worktree
     const sessionsForProject = projectSessionRows(sessions, project, worktreeProjectId, runtimeHistory).filter(session => !session.archived);
     const existingRows = new Map([...area.children].map(row => [row.dataset.rowKey, row]));
     const render = session => cachedRow(area, existingRows, session, pick, project, refresh);
-    const rows = sessionsForProject.filter(session => !session.withoutHistory).map(render);
+    const rows = pinnedRows(sessionsForProject.filter(session => !session.withoutHistory)).map(render);
     rows.push(...rowsWithoutHistory(area, sessionsForProject.filter(session => session.withoutHistory), project,
       () => renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh, { nativeUnavailable, runtimeHistory }), render));
     reconcileRows(area, rows.length ? rows : [el('div', 'pj-sess-hint', nativeUnavailable ? nativeHistoryWarning() : '还没有会话')]);
@@ -1003,7 +1056,8 @@ function paintSessionActivity(row, session) {
   time.textContent = [running ? '' : status, label].filter(Boolean).join(' · ') || (running ? '' : time.dataset.idleLabel || '');
   time.hidden = running && !generating;
   const title = primary.querySelector('.pj-sess-title')?.textContent || session.title || '（无标题）';
-  primary.setAttribute('aria-label', `切换会话：${title}${status ? '，' + status : ''}${label ? '，' + label : ''}${session.attention ? '，未读' : ''}`);
+  const pinLabel = session.pinned ? uiText('，已置顶', ', pinned') : '';
+  primary.setAttribute('aria-label', `切换会话：${title}${pinLabel}${status ? '，' + status : ''}${label ? '，' + label : ''}${session.attention ? '，未读' : ''}`);
   if (running) {
     if (session.attention === true) {
       if (!primary.querySelector('.pj-sess-dot')) {
@@ -1069,6 +1123,7 @@ function makeRow(s, onPick = null, project = '', refresh = null, retained = null
   time.dataset.idleLabel = fmtTime(s.updatedAt);
   const orbit = row._sessionOrbit?.element;
   primary.replaceChildren(dot, title, time, ...(orbit ? [orbit] : []));
+  if (s.pinned) title.before(createIcon('pin', { size: 13 }));
   if (previousPrimary && previousPrimary !== primary) previousPrimary.replaceWith(primary);
   else if (primary.parentElement !== row) row.prepend(primary);
   row._rowSession = s;

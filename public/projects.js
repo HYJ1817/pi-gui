@@ -37,6 +37,7 @@ let activationQueue = Promise.resolve();
 let projectLoadState = 'loading';
 let projectLoadOrder = 0;
 let projectLoadError = '';
+let manifestExpected = false;
 let pendingProjectAction = null;
 let conversationProjectPath = '';
 const previewPainters = new Set();
@@ -243,16 +244,19 @@ export async function loadProjects(generation = S.workspaceGeneration, { animate
   renderProjects();
   const j = await fetchProjects();
   if (!ownsWorkspace(generation) || order !== projectLoadOrder) return;
-  const hadProjects = projectData.items.length > 0;
   let hadSelection = false;
   try { hadSelection = Boolean(localStorage.getItem(sessionSelectionKey)); } catch { /* optional */ }
   projectLoadError = '';
   if (j && j.ok !== false) {
     projectData = { active: j.active || '', items: j.items || [] };
-    if (j.manifestMissing && (hadProjects || hadSelection)) {
+    // A missing file returns an empty list. Retain evidence of the prior
+    // manifest without keeping stale project rows available for activation.
+    manifestExpected = j.manifestMissing ? manifestExpected || hadSelection : projectData.items.length > 0;
+    if (j.manifestMissing && manifestExpected) {
       projectLoadError = uiText('未找到原来的项目清单。请检查数据目录，或重新添加项目文件夹。', 'Project list missing. Check the data directory or add the folder again.');
     }
   } else {
+    if (j?.code === 'projects_corrupt') manifestExpected = true;
     projectLoadError = j?.code === 'projects_corrupt'
       ? uiText('项目清单损坏。请从备份恢复 projects.json 后重试。', 'The project list is damaged. Restore projects.json from a backup.') : '项目列表加载失败。';
   }
@@ -582,17 +586,19 @@ export function activateProject(target, label, activate = apiActivateProject) {
 
 export function openDirPicker() {
   let current = '';
+  let request = 0;
 
   openModal((card, close) => {
     card.classList.add('wide');
 
     const h = document.createElement('h3');
-    h.textContent = '选择项目文件夹';
+    h.textContent = uiText('选择项目文件夹', 'Choose project folder');
     card.appendChild(h);
 
     const desc = document.createElement('div');
     desc.className = 'modal-desc';
-    desc.textContent = '选一个目录作为 pi 的工作目录。切换后 pi 会以该目录重启，并尝试接上这里之前的工作。';
+    desc.textContent = uiText('点击文件夹进入，确认下方路径后添加。Pi 会在该目录重启并尝试恢复之前的工作。',
+      'Open a folder and check the path below. Pi will restart there and try to resume your work.');
     card.appendChild(desc);
 
     const crumbs = document.createElement('div');
@@ -605,7 +611,7 @@ export function openDirPicker() {
 
     const selected = document.createElement('div');
     selected.className = 'selected-path';
-    selected.textContent = '未选择';
+    selected.setAttribute('role', 'status');
     card.appendChild(selected);
 
     const actions = document.createElement('div');
@@ -613,14 +619,13 @@ export function openDirPicker() {
 
     const cancel = document.createElement('button');
     cancel.className = 'btn';
-    cancel.textContent = '取消';
+    cancel.textContent = uiText('取消', 'Cancel');
     cancel.onclick = close;
 
     const confirm = document.createElement('button');
     confirm.className = 'btn primary';
-    confirm.textContent = '使用此目录';
+    confirm.textContent = uiText('添加当前文件夹', 'Add current folder');
     confirm.disabled = true;
-    confirm.style.opacity = '.45';
     confirm.onclick = () => {
       if (!current) return;
       close();
@@ -634,7 +639,7 @@ export function openDirPicker() {
       crumbs.innerHTML = '';
       const rootBtn = document.createElement('button');
       rootBtn.className = 'crumb';
-      rootBtn.textContent = '此电脑';
+      rootBtn.textContent = uiText('此电脑', 'This PC');
       rootBtn.onclick = () => go('');
       crumbs.appendChild(rootBtn);
 
@@ -671,7 +676,8 @@ export function openDirPicker() {
       if (data.parent) {
         const up = document.createElement('div');
         up.className = 'dir-item up';
-        up.innerHTML = '<span class="ic">' + SVG_UP + '</span><span class="dir-name">返回上级</span>';
+        up.innerHTML = '<span class="ic">' + SVG_UP + '</span><span class="dir-name"></span>';
+        up.querySelector('.dir-name').textContent = uiText('返回上级', 'Go up');
         up.onclick = () => go(data.parent);
         list.appendChild(up);
       }
@@ -679,7 +685,7 @@ export function openDirPicker() {
       if (!data.dirs || !data.dirs.length) {
         const empty = document.createElement('div');
         empty.className = 'dir-empty';
-        empty.textContent = '该目录下没有子文件夹';
+        empty.textContent = uiText('该目录下没有子文件夹', 'No subfolders');
         list.appendChild(empty);
         return;
       }
@@ -695,22 +701,26 @@ export function openDirPicker() {
     }
 
     async function go(target) {
+      const ticket = ++request;
+      current = '';
+      confirm.disabled = true;
+      selected.textContent = uiText('正在读取文件夹…', 'Loading folder…');
       const data = await listDirectory(target);
-      if (!data || data.network) {
-        toast('无法读取目录：' + ((data && data.error) || '网络异常'), 'error');
+      if (ticket !== request) return;
+      if (!data?.ok) {
+        selected.textContent = uiText('无法打开文件夹，请重新选择。', 'Could not open the folder. Choose again.');
+        if (data?.error) toast(data.error, 'error');
         return;
       }
-      if (!data.ok) return toast(data.error || '读取失败', 'error');
 
       current = data.path || '';
       renderCrumbs(current);
       renderList(data);
 
-      selected.textContent = current || '请选择一个目录';
+      selected.textContent = current ? uiText('将添加：', 'Folder to add: ') + current : uiText('请选择一个目录', 'Choose a folder');
       confirm.disabled = !current;
-      confirm.style.opacity = current ? '1' : '.45';
     }
 
     go('');
-  });
+  }, () => { request++; });
 }
