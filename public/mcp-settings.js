@@ -12,7 +12,7 @@
 import { S } from './state.js';
 import {
   fetchMcpServers, fetchMcpConfig, fetchMcpConfigDetail, mcpConfigAction,
-  mcpServerAction, refreshMcpStatus, fetchMcpImport, mcpImportApply, fetchProjects,
+  mcpServerAction, refreshMcpStatus, fetchMcpImport, mcpImportApply, fetchProjects, activateProject as apiActivateProject,
 } from './api.js';
 import { activateProject } from './projects.js';
 import { projectWorkSurface, workspaceView } from './ui/workspace-surface.js';
@@ -1254,6 +1254,9 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     if (!serversResult || serversResult.ok === false) {
       syncDetail?.(true);
       if (afterTest) return;
+      // 保留原会话作用域供重试。只有显式重选才可重新按登记项目读取。
+      state.projects = workspace && serversResult?.code === 'workspace-stale'
+        && projectsResult?.ok === true && Array.isArray(projectsResult.items) ? projectsResult.items : [];
       state.error = errorText(serversResult) || '读取 MCP 配置失败';
       render();
       return;
@@ -1449,7 +1452,17 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     box.appendChild(detail);
     const retry = button('btn', '重试');
     retry.onclick = () => load();
-    box.appendChild(retry);
+    const actions = node('div', 'mcp-empty-actions');
+    actions.appendChild(retry);
+    if (state.projects.length) {
+      toolbarPicker = createProjectPicker({
+        value: '', fallbackLabel: '重新选择项目', label: '选择 MCP 项目',
+        options: state.projects.map(p => ({ value: p.path, label: p.name || basename(p.path), title: p.path })),
+        onSelect: value => switchProject(value),
+      });
+      actions.appendChild(toolbarPicker.element);
+    }
+    box.appendChild(actions);
     return box;
   }
 
@@ -2255,7 +2268,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
   }
 
   async function switchProject(path) {
-    if (!path || path === state.projectPath || state.switching) return;
+    if (disposed || !path || (path === state.projectPath && !state.error) || state.switching) return;
     const project = state.projects.find((p) => p.path === path);
     if (getWorkspace()) {
       if (!project) return;
@@ -2273,7 +2286,8 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     }
     state.switching = true;
     render();
-    const result = await activateProject(project?.path || path, project?.name || basename(path));
+    // Classic 的 MCP 请求依赖后端 cwd。显式传入激活动作，避免走侧栏的 Runtime 会话浏览。
+    const result = await activateProject(path, project?.name || basename(path), () => apiActivateProject(path));
     /* activateProject 会先关掉当前设置页（这是预期的 dispose），所以这里不能
      * 因为 disposed 就提前返回 —— 否则页面永远停在旧项目，切项目下拉形同虚设。
      * 只有用户仍停留在会话视图时才重新打开本页；如果他已经主动退到设置总览，

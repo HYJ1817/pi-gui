@@ -73,7 +73,7 @@ export function renderModelControls() {
     el.btnModel.setAttribute('aria-busy', String(availability.state === 'pending'));
   }
   const imageBlocked = imageInputBlocked();
-  el.btnAttach.title = imageBlocked
+  el.btnAttach.title = el.btnAttach.disabled ? el.input.placeholder : imageBlocked
     ? uiText('添加文件：当前模型不支持图片，普通文件仍可用', 'Add files: this model does not support images, but ordinary files are available')
     : uiText('添加文件：图片 / PDF / Word / 文本', 'Add files: images / PDF / Word / text');
   el.btnAttach.setAttribute('aria-label', el.btnAttach.title);

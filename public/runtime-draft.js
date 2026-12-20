@@ -18,6 +18,8 @@ import {
   DRAFT_MAX_CHARS,
   DRAFT_SAVE_DEBOUNCE_MS,
 } from './draft.js';
+import { uiText } from './ui-language.js';
+import { toast } from './ui/toast.js';
 
 export { DRAFT_MAX_CHARS, DRAFT_SAVE_DEBOUNCE_MS };
 
@@ -366,20 +368,59 @@ export function createRuntimeDraftCoordinator({ onStatus } = {}) {
   };
 }
 
+const recoveryScopes = new WeakMap();
+
+export function showRecoveryNotice(record) {
+  if (record.item.draftUnavailable) return;
+  const observed = recoveryScopes.get(record);
+  if (!observed || observed.opened) return;
+  const scope = runScope(record);
+  if (!scope || observed.scope !== scope) return;
+  const backend = observed.backend;
+  observed.opened = true;
+  if (observed.deferred) {
+    try {
+      const key = scope + ':approval';
+      if (localStorage.getItem(key) === observed.deferred) localStorage.removeItem(key);
+    } catch { /* A failed removal can repeat the reminder, never the approval. */ }
+    delete observed.deferred;
+  }
+  // Read only when opening this conversation, never while enumerating a
+  // project. The session menu rechecks the scope before copying plain text.
+  if (runRows(scope)?.some(row => row.backend !== backend && row.texts.some(text => text.trim()))) {
+    toast(uiText('上次运行的输入可能未执行，未自动重发。请核对记录，或从会话菜单选择“复制暂存输入”。',
+      'Previous input may not have run. Nothing was resent. Check the history or use “复制暂存输入” in the session menu to copy it.'),
+    'warn', { duration: 0, dedupeToken: Symbol() });
+  }
+}
+
 // One informational marker per stable native conversation. It never stores
 // request IDs, parameters, responses or any authority to answer an approval.
-export function syncApprovalNotice(record, backend, { snapshot = false } = {}) {
+export function syncApprovalNotice(record, backend, { snapshot = false, newRun = false } = {}) {
   if (!record || !isValidIdentity(backend) || record.item.draftUnavailable) return;
   try {
     const scope = runScope(record);
     if (!scope) return;
+    let observed = recoveryScopes.get(record);
+    if (observed?.backend !== backend || observed.scope !== scope) {
+      observed = { backend, scope };
+      recoveryScopes.set(record, observed);
+    }
     const key = scope + ':approval';
     const prior = localStorage.getItem(key);
-    if (record.approvals.length && record.owner?.backendInstance === backend) {
+    if (newRun) {
+      if (observed.deferred && prior === observed.deferred) localStorage.removeItem(key);
+      delete observed.deferred;
+    } else if (record.approvals.length && record.owner?.backendInstance === backend) {
+      delete observed.deferred;
       if (prior !== backend) localStorage.setItem(key, backend);
     } else if (snapshot && prior && prior !== backend && isValidIdentity(prior)) {
       record.approvalInvalidated = true;
-      localStorage.removeItem(key);
+      if (record.item.focused === false) observed.deferred = prior;
+      else localStorage.removeItem(key);
+    } else if (record.approvalInvalidated && prior && prior !== backend && isValidIdentity(prior)) {
+      // A dormant row may acquire a fresh owner before its first display.
+      observed.deferred = prior;
     } else if (!snapshot && prior === backend && (!record.owner || record.owner.backendInstance === backend)) {
       localStorage.removeItem(key);
     }
