@@ -79,6 +79,7 @@ function tasks(source) {
     revision, name: ['检查原生子代理的工作区与权限边界，核对非常长的中文任务名称', 'ReviewLongEnglishModuleNamesAndIndependentCancellationBoundaryWithoutChangingParent', '回归既有时间线与外部扩展', 'Verify model selection and startup readiness', '取消中的独立任务', '恢复来源不确定的历史任务'][i % 6],
     task: '核对现有模块的事实与调用边界。Read the current implementation without changing user data.',
     state: i === 0 ? snapshotFirst : ['running', 'completed', 'failed', 'cancelled', 'cancelling', 'interrupted'][i % 6],
+    errorCode: i === 2 ? 'child_rate_limited' : null,
     actualModel: { provider: 'fixture-provider', modelId: 'long-actual-model-selection-for-Chinese-and-English-layout' }, requestedModel: null,
     result: i % 6 === 1 ? { summary: '已核对模型与隔离边界；完整过程包含多页安全执行记录。', truncated: true } : null,
     cleanup: source?.nativeSessionId === 'native-cleanup-visual' && i === 1 ? cleanupVisual : i % 6 >= 4 ? 'unknown' : 'confirmed', recoveryRequired: i % 6 === 5,
@@ -154,7 +155,9 @@ async function main() {
           const conversationId = requestUrl.searchParams.get('conversationId');
           payload = childHistoryUnavailable ? { ok: false, code: 'history_unavailable' } : childHistory(conversationId);
           if (holdChildHistory) { heldChildHistory.push(() => fulfill(requestId, payload)); return; }
-        } else if (request.method === 'GET') payload = { ok: true, sessionId: 'native-runtime', messages: [{ role: 'user', text: '只读父会话历史' }], truncated: false };
+        } else if (request.method === 'GET') payload = { ok: true, sessionId: 'native-runtime',
+          locator: { conversationId: runtimeId, projectId: 'fixture', workspaceId: 'fixture', workspaceEpoch: 'e1', nativeSessionId: 'native-runtime' },
+          messages: [{ role: 'user', text: '只读父会话历史' }], truncated: false };
         else if (body.action === 'events') payload = { ok: true, owner: runtimeOwner, events: [], cursor: 0, approvals: [] };
         else if (body.action === 'read') payload = { ok: true, data: { messages: [{ role: 'user', content: 'Review independent task boundaries.' }] } };
         else if (['focus', 'blur'].includes(body.action) && body.owner?.conversationId === runtimeId) payload = { ok: true };
@@ -218,8 +221,18 @@ async function main() {
   const waitFor = async expression => { for (let i = 0; i < 120; i++) { if (await js(expression)) return; await sleep(50); } throw Error('Timeout: ' + expression); };
   const focus = selector => js(`(()=>{const n=document.querySelector(${JSON.stringify(selector)});n.scrollIntoView({block:'center'});n.focus();return document.activeElement===n})()`);
   const pointer = async (selector, type = 'click') => {
-    const point = await js(`(()=>{const n=document.querySelector(${JSON.stringify(selector)});n.scrollIntoView({block:'center'});const r=n.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);
-    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+    // Expansion and scroll anchoring can move a row under a stationary
+    // pointer. Recheck the real hit target after hover, before pressing.
+    let point;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      point = await js(`(()=>{const n=document.querySelector(${JSON.stringify(selector)});n.scrollIntoView({block:'center',behavior:'instant'});const r=n.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      // Other scenarios intentionally click disabled controls through their
+      // hit-test suppression, e.g. a second send while awaiting a receipt.
+      if (!selector.endsWith('.native-subagent-details')) break;
+      if (await js(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(document.querySelector(${JSON.stringify(selector)})?.contains(document.elementFromPoint(${point.x},${point.y}))))))`)) break;
+      if (attempt === 19) throw Error('Pointer missed ' + selector);
+    }
     if (type === 'hover') return;
     await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
     if (type !== 'pressed') await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
@@ -329,6 +342,7 @@ async function main() {
     check(label + ' no horizontal page overflow', !measured.overflow);
     check(label + ' controls inside viewport', measured.buttons.every(b => b.x >= 0 && b.right <= width));
     check(label + ' native list remains complete', measured.count === 6);
+    check(label + ' collapsed failure shows normalized cause', await js(`document.querySelector(${JSON.stringify(rootFor(mode) + ' .tl-native-subagent:nth-child(3) .tl-arg')}).textContent.includes('限流')`));
     check(label + ' actual keyboard focus visible and unclipped', measured.focus.keyboard && measured.focus.outline === 'solid' && measured.focus.inside, measured.focus);
     await screenshot(label);
     if (scale === 1) await colors(label, [rootFor(mode) + ' .tl-label', rootFor(mode) + ' .tl-status', rootFor(mode) + ' .tl-arg', rootFor(mode) + ' button:focus-visible']);
@@ -586,6 +600,7 @@ async function main() {
   await focus(rootFor('runtime') + ' .native-subagent-details'); await legacyProcess('runtime');
   await waitFor('document.querySelectorAll(".native-subagent-history-output [data-native-history-id]").length===4');
   await focus('.native-subagent-return'); await key('Enter');
+  await waitFor('!document.querySelector(".native-subagent-history")');
   check('real return-parent button closes child process', await js('!document.querySelector(".native-subagent-history")'));
   check('real return-parent button restores Runtime details focus', await js('document.activeElement.matches("#runtimeView .native-subagent-details")'));
   // Test authenticated top-level delivery through the production EventSource
@@ -617,15 +632,18 @@ async function main() {
   await screenshot('classic-history-readonly');
   await js(`(async()=>{const {S}=await import('/state.js');S.legacyOwner={sessionId:'native-parent'};document.dispatchEvent(new CustomEvent('pi-gui:session-evidence-context'));return true})()`);
   await setView('runtime');
-  check('Runtime live owner cannot open closed-session history', await js(`(()=>{const n=[...document.querySelectorAll('#runtimeView button')].find(n=>n.textContent==='打开历史');return n?.disabled===true})()`));
-  // The backend retires a Runtime owner before the existing history action is
-  // enabled. Exercise that real SSE transition; never force-enable a control.
+  check('Runtime live owner cannot open closed-session history', await js(`(async()=>{
+    const {runtimeStore}=await import('/runtime-state.js');
+    return !!runtimeStore.get(${JSON.stringify(runtimeId)})?.owner
+      && ![...document.querySelectorAll('#runtimeView button:enabled')].some(n=>n.textContent==='打开历史')
+      && !document.querySelector('#runtimeView .rtc-output').textContent.includes('只读父会话历史');
+  })()`));
+  // The unified composer automatically loads the verified history after
+  // retirement. Exercise the real SSE transition without the old toolbar.
   Object.assign(runtimeItem, { owner: null, revision: 2, lifecycle: 'dormant', activity: 'idle' });
   emit({ type: 'runtime_closed', backendInstance: 'native-fixture', conversationId: runtimeId, owner: runtimeOwner, item: runtimeItem });
-  await waitFor(`(()=>{const n=[...document.querySelectorAll('#runtimeView button')].find(n=>n.textContent==='打开历史');return n?.disabled===false})()`);
-  const historyOpened = await js(`(()=>{const n=[...document.querySelectorAll('#runtimeView button')].find(n=>n.textContent==='打开历史');if(!n||n.disabled)return false;n.focus();return document.activeElement===n})()`);
-  if (!historyOpened) throw Error('Runtime history action missing or not focusable after retirement');
-  await key('Enter'); await waitFor('document.querySelector("#runtimeView .rtc-output").textContent.includes("只读父会话历史")');
+  await waitFor(`(async()=>{const {runtimeStore}=await import('/runtime-state.js');const r=runtimeStore.get(${JSON.stringify(runtimeId)});return r?.item.lifecycle==='dormant'&&!r.owner})()`);
+  await waitFor('document.querySelector("#runtimeView .rtc-output").textContent.includes("只读父会话历史")');
   check('Runtime history keeps its native inventory visible', await js('document.querySelectorAll("#runtimeView .tl-native-subagent").length===6'));
   check('Runtime history cached task capabilities cannot cancel', await js('[...document.querySelectorAll("#runtimeView .native-subagent-cancel")].every(n=>n.hidden||n.getAttribute("aria-disabled")==="true")'));
   await screenshot('runtime-history-readonly');

@@ -27,6 +27,23 @@ export const subagentParentKey = value => { const p = subagentParent(value); ret
 
 // A worker may return arbitrary error codes. Only present known, actionable reasons.
 const taskFailures = {
+  isolation_unavailable: ['无法创建隔离工作树。请检查 Git 仓库，仅读取时可指定只读共享任务。',
+    'Isolated worktree unavailable. Check the Git repository or use shared read-only access for inspection.'],
+  tool_coordination_unproven: ['无法确认并发写入安全。请检查其他任务和后台进程。',
+    'Concurrent writes could not be coordinated. Check other tasks and background processes.'],
+  workspace_unavailable: ['子任务工作区不可用。请检查项目目录。', 'Task workspace unavailable. Check the project directory.'],
+  stale_workspace: ['工作区已变更。请重新打开项目。', 'Workspace changed. Reopen the project.'],
+  partial_creation: ['工作树创建未完成。请先检查工作树和清理状态。', 'Worktree creation incomplete. Check worktrees and cleanup status.'],
+  resource_pressure: ['运行资源不足。请等待其他任务结束。', 'Insufficient resources. Wait for other tasks to finish.'],
+  child_readiness_unconfirmed: ['子代理启动超时。请检查 Pi 运行状态。', 'Subagent startup timed out. Check the Pi runtime.'],
+  child_model_mismatch: ['子代理模型与请求不符。请核对模型设置。', 'Subagent model mismatch. Check model settings.'],
+  child_rate_limited: ['模型请求被限流。请稍后重试或减少并行任务数。', 'Model rate limit reached. Retry later or reduce parallel tasks.'],
+  child_quota_exhausted: ['模型额度已用完。请检查供应商额度。', 'Model quota exhausted. Check provider usage.'],
+  child_auth_error: ['模型认证失败。请检查供应商登录状态。', 'Model authentication failed. Check provider sign-in.'],
+  child_provider_unavailable: ['模型服务暂不可用。请检查服务状态。', 'Model service unavailable. Check provider status.'],
+  child_context_overflow: ['任务超出模型上下文上限。请缩短任务。', 'Model context limit exceeded. Shorten the task.'],
+  child_request_incompatible: ['请求与模型不兼容。请检查模型设置。', 'Incompatible model request. Check model settings.'],
+  child_transport_interrupted: ['模型连接中断。请先核对执行结果。', 'Model connection interrupted. Check the task outcome first.'],
   model_selection_unconfirmed: ['未能确认子代理模型。请检查模型和思考级别设置后重试。',
     'Could not confirm the subagent model. Check the model and thinking level, then retry.'],
   model_selection_unavailable: ['子代理模型不可用。请选择可用模型后重试。',
@@ -166,7 +183,9 @@ export function nativeTaskActivity(entry, language = 'zh-CN') {
   // keyboard-accessible full-text path for names and model identifiers.
   const reason = taskFailures[task.errorCode];
   const failure = task.state === 'failed'
-    ? reason ? t(...reason) : t('子任务执行失败。请查看执行记录。', 'Task failed. See the execution history.') : '';
+    ? reason ? t(...reason) : task.canViewDetails
+      ? t('子任务执行失败。请查看执行记录。', 'Task failed. See the execution history.')
+      : t('子任务执行失败，原因未知。', 'Task failed for an unknown reason.') : '';
   const summary = [failure.split(/。|\. /)[0], selection, progress, preview].filter(Boolean).join(' · ');
   const facts = [task.name, failure, (actual ? t('实际模型 ', 'Actual model ') : '') + selection, progress, task.task, task.result?.summary, task.result?.truncated ? t('结果摘要已截断；可用执行记录见「执行过程」。', 'Result summary truncated. See the execution history for available details.') : '',
     task.recoveryRequired ? t('运行已中断，未自动恢复。', 'Interrupted. The task did not resume automatically.') : '',

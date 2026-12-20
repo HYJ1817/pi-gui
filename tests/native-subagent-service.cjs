@@ -69,6 +69,33 @@ async function fixture(t, overrides = {}) {
 const input = (key = 'research') => ({ tasks: [{ key, task: `Explicit task ${key}` }] });
 const spawn = (f, data = input(), toolCallId = 'tool-call-a') => f.service.spawn(f.scope, { toolCallId, input: data });
 
+test('a valid parallel batch is not rejected after defaults expand the internal representation', async t => {
+  const f = await fixture(t);
+  const data = { tasks: Array.from({ length: 16 }, (_, i) => ({ key: 'item-' + i, task: 'a'.repeat(4020) })) };
+  assert.equal(Buffer.byteLength(JSON.stringify(data)), 64769);
+  const result = await spawn(f, data);
+  f.service.freeze(f.scope);
+  assert.equal(result.acceptedCount, 16);
+  assert.equal(f.store.listRoots()[0].tasks.length, 16);
+});
+
+test('parallel wait ignores startup and progress, returns all outcomes without another confirmation poll', async t => {
+  const f = await fixture(t);
+  const { tasks } = await spawn(f, { tasks: ['a','b','c'].map(key => ({ key, task: key, access: 'read' })) });
+  const taskIds = tasks.map(task => task.taskId);
+  const waiting = f.service.wait(f.scope, { taskIds, timeoutMs: 10000 });
+  await until(() => f.prompted.length === 3);
+  for (const id of taskIds) {
+    f.service.markRunning(f.scope, id);
+    f.service.recordProgress(f.scope, id, { turnCount: 1 });
+    f.service.settle(f.scope, id, id === taskIds[1]
+      ? { state: 'failed', errorCode: 'child_generation_failed', cleanup: 'confirmed' }
+      : { state: 'completed', result: { summary: 'Done' }, cleanup: 'confirmed' });
+    await turn();
+  }
+  assert.deepEqual((await waiting).tasks.map(task => task.state), ['completed', 'failed', 'completed']);
+});
+
 test('durable intent, reserve, back-reference, model confirmation and prompt stay ordered', async t => {
   const f = await fixture(t), receipt = await spawn(f), id = receipt.tasks[0].taskId;
   assert.equal(id[14], '8');

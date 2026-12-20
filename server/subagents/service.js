@@ -104,14 +104,15 @@ export function createSubagentService({ store, validateScope = () => false,
       if (existing.fingerprint !== fingerprint) throw fail('idempotency_conflict');
       return copy(await existing.promise);
     }
-    const promise = spawnOnce(scope, { toolCallId, input: normalized }, options);
+    const promise = spawnOnce(scope, { toolCallId, normalized }, options);
     const entry = { fingerprint, promise };
     accepting.set(key, entry);
     try { return copy(await promise); }
     finally { if (accepting.get(key) === entry) accepting.delete(key); }
   }
-  async function spawnOnce(scope, { toolCallId, input }, { signal } = {}) {
-    const normalized = validateSpawnInput(input);
+  // The caller validated and copied the complete wire batch. Applying the wire
+  // budget again here would count expanded defaults against the sender.
+  async function spawnOnce(scope, { toolCallId, normalized }, { signal } = {}) {
     if (typeof toolCallId !== 'string' || !toolCallId || toolCallId.length > 200) throw fail('invalid_tool_call');
     if (typeof captureSelection !== 'function' || typeof capturePolicy !== 'function') throw fail('subagent_capability_unavailable');
     if (disposed || signal?.aborted || validateScope(scope) !== true) throw fail('stale_parent_scope');
@@ -361,8 +362,13 @@ export function createSubagentService({ store, validateScope = () => false,
   async function wait(scope, input, { signal } = {}) {
     const binding = bindingFor(scope), query = validateTaskQuery(input, { operation: 'wait' });
     const tasks = query.taskIds.map(id => taskFor(binding, id));
-    if (!tasks.every(terminal) && query.timeoutMs > 0) await waitForChange(binding, query.timeoutMs, signal,
-      (_delivery, changed) => !changed || changed.some(task => query.taskIds.includes(task.taskId)));
+    const pending = new Set(tasks.filter(task => !terminal(task)).map(task => task.taskId));
+    if (pending.size && query.timeoutMs > 0) await waitForChange(binding, query.timeoutMs, signal,
+      (_delivery, changed) => {
+        if (!changed) return true; // Scope revoked.
+        for (const task of changed) if (terminal(task)) pending.delete(task.taskId);
+        return pending.size === 0;
+      });
     assertCurrent(binding, signal);
     return status(scope, { taskIds: query.taskIds });
   }

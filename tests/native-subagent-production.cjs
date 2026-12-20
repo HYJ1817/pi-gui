@@ -54,6 +54,7 @@ trace({kind:'launch',pid:process.pid,args:process.argv.slice(2)});
 async function finish(aborted=false){
   if(!current)return;const message={role:'assistant',content:[{type:'text',text:'verified-'+current}],
     stopReason:aborted?'aborted':current.includes('UNKNOWN')?'unknown':'stop'};
+  if(current.includes('RATE-LIMIT')) Object.assign(message,{stopReason:'error',content:[],errorMessage:'429 PRIVATE_FIXTURE'});
   append(message);send({type:'message_end',message});streaming=false;current=null;
   await hooks.get('agent_settled')({},ctx);send({type:'agent_settled',aborted});
 }
@@ -212,6 +213,15 @@ async function fixture(t,{kind='classic',prepareGate=null,prepareFails=false,clo
 }
 const input=(key,text='HOLD-'+key)=>({key,task:text});
 const getTask=(f,id)=>f.tasks().find(task=>task.taskId===id);
+
+test('parallel provider errors retain only the normalized cause while siblings finish',async t=>{
+  const f=await fixture(t);
+  const receipt=await f.parent.spawn([input('first','RATE-LIMIT'),input('second','DONE'),input('third','RATE-LIMIT')]);
+  const rows=()=>receipt.tasks.map(row=>getTask(f,row.taskId));
+  await until(()=>rows().every(task=>['completed','failed'].includes(task.state)));
+  assert.deepEqual(rows().map(task=>task.errorCode||task.state),['child_rate_limited','completed','child_rate_limited']);
+  assert.doesNotMatch(JSON.stringify(f.store.listRoots()),/PRIVATE_FIXTURE/);
+});
 
 test('default delegation launches with the parent native write tools and explicit read stays read-only',async t=>{
   const f=await fixture(t,{parentBuiltins:['read','bash','write']});
