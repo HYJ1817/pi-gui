@@ -66,6 +66,16 @@ module.exports = async function ({ read, waitFor, paint, shot, click, key, check
   await shot('single-pdf');
   check('single PDF is a compact transparent inline item without ready prose', await read(`(()=>{const e=ST.el.attachTray.firstElementChild,c=getComputedStyle(e);return e.getBoundingClientRect().height<=32&&c.backgroundColor==='rgba(0, 0, 0, 0)'&&!/已就绪|读不了/.test(e.textContent)})()`));
 
+  for (const name of ['control.txt', '中文附件🌱.txt']) {
+    await reset();
+    fs.writeFileSync(path.join(inputs, name), 'picker-proof-' + name);
+    await win.webContents.debugger.sendCommand('DOM.setFileInputFiles', { nodeId, files: [path.join(inputs, name)] });
+    await settle(1);
+    check('picker displays the original name and parses uploaded bytes: ' + name,
+      await read(`ST.el.attachTray.querySelector('.att')?.textContent.includes(${JSON.stringify(name)}) &&
+        ST.S.attachments[0].text === ${JSON.stringify('picker-proof-' + name)} && !!ST.S.attachments[0].serverId`));
+  }
+  await shot('unicode-picker');
   await reset();
   await read(`(()=>{const data=new DataTransfer();data.items.add(fixtureMedia.video);ST.el.composerBox.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:data}));})()`);
   await settle(1);
