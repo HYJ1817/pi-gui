@@ -122,6 +122,7 @@ export function createDiscoveryController({
     source: 'none',
     lastError: '',
     requestSeq: 0,
+    credentialGeneration: 0,
     consentId: null,
     consentExpiresAt: null,
     consentState: 'unapproved',
@@ -662,6 +663,7 @@ export function createDiscoveryController({
         || state.status === DISCOVERY_STATUS.DEBOUNCING || state.status === DISCOVERY_STATUS.REFRESHING;
       const localReason = wasBusy ? DISCOVERY_REASON.cancel_requested : '';
       const current = notify({
+        credentialGeneration: state.credentialGeneration + (credentialChanged ? 1 : 0),
         status: state.consentId ? DISCOVERY_STATUS.AUTHORIZED_IDLE : initialStatus(supported),
         reason: localReason,
         operationId: null,

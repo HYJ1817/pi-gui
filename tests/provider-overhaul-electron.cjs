@@ -203,12 +203,22 @@ async function main() {
         assert.equal(await evaluate(`document.querySelector('[data-provider-api-key]').value==='fixture-staged-key' &&
           document.querySelector('.pm-discovery-text').textContent.includes('认证失败（401）')`), true); checks++;
         await capture(`${id}-unauthorized`);
+        await evaluate(`document.querySelector('[data-test-model]').click();`);
+        await tick(100);
+        assert.equal(await evaluate(`document.querySelector('[data-chosen-model]').innerText.includes('推理成功')`), true); checks++;
+        await evaluate(`document.querySelector('[data-provider-api-key]').select();`);
+        await win.webContents.insertText('fixture-edited-key');
+        assert.equal(await evaluate(`document.querySelector('[data-provider-api-key]').value==='fixture-edited-key' &&
+          !document.querySelector('.pm-model-panes').innerText.includes('推理成功') &&
+          !document.querySelector('.pm-discovery-text').textContent.includes('401')`), true); checks++;
+        await capture(`${id}-edited`);
         await evaluate(`window.closeModal();`);
       }
       const crypto = require('node:crypto');
       const sources = ['public/provider-management.css', 'public/provider-management/dialog.js',
         'public/provider-management/connection-fields.js', 'public/provider-management/discovery.js',
-        'public/provider-management/credentials.js', 'tests/provider-overhaul-electron.cjs'];
+        'public/provider-management/credentials.js', 'public/provider-management/model-panes.js',
+        'public/provider-management/state.js', 'tests/provider-overhaul-electron.cjs'];
       fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify({
         head: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim(),
         kind: 'credential-repair-production-renderer-with-api-and-native-confirmation-doubles',
