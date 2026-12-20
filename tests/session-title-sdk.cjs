@@ -322,9 +322,11 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 export class ModelRuntime {
   static async create() { return new ModelRuntime(); }
   getModel(providerId, modelId) {
+    if (modelId === 'mandatory') return { thinkingLevelMap: { off: null } };
     return providerId === 'anthropic' && modelId === 'claude-sonnet-5-5' ? { provider: providerId, id: modelId, api: 'anthropic-messages', baseUrl: 'https://example.invalid' } : null;
   }
-  async completeSimple() {
+  async completeSimple(model, context, options) {
+    if (options.reasoning !== (model.thinkingLevelMap ? 'minimal' : undefined)) throw Error('reasoning');
     return { content: [{ type: 'text', text: '真实 Worker 标题' }], stopReason: 'end',
       usage: { input: 3, output: 4, totalTokens: 7 } };
   }
@@ -343,6 +345,8 @@ export class ModelRuntime {
           ok.ok === true && ok.text === '真实 Worker 标题' && ok.stopReason === 'end');
         check('5b. 真实 Worker 的 usage 只保留三个数字', () =>
           ok.usage?.input === 3 && ok.usage?.output === 4 && ok.usage?.totalTokens === 7);
+        const mandatory = await sdk.generate({ ...generateArgs, modelId: 'mandatory' });
+        check('5i. 仅不能关闭推理的模型显式请求最低推理', () => mandatory.ok && ok.ok);
         const missing = await sdk.generate({ ...generateArgs, modelId: 'not-installed' });
         check('5c. 真实 Worker 对未知模型返回固定 model_unavailable', () =>
           missing.ok === false && missing.code === 'model_unavailable');

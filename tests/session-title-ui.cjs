@@ -325,6 +325,11 @@ async function makeSidebarWorld(handler = null) {
       result.ok === false && result.code === 'model_unavailable' && w.titleText(S2) === '另一个会话');
     check('C8. 失败会明确告诉用户原因', () =>
       w.toastTexts().some((t) => t.includes('模型当前不可用')));
+    for (const id of [ID2, ID1, ID2]) {
+      await w.win.generateAiTitle({ scope: 'classic', id });
+      check('C8a. 连续或交错生成只显示最新标题错误 ' + id, () =>
+        w.win.document.querySelectorAll('#toasts .ui4-feedback-toast:not([data-leaving="true"])').length === 1);
+    }
     w.close();
   }
   {

@@ -42,6 +42,17 @@ async function checkAsync(name, fn) {
     console.error('  FAIL ' + name + ': ' + error.message);
   }
 }
+check('标题诊断只接受固定原因和耗时', () => {
+  const { validSource, normalizeEvent } = require('../lib/log-contract.cjs');
+  assert.ok(validSource('session-title'));
+  const event = 'session-title.invalid_output';
+  for (const reason of ['empty', 'output_limit', 'ambiguous', 'unsafe', 'too_long', 'generic', 'echo']) {
+    assert.deepEqual(normalizeEvent({ event, details: { reason, durationMs: 5, text: 'private' } }).details,
+      { reason, durationMs: 5 });
+  }
+  assert.deepEqual(normalizeEvent({ event, details: { reason: 'private' } }).details, {});
+});
+
 function temp(prefix = 'pi-gui-log-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }

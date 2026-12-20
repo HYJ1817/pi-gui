@@ -186,8 +186,7 @@ thinking、toolResult 或部分输出当成首条回复。
 保留一条 owner/result 标题观察资格，不保存未确认 locator；旧刷新失效后，可由后续
 当前刷新用已证明的 locator/identity 兑现，执行身份换代时清除。后续失败回合的
 `generation_failed` 与标题资格独立，不能因身份刷新成功被抹去。
-会话文件超过 4MB 时，头部只读前 4MB，
-再从尾部 512KB 确认最新的 `session_info.name`；尾部确认不到就标记
+标题服务默认读取开头 512 KiB，超出时再从尾部 512 KiB 确认最新的 `session_info.name`。尾部确认不到就标记
 `nativeConfirmed=false`，交给标题裁决保守处理，**绝不把「截断没读到」当成
 「用户没有改过名」**。
 
@@ -199,7 +198,7 @@ Pi 的 JSONL 仍只由 Pi 追加；原生名仍以 Pi 的 `session_info` 为准�
 
 **模型调用**：`server/session-title-sdk.js` 在隔离 worker 里加载 Pi 公开的
 `ModelRuntime`，用产生首条回复的 provider/model 调一次 `completeSimple`
-（约 1000–1200 字符素材、`maxTokens: 64`、`reasoning: 'minimal'`、无工具、
+（约 1000–1200 字符素材、`maxTokens: 64`、仅在模型禁止关闭推理时请求最低推理、无工具、
 `maxRetries: 0`）。复用 Pi 现有 API Key / OAuth / 订阅 / 自定义模型认证，
 不额外要 key，不带 `PI_GUI_TOKEN`，不把回复或错误原文带回主进程。
 worker 身份包含 auth / models 文件的 `mtimeMs:size` 指纹，用户在 Pi 里登录、
@@ -208,8 +207,14 @@ worker 身份包含 auth / models 文件的 `mtimeMs:size` 指纹，用户在 Pi
 当前 Pi 不提供该能力时安全降级，手动入口与设置项按能力三值处理
 （未知照常显示，明确不支持才隐藏 / 禁用）。
 
+自动和手动标题共用清理规则。去除明确的标题前缀、Markdown 包装、成对引号和独立标注的说明。
+截断、空返回、多个候选、控制字符、超过 80 字符、无意义标题或复述原问题时保留原标题，
+不自动重试。诊断仅保留固定原因和耗时。
+
 **设置**：「常规」页的「自动生成会话标题」默认开启，只对开启后新建的会话生效，
 不批量补历史会话；「标题生成模型」当前固定为「跟随当前会话」，不提供假的模型选择器。
+手动生成在默认窗口没有有效回复时，沿用原生文件身份验证，连续读取开头最多 32 MiB，跳过工具调用、中断和错误。仍未读完整且没有命中时报告素材读取不完整。原生名称确认规则和模型提示词长度保持不变。
+
 手动入口在经典会话行与 Runtime 并行会话行的三点菜单，均复用同一个生成服务；
 自动开关关闭时仍可用，目标不必是当前正在查看的会话。顶部标题的重命名也走
 同一个 `/api/session-titles/rename`，不再直连 Pi 的 `set_session_name`

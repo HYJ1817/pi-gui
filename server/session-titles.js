@@ -20,9 +20,10 @@
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { json, readBody } from './http-utils.js';
-import { buildTitlePrompt, normalizeGeneratedTitle, parseLatestNativeName, parseSessionTitleContext } from './session-title-context.js';
+import { buildTitlePrompt, inspectGeneratedTitle, parseLatestNativeName, parseSessionTitleContext } from './session-title-context.js';
 
 const MAX_READ_BYTES = 512 * 1024;
+const MANUAL_CONTEXT_BYTES = 32 * 1024 * 1024;
 /* 只用来确认「文件后部有没有更新的 session_info」。不完整读取时不能把
  * 头部找不到名字当成「用户没改过名」——那会错误地让自动结果覆盖手动标题。 */
 const NATIVE_TAIL_BYTES = 512 * 1024;
@@ -139,7 +140,7 @@ export function createSessionTitles({
     }
   }
 
-  function readTarget(target, identity = null) {
+  function readTarget(target, identity = null, { manual = false } = {}) {
     const file = target.file;
     if (!file || !target.sessionId || !target.cwd) return { ok: false, code: 'invalid_target' };
     const expected = { sessionId: target.sessionId, cwd: target.cwd };
@@ -147,16 +148,26 @@ export function createSessionTitles({
     if (witness) expected.sessionIdentity = witness;
     const read = readSessionText(file, { maxBytes: MAX_READ_BYTES, expected });
     if (!read?.ok) return { ok: false, code: 'session_unavailable' };
-    const ctx = parseSessionTitleContext(read.text);
+    let ctx = parseSessionTitleContext(read.text);
     if (!ctx) return { ok: false, code: 'session_unparsable' };
     if (ctx.header.id !== target.sessionId) return { ok: false, code: 'identity_mismatch' };
-    let truncated = read.truncated === true;
+    const truncated = read.truncated === true;
     let nativeConfirmed = !truncated;
     if (truncated) {
       /* 头部读不到最新的 `session_info` 是正常的：用户可能在文件后部改过名。
        * 尾部能读到就采用最新一条并视为已确认；读不到则明确标记未知，
        * 由 store.resolve 保守地保留已有 manual 覆盖。 */
       const tail = readSessionText(file, { maxBytes: NATIVE_TAIL_BYTES, expected, tail: true });
+      // Large tool results may precede the first completed reply. Expand
+      // only the explicitly requested prompt, never the title ownership proof.
+      if (manual && !manualContext(ctx)) {
+        const head = readSessionText(file, { maxBytes: MANUAL_CONTEXT_BYTES, expected, stable: true });
+        if (!head?.ok) return { ok: false, code: 'session_unavailable' };
+        const expanded = parseSessionTitleContext(head.text);
+        if (!expanded || expanded.header.id !== target.sessionId) return { ok: false, code: 'identity_mismatch' };
+        if (head.truncated && !manualContext(expanded)) return { ok: false, code: 'context_incomplete' };
+        ctx = { ...expanded, nativeName: ctx.nativeName, nativeNameAt: ctx.nativeNameAt };
+      }
       if (tail?.ok) {
         const latest = parseLatestNativeName(tail.text);
         if (latest) {
@@ -407,10 +418,14 @@ export function createSessionTitles({
       if (code === 'unsupported') publishSettings();
       return { ok: false, code, error: titleError(code) };
     }
-    const title = normalizeGeneratedTitle(result.text, { userText: task.userText });
+    const { title, reason } = inspectGeneratedTitle(result.text, { userText: task.userText, stopReason: result.stopReason });
     if (!title) {
-      safeLog('session-title.invalid_output', { scope: task.scope, mode: task.mode, durationMs });
-      return { ok: false, code: 'invalid_output', error: '生成的标题不合法，已保留原标题' };
+      safeLog('session-title.invalid_output', { reason, durationMs });
+      const message = {
+        empty: '模型未返回标题', output_limit: '标题生成被截断', ambiguous: '生成了多行内容',
+        too_long: '生成的标题过长', unsafe: '标题含控制字符', echo: '标题重复了原问题', generic: '未能提取有效标题',
+      }[reason];
+      return { ok: false, code: 'invalid_output', error: message + '，已保留原标题' };
     }
     const applied = applyGenerated(task, title, { durationMs, usage: result.usage || {} });
     return applied;
@@ -650,7 +665,8 @@ export function createSessionTitles({
     if (disposed) return { ok: false, code: 'cancelled', error: '标题服务已关闭' };
     if (!target.key) return { ok: false, code: 'invalid_request', error: '缺少合法的会话 ID' };
     if (inFlight.has(target.key)) return { ok: false, code: 'busy', error: '正在为这个会话生成标题，请稍候' };
-    const read = readTarget(target, target.sessionIdentity);
+    const read = readTarget(target, target.sessionIdentity, { manual: true });
+    if (read.code === 'context_incomplete') return { ok: false, code: read.code, error: '会话过长，未能读取标题素材' };
     if (!read.ok) return { ok: false, code: read.code, error: '读取会话失败，标题未生成' };
     const ctx = read.ctx;
     const context = manualContext(ctx);
