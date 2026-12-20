@@ -42,9 +42,13 @@ SIGTERM、拒绝停止、桌面父子握手后再收到信号。观察同组命�
 
 运行 `node tests/unified-session-runtime-electron.cjs --packaged --history-pages` 可单独验证正常沙箱的长历史定位。它在隔离项目中通过 Pi SessionManager 生成 262 条消息，核对 240 块执行投影，再从另一份未发送草稿搜索第一条提问、前后翻页并返回最近时间线。检查焦点、草稿、模型调用数与进程清理。该专项使用本地模型协议夹具，不能与其他模式混用。
 
-同一入口只带 `--packaged` 时，运行七会话并发与重启恢复。以后台会话的原生结算和当前选择核对焦点，再等待侧栏目标稳定且能命中后发送真实指针事件。仅有回环响应结束不能证明处理完成。`--packaged --attachment-restart` 和 `--packaged --conversation-polish` 分别检查冷启动附件字节与会话交互，单独运行。
+同一入口只带 `--packaged` 时，运行七会话并发与重启恢复。以后台会话的原生结算和当前选择核对焦点，再等待侧栏目标稳定且能命中后发送真实指针事件。统一会话与压缩恢复驱动共用 `tests/fixtures/session-row-click.cjs`。滚动后跨两帧核对行身份、启用状态、中心位置与实际命中，用该坐标只点击一次，再验证会话归属。仅有回环响应结束不能证明处理完成。`--packaged --attachment-restart` 和 `--packaged --conversation-polish` 分别检查冷启动附件字节与会话交互，单独运行。
 
-运行 `node tests/browser-live-electron.cjs --production-app --packaged-host` 验证四会话浏览器预览。入口和包内模块来自重建产物，隔离项目中的临时 Pi 使用仓库的 npm 启动模板和官方浏览器扩展，本地测试站点无须真实模型。核对报告中的 `identityStable`、沙箱和上下文隔离、预览归属以及启动进程退出码。
+运行 `node tests/browser-live-electron.cjs --production-app --packaged-host` 验证四会话浏览器预览。入口和包内模块来自重建产物，隔离项目中的临时 Pi 使用仓库的 npm 启动模板和官方浏览器扩展，本地测试站点无须真实模型。核对报告中的 `identityStable`、沙箱和上下文隔离、预览归属以及启动进程退出码。受限工作行应显示内置浏览器动作名，没有结果详情时不依据预览推断结果。
+
+`node tests/z1-electron.cjs` 用真实 Chromium 检查日志键盘操作、引用目标和分屏长列表的滚动与焦点。用 `Z1_EVIDENCE_DIR` 指向临时证据目录，需指定同版本官方 Electron 时设置 `Z1_ELECTRON_BINARY`。本地 Chromium 夹具使用系统分配的回环端口，遇到浏览器禁用端口则重新申请。
+
+真实 Pi 消息编辑专项单独设置 `PI_GUI_MESSAGE_EDIT_FIXTURE=1`，运行 `node tests/message-edit-real-pi.cjs`。在发请求前记录事件游标，等待对应的 `agent_settled`，超时即失败。项目与会话均在临时目录内。
 
 在已重建的 Windows 打包入口上设置 `PI_GUI_MODEL_MOTION_REAL=1`，使用以下互斥模式运行 `node tests/model-session-motion-electron.cjs`。各模式单独启动，避免残留环境变量影响下一项。对照基线时，将 `MODEL_MOTION_ROOT` 指向基线包所在检出根目录。
 
