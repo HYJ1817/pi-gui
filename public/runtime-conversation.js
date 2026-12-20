@@ -1278,12 +1278,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   function addDraftFiles(files, target, scope) {
     if (!files?.length) return;
     const record = store.get(target);
-    if (navigationPending() || !ownsUpload(target, scope)
-      || (!record?.owner && needsProject(views.get(target)?.resumeFailure))) {
+    const view = views.get(target);
+    if (!view || navigationPending() || !ownsUpload(target, scope) || stoppingRun(record, view)
+      || (!record?.owner && needsProject(view.resumeFailure))) {
       if (active && id === target) toast(uiText('附件未添加，请在会话就绪后重新选择。', 'Files not added. Select them again when the conversation is ready.'), 'info');
       return;
     }
-    const view = viewOf(target);
     if (view.pending || runtimeSubmissionPending(target)) {
       // Files must never join a prompt that is already awaiting acceptance.
       view.filesDeferred = true;

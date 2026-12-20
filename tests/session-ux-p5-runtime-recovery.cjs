@@ -736,6 +736,36 @@ async function sessionSurfaces(t, suffix, { sleeping = false, receipt = 'started
   return { a, b, c, view, w, host, modal, open, pick, closeModal, type, calls, reads, held, tick, runtimeStore, setRuntimeTransport, snapshot, seedRuntimeSnapshot };
 }
 
+async function assertUploadBlocked(host, tick) {
+  const win = host.ownerDocument.defaultView, original = global.fetch;
+  let uploads = 0;
+  global.fetch = (url, opts) => {
+    if (String(url).startsWith('/api/upload?')) { uploads++; return { ok: false, json: async () => ({ ok: false }) }; }
+    return original(url, opts);
+  };
+  try {
+    for (const type of ['drop', 'paste']) {
+      const event = new win.Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, type === 'drop' ? 'dataTransfer' : 'clipboardData',
+        { value: { files: [new win.File(['example'], 'sample.txt')] } });
+      host.querySelector('.rtc-composer').dispatchEvent(event);
+    }
+    await tick();
+    assert.equal(uploads, 0);
+    assert.equal(host.querySelector('.rtc-attachment-tray').hidden, true);
+  } finally { global.fetch = original; }
+}
+
+test('stopping disables upload through the picker, paste and drop', async t => {
+  const { a, host, view, tick, snapshot, seedRuntimeSnapshot } = await sessionSurfaces(t, 'stopping-files', { kind: 'project' });
+  snapshot.items[0].activity = 'stopping';
+  snapshot.items[0].revision++;
+  seedRuntimeSnapshot(snapshot);
+  view.show(a.conversationId);
+  assert.equal(host.querySelector('.rtc-attach').disabled, true);
+  await assertUploadBlocked(host, tick);
+});
+
 test('cold resume distinguishes a changed workspace from a retryable launch failure', async t => {
   const choices = [];
   const { a, b, host, view, calls, held, tick } = await sessionSurfaces(t, 'cold-stale', {
@@ -753,23 +783,7 @@ test('cold resume distinguishes a changed workspace from a retryable launch fail
       assert.match(host.querySelector('.rtc-notice').textContent, /工作区已变化/);
       assert.equal(retry.textContent, '选择项目');
       assert.equal(host.querySelector('textarea').readOnly, true);
-      const win = host.ownerDocument.defaultView, original = global.fetch;
-      let uploads = 0;
-      global.fetch = (url, opts) => {
-        if (String(url).startsWith('/api/upload?')) { uploads++; return { ok: false, json: async () => ({ ok: false }) }; }
-        return original(url, opts);
-      };
-      try {
-        for (const type of ['drop', 'paste']) {
-          const event = new win.Event(type, { bubbles: true, cancelable: true });
-          Object.defineProperty(event, type === 'drop' ? 'dataTransfer' : 'clipboardData',
-            { value: { files: [new win.File(['example'], 'sample.txt')] } });
-          host.querySelector('.rtc-composer').dispatchEvent(event);
-        }
-        await tick();
-        assert.equal(uploads, 0);
-        assert.equal(host.querySelector('.rtc-attachment-tray').hidden, true);
-      } finally { global.fetch = original; }
+      await assertUploadBlocked(host, tick);
     } else assert.equal(retry.textContent, '重试');
     retry.click();
     await tick();

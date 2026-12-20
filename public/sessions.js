@@ -355,12 +355,22 @@ function pinnedRows(rows) {
   return first.concat(rest);
 }
 
+function removePins(ids) {
+  // A temporarily unavailable scanner can hide one of a row's aliases.
+  // Remove the whole preference even when only one identity is visible.
+  return readPins().filter(group => !group.some(id => ids.includes(id)));
+}
+
+function forgetPin(ids) {
+  try {
+    if (localStorage.getItem(PIN_KEY)) localStorage.setItem(PIN_KEY, JSON.stringify(removePins(ids)));
+  } catch { /* A preference write cannot undo confirmed removal. */ }
+}
+
 function togglePin(s) {
   try {
-    // A temporarily unavailable scanner can hide one of a row's aliases.
-    // Remove the whole preference even when only one identity is visible.
     const ids = pinIds(s);
-    const pins = readPins().filter(group => !group.some(id => ids.includes(id)));
+    const pins = removePins(ids);
     if (!s.pinned) pins.push(ids);
     if (pins.length > 512) return toast(uiText('置顶已满，请先取消部分置顶。', 'Unpin a conversation first.'), 'warn');
     localStorage.setItem(PIN_KEY, JSON.stringify(pins));
@@ -386,7 +396,7 @@ function sessionMenuItems(s, row, titleEl, project, preview = false, refresh = n
   const capturedProject = (currentProject?.ordinary || refresh) && typeof project === 'string' && project ? project : null;
   const mutationView = capturedProject ? captureMutationView(refresh ? row.closest('.pj-sessions') : null, refresh) : null;
   const previewBlocked = preview && !refresh;
-  const mutationTarget = { id: s.id, sessionId: s.sessionId, title: s.title };
+  const mutationTarget = { id: s.id, sessionId: s.sessionId, title: s.title, pinIds: pinIds(s) };
   const lifecycle = runtimeMenu(s);
   const record = runtimeStore.get(s.conversationId);
   const backup = savedRuntimeInputs(record, runtimeStore.backendInstance());
@@ -1427,6 +1437,7 @@ async function doDiscardRuntimeDraft(draft) {
   try {
     const result = await runtimeSessionAction({ action: 'discard-draft', conversationId: id });
     if (result.ok && result.event?.conversationId === id) {
+      forgetPin(pinIds({ conversationId: id }));
       observeRuntimeFrame(result.event);
       clearRuntimeDraft(key);
       finishProjectDraftSend(draft.item, id);
@@ -1447,6 +1458,7 @@ async function doDelete(s, project = null, capturedView = null) {
   if (ok !== true) return;
   try {
     const r = await deleteSession(s.id, project, s.sessionId);
+    if (r.ok) forgetPin(s.pinIds);
     if (!view.current()) return;
     if (!r.ok) {
       toast(r.error || '删除失败', 'error', { context: view.context });
