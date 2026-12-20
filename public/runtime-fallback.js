@@ -15,12 +15,8 @@ export function createRuntimeFallback({ store, subscribe, action, models, config
   const slots = new Map();
   let alive = true;
   const recordOf = id => store.get(id);
-  const titleOf = id => {
-    const item = recordOf(id)?.item;
-    return item?.title || item?.sessionName || item?.workspace?.branch || '并行会话';
-  };
   const publish = id => { if (alive) onStatusChange(id); };
-  const notice = (slot, message, kind = 'warn') => notify(`${titleOf(slot.conversationId)}：${message}`, kind);
+  const notice = (slot, message, kind = 'warn') => notify(message, kind, slot.conversationId);
   const eligible = (id, owner) => {
     const record = recordOf(id);
     return sameOwner(record?.owner, owner) && record.item?.lifecycle === 'ready' && record.item?.activity !== 'stopping';
@@ -276,8 +272,17 @@ export function createRuntimeFallback({ store, subscribe, action, models, config
       if (attempt.accepted) clearTimeout(attempt.timer);
     }
     const result = event.generationResult;
-    if (result?.requestId === attempt.id) attempt.result ||= result;
-    else if (promptResponse && event.success && ['queued', 'handled'].includes(event.data?.disposition)) {
+    if (result?.requestId === attempt.id) {
+      if (!attempt.result && (event.type === 'agent_settled' || promptResponse)
+          && (!event.generationRequestId || event.generationRequestId === attempt.id)) {
+        // Match the native receipt even when it precedes the HTTP response.
+        // Outcome revisions are independent of the event cursor.
+        slot.terminal = { cursor: frame.eventSequence, failed: result.outcome === 'failed',
+          completed: event.type === 'agent_settled' && result.outcome === 'success'
+            && slot.runtime.snapshot().generation !== attempt.id };
+      }
+      attempt.result ||= result;
+    } else if (promptResponse && event.success && ['queued', 'handled'].includes(event.data?.disposition)) {
       attempt.result ||= { outcome: 'success' };
     } else if (promptResponse && event.success === false || event.type === 'agent_settled' && !result) {
       attempt.result ||= { outcome: 'unknown' };
@@ -295,6 +300,13 @@ export function createRuntimeFallback({ store, subscribe, action, models, config
 
   return {
     arm, cancel, cancelAll, observeOperation, submissionResult,
+    noticeState(owner, cursor) {
+      const slot = slots.get(owner?.conversationId), terminal = slot?.terminal;
+      if (!terminal || !sameOwner(slot.owner, owner) || !Number.isSafeInteger(cursor) || cursor <= 0) return null;
+      // set_model may advance the cursor while the failed result is still unread.
+      if (slot.active && terminal.failed && cursor >= terminal.cursor) return 'retrying';
+      return terminal.completed && cursor === terminal.cursor ? 'completed' : null;
+    },
     signal(id, requestId) {
       const slot = slots.get(id);
       if (!requestId) return undefined;

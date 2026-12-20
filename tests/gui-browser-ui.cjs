@@ -5,11 +5,14 @@ const check = (name, fn) => { fn(); count++; console.log('  ok  ' + name); };
 (async () => {
   const dom = new JSDOM('<body><div id="rightPane"><div class="rp-body"></div></div><input id="keepFocus"></body>', { url: 'http://127.0.0.1/' });
   global.window = dom.window; global.document = dom.window.document;
+  global.CustomEvent = dom.window.CustomEvent;
   const { GUI_BROWSER_TOOLS, guiBrowserActivity } = await import('../public/gui-browser-activity.js');
   const { createGuiBrowserObservation, guiBrowserCapability, acceptGuiBrowserState } = await import('../public/gui-browser-capabilities.js');
   const { browserActivity, BROWSER_TOOLS } = await import('../public/browser-activity.js');
   const model = await import('../public/tool-model.js');
   const view = await import('../public/tool-view.js');
+  const { setUiLanguage } = await import('../public/ui-language.js');
+  const { workActionKind } = await import('../public/ui/work-presentation.js');
   check('closed namespace independent of external browser', () => {
     assert.equal(GUI_BROWSER_TOOLS.size, 18);
     for (const name of GUI_BROWSER_TOOLS) { assert.ok(!BROWSER_TOOLS.has(name)); assert.equal(browserActivity({ name }), null); }
@@ -34,6 +37,35 @@ const check = (name, fn) => { fn(); count++; console.log('  ok  ' + name); };
     assert.match(guiBrowserActivity({ name: 'gui_browser_open', status: 'success', args: { url: 'http://localhost/' } }).facts, /unavailable/);
     assert.equal(guiBrowserActivity({ name: 'gui_browser_console', status: 'success', details: { ok: true, count: 3 } }).facts, 'Messages: 3');
     assert.equal(guiBrowserActivity({ name: 'gui_browser_console', status: 'success', details: { ok: true, count: -1 } }).facts, '');
+  });
+  check('restricted browser calls show the action independently of result access and language', () => {
+    const entry = { name: 'gui_browser_open', detailState: 'restricted', status: 'success',
+      args: { url: 'PRIVATE_URL' }, details: { ok: true, count: 3, text: 'PRIVATE_RESULT' } };
+    const node = view.renderEntry(entry);
+    document.body.append(node);
+    try {
+      const label = node.querySelector('.tl-label');
+      assert.equal(label.textContent, '打开内置浏览器');
+      assert.equal(node.querySelector('.tl-status').textContent, '调用结束，结果不可用');
+      assert.match(node.querySelector('.tl-detail-note').textContent, /无权读取/);
+      assert.doesNotMatch(node.outerHTML, /PRIVATE_|已打开|成功|unavailable/);
+      node.querySelector('.tl-toggle').click();
+      setUiLanguage('en'); view.refreshToolLanguage(document.body);
+      assert.equal(label.textContent, 'Open built-in browser');
+      assert.equal(node.querySelector('.tl-status').textContent, 'Call ended, result unavailable');
+      assert.equal(node.querySelector('.tl-toggle').getAttribute('aria-expanded'), 'true');
+      assert.doesNotMatch(node.outerHTML, /PRIVATE_|Opened|Succeeded/);
+      for (const name of GUI_BROWSER_TOOLS) {
+        assert.equal(workActionKind({ name }), 'web');
+        for (const status of ['running', 'cancelled', 'error', 'interrupted', 'unknown']) {
+          view.updateEntry(node, { ...entry, name, status });
+          assert.equal(node.dataset.status, status);
+          assert.ok(label.textContent && !/unavailable/.test(label.textContent));
+          assert.doesNotMatch(node.outerHTML, /PRIVATE_|Succeeded/);
+        }
+      }
+      assert.equal(workActionKind({ name: 'gui_browser_unregistered' }), 'other');
+    } finally { node.remove(); setUiLanguage('zh-CN'); }
   });
   check('stable controller and bridge errors are closed; unknown error text is hidden', () => {
     for (const code of ['browser_unavailable', 'cdp_error', 'element_not_allowed', 'screenshot_too_large', 'busy', 'invalid_request', 'payload_too_large', 'unauthorized', 'unknown_action']) {

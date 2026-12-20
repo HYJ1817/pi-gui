@@ -49,7 +49,8 @@ async function main() {
     });
     selection.removeAllRanges();
 
-    const { renderEntry, updateEntry } = await import('../public/tool-view.js');
+    const { renderEntry, updateEntry, refreshToolLanguage } = await import('../public/tool-view.js');
+    const { setUiLanguage } = await import('../public/ui-language.js');
     const { makeEntry, entryFromHistory } = await import('../public/tool-model.js');
     for (const name of ['read', 'edit', 'bash', 'custom_tool']) {
       const entry = makeEntry({ toolCallId: name, toolName: name, args: { path: 'fixture.ts', command: 'echo fixture' } });
@@ -87,10 +88,26 @@ async function main() {
     check('current child task floats its original text', () => assert.equal(child.querySelector('.tl-subagent-task').dataset.tfActive, 'true'));
     const childGlyph = child.querySelector('.tl-subagent-task').firstChild;
     updateEntry(subagentNode, { ...subagentEntry, details: { ...subagentEntry.details,
-      results: [{ ...subagentEntry.details.results[0], progress: { toolCount: 2 } }] } });
+      results: [{ ...subagentEntry.details.results[0], progress: { toolCount: 2, turnCount: 0, tokens: 16, currentTool: 'read' } }] } });
     check('child progress preserves its row and task glyphs', () => {
       assert.strictEqual(subagentNode.querySelector('.tl-subagent-row'), child);
       assert.strictEqual(child.querySelector('.tl-subagent-task').firstChild, childGlyph);
+    });
+
+    const languageHost = document.createElement('div');
+    languageHost.append(subagentNode);
+    check('language switch preserves running child glyphs and updates status, summary and accessible labels', () => {
+      try {
+        setUiLanguage('en'); refreshToolLanguage(languageHost);
+        assert.equal(subagentNode.querySelector('.tl-subagents').getAttribute('aria-label'), 'Subagents');
+        assert.match(subagentNode.querySelector('.tl-subagent-meta').textContent, /Subagents · 1 task · 1 running/);
+        assert.equal(child.querySelector('.tl-subagent-state').textContent, 'Running');
+        assert.match(child.querySelector('.tl-subagent-metrics').textContent, /Current tool read · Tools 2 · Turns 0 · Tokens 16/);
+        assert.strictEqual(subagentNode.querySelector('.tl-subagent-row'), child);
+        assert.strictEqual(child.querySelector('.tl-subagent-task').firstChild, childGlyph);
+      } finally { setUiLanguage('zh-CN'); refreshToolLanguage(languageHost); }
+      assert.equal(child.querySelector('.tl-subagent-state').textContent, '运行中');
+      assert.match(subagentNode.querySelector('.tl-subagent-meta').textContent, /子代理 · 1 项 · 运行 1/);
     });
 
     const { createExecutionTurnView } = await import('../public/execution-timeline-view.js');

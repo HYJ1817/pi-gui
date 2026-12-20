@@ -20,6 +20,7 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
   const { renderEntry } = await import('../public/tool-view.js');
   const { makeEntry } = await import('../public/tool-model.js');
   const { closeModal } = await import('../public/ui/modal.js');
+  const { setUiLanguage } = await import('../public/ui-language.js');
   const { timelineFromMessages } = await import('../public/runtime-timeline.js');
   const task = (n = 1, patch = {}) => projectTask({ taskId: id(n), rootJobId: id(1000), childConversationId: id(2000 + n), parentTaskId: null,
     name: '核对任务 ' + n, task: '只读检查模块与边界', requestedModel: { provider: 'test', modelId: 'requested' }, actualModel: { provider: 'test', modelId: 'actual' },
@@ -205,6 +206,24 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
   check('native state visible in each row', () => assert.equal(host.querySelector('.tl-status').textContent, '运行中'));
   check('native actual model and summary are present', () => assert.match(host.querySelector('.tl-arg').textContent, /test\/actual.*只读检查/));
   const first = host.querySelector('.tl-native-subagent'); first.querySelector('.tl-toggle').click();
+  check('native task language changes preserve focus, owner and disclosure without querying again', () => {
+    const control = first.querySelector('.native-subagent-cancel'), reads = requests.length;
+    control.focus();
+    try {
+      setUiLanguage('en');
+      assert.equal(host.querySelector('.native-subagent-tasks').getAttribute('aria-label'), 'Native subagents');
+      assert.equal(first.querySelector('.tl-status').textContent, 'Running');
+      assert.match(first.textContent, /Actual model test\/actual/);
+      assert.match(host.textContent, /Could not confirm the subagent model/);
+      assert.equal(control.getAttribute('aria-label'), 'Cancel task: 核对任务 1');
+      assert.equal(first.querySelector('.native-subagent-details').textContent, 'Execution history');
+      assert.equal(first.querySelector('.tl-toggle').getAttribute('aria-expanded'), 'true');
+      assert.equal(document.activeElement, control);
+    } finally { setUiLanguage('zh-CN'); }
+    assert.equal(requests.length, reads);
+    assert.equal(first.querySelector('.tl-status').textContent, '运行中');
+    assert.equal(control.getAttribute('aria-label'), '取消子任务：核对任务 1');
+  });
   check('native disclosure uses actual button and ARIA', () => assert.equal(first.querySelector('.tl-toggle').getAttribute('aria-expanded'), 'true'));
   first.querySelector('.native-subagent-details').click();
   check('details gets stable parent and task only', () => assert.deepEqual(histories[0].parent, parent));
@@ -297,6 +316,24 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
   check('history unavailable is not empty/success', () => assert.match(document.querySelector('.native-subagent-history').textContent, /执行记录不可用/));
   check('history failure offers retry', () => assert.equal(document.querySelector('.native-subagent-history-more').textContent, '重试'));
   closeModal();
+  setUiLanguage('en');
+  try {
+    let page = 0;
+    openSubagentHistory({ parent, task: task(), read: async () => ++page === 1 ? {
+      version: 1, entries: [{ id: 'one', kind: 'user', text: '核对任务' }], cursor: 'next', truncated: true,
+    } : { ok: false } });
+    await tick();
+    const history = document.querySelector('.native-subagent-history');
+    check('English history separates localized controls and native content', () => {
+      assert.match(history.textContent, /Back to parent conversation.*1 entry · 1 page · More available.*Task核对任务.*Some entries were truncated/s);
+      assert.equal(history.querySelector('.native-subagent-history-more').textContent, 'Load more');
+    });
+    history.querySelector('.native-subagent-history-more').click(); await tick();
+    check('English history retains earlier content when a page fails', () => {
+      assert.match(history.textContent, /核对任务.*Could not load more entries/s);
+      assert.equal(history.querySelector('.native-subagent-history-more').textContent, 'Retry');
+    });
+  } finally { closeModal(); setUiLanguage('zh-CN'); }
   const app = fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8');
   const runtime = fs.readFileSync(path.join(__dirname, '../public/runtime-conversation.js'), 'utf8');
   check('Classic has reconnect refresh', () => assert.match(app, /classicSubagentTasks\.refresh\(\)/));

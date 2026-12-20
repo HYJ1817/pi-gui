@@ -119,7 +119,7 @@ async function until(fn){for(let i=0;i<200;i++){if(fn())return;await tick();}thr
   const owner=id=>({backendInstance:'backend',projectId:'p',repoId:'repo',workspaceId:'w-'+id,workspaceEpoch:'e',conversationId:id,runtimeId:'r-'+id,runtimeGeneration:'g',sessionId:'s-'+id});
   runtimeStore.seed({backendInstance:'backend',items:['A','B'].map(id=>({conversationId:id,revision:1,workspace:{cwd:'C:\\runtime-'+id},owner:owner(id),lifecycle:'ready',activity:'idle'}))});
   const runtimeView=createRuntimeConversation({host:document.querySelector('#runtimeView')});
-  runtimeView.show('A');showRuntimeConversation();api.setGitConversationScope('A');await persistence.loadReviewComments({force:true});
+  showRuntimeConversation();runtimeView.show('A');api.setGitConversationScope('A');await persistence.loadReviewComments({force:true});
   m.addComment({path:'a.js',anchor,text:'runtime selected opinion'});
   const runtimeInput=document.querySelector('.runtime-conversation textarea');runtimeInput.value='runtime draft  ';runtimeInput.dispatchEvent(new Event('input',{bubbles:true}));
   runtimeStore.get('B').draft='B untouched';const classicDraft=input.value;

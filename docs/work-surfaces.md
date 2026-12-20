@@ -63,8 +63,8 @@ Settings 现为 `workspace-surface` 的一种视图，任务、资源与普通�
 
 下方 P14-D 记录为历史设计。当前 Changes 和 Specs 从会话顶栏进入右栏，
 默认单面板；标题内可开启 Specs（上）+ Changes（下）分屏，没有新增全局导航。
-`ui/secondary-surface.js` 保留一个外层 surface 实例，用 dispose 集合释放两个业务面板；
-`ui/split-workbench.js` 只管布局，两面板分别使用原有 mount、请求和状态。
+`ui/secondary-surface.js` 按原会话与页签保留工具实例。分屏临时借用 Specs 和 Changes 的原节点，同一父节点不重复插入。切入时先让已选面板恢复布局，再在同一文档内用 `moveBefore` 移动，保留列表滚动与键盘焦点。
+`ui/split-workbench.js` 只负责布局。退出时先将两个面板归还各自页签，再拆除分屏容器。面板关闭和会话切换仍按原实例的归属与生命周期释放。
 分屏比例独立于 `right-pane.js` 的宽度记忆；窗口宽度低于 900px 或内容高度低于
 448px 时回退为单面板页签，保留聊天节点、草稿与原有 dock/overlay 规则。
 Browser 保留独占模式，标题内的分屏操作可改为 Browser（上）+ Changes（下）；

@@ -71,6 +71,15 @@ export function showRuntimeConversation() {
 
 export function runtimeViewElement() { return $('runtimeView'); }
 
+/** Only the main conversation composer, independent of translated labels,
+ * inline editors, approval forms and secondary subagent chats. */
+export function runtimeComposerInput() {
+  if (workspaceView() !== 'runtime') return null;
+  return runtimeViewElement()?.querySelector(
+    ':scope > .runtime-conversation:not([hidden]):not([data-channel]) > .rtc-composer > textarea',
+  ) ?? null;
+}
+
 export function openWorkSurface(view, mount) {
   if (!titles[view]) throw new Error('Unknown work surface: ' + view);
   if (current.view === 'chat') {

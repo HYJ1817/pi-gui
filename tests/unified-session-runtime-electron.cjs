@@ -19,7 +19,11 @@ function environment(world){
  const env={};for(const k of ['PATH','Path','SystemRoot','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','ProgramFiles','ProgramFiles(x86)'])if(process.env[k])env[k]=process.env[k];
  return {...env,HOME:path.join(world,'home'),USERPROFILE:path.join(world,'home'),APPDATA:path.join(world,'appdata'),LOCALAPPDATA:path.join(world,'localappdata'),TEMP:path.join(world,'tmp'),TMP:path.join(world,'tmp'),TMPDIR:path.join(world,'tmp'),PI_GUI_DATA:path.join(world,'data'),PI_CODING_AGENT_DIR:path.join(world,'agent'),PI_GUI_RUNTIME_DIR:path.join(world,'runtime'),PI_GUI_LOG_DIR:path.join(world,'logs'),PI_GUI_OPEN:'0',PI_OFFLINE:'1',PI_GUI_OFFLINE:'1',PI_TELEMETRY:'0',PI_THINKING:'off',Z4_NETWORK_ROLE:'backend',Z4_NETWORK_TRACE:path.join(world,'tmp/network/trace.jsonl'),NODE_OPTIONS:'--require="'+path.join(ROOT,'tests/fixtures/z4-offline-network.cjs').replaceAll('\\','/')+'"',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:path.join(world,'no-global'),GIT_TERMINAL_PROMPT:'0'};
 }
-function syntax(){for(const f of [__filename,FIXTURE,REAL_FIXTURE,PICKER_FIXTURE,POLISH_FIXTURE])new(require('node:vm').Script)(fs.readFileSync(f,'utf8'),{filename:path.basename(f)});console.log('Unified driver syntax: 5/5');}
+function syntax() {
+ const files = [__filename, FIXTURE, REAL_FIXTURE, PICKER_FIXTURE, POLISH_FIXTURE, path.join(__dirname, 'fixtures/session-row-click.cjs')];
+ for (const file of files) new (require('node:vm').Script)(fs.readFileSync(file, 'utf8'), { filename: path.basename(file) });
+ console.log(`Unified driver syntax: ${files.length}/${files.length}`);
+}
 function largePng(width=2048,height=1536){
  const {crc32,deflateSync}=require('node:zlib');
  const stride=1+3*width,header=Buffer.alloc(13),pixels=Buffer.alloc(stride*height);
@@ -72,6 +76,8 @@ async function main(){
  const attachmentRestart=process.argv.includes(ATTACHMENT_RESTART);
  const modelPicker=process.argv.includes('--model-picker');
  const polish=process.argv.includes('--conversation-polish');
+ const paging=process.argv.includes('--history-pages');
+ if(paging&&(!packaged||noSandbox||attachmentRestart||modelPicker||realModel||soak||polish||['--preflight','--exercise','--rename-probe'].some(f=>process.argv.includes(f))))throw Error('history_pages_requires_offline_normal_package');
  if(polish&&(!packaged||noSandbox||attachmentRestart||modelPicker||realModel||soak||['--preflight','--exercise','--rename-probe'].some(f=>process.argv.includes(f))))throw Error('conversation_polish_requires_offline_normal_package');
  if(modelPicker&&(attachmentRestart||realModel||soak||['--preflight','--exercise','--rename-probe'].some(f=>process.argv.includes(f))))throw Error('choose_one_acceptance_mode');
  if(packaged&&noSandbox)throw Error('packaged_acceptance_requires_normal_sandbox');
@@ -211,11 +217,17 @@ async function main(){
   const native=SessionManager.create(projects[0],folder);
   native.appendMessage({role:'user',content:[{type:'text',text:'Seeded synthetic prior conversation'}],timestamp:Date.now()});
   native.appendMessage({role:'assistant',content:[{type:'text',text:'SEEDED_NATIVE_HISTORY_ONLY'}],api:'openai-completions',provider:env.PI_PROVIDER,model:env.PI_MODEL,stopReason:'stop',timestamp:Date.now(),usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}});
+  if(paging){
+   for(let i=1;i<=130;i++){
+    native.appendMessage({role:'user',content:[{type:'text',text:'History question '+i}],timestamp:Date.now()});
+    native.appendMessage({role:'assistant',content:[{type:'text',text:'History response '+i}],api:'openai-completions',provider:env.PI_PROVIDER,model:env.PI_MODEL,stopReason:'stop',timestamp:Date.now(),usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}});
+   }
+  }
   native.appendSessionInfo('原有历史 Existing native session');
   fs.writeFileSync(path.join(world,'seed.json'),JSON.stringify({sessionId:native.getSessionId(),file:native.getSessionFile()}));
   for(const key of ['PI_PROVIDER','PI_MODEL','PI_THINKING'])delete env[key];
   summary.identity={head:execFileSync('git',['rev-parse','HEAD'],{cwd:ROOT,encoding:'utf8'}).trim(),pi:entry.version,piEntrySha256:digest(entry.entryPath),executableSha256:digest(exe),...(packageIdentity?{package:packageIdentity}:{}),source:Object.fromEntries(['server.js','server/sessions.js','server/router.js','electron/main.cjs','public/api.js','public/app.js','public/sessions.js','public/runtime-resources.js','public/runtime-conversation.js','public/runtime-recovery.js','public/runtime-store.js'].map(f=>[f,digest(path.join(ROOT,f))]))};save();
-  const phases=polish?['conversation-polish']:modelPicker?['model-picker']:attachmentRestart?['attachment-prepare','attachment-recover']:process.argv.includes('--preflight')?['preflight']:process.argv.includes('--exercise')?['exercise']:process.argv.includes('--rename-probe')?['rename-probe']:['exercise','recovery'];
+  const phases=paging?['history-pages']:polish?['conversation-polish']:modelPicker?['model-picker']:attachmentRestart?['attachment-prepare','attachment-recover']:process.argv.includes('--preflight')?['preflight']:process.argv.includes('--exercise')?['exercise']:process.argv.includes('--rename-probe')?['rename-probe']:['exercise','recovery'];
   // localStorage is origin-scoped. Reusing one port keeps the selected ordinary
   // session and per-session drafts available to the restart phase; a fresh port
   // per phase would silently replace the restart premise with a fresh origin.

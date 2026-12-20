@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const { spawn, execFileSync } = require('node:child_process');
+const listen = require('./fixtures/chromium-loopback.cjs');
 const ROOT = path.resolve(__dirname, '..');
 
 if (process.versions.electron) {
@@ -53,8 +54,7 @@ async function main() {
     response.setHeader('content-type', 'text/html; charset=utf-8');
     response.end('<!doctype html><title>Credential desktop fixture</title>' + (request.url === '/' ? '<iframe src="/frame"></iframe>' : ''));
   });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const origin = `http://127.0.0.1:${server.address().port}`;
+  const origin = await listen(server);
   const options = { show: false, webPreferences: { preload: path.join(ROOT, 'electron/preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false } };
   const win = new BrowserWindow(options);
   for (const channel of ['pi-gui:browser-agent-status', 'pi-gui:runtime-browser-status', 'pi-gui:theme-set']) ipcMain.handle(channel, () => ({ ok: true }));

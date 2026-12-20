@@ -384,6 +384,14 @@ async function main() {
   runtimeQuoteBtn.click();
   ok('runtime quote successfully targets runtime textarea without being overridden by S.state.sessionId',
     runtimeInput.value.includes('[图表配置引用：网络流量吞吐]'));
+  const { setUiLanguage } = await import('../public/ui-language.js');
+  const { fillReviewComposer } = await import('../public/review-fill.js');
+  const quotedDraft = runtimeInput.value;
+  setUiLanguage('en');
+  ok('English review fill appends to the same session and preserves the quoted draft',
+    fillReviewComposer('Review note').ok && runtimeInput.value === quotedDraft + '\n\nReview note'
+      && document.activeElement === runtimeInput && recordA.draft === runtimeInput.value);
+  setUiLanguage('zh-CN');
 
   // (1) 测试 Runtime 会话切换拒绝
   seedRuntimeSnapshot({

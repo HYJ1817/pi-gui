@@ -6,6 +6,10 @@ const object = value => value && typeof value === 'object' && !Array.isArray(val
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const text = (value, max) => typeof value === 'string' ? value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').slice(0, max) : '';
 export const NATIVE_TASK_STATES = Object.freeze({ queued: '排队中', preparing: '准备中', starting: '启动中', running: '运行中', waiting: '等待中', cancelling: '取消中', completed: '已完成', failed: '失败', cancelled: '已取消', interrupted: '已中断', unknown: '状态未知' });
+const nativeStatesEn = {
+  queued: 'Queued', preparing: 'Preparing', starting: 'Starting', running: 'Running', waiting: 'Waiting',
+  cancelling: 'Cancelling', completed: 'Completed', failed: 'Failed', cancelled: 'Cancelled', interrupted: 'Interrupted', unknown: 'Unknown',
+};
 const terminal = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'unknown']);
 export const needsNativeTaskCleanup = task => task.state !== 'unknown' && terminal.has(task.state)
   && ['pending', 'unknown'].includes(task.cleanup);
@@ -23,13 +27,20 @@ export const subagentParentKey = value => { const p = subagentParent(value); ret
 
 // A worker may return arbitrary error codes. Only present known, actionable reasons.
 const taskFailures = {
-  model_selection_unconfirmed: '未能确认子代理模型。请检查模型和思考级别设置后重试。',
-  model_selection_unavailable: '子代理模型不可用。请选择可用模型后重试。',
-  model_contract_unavailable: '无法确认 Pi 的模型选择能力。请检查 Pi 版本后重试。',
-  tool_guard_unavailable: '子代理工具保护未就绪。请重启会话后重试。',
-  child_generation_failed: '子代理生成失败。请查看执行过程并检查模型配置。',
-  child_runtime_failed: '子代理运行失败。请检查 Pi 运行状态后重试。',
-  child_result_unconfirmed: '无法确认子任务结果。请先核对执行记录和工作区变更。',
+  model_selection_unconfirmed: ['未能确认子代理模型。请检查模型和思考级别设置后重试。',
+    'Could not confirm the subagent model. Check the model and thinking level, then retry.'],
+  model_selection_unavailable: ['子代理模型不可用。请选择可用模型后重试。',
+    'The subagent model is unavailable. Choose another model and retry.'],
+  model_contract_unavailable: ['无法确认 Pi 的模型选择能力。请检查 Pi 版本后重试。',
+    'Could not verify model selection in Pi. Check your Pi version and retry.'],
+  tool_guard_unavailable: ['子代理工具保护未就绪。请重启会话后重试。',
+    'Subagent tool protection is unavailable. Restart the session and retry.'],
+  child_generation_failed: ['子代理生成失败。请查看执行过程并检查模型配置。',
+    'The subagent could not generate a reply. Check the execution history and model settings.'],
+  child_runtime_failed: ['子代理运行失败。请检查 Pi 运行状态后重试。',
+    'The subagent stopped with an error. Check the Pi runtime and retry.'],
+  child_result_unconfirmed: ['无法确认子任务结果。请先核对执行记录和工作区变更。',
+    'Could not confirm the result. Check the execution history and workspace changes first.'],
 };
 
 /** Deliberately reconstruct every field; never retain a raw event/details object. */
@@ -138,26 +149,30 @@ export function createSubagentTaskStore() {
 export const nativeSubagentStore = createSubagentTaskStore();
 
 /** tool-view presentation only: state is never inferred from the spawning tool. */
-export function nativeTaskActivity(entry) {
+export function nativeTaskActivity(entry, language = 'zh-CN') {
+  const t = (zh, en) => language === 'en' ? en : zh;
   const task = projectNativeTask(entry?.nativeTask);
   if (!task) return null;
   const actual = task.actualModel, requested = task.requestedModel;
-  const selection = actual ? `${actual.provider}/${actual.modelId}` : requested ? `请求模型 ${requested.provider}/${requested.modelId}` : '实际模型未知';
-  const wait = { resource: '等待资源', workspace: '等待工作区', approval: '等待审批' }[task.waitReason];
-  const progress = [task.progress.currentTool ? '当前工具 ' + task.progress.currentTool : '',
-    ...[['toolCount', '工具'], ['turnCount', '轮次']].map(([key, label]) => Number.isFinite(task.progress[key]) ? `${label} ${task.progress[key]}` : ''),
-    Number.isFinite(task.progress.durationMs) ? '耗时 ' + formatDuration(task.progress.durationMs) : ''].filter(Boolean).join(' · ');
+  const selection = actual ? `${actual.provider}/${actual.modelId}` : requested
+    ? t('请求模型 ', 'Requested model ') + `${requested.provider}/${requested.modelId}` : t('实际模型未知', 'Actual model unknown');
+  const wait = { resource: t('等待资源', 'Waiting for resources'), workspace: t('等待工作区', 'Waiting for the workspace'), approval: t('等待审批', 'Waiting for approval') }[task.waitReason];
+  const progress = [task.progress.currentTool ? t('当前工具 ', 'Current tool ') + task.progress.currentTool : '',
+    ...[['toolCount', t('工具', 'Tools')], ['turnCount', t('轮次', 'Turns')]].map(([key, label]) => Number.isFinite(task.progress[key]) ? `${label} ${task.progress[key]}` : ''),
+    Number.isFinite(task.progress.durationMs) ? t('耗时 ', 'Elapsed ') + formatDuration(task.progress.durationMs) : ''].filter(Boolean).join(' · ');
   const preview = (task.result?.summary || task.task).replace(/\s+/g, ' ').slice(0, 180);
   // Keep the shortest useful progress facts before the long task preview, so
   // narrow compact rows show them before ellipsis. The disclosure remains the
   // keyboard-accessible full-text path for names and model identifiers.
-  const failure = task.state === 'failed' ? taskFailures[task.errorCode] || '子任务执行失败。请查看执行记录。' : '';
-  const summary = [failure.split('。')[0], selection, progress, preview].filter(Boolean).join(' · ');
-  const facts = [task.name, failure, (actual ? '实际模型 ' : '') + selection, progress, task.task, task.result?.summary, task.result?.truncated ? '结果摘要已截断；可用执行记录见「执行过程」。' : '',
-    task.recoveryRequired ? '运行已中断，未自动恢复。' : '',
-    task.cleanup === 'pending' ? '资源清理待确认' : task.cleanup === 'unknown' && terminal.has(task.state) ? '资源清理状态未知' : ''].filter(Boolean).join('\n\n');
+  const reason = taskFailures[task.errorCode];
+  const failure = task.state === 'failed'
+    ? reason ? t(...reason) : t('子任务执行失败。请查看执行记录。', 'Task failed. See the execution history.') : '';
+  const summary = [failure.split(/。|\. /)[0], selection, progress, preview].filter(Boolean).join(' · ');
+  const facts = [task.name, failure, (actual ? t('实际模型 ', 'Actual model ') : '') + selection, progress, task.task, task.result?.summary, task.result?.truncated ? t('结果摘要已截断；可用执行记录见「执行过程」。', 'Result summary truncated. See the execution history for available details.') : '',
+    task.recoveryRequired ? t('运行已中断，未自动恢复。', 'Interrupted. The task did not resume automatically.') : '',
+    task.cleanup === 'pending' ? t('资源清理待确认', 'Cleanup pending confirmation') : task.cleanup === 'unknown' && terminal.has(task.state) ? t('资源清理状态未知', 'Cleanup status unknown') : ''].filter(Boolean).join('\n\n');
   return { label: task.name, known: true, summary, facts, sources: [], resultLine: '',
-    nativeState: wait || NATIVE_TASK_STATES[task.state],
+    nativeState: wait || t(NATIVE_TASK_STATES[task.state], nativeStatesEn[task.state]),
     status: task.state === 'completed' ? 'success' : task.state === 'failed' ? 'error' : task.state === 'cancelled' ? 'cancelled'
       : task.state === 'interrupted' ? 'interrupted' : task.state === 'unknown' ? 'unknown' : 'running',
   };

@@ -45,7 +45,7 @@ const projectMotion = createLayoutMotion(el.projects, {
   keyFor: item => item.dataset.projectPath,
 });
 document.addEventListener('pi-gui:session-rows', event => {
-  for (const paint of previewPainters) paint({ motionProjects: event.detail?.motionProjects || [] });
+  for (const paint of previewPainters) paint(event.detail || {});
 });
 
 export function registeredProjects() {
@@ -168,8 +168,14 @@ function attachPreview(item, p, controls) {
     if (sessionActions.openBackgroundSession?.(selected, p)) return;
     await activateForSessionAction(p, () => sessionActions.openPreviewSession(selected));
   };
-  function draw({ animate = false, motionProjects = [] } = {}) {
-    if (!loaded || !box.isConnected) return;
+  function draw({ animate = false, motionProjects = [], refreshProjects = [] } = {}) {
+    if (!box.isConnected) return;
+    if (refreshProjects.some(path => samePath(path, p.path))) {
+      if (box.hidden) { ++request; loading = loaded = false; }
+      else void load();
+      return;
+    }
+    if (!loaded) return;
     animate ||= motionProjects.some(project => samePath(project, p.path));
     if (sessionActions.renderPreviewRows) sessionActions.renderPreviewRows(box, sessions, p.path, pick, p.worktreeProjectId, load, { animate, nativeUnavailable, runtimeHistory });
     else {
@@ -183,7 +189,7 @@ function attachPreview(item, p, controls) {
   async function load({ animate = false } = {}) {
     const token = ++request;
     loading = true;
-    box.replaceChildren(status('读取会话…'));
+    if (!loaded) box.replaceChildren(status('读取会话…'));
     try {
       const result = await fetchSessions(p.path);
       /* 迟到的响应只认自己这一次：重画 / 收起后已经换过 token 或节点
@@ -197,6 +203,7 @@ function attachPreview(item, p, controls) {
       draw({ animate });
     } catch {
       if (!box.isConnected || token !== request) return;
+      loaded = false;
       box.replaceChildren(status('读取会话失败。'), retryButton());
     } finally {
       if (token === request) loading = false;

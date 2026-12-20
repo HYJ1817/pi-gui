@@ -109,16 +109,35 @@ export function setSelectedSession(id) {
   selectedConversation = id;
   updateProjectedRows();
 }
-function updateProjectedRows() {
-  if (searchViewMode() === 'list') paintList({ animate: sessionMotionAllowed(currentProject?.path) });
+function updateProjectedRows(refreshProjects = []) {
+  if (currentProject && refreshProjects.some(path => samePath(path, currentProject.path))) {
+    void refreshSidebarSessions();
+  } else if (searchViewMode() === 'list') paintList({ animate: sessionMotionAllowed(currentProject?.path) });
   document.dispatchEvent(new window.CustomEvent('pi-gui:session-rows', {
-    detail: { motionProjects: [...explicitListMotions].map(scope => scope.path) },
+    detail: { refreshProjects, motionProjects: [...explicitListMotions].map(scope => scope.path) },
   }));
 }
+// A live row can predate the native file. When the owner goes away, the
+// scanner becomes authoritative again. Observe accepted store changes, so a
+// reconnect snapshot also covers a missed runtime_closed event. Never add a
+// dormant row on the strength of a remembered id alone.
+let liveProjectIds = new Set();
+function retiredProjects() {
+  const live = new Set(), refresh = new Set();
+  for (const { item, owner } of runtimeStore.values()) {
+    if (item.kind !== 'project') continue;
+    if (owner) live.add(item.conversationId);
+    else if (liveProjectIds.has(item.conversationId) && item.hasHistory && item.nativeSessionId
+      && item.workspace?.cwd) refresh.add(item.workspace.cwd);
+  }
+  liveProjectIds = live;
+  return [...refresh];
+}
 onRuntimeChange(frame => {
-  if (!frame || frame.type !== 'runtime_event' || ['extension_ui_request', 'stop_state'].includes(frame.event?.type)) updateProjectedRows();
+  if (frame?.type === 'runtime_event' && !['extension_ui_request', 'stop_state'].includes(frame.event?.type)) return;
+  updateProjectedRows(!frame || frame.type === 'runtime_state' || frame.type === 'runtime_closed' ? retiredProjects() : []);
 });
-document.addEventListener('pi-gui:runtime-title', updateProjectedRows);
+document.addEventListener('pi-gui:runtime-title', () => updateProjectedRows());
 
 export function setRuntimeHistoryHandler(fn) { runtimeHistoryHandler = typeof fn === 'function' ? fn : null; }
 

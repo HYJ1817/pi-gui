@@ -167,17 +167,24 @@ async function isolated(run, initialTab = 'overview') {
     await check('Z1-2 Runtime 引用只填当前 owner 的输入框并显示反馈', () => {
       f.w.showRuntimeConversation(); f.w.setGitConversationScope('A');
       f.w.runtimeStore.seed({ backendInstance: 'fixture', items: [{ conversationId: 'A', owner: { backendInstance: 'fixture', conversationId: 'A', runtimeId: 'ra', runtimeGeneration: '1', sessionId: 'sa' }, lifecycle: 'ready' }] });
-      f.d.getElementById('runtimeView').innerHTML = '<section class="runtime-conversation" data-conversation-id="A"><textarea aria-label="给当前会话的任务">runtime draft</textarea></section>';
+      // Approval titles are supplied by tools and can match the old Chinese composer label.
+      f.d.getElementById('runtimeView').innerHTML = `
+        <section class="runtime-conversation" data-conversation-id="A">
+          <div class="rtc-approvals"><div class="rtc-approval"><textarea aria-label="给当前会话的任务">approval draft</textarea></div></div>
+          <div class="rtc-composer ds-composer-field"><textarea aria-label="Task for the current session">runtime draft</textarea></div>
+        </section>`;
       const classic = f.d.getElementById('input').value; f.d.querySelector('.ui5-log-ref').click();
-      assert.match(f.d.querySelector('#runtimeView textarea').value, /^runtime draft\n\n日志引用/);
+      assert.match(f.d.querySelector('#runtimeView .rtc-composer > textarea').value, /^runtime draft\n\n日志引用/);
+      assert.equal(f.d.querySelector('#runtimeView .rtc-approval textarea').value, 'approval draft');
       assert.equal(f.d.getElementById('input').value, classic); assert.match(f.d.querySelector('.ui5-logs-recent-error [role=status]').textContent, /已引用/);
     });
     await check('Z1-2 Runtime 身份不匹配与未就绪均显示拒绝反馈', () => {
-      const root = f.d.querySelector('.runtime-conversation'), composer = root.querySelector('textarea'), before = composer.value;
+      const root = f.d.querySelector('.runtime-conversation'), composer = root.querySelector('.rtc-composer > textarea'), before = composer.value;
       root.dataset.conversationId = 'B'; f.d.querySelector('.ui5-log-ref').click();
       assert.match(f.d.querySelector('.ui5-logs-recent-error [role=status]').textContent, /身份不一致/); assert.equal(composer.value, before);
       root.dataset.conversationId = 'A'; f.w.runtimeStore.get('A').item.lifecycle = 'starting'; f.d.querySelector('.ui5-log-ref').click();
       assert.match(f.d.querySelector('.ui5-logs-recent-error [role=status]').textContent, /未就绪/); assert.equal(composer.value, before);
+      assert.equal(root.querySelector('.rtc-approval textarea').value, 'approval draft');
       f.w.setGitConversationScope(null); f.w.showChat(); assert.ok(!f.calls.some(c => /prompt|steer|follow.up|command|execute/.test(c.url)));
     });
     await check('设置修改走白名单 API，模式与截止时间以返回状态为准', async () => {

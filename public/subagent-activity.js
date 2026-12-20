@@ -60,19 +60,20 @@ function childRowWeight(row) {
     + (row.task?.length || 0) + (row.progress?.currentTool?.length || 0)
     + (row.progress ? 64 : 0);
 }
-function subagentSummary(counts, shown, total, inventoryComplete) {
-  const bits = [`子代理 · ${total} 项`];
-  if (counts.running) bits.push('运行 ' + counts.running);
-  if (counts.succeeded) bits.push('成功 ' + counts.succeeded);
-  if (counts.failed) bits.push('失败 ' + counts.failed);
-  if (shown < total) bits.push('显示 ' + shown);
-  if (inventoryComplete === false) bits.push('清单不完整');
+function subagentSummary(counts, shown, total, inventoryComplete, language) {
+  const en = language === 'en';
+  const bits = [en ? `Subagents · ${total} ${total === 1 ? 'task' : 'tasks'}` : `子代理 · ${total} 项`];
+  if (counts.running) bits.push(en ? counts.running + ' running' : '运行 ' + counts.running);
+  if (counts.succeeded) bits.push(en ? counts.succeeded + ' succeeded' : '成功 ' + counts.succeeded);
+  if (counts.failed) bits.push(en ? counts.failed + ' failed' : '失败 ' + counts.failed);
+  if (shown < total) bits.push(en ? shown + ' shown' : '显示 ' + shown);
+  if (inventoryComplete === false) bits.push(en ? 'Incomplete list' : '清单不完整');
   return bits.join(' · ');
 }
 /* Parent tool facts stay untouched; this is a bounded structured view of the
  * same allowlist for the compact child list. No raw args/details, no script
  * parsing, no inferred progress or completion state. */
-function subagentChildren(entry, d, status) {
+function subagentChildren(entry, d, status, language) {
   const running = status === 'running';
   const runId = text(d.runId) || text(d.asyncId);
   const w = object(d.workflowChildren);
@@ -92,7 +93,7 @@ function subagentChildren(entry, d, status) {
       used += weight; rows.push(row);
     }
     if (!rows.length) return null;
-    return { summary: subagentSummary(counts, rows.length, total, inventoryComplete), source, rows, total, shown: rows.length, inventoryComplete };
+    return { summary: subagentSummary(counts, rows.length, total, inventoryComplete, language), source, rows, total, shown: rows.length, inventoryComplete };
   };
   if (linked) {
     const seen = new Set();
@@ -167,7 +168,7 @@ function supervisorActivity(entry, a, d) {
   }
   return { label, status, known: true, summary: 'Action: ' + (action || 'unknown'), facts: facts.join('\n').slice(0, 8000), sources: [], diffStat: null, gitStat: null };
 }
-export function subagentActivity(entry) {
+export function subagentActivity(entry, language = 'zh-CN') {
   if (!SUBAGENT_TOOLS.includes(entry?.name)) return null;
   const a = object(entry.args), d = object(entry.details);
   if (entry.name === 'subagent_supervisor') return supervisorActivity(entry, a, d);
@@ -227,7 +228,7 @@ export function subagentActivity(entry) {
   for (const p of list(d.progress)) { const progress = progressFacts(p); if (progress) facts.push(progress); }
   if (!results.length && !linked) facts.push('Model unknown · Child metadata unavailable');
   const summary = text(a.action) ? 'Management/control · ' + (text(a.id) || text(a.runId) || 'Run unspecified') : linked ? `Workflow · ${Array.isArray(w.children) ? w.children.length : 0} children · ${stateOf(w.workflowState)}` : entry.name === 'subagent' ? `${text(a.agent) || 'Agent unknown'} · ${text(a.task) || (text(a.workflow) ? 'Workflow: ' + text(a.workflow) : a.workflowScript || a.workflowScriptPath ? 'Workflow script · Task unavailable' : 'Task unavailable')}` : 'Pi Extension';
-  const subagents = entry.name === 'subagent' && !text(a.action) ? subagentChildren(entry, d, status) : null;
+  const subagents = entry.name === 'subagent' && !text(a.action) ? subagentChildren(entry, d, status, language) : null;
   const projection = { label, status, known: true, summary: summary.slice(0, 380), facts: facts.join('\n').slice(0, 8000), sources: [], diffStat: null, gitStat: null };
   if (subagents) projection.subagents = subagents;
   return projection;

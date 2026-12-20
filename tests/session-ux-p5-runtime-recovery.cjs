@@ -927,6 +927,28 @@ test('history searches during the same read locate only the last requested quest
   assert.equal(calls.some(body => body.action === 'resume'), false);
 });
 
+test('a live search survives the focus acknowledgement but never a new execution cut', async t => {
+  const { a, view, reads, tick, host, snapshot, seedRuntimeSnapshot } = await sessionSurfaces(t, 'search-focus');
+  const update = changes => {
+    const item = snapshot.items[0];
+    snapshot.items[0] = { ...item, ...changes, revision: (item.revision || 0) + 1 };
+    seedRuntimeSnapshot(snapshot);
+  };
+  const execution = { startSequence: 0, branchEpoch: 3, observedAt: 100 };
+  update({ activity: 'idle', focused: false, attention: true, outcome: { kind: 'completed' }, execution });
+  const opening = view.openHistory(locator(a), { userIndex: 0 });
+  await tick();
+  update({ focused: true, attention: false, outcome: null, execution: { ...execution, observedAt: 120 } });
+  reads.at(-1).resolve(packet(a));
+  assert.equal(await opening, true);
+  assert.equal(host.querySelector('.rtc-output').dataset.historyMatchState, 'found');
+  const next = view.openHistory(locator(a), { userIndex: 1 });
+  await tick();
+  update({ focused: false, eventSequence: 1 });
+  reads.at(-1).resolve(packet(a));
+  assert.equal(await next, false, 'a simultaneous cursor change cannot be treated as focus alone');
+});
+
 test('pending prompt gives explicit feedback for pasted and dropped files without appending them', async t => {
   const { a, w, view, tick, host, type, calls, held } = await sessionSurfaces(t, 'paste');
   const ack = defer();
@@ -997,8 +1019,12 @@ test('a retained question beyond the timeline cap opens a bounded native page, n
   assert.match(output.querySelector('[data-history-user-index="0"]').textContent, /native 0/);
   assert.equal(output.querySelectorAll('.rtc-history-message').length, 20);
   output.querySelector('[data-history-page="next"]').click();
+  assert.equal(output.ownerDocument.activeElement, output.querySelector('[data-history-page="next"]'));
   assert.doesNotMatch(output.textContent, /native 0\b/);
+  for (let i = 2; i < Math.ceil(messages.length / 20); i++) output.querySelector('[data-history-page="next"]').click();
+  assert.equal(output.ownerDocument.activeElement, output.querySelector('[data-history-page="prev"]'));
   output.querySelector('[data-history-page="recent"]').click();
+  assert.equal(output.ownerDocument.activeElement, output);
   assert.ok(output.textContent.includes('native ' + (messages.length - 1)));
   await lookup({ ...history, messages: messages.map(m => ({ ...m, userIndex: null })) });
   assert.equal(output.dataset.historyMatchState, 'trimmed');

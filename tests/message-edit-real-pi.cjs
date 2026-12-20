@@ -232,17 +232,21 @@ function createRpcClient(entryPath, args, { cwd, env, onEvent = null }) {
     report.sessionFile = initial.sessionFile;
     report.initialFile = fs.existsSync(initial.sessionFile) ? fs.statSync(initial.sessionFile).size : null;
 
+    const settle = async (fromIndex, timeoutMs = 60000) => {
+      const settleDeadline = Date.now() + timeoutMs;
+      while (Date.now() < settleDeadline) {
+        if (rpc.events.slice(fromIndex).some(event => event.type === 'agent_settled')) return true;
+        await sleep(20);
+      }
+      return false;
+    };
+
     const sendPrompt = async text => {
       const eventIndex = rpc.events.length;
       const response = await rpc.request({ type: 'prompt', message: text });
       assert.equal(response.ok, true, 'prompt accepted');
       assert.equal(response.data?.disposition, 'started', 'prompt disposition');
-      const deadline = Date.now() + 60000;
-      while (Date.now() < deadline) {
-        if (rpc.events.slice(eventIndex).some(event => event.type === 'agent_settled')) return;
-        await sleep(20);
-      }
-      throw new Error('settled_timeout');
+      assert.equal(await settle(eventIndex), true, 'agent settled after prompt');
     };
 
     await sendPrompt('first question');
@@ -301,6 +305,8 @@ function createRpcClient(entryPath, args, { cwd, env, onEvent = null }) {
 
     const beforeFileBytes = fs.statSync(initial.sessionFile).size;
     const beforeEntriesCount = beforeEntries.entries.length;
+    // The loopback reply may already have settled by the time resend returns.
+    const editIndex = rpc.events.length;
     const edit = await service.resend(io, {
       userIndex: 0, kind: 'edit', text: 'edited first question',
       expectedEntryId: preflight.entryId, expectedParentId: preflight.parentId ?? null,
@@ -316,9 +322,7 @@ function createRpcClient(entryPath, args, { cwd, env, onEvent = null }) {
       assert.equal(edit.text, 'edited first question');
     });
 
-    const eventIndex = rpc.events.length;
-    const deadline = Date.now() + 60000;
-    while (Date.now() < deadline && !rpc.events.slice(eventIndex).some(event => event.type === 'agent_settled')) await sleep(20);
+    assert.equal(await settle(editIndex), true, 'agent settled after edit');
 
     const after = (await rpc.request({ type: 'get_state' })).data;
     const afterEntries = (await rpc.request({ type: 'get_entries' })).data;
@@ -356,6 +360,7 @@ function createRpcClient(entryPath, args, { cwd, env, onEvent = null }) {
     });
 
     const regenPreflight = await service.preflight(io, { userIndex: 0, kind: 'regenerate' });
+    const regenIndex = rpc.events.length;
     const regenerate = await service.resend(io, {
       userIndex: 0, kind: 'regenerate',
       expectedEntryId: regenPreflight.entryId, expectedParentId: regenPreflight.parentId ?? null,
@@ -369,9 +374,7 @@ function createRpcClient(entryPath, args, { cwd, env, onEvent = null }) {
       assert.equal(regenerate.text, 'edited first question');
     });
 
-    const regenIndex = rpc.events.length;
-    const regenDeadline = Date.now() + 60000;
-    while (Date.now() < regenDeadline && !rpc.events.slice(regenIndex).some(event => event.type === 'agent_settled')) await sleep(20);
+    assert.equal(await settle(regenIndex), true, 'agent settled after regenerate');
     const regenMessages = (await rpc.request({ type: 'get_messages' })).data.messages;
     const regenUsers = regenMessages.filter(message => message.role === 'user').map(message => textOf(message.content));
     const regenAssistants = regenMessages.filter(message => message.role === 'assistant').map(message => textOf(message.content));
@@ -412,15 +415,6 @@ function createRpcClient(entryPath, args, { cwd, env, onEvent = null }) {
     /* ---------- 故障注入：命令真实执行，RPC 应答丢失 ----------
      * 与 mock 超时不同：这里的命令在真实 Pi 里执行完毕，应答也确实到达了
      * 客户端，只是被丢弃；事务只能靠回读与证据确认结果，不能当成“没发生”。 */
-    const settle = async (fromIndex, timeoutMs = 60000) => {
-      const settleDeadline = Date.now() + timeoutMs;
-      while (Date.now() < settleDeadline) {
-        if (rpc.events.slice(fromIndex).some(event => event.type === 'agent_settled')) return true;
-        await sleep(20);
-      }
-      return false;
-    };
-
     const navPreflight = await service.preflight(io, { userIndex: 0, kind: 'edit' });
     assert.equal(navPreflight.ok, true);
     const navDropStart = rpc.dropped.length;
@@ -521,6 +515,7 @@ function createRpcClient(entryPath, args, { cwd, env, onEvent = null }) {
 
     if (leafIsUser) {
       const guardPreflight = await service.preflight(io, { userIndex: 0, kind: 'edit' });
+      const guardSettledIndex = rpc.events.length;
       const guarded = await service.resend(io, {
         userIndex: 0, kind: 'edit', text: 'edited after interruption',
         expectedEntryId: guardPreflight.entryId, expectedParentId: guardPreflight.parentId ?? null,
@@ -536,9 +531,7 @@ function createRpcClient(entryPath, args, { cwd, env, onEvent = null }) {
         assert.ok(guard, 'guard entry exists');
         assert.equal(guard.parentId, interruptedLeaf.id);
       });
-      const guardSettledIndex = rpc.events.length;
-      const guardDeadline = Date.now() + 60000;
-      while (Date.now() < guardDeadline && !rpc.events.slice(guardSettledIndex).some(event => event.type === 'agent_settled')) await sleep(20);
+      assert.equal(await settle(guardSettledIndex), true, 'agent settled after interrupted leaf edit');
       const guardedMessages = (await rpc.request({ type: 'get_messages' })).data.messages;
       const guardedUsers = guardedMessages.filter(message => message.role === 'user').map(message => textOf(message.content));
       pass('the guarded edit leaves only the new user turn on the active path', () => {

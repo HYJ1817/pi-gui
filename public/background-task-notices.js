@@ -9,14 +9,16 @@ const sameOwner = (a, b) => a && b && Object.keys(a).length === Object.keys(b).l
   && Object.keys(a).every(key => a[key] === b[key]);
 const away = () => document.hidden || !document.hasFocus();
 
-function unread(record) {
+function unread(record, fallbackState) {
   const { item, owner } = record || {};
   const result = item?.outcome;
   if (!owner?.sessionId || owner.backendInstance !== runtimeStore.backendInstance()
       || owner.conversationId !== item.conversationId || item.nativeSessionId && owner.sessionId !== item.nativeSessionId
       || !item.attention || item.focused || !Object.hasOwn(endings, result?.kind)
       || !Number.isSafeInteger(result.sequence) || result.sequence <= 0) return null;
-  return { owner, kind: result.kind, sequence: result.sequence,
+  const state = fallbackState(owner, item.eventSequence);
+  if (result.kind === 'failed' && state === 'retrying') return null;
+  return { owner, kind: result.kind, sequence: result.sequence, fallback: result.kind === 'completed' && state === 'completed',
     revision: Number.isSafeInteger(item.revision) ? item.revision : 0 };
 }
 
@@ -25,7 +27,10 @@ function sameResult(a, b) {
     && a.sequence === b.sequence && a.kind === b.kind);
 }
 
-export function createBackgroundTaskNotices({ selected, changed }) {
+const ending = result => result.fallback ? '已由备用模型完成' : endings[result.kind];
+
+export function createBackgroundTaskNotices({ selected, changed, fallbackState = () => null }) {
+  const resultFor = record => unread(record, fallbackState);
   const results = new Map();
   // 当前会话没有未读记录，独立等待 idle。后台只汇集尚未展示的实时结果，快照仅恢复铃铛。
   let pendingCurrent = null;
@@ -34,13 +39,13 @@ export function createBackgroundTaskNotices({ selected, changed }) {
 
   function view(target) {
     const id = target.owner.conversationId;
-    void focusRuntimeById(id, { isCurrent: () => !disposed && sameResult(target, unread(runtimeStore.get(id))) });
+    void focusRuntimeById(id, { isCurrent: () => !disposed && sameResult(target, resultFor(runtimeStore.get(id))) });
   }
 
   function summary() {
     if (!results.size) return null;
     const latest = [...results.values()].at(-1);
-    const text = results.size === 1 ? '后台会话' + endings[latest.kind] + '，查看'
+    const text = results.size === 1 ? '后台会话' + ending(latest) + '，查看'
       : results.size + ' 个后台会话有结果，查看最近一条';
     return { text, open: () => view(latest) };
   }
@@ -58,8 +63,11 @@ export function createBackgroundTaskNotices({ selected, changed }) {
     }
     // agent_settled 与其 idle 状态是两帧。窗口可能在两者之间恢复焦点。
     if (away() || record.item.activity !== 'idle' || record.item.eventSequence < target.cursor) return;
+    const state = fallbackState(target.owner, target.cursor);
+    if (target.kind === 'failed' && state === 'retrying') return;
     pendingCurrent = null;
-    toast('当前会话' + endings[target.kind], 'info', { important: true, dedupeToken: Symbol() });
+    target.fallback = target.kind === 'completed' && state === 'completed';
+    toast('当前会话' + ending(target), 'info', { important: true, dedupeToken: Symbol() });
   }
 
   function present() {
@@ -67,12 +75,12 @@ export function createBackgroundTaskNotices({ selected, changed }) {
     if (!pendingBackground.size || away()) return;
     const target = [...pendingBackground].findLast(result => {
       const id = result.owner.conversationId;
-      return id !== selected() && sameResult(result, unread(runtimeStore.get(id)));
+      return id !== selected() && sameResult(result, resultFor(runtimeStore.get(id)));
     });
     pendingBackground.clear();
     if (!target) return;
     target.token = Symbol();
-    toast('后台会话' + endings[target.kind], target.kind === 'completed' ? 'success' : 'info',
+    toast('后台会话' + ending(target), target.kind === 'completed' ? 'success' : 'info',
       { dedupeToken: target.token, action: { label: '查看', run: () => view(target) } });
   }
 
@@ -86,8 +94,8 @@ export function createBackgroundTaskNotices({ selected, changed }) {
 
   function restore() {
     // 保留已观察到的到达顺序；重复快照、审批或标题更新并不表示又完成了一轮。
-    for (const [id, result] of results) if (!sameResult(result, unread(runtimeStore.get(id)))) retire(id);
-    const recovered = runtimeStore.values().map(unread).filter(result => result && !results.has(result.owner.conversationId));
+    for (const [id, result] of results) if (!sameResult(result, resultFor(runtimeStore.get(id)))) retire(id);
+    const recovered = runtimeStore.values().map(resultFor).filter(result => result && !results.has(result.owner.conversationId));
     if (recovered.length) {
       // 只有同一后端的状态 revision 可跨会话比较。outcome.sequence 仅在本 owner 内递增。
       recovered.sort((a, b) => a.revision - b.revision);
@@ -110,7 +118,7 @@ export function createBackgroundTaskNotices({ selected, changed }) {
     const id = frame.owner?.conversationId || frame.conversationId;
     if (id === pendingCurrent?.owner.conversationId) presentCurrent();
     if (frame.type === 'runtime_event') return;
-    const result = unread(runtimeStore.get(id));
+    const result = resultFor(runtimeStore.get(id));
     if (sameResult(results.get(id) || null, result)) return;
     retire(id);
     if (result) results.set(id, result);
@@ -132,10 +140,18 @@ export function createBackgroundTaskNotices({ selected, changed }) {
     pendingCurrent = { owner, kind, cursor: record.cursor };
   }
 
+  // A switch can fail without another Registry frame. Recheck the still
+  // unread failure only; never manufacture a new result from local state.
+  function fallbackChanged(id) {
+    if (disposed) return;
+    if (id === pendingCurrent?.owner.conversationId) presentCurrent();
+    if (runtimeStore.get(id)?.item.outcome?.kind === 'failed') update({ conversationId: id });
+  }
+
   const unsubscribe = onRuntimeChange(update);
   window.addEventListener('focus', present);
   document.addEventListener('visibilitychange', present);
-  return { summary, settledWhileAway, restore, dispose() {
+  return { summary, settledWhileAway, fallbackChanged, restore, dispose() {
     disposed = true;
     pendingCurrent = null;
     pendingBackground.clear();

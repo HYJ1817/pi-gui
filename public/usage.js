@@ -9,6 +9,7 @@
 
 import { el, S, setUsageRenderHook } from './state.js';
 import { fmt } from './util.js';
+import { onUiLanguageChange, uiText } from './ui-language.js';
 import { openPop, pop } from './ui/popover.js';
 import { setStreaming } from './messages.js';
 import { draftSync } from './draft.js';
@@ -268,7 +269,7 @@ export function renderRemoteQuota() {
   if (!el.uQuota) return;
 
   if (runtimeUsage ? runtimeUsage.quotaLoading : S.quotaLoading) {
-    el.uQuota.textContent = '查询中…';
+    el.uQuota.textContent = uiText('查询中…', 'Loading…');
     return;
   }
 
@@ -300,19 +301,19 @@ export function renderRemoteQuota() {
   }
 
   if (q.status === 'unsupported') {
-    el.uQuota.textContent = '不支持';
+    el.uQuota.textContent = uiText('不支持', 'Unsupported');
     return;
   }
   if (q.status === 'auth_error') {
-    el.uQuota.textContent = '未认证';
+    el.uQuota.textContent = uiText('未认证', 'Not signed in');
     return;
   }
   if (q.status === 'unavailable') {
-    el.uQuota.textContent = '不可用';
+    el.uQuota.textContent = uiText('不可用', 'Unavailable');
     return;
   }
   if (q.status === 'error') {
-    el.uQuota.textContent = '错误';
+    el.uQuota.textContent = uiText('错误', 'Error');
     return;
   }
 
@@ -494,8 +495,8 @@ export function setRuntimeUsageScope(owner, refresh = false) {
     // 最新统计未能读取或身份不符时，旧轮次的数值不再代表当前窗口。
     const verified = result.ok && result.data?.sessionId === owner.sessionId;
     scope.stats = verified ? result.data : null;
+    scope.statsFailed = !verified;
     paintUsageTotals(nativeContextUsage(scope.stats), scope.stats);
-    if (!verified && el.uNote) el.uNote.textContent = '上下文统计读取失败';
   });
   if (changed && document.getElementById('usageDetails')?.open) void loadRuntimeQuota();
 }
@@ -546,10 +547,12 @@ function paintUsageTotals(view, stats) {
     el.uCtxBar.style.background = pct == null ? 'var(--ui-text-muted)' : pct > 85 ? 'var(--err)' : pct > 65 ? 'var(--warn)' : 'var(--ui-text-muted)';
   }
   if (el.uNote) {
-    if (view.used == null) el.uNote.textContent = '上下文 —';
-    else if (view.pending) el.uNote.textContent = `上下文 ${fmt(view.used)} / 同步中`;
-    else if (view.limit == null) el.uNote.textContent = `上下文 ${fmt(view.used)} / 未知`;
-    else el.uNote.textContent = `上下文 ${fmt(view.used)} / ${fmt(view.limit)}`;
+    const limit = view.pending ? uiText('同步中', 'Syncing')
+      : view.limit == null ? uiText('未知', 'Unknown') : fmt(view.limit);
+    const value = view.used == null ? '—' : `${fmt(view.used)} / ${limit}`;
+    el.uNote.textContent = runtimeUsage?.statsFailed
+      ? uiText('上下文统计读取失败', 'Could not read context usage')
+      : uiText('上下文 ', 'Context ') + value;
   }
 
   if (el.uTok) {
@@ -692,8 +695,9 @@ export function renderCtxChip() {
     el.ctxRing.style.strokeDashoffset = String(RING_LEN);
     el.btnCtx.className = 'ctx-chip';
     el.btnCtx.setAttribute('aria-label', view.used == null
-      ? '上下文占用：暂无数据'
-      : view.pending ? '上下文占用：模型同步中' : '上下文占用：容量未知');
+      ? uiText('上下文占用：暂无数据', 'Context usage unavailable')
+      : view.pending ? uiText('上下文占用：模型同步中', 'Context usage, syncing model')
+        : uiText('上下文占用：容量未知', 'Context window unknown'));
     return;
   }
 
@@ -701,7 +705,7 @@ export function renderCtxChip() {
   el.ctxPct.textContent = Math.round(clamped) + '%';
   el.ctxRing.style.strokeDashoffset = String(RING_LEN * (1 - clamped / 100));
   el.btnCtx.className = 'ctx-chip' + (clamped > 85 ? ' hot' : clamped > 65 ? ' warn' : '');
-  el.btnCtx.setAttribute('aria-label', `上下文占用：${Math.round(clamped)}%`);
+  el.btnCtx.setAttribute('aria-label', uiText('上下文占用：', 'Context usage: ') + Math.round(clamped) + '%');
 }
 
 /* 生成速度只从「本轮累计输出 / 本轮累计响应时长」算；任何一边缺证据
@@ -1036,3 +1040,13 @@ export function onThinkingLevels(d) {
 /* 注册用量 DOM 渲染钩子：workspace reset（state.js 的 resetUsageState）
  * 与正常更新走**同一条**渲染路径，不存在第二份 reset 逻辑。 */
 setUsageRenderHook(() => renderUsageState());
+onUiLanguageChange(() => {
+  // Reuse the selected owner's last reading. A language change neither
+  // requests provider data nor clears a failed or pending observation.
+  if (runtimeUsage) paintUsageTotals(nativeContextUsage(runtimeUsage.stats), runtimeUsage.stats);
+  else {
+    paintUsageTotals(contextUsage(), S.stats);
+    renderCtxChip();
+  }
+  renderRemoteQuota();
+});

@@ -1,6 +1,6 @@
-import { uiText } from './ui-language.js';
+import { getUiLanguage, uiText } from './ui-language.js';
 import { iconMarkup } from './ui/icons.js';
-import { workIconName } from './ui/work-presentation.js';
+import { englishWorkStatus, workActionLabel, workIconName } from './ui/work-presentation.js';
 import { updateThinkingFloatText } from './thinking-float.js';
 /* Tool Timeline 的视图层。
  *
@@ -33,7 +33,7 @@ import { subagentActivity } from './subagent-activity.js';
 import { nativeTaskActivity, needsNativeTaskCleanup } from './subagent-model.js';
 import { memoryActivity } from './memory-activity.js';
 import { browserActivity } from './browser-activity.js';
-import { guiBrowserActivity } from './gui-browser-activity.js';
+import { guiBrowserActivity, GUI_BROWSER_TOOLS } from './gui-browser-activity.js';
 import { processActivity } from './process-activity.js';
 import { htmlArtifactActivity } from './html-artifact-activity.js';
 import { mcpActivity } from './mcp-activity.js';
@@ -47,24 +47,60 @@ const STATUS_TEXT = {
   incomplete: '未完成',
   interrupted: '已中断',
   cancelled: '已取消',
-  get unknown() { return uiText('状态未知', 'Status unknown'); },
+  unknown: '状态未知',
 };
+
+function statusText(status) {
+  return uiText(Object.hasOwn(STATUS_TEXT, status) ? STATUS_TEXT[status] : STATUS_TEXT.unknown,
+    status === 'waiting' ? 'Waiting to write' : englishWorkStatus(status));
+}
+
+function syncToolLabel(node, p, entry, moving) {
+  const status = node.dataset.status === 'running' && entry.waiting ? 'waiting' : node.dataset.status;
+  const title = p.customLabel ? entry.label : workActionLabel(entry.label, getUiLanguage(), status);
+  updateThinkingFloatText(p.label, title + (entry.known ? '' : ' ' + entry.name), moving);
+  const restricted = entry.detailState === 'restricted';
+  const label = restricted && status === 'success' && GUI_BROWSER_TOOLS.has(entry.name)
+    ? uiText('调用结束，结果不可用', 'Call ended, result unavailable') : statusText(status);
+  if (p.dot.title !== label) p.dot.title = label;
+  setText(p.statusText, p.nativeState || label);
+  setText(p.outHead, uiText('输出', 'Output'));
+  setText(p.argHead, uiText('详细信息', 'Details'));
+  if (p.detailNote.hidden === restricted) p.detailNote.hidden = !restricted;
+  setText(p.detailNote, restricted ? uiText('当前视图无权读取原始参数与输出', 'Raw arguments and output are unavailable in this view.') : '');
+}
+
+export function refreshToolLanguage(host) {
+  for (const node of host.querySelectorAll('.tl-item')) {
+    const p = tl(node);
+    if (!p || !node._tlEntry) continue;
+    const entry = node._tlEntry;
+    if (p.subagents || p.nativeState || (entry.detailState === 'restricted' && GUI_BROWSER_TOOLS.has(entry.name))) {
+      // Reformat only the allowlisted projection. Keep controls, expansion and focus.
+      updateEntry(node, node._tlEntry);
+      continue;
+    }
+    syncToolLabel(node, p, node._tlEntry, p.label.dataset.tfActive === 'true');
+    syncToggle(p);
+  }
+  for (const group of host.querySelectorAll('.tl-group')) syncGroup(group);
+}
 
 /* 子代理子项状态只映射白名单值；未知值保持「状态未知」，不猜完成度。 */
 const SUBAGENT_STATE_TEXT = {
-  pending: '等待',
-  queued: '排队',
-  running: '运行中',
-  complete: '成功',
-  completed: '成功',
-  failed: '失败',
-  partial: '部分完成',
-  paused: '已暂停',
-  stopped: '已停止',
-  detached: '已脱离',
-  rejected: '已拒绝',
-  interrupted: '已中断',
-  unknown: '状态未知',
+  pending: ['等待', 'Pending'],
+  queued: ['排队', 'Queued'],
+  running: ['运行中', 'Running'],
+  complete: ['成功', 'Succeeded'],
+  completed: ['成功', 'Succeeded'],
+  failed: ['失败', 'Failed'],
+  partial: ['部分完成', 'Partially complete'],
+  paused: ['已暂停', 'Paused'],
+  stopped: ['已停止', 'Stopped'],
+  detached: ['已脱离', 'Detached'],
+  rejected: ['已拒绝', 'Rejected'],
+  interrupted: ['已中断', 'Interrupted'],
+  unknown: ['状态未知', 'Unknown'],
 };
 
 /** 详细参数里最多铺多少字符。原始 JSON 可能有几十 KB（write 的 content 全文），
@@ -117,13 +153,11 @@ export function renderEntry(entry, onExpanded, nativeActions = null) {
   detailNote.hidden = true;
   const result = sub(more, 'tl-result');
   const outHead = sub(more, 'tl-sec', 'div');
-  outHead.textContent = '输出';
   const out = sub(more, 'tl-out', 'pre');
   const argHead = sub(more, 'tl-sec', 'div');
-  argHead.textContent = '详细信息';
   const args = sub(more, 'tl-args', 'pre');
 
-  node._tl = { dot, label, statusText, arg, stat, time, result, toggle, toggleCaption, more, detailNote, out, outHead, args, argHead, hasOutput: false, hasMore: false, output: '', subMeta: null, subList: null, subKey: '', subagents: null, toggleLabel: '' };
+  node._tl = { dot, label, statusText, arg, stat, time, result, toggle, toggleCaption, more, detailNote, out, outHead, args, argHead, hasOutput: false, hasMore: false, output: '', subMeta: null, subList: null, subKey: '', subagents: null };
   const disclosure = createDisclosureMotion(more, { anchor: toggle, container: node });
   node._tl.motion = disclosure;
 
@@ -170,9 +204,10 @@ function syncToggle(p) {
     p.toggle.removeAttribute('aria-label');
     return;
   }
-  const label = p.hasOutput ? (p.more.hidden ? '展开输出' : '收起') : p.more.hidden ? (p.toggleLabel || '详细信息') : '收起';
+  const label = !p.more.hidden ? uiText('收起', 'Collapse') : p.hasOutput ? uiText('展开输出', 'Show output')
+    : p.subagents ? uiText('子代理', 'Subagents') : uiText('详细信息', 'Details');
   setText(p.toggleCaption, label);
-  p.toggle.setAttribute('aria-label', p.nativeName ? `${label}：${p.nativeName}` : label);
+  p.toggle.setAttribute('aria-label', p.nativeName ? label + uiText('：', ': ') + p.nativeName : label);
   p.toggle.title = label;
 }
 
@@ -187,10 +222,10 @@ function syncTitle(node, p) {
 function subagentProgressText(progress) {
   if (!progress) return '';
   const bits = [];
-  if (progress.currentTool) bits.push('当前 ' + progress.currentTool);
-  if (Number.isFinite(progress.toolCount)) bits.push('工具 ' + progress.toolCount);
-  if (Number.isFinite(progress.turnCount)) bits.push('轮次 ' + progress.turnCount);
-  if (Number.isFinite(progress.tokens)) bits.push('Token ' + progress.tokens);
+  if (progress.currentTool) bits.push(uiText('当前 ', 'Current tool ') + progress.currentTool);
+  if (Number.isFinite(progress.toolCount)) bits.push(uiText('工具 ', 'Tools ') + progress.toolCount);
+  if (Number.isFinite(progress.turnCount)) bits.push(uiText('轮次 ', 'Turns ') + progress.turnCount);
+  if (Number.isFinite(progress.tokens)) bits.push(uiText('Token ', 'Tokens ') + progress.tokens);
   if (Number.isFinite(progress.durationMs)) bits.push(formatDuration(progress.durationMs));
   return bits.join(' · ');
 }
@@ -215,7 +250,7 @@ function updateSubagentRow(item, row, moving) {
   const { agent, stateText, model, task, metrics } = item._subagent;
   updateThinkingFloatText(agent, row.agent, moving && state === 'running');
   agent.hidden = !row.agent;
-  setText(stateText, SUBAGENT_STATE_TEXT[state]);
+  setText(stateText, uiText(...SUBAGENT_STATE_TEXT[state]));
   setText(model, row.model);
   model.title = row.model || '';
   model.hidden = !row.model;
@@ -249,14 +284,14 @@ function syncSubagents(p, subagents, moving) {
     const list = document.createElement('div');
     list.className = 'tl-subagents';
     list.setAttribute('role', 'list');
-    list.setAttribute('aria-label', '子代理');
     p.more.insertBefore(list, p.more.firstChild);
     p.subList = list;
     p.subRows = new Map();
   }
-  const key = JSON.stringify([subagents, moving]);
+  const key = JSON.stringify([getUiLanguage(), subagents, moving]);
   if (key !== p.subKey) {
     p.subKey = key;
+    p.subList.setAttribute('aria-label', uiText('子代理', 'Subagents'));
     const wanted = new Set(subagents.rows.map(row => row.key));
     for (const [key, item] of p.subRows) {
       if (wanted.has(key)) continue;
@@ -281,8 +316,9 @@ export function updateEntry(node, entry) {
   const web = webActivity(entry);
   /* 语义适配器按工具名匹配，互不依赖包名：命中一个就接管，raw args/details
    * 一律不进 DOM（见下面的 argsText 分支）。 */
-  const native = nativeTaskActivity(entry);
-  const semantic = native || htmlArtifactActivity(entry) || processActivity(entry) || web || subagentActivity(entry) || memoryActivity(entry) || guiBrowserActivity(entry) || browserActivity(entry) || mcpActivity(entry);
+  const language = getUiLanguage();
+  const native = nativeTaskActivity(entry, language);
+  const semantic = native || htmlArtifactActivity(entry) || processActivity(entry) || web || subagentActivity(entry, language) || memoryActivity(entry) || guiBrowserActivity(entry, language) || browserActivity(entry) || mcpActivity(entry);
   /* P23：一个适配器都不认识的工具名 —— 走 generic fallback。
    * **这正是一条 schema/工具面漂移**（pi 或 Extension 加了新工具），
    * 记下来进诊断；只记「有个不认识的工具名」这件事，不记名字（名字是数据）。 */
@@ -314,14 +350,14 @@ export function updateEntry(node, entry) {
     p.dot.dataset.s = status;
     p.dot.dataset.i = iconName;
     p.dot.innerHTML = iconMarkup(iconName); // 自写常量，不含任何外部文本
-    p.dot.title = STATUS_TEXT[status] || status;
   }
+  p.customLabel = Boolean(semantic);
+  p.nativeState = native?.nativeState;
 
   const moving = entry.fromHistory !== true && entry.nativeReadOnly !== true && status === 'running' && entry.waiting !== true
     && (!subagents || subagents.rows.some(row => row.state === 'running'))
     && (!entry.nativeTask || entry.nativeTask.state === 'running');
-  updateThinkingFloatText(p.label, entry.label + (entry.known ? '' : ' ' + entry.name), moving);
-  setText(p.statusText, native?.nativeState || (status==='running'&&entry.waiting ? '等待写入' : STATUS_TEXT[status] || STATUS_TEXT.unknown));
+  syncToolLabel(node, p, entry, moving);
   node.classList.toggle('tl-native-subagent', Boolean(native));
   if (native) syncNativeActions(node, entry);
   updateThinkingFloatText(p.arg, entry.summary, moving && Boolean(entry.summary));
@@ -352,7 +388,6 @@ export function updateEntry(node, entry) {
   setText(p.time, formatDuration(entry.durationMs));
   setText(p.result, entry.resultLine || '');
   p.result.hidden = !entry.resultLine;
-  p.toggleLabel = subagents ? '子代理' : '';
   syncSubagents(p, subagents, moving);
 
   const output = String(entry.output || '');
@@ -415,8 +450,6 @@ export function updateEntry(node, entry) {
   }
 
   const restricted = entry.detailState === 'restricted';
-  p.detailNote.hidden = !restricted;
-  setText(p.detailNote, restricted ? '当前视图无权读取原始参数与输出' : '');
   p.hasOutput = hasOutput;
   p.output = output;
   p.hasMore = hasOutput || Boolean(argsText) || Boolean(entry.resultLine) || sources.length > 0 || Boolean(subagents) || restricted || Boolean(native && entry.nativeTask?.canViewDetails);
@@ -446,7 +479,6 @@ function syncNativeActions(node, entry) {
     p.nativeCancel = document.createElement('button');
     p.nativeCancel.type = 'button';
     p.nativeCancel.className = 'btn ghost micro native-subagent-cancel';
-    p.nativeCancel.textContent = '取消';
     p.toggle.parentNode.insertBefore(p.nativeCancel, p.toggle);
     p.nativeCancel.onclick = event => { event.stopPropagation(); if (p.nativeCancel.getAttribute('aria-disabled') !== 'true') actions.cancel?.(); };
     p.nativeCancel.onblur = () => {
@@ -455,7 +487,6 @@ function syncNativeActions(node, entry) {
     p.nativeDetails = document.createElement('button');
     p.nativeDetails.type = 'button';
     p.nativeDetails.className = 'btn ghost tiny native-subagent-details';
-    p.nativeDetails.textContent = '执行过程';
     p.nativeDetails.onclick = () => actions.details?.();
     p.more.append(p.nativeDetails);
   }
@@ -468,10 +499,12 @@ function syncNativeActions(node, entry) {
   p.nativeCancel.setAttribute('aria-disabled', String(!cancellable || entry.nativePending === true));
   p.nativeCancel.setAttribute('aria-busy', String(entry.nativePending === true));
   const cleanupRetry = needsNativeTaskCleanup(task);
-  setText(p.nativeCancel, cleanupRetry ? '重试清理' : '取消');
-  p.nativeCancel.setAttribute('aria-label', (cleanupRetry ? '重试清理子任务：' : '取消子任务：') + task.name);
+  setText(p.nativeCancel, cleanupRetry ? uiText('重试清理', 'Retry cleanup') : uiText('取消', 'Cancel'));
+  p.nativeCancel.setAttribute('aria-label', (cleanupRetry
+    ? uiText('重试清理子任务：', 'Retry task cleanup: ') : uiText('取消子任务：', 'Cancel task: ')) + task.name);
+  setText(p.nativeDetails, uiText('执行过程', 'Execution history'));
   p.nativeDetails.hidden = !task.canViewDetails;
-  p.nativeDetails.setAttribute('aria-label', '查看执行过程：' + task.name);
+  p.nativeDetails.setAttribute('aria-label', uiText('查看执行过程：', 'View execution history: ') + task.name);
   if (!p.nativeError) {
     p.nativeError = sub(p.more.parentNode, 'native-subagent-error', 'p');
     p.more.before(p.nativeError); // Keep failure next to the action, before long details.
@@ -552,6 +585,8 @@ function groupElapsed(children) {
 function syncGroup(group) {
   const g = group?._tlGroup;
   if (!g) return;
+  const label = uiText('工具调用', 'Tool calls');
+  if (group.getAttribute('aria-label') !== label) group.setAttribute('aria-label', label);
   const multiple = g.count >= 2;
   const children = groupEntries(group);
   const hasRunning = children.some(node => node.dataset.status === 'running' && node.dataset.waiting !== 'true');
@@ -584,7 +619,7 @@ function syncGroup(group) {
   g.meta.hidden = !multiple || g.embedded === true;
   g.state.hidden = !multiple;
   g.time.hidden = !multiple;
-  setText(g.head, multiple ? `工具调用 · ${g.count} 次` : '');
+  setText(g.head, multiple ? uiText(`工具调用 · ${g.count} 次`, `Tool calls · ${g.count}`) : '');
 
   const counts = new Map();
   for (const node of children) {
@@ -593,7 +628,7 @@ function syncGroup(group) {
     counts.set(key, (counts.get(key) || 0) + 1);
   }
   const summary = ['running', 'waiting', 'error', 'incomplete', 'interrupted', 'cancelled', 'unknown', 'success']
-    .filter(status => counts.has(status)).map(status => `${STATUS_TEXT[status]} ${counts.get(status)}`).join(' · ');
+    .filter(status => counts.has(status)).map(status => `${statusText(status)} ${counts.get(status)}`).join(' · ');
   setText(g.state, multiple ? summary : '');
 
   const elapsed = multiple ? groupElapsed(children) : null;
@@ -608,7 +643,7 @@ function syncGroup(group) {
 export function createGroup(onExpanded) {
   const g = document.createElement('section');
   g.className = 'tl-group';
-  g.setAttribute('aria-label', '工具调用');
+  g.setAttribute('aria-label', uiText('工具调用', 'Tool calls'));
 
   const head = document.createElement('button');
   head.type = 'button';

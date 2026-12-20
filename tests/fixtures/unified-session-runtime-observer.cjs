@@ -4,6 +4,7 @@
 const fs=require('node:fs'),path=require('node:path');
 const {createHash}=require('node:crypto');
 const {isDeepStrictEqual}=require('node:util');
+const clickSessionRow = require('./session-row-click.cjs');
 const {app,BrowserWindow,nativeImage}=require('electron');
 const world=process.env.UNIFIED_WORLD,ROOT=process.env.UNIFIED_ROOT,phase=process.env.UNIFIED_PHASE;
 if(!world||!path.basename(world).startsWith('pi-unified-runtime-'))process.exit(2);
@@ -67,10 +68,41 @@ const input='#runtimeView .rtc-composer textarea',send='#runtimeView .rtc-send',
 async function visible(s){return read(`!!document.querySelector(${JSON.stringify(s)})?.getClientRects().length`);}
 async function typeText(s,text){stage='type-wait-input';await until(()=>visible(s),'input_visible');stage='type-click-input';await click(s);stage='type-select-all';key('A',['control']);await sleep(50);stage='type-insert-text';await win.webContents.debugger.sendCommand('Input.insertText',{text});}
 async function sendText(text){await typeText(input,text);await until(()=>visible(send+':enabled'),'send_enabled');await click(send);}
-async function focus(id){const sel=row(id)+' .pj-sess-primary';if(!await visible(sel)){const item=(await api()).items.find(x=>x.conversationId===id);const collapsed=await read(`(()=>{const p=[...document.querySelectorAll('.project')].find(e=>e.dataset.projectPath===${JSON.stringify(item.workspace.cwd)});return p?.querySelector('.pj-select[aria-expanded="false"]')!=null;})()`);if(collapsed)await clickProject(item.workspace.cwd,'.pj-select[aria-expanded="false"]');}await until(()=>visible(sel),'sidebar_row');await click(sel);await until(()=>read(`document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId===${JSON.stringify(id)}`),'selected');}
+const sessionSelected = id => read(`document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId===${JSON.stringify(id)}`);
+async function focus(id) {
+ const sel = row(id) + ' .pj-sess-primary';
+ if (!await visible(sel)) {
+  const item = (await api()).items.find(x => x.conversationId === id);
+  const collapsed = await read(`(()=>{const p=[...document.querySelectorAll('.project')].find(e=>e.dataset.projectPath===${JSON.stringify(item.workspace.cwd)});return p?.querySelector('.pj-select[aria-expanded="false"]')!=null;})()`);
+  if (collapsed) await clickProject(item.workspace.cwd, '.pj-select[aria-expanded="false"]');
+ }
+ stage = 'sidebar-row';
+ await until(() => visible(sel), 'sidebar_row');
+ stage = 'select-sidebar-row';
+ const misses = await clickSessionRow({ read, until, win }, sel);
+ if (misses) report.facts.unstableRowSamples = (report.facts.unstableRowSamples || 0) + misses;
+ await until(() => sessionSelected(id), 'selected');
+}
 async function ready(id,old){let item;await until(async()=>{item=(await api()).items.find(x=>x.conversationId===id);return item?.lifecycle==='ready'&&!!item.owner?.sessionId&&(!old||item.owner.runtimeId!==old.runtimeId);},'owner_ready');return item.owner;}
 async function state(owner){return api({action:'read',owner,command:{type:'get_state'}});}
-async function newOrdinary(cwd){const before=new Set((await api()).items.map(x=>x.conversationId));if(cwd)await clickProject(cwd,'.pj-header-action');else await click('#navNew');let item;await until(async()=>{if(await visible('#confirmLayer:not([hidden])'))throw Error('unexpected_quota_confirmation');item=(await api()).items.find(x=>!before.has(x.conversationId)&&x.kind==='project');return !!item;},'new_session');await focus(item.conversationId);return item;}
+async function newOrdinary(cwd) {
+ stage = 'new-session';
+ const before = new Set((await api()).items.map(x => x.conversationId));
+ if (cwd) await clickProject(cwd, '.pj-header-action');
+ else await click('#navNew');
+ let item;
+ await until(async () => {
+  if (await visible('#confirmLayer:not([hidden])')) throw Error('unexpected_quota_confirmation');
+  item = (await api()).items.find(x => !before.has(x.conversationId) && x.kind === 'project');
+  return !!item;
+ }, 'new_session');
+ // Let the production draft action complete its own selection before testing
+ // another explicit sidebar click. Registration can precede presentation.
+ stage = 'new-session-selected';
+ await until(() => sessionSelected(item.conversationId), 'new_session_selected');
+ await focus(item.conversationId);
+ return item;
+}
 async function menu(id,label){stage='menu-click-'+label;await click(row(id)+' .pj-sess-menu-trigger');let s;stage='menu-find-'+label;await until(async()=>{s=await read(`(()=>{const m=document.querySelector('#actionMenu[role="menu"]');if(!m?.getClientRects().length)return null;const i=[...m.querySelectorAll('button')].findIndex(b=>b.querySelector('.action-menu-label')?.textContent===${JSON.stringify(label)}&&!b.disabled);return i<0?null:'#actionMenu button:nth-of-type('+(i+1)+')';})()`);return !!s;},'menu_item');stage='menu-select-'+label;await click(s);}
 async function shot(name,w=1320,h=820,theme='dark',{preserveWindow=false}={}){
  if(!preserveWindow)win.setContentSize(w,h);await read(`document.documentElement.dataset.theme=${JSON.stringify(theme)}`);await sleep(200);
@@ -212,6 +244,49 @@ async function soakSessions(sessions) {
  }
  requireCheck(stable&&Date.now()-started>=soakMs,'seven packaged Pi streams keep their owners throughout the ten-minute soak',{samples:samples.length,durationMs:Date.now()-started});
 }
+async function historyPages(){
+ await appReady();
+ stage='history-pages';
+ await until(()=>hasOutput('History response 130'),'recent_history');
+ const seed=await awaitSelected();
+ await ready(seed);
+ await until(async()=>(await ordinary(seed))?.activity==='idle','seed_loaded');
+ await click('#navNew');
+ await until(async()=>{const id=await awaitSelected();return id&&id!==seed&&await visible(input+':enabled');},'selected_draft',12000);
+ const draft=await ordinary(await awaitSelected());
+ await typeText(input,'UNSENT_HISTORY_DRAFT');
+ await until(()=>read('document.querySelector('+JSON.stringify(input)+').value==="UNSENT_HISTORY_DRAFT"'),'draft_typed',8000);
+ await click('#navSearch');
+ await until(()=>read(`(()=>{const e=document.querySelector('#projectSidebar .pj-search-input'),b=e?.getBoundingClientRect();
+   return b?.height>0&&!e.closest('[inert]')&&document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)===e})()`),'search_interactive');
+ await click('#projectSidebar .pj-search-input');
+ await until(()=>read("document.activeElement.matches('.pj-search-input')"),'search_focus');
+ await win.webContents.debugger.sendCommand('Input.insertText',{text:'Seeded synthetic prior conversation'});
+ await until(()=>visible('#projectSidebar .pj-sr-hit[data-match-type="user"]'),'user_hit',12000);
+ const history=await api(null,'/api/runtime-sessions?conversationId='+encodeURIComponent(seed));
+ requireCheck(history.ok&&history.messages.length===262&&history.messages[0].userIndex===0
+   &&history.execution?.truncated&&history.execution.timeline.length===240&&history.execution.timeline[0].userIndex===11,
+   'native search hit is retained outside the execution window');
+ await click('#projectSidebar .pj-sr-hit[data-match-type="user"]');
+ const page=key=>'#runtimeView [data-history-page="'+key+'"]';
+ stage='search-history-pages';
+ await until(()=>visible(page('next')),'retained_page',15000);
+ const count=()=>read("document.querySelectorAll('#runtimeView .rtc-history-message').length");
+ requireCheck(await count()===20&&await hasOutput('Seeded synthetic prior conversation'),'early hit opens its twenty-message page');
+ await shot('history-page-first',700,600,'light');
+ await click(page('next'));
+ requireCheck(await count()===20&&await hasOutput('History question 11')&&await read("document.activeElement.dataset.historyPage==='next'"),
+   'next page preserves navigation focus at narrow width');
+ await click(page('prev'));
+ requireCheck(await hasOutput('Seeded synthetic prior conversation'),'previous page restores the original question');
+ await click(page('recent'));await until(()=>hasOutput('History response 130'),'latest_turn');
+ requireCheck(!(await visible(page('next')))&&await read("document.activeElement.classList.contains('rtc-output')"),'return to timeline clears pagination and focuses the log');
+ await shot('history-recent');
+ if(await visible('#projectSidebar .pj-search-input'))await click('#navSearch');
+ await focus(draft.conversationId);
+ requireCheck(await read('document.querySelector('+JSON.stringify(input)+').value')==='UNSENT_HISTORY_DRAFT','history navigation retains the unsent peer draft');
+ requireCheck(!(await control('/control/status')).requests.length,'history paging never sends a model request');
+}
 async function exercise(){
  await appReady();stage='seven-live-sessions';const sessions={};
  for(const [i,label] of [...'ABCDEFG'].entries()){
@@ -221,7 +296,13 @@ async function exercise(){
  const all=Object.values(sessions),snap=await api();report.facts.seven=snap.items.filter(x=>all.some(s=>s.conversationId===x.conversationId)).map(x=>({conversationId:x.conversationId,workspace:x.workspace,owner:x.owner,lifecycle:x.lifecycle,activity:x.activity}));
  requireCheck(all.length===7&&new Set(all.map(x=>x.owner.runtimeId)).size===7&&new Set(all.map(x=>x.owner.sessionId)).size===7,'seven independent ordinary runtime and native session identities');
  const held=(await control('/control/status')).requests.filter(x=>x.kind==='HOLD'&&'ABCDEFG'.includes(x.label)&&!x.finishedAt);
- requireCheck(held.length===7&&snap.liveCount===7,'seven real Pi streams overlap without quota confirmation',{held:held.length,liveCount:snap.liveCount,totalCount:snap.totalCount});
+ // The restored selection can already have an idle writer (sessions.md §18).
+ // Count the seven distinct streams and account for every extra owner by identity.
+ const seed=JSON.parse(fs.readFileSync(path.join(world,'seed.json')));
+ const extra=snap.items.filter(x=>x.owner&&!all.some(s=>s.conversationId===x.conversationId));
+ requireCheck(held.length===7&&all.every(x=>held.some(r=>r.label===x.label))&&snap.liveCount===7+extra.length
+   &&extra.length<=1&&extra.every(x=>x.owner.sessionId===seed.sessionId&&x.activity==='idle'),
+   'seven real Pi streams overlap without quota confirmation',{held:held.length,liveCount:snap.liveCount,totalCount:snap.totalCount,restored:extra.length});
  requireCheck(all.every((x,i)=>path.resolve(x.workspace.cwd).toLowerCase()===path.resolve(projects[i%2]).toLowerCase()),'global and per-project create entries preserve their own project cwd');
  const selections=await Promise.all(all.map(async entry=>(await state(entry.owner)).data));
  requireCheck(selections.every((value,i)=>i%2===0?value?.model?.provider==='unified-local-fixture'&&value.thinkingLevel==='off'
@@ -231,7 +312,22 @@ async function exercise(){
  stage='switching-and-drafts';let switches=0;for(const label of 'ABGCFEDGABGCDABG')if(await consistency(sessions[label],label,'DRAFT_'+label+'_独立草稿'))switches++;report.facts.switches={attempted:16,consistent:switches};requireCheck(switches===16,'sixteen trusted sidebar switches keep row title message input identity consistent',report.facts.switches);
  await focus(sessions.A.conversationId);const before=await read(`(async()=>{const {runtimeStore}=await import('./runtime-state.js');return runtimeStore.get(${JSON.stringify(sessions.B.conversationId)}).cursor;})()`);await sleep(2300);const after=await read(`(async()=>{const {runtimeStore}=await import('./runtime-state.js');return runtimeStore.get(${JSON.stringify(sessions.B.conversationId)}).cursor;})()`);
  requireCheck(after>before&&await awaitSelected()===sessions.A.conversationId,'background streaming advances its own store without stealing selected session',{before,after});
- await control('/control/release/D');await until(async()=>!(await control('/control/status')).requests.some(x=>x.label==='D'&&!x.finishedAt),'background_completion');requireCheck(await awaitSelected()===sessions.A.conversationId,'background completion does not steal focus');await focus(sessions.D.conversationId);await until(()=>hasOutput('D_DONE'),'background_completed_body');requireCheck(await hasOutput('D_DONE'),'background completed assistant body is available on return');
+ stage = 'background-completion';
+ await control('/control/release/D');
+ await until(async () => !(await control('/control/status')).requests.some(x => x.label === 'D' && !x.finishedAt), 'background_completion');
+ // HTTP EOF precedes native settlement and the sidebar's unread transition.
+ // Check that A still owns the screen after D has actually settled in the UI.
+ await until(() => read(`(async()=>{
+  const {runtimeStore}=await import('./runtime-state.js');
+  const record=runtimeStore.get(${JSON.stringify(sessions.D.conversationId)});
+  return record?.settled === true && record.item.activity === 'idle'
+   && record.owner?.runtimeId === ${JSON.stringify(sessions.D.owner.runtimeId)};
+ })()`), 'background_settled');
+ requireCheck(await awaitSelected() === sessions.A.conversationId, 'background completion does not steal focus');
+ await focus(sessions.D.conversationId);
+ stage = 'background-completed-body';
+ await until(() => hasOutput('D_DONE'), 'background_completed_body');
+ requireCheck(await hasOutput('D_DONE'), 'background completed assistant body is available on return');
  stage='clone-idle-source-with-live-peers';
  await until(async()=>(await ordinary(sessions.D.conversationId))?.activity==='idle','source_idle');
  await openTree();await clickText('.tree-surface button','复制当前分支');
@@ -294,7 +390,16 @@ async function exercise(){
  stage='two-native-parent-sessions';for(const [label,child] of [['A','UA'],['B','UB']]){await focus(sessions[label].conversationId);await sendText('UNIFIED_SUBAGENT_'+child);await until(()=>hasOutput(child+'_DONE'),'parent_spawn_complete_'+label);}
  const query=id=>api({parent:{kind:'runtime',conversationId:id},limit:100},'/api/subagents/query');let qa,qb;await until(async()=>{qa=await query(sessions.A.conversationId);qb=await query(sessions.B.conversationId);return qa.tasks?.some(t=>t.state==='running')&&qb.tasks?.some(t=>t.state==='running');},'two_children_running',90000);
  const ta=qa.tasks[0],tb=qb.tasks[0];report.facts.nativeTasks={A:ta,B:tb};requireCheck(ta.taskId!==tb.taskId&&!qa.tasks.some(t=>t.taskId===tb.taskId)&&!qb.tasks.some(t=>t.taskId===ta.taskId),'two normal parent sessions expose disjoint native child task ledgers');
- requireCheck((await control('/control/status')).requests.filter(x=>x.kind==='CHILD'&&!x.finishedAt).length===2,'two real native child Pi processes concurrently stream through local protocol fixture');
+ // A task becomes running before Pi reads seed.txt and opens the held SSE
+ // response. Require both identified responses to be live in one observation.
+ stage='child-stream-overlap';
+ let streams;
+ await until(async()=>{
+   streams=(await control('/control/status')).requests.filter(x=>x.kind==='CHILD'&&!x.finishedAt);
+   return ['UA','UB'].every(label=>streams.some(x=>x.label===label&&!x.called));
+ },'both_native_children_streaming',90000);
+ requireCheck(streams.length===2,'two real native child Pi processes concurrently stream through local protocol fixture',
+   {labels:streams.map(x=>x.label)});
  const foreign=await api({parent:{kind:'runtime',conversationId:sessions.A.conversationId},taskIds:[tb.taskId]},'/api/subagents/cancel');requireCheck(!foreign.ok,'parent A cannot cancel parent B child',{ok:foreign.ok,code:foreign.code});
  const cancel=await api({parent:{kind:'runtime',conversationId:sessions.A.conversationId},taskIds:[ta.taskId]},'/api/subagents/cancel');await until(async()=>(await query(sessions.A.conversationId)).tasks.some(x=>x.taskId===ta.taskId&&x.state==='cancelled'),'child_A_cancelled');requireCheck(cancel.ok&&(await query(sessions.B.conversationId)).tasks.some(x=>x.taskId===tb.taskId&&x.state==='running'),'cancelling native child A leaves native child B running');await focus(sessions.B.conversationId);await shot('two-parent-native-child-isolation');await control('/control/release/UB');await until(async()=>(await query(sessions.B.conversationId)).tasks.some(x=>x.taskId===tb.taskId&&x.state==='completed'),'child_B_completed',90000);
  stage='legacy-surface-absence';requireCheck(await read(`!document.querySelector('#runtimeSessionsPanel:not([hidden]),.runtime-manager:not([hidden]),.runtime-waiting:not([hidden])')&&[...document.querySelectorAll('.pj-sess[data-conversation-id]')].map(e=>e.dataset.conversationId).filter((x,i,a)=>a.indexOf(x)!==i).length===0`),'ordinary sidebar has no duplicate runtime rows or visible legacy manager/waiting task panel');
@@ -303,7 +408,9 @@ async function exercise(){
 async function renameProbe(){await appReady();stage='rename-probe-create';const item=await newOrdinary(projects[0]);await sendText('UNIFIED_HOLD_RENAME');const owner=await ready(item.conversationId);await until(()=>hasOutput('RENAME_STREAM'),'rename_probe_stream');await focus(item.conversationId);stage='rename-probe-edit';const title='Long English title isolated rename probe during a live stream';await rename(item.conversationId,title);requireCheck((await ordinary(item.conversationId)).owner.runtimeId===owner.runtimeId,'live rename preserves the same runtime owner');await shot('rename-probe');}
 async function recovery(){
  await appReady();stage='restart-dormant-history';const saved=JSON.parse(fs.readFileSync(path.join(world,'exercise-state.json'))),id=saved.recovery;await until(async()=>(await api()).items.some(x=>x.conversationId===id),'restored_registry');
- const snap=await api();requireCheck(snap.liveCount===0&&snap.items.filter(x=>x.kind==='project').every(x=>!x.owner),'app restart restores ordinary records dormant without automatically starting writers');await focus(id);await until(()=>hasOutput('TOOLS_DONE'),'automatic_history_on_select');requireCheck(await hasOutput('TOOLS_DONE'),'dormant session automatically renders native tool turn history before resume');const draft=await read(`document.querySelector(${JSON.stringify(input)}).value`);requireCheck(draft==='RECOVERY_DRAFT_独立恢复','per-session draft survives app restart',{matches:draft==='RECOVERY_DRAFT_独立恢复'});
+ const snap=await api(),selected=await awaitSelected(),live=snap.items.filter(x=>x.owner);
+ requireCheck(snap.liveCount===live.length&&live.length<=1&&live.every(x=>x.conversationId===selected&&x.activity==='idle'),
+   'app restart restores only the selected conversation, leaving all peers dormant',{live:live.length});await focus(id);await until(()=>hasOutput('TOOLS_DONE'),'automatic_history_on_select');requireCheck(await hasOutput('TOOLS_DONE'),'dormant session automatically renders native tool turn history on selection');const draft=await read(`document.querySelector(${JSON.stringify(input)}).value`);requireCheck(draft==='RECOVERY_DRAFT_独立恢复','per-session draft survives app restart',{matches:draft==='RECOVERY_DRAFT_独立恢复'});
  await until(()=>visible('#runtimeView .rtc-output .msg-att-chip'),'restored_attachment_chip');
  requireCheck(await hasOutput('ATTACHMENT_DONE'),'cold history restores the sent image and its assistant reply before resume');
  stage='dormant-first-send';await sendText('UNIFIED_ONCE_RECOVERY');const owner=await ready(id);await until(()=>hasOutput('RECOVERY_DONE'),'resumed_turn');requireCheck(owner.sessionId===saved.sessions.D.owner.sessionId&&owner.runtimeId!==saved.sessions.D.owner.runtimeId,'first dormant send resumes same native session with a new runtime identity');requireCheck((await api()).items.filter(x=>x.owner?.sessionId===owner.sessionId).length===1,'first dormant send creates exactly one writer owner');await shot('recovery-history-and-live');
@@ -395,7 +502,7 @@ async function main(){
   // Network policy is test-only and does not replace production APIs.
   win.webContents.session.webRequest.onBeforeRequest((d,done)=>{let ok=false;try{const u=new URL(d.url);ok=['127.0.0.1','localhost','[::1]'].includes(u.hostname)||['devtools:','data:','blob:','file:'].includes(u.protocol);}catch{}done({cancel:!ok});});
   await traceHistory();await observer();await read(`(()=>{window.__unifiedErrors=[];const pack=e=>({name:e?.name||'unknown',frames:String(e?.stack||'').split('\\n').filter(x=>/^\\s+at /.test(x)).slice(0,8)});window.addEventListener('error',e=>window.__unifiedErrors.push(pack(e.error)));window.addEventListener('unhandledrejection',e=>window.__unifiedErrors.push(pack(e.reason)));})()`);win.webContents.on('console-message',(_e,m)=>{if(m.level>=2)report.consoleErrors=(report.consoleErrors||[]).concat({level:m.level,line:m.lineNumber,source:m.sourceId});});report.electron=process.versions.electron;
-  if(phase==='preflight')await preflight();else if(phase==='exercise')await exercise();else if(phase==='recovery')await recovery();else if(phase==='rename-probe')await renameProbe();
+  if(phase==='history-pages')await historyPages();else if(phase==='preflight')await preflight();else if(phase==='exercise')await exercise();else if(phase==='recovery')await recovery();else if(phase==='rename-probe')await renameProbe();
   else if(phase==='model-picker')await require('./unified-model-picker-scenarios.cjs')({win,read,api,until,click,key,shot,requireCheck,report,appReady,sendText,ready,awaitSelected,newOrdinary,focus,projects,hasOutput,sleep});
   else if(phase==='conversation-polish')await require('./conversation-polish-desktop.cjs')({win,read,api,until,click,clickAt,key,shot,requireCheck,report,appReady,sendText,ready,awaitSelected,newOrdinary,focus,projects,hasOutput,sleep,world,dropAttachments,control});
   else if(phase==='attachment-prepare')await prepareColdAttachments();else if(phase==='attachment-recover')await recoverColdAttachments();else throw Error('unknown_phase');

@@ -151,6 +151,12 @@ export function mountSplitWorkbench(host, view, {
   splitter.append(node('span', 'workbench-splitter-grip'));
 
   host.append(modebar, specsPane, splitter, changesPane);
+  // Disposers run in reverse order. Return the live tools to their tabs
+  // before clearing the layout, while both parents are still connected.
+  view.onDispose(() => {
+    specsPane.replaceChildren();
+    changesPane.replaceChildren();
+  });
   specsPane.style.flex = '0 0 calc(56% - 4px)';
   changesPane.style.flex = '1 1 0';
 
@@ -304,8 +310,6 @@ export function mountSplitWorkbench(host, view, {
     window.removeEventListener('blur', endDrag);
     observer?.disconnect();
     endDrag();
-    specsPane.replaceChildren();
-    changesPane.replaceChildren();
   });
 
   instanceMethods(view, {

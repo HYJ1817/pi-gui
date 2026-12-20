@@ -14,6 +14,128 @@
 const MAX_BOOKMARKS = 100;
 const bookmarks = new Map();
 const scrollNavigations = new WeakMap();
+const readingHistory = new WeakSet();
+
+export function releasedFollow(scroller) { return readingHistory.has(scroller); }
+export function setFollowReleased(scroller, released) {
+  if (!scroller) return;
+  if (released) readingHistory.add(scroller);
+  else readingHistory.delete(scroller);
+}
+
+export const FOLLOW_RESUME_PX = 8;
+
+function scrollStaysInside(scroller, event, deltaY) {
+  const view = scroller.ownerDocument.defaultView;
+  for (let node = event.target?.nodeType === 1 ? event.target : event.target?.parentElement;
+    node && node !== scroller; node = node.parentElement) {
+    if (node.scrollHeight <= node.clientHeight + 1) continue;
+    const style = view.getComputedStyle(node);
+    if (!['auto', 'scroll', 'overlay'].includes(style.overflowY)) continue;
+    const remaining = deltaY < 0 ? node.scrollTop : node.scrollHeight - node.clientHeight - node.scrollTop;
+    if (remaining > 1 || ['contain', 'none'].includes(style.overscrollBehaviorY)) return true;
+  }
+  return false;
+}
+
+function scrollbarPress(scroller, event) {
+  if (event.target !== scroller || event.pointerType === 'touch') return false;
+  const x = event.clientX - scroller.getBoundingClientRect().left;
+  return x >= scroller.clientLeft + scroller.clientWidth || x < scroller.clientLeft;
+}
+
+// Direction is relative to the content. A finger moving down reads earlier rows.
+function scrollDirection(scroller, event, deltaY = event.deltaY) {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return 0;
+  if (event.type === 'keydown') {
+    if (event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return 0;
+    if (event.key === ' ' && event.target?.closest?.('button, summary')) return 0;
+    if (['ArrowUp', 'PageUp', 'Home'].includes(event.key) || (event.key === ' ' && event.shiftKey)) deltaY = -1;
+    else if (['ArrowDown', 'PageDown', 'End', ' '].includes(event.key)) deltaY = 1;
+  }
+  return !deltaY || scrollStaysInside(scroller, event, deltaY) ? 0 : Math.sign(deltaY);
+}
+
+export function scrollIntent(scroller, event) {
+  return event.type === 'pointerdown' ? scrollbarPress(scroller, event) : !!scrollDirection(scroller, event);
+}
+
+// A gesture may cancel a queued jump without releasing bottom follow. Only a
+// move towards older messages releases it. A scrollbar press alone has no direction.
+export function bindReadingIntent(scroller, cancelQueued = () => {}) {
+  let touchY = null, dragTop = null, readingFrom = null, autoscroll = null;
+  const listen = (name, fn) => scroller.addEventListener(name, fn, { passive: true });
+  // Chromium can begin middle-button scrolling after pointerup and after a
+  // previous paint's scrollend. Only movement of this transcript releases follow.
+  const endAutoscroll = () => {
+    autoscroll?.controller.abort();
+    autoscroll = null;
+  };
+  const move = (event, deltaY) => {
+    const direction = scrollDirection(scroller, event, deltaY);
+    if (!direction) return;
+    cancelQueued();
+    readingFrom = direction < 0 && scroller.scrollTop > 0 ? scroller.scrollTop : null;
+    if (readingFrom !== null) setFollowReleased(scroller, true);
+    else if (direction > 0 && atBottom()) setFollowReleased(scroller, false);
+  };
+  for (const name of ['keydown', 'wheel']) listen(name, event => move(event));
+  listen('touchstart', event => { touchY = event.touches?.length === 1 ? event.touches[0].clientY : null; });
+  listen('touchmove', event => {
+    const next = event.touches?.length === 1 ? event.touches[0].clientY : null;
+    if (touchY !== null && next !== null) move(event, touchY - next);
+    touchY = next;
+  });
+  listen('pointerdown', event => {
+    if (event.button === 1 && event.pointerType === 'mouse') {
+      if (event.defaultPrevented || event.target.closest?.('a[href]')) return;
+      const view = scroller.ownerDocument.defaultView;
+      const controller = new view.AbortController();
+      autoscroll = { controller, top: scroller.scrollTop };
+      for (const name of ['pointerdown', 'pointercancel', 'wheel', 'keydown', 'blur']) {
+        view.addEventListener(name, endAutoscroll, { capture: name !== 'blur', passive: true, signal: controller.signal });
+      }
+      return;
+    }
+    dragTop = scrollbarPress(scroller, event) ? scroller.scrollTop : null;
+    if (dragTop !== null) cancelQueued();
+  });
+  const reset = () => { endAutoscroll(); dragTop = touchY = readingFrom = null; };
+  const atBottom = () => scroller.clientHeight > 0
+    && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= FOLLOW_RESUME_PX;
+  for (const name of ['pointerup', 'pointercancel']) listen(name, () => { dragTop = null; });
+  listen('pi-gui:thread-reset', reset);
+  listen('scrollend', () => {
+    // A native scrollbar drag may finish outside the element without a local pointerup.
+    dragTop = null;
+    if (readingFrom !== null && scroller.scrollTop < readingFrom && atBottom()) {
+      readingFrom = null;
+      setFollowReleased(scroller, false);
+    }
+  });
+  listen('scroll', () => {
+    if (!scroller.clientHeight) return;
+    if (!releasedFollow(scroller)) readingFrom = null;
+    if (autoscroll) {
+      const up = scroller.scrollTop < autoscroll.top;
+      autoscroll.top = scroller.scrollTop;
+      if (up && !atBottom()) {
+        endAutoscroll();
+        cancelQueued();
+        setFollowReleased(scroller, true);
+      }
+    }
+    // A queued scroll from the last streamed paint can arrive between wheel
+    // and movement. Wait for displacement before accepting a near-bottom event.
+    if (atBottom()) {
+      if (readingFrom === null) setFollowReleased(scroller, false);
+    } else {
+      if (readingFrom !== null || dragTop !== null && scroller.scrollTop < dragTop) setFollowReleased(scroller, true);
+      readingFrom = null;
+    }
+  });
+  return reset;
+}
 
 /** A requested smooth jump owns its scroller before the first animation frame.
  * Geometry can still look pinned at that instant; background redraws must not
@@ -109,7 +231,7 @@ export function captureReadingPosition(scroller, content, options = {}) {
   const threshold = options.pinnedThreshold ?? 160;
   const isPinned = typeof options.isPinned === 'boolean'
     ? options.isPinned
-    : (scrollHeight - scrollTop - clientHeight < threshold);
+    : !releasedFollow(scroller) && scrollHeight - scrollTop - clientHeight < threshold;
 
   if (isPinned) {
     return {
@@ -316,7 +438,7 @@ export function preserveScrollAround(anchorEl, actionFn) {
   const clientHeight = scroller.clientHeight || 0;
   const scrollHeight = scroller.scrollHeight || 0;
   const initialScrollTop = scroller.scrollTop;
-  const wasPinned = scrollHeight - initialScrollTop - clientHeight <= 24;
+  const wasPinned = !releasedFollow(scroller) && scrollHeight - initialScrollTop - clientHeight <= 24;
 
   const scrollerRect = scroller.getBoundingClientRect();
   const anchorRect = anchorEl.getBoundingClientRect();

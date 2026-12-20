@@ -125,10 +125,21 @@ const assert = require('node:assert/strict');
     ok('确认后重发原 prompt', Boolean(retry) && retry.command.message === '树屋任务' && retry.command.id !== armed.id);
     ok('重发携带 __fallbackOwner 指向上一次 requestId', retry.command.__fallbackOwner === armed.id);
     ok('切换广播通知用户', w.notices.some(n => n.text.includes('备用') || n.text.includes('限流')));
+    ok('备用仍可接管时暂缓同一请求的失败通知', w.fallback.noticeState(owner('A'), 9) === 'retrying');
+    w.settled('A', armed.id, 'success');
+    ok('原模型迟到的成功不能冒充备用成功', w.fallback.noticeState(owner('A'), 9) !== 'completed');
     w.settled('A', retry.command.id, 'success');
+    ok('原生结果先于 HTTP 收尾也能识别备用完成', w.fallback.noticeState(owner('A'), 9) === 'completed');
     await tick();
     ok('备用模型成功完成请求', w.fallback.snapshot('A').phase === 'completed' && w.fallback.active('A') === false);
     ok('完成提示说明模型配置未改写', w.notices.some(n => n.text.includes('备用模型完成请求')));
+    ok('只为精确会话、代次和结束帧标记备用完成', w.fallback.noticeState(owner('A'), 9) === 'completed'
+      && !w.fallback.noticeState(owner('A', 'g2'), 9) && !w.fallback.noticeState(owner('B'), 9)
+      && !w.fallback.noticeState(owner('A'), 10));
+    const next = await w.arm('A', { type: 'prompt', message: '下一轮' });
+    w.settled('A', next.id, 'success');
+    await tick();
+    ok('下一轮原模型成功不继承上次备用记录', !w.fallback.noticeState(owner('A'), 9));
     w.fallback.dispose();
   }
 

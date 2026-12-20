@@ -174,6 +174,18 @@ test('restricted tool entries never expose raw args/output and updates retain cl
   assert.equal(toggle.getAttribute('aria-expanded'), 'true');
   assert.match(node.textContent, /失败.*当前视图无权读取原始参数与输出/);
   assert.doesNotMatch(node.outerHTML, /RAW_(ARGS|DETAILS|OUTPUT|RESULT)_SENTINEL/);
+  const { setUiLanguage } = await import('../public/ui-language.js');
+  const originalEvent = global.CustomEvent;
+  global.CustomEvent = window.CustomEvent;
+  t.after(() => { global.CustomEvent = originalEvent; });
+  try {
+    setUiLanguage('en'); s.refreshToolLanguage(s.parent);
+    assert.match(node.querySelector('.tl-detail-note').textContent, /Raw arguments and output/);
+    assert.doesNotMatch(node.outerHTML, /RAW_(ARGS|DETAILS|OUTPUT|RESULT)_SENTINEL/);
+    assert.equal(document.activeElement, toggle);
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  } finally { setUiLanguage('zh-CN'); s.refreshToolLanguage(s.parent); }
+  assert.match(node.textContent, /当前视图无权读取原始参数与输出/);
   const native = s.renderEntry({ ...entry, id: 'native', detailState: undefined, args: {}, output: 'same A' });
   s.updateEntry(native, { ...entry, detailState: undefined, args: {}, output: 'same B', resultLine: 'result fact' });
   assert.equal(native.querySelector('.tl-out').textContent, 'same B', 'same-length authority replaces the previous text');
@@ -458,7 +470,7 @@ test('Classic live steers close each work fold at its own observed end', async t
   assert.ok(steers.every(node => node.parentElement && !node.closest('[hidden]')), 'supplemental inputs stay visible');
 });
 
-async function runtimeSurface(t, { extraItems = [], fetchHistory = null, batchToolUpdates = false, hasHistory, conversationId = 'focus', fetch, fallback, makeFallback,
+async function runtimeSurface(t, { extraItems = [], fetchHistory = null, batchToolUpdates = false, hasHistory, conversationId = 'focus', fetch, fallback, makeFallback, ResizeObserver,
   workspace = { projectId: 'project', workspaceId: 'workspace', workspaceEpoch: 1 } } = {}) {
   // Use the real document and an isolated renderer module graph. state.js caches
   // modal references at import time; reusing another test's document is not valid.
@@ -470,6 +482,7 @@ async function runtimeSurface(t, { extraItems = [], fetchHistory = null, batchTo
   const w = dom.window, d = w.document;
   w.TextEncoder = TextEncoder;
   w.TextDecoder = TextDecoder;
+  if (ResizeObserver) w.ResizeObserver = ResizeObserver;
   w.fetch = fetch || (async () => ({ json: async () => fetchHistory || ({ ok: true, items: [], files: [], isRepo: false }) }));
   w.eval(bundle(path.join(PUB, 'runtime-conversation.js')).code);
   const { projectRuntimeEvent } = await import('../server/session-runtime.js');
@@ -539,7 +552,7 @@ test('Runtime text selection survives streamed Markdown growth and unchanged ter
 });
 
 test('Runtime first mount resolves the fold owner from ordered detached nodes and refreshes it on settle', async t => {
-  const { emit, output } = await runtimeSurface(t);
+  const { w, emit, output } = await runtimeSurface(t);
   emit({ type: 'agent_start' });
   const input = { role: 'user', content: [text('timing fixture')] };
   emit({ type: 'message_start', message: input }); emit({ type: 'message_end', message: input });
@@ -560,6 +573,12 @@ test('Runtime first mount resolves the fold owner from ordered detached nodes an
   assert.strictEqual(output.querySelector('.conversation-work-log'), log, 'settle updates the same fold');
   assert.match(log.querySelector('.conversation-work-title').textContent, /执行了/);
   assert.equal(log.querySelector('.conversation-work-head'), head);
+  assert.ok(w.setUiLanguage('en'));
+  assert.match(output.querySelector('.conversation-work-title').textContent, /^Worked for /);
+  assert.match(output.querySelector('.conversation-work-summary').textContent, /^2 reads$|^Read 2 files$/);
+  assert.match(output.querySelector('.tl-label').textContent, /^Read file$/);
+  assert.ok(w.setUiLanguage('zh-CN'));
+  assert.match(output.querySelector('.conversation-work-summary').textContent, /读取 2/);
 });
 
 test('Runtime session switches never borrow timing from the conversation left behind', async t => {
@@ -760,12 +779,212 @@ test('Runtime streams into the current block without touching history or a hidde
   delta(' more');
   assert.equal(observer.takeRecords().length, 0);
   assert.equal(output.querySelector('.rtc-markdown strong'), prefix);
+  const host = view.element.parentElement;
+  host.hidden = true; // Settings and Planner cover the conversation without leaving it.
+  assert.equal(view.conversationId, 'focus', 'the workspace still owns the session');
+  assert.equal(view.activeConversationId, null, 'a covered view cannot present inline feedback');
+  delta(' covered');
+  assert.doesNotMatch(output.textContent, /covered/);
+  host.hidden = false;
+  view.show('focus');
+  assert.equal(view.activeConversationId, 'focus');
+  assert.match(output.textContent, /paragraph more covered/);
   view.leave();
+  assert.equal(view.activeConversationId, null, 'a hidden conversation cannot replace a background notice');
   delta(' background');
   assert.doesNotMatch(output.textContent, /background/);
   view.show('focus');
-  assert.match(output.textContent, /paragraph more background/);
+  assert.equal(view.activeConversationId, 'focus');
+  assert.match(output.textContent, /paragraph more covered background/);
   observer.disconnect();
+
+  host.hidden = true;
+  observer.observe(output, { attributes: true, childList: true, subtree: true, characterData: true });
+  emit({ type: 'message_end', message: { role: 'assistant', content: [text('covered final')], stopReason: 'stop' } });
+  emit({ type: 'message_start', message: { role: 'user', content: 'next input' } });
+  assert.ok(w.runtimeStore.get('focus').timeline.some(block => block.text === 'covered final'));
+  assert.equal(observer.takeRecords().length, 0, 'structural messages also wait for a visible surface');
+  assert.doesNotMatch(output.textContent, /covered final|next input/);
+  observer.disconnect();
+  host.hidden = false;
+  view.show('focus');
+  assert.match(output.textContent, /covered final/);
+  assert.match(output.textContent, /next input/);
+});
+
+test('desktop commits every delta but paints once per frame and flushes on a boundary', async t => {
+  const { w, emit, output, view } = await runtimeSurface(t, { batchToolUpdates: true, extraItems: [
+    { conversationId: 'other', lifecycle: 'dormant' },
+  ] });
+  const record = w.runtimeStore.get('focus');
+  emit({ type: 'agent_start' });
+  emit({ type: 'message_start', message: { role: 'user', content: 'one' } });
+  emit({ type: 'message_start', message: { role: 'assistant', content: [] } });
+  const delta = (type, value, contentIndex = 0) => emit({ type: 'message_update',
+    assistantMessageEvent: { type: type + '_delta', contentIndex, delta: value } });
+  delta('thinking', 'first');
+  const visible = output.textContent;
+  delta('thinking', ' thought');
+  assert.equal(record.assistant.tail.text, 'first thought');
+  assert.equal(output.textContent, visible);
+  delta('text', '**answer**\n\ndetails', 1);
+  const strong = output.querySelector('.rtc-markdown strong');
+  assert.equal(strong.textContent, 'answer', 'no first-token delay at a segment change');
+  for (let i = 0; i < 32; i++) delta('text', ' ' + i, 1);
+  assert.match(record.assistant.tail.text, / 30 31$/);
+  assert.doesNotMatch(output.textContent, / 30 31/);
+  await new Promise(resolve => w.requestAnimationFrame(resolve));
+  assert.equal(output.querySelector('.rtc-markdown strong'), strong);
+  assert.match(output.textContent, / 30 31/);
+  delta('text', ' final', 1);
+  emit({ type: 'agent_settled' });
+  assert.match(output.textContent, /31 final/);
+  view.show('other');
+  await new Promise(resolve => w.requestAnimationFrame(resolve));
+  assert.doesNotMatch(output.textContent, /answer|final/);
+});
+
+test('Runtime viewport changes follow the selected live bookmark without stealing a reader’s position', async t => {
+  const listeners = new Set();
+  class ResizeObserver {
+    constructor(notify) { this.notify = notify; this.targets = new Set(); listeners.add(this); }
+    observe(target) { this.targets.add(target); }
+    unobserve(target) { this.targets.delete(target); }
+    disconnect() { this.targets.clear(); }
+  }
+  const { w, view, output } = await runtimeSurface(t, { ResizeObserver, extraItems: [{ conversationId: 'other', lifecycle: 'dormant' }] });
+  let height = 500, top = 1000;
+  Object.defineProperties(output, {
+    clientHeight: { get: () => height }, scrollHeight: { value: 1500 },
+    scrollTop: { get: () => top, set: n => { top = Math.min(1500 - height, n); } },
+  });
+  const resize = next => {
+    height = next;
+    for (const observer of listeners) if (observer.targets.has(output)) {
+      observer.notify([{ target: output, contentRect: { width: 700, height } }]);
+    }
+  };
+  output.dispatchEvent(new w.Event('scroll'));
+  resize(260);
+  assert.equal(top, 1240, 'a shorter viewport keeps the last output in view');
+  output.dispatchEvent(new w.WheelEvent('wheel', { deltaY: -56 }));
+  resize(240);
+  assert.equal(top, 1240, 'a resize cannot undo an upward gesture before its scroll event');
+  output.scrollTop -= 56; output.dispatchEvent(new w.Event('scroll'));
+  resize(210);
+  assert.equal(top, 1184, 'no jump during approval or input growth');
+  view.show('other'); resize(150);
+  assert.equal(top, 1350, 'the other session has its own follow state');
+  view.show('focus'); resize(200);
+  assert.equal(top, 1184, 'switching back and resizing retain the reader bookmark');
+  view.leave(); resize(110);
+  assert.equal(top, 1184, 'a hidden view does not scroll');
+});
+
+test('a short upward scroll keeps its own bookmark and cancels a jump across sessions', async t => {
+  const { w, output, view, host } = await runtimeSurface(t, { extraItems: [{ conversationId: 'other', lifecycle: 'dormant' }] });
+  Object.defineProperties(output, { clientHeight: { value: 500 }, scrollHeight: { value: 1500 } });
+  output.scrollTop = 1000;
+  const wheel = node => node.dispatchEvent(new w.WheelEvent('wheel', { deltaY: -50, bubbles: true }));
+  const inside = w.document.createElement('div');
+  inside.style.overflowY = 'auto'; inside.scrollTop = 70;
+  Object.defineProperties(inside, { clientHeight: { value: 20 }, scrollHeight: { value: 200 } });
+  const press = (node, key, shiftKey = false) => node.dispatchEvent(new w.KeyboardEvent('keydown', { key, shiftKey, bubbles: true }));
+  const touch = (node, name, y) => {
+    const event = new w.Event(name, { bubbles: true });
+    Object.defineProperty(event, 'touches', { value: [{ clientY: y }] });
+    node.dispatchEvent(event);
+  };
+  output.append(inside); wheel(inside);
+  press(inside, 'ArrowUp');
+  touch(inside, 'touchstart', 10); touch(inside, 'touchmove', 40);
+  touch(output, 'touchstart', 40); touch(output, 'touchmove', 10);
+  for (const key of ['ArrowDown', 'End', 'PageDown', ' ']) press(output, key);
+  const pinned = () => w.captureReadingPosition(output, output).isPinned;
+  const scroll = top => { output.scrollTop = top; output.dispatchEvent(new w.Event('scroll')); };
+  output.dispatchEvent(new w.MouseEvent('pointerdown', { clientX: 1 }));
+  assert.ok(pinned(), 'pressing the scrollbar or navigating down at bottom keeps following');
+  output.dispatchEvent(new w.Event('scrollend')); // Released outside the scroller, no local pointerup.
+  scroll(977); assert.ok(pinned(), 'a later layout shift must not count as an active drag');
+  scroll(1000);
+  output.dispatchEvent(new w.MouseEvent('pointerdown', { clientX: 1 }));
+  scroll(977); assert.equal(pinned(), false, 'dragging the scrollbar up releases');
+  output.dispatchEvent(new w.Event('pointerup'));
+  scroll(992); assert.ok(pinned(), 'within 8px resumes following');
+  const middle = target => {
+    const down = new w.MouseEvent('pointerdown', { bubbles: true, button: 1 });
+    Object.defineProperty(down, 'pointerType', { value: 'mouse' });
+    target.dispatchEvent(down);
+    target.dispatchEvent(new w.MouseEvent('pointerup', { bubbles: true, button: 1 }));
+  };
+  const text = w.document.createElement('p'), link = w.document.createElement('a');
+  link.href = '#link'; text.append(link); output.append(text);
+  middle(link); scroll(964); assert.ok(pinned(), 'opening a link in a tab cannot start autoscroll');
+  scroll(1000); middle(text); w.dispatchEvent(new w.Event('blur'));
+  scroll(972); assert.ok(pinned(), 'a blurred window forgets the press');
+  scroll(1000); middle(text); w.document.body.dispatchEvent(new w.MouseEvent('pointerdown', { bubbles: true }));
+  scroll(972); assert.ok(pinned(), 'a click outside the transcript ends autoscroll');
+  scroll(1000); middle(text); press(text, 'Escape');
+  scroll(972); assert.ok(pinned(), 'Escape ends autoscroll');
+  scroll(1000); middle(text); output.dispatchEvent(new w.Event('scrollend'));
+  assert.ok(pinned(), 'a middle click alone does not unpin the transcript');
+  scroll(997); scroll(1000); scroll(915);
+  assert.equal(pinned(), false, 'native middle autoscroll can start after release and a newer paint');
+  scroll(1000); assert.ok(pinned(), 'returning to the bottom restores follow');
+  middle(text); view.show('other'); view.show('focus'); scroll(972);
+  assert.ok(pinned(), 'a middle click cannot leak across conversations');
+  scroll(1000);
+  press(output, ' ', true); assert.equal(pinned(), false);
+  scroll(700); scroll(1000);
+  touch(output, 'touchstart', 10); touch(output, 'touchmove', 40);
+  assert.equal(pinned(), false, 'dragging down reads previous content');
+  scroll(970); scroll(1000);
+  assert.equal(w.captureReadingPosition(output, output).isPinned, true);
+  wheel(output);
+  scroll(1000); // The previous paint's scroll event can arrive before Chromium applies the wheel.
+  scroll(944);
+  assert.equal(pinned(), false, 'a late bottom scroll cannot reclaim the first upward wheel step');
+  assert.equal(w.captureReadingPosition(output, output).isPinned, false);
+  view.show('other'); output.scrollTop = 400;
+  view.show('focus'); assert.equal(output.scrollTop, 944);
+  let timer;
+  const defer = w.setTimeout;
+  w.setTimeout = (callback, ms, ...args) => {
+    if (ms === 900) timer = callback;
+    return defer(callback, ms, ...args);
+  };
+  output.scrollTo = () => {};
+  host.querySelector('.scroll-bottom').click();
+  assert.ok(timer);
+  view.show('other');
+  assert.equal(output.scrollTop, 400);
+  await wait(950);
+  assert.equal(output.scrollTop, 400, 'the cancelled 900ms follow cannot write into the next conversation');
+});
+
+test('Runtime confirmed Stop belongs only to the matching attempt and never a disconnected run', async t => {
+  const { w, emit, host, owner, output } = await runtimeSurface(t);
+  const record = w.runtimeStore.get('focus');
+  const state = activity => w.observeRuntimeFrame({ type: 'runtime_state', owner,
+    item: { ...record.item, activity, revision: (record.item.revision || 0) + 1, eventSequence: record.cursor } });
+  const start = id => {
+    state('running');
+    emit({ type: 'agent_start', generationRequestId: id });
+    emit({ type: 'message_start', generationRequestId: id, message: { role: 'user', content: id } });
+    emit({ type: 'message_start', message: { role: 'assistant', content: [] } });
+    emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'partial' } });
+  };
+  start('first');
+  state('stopping');
+  assert.equal(host.querySelector('.rtc-stop').disabled, true);
+  assert.equal(host.querySelector('.rtc-send').disabled, true);
+  assert.equal(viewPhase(), 'stopping');
+  function viewPhase() { return host.querySelector('.runtime-conversation').dataset.phase; }
+  emit({ type: 'agent_settled', generationRequestId: 'first', aborted: true });
+  state('idle');
+  start('second');
+  emit({ type: 'bridge_status', state: 'exited' });
+  assert.deepEqual(Array.from(output.querySelectorAll('.turn-outcome-label'), node => node.textContent), ['已停止', '已中断']);
 });
 
 test('Runtime retry and preflight compaction have visible lifetimes without an assistant body', async t => {
@@ -791,7 +1010,10 @@ test('Runtime manual compaction shows its own result without exposing native out
   for (const [fields, expected] of [
     [{ errorMessage: 'Compaction failed: Nothing to compact (session too small)' }, /上下文较短.*无需压缩/],
     [{ errorMessage: 'Compaction failed: Already compacted' }, /已压缩.*无需重复/],
+    [{ errorMessage: 'Compaction failed: Summarization failed: 503 SENSITIVE_RAW_ERROR' }, /压缩失败.*模型服务暂时不可用.*HTTP 503/],
+    [{ errorMessage: 'Compaction failed: Turn prefix summarization failed: 429 SENSITIVE_RAW_ERROR' }, /压缩失败.*HTTP 429/],
     [{ errorMessage: 'Compaction failed: SENSITIVE_RAW_ERROR' }, /压缩失败/],
+    [{ errorMessage: 'Compaction failed: user content 503 SENSITIVE' }, /压缩失败.*检查模型/],
     [{ aborted: true }, /压缩已取消/],
     [{ result: { summary: 'SENSITIVE_SUMMARY', tokensBefore: 123 } }, /上下文压缩完成/],
   ]) {
@@ -799,12 +1021,25 @@ test('Runtime manual compaction shows its own result without exposing native out
     assert.match(status(), /正在压缩上下文/);
     emit({ type: 'compaction_end', reason: 'manual', ...fields });
     assert.match(status(), expected);
+    const phase = host.querySelector('.runtime-conversation').dataset.phase;
+    if (fields.aborted) assert.equal(phase, 'compaction-cancelled');
+    if (fields.result) assert.equal(phase, 'compacted');
+    if (fields.errorMessage?.includes('SENSITIVE')) assert.equal(phase, 'compaction-failed');
     assert.doesNotMatch(host.textContent, /SENSITIVE/);
     view.show('other'); assert.doesNotMatch(status(), /压缩/);
     view.show('focus'); assert.match(status(), expected);
   }
   emit({ type: 'agent_start' });
   assert.doesNotMatch(status(), /压缩/);
+
+  const output = host.querySelector('.rtc-output');
+  emit({ type: 'message_start', message: { role: 'user', content: 'after compact' } });
+  assert.equal(output.querySelectorAll('.rtc-compaction-boundary').length, 1);
+  emit({ type: 'agent_settled' });
+  emit({ type: 'agent_start' });
+  emit({ type: 'message_start', message: { role: 'user', content: 'next turn' } });
+  assert.equal(output.querySelectorAll('.rtc-compaction-boundary').length, 1);
+  assert.doesNotMatch(output.textContent, /SENSITIVE/);
 });
 
 test('Runtime compaction keeps the draft and scopes Stop to the active request across A→B→A', async t => {
@@ -1314,6 +1549,7 @@ test('Runtime waits for an authorized fallback chain before announcing that gene
       generationResult: { requestId, outcome, hasVisibleOutput: false, failure } });
     const start = requestId => emit({ type: 'agent_start', generationRequestId: requestId });
     start(first.id);
+    assert.equal(host.querySelector('.rtc-fallback').hidden, true, 'enabling fallback alone stays silent');
     generation(first.id, 'failed', originalFailure);
     if (result === 'not authorized') {
       assert.match(live(), /限流.*429/, 'an ordinary failure remains immediate when no fallback was authorized');
@@ -1328,6 +1564,13 @@ test('Runtime waits for an authorized fallback chain before announcing that gene
       continue;
     }
     assert.equal(typeof acceptModel, 'function');
+    const detail = host.querySelector('.rtc-fallback');
+    const summary = detail.querySelector('summary');
+    assert.ok(summary && !detail.hidden);
+    detail.open = true; summary.focus(); view.draw();
+    assert.equal(detail.querySelector('summary'), summary);
+    assert.equal(w.document.activeElement, summary);
+    assert.equal(detail.open, true);
     if (result === 'switch failure') {
       acceptModel(false); await wait(0);
       assert.equal(fallback.snapshot('focus').phase, 'stopped');
@@ -1337,6 +1580,7 @@ test('Runtime waits for an authorized fallback chain before announcing that gene
     if (result === 'offscreen') {
       view.show('other', { automaticHistory: false });
       assert.equal(live(), '');
+      assert.ok(!detail.open && detail.hidden && !detail.textContent);
     }
     acceptModel(true);
     const next = await retryObserved;

@@ -95,8 +95,12 @@ import { createExecutionTurnView, executionTurnForInput } from './execution-time
 import { executionLivePreferenceKey, executionViewPreferences } from './execution-view-preferences.js';
 import { deriveTurnOutcome, renderTurnOutcome, updateTurnOutcome } from './turn-outcome.js';
 import { safeFallbackFailure } from './model-fallback.js';
+import {
+  conversationPhase, draftStartNotice, generationFailureText, historyTargetText, runtimeNoticeText, stoppingRun, waitingForReply,
+} from './runtime-feedback.js';
 import { createScrollButton } from './scroll-button.js';
-import { captureReadingPosition, restoreReadingPosition, preserveScrollAround, isScrollNavigationPending } from './reading-position.js';
+import { captureReadingPosition, restoreReadingPosition, preserveScrollAround, isScrollNavigationPending,
+  cancelScrollNavigation, releasedFollow, setFollowReleased, bindReadingIntent } from './reading-position.js';
 import { createConversationNav } from './conversation-nav.js';
 import { createConversationFlow, orderConversationNodes } from './conversation-work-log.js';
 import {
@@ -293,96 +297,7 @@ const runnerRecoveryNotice = () => uiText('会话进程已退出，未自动重�
 const runnerRecoveryRequired = record => !record?.owner && record?.item?.lifecycle === 'dormant'
   && record.item.error === 'runtime_unavailable';
 const EMPTY = { pending: false, notice: '', locateNotice: '', history: null, pendingHistory: false, historyToken: 0, draftRestored: false, autoResuming: false, autoResumeFailed: false, autoResumeFlight: null, autoResumeNotice: '' };
-const HISTORY_TARGET_TRIMMED = '搜索命中位于已裁剪的只读历史之外，当前仅保留最近内容，无法定位。';
-const HISTORY_TARGET_MISSING = '当前只读历史中找不到这次搜索命中的内容（可能已被改写或删除）。';
-const historyTargetText = trimmed => trimmed
-  ? uiText(HISTORY_TARGET_TRIMMED, 'The search match is outside the trimmed read-only history. Only recent content is kept, so it cannot be located.')
-  : uiText(HISTORY_TARGET_MISSING, 'The search match is not in the current read-only history. It may have been changed or deleted.');
-const RUNTIME_NOTICE_TEXT = new Map([
-  ['正在确认上次发送，请稍后再试。', 'Confirming the last send. Try again shortly.'],
-  ['任务正在停止，消息未发送，草稿已保留。', 'The task is stopping. Your message is saved as a draft.'],
-  ['压缩期间消息未发送，草稿已保留。', 'Compaction is in progress. Your message is saved as a draft.'],
-  ['当前任务暂时无法追加指令，消息未发送，草稿已保留。', 'The task cannot accept instructions right now. Your message is saved as a draft.'],
-  ['消息未发送，草稿已保留。请在发送按钮可用后重试。', 'Your draft was kept. Try again when Send is available.'],
-  ['新消息未发送，草稿已保留。', 'The new message was not sent. Your draft was kept.'],
-  ['当前模型触发限流', 'The current model reached its rate limit'],
-  ['当前模型额度已耗尽', 'The current model has exhausted its quota'],
-  ['模型连接中断，未自动重发。请先核对执行结果', 'The model connection was interrupted. Check what ran before resending. No automatic resend was made.'],
-  ['模型服务暂时不可用', 'The model service is temporarily unavailable'],
-  ['模型服务端暂时出错', 'The model service encountered a temporary error'],
-  ['当前模型不可用', 'The current model is unavailable'],
-  ['当前模型认证失败，自动备用未执行', 'Authentication failed. Automatic fallback was skipped'],
-  ['请求与模型不兼容，自动备用未执行', 'The request is incompatible with the model. Automatic fallback was skipped'],
-  ['上下文超出上限，自动备用未执行', 'The context limit was exceeded. Automatic fallback was skipped'],
-  ['请求已取消', 'The request was cancelled'],
-  ['模型请求失败，无法确认可安全重试', 'The model request failed. It may be unsafe to retry'],
-  ['会话历史身份已变化，请重新搜索。', 'The session history identity changed. Search again.'],
-  ['附件草稿未能保存到本地，刷新前请保留原文件。', 'The attachment draft could not be saved locally. Keep the original file before refreshing.'],
-  ['此会话尚不能恢复附件，刷新后需重新添加。', 'Attachments cannot be restored for this session yet. Add them again after refreshing.'],
-  ['无法读取本地附件草稿，请核对附件后再发送。', 'The attachment draft could not be read. Check your attachments before sending.'],
-  ['附件已发送，请刷新后核对本地草稿。', 'Attachments sent. Refresh to check the local draft.'],
-  ['附件已从草稿移除，服务端未确认撤销附件。', 'The attachment was removed from the draft, but the server did not confirm its removal.'],
-  ['附件所属会话已变化，请移除后重新添加。', 'The attachment session changed. Remove it and add it again.'],
-  ['附件预览未能读取原文件，请重试。', 'The attachment preview could not read the original file. Try again.'],
-  ['发送未获确认，草稿已保留。请刷新状态；不会自动重试。', 'Send was not confirmed. The draft was kept. Refresh status. It will not retry automatically.'],
-  ['停止未获确认，请刷新状态。', 'Stop was not confirmed. Refresh status.'],
-  ['操作未获确认，请刷新状态；不会自动重试。', 'The operation was not confirmed. Refresh status. It will not retry automatically.'],
-  ['未找到已发送的消息，草稿已保留。', 'The sent message was not found. The draft was kept.'],
-  ['暂时无法确认发送结果，草稿已保留。', 'The send result could not be confirmed. The draft was kept.'],
-  ['该历史会话正在其他视图中使用，历史内容与草稿已保留。', 'This historical session is in use in another view. History and draft were kept.'],
-  ['会话历史文件已变化或不可用，历史内容与草稿已保留。', 'The session history file changed or is unavailable. History and draft were kept.'],
-  ['会话运行实例恢复失败，历史内容与草稿已保留，可重试恢复。', 'The session runtime could not be restored. History and draft were kept. You can retry recovery.'],
-  ['会话运行实例未能就绪，历史内容与草稿已保留，可重试恢复。', 'The session runtime did not become ready. History and draft were kept. You can retry recovery.'],
-  ['会话恢复未获确认，草稿已保留。', 'Session recovery was not confirmed. The draft was kept.'],
-  ['会话尚未就绪或运行身份已变化，草稿已保留。', 'The session is not ready or its runtime identity changed. The draft was kept.'],
-  ['历史尚未同步，草稿已保留。请重试发送。', 'History has not synced yet. The draft was kept. Try sending again.'],
-  ['模型偏好尚未得到 Pi 确认，草稿已保留。请重新选择模型后发送。', 'Pi has not confirmed the model preference. The draft was kept. Select the model again before sending.'],
-  ['附件尚未就绪或已变化，草稿已保留。', 'Attachments are not ready or have changed. The draft was kept.'],
-  ['当前模型不支持图片，请移除图片或切换模型。', 'The current model does not support images. Remove them or switch models.'],
-  ['图片总大小超出发送容量，请分次发送。', 'The total image size exceeds the send limit. Send the images in separate batches.'],
-  ['无法读取待发送的图片，草稿已保留。', 'The image to send could not be read. The draft was kept.'],
-  ['会话或附件状态已变化，草稿已保留。', 'The session or attachment state changed. The draft was kept.'],
-  ['草稿已更新，请重新确认发送。', 'The draft was updated. Confirm sending again.'],
-  ['无法保存发送状态，草稿已保留。', 'The send state could not be saved. The draft was kept.'],
-  ['连接或附件状态已变化，草稿已保留。', 'The connection or attachment state changed. The draft was kept.'],
-  ['Pi 拒绝了追加指令，草稿已保留。', 'Pi rejected the follow-up instruction. The draft was kept.'],
-  ['任务已变化，追加指令未发送，草稿已保留。', 'The task changed. The follow-up instruction was not sent, and the draft was kept.'],
-  ['发送未获确认，草稿已保留。', 'Send was not confirmed. The draft was kept.'],
-  ['操作未完成', 'Operation was not completed'],
-  ['暂时无法读取子会话历史，请刷新记录重试。', 'Unable to read sub-session history. Refresh the record and try again.'],
-  ['暂时读不到原生历史。请重试恢复，或新建对话。', 'Native history could not be read. Retry recovery or start a new chat.'],
-  ['读取历史失败。', 'Failed to read history.'],
-  ['草稿超过本地恢复上限，刷新前请复制完整文本。', 'This draft exceeds the local recovery limit. Copy the full text before refreshing.'],
-  ['草稿仅在本次窗口保留，刷新前请复制完整文本。', 'This draft is kept only in this window. Copy the full text before refreshing.'],
-  ['此会话已有任务正在执行，草稿已保留；可以切到其它会话继续。', 'This session already has a task running. The draft was kept, so you can switch to another session.'],
-  ['工具写入协调未能就绪，输入已保留；请等待任务结束后，手动重启受影响会话再试。', 'Tool-write coordination is unavailable. The input was kept. Wait for the task to finish, then restart the affected session and try again.'],
-  ['清理未完成。请等待清理完成后再试。', 'Cleanup is still in progress. Wait for it to finish, then try again.'],
-  ['已记录完成', 'Recorded complete'],
-  ['结果报错', 'Result error'],
-  ['状态未知', 'Status unknown'],
-  ['工具记录格式无法解析', 'Tool record format could not be parsed'],
-  ['工具结果关联不完整', 'Tool results are not fully linked'],
-  ['工具记录超出摘要预算', 'Tool records exceed the summary budget'],
-  ['工具记录超出历史保留窗口', 'Tool records exceed the retained history window'],
-  ['历史记录不可用', 'History records are unavailable'],
-  ['模型暂不可用', 'Model unavailable'],
-  ['暂不可用', 'Unavailable'],
-  ['推理不可用', 'Reasoning unavailable'],
-  ['还没有读到当前模型', 'The current model has not been read yet'],
-  ['推理等级读取失败', 'Failed to read reasoning levels'],
-  ['推理等级已过期', 'Reasoning levels are stale'],
-  ['推理等级数据无效', 'Reasoning level data is invalid'],
-  ['推理等级尚未确认', 'Reasoning levels are not confirmed'],
-  ['此模型不支持推理', 'This model does not support reasoning'],
-  ['推理能力未知', 'Reasoning capability is unknown'],
-  ['Pi 未提供可选思考等级', 'Pi did not provide selectable reasoning levels'],
-  [HISTORY_TARGET_TRIMMED, 'The search match is outside the trimmed read-only history. Only recent content is kept, so it cannot be located.'],
-  [HISTORY_TARGET_MISSING, 'The search match is not in the current read-only history. It may have been changed or deleted.'],
-]);
-function runtimeNoticeText(text) {
-  const english = RUNTIME_NOTICE_TEXT.get(text);
-  return english ? uiText(text, english) : text;
-}
+
 /* 执行时间线的 DOM 节点与展开状态是**每个会话自己的视图态**。节点缓存让流式
  * 更新只改变化的块；展开状态在切换会话后重建时按会话恢复。 */
 const EMPTY_TIMELINE_VIEW = () => ({
@@ -458,15 +373,33 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   root.dataset.conversationId = '';
   if (channel) root.dataset.channel = 'subagent';
   host.append(root);
+  // Settings and Planner retain the session scope while hiding its host.
+  // Keep reducing events there, but don't treat it as a visible conversation.
+  const presented = () => alive && active && !host.hidden && !root.hidden && root.isConnected;
   /* store 一变就重画。本模块只**订阅**、不自己 apply —— 各视图各自 apply 会把
    * eventSequence 游标吃两遍，第二个视图就再也看不到那一帧。 */
   const historyStamp = record => JSON.stringify([record?.owner, record?.item?.lifecycle, record?.item?.revision,
     record?.item?.nativeSessionId, record?.item?.workspace, record?.item?.execution?.branchEpoch, record?.cursor]);
+  // Focusing a live search hit publishes a revision even when the message
+  // stream did not move. Only the focus/attention acknowledgement is cosmetic.
+  function searchCut(record) {
+    if (!record?.owner || record.item.activity !== 'idle') return null;
+    const { revision, focused, attention, outcome, execution, ...content } = record.item;
+    // The registry samples observedAt anew on every summary, including focus.
+    const { observedAt, ...binding } = execution || {};
+    return JSON.stringify([record.owner, record.cursor, content, binding]);
+  }
   function invalidateHistory() {
     for (const [target, view] of views) {
       if (!view.history && !view.pendingHistory) continue;
       const record = store.get(target);
       if (record === view.historyRecord && historyStamp(record) === view.historyStamp) continue;
+      if (record === view.historyRecord && view.searchCut && record.item.focused !== view.historyFocused
+        && searchCut(record) === view.searchCut) {
+        view.historyFocused = record.item.focused;
+        view.historyStamp = historyStamp(record);
+        continue;
+      }
       if (!channel && view.pendingHistory && view.autoHistoryOrdinary && view.historyLocator
         && matchesLocator(record?.item, view.historyLocator) && (!record?.owner || record.needsNativeHistory)) continue;
       if (!channel && view.history && view.history === view.nativeHistory?.payload
@@ -492,10 +425,28 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       view.history = null; view.historyPosition = null; view.pendingHistory = false; view.historyToken++;
     }
   }
-  let toolFrame = 0;
-  function cancelToolDraw() {
-    if (toolFrame) window.cancelAnimationFrame(toolFrame);
-    toolFrame = 0;
+  let paintFrame = 0, pendingTail = null;
+  function cancelPendingPaint() {
+    if (paintFrame) window.cancelAnimationFrame(paintFrame);
+    paintFrame = 0;
+    pendingTail = null;
+  }
+
+  // Only the paint is deferred. Receipt, authorization, cursor and all reducer
+  // transitions have already run. A structural update dominates a tail patch.
+  function schedulePaint(tail = null) {
+    if (paintFrame) {
+      if (pendingTail !== tail) pendingTail = null;
+      return;
+    }
+    const epoch = focusEpoch;
+    pendingTail = tail;
+    paintFrame = window.requestAnimationFrame(() => {
+      const type = pendingTail;
+      pendingTail = null;
+      paintFrame = 0;
+      if (presented() && epoch === focusEpoch && !(type && updateStreamingTail(type))) draw();
+    });
   }
   // Follow the server-admitted prompt, not the selected view or the most
   // recent HTTP call. Steers belong to that run; they do not start a new one.
@@ -521,7 +472,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   }
   function spokenRunCurrent(run) {
     const record = store.get(run.target);
-    return alive && active && root.isConnected && !root.hidden && id === run.target
+    return presented() && id === run.target
       && store.backendEpoch() === run.epoch && (!run.owner || same(run.owner, record?.owner)
         && same(record?.owner, run.owner) && record.branchEpoch === run.branch);
   }
@@ -649,7 +600,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       const delta = frame.event?.type === 'message_update' && frame.event.assistantMessageEvent;
       if (delta?.type === 'text_delta' || delta?.type === 'thinking_delta') {
-        if (!active || frame.owner?.conversationId !== id || updateStreamingTail(delta.type)) return;
+        if (!presented() || frame.owner?.conversationId !== id) return;
+        // First visible token and changes of role/type take the structural path.
+        const stream = current().timeline?.stream;
+        if (batchToolUpdates && stream && stream.tail === source?.assistant?.tail
+          && stream.tail.kind === (delta.type === 'text_delta' ? 'assistant' : 'thinking')
+          && stream.thinking === source.thinkingActive) return schedulePaint(delta.type);
+        if (!paintFrame && updateStreamingTail(delta.type)) return;
       }
     }
     invalidateHistory();
@@ -697,11 +654,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const event = frame?.event;
     if (batchToolUpdates && !channel && frame?.type === 'runtime_event' && (event?.type?.startsWith('tool_execution_')
       || event?.assistantMessageEvent?.type?.startsWith('toolcall_') || event?.message?.role === 'toolResult')) {
-      if (!toolFrame) toolFrame = window.requestAnimationFrame(() => {
-        toolFrame = 0;
-        if (alive && active) draw();
-      });
-      return;
+      return schedulePaint();
     }
     ensureModels(); draw();
     if (active && !channel) loadOrdinaryHistory();
@@ -859,9 +812,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const subagentTasks = channel ? null : createSubagentTasks({ getHost: () => output,
     ...(subagentOpener ? { openHistory: subagentOpener } : {}) });
   const browserPreview = createBrowserLivePreview({ getHost: () => output, onExpand: onBrowserExpand });
+  const followsOutput = () => !releasedFollow(output) && shouldFollow(output);
   const captureOutput = () => captureReadingPosition(output, output,
-    output.clientHeight > 0 ? {} : { isPinned: false });
+    { isPinned: output.clientHeight > 0 && followsOutput() });
   const restoreOutput = bookmark => {
+    setFollowReleased(output, bookmark?.isPinned === false);
     if (!bookmark) return false;
     // A hidden surface has no geometry yet. Keep its raw offset as a fallback
     // instead of declaring it pinned or clamping its bookmark to a false zero.
@@ -871,6 +826,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
     return restoreReadingPosition(output, output, bookmark);
   };
+  const resetReadingIntent = bindReadingIntent(output);
   output.addEventListener('scroll', () => {
     if (id && active && renderedId === id && !current().history) scrollTops.set(id, captureOutput());
   }, { passive: true });
@@ -941,16 +897,31 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   inlineCommandMenu.attach();
   let inputWidth = 0;
   let inputLayoutFrame = 0;
-  const inputSizeObserver = typeof window.ResizeObserver === 'function' ? new window.ResizeObserver(entries => {
-    const width = entries[0]?.contentRect.width;
-    if (!active || !(width > 0) || width === inputWidth) return;
-    inputWidth = width;
-    if (!inputLayoutFrame) inputLayoutFrame = window.requestAnimationFrame(() => {
-      inputLayoutFrame = 0;
-      if (alive && active) autoGrowTextarea(input);
-    });
+  const layoutObserver = typeof window.ResizeObserver === 'function' ? new window.ResizeObserver(entries => {
+    if (!alive) return;
+    for (const { target, contentRect } of entries) {
+      if (target === approvals) {
+        // The jump button belongs to the composer, but must clear any approval
+        // above it, including multi-line choices and the capped scroll area.
+        root.style.setProperty('--rtc-approval-height', approvals.offsetHeight + 'px');
+      } else if (target === output) {
+        // A new approval, taller input or narrower window can consume the
+        // viewport without adding a single pixel of content. Use the bookmark
+        // from before layout, never the already enlarged distance to the end.
+        if (active && id && renderedId === id && output.clientHeight && !current().history
+          && scrollTops.get(id)?.isPinned && !releasedFollow(output) && !isScrollNavigationPending(output)) {
+          output.scrollTop = output.scrollHeight;
+        }
+      } else if (active && contentRect.width > 0 && contentRect.width !== inputWidth) {
+        inputWidth = contentRect.width;
+        if (!inputLayoutFrame) inputLayoutFrame = window.requestAnimationFrame(() => {
+          inputLayoutFrame = 0;
+          if (alive && active) autoGrowTextarea(input);
+        });
+      }
+    }
   }) : null;
-  inputSizeObserver?.observe(input);
+  for (const target of [input, output, approvals]) layoutObserver?.observe(target);
   const draftNotice = el('div', 'rtc-draft-notice');
   draftNotice.setAttribute('role', 'status'); draftNotice.hidden = true;
   function updateDraftNotice() {
@@ -1485,31 +1456,37 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     });
     input.after(promptSuggestion.button, promptSuggestion.announcement);
   }
+  let fallbackScope = null;
   function drawFallbackStatus() {
-    if (!fallback) { fallbackStatus.hidden = true; fallbackStatus.replaceChildren(); return; }
-    const state = id ? fallback.snapshot(id) : null;
-    fallbackStatus.hidden = !state;
-    fallbackStatus.replaceChildren();
-    if (!state) return;
-    const summary = document.createElement('summary');
+    const state = id && fallback?.snapshot(id);
+    const visible = Boolean(state?.history?.length);
+    const scope = visible ? JSON.stringify([id, state.generation]) : null;
+    if (scope !== fallbackScope) {
+      fallbackStatus.open = false;
+      fallbackStatus.replaceChildren();
+      fallbackScope = scope;
+    }
+    fallbackStatus.hidden = !visible;
+    if (!visible) return;
+    const summary = fallbackStatus.firstElementChild || fallbackStatus.appendChild(el('summary'));
     const labels = {
-      running: uiText('自动备用已启用，正在等待 Pi 结果', 'Automatic fallback is enabled and waiting for Pi.'),
+      running: uiText('备用模型正在生成', 'Generating with fallback model'),
       switching: uiText('正在切换备用模型', 'Switching fallback model'),
-      completed: uiText('请求已完成', 'Request completed'),
+      completed: uiText('备用模型已完成 · 默认模型未变', 'Completed with fallback · Default model unchanged'),
       stopped: uiText('自动备用已停止', 'Automatic fallback stopped'),
       exhausted: uiText('备用模型已耗尽', 'Fallback models exhausted'),
       cancelled: uiText('自动备用已取消', 'Automatic fallback cancelled'),
     };
-    summary.textContent = labels[state.phase] || uiText('自动备用', 'Automatic fallback');
-    fallbackStatus.appendChild(summary);
+    const label = labels[state.phase] || uiText('自动备用', 'Automatic fallback');
+    if (summary.textContent !== label) summary.textContent = label;
     const results = {
       switching: uiText('切换中', 'Switching'), running: uiText('生成中', 'Generating'), failed: uiText('失败', 'Failed'),
       completed: uiText('已完成', 'Completed'), cancelled: uiText('已取消', 'Cancelled'), exhausted: uiText('已耗尽', 'Exhausted'), stopped: uiText('已停止', 'Stopped'),
     };
-    for (const h of state.history) {
-      const row = document.createElement('div');
-      row.textContent = `${h.from.providerId}/${h.from.modelId} → ${h.to.providerId}/${h.to.modelId} · ${h.reason} · ${results[h.result] || uiText('已结束', 'Ended')}${h.unconfirmed.length ? uiText(' · 输入能力未确认', ' · Input capabilities unconfirmed') : ''}`;
-      fallbackStatus.appendChild(row);
+    for (const [index, h] of state.history.entries()) {
+      const row = fallbackStatus.children[index + 1] || fallbackStatus.appendChild(el('div'));
+      const text = `${h.from.providerId}/${h.from.modelId} → ${h.to.providerId}/${h.to.modelId} · ${h.reason} · ${results[h.result] || uiText('已结束', 'Ended')}${h.unconfirmed.length ? uiText(' · 输入能力未确认', ' · Input capabilities unconfirmed') : ''}`;
+      if (row.textContent !== text) row.textContent = text;
     }
   }
   /* 只绑 .rtc-output。按钮放在 composer 内（绝对定位到它上方），因此不会
@@ -1818,7 +1795,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
 
   function steeringInput(record, view) {
     if (record?.item.activity !== 'running' || isRuntimeCompacting(record) || record.settled !== false || record.pendingEdit
-      || view.pendingStop || view.pendingHistory || isBlockingHistory(view)) return null;
+      || stoppingRun(record, view) || view.pendingHistory || isBlockingHistory(view)) return null;
     return record.activeTurnInput;
   }
 
@@ -1847,6 +1824,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!lease) return;
     view.submission = lease;
     const steer = steeringInput(record, view);
+    const sentFrom = steer && record.userIndexSeq;
     view.pendingSteer = Boolean(steer);
     lease.launchEpoch = steer ? null : transportAtStart.epoch;
     view.unconfirmedPromptId = null;
@@ -1911,7 +1889,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
               : { ok: false });
             if (!ownsBackend()) return;
             if (!result?.ok) {
-              view.notice = runtimeActionNotice(result) || '会话恢复未获确认，草稿已保留。';
+              view.notice = draftStartNotice(store.get(target), result?.code)
+                || runtimeActionNotice(result) || '会话恢复未获确认，草稿已保留。';
               return;
             }
             owner = await waitForReadyOwner(target, result.owner, workspace, locator, view);
@@ -2068,11 +2047,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       if (result.ok) {
         accepted = true;
-        if (steer && alive && active && id === target) {
-          toast(uiText(
-            '追加指令已排队；停止或 Esc 会清空全部排队消息。',
-            'Follow-up queued. Stop or Esc clears all queued messages.',
-          ), 'info', { important: true });
+        if (steer && !lease.settled && currentRecord.activeTurnInput === steer && currentRecord.userIndexSeq === sentFrom) {
+          view.queuedInput = { input: steer, sentFrom };
         }
         const saveSteer = steer && !lease.settled && ['project', 'worktree'].includes(currentRecord.item.kind);
         if (finishReview?.(disposition) === false || saveSteer && !markPendingRun(currentRecord, draft, lease.promptId)) {
@@ -2154,7 +2130,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const stopping = payload.command?.type === 'abort';
     if (stopping && view.pendingSteer && !view.dispatching) view.submitController?.abort();
     const transport = channel ? { online: true, recovering: false, epoch: null } : getRuntimeTransport();
-    if (channel || !alive || !transport.online || transport.recovering || (view.pending && !stopping) || (stopping && view.pendingStop)) return null;
+    if (channel || !alive || !transport.online || transport.recovering || (view.pending && !stopping) || (stopping && stoppingRun(store.get(target), view))) return null;
     const pendingKey = stopping ? 'pendingStop' : 'pending';
     const backendEpoch = store.backendEpoch();
     view[pendingKey] = true; if (id === target) draw();
@@ -2252,6 +2228,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     view.locateNotice = '';
     const record = store.get(target), stamp = historyStamp(record), backendEpoch = store.backendEpoch();
     view.historyRecord = record; view.historyStamp = stamp;
+    view.searchCut = !channel && search ? searchCut(record) : null;
+    view.historyFocused = record?.item?.focused;
     view.historyLocator = expectedLocator && { ...expectedLocator };
     view.autoHistoryOrdinary = ordinary === true;
     const token = ++view.historyToken;
@@ -2264,7 +2242,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (!alive || !channelCurrent() || view.historyToken !== token || !latest
         || (ordinary
           ? !matchesLocator(latest.item, expectedLocator) || (latest.owner && !latest.needsNativeHistory)
-          : latest !== record || historyStamp(latest) !== stamp)) return;
+          : latest !== record || historyStamp(latest) !== view.historyStamp)) return;
       if (result?.ok === false) {
         if (store.backendEpoch() !== backendEpoch) return;
         if (channel) view.notice = '暂时无法读取子会话历史，请刷新记录重试。';
@@ -2393,78 +2371,30 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     outcome.append(button);
   }
 
-  function failureReason(failure) {
-    if (!failure) return '';
-    const reason = runtimeNoticeText(failure.reason);
-    if (!failure.statusCode) return reason;
-    return reason + uiText(`（HTTP ${failure.statusCode}）`, ` (HTTP ${failure.statusCode})`);
-  }
-
-  function compactionStatus(result) {
-    switch (result?.code) {
-      case 'too_small': return uiText('上下文较短，无需压缩。', 'The context is short enough already.');
-      case 'already_compacted': return uiText('上下文已压缩，无需重复操作。', 'The context has already been compacted.');
-      case 'cancelled': return uiText('上下文压缩已取消。', 'Context compaction was cancelled.');
-      case 'completed': return uiText('上下文压缩完成。', 'Context compaction completed.');
-      case 'failed': {
-        const reason = failureReason(result.failure) || uiText('请检查模型后重试', 'Check the model and try again');
-        return uiText(`上下文压缩失败，${reason}。`, `Context compaction failed. ${reason}.`);
-      }
-      case 'unknown': return uiText('上下文压缩结果未确认，请检查会话状态。', 'Compaction is unconfirmed. Check the session status.');
-      default: return '';
-    }
-  }
-
-  // Only closed projections reach this label. In particular, never interpret
-  // a raw provider message, stack, request id or arbitrary diagnostic text.
-  function generationFailureText(value) {
-    const failure = safeFallbackFailure(value);
-    const code = failure.statusCode ? uiText(`（HTTP ${failure.statusCode}）`, ` (HTTP ${failure.statusCode})`) : '';
-    const prefix = value?.preflight ? uiText('发送失败：', 'Send failed: ') : uiText('生成失败：', 'Generation failed: ');
-    const reason = {
-      connection_failed: uiText('无法连接模型服务', 'Could not connect to the model service'),
-      request_timeout: uiText('模型请求超时', 'The model request timed out'),
-      provider_network_error: uiText('模型服务报告网络错误', 'The model service reported a network error'),
-    }[failure.detail] || {
-      rate_limited: uiText('请求触发限流', 'The model reached its rate limit'),
-      auth_error: uiText('供应商认证失败', 'Provider authentication failed'),
-      request_incompatible: uiText('请求与模型不兼容', 'The request is incompatible with this model'),
-      context_overflow: uiText('上下文超出模型上限', 'The model context limit was exceeded'),
-      unknown: uiText('供应商未返回可显示的详情', 'No further provider details are available'),
-    }[failure.class] || runtimeNoticeText(failure.reason);
-    const hint = {
-      auth_error: uiText('请检查供应商登录状态或 API Key。', 'Check the provider sign-in or API key.'),
-      request_incompatible: uiText('请检查模型支持的输入类型。', 'Check the input types this model supports.'),
-      context_overflow: uiText('请压缩上下文或缩短输入。', 'Compact the context or shorten the input.'),
-      rate_limited: uiText('请稍后再试。', 'Wait a moment before retrying.'),
-      quota_exhausted: uiText('请检查供应商余额或额度。', 'Check the provider balance or quota.'),
-      provider_unavailable: uiText('请检查网络和供应商服务状态。', 'Check connectivity and provider status.'),
-      retryable_provider_error: uiText('请检查供应商服务状态。', 'Check provider status.'),
-      model_unavailable: uiText('请检查所选模型是否可用。', 'Check the selected model.'),
-      unknown: uiText('请先核对执行结果，避免重复发送。', 'Check what ran before resending.'),
-    }[failure.class] || '';
-    return prefix + reason + code + (hint ? uiText('。', '. ') + hint : '');
-  }
-
-  function statusLine(record, view) {
-    const { item, generationFailure: failure } = record;
-    if (item.error === 'cleanup_pending') return uiText('清理未完成', 'Cleanup incomplete');
-    if (item.lifecycle === 'disposing') return uiText('清理中', 'Cleaning up');
-    if (item.activity === 'stopping') return uiText('正在停止', 'Stopping');
-    if (runnerRecoveryRequired(record)) return ''; // The actionable recovery notice is already in the composer.
-    if (item.lifecycle === 'error' || item.error && item.error !== 'generation_failed') return uiText('运行异常，请检查会话状态。', 'Runtime error. Check the session status.');
-    if (view.history || !record.settled || item.activity === 'running') return '';
-    // A missing echo (preflight, truncated or refreshed history) has no
-    // trustworthy turn anchor. Never attach it to an earlier successful reply.
-    if (failure?.attemptId && record.timeline.some(block => store.turnSettlement(record, block)?.attemptId === failure.attemptId)) return '';
-    if (!failure && record.timeline.at(-1)?.state === 'error') return '';
-    return generationFailureText(failure);
-  }
-
   function waitingForOutput(record, view) {
-    return !channel && active && getRuntimeTransport().frozenAt === null && !view.pendingStop && !view.pendingHistory
-      && !view.history && record?.waitingForOutput && record.item.lifecycle === 'ready' && !record.item.error
-      && record.item.activity !== 'stopping' && !record.approvals.length && !record.retry && !isRuntimeCompacting(record);
+    return !channel && active && getRuntimeTransport().frozenAt === null
+      && waitingForReply(record, view) && !isRuntimeCompacting(record);
+  }
+
+  function currentPhase(record, view, transport) {
+    const compacting = isRuntimeCompacting(record) && record.item.lifecycle === 'ready';
+    const alreadyVisible = compacting && executionSource(view.timeline, record).snapshot?.items?.some(item =>
+      item.kind === 'compaction' && item.status === 'running' && view.timeline.execution.has(item.turnId));
+    return conversationPhase(record, view, {
+      blocked: !transport.online || transport.recovering,
+      launching: active && view.submission?.current() && view.submission.launchEpoch === transport.epoch,
+      waiting: waitingForOutput(record, view),
+      compacting,
+      compactText: compacting ? runtimeCompactionStatus(record, { alreadyVisible }) : '',
+      recovery: runnerRecoveryRequired(record),
+      fallbackBusy: fallback?.active?.(id),
+      attributed: () => {
+        const failure = record.generationFailure;
+        if (!failure) return record.timeline.at(-1)?.state === 'error';
+        return failure.attemptId && record.timeline.some(block =>
+          store.turnSettlement(record, block)?.attemptId === failure.attemptId);
+      },
+    });
   }
 
   /* 仅以当前会话真实的思考协议状态为依据：工具执行、审批等待、正文生成、
@@ -3087,7 +3017,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           && resolveHtmlArtifactScope(record, view, history)?.key === binding.key,
         preserveLayout(change) {
           const reading = output.clientHeight > 0
-            ? captureReadingPosition(output, output, { isPinned: !history && shouldFollow(output) }) : null;
+            ? captureReadingPosition(output, output, { isPinned: !history && followsOutput() }) : null;
           change();
           if (reading) restoreReadingPosition(output, output, reading);
         },
@@ -3277,11 +3207,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       // proof of ownership; only consume the exact input's settled attempt.
       const settlement = history ? null : store.turnSettlement(record, turn.input);
       const failure = settlement?.settled && settlement.branchEpoch === record?.branchEpoch ? settlement.failure : null;
-      if (!turn.hasEvidence && !failure) return null;
-      const lastAssistant = turn.lastContentState || failure ? {
-        failed: Boolean(failure) || turn.lastContentState === 'error',
+      const stopped = settlement?.settled && settlement.branchEpoch === record?.branchEpoch && settlement.stopped;
+      if (!turn.hasEvidence && !failure && !stopped) return null;
+      const lastAssistant = turn.lastContentState || failure || stopped ? {
+        failed: Boolean(failure) || !stopped && turn.lastContentState === 'error',
         interrupted: turn.lastContentState === 'interrupted',
-        stopped: false,
+        stopped: Boolean(stopped),
       } : null;
       const outcome = deriveTurnOutcome({
         tools: turn.tools,
@@ -3663,6 +3594,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const nodes = [];
     for (let index = 0; index < rows.length;) {
       const row = rows[index];
+      if (!history && row.block.kind === 'user' && store.followsManualCompaction(row.block)) {
+        const marker = row.info.compaction ??= el('div', 'rtc-compaction-boundary');
+        const text = uiText('上下文已压缩', 'Context compacted');
+        if (marker.textContent !== text) marker.textContent = text;
+        nodes.push(marker);
+      }
       const restored = recovered?.byStart.get(row.block.id);
       if (restored) {
         const through = index + restored.blockIds.length;
@@ -4015,7 +3952,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       || block !== record.assistant?.tail || block !== record.timeline.at(-1)
       || info?.block !== block || !output.contains(info.node)) return false;
     const navigating = isScrollNavigationPending(output);
-    const follow = !navigating && shouldFollow(output);
+    const follow = !navigating && followsOutput();
     const reading = !navigating && !follow && output.clientHeight > 0
       ? captureReadingPosition(output, output, { isPinned: false }) : null;
     const height = output.scrollHeight;
@@ -4034,7 +3971,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
    * 这里只读当前 history 投影和已渲染 DOM，不重读历史、不跨会话、不改保留上限。 */
   function appendHistoryPages(view, page, count) {
     const history = view.history;
-    const controls = el('div', 'runtime-controls');
+    const controls = el('nav', 'runtime-controls rtc-history-pages');
+    controls.setAttribute('aria-label', uiText('浏览历史正文', 'Browse message history'));
     const navigate = (key, title, from) => {
       const button = el('button', 'btn ghost tiny', title);
       button.type = 'button';
@@ -4047,8 +3985,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         view.historyPosition = null;
         renderedHistory = null;
         draw();
+        scrollButton.cancelFollow();
+        cancelScrollNavigation(output);
+        setFollowReleased(output, from !== null);
         output.scrollTop = from === null ? output.scrollHeight : 0;
-        output.focus({ preventScroll: true });
+        const next = from === null ? null : output.querySelector('[data-history-page="' + key + '"]')
+          || output.querySelector('[data-history-page="' + (key === 'next' ? 'prev' : 'next') + '"]');
+        (next || output).focus({ preventScroll: true });
       };
       controls.append(button);
     };
@@ -4101,8 +4044,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   }
 
   function draw() {
-    cancelToolDraw();
+    cancelPendingPaint();
     if (!host || !alive) return;
+    // Settings and Planner keep the selected conversation alive. Store updates,
+    // receipts and reconnect handling continue. show() paints the current cut
+    // on return, including a first selection where root.hidden is still true.
+    if (!channel && (host.hidden || !root.isConnected)) return;
     const r = store.get(id), view = current(), child = channelState();
     const transport = getRuntimeTransport();
     const transportBlocked = !transport.online || transport.recovering;
@@ -4120,6 +4067,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     /* 「这一次 draw 是不是刚切到这条会话」——必须在下面写 renderedId 之前取。
      * 滚动策略要用它区分「用户主动切过来」与「同一条会话内的流式更新」。 */
     const entered = renderedId !== id;
+    if (entered || renderedHistory !== (view.history || null)) {
+      scrollButton.cancelFollow();
+      cancelScrollNavigation(output);
+    }
     /* 切换会话/视图时，旧的就地编辑器不能留在 detached DOM 里继续持有
      * “正在编辑”状态；恢复原节点，但不抢新视图的焦点。用量弹层锚在旧
      * 会话的动作条上，也必须随视图一起关闭，不能浮在另一条会话上。 */
@@ -4129,7 +4080,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
     // Capture intent before text/thinking/tool changes can increase scrollHeight.
     const navigating = !entered && isScrollNavigationPending(output);
-    const wasNearBottom = !navigating && !entered && !view.history && shouldFollow(output);
+    const wasNearBottom = !navigating && !entered && !view.history && followsOutput();
     const prevScrollHeight = output.scrollHeight || 0;
     const reading = !navigating && !entered && !wasNearBottom && output.clientHeight > 0
       ? captureReadingPosition(output, output, { isPinned: false }) : null;
@@ -4153,38 +4104,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const thinkingNow = isSessionThinking(r?.item, r, view);
     if (!channel) {
       announceWorking(r, view);
-      let status = '', runCue = false;
-      const launching = active && !transportBlocked && view.submission?.current() && view.submission.launchEpoch === transport.epoch;
-      if (view.pendingStop && !transportBlocked) status = uiText('正在停止', 'Stopping');
-      else if (r?.item?.activity === 'stopping' || r?.item?.lifecycle === 'disposing' || r?.item?.lifecycle === 'error') status = statusLine(r, view);
-      else if (launching) { status = uiText('正在启动…', 'Starting…'); runCue = true; }
-      else if (waitingForOutput(r, view) && !r.activeTurnInput) { status = uiText('正在处理…', 'Working…'); runCue = true; }
-      else if (r?.item?.error || r?.generationFailure?.preflight) {
-        status = statusLine(r, view);
-        runCue = r.item.error === 'generation_failed' || !r.item.error && r.generationFailure?.preflight === true;
-      }
-      else if (view.pendingHistory) status = uiText('读取会话记录…', 'Reading session history…');
-      else if (view.autoResuming && !r?.owner) status = uiText('正在恢复会话…', 'Restoring session…');
-      else if (r?.item?.lifecycle === 'starting') status = uiText('启动会话…', 'Starting session…');
-      else if (view.history?.page) status = uiText('只读历史正文 · 执行步骤已截断', 'Read-only messages · Execution steps trimmed');
-      else if (r?.timelineTruncated || view.history?.execution?.truncated) status = uiText('仅显示最近输出与执行记录', 'Showing recent output and execution records');
-      else if (r?.truncated || view.history?.truncated) status = uiText('仅显示最近输出', 'Showing recent output');
-      if (isRuntimeCompacting(r) && r.item.lifecycle === 'ready') {
-        const alreadyVisible = executionSource(view.timeline, r).snapshot?.items?.some(item =>
-          item.kind === 'compaction' && item.status === 'running' && view.timeline.execution.has(item.turnId));
-        const compaction = runtimeCompactionStatus(r, { alreadyVisible });
-        if (compaction) { status = compaction; runCue = false; }
-      } else if (!view.history && !view.pendingHistory && !view.pendingStop && r?.item?.lifecycle === 'ready'
-        && r.item.activity !== 'stopping') {
-        const retry = r.retry;
-        let activity = '';
-        if (retry) {
-          activity = retry.waiting ? uiText('等待重试', 'Waiting to retry') : uiText('正在重试', 'Retrying');
-          if (retry.attempt) activity += ` · ${retry.attempt}` + (retry.maxAttempts ? `/${retry.maxAttempts}` : '');
-        } else if (r.compactionResult) activity = compactionStatus(r.compactionResult);
-        status = [activity, status].filter(Boolean).join(' · ');
-      }
-      setState(status, runCue);
+      const phase = currentPhase(r, view, transport);
+      root.dataset.phase = phase.kind;
+      if (view.queuedInput && (view.queuedInput.input !== r?.activeTurnInput
+        || view.queuedInput.sentFrom !== r?.userIndexSeq)) view.queuedInput = null;
+      const queued = view.queuedInput && ['running', 'waiting'].includes(phase.kind);
+      setState(queued ? uiText('追加指令已排队，停止或 Esc 会清空全部排队消息。', 'Follow-up queued. Stop or Esc clears all queued messages.')
+        : phase.text, !queued && phase.runCue);
     } else setState(child.statusText || uiText('读取子聊天状态…', 'Reading subagent status…'));
 
     // History remains a read-only native snapshot. Its evidence limits belong
@@ -4309,8 +4235,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         view.timeline.outcomeNodes.clear();
         view.timeline.settledTurns.clear();
         const curText = r?.text || '';
-        const emptyText = !curText && !channel && !r?.owner && r?.item.lifecycle === 'dormant'
-          && r.item.provisional !== true && !view.pendingHistory ? uiText('没有可显示的历史内容。', 'No history content to display.') : '';
+        const emptyText = !curText && !channel && root.dataset.phase === 'draft'
+          ? uiText('发送第一条消息，开始会话', 'Send a message to start this conversation')
+          : !curText && !channel && !r?.owner && r?.item.lifecycle === 'dormant'
+            && !r.item.hasHistory && r.item.provisional !== true && !view.pendingHistory
+            ? uiText('没有可显示的历史内容。', 'No history content to display.') : '';
         if (output.dataset.renderedText !== curText || output.dataset.renderedEmptyText !== emptyText || renderedId !== id) {
           output.dataset.renderedText = curText;
           output.dataset.renderedEmptyText = emptyText;
@@ -4368,7 +4297,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       : r?.item.provisional === true ? uiText('输入第一条消息…', 'Enter the first message…') : uiText('给当前会话发送任务…', 'Give the current session a task…');
 
     /* 这些判据全部来自**当前会话自己的**视图态 —— A 的 pending 不会禁用 B 的控件。 */
-    const live = Boolean(r?.owner), busy = view.pending || view.pendingStop;
+    const live = Boolean(r?.owner), stopping = stoppingRun(r, view);
+    const busy = view.pending || stopping;
     stop.disabled = busy || !live || r?.item?.activity === 'idle';
     if (!channel) {
       const blocked = imageBlocked(id);
@@ -4399,7 +4329,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       drawFallbackStatus();
       drawGenerationRetry(r, view);
       stop.hidden = !live || (r?.item?.activity === 'idle' && !fallbackActive && !compacting);
-      stop.disabled = transportBlocked || stop.hidden || view.pendingStop || (compacting ? compactionStopPending(r) : busy && !fallbackActive && !view.pendingSteer);
+      stop.disabled = transportBlocked || stop.hidden || stopping || (compacting ? compactionStopPending(r) : busy && !fallbackActive && !view.pendingSteer);
       stop.title = compacting ? uiText('停止上下文压缩', 'Stop context compaction')
         : r?.item?.activity === 'running' || r?.item?.activity === 'stopping' || view.pendingStop
           ? uiText('停止当前会话并清空全部排队消息（Esc）', 'Stop the current session and clear all queued messages (Esc)')
@@ -4486,19 +4416,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         approvals.append(row);
       }
     }
-    /* ---------- 滚动：切会话恢复位置，流式只在贴底时跟随 ----------
-     *
-     * 原实现**每次** draw 都把 scrollTop 写回 saveScroll 记下的那个值。于是「用户
-     * 上滚读上文、后台还在流式」时，每来一帧就被拽回切过来那一刻的位置，根本读不了。
-     *
-     * 现在的判据（与 Classic `messages.js:78` 同一条「近底 160」规则）：
-     *   - **刚切到这条会话**（renderedId 变了）→ 恢复它自己保存的位置（没存过就贴底）。
-     *     切会话是用户主动的，这一刻按保存值走。
-     *   - **同一条会话内**（流式/状态更新）→ 只在**已经贴底**时才跟着新内容走；
-     *     一旦上滚离开底部，视口就归用户，直到他滚回底部。
-     * 判据只用 scrollTop/scrollHeight/clientHeight，不依赖 scroll 事件 ——
-     * jsdom 不派发 scroll 事件、也不做布局，靠事件判定的写法在测试里会假绿。
-     */
+    // Restore by conversation. During streaming, explicit reading intent takes
+    // precedence over bottom proximity, including the first small wheel step.
     if (view.history) {
       if (!entered && reading) restoreReadingPosition(output, output, reading);
       const position = view.historyPosition;
@@ -4529,6 +4448,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     } else if (entered) {
       const bookmark = scrollTops.get(id);
       if (!restoreOutput(bookmark)) output.scrollTop = output.scrollHeight;
+      // A short transcript may fit without emitting its first scroll event.
+      if (output.clientHeight > 0) scrollTops.set(id, captureOutput());
     } else if (wasNearBottom && (output.scrollHeight || 0) > prevScrollHeight) {
       output.scrollTop = output.scrollHeight;
     } else if (reading && !view.history?.match) {
@@ -4545,9 +4466,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     element: root,
     presentAttachmentPicker,
     get conversationId() { return id; },
+    get activeConversationId() { return presented() ? id : null; },
     /** 会话选择只影响显示。普通历史会话立即呈现历史并在后台自动恢复运行实例。 */
     show(next, { automaticHistory = true, autoResume = true } = {}) {
-      if (next !== id) promptSuggestion?.clear();
+      if (next !== id) {
+        resetReadingIntent();
+        promptSuggestion?.clear();
+      }
       focusEpoch++;
       renderedAttachments = null;
       modelPicker.close();
@@ -4624,7 +4549,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     /** 离开中央视图时记下滚动位置。 */
     leave() {
       promptSuggestion?.clear();
-      cancelToolDraw();
+      cancelPendingPaint();
+      resetReadingIntent();
+      scrollButton.cancelFollow();
+      cancelScrollNavigation(output);
       active = false;
       resetSpokenRun();
       working.remove();
@@ -4643,12 +4571,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (id) suspendTimeline(viewOf(id).timeline);
     },
     dispose() {
-      cancelToolDraw();
+      cancelPendingPaint();
+      resetReadingIntent();
       alive = false;
       inlineCommandMenu?.destroy();
       setThinkingFloatPaused(output, true);
       modelPicker.dispose();
-      inputSizeObserver?.disconnect();
+      layoutObserver?.disconnect();
       if (inputLayoutFrame) window.cancelAnimationFrame(inputLayoutFrame);
       composing = false;
       flushCurrentDraft(id);

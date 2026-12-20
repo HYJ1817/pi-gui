@@ -47,7 +47,7 @@ const { JSDOM } = require('jsdom');
   global.fetch = async (url, opts = {}) => ({ json: async () => {
     if (!opts.body) {
       reads.push(url);
-      if (url === '/api/sessions') return { ok: true, sessions: nativeRows };
+      if (url === '/api/sessions') return { ok: true, sessions: structuredClone(nativeRows) };
       if (url === '/api/runtime-sessions') return { ok: true, backendInstance: 'backend', items: structuredClone(items) };
       return { ok: false, error: 'unexpected fixture read' };
     }
@@ -223,6 +223,36 @@ const { JSDOM } = require('jsdom');
   runtimeStore.get(old.conversationId).draft = 'retained legacy draft';
   ok('旧记录含待发送草稿时可从普通组返回', recovery()?.withoutHistory === false);
 
+  // A project can stay mounted throughout draft → first send → background
+  // close. Its last native scan predates the new file. Re-read that project
+  // once on retirement, including if only a reconnect snapshot saw the close.
+  focusResponses = null;
+  await selection.select(A);
+  state(C, { hasHistory: true });
+  const beforeClose = reads.filter(url => url === '/api/sessions').length;
+  nativeRows.push(native(c, 'file-c'));
+  const closeItem = id => {
+    const item = { ...runtimeStore.get(id).item, lifecycle: 'dormant', owner: null,
+      revision: runtimeStore.get(id).item.revision + 1 };
+    items = items.map(entry => entry.conversationId === id ? item : entry);
+    return item;
+  };
+  const closed = closeItem(C);
+  observeRuntimeFrame({ type: 'runtime_closed', backendInstance: 'backend', conversationId: C, owner: owner(C), item: closed });
+  await tick(); await tick();
+  ok('同一项目关闭新落盘的后台会话后，按原生扫描保留唯一可打开行',
+    onlyCurrent(A) && ids().filter(id => id === C).length === 1 && primary(C).matches('button:enabled')
+      && reads.filter(url => url === '/api/sessions').length === beforeClose + 1);
+  state(C, { owner: owner(C), lifecycle: 'ready' });
+  nativeRows.pop();
+  closeItem(C);
+  seedRuntimeSnapshot({ ok: true, backendInstance: 'backend', items });
+  await tick(); await tick();
+  ok('断线只收到关闭快照时重新核实归属，已删除的历史不会被旧投影复活', !row(C) && onlyCurrent(A));
+  const verifiedReads = reads.length;
+  seedRuntimeSnapshot({ ok: true, backendInstance: 'backend', items });
+  await tick();
+  ok('相同休眠快照不重复扫描', reads.length === verifiedReads);
   console.log(`Runtime nav: ${checks}/${checks}`);
   dom.window.close();
 })().catch(e => { console.error(e); process.exitCode = 1; });

@@ -18,6 +18,7 @@ if (!process.versions.electron) {
 } else {
   const { app, BrowserWindow } = require('electron');
   const http = require('node:http');
+  const listen = require('./fixtures/chromium-loopback.cjs');
   app.setPath('userData', path.join(process.env.Z1_WORLD, 'profile'));
   let win, server, checks = 0, failed = 0;
   const evidence = [];
@@ -35,7 +36,7 @@ if (!process.versions.electron) {
       if (rel === 'index.html') body = body.toString().replace('<script type="module" src="/app.js"></script>', '');
       res.end(body);
     });
-    await new Promise(r => server.listen(0, '127.0.0.1', r));
+    const origin = await listen(server);
     win = new BrowserWindow({ width: 1300, height: 850, show: true,
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     const read = code => win.webContents.executeJavaScript(`(async () => {
@@ -47,7 +48,7 @@ if (!process.versions.electron) {
       await read('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
       fs.writeFileSync(path.join(OUT, name + '.png'), (await win.webContents.capturePage()).toPNG());
     };
-    await win.loadURL(`http://127.0.0.1:${server.address().port}/`);
+    await win.loadURL(origin);
     await read(`(async () => {
       const { S } = await import('/state.js');
       const git = await import('/git.js'), specs = await import('/specs-panel.js');
@@ -82,7 +83,8 @@ if (!process.versions.electron) {
       git.openChangesPanel();
     })()`);
     await until("document.querySelectorAll('.chg-row').length === 80", 'initial list');
-    await sleep(100);
+    // Measure the requested offset only after the final row font has laid out.
+    await read('document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))');
     evidence.push({ single: await read('fx.metrics()') });
     check('single panel has a genuinely scrollable .chg-list', await read("document.querySelector('.chg-list').scrollHeight > document.querySelector('.chg-list').clientHeight"));
     await read("document.querySelector('.chg-list').scrollTop = 650"); await sleep(70);
@@ -125,8 +127,10 @@ if (!process.versions.electron) {
     check('retry restores list position after a status failure', await read("document.querySelector('.chg-list').scrollTop === 500"));
 
     await read('fx.count = 80; fx.git.refreshGitNow()'); await sleep(150);
+    await read("fx.changesList = document.querySelector('.chg-list')");
     await read('fx.openSplitWorkbench({ returnSurface: "changes" })'); await sleep(200);
     evidence.push({ split: await read('fx.metrics()') });
+    check('entering split keeps the current list and scroll position', await read("document.querySelector('.chg-list') === fx.changesList && fx.changesList.scrollTop === 500"));
     check('split panel also scrolls the actual .chg-list', await read("document.querySelector('.chg-list').scrollHeight > document.querySelector('.chg-list').clientHeight"));
     await read("document.querySelector('.chg-list').scrollTop = 400"); await sleep(70);
     evidence.push({ beforeSplitReopen: await read('fx.metrics()') });
@@ -135,7 +139,8 @@ if (!process.versions.electron) {
     check('split reopen restores actual list position', await read("Math.abs(document.querySelector('.chg-list').scrollTop - 400) < 2"));
     await shot('03-split-reopen');
     await read("document.querySelector('.workbench-exit').click()"); await sleep(120);
-    check('split-to-single transition preserves list scroll', await read("!document.querySelector('.workbench-split') && document.querySelector('.chg-list').scrollTop === 400"));
+    evidence.push({ afterSplitExit: await read('fx.metrics()') });
+    check('split-to-single transition preserves list scroll', await read("!document.querySelector('.workbench-split') && document.querySelector('.chg-list') === fx.changesList && fx.changesList.scrollTop === 400"));
 
     await read('fx.delay = 1; fx.count = 15; fx.specs.openSpecsPanel(); fx.git.openChangesPanel()'); await sleep(60);
     await read("fx.delay = 0; fx.count = 80; fx.S.workspaceGeneration++; document.dispatchEvent(new CustomEvent('pi-gui:workspace-generation')); fx.specs.openSpecsPanel(); fx.git.openChangesPanel()"); await sleep(100);
@@ -154,11 +159,14 @@ if (!process.versions.electron) {
 
     await read("document.querySelector('#input').value = 'Existing draft'; fx.openLogs()");
     await until("document.querySelector('.ui5-log-ref')", 'overview reference');
+    await read("document.querySelector('.ui5-logs-recent-error summary').click()");
+    await until("document.querySelector('.ui5-log-ref').getClientRects().length > 0", 'visible overview reference');
     await read("document.querySelector('.ui5-log-ref').click()");
     check('overview Classic success is visible and preserves draft', await read("document.querySelector('.ui5-logs-recent-error [role=status]')?.textContent.includes('已引用') && document.querySelector('#input').value.startsWith('Existing draft')"));
     await read("document.querySelector('.ui5-logs-recent-error').scrollIntoView({ block: 'center' })");
     await shot('04-log-success');
     win.focus(); await read("document.querySelector('.ui5-log-ref').focus()");
+    await until("document.activeElement === document.querySelector('.ui5-log-ref')", 'focused overview reference');
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
     win.webContents.sendInputEvent({ type: 'char', keyCode: '\r' });
     win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
@@ -169,9 +177,9 @@ if (!process.versions.electron) {
     await shot('05-log-failure');
     await read(`fx.S.bridgeState = 'ready'; fx.views.showRuntimeConversation(); fx.api.setGitConversationScope('A');
       fx.runtimeStore.seed({ backendInstance: 'fixture', items: [{ conversationId: 'A', owner: { backendInstance: 'fixture', conversationId: 'A', runtimeId: 'ra', runtimeGeneration: '1', sessionId: 'sa' }, lifecycle: 'ready' }] });
-      document.querySelector('#runtimeView').innerHTML = '<section class="runtime-conversation" data-conversation-id="A"><textarea aria-label="给当前会话的任务">Runtime draft</textarea></section>';
+      document.querySelector('#runtimeView').innerHTML = '<section class="runtime-conversation" data-conversation-id="A"><div class="rtc-composer ds-composer-field"><textarea aria-label="给当前会话的任务">Runtime draft</textarea></div></section>';
       document.querySelector('.ui5-log-ref').click()`);
-    check('overview Runtime success fills only its owned composer', await read("document.querySelector('.ui5-logs-recent-error [role=status]')?.textContent.includes('已引用') && document.querySelector('#runtimeView textarea').value.startsWith('Runtime draft')"));
+    check('overview Runtime success fills only its owned composer', await read("document.querySelector('.ui5-logs-recent-error [role=status]')?.textContent.includes('已引用') && document.querySelector('#runtimeView textarea').value.startsWith('Runtime draft\\n\\n日志引用')"));
     await read("document.querySelector('.runtime-conversation').dataset.conversationId = 'B'; document.querySelector('.ui5-log-ref').click()");
     check('overview mismatched Runtime identity reports failure without filling B', await read("document.querySelector('.ui5-logs-recent-error [role=status]')?.textContent.includes('身份不一致') && document.querySelector('#runtimeView textarea').value.split('日志引用').length === 2"));
     check('reference contains only safe fields and never sends or executes', await read("!document.querySelector('#runtimeView textarea').value.includes('secret-canary') && !fx.calls.some(c => /prompt|steer|follow.up|command|execute/.test(c.u))"));

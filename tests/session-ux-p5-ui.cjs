@@ -19,6 +19,7 @@ async function main() {
   const M = await import('../public/messages.js');
   const T = await import('../public/tools.js');
   const { S } = await import('../public/state.js');
+  const { setUiLanguage } = await import('../public/ui-language.js');
   const { observeClassicExecution } = await import('../public/execution-timeline-state.js');
   const { classicNativeThreadChildren, refreshClassicExecutionView, scheduleClassicExecutionView } =
     await import('../public/classic-execution-view.js');
@@ -120,6 +121,24 @@ async function main() {
         .map(selector => pop.querySelectorAll(selector).length), [1, 1, 1],
       'three model calls still render one fixed-shape turn summary');
       document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    check('language changes update a settled Classic fold without replacing its tool, task or reply', () => {
+      const head = live.querySelector('.execution-activity-group > .execution-head');
+      const answer = live.querySelector('strong');
+      const expanded = head.getAttribute('aria-expanded');
+      assert.ok(setUiLanguage('en'));
+      assert.match(head.querySelector('.execution-head-title').textContent, /^Worked/);
+      assert.match(head.querySelector('.execution-activity-summary').textContent, /1 read/);
+      assert.equal(tool.querySelector('.tl-label').textContent, 'Read file');
+      assert.equal(tool.querySelector('.tl-status').textContent, 'Succeeded');
+      assert.equal(tool.querySelector('.tl-sec').textContent, 'Output');
+      assert.equal(head.getAttribute('aria-expanded'), expanded);
+      assert.strictEqual(original.closest('[data-execution-turn]'), live);
+      assert.strictEqual(live.querySelector('strong'), answer);
+      assert.ok(live.contains(tool));
+      assert.ok(setUiLanguage('zh-CN'));
+      assert.match(head.querySelector('.execution-activity-summary').textContent, /读取/);
+      assert.equal(tool.querySelector('.tl-label').textContent, '读取文件');
     });
     check('preserves native nested reading anchors', () => {
       const scroller = S.thread.parentElement;

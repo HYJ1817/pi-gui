@@ -321,7 +321,6 @@
   transform: rotate(45deg);
 }
 .conversation-work-head[aria-expanded="true"]::before { transform: rotate(135deg); }
-.conversation-work-title { font-weight: var(--font-weight-medium); }
 .conversation-work-count, .conversation-work-state {
   color: var(--ds-text-secondary);
   font-size: var(--text-xs);
@@ -411,7 +410,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.execution-activity-group > .execution-head > .execution-head-title { font-weight: var(--font-weight-medium); }
 .execution-activity-status, .execution-activity-count, .execution-time {
   flex: 0 0 auto;
   color: var(--ds-text-secondary);
@@ -483,8 +481,7 @@
 .execution-tool-native > .tl-item > .tl-body > .tl-head { display: none; }
 .execution-tool-native .tl-more { background: var(--ds-surface-input); }
 @media (max-width: 700px) {
-  .execution-activity-group > .execution-head { flex-wrap: wrap; }
-  .execution-activity-group > .execution-head > .execution-head-title { flex: 1 1 auto; }
+  .execution-activity-group > .execution-head { flex-wrap: nowrap; }
 }
 
 /* ---------- T3 Code 对照：扁平工作行 ----------
@@ -494,6 +491,11 @@
  * 权限边界仍由原有实现持有。 */
 .conversation-work-log { margin-block: 0 var(--ui-space-2); }
 .conversation-work-head::before { content: none; }
+/* Leave the answer in the foreground. A small secondary contribution keeps
+ * muted text readable on both the light canvas and the dark surface. */
+:is(.conversation-work-log, .execution-activity-group) {
+  --work-ink: color-mix(in oklab, var(--ds-text-muted) 88%, var(--ds-text-secondary));
+}
 .conversation-work-head,
 .execution-activity-group > .execution-head {
   display: flex;
@@ -505,7 +507,7 @@
   padding: 0 2px;
   border: 0;
   border-radius: 4px;
-  color: var(--ds-text-secondary);
+  color: var(--work-ink);
   background: transparent;
   font: inherit;
   font-size: var(--text-md);
@@ -530,14 +532,15 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--ds-text-secondary);
+  color: inherit;
 }
 .conversation-work-icon svg,
 .execution-work-icon svg,
 .execution-activity-icon svg { inline-size: 16px; block-size: 16px; }
 .conversation-work-title,
 .execution-activity-group > .execution-head > .execution-head-title {
-  flex: 1 1 auto;
+  flex: 0 0 auto;
+  max-inline-size: 65%;
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -551,10 +554,23 @@
   max-inline-size: 58%;
 }
 :is(.conversation-work-head, .execution-activity-group > .execution-head) > .execution-current-step:not([hidden]) {
-  flex: 1 1 0;
+  flex: 0 1 auto;
 }
-.conversation-work-summary,
-.execution-activity-summary,
+/* Keep the complete summary in the accessible name. The live preview owns
+ * this space while a real step is running. */
+:is(.conversation-work-head, .execution-activity-group > .execution-head) > :is(.conversation-work-summary, .execution-activity-summary) {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: inherit;
+  font-size: var(--text-sm);
+}
+:is(.conversation-work-summary, .execution-activity-summary)::before { content: "· "; }
+:is(.conversation-work-head, .execution-activity-group > .execution-head):has(> .execution-current-step:not([hidden]))
+  > :is(.conversation-work-summary, .execution-activity-summary),
+:is(.conversation-work-summary, .execution-activity-summary):empty { display: none; }
 .conversation-work-count,
 .conversation-work-state,
 .execution-activity-group > .execution-head > .execution-activity-status,
@@ -587,8 +603,8 @@
   block-size: 16px;
   margin: 0;
   border: 0;
-  color: var(--ds-text-secondary);
-  opacity: .7;
+  color: inherit;
+  opacity: .8;
   transform: none;
   transition: transform .12s;
 }
@@ -630,7 +646,7 @@
   padding: 0 2px;
   border: 0;
   border-radius: 4px;
-  color: var(--ds-text-secondary);
+  color: var(--work-ink);
   background: transparent;
   font: inherit;
   font-size: var(--text-md);
@@ -650,7 +666,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--ds-text-secondary);
+  color: inherit;
   font-weight: 400;
 }
 .execution-activity-item > .execution-head > .execution-activity-facts {
@@ -659,9 +675,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--ds-text-secondary);
+  color: inherit;
   font-size: inherit;
-  opacity: .92;
 }
 .execution-activity-item > .execution-head > .execution-activity-status {
   position: absolute;

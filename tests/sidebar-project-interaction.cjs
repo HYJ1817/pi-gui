@@ -401,6 +401,27 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     await tick(100);
     assert.doesNotMatch(boxOf(D).textContent, /读取会话失败/);
     assert.match(boxOf(D).textContent, /D 的会话/);
+
+    // Retiring a newly saved background conversation invalidates its project
+    // scan. A later row repaint must not resurrect yesterday's list on failure.
+    const rows = paths => w.document.dispatchEvent(new w.CustomEvent('pi-gui:session-rows',
+      { detail: { refreshProjects: paths } }));
+    failPreviewOnce = true;
+    rows([D]);
+    await tick(80);
+    rows([]);
+    assert.match(boxOf(D).textContent, /读取会话失败/);
+    click(boxOf(D).querySelector('.pj-sess-retry'));
+    await tick(80);
+    assert.match(boxOf(D).textContent, /D 的会话/);
+    click(selectOf(D));
+    fixtureSessions[D].push(session('d2', '已关闭的后台会话'));
+    rows([D]);
+    assert.equal(boxOf(D).hidden, true);
+    click(selectOf(D));
+    await tick(80);
+    assert.match(boxOf(D).textContent, /已关闭的后台会话/);
+    assert.doesNotMatch(boxOf(B).textContent, /已关闭的后台会话/);
   });
 
   await check('加号不触发折叠；当前项目的加号打开独立 Runtime 会话（open-session，不走 Classic new_session）', async () => {

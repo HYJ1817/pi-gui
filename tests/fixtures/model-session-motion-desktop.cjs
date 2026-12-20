@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('node:fs'), path = require('node:path');
 const { app, BrowserWindow } = require('electron');
+const clickSessionRow = require('./session-row-click.cjs');
 const world = process.env.MOTION_WORLD, ROOT = process.env.MOTION_ROOT, baseline = process.env.MOTION_BASELINE === '1', closeout = process.env.MOTION_CLOSEOUT === '1';
 if (!world || !path.basename(world).startsWith('pi-model-motion-')) throw Error('invalid_world');
 const out = path.join(world, 'evidence');
@@ -46,11 +47,35 @@ async function newChat() {
 }
 async function type(text) { await click('#runtimeView .rtc-composer textarea'); await key('A', ['control']); await win.webContents.debugger.sendCommand('Input.insertText', { text }); }
 async function send(text) { await type(text); await click('#runtimeView .rtc-send:enabled'); }
-async function focus(id) { await click('.pj-sess[data-conversation-id=' + JSON.stringify(id) + '] .pj-sess-primary'); await until(async () => await selected() === id, 'focused'); }
+async function focus(id) {
+  const selector = '.pj-sess[data-conversation-id=' + JSON.stringify(id) + '] .pj-sess-primary';
+  const misses = await clickSessionRow({ read, until, win }, selector);
+  if (misses) report.unstableRowSamples = (report.unstableRowSamples || 0) + misses;
+  await until(async () => await selected() === id, 'focused');
+}
 async function settled(id) { await until(async () => { const item = (await api()).items.find(item => item.conversationId === id); return item?.owner?.sessionId && item.activity === 'idle'; }, 'settled', 90000); }
 async function shot(name, width = 1320, height = 820, theme = 'dark') {
   win.setContentSize(width, height); await read(`import('/theme.js').then(module=>module.setThemePreference(${JSON.stringify(theme)}))`); await sleep(220);
   fs.writeFileSync(path.join(out, name + '.png'), (await win.webContents.capturePage()).toPNG()); report.shots.push(name + '.png'); save();
+}
+// Executed in the renderer. Composite computed CSS fills over the theme canvas,
+// including a translucent composer. This measures the text tokens, not blur or antialiasing.
+function textContrast(node) {
+  const pixel = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const fill = color => { pixel.fillStyle = color; pixel.fillRect(0, 0, 1, 1); };
+  const luminance = () => {
+    const [r, g, b] = [...pixel.getImageData(0, 0, 1, 1).data].slice(0, 3)
+      .map(c => c / 255).map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4);
+    return .2126 * r + .7152 * g + .0722 * b;
+  };
+  fill(getComputedStyle(node).getPropertyValue('--ds-bg-primary').trim());
+  const layers = [];
+  for (let p = node; p; p = p.parentElement) layers.push(getComputedStyle(p).backgroundColor);
+  layers.reverse().forEach(fill);
+  const bg = luminance();
+  fill(getComputedStyle(node).color);
+  const ink = luminance();
+  return (Math.max(bg, ink) + .05) / (Math.min(bg, ink) + .05);
 }
 async function snapshot() {
   const value = await read(`(()=>{const output=document.querySelector('#runtimeView .rtc-output');return {time:Date.now(),active:[...document.querySelectorAll('.thinking-float-text[data-tf-active="true"]')].filter(node=>node.getClientRects().length&&!node.closest('[data-tf-paused="true"]')).map(node=>({text:node.textContent,activityAnchor:node.closest('[data-anchor-id]')?.dataset.anchorId,top:node.getBoundingClientRect().top,height:node.getBoundingClientRect().height,animations:node.getAnimations({subtree:true}).filter(animation=>animation.playState==='running').length})),orbit:[...document.querySelectorAll('.pj-sess .session-orbit')].map(node=>({conversationId:node.closest('.pj-sess').dataset.conversationId,playing:node.dataset.playing,animations:node.getAnimations({subtree:true}).filter(animation=>animation.playState==='running').length})),scroll:output?.scrollTop,scrollHeight:output?.scrollHeight,tail:!!document.querySelector('#runtimeView .thinking-float:not([hidden])'),focus:document.activeElement?.tagName};})()`);
@@ -86,26 +111,34 @@ async function level(value) {
   await openPicker(); await click('#composerPopover .model-thinking-tick[data-level=' + JSON.stringify(value) + ']:enabled');
   await until(() => read(`document.querySelector('#composerPopover .model-thinking-tick[data-level=${JSON.stringify(value)}]')?.getAttribute('aria-checked')==='true'&&!!document.querySelector('#composerPopover .model-thinking-range:enabled')`), 'thinking-level-' + value);
 }
-async function interceptRead(command, mode, perform) {
+function interceptRead(command, mode, perform) {
+  return interceptRuntime(body => body.action === 'read' && body.command?.type === command, mode, perform);
+}
+async function interceptRuntime(matches, mode, perform) {
   let intercepted = false, resolveSeen, resolveRelease;
   const seen = new Promise(resolve => { resolveSeen = resolve; }), released = new Promise(resolve => { resolveRelease = resolve; });
   const pending = new Set();
   const handler = (_event, method, data) => {
     if (method !== 'Fetch.requestPaused') return;
     let body; try { body = JSON.parse(data.request.postData || '{}'); } catch { body = {}; }
-    const match = !intercepted && body.action === 'read' && body.command?.type === command;
+    const match = !intercepted && matches(body);
     if (!match) { void win.webContents.debugger.sendCommand('Fetch.continueRequest', { requestId: data.requestId }).catch(() => {}); return; }
     intercepted = true; pending.add(data.requestId); resolveSeen();
     void (async () => {
-      if (mode === 'fail') await win.webContents.debugger.sendCommand('Fetch.fulfillRequest', { requestId: data.requestId, responseCode: 503,
-        responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: Buffer.from(JSON.stringify({ ok: false, error: 'isolated_read_failure' })).toString('base64') });
-      else { await released; await win.webContents.debugger.sendCommand('Fetch.continueRequest', { requestId: data.requestId }); }
+      if (mode === 'fail' || mode === 'guard') {
+        const failure = mode === 'guard'
+          ? { ok: false, code: 'tool_guard_unavailable', error: '会话操作未完成，请刷新状态后重试。' }
+          : { ok: false, error: 'isolated_read_failure' };
+        await win.webContents.debugger.sendCommand('Fetch.fulfillRequest', { requestId: data.requestId,
+          responseCode: mode === 'guard' ? 409 : 503, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
+          body: Buffer.from(JSON.stringify(failure)).toString('base64') });
+      } else { await released; await win.webContents.debugger.sendCommand('Fetch.continueRequest', { requestId: data.requestId }); }
       pending.delete(data.requestId);
     })().catch(() => {});
   };
   win.webContents.debugger.on('message', handler);
   await win.webContents.debugger.sendCommand('Fetch.enable', { patterns: [{ urlPattern: '*/api/runtime-sessions', requestStage: 'Request' }] });
-  try { await perform({ seen, release: resolveRelease }); check(intercepted, 'loopback read transport interception ' + mode); }
+  try { await perform({ seen, release: resolveRelease }); check(intercepted, 'loopback runtime transport interception ' + mode); }
   finally {
     resolveRelease(); for (const requestId of pending) await win.webContents.debugger.sendCommand('Fetch.continueRequest', { requestId }).catch(() => {});
     win.webContents.debugger.removeListener('message', handler); await win.webContents.debugger.sendCommand('Fetch.disable');
@@ -114,7 +147,12 @@ async function interceptRead(command, mode, perform) {
 async function choose(modelId) {
   if (!await visible('#composerPopover .ui3-model-item')) { await until(() => visible('#runtimeView .rtc-model-trigger:enabled'), 'model-trigger-enabled'); await click('#runtimeView .rtc-model-trigger:enabled'); }
   report.picker = await read(`({hidden:document.getElementById('composerPopover')?.hidden,html:document.getElementById('composerPopover')?.innerText,button:document.querySelector('#runtimeView .rtc-model-trigger')?.outerHTML})`); save();
-  if (!await visible('#composerPopover .ui3-model-item[data-model-id=' + JSON.stringify(modelId) + ']')) await click('#composerPopover .model-rail-item[data-provider="motion-local"]');
+  if (!await visible('#composerPopover .ui3-model-item[data-model-id=' + JSON.stringify(modelId) + ']')) {
+    const provider = '#composerPopover .model-rail-item[data-provider="motion-local"]';
+    await until(() => read(`(()=>{const e=document.querySelector(${JSON.stringify(provider)}),r=e?.getBoundingClientRect();
+      return r?.height>0 && !e.closest('[inert]') && e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()`), 'provider-ready');
+    await click(provider);
+  }
   await until(() => visible('#composerPopover .ui3-model-item[data-model-id=' + JSON.stringify(modelId) + ']'), 'model-row');
   await click('#composerPopover .ui3-model-item[data-model-id=' + JSON.stringify(modelId) + ']');
   await until(() => read(`(()=>{const button=document.querySelector('#runtimeView .rtc-model-trigger');return button&&!button.disabled&&button.getAttribute('aria-busy')!=='true'})()`), 'model-confirmation');
@@ -335,6 +373,20 @@ async function run() {
       return;
     }
     if (closeout) { await runCloseout(); return; }
+    if (process.env.MOTION_CONTEXT === '1') {
+      stage = phase = 'compaction';
+      await require('./conversation-compaction.cjs')({ textContrast, win, report, save, check, shot, until, click, key,
+        read, visible, newChat, type, send, api, facts, inputValue, selected, settled, outputHas, sleep, focus });
+      report.completed = true;
+      return;
+    }
+    if (process.env.MOTION_CONVERSATION === '1') {
+      stage = phase = 'conversation';
+      await require('./conversation-comparison.cjs')({ textContrast, win, world, report, save, check, shot, until, click, key,
+        read, visible, newChat, type, send, api, facts, inputValue, selected, settled, outputHas, sleep, journal, interceptRuntime });
+      report.completed = true;
+      return;
+    }
     stage = phase = 'cold-draft'; const started = Date.now(), first = await newChat();
     const shown = await until(async () => /Motion/.test(await modelText()), 'default-model', baseline ? 2500 : 45000).then(() => true, () => false);
     report.timings.firstModelMs = shown ? Date.now() - started : null; report.timings.firstModelObservationMs = Date.now() - started;
@@ -395,6 +447,15 @@ async function run() {
     }
     check((await snapshot()).active.length === 0, 'completed steps return to static text');
     await shot('steps-completed-light', 1320, 820, 'light');
+    const groupHead = '#runtimeView .execution-turn:last-of-type .execution-activity-group > .execution-head';
+    const actionGroup = await read(`(()=>{const heads=[...document.querySelectorAll('#runtimeView .execution-activity-group > .execution-head')];const head=heads.at(-1);if(!head)return null;const summary=head.querySelector('.execution-activity-summary'),arrow=head.querySelector('.execution-chevron');const box=n=>n.getBoundingClientRect();return {label:summary.textContent,width:box(summary).width,gap:box(arrow).left-box(summary).right,open:head.getAttribute('aria-expanded')}})()`);
+    check(actionGroup?.width > 10 && actionGroup.gap >= 0 && actionGroup.gap < 16 && /读取|命令/.test(actionGroup.label), 'collapsed group shows adjacent action summary and chevron', actionGroup);
+    await shot('steps-narrow-dark', 700, 600);
+    check(await read(`(()=>{const o=document.querySelector('#runtimeView .rtc-output');return o.scrollWidth<=o.clientWidth+1})()`), 'narrow group does not overflow');
+    await click(groupHead);
+    await until(() => read(`document.querySelector('${groupHead}').getAttribute('aria-expanded')==='true'`), 'expanded actions');
+    await shot('steps-expanded-light', 1320, 820, 'light');
+    await click(groupHead);
     stage = phase = 'parallel-tools';
     await record('parallel-tools', async () => { await send('MOTION_PARALLEL'); await until(() => outputHas('MOTION_DONE PARALLEL'), 'parallel-done'); await settled(first); await sleep(700); });
     const parallel = journal().filter(item => item.event === 'start' && item.id.includes('PARALLEL'));
@@ -406,24 +467,107 @@ async function run() {
       await send('MOTION_APPROVAL'); await until(() => visible('#runtimeView .rtc-approval button.primary'), 'approval'); await sleep(600);
       const pending = await snapshot(); check(pending.active.length === 0 && pending.orbit.every(item => item.playing !== 'true'), 'real approval pauses step text and orbit');
       check(!fs.existsSync(path.join(world, 'project/approval.txt')), 'real approval blocks temporary write');
-      await shot('approval-light', 1320, 820, 'light'); await click('#runtimeView .rtc-approval button.primary'); await until(() => outputHas('MOTION_DONE APPROVAL'), 'approval-done'); await settled(first); await sleep(500);
+      await shot('approval-light', 1320, 820, 'light');
     });
+    const approvalLayout = () => read(`(()=>{
+      const o=document.querySelector('#runtimeView .rtc-output'),rect=o.getBoundingClientRect();
+      const a=document.querySelector('#runtimeView .rtc-approvals').getBoundingClientRect();
+      const b=document.querySelector('#runtimeView .scroll-bottom'),r=b.getBoundingClientRect();
+      return {gap:o.scrollHeight-o.clientHeight-o.scrollTop,top:o.scrollTop,
+        button:b.classList.contains('is-visible'),clearance:a.top-r.bottom,inside:r.top>=rect.top,
+        x:Math.round(rect.x+rect.width/2),y:Math.round(rect.y+rect.height/2)};
+    })()`);
+    const wide = await approvalLayout();
+    await shot('approval-narrow', 700, 600);
+    const narrow = await approvalLayout();
+    await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',
+      {type:'mouseWheel', x:narrow.x, y:narrow.y, deltaY:-180, deltaX:0});
+    await sleep(320); await shot('approval-reading', 700, 600);
+    const reading = await approvalLayout();
+    win.setContentSize(700, 660); await sleep(320);
+    const taller = await approvalLayout();
+    report.approvalLayouts = { wide, narrow, reading, taller }; save();
+    check(wide.gap <= 8 && narrow.gap <= 8 && !wide.button && !narrow.button,
+      'approval and window resize keep a following transcript pinned', { wide, narrow });
+    check(reading.gap >= 100 && reading.button && reading.inside && reading.clearance >= 6
+      && taller.button && taller.clearance >= 6 && Math.abs(taller.top - reading.top) <= 1,
+    'while reading, the jump button stays above approval and resize preserves position', { reading, taller });
+    await click('#runtimeView .scroll-bottom.is-visible');
+    await until(async () => (await approvalLayout()).gap <= 8, 'jump to approval');
+    win.setContentSize(1320, 820); await sleep(500);
+    await click('#runtimeView .rtc-approval button.primary');
+    await until(() => outputHas('MOTION_DONE APPROVAL'), 'approval-done'); await settled(first); await sleep(500);
     check(fs.existsSync(path.join(world, 'project/approval.txt')) && journal().some(item => item.event === 'approval' && item.confirmed), 'real confirm allows blocked write');
     stage = phase = 'failure-recovery'; await send('MOTION_ERROR');
     await until(async () => (await (await fetch(process.env.MOTION_MODEL_ORIGIN + '/facts')).json()).some(item => item.tag === 'ERROR'), 'real-provider-error-request');
     await settled(first); await until(async () => (await snapshot()).active.length === 0 && !(await snapshot()).orbit.length, 'error-ui-settled');
     check((await snapshot()).active.length === 0 && !(await snapshot()).orbit.length, 'failed response leaves static terminal state');
+    const retry = '#runtimeView .rtc-retry-generation';
+    await until(() => visible(retry), 'retry-action');
+    await shot('failure-retry-dark');
+    const failedRequests = (await facts()).filter(item => item.tag === 'ERROR').length;
+    await fetch(process.env.MOTION_MODEL_ORIGIN + '/resolve-error', { method: 'POST' });
+    await click(retry);
+    await until(() => outputHas('MOTION_DONE ERROR'), 'explicit-retry'); await settled(first);
+    check((await facts()).filter(item => item.tag === 'ERROR').length === failedRequests + 1
+      && await selected() === first && !await visible(retry) && await inputValue() === '',
+      'explicit retry resends the failed prompt once and retires the action');
+    await shot('retry-completed-light', 1320, 820, 'light');
     await send('MOTION_RECOVER'); await until(() => outputHas('MOTION_DONE RECOVER'), 'failure-recovery'); await settled(first);
-    check(true, 'real model failure recovers on next message');
+    check(true, 'a subsequent message succeeds in the same conversation');
     stage = phase = 'long-stream';
     await record('long-stream-scroll', async () => {
       await send('MOTION_LONG'); await until(() => outputHas('Fixture paragraph 12:'), 'long-stream-start');
+      await read("document.querySelector('#runtimeView .rtc-output').focus({preventScroll:true})");
+      const beforeEnd = await snapshot();
+      await key('End'); await key('Down');
+      await until(() => outputHas('Fixture paragraph 16:'), 'stream-after-end');
+      const pinned = await read(`(()=>{const o=document.querySelector('#runtimeView .rtc-output');
+        return {focused:o===document.activeElement,height:o.scrollHeight,gap:o.scrollHeight-o.clientHeight-o.scrollTop}})()`);
+      check(pinned.focused && pinned.height > beforeEnd.scrollHeight && pinned.gap <= 8,
+        'End and ArrowDown at bottom keep following new paragraphs', pinned);
+      const wheel = await read(`(()=>{const o=document.querySelector('#runtimeView .rtc-output'),r=o.getBoundingClientRect();return{x:Math.round(r.x+r.width/2),y:Math.round(r.bottom-140)}})()`);
+      await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {type:'mouseWheel',...wheel,deltaY:-56,deltaX:0});
+      await sleep(200);
+      const released = await snapshot();
+      const gap = await read(`(()=>{const o=document.querySelector('#runtimeView .rtc-output');
+        return o.scrollHeight-o.clientHeight-o.scrollTop})()`);
+      // Measure movement across actual added paragraphs. A slow producer can
+      // pause longer than 390 ms, during which a stable scroll proves nothing.
+      await sleep(390);
+      let still;
+      await until(async () => {
+        still = await snapshot();
+        return still.scrollHeight > released.scrollHeight;
+      }, 'growth after upward wheel', 5000);
+      const drift = Math.max(...report.samples.filter(s => s.time >= released.time)
+        .map(s => Math.abs(s.scroll - released.scroll)));
+      check(gap >= 40 && still.scrollHeight > released.scrollHeight && drift <= 1,
+        'one small upward wheel step releases follow before the next streamed paragraphs',
+        {before:released.scroll,after:still.scroll,growth:still.scrollHeight-released.scrollHeight,gap,drift});
+      await shot('stream-reading-dark');
+      await click('#runtimeView .scroll-bottom.is-visible');
+      await focus(independent); await sleep(960);
+      check(await inputValue()==='SECOND_MODEL_DRAFT' && await selected()===independent, 'jump then switch preserves the other draft');
+      await focus(first);
       await read(`(()=>{const output=document.querySelector('#runtimeView .rtc-output');output.scrollTop=0;output.dispatchEvent(new Event('scroll'));return true})()`); await sleep(350); const before = await snapshot();
       await sleep(1800); const after = await snapshot();
       check(Math.abs(before.scroll - after.scroll) <= 1, 'long streaming reply preserves deliberate scroll position');
       check(await read(`[...document.querySelectorAll('#runtimeView .rtc-markdown')].some(node=>node.textContent.includes('Fixture paragraph 12:'))&&!document.querySelector('#runtimeView .rtc-markdown .thinking-float-text')`), 'streamed answer is normal text');
       await until(() => outputHas('MOTION_DONE LONG'), 'long-stream-done'); await settled(first);
     });
+    stage = phase = 'manual-compact';
+    await click('#runtimeView .scroll-bottom.is-visible'); await sleep(1050);
+    await click('#btnMore');
+    const compactIndex = await read(`[...document.querySelectorAll('#modal .modal-list button')].findIndex(button=>button.textContent.includes('压缩上下文'))+1`);
+    check(compactIndex > 0, 'manual compaction is available on the selected live session');
+    await click('#modal .modal-list button:nth-child(' + compactIndex + ')');
+    await until(() => read(`document.querySelector('#runtimeView .rtc-state').textContent.includes('上下文压缩完成')`), 'manual compaction result', 30000);
+    await shot('manual-compact');
+    await send('MOTION_AFTER_COMPACT'); await until(() => outputHas('MOTION_DONE AFTER_COMPACT'), 'first post-compaction response');
+    await settled(first);
+    check(await visible('#runtimeView .rtc-compaction-boundary'), 'confirmed compaction boundary survives the next accepted message');
+    await shot('compact-boundary-light', 1320, 820, 'light');
     const ids = [];
     stage = phase = 'three-background';
     const chosenModels = ['small', 'plain', 'reasoner'];
@@ -456,6 +600,7 @@ async function run() {
     check((await snapshot()).active.every(item => item.animations === 0), 'reduced motion keeps real thinking text static');
     await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [] });
     stage = phase = 'stop'; await focus(ids[0]); await click('#runtimeView .rtc-stop:enabled'); await settled(ids[0]); check(!(await snapshot()).orbit.some(orbit => orbit.conversationId === ids[0]), 'Stop removes only the stopped orbit');
+    await until(() => read(`document.querySelector('#runtimeView .turn-outcome-label')?.textContent==='已停止'`), 'consistent stop outcome', 8000);
     await fetch(process.env.MOTION_MODEL_ORIGIN + '/release'); await Promise.all(ids.slice(1).map(settled));
     check((await snapshot()).orbit.length === 0, 'completion removes background orbit nodes');
     await shot('background-completed-light', 1320, 820, 'light');

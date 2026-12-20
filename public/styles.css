@@ -2233,6 +2233,8 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   overscroll-behavior:contain;
 }
 .convo-nav::-webkit-scrollbar{display:none}
+/* Retain geometry for layout and keep a focused target until focus leaves. */
+.convo-nav[data-static]:not(:focus-within),.convo-nav:empty{visibility:hidden}
 .session-history-output .msg-body{white-space:pre-wrap;overflow-wrap:anywhere}
 
 .cn-marker{

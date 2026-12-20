@@ -49,6 +49,7 @@ module.exports = async function stability(t) {
   await send('MOTION_QUEUED');
   await until(async () => report.rpc.some(row => row.command === 'steer' && row.conversationId === ids.b), 'steer RPC');
   await empty(); check(true, 'running request queues a follow-up');
+  check(await read(`document.querySelector('#runtimeView .rtc-state').textContent.includes('已排队')`), 'only the owning composer announces a queued instruction');
   await shot('parallel-narrow', 700, 600, 'light'); win.setContentSize(1320, 820);
   await focus(ids.a);
   await fetch(process.env.MOTION_MODEL_ORIGIN + '/releaseA');
@@ -60,8 +61,39 @@ module.exports = async function stability(t) {
   check(retries.map(item => item.model).join(',') === 'small,plain', 'one limited request and one automatic retry');
   check(await inputValue() === '' && !await trayCount(), 'fallback consumes only the submitted input and attachment');
   await shot('fallback-complete');
+  check(!await read(`document.body.innerText.includes('追加指令已排队')`), 'no queue feedback from another session');
+  await click('#runtimeView .rtc-fallback summary');
+  await shot('fallback-detail-light', 700, 600, 'light');
+  win.setContentSize(1320, 820);
   check(!await visible(review) && !await read("document.querySelector('#runtimeView .rtc-notice').textContent.includes('发送未获确认')"),
     'successful retry leaves no false interruption or unconfirmed notice');
+  const toast = '.ui4-feedback-toast:not([data-leaving="true"])';
+  const notices = () => read(`[...document.querySelectorAll('${toast}')]
+    .filter(node => node.getClientRects().length && /备用模型|后台会话/.test(node.innerText))
+    .map(node => node.innerText.replace(/\\s+/g, ''))`);
+  check((await notices()).length === 0, 'a visible fallback result has no duplicate toast');
+  await choose('small'); await closePicker();
+  await send('MOTION_HOLD_FALLBACK');
+  await until(async () => (await facts()).some(item => item.tag === 'HOLD_FALLBACK' && item.model === 'plain'), 'background fallback started');
+  await click('#navGlobalMore'); await click('#navAppearance');
+  await until(() => read("document.querySelector('#runtimeView').hidden && !!document.querySelector('.appearance-body')"), 'settings cover chat');
+  await fetch(process.env.MOTION_MODEL_ORIGIN + '/release-fallback');
+  await settled(ids.a);
+  await until(async () => (await notices()).some(text => text.includes('已由备用模型完成')), 'covered fallback completion', 7000);
+  check(await read("document.querySelector('#runtimeView').hidden")
+    && (await notices()).join('') === '后台会话已由备用模型完成查看',
+    'settings retain focus and show one actionable result without the session title');
+  await shot('fallback-background');
+  await click(toast + ' .ui4-feedback-toast-action:enabled');
+  await until(async () => !await read("document.querySelector('#runtimeView').hidden")
+    && await outputHas('MOTION_DONE HOLD_FALLBACK'), 'return to fallback result');
+  // Navigation is synchronous, but resource focus and clearing attention
+  // require the Registry round trip and a subsequent state frame.
+  await until(async () => (await present(ids.a)).focused && (await notices()).length === 0, 'acknowledged notification', 8000);
+  check(await read(`document.querySelector('#runtimeView .runtime-conversation').dataset.conversationId === ${JSON.stringify(ids.a)}`)
+    && !(await present(ids.a)).attention, 'view opens its owner and clears the notification');
+  check((await facts()).filter(item => item.tag === 'HOLD_FALLBACK').map(item => item.model).join(',') === 'small,plain',
+    'returning to the covered chat does not resend the prompt');
   await send('MOTION_APPROVAL');
   await until(() => visible('#runtimeView .rtc-approval button.primary'), 'real approval');
   check(!fs.existsSync(path.join(world, 'project/approval.txt')), 'write is gated by the live approval');

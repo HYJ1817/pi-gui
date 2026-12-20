@@ -6,20 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
-
-async function listen(server) {
-  // Windows can allocate low ephemeral ports that Chromium refuses to use.
-  const blocked = new Set([1719,1720,1723,2049,3659,4045,5060,5061,6000,6566,6665,6666,6667,6668,6669,6697,10080]);
-  for (let attempt = 0; attempt < 16; attempt++) {
-    await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    if (!blocked.has(server.address().port)) return 'http://127.0.0.1:' + server.address().port;
-    await new Promise(resolve => server.close(resolve));
-  }
-  throw Error('Could not bind a Chromium-safe fixture port');
-}
+const listen = require('./fixtures/chromium-loopback.cjs');
 
 async function driver() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-browser-p1-'));

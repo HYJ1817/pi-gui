@@ -258,6 +258,22 @@ function focusRecord(tab) {
   tab.select.focus();
   tab.select.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
 }
+// A split and its standalone tab share one host. Removing and reinserting it
+// resets native scroll positions, even when the destination hasn't changed.
+function placeSurfaceHost(tab, target) {
+  const host = tab.host;
+  if (host.parentNode === target) return;
+  if (typeof target.moveBefore === 'function' && host.getRootNode() === target.getRootNode()) {
+    if (host.hidden && presentation(tab) === selected && !target.closest('[hidden]')) {
+      // Chromium forgets descendant scroll offsets when moving a display:none
+      // host. Restore its layout once when the selected split borrows it.
+      host.hidden = false;
+      void host.offsetHeight;
+    }
+    target.moveBefore(host, null);
+  } else target.append(host);
+}
+
 function activateRecord(tab, { focus = false, lazy = false } = {}) {
   if (!tab || !tabs.includes(tab)) return null;
   if (backgroundMount) return tab.instance;
@@ -266,7 +282,7 @@ function activateRecord(tab, { focus = false, lazy = false } = {}) {
     // persistent borrowOwners record stays, so closing this child still retires
     // every layout that borrows it.
     tab.borrower = null;
-    pane.root.querySelector('.rp-body').append(tab.host);
+    placeSurfaceHost(tab, pane.root.querySelector('.rp-body'));
   }
   selected = tab;
   if (!lazy && !tab.instance) {
@@ -525,7 +541,7 @@ export function secondarySurfaceInstance(view) { return recordFor(view)?.instanc
 export function borrowSecondarySurface(view, target, owner) {
   const tab = recordFor(view);
   if (!tab?.instance?.isCurrent() || !owner?.isCurrent()) return false;
-  tab.borrower = owner; target.append(tab.host); syncVisibility();
+  tab.borrower = owner; placeSurfaceHost(tab, target); syncVisibility();
   tab.borrowOwners ||= new Set();
   if (!tab.borrowOwners.has(owner)) {
     // The dependency record is persistent: only the dependent layout's disposal
@@ -538,7 +554,7 @@ export function borrowSecondarySurface(view, target, owner) {
       off(); tab.borrowOwners.delete(owner);
       if (tab.borrower !== owner) return;
       tab.borrower = null;
-      if (tab.instance.isCurrent()) { pane.root.querySelector('.rp-body').append(tab.host); syncVisibility(); }
+      if (tab.instance.isCurrent()) { placeSurfaceHost(tab, pane.root.querySelector('.rp-body')); syncVisibility(); }
     });
   }
   return true;

@@ -26,6 +26,7 @@
  *    平时完全不工作。
  */
 import { el, S } from './state.js';
+import { uiText } from './ui-language.js';
 import { beginScrollNavigation, cancelScrollNavigation } from './reading-position.js';
 
 /** 顶部判定带的高度占视口比例。IO 的 rootMargin 百分比必须与这里一致。 */
@@ -52,7 +53,7 @@ export function createConversationNav({ scroller, rail, content, selector = '.ms
   let entries = []; // { id, element, marker, preview, topInContent, top }
   let io = null, ro = null, mo = null, layoutTimer = null, scrollIdleTimer = null;
   let currentIndex = -1, seq = 0, observedRoot = null, observedThread = null;
-  let rafPending = false, listening = null, disposed = false;
+  let rafPending = false, listening = null, wheelRail = null, disposed = false;
   const nativeAliases = new WeakMap();
 
   /** 运行环境有没有 IntersectionObserver。
@@ -81,7 +82,8 @@ export function createConversationNav({ scroller, rail, content, selector = '.ms
     const text = raw.replace(/\s+/g, ' ').trim();
     if (!text) {
       // 只有附件的消息没有文字可展示，给个中性说明而不是空白
-      return msgEl.querySelector('.msg-att-chip, .msg-file') ? '（附件消息）' : '（空消息）';
+      return msgEl.querySelector('.msg-att-chip, .msg-file, .rtc-message-image')
+        ? uiText('（附件消息）', '(Attachment)') : uiText('（空消息）', '(Empty message)');
     }
     return text.length > PREVIEW_MAX ? text.slice(0, PREVIEW_MAX) + '…' : text;
   }
@@ -99,7 +101,7 @@ export function createConversationNav({ scroller, rail, content, selector = '.ms
     b.className = 'cn-marker';
     /* 用 button 而不是带 onclick 的 div：键盘 Enter / Space 天然可用，
      * 也有正确的语义（§24）。aria-label 带上预览，读屏能听懂点了会去哪。 */
-    b.setAttribute('aria-label', '跳转到：' + entry.preview);
+    b.setAttribute('aria-label', uiText('跳转到：', 'Go to: ') + entry.preview);
     b.title = ''; // 不用原生 tooltip，避免和自定义提示重复
 
     const tip = document.createElement('span');
@@ -141,10 +143,11 @@ export function createConversationNav({ scroller, rail, content, selector = '.ms
     if (elements.length === entries.length && elements.every((node, index) => node === entries[index].element)) {
       for (const entry of entries) {
         const preview = previewOf(entry.element);
-        if (preview === entry.preview) continue;
+        if (preview === entry.preview && entry.language === document.documentElement.lang) continue;
+        entry.language = document.documentElement.lang;
         entry.preview = preview;
         entry.marker.firstElementChild.textContent = preview;
-        entry.marker.setAttribute('aria-label', '跳转到：' + preview);
+        entry.marker.setAttribute('aria-label', uiText('跳转到：', 'Go to: ') + preview);
       }
       scheduleLayout();
       return;
@@ -155,10 +158,11 @@ export function createConversationNav({ scroller, rail, content, selector = '.ms
       if (!element.dataset.navId) element.dataset.navId = 'msg-' + ++seq;
       const entry = old.get(element) || { id: element.dataset.navId, element, marker: null, topInContent: 0, top: 0 };
       entry.preview = previewOf(element);
+      entry.language = document.documentElement.lang;
       if (!entry.marker) entry.marker = makeMarker(entry);
       else {
         entry.marker.firstElementChild.textContent = entry.preview;
-        entry.marker.setAttribute('aria-label', '跳转到：' + entry.preview);
+        entry.marker.setAttribute('aria-label', uiText('跳转到：', 'Go to: ') + entry.preview);
         entry.marker.removeAttribute('aria-current');
         entry.marker.classList.remove('on');
       }
@@ -213,7 +217,7 @@ export function createConversationNav({ scroller, rail, content, selector = '.ms
     entries = [];
     currentIndex = -1;
     const nav = ensureNav();
-    if (nav) { nav.replaceChildren(); nav.scrollTop = 0; }
+    if (nav) { nav.replaceChildren(); nav.removeAttribute('data-static'); nav.scrollTop = 0; }
     io?.disconnect();
     clearTimeout(layoutTimer); layoutTimer = null;
   }
@@ -256,6 +260,11 @@ export function createConversationNav({ scroller, rail, content, selector = '.ms
     const nav = ensureNav();
     const navH = nav ? nav.clientHeight : 0;
     if (!navH) return; // 导航列不可见（窄窗口隐藏）—— 内容偏移已经更新过了
+
+    // Keep the anchors available to search even when the entire conversation
+    // fits. A collapsed question is still a useful target: it reveals its work.
+    nav.toggleAttribute('data-static', scrollHeight <= stream.clientHeight + 1
+      && !entries.some(e => e.element.closest('[hidden]')));
 
     const n = entries.length;
     const h = 12;
@@ -452,11 +461,34 @@ export function createConversationNav({ scroller, rail, content, selector = '.ms
 
   /* ---------- 一次性装配 ---------- */
 
+  // The rail is a sibling, outside the transcript's reconciled children.
+  // A scrollable rail keeps its own native wheel and keyboard navigation.
+  // Otherwise pass the gesture to the same reading, jump and follow listeners
+  // as a wheel over the transcript. Untrusted wheel events do not scroll by
+  // default, so apply the displacement once, only to this transcript.
+  function onRailWheel(event) {
+    if (!listening || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
+        || !event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)
+        || wheelRail.scrollHeight > wheelRail.clientHeight + 1 || listening.scrollHeight <= listening.clientHeight) return;
+    const unit = event.deltaMode === 2 ? listening.clientHeight
+      : event.deltaMode === 1 ? parseFloat(getComputedStyle(listening).lineHeight) || 16 : 1;
+    const deltaY = event.deltaY * unit;
+    event.preventDefault();
+    listening.dispatchEvent(new window.WheelEvent('wheel', { deltaY }));
+    listening.scrollTop += deltaY;
+  }
+
   function initConversationNav() {
     const stream = scroller?.();
     if (!stream || disposed || stream === listening) return;
     listening?.removeEventListener('scroll', onScroll);
+    listening?.removeEventListener('load', scheduleLayout, true);
+    wheelRail?.removeEventListener('wheel', onRailWheel);
     listening = stream;
+    wheelRail = ensureNav();
+    wheelRail?.addEventListener('wheel', onRailWheel, { passive: false });
+    stream.addEventListener('load', scheduleLayout, true);
+    document.addEventListener('pi-gui:language-change', rebuildConversationNav);
     stream.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('resize', scheduleLayout, { passive: true });
     ensureResizeObserver();
@@ -474,7 +506,10 @@ export function createConversationNav({ scroller, rail, content, selector = '.ms
     mo?.disconnect(); ro?.disconnect();
     listening?.removeEventListener('scroll', onScroll);
     window.removeEventListener('resize', scheduleLayout);
-    listening = null;
+    listening?.removeEventListener('load', scheduleLayout, true);
+    document.removeEventListener('pi-gui:language-change', rebuildConversationNav);
+    wheelRail?.removeEventListener('wheel', onRailWheel);
+    wheelRail = listening = null;
   }
 
   /* 滚动路径。

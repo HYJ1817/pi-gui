@@ -576,6 +576,23 @@ const NEWAPI_KEY = 'sk-newapi-secret-key-88888';
   check('缺失成本显示 —', $('uCost').textContent === '—');
   check('缺失上下文显示 —', $('uPct').textContent === '—');
 
+  const { setUiLanguage } = await import('../public/ui-language.js');
+  const originalCustomEvent = global.CustomEvent;
+  global.CustomEvent = dom.window.CustomEvent;
+  try {
+    setUiLanguage('en');
+    check('切换为英文保留未知上下文', $('uNote').textContent === 'Context —' && $('uPct').textContent === '—');
+    usage.setRuntimeUsageScope({ sessionId: 'missing' });
+    await tick();
+    check('英文保留统计读取失败提示', $('uNote').textContent === 'Could not read context usage');
+    setUiLanguage('zh-CN');
+    check('切回中文保留统计读取失败提示', $('uNote').textContent === '上下文统计读取失败');
+  } finally {
+    setUiLanguage('zh-CN');
+    usage.setRuntimeUsageScope(undefined);
+    global.CustomEvent = originalCustomEvent;
+  }
+
   // 11.2 workspace reset：JS + DOM 同时归零
   usage.applyStats({ sessionId: 's1', tokens: { input: 100, output: 20, cacheRead: 5 }, cost: 1.5, contextUsage: { tokens: 900, contextWindow: 1000, percent: 90 } });
   S.remoteQuota = { providerId: 'openrouter', status: 'ok', balance: { amount: 20, currency: 'USD' }, balances: null, windows: null, rateLimit: null, resetAt: null, source: 'x', updatedAt: null, message: null };

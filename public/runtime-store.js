@@ -167,6 +167,26 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     return Number.isSafeInteger(r?.branchEpoch) ? r.branchEpoch : 0;
   }
 
+  // Pi may drop generation ownership after steer. An anonymous Stop then
+  // needs the preceding bridge handshake on this exact attempt, not just a
+  // matching conversation or a stale 'stopping' snapshot.
+  const pendingStops = new WeakSet();
+
+  function observeStop(r, event, gap) {
+    const attempt = r.activeTurnInput && r.turnStates.get(r.activeTurnInput);
+    if (!attempt || attempt.settled || attempt.branchEpoch !== r.branchEpoch || gap) return false;
+    if (event.type === 'stop_state' && event.state === 'stopping' && event.pending === true) {
+      pendingStops.add(attempt);
+      return false;
+    }
+    const terminal = event.type === 'execution_stop'
+      || event.type === 'stop_state' && event.state === 'stopped' && event.pending === false
+      || event.type === 'agent_settled' && event.aborted === true;
+    if (!terminal) return false;
+    const request = r.activePromptId || r.generationInputId;
+    return event.generationRequestId ? event.generationRequestId === request : pendingStops.has(attempt);
+  }
+
   function beginTurnAttempt(r, block, branchEpoch) {
     if (!r || !block || block.kind !== 'user') return;
     r.activeTurnInput = block;
@@ -183,7 +203,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     return null;
   }
 
-  function settleActiveTurn(r, branchEpoch) {
+  function settleActiveTurn(r, branchEpoch, stopped) {
     if (!r) return;
     let target = r.activeTurnInput;
     if (target && !r.timeline.includes(target)) target = null;
@@ -198,6 +218,8 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
         attemptId: existing ? existing.attemptId : ++r.turnAttemptSeq,
         branchEpoch,
         settled: true,
+        ...(stopped && target === r.activeTurnInput && existing?.branchEpoch === branchEpoch && !existing.settled
+          ? { stopped: true } : {}),
         ...(existing?.branchEpoch === branchEpoch && existing.failure ? { failure: existing.failure } : {}),
       });
     }
@@ -606,6 +628,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
   }
 
   function clearTransientActivity(record) {
+    if (record.activeTurnInput) pendingStops.delete(record.turnStates.get(record.activeTurnInput));
     record.waitingForOutput = false;
     record.thinkingActive = false;
     record.retry = null;
@@ -630,6 +653,10 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     return { code: event.success === true ? 'completed' : 'unknown' };
   }
 
+  // Annotate the next observed input only. Neither the summary nor a synthetic
+  // message belongs in Pi history, replay indices or execution witnesses.
+  const pendingBoundaries = new WeakMap();
+  const compactedInputs = new WeakSet();
   function observeCompaction(record, event) {
     const response = event.type === 'response' && event.command === 'compact';
     const covered = record.item.eventSequence >= record.cursor;
@@ -649,6 +676,10 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       if (!record.compactionId) clearCompaction(record);
       if ((response || event.reason === 'manual') && (!record.compactionResult || record.compactionResult.code === 'unknown')) {
         record.compactionResult = compactionResult(event);
+        if (record.compactionResult.code === 'completed' && (active ? incoming === active : !incoming) && !record.activeTurnInput) {
+          pendingBoundaries.set(record, { runtime: record.owner?.runtimeId, generation: record.owner?.runtimeGeneration,
+            branch: record.branchEpoch, after: record.timeline.at(-1) });
+        }
       }
     } else if (!record.compactionId && ['agent_start', 'execution_branch', 'stop_state'].includes(event.type)) {
       clearCompaction(record);
@@ -691,7 +722,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       retryInput: retryable ? input : null };
   }
 
-  function finishRun(r, confirmed = false) {
+  function finishRun(r, confirmed = false, stopped = false) {
     const active = (confirmed && r.settledAt === null) || !r.settled || r.activeTurnInput || r.executionLive.input
       || r.timeline.some(block => block.state === 'streaming')
       || r.tools.some(tool => tool.state === 'running' || tool.state === 'waiting');
@@ -700,7 +731,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     clearTransientActivity(r);
     interruptOpenBlocks(r);
     if (active) {
-      settleActiveTurn(r, r.branchEpoch);
+      settleActiveTurn(r, r.branchEpoch, stopped);
       r.settledAt = Date.now();
     }
     r.settled = true;
@@ -789,6 +820,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       const identityPrior = priorRecord && (previousOwners?.has(item.conversationId) || detached)
         ? { ...priorRecord, owner: previousOwners?.get(item.conversationId) || priorRecord.owner } : priorRecord;
       const sameIdentity = priorRecord && isSameIdentity(identityPrior, item);
+      if (priorRecord && (backendChanged || !sameIdentity || !sameRuntime)) pendingBoundaries.delete(priorRecord);
       if (!ownerUnchanged && !sameRuntime) {
         /* 后端换代时同一稳定会话仍可能出现在权威快照中。保留旧时间线、
          * 草稿和审批外的视图状态，替换 owner 后从 cursor=0 重新取权威历史，
@@ -926,6 +958,8 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     if (gap) r.truncated = true;
     if (branchEpoch !== r.branchEpoch || frame.event.type === 'execution_branch'
       || frame.event.type === 'bridge_status' && frame.event.state !== 'ready') clearCompaction(r);
+    if (gap || branchEpoch !== r.branchEpoch || frame.event.type === 'execution_branch'
+      || frame.event.type === 'bridge_status' && frame.event.state !== 'ready') pendingBoundaries.delete(r);
     if (gap || branchEpoch !== r.branchEpoch) {
       clearTransientActivity(r);
       clearOperationResults(r);
@@ -946,6 +980,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     }
     if (e.type === 'execution_submission' && e.command === 'prompt') r.activePromptId = e.id;
     if (e.type === 'agent_start' && e.generationRequestId) r.activePromptId = e.generationRequestId;
+    const cancelled = observeStop(r, e, gap);
     if (e.type === 'execution_branch' || e.type === 'execution_stop'
       || e.type === 'agent_settled' && (!e.generationRequestId || r.activePromptId === e.generationRequestId)
       || e.type === 'response' && e.command === 'prompt' && e.id === r.activePromptId
@@ -1046,12 +1081,17 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
         beginTurnAttempt(r, fallbackInput, r.branchEpoch);
       } else if (bounded.text || hasImages) {
         resetAssistant(r);
+        const boundary = pendingBoundaries.get(r);
+        pendingBoundaries.delete(r);
+        const atBoundary = boundary && boundary.runtime === r.owner.runtimeId && boundary.generation === r.owner.runtimeGeneration
+          && boundary.branch === r.branchEpoch && boundary.after === r.timeline.at(-1);
         const input = appendBlock(r, { kind: 'user', text: bounded.text, truncated: bounded.truncated,
           userIndex: r.userIndexSeq++, ...(hasImages ? { hasImages } : {}), ...(imageRefs.length ? { imageRefs } : {}) });
         if (!r.settled && (r.runReceivedInput || r.activeTurnInput)) {
           subsequentRunInputs.add(input);
           r.runReceivedInput = true;
         } else {
+          if (atBoundary) compactedInputs.add(input);
           beginTurnAttempt(r, input, r.branchEpoch);
           if (typeof e.generationRequestId === 'string') r.generationInputId = e.generationRequestId;
         }
@@ -1189,7 +1229,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       r.thinkingActive = false;
     }
     if (ended) {
-      finishRun(r, e.type !== 'bridge_status');
+      finishRun(r, e.type !== 'bridge_status', cancelled);
       if (e.type === 'agent_settled' || e.type === 'execution_stop') r.pendingEdit = null;
     } else if (e.type === 'bridge_status' && e.state !== 'ready') {
       clearApprovalTimers(r);
@@ -1333,6 +1373,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     }
     const knownTools = new Set(tools.map(tool => String(tool.id)));
     r.tools = [...tools, ...r.tools.filter(tool => !knownTools.has(String(tool.id)))].slice(-100);
+    pendingBoundaries.delete(r);
     r.turnStates = new WeakMap();
     r.activeTurnInput = null;
     r.runReceivedInput = false;
@@ -1428,6 +1469,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     backendEpoch: () => backendEpoch,
     canRecoverExecutionHistory, recoverExecutionHistory, recoverLegacyExecutionHistory,
     isSupplementalRunInput: block => subsequentRunInputs.has(block),
+    followsManualCompaction: block => compactedInputs.has(block),
     turnSettlement(record, block) {
       if (!record || !block || !record.turnStates) return null;
       return record.turnStates.get(block) || null;

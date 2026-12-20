@@ -6,7 +6,7 @@
  */
 import { el, S } from './state.js';
 import { gitConversationScope } from './api.js';
-import { workspaceView } from './ui/workspace-surface.js';
+import { runtimeComposerInput, workspaceView } from './ui/workspace-surface.js';
 import { runtimeStore } from './runtime-state.js';
 
 const SEPARATOR = '\n\n';
@@ -69,13 +69,10 @@ export function fillReviewComposer(text) {
   if (record.item?.lifecycle !== 'ready' || record.item?.activity === 'stopping') {
     return { ok: false, error: '当前并行会话未就绪或正在停止，已保留审查意见供复制。' };
   }
-  const root = document.querySelector('.runtime-conversation[data-conversation-id]');
+  const input = runtimeComposerInput();
+  const root = sharedConversation(input);
   if (!root || root.dataset.conversationId !== id) {
     return { ok: false, error: '当前并行会话身份不一致，未填入输入框。' };
-  }
-  const input = root.querySelector('textarea[aria-label="给当前会话的任务"]');
-  if (sharedConversation(input) !== root) {
-    return { ok: false, error: '当前并行会话输入框身份不一致，未填入。' };
   }
   return fillTextarea(input, text, { target: 'runtime', conversationId: id });
 }

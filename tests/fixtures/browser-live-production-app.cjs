@@ -21,7 +21,11 @@ exports.run=async()=>{
   fs.writeFileSync(path.join(pkg,'dist/core/session-manager.d.ts'),'export declare class SessionManager { getSessionId(): string; getLeafId(): string | null; getBranch(): SessionEntry[]; }');
   fs.writeFileSync(path.join(pkg,'dist/cli/args.js'),'if (arg === "--extension") {}');
   fs.copyFileSync(path.join(__dirname,'browser-live-pi.cjs'),path.join(pkg,'cli.cjs'));
-  const shim=path.join(world,'pi.cmd');fs.writeFileSync(shim,'@echo off\r\n"'+process.env.PI_GUI_P3_NODE+'" "'+path.join(pkg,'cli.cjs')+'" %*\r\n');
+  // Production verifies the npm launcher and its bin.pi target before probing
+  // the package's extension hooks. Use the same launcher shape as a real install.
+  const shim=path.join(world,'pi.cmd');
+  fs.writeFileSync(shim,require('./pi-npm-shim.cjs').npmShim('cli.cjs'));
+  process.env.PATH=path.dirname(process.env.PI_GUI_P3_NODE)+path.delimiter+process.env.PATH;
   // A local refusing proxy is the saved production policy for all external
   // requests, including automatic registry checks. Loopback stays available.
   let proxyRequests=0;
@@ -99,6 +103,12 @@ exports.run=async()=>{
     report.frames=await read('window.__p3Frames');report.focusEvents=await read('window.__p3Focus');report.backend=await api(null,'/api/health');
     check('production focus confirmation observes already selected renderer',report.focusEvents.length>=4&&report.focusEvents.every(event=>event.scope?.conversationId===event.rendererId));
     check('production backend reports actual application health',report.backend.app==='pi-gui');
+    const browserStep=await read(`Array.from(document.querySelectorAll('#runtimeView .tl-item')).some(row =>
+      row.querySelector('.tl-label')?.textContent === '打开内置浏览器' &&
+      row.querySelector('.tl-status')?.textContent === '调用结束，结果不可用' &&
+      row.querySelector('.tl-detail-note')?.hidden === false &&
+      !row.textContent.includes('Built-in browser result unavailable'))`);
+    check('restricted browser step identifies the action separately from the live preview',browserStep);
     fs.writeFileSync(path.join(out,'production-app-sidebar.png'),(await win.webContents.capturePage()).toPNG());
     }
   }catch(error){failed=true;report.failure={message:error.message,stack:error.stack};console.error(error);if(win&&!win.isDestroyed()){try{report.failureDom=await read('({connection:document.querySelector("#connText")?.textContent,body:document.body.innerText.slice(-2000),frames:window.__p3Frames,focus:window.__p3Focus})');report.failureRegistry=await api();report.failureBrowser=await read('import("/runtime-state.js").then(async({runtimeStore})=>Promise.all(runtimeStore.values().filter(record=>record.owner).map(async record=>({id:record.item.conversationId,browser:await window.piGuiDesktop.runtimeBrowser.status(record.owner)}))))');fs.writeFileSync(path.join(out,'production-app-failure.png'),(await win.webContents.capturePage()).toPNG());}catch{}}}
