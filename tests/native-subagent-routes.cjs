@@ -502,6 +502,9 @@ test('GUI routes keep existing Origin/token authentication and reject malformed 
   assert.equal((await request(JSON.stringify({ parent: f.parent }), { 'x-test-token': 'allowed', origin: 'https://foreign.invalid' })).status, 403);
   const accepted = await request(JSON.stringify({ parent: f.parent }), { 'x-test-token': 'allowed' });
   assert.equal(accepted.status, 200); assert.equal(accepted.body.tasks.length, 1);
+  f.options.store.listRoots = () => { throw Object.assign(Error('private'), { code: 'subagent_storage_inside_project' }); };
+  const blocked = await request(JSON.stringify({ parent: f.parent }), { 'x-test-token': 'allowed' });
+  assert.deepEqual(blocked, { status: 409, body: { ok: false, code: 'subagent_storage_inside_project' } });
   const malformed = await request(Buffer.from([0xc3, 0x28]), { 'x-test-token': 'allowed' });
   assert.equal(malformed.status, 409); assert.equal(malformed.body.ok, false);
   assert.equal(JSON.stringify(malformed.body).includes('SyntaxError'), false);

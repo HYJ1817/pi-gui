@@ -25,7 +25,7 @@ const decode = value => {
   } catch { fail('invalid_task_cursor'); }
 };
 const codes = new Set(['invalid_request', 'invalid_task_cursor', 'task_not_found', 'stale_parent_scope',
-  'native_history_unavailable', 'history_unavailable', 'subagent_storage_unavailable', 'subagent_storage_corrupt',
+  'native_history_unavailable', 'history_unavailable', 'subagent_storage_unavailable', 'subagent_storage_corrupt', 'subagent_storage_inside_project',
   'subagent_invalid_query', 'subagent_input_too_large', 'subagent_operation_unavailable', 'conversation_busy',
   'stale_conversation', 'subagent_idempotency_conflict', 'cleanup_pending']);
 

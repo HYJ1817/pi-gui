@@ -101,6 +101,28 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
   check('progress rejects token and private payload fields', () => assert.deepEqual(projectNativeTask({ ...progressTask, progress: { ...progressTask.progress, tokens: 160, args: 'SECRET', owner: 'SECRET' } }).progress, progressTask.progress));
   check('unknown progress values are not invented', () => assert.doesNotMatch(nativeTaskActivity({ nativeTask: task() }).facts, /当前工具|工具 0|耗时/));
   for (const target of [parent, other]) {
+    const scoped = createSubagentTaskStore();
+    let calls = 0, failure = 'history_unavailable';
+    const panel = createSubagentTasks({ store: scoped, query: async () => {
+      calls++;
+      return failure ? { ok: false, code: failure } : { ok: true, version: 1, tasks: [task(1)] };
+    } });
+    panel.setParent(target, { deferInventory: true });
+    const read = panel.refresh();
+    await tick(); failure = null;
+    assert.equal(await read, true, 'a transient native history gap recovers without a manual refresh');
+    assert.equal(calls, 2);
+    failure = 'native_history_unavailable';
+    assert.equal(await panel.refresh(), false);
+    assert.equal(calls, 5, 'persistent history errors stop after two retries');
+    assert.match(panel.node.textContent, /读取失败/);
+    const pending = panel.refresh();
+    panel.setParent(target === other ? parent : other, { deferInventory: true });
+    await pending;
+    assert.equal(calls, 6, 'no retry on behalf of a released parent');
+    panel.dispose();
+  }
+  for (const target of [parent, other]) {
     const inventory = Array.from({ length: 26 }, (_, i) => task(i + 1));
     const paged = createSubagentTaskStore();
     let lag, stall = false, failSecond = false;
@@ -251,14 +273,23 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
   check('new active parent defers native inventory', () => assert.equal(requests.length, beforeDeferred));
   ui.setParent(other); ui.setParent(other);
   check('settlement requests inventory once', () => assert.equal(requests.length, beforeDeferred + 1));
-  resolveQuery({ ok: false, code: 'history_unavailable' }); await tick();
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    resolveQuery({ ok: false, code: 'history_unavailable' }); await tick();
+    if (attempt < 3) await new Promise((resolve, reject) => {
+      const poll = setInterval(() => {
+        if (requests.length > beforeDeferred + attempt) { clearTimeout(timer); clearInterval(poll); resolve(); }
+      }, 10);
+      const timer = setTimeout(() => { clearInterval(poll); reject(Error('missing history retry')); }, 3000);
+    });
+  }
   ui.setParent(other);
   check('unavailable inventory stays retryable without inventing an empty total', () => {
     assert.match(host.textContent, /读取失败/);
     assert.doesNotMatch(host.textContent, /0 项/);
-    assert.equal(requests.length, beforeDeferred + 1);
+    assert.equal(requests.length, beforeDeferred + 3);
   });
   const retry = ui.refresh();
+  assert.match(host.textContent, /读取子任务/, 'manual retry stays visible even before the first row');
   resolveQuery({ version: 1, tasks: [task(80)], cursor: null }); await retry;
   check('switch parent cannot leak old rows', () => assert.equal(host.querySelectorAll('.tl-native-subagent').length, 1));
   check('switch parent only shows own task', () => assert.match(host.textContent, /核对任务 80/));
@@ -270,6 +301,12 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
     assert.equal(restored.querySelector('.tl-toggle').getAttribute('aria-expanded'), 'true');
   });
   check('fetch failure has persistent retry explanation', () => assert.match(host.querySelector('.native-subagent-notice').textContent, /读取失败/));
+  const blockedRead = ui.refresh();
+  resolveQuery({ ok: false, code: 'subagent_storage_inside_project' }); await blockedRead;
+  check('storage overlap explains the blocked read without losing existing rows', () => {
+    assert.match(host.querySelector('.native-subagent-notice').textContent, /数据目录.*项目/);
+    assert.equal(host.querySelectorAll('.tl-native-subagent').length, 60);
+  });
   check('cancel failure notice precedes long task disclosure', () => assert.equal(first.querySelector('.native-subagent-error').nextElementSibling, first.querySelector('.tl-more')));
   uiStore.observe(frame({ ...task(2, { revision: 2 }), name: '<img src=x onerror="evil()">', result: { summary: '<script>evil()</script>', truncated: true } }));
   check('hostile task name remains inert', () => assert.equal(host.querySelector('img,script'), null));
