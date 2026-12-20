@@ -1066,7 +1066,7 @@ test('Runtime compaction keeps the draft and scopes Stop to the active request a
   for (const transport of [{ online: false }, { online: true, recovering: true }]) {
     w.setRuntimeTransport(transport);
     assert.equal(stop.disabled, true);
-    assert.match(host.textContent, /执行状态未知/);
+    assert.doesNotMatch(host.textContent, /执行状态未知/);
     key('Escape');
     const attempt = w.stopRuntimeCompaction(w.runtimeStore.get('focus'));
     assert.equal(sent.length, 0, 'a disconnected or recovering transport must not dispatch abort');
@@ -1311,7 +1311,7 @@ test('Runtime preflight, first activity and stale receipts are scoped to the cur
   view.leave(); assert.equal(working(), null);
   view.show('focus'); assert.match(working().textContent, /正在处理/);
   w.setRuntimeTransport({ online: false }); assert.equal(working(), null);
-  assert.match(host.querySelector('.rtc-composer .rtc-notice').textContent, /执行状态未知/);
+  assert.doesNotMatch(host.querySelector('.rtc-composer .rtc-notice').textContent, /执行状态未知/);
   w.setRuntimeTransport({ online: true });
   emit({ type: 'message_start', message: { role: 'assistant' } });
   emit({ type: 'message_update', assistantMessageEvent: { type: 'thinking_start' } });
@@ -1387,9 +1387,9 @@ test('only the dispatched lease can retire startup; HTTP and structured prefligh
     assert.equal(field().match(/401/g)?.length, 1);
     assert.equal(host.querySelector('.rtc-state').getAttribute('aria-live'), 'off');
     assert.doesNotMatch(field(), /403|正在启动|发送未获确认|UNSAFE_RAW/);
-    assert.match(field(), /草稿已保留/);
-    assert.match(field(), /后端已重启/);
-    assert.equal(host.querySelector('.rtc-run-review').hidden, false);
+    assert.equal(input.value, 'kept');
+    assert.doesNotMatch(field(), /后端已重启/);
+    assert.equal(host.querySelector('.rtc-run-review'), null);
     assert.deepEqual(Array.from(w.interruptedRuns(record, owner.backendInstance).texts), ['previous input']);
     assert.doesNotMatch(field(), /previous input/);
     assert.equal(input.value, 'kept');
@@ -1734,7 +1734,7 @@ test('a second draft entered before the prompt response keeps its own unsent not
     assert.deepEqual(sent, ['first']);
     assert.equal(input.value, 'second');
     assert.doesNotMatch(host.querySelector('.rtc-notice').textContent, /正在确认上次发送/);
-    assert.match(host.querySelector('.rtc-notice').textContent, /新消息未发送/);
+    assert.match(host.querySelector('.rtc-notice').textContent, accepted ? /新消息未发送/ : /已有任务正在执行/);
   }
 });
 
@@ -1788,7 +1788,7 @@ for (const order of [['focus', 'other'], ['other', 'focus']]) {
           const key = w.runtimeDraftKey(w.extractStableLocator(record.item, record.owner));
           assert.equal(w.restoreRuntimeDraft(key), draft);
           assert.equal(host.querySelector('.rtc-send').disabled, replies.has(id));
-          assert.match(notice(), replies.has(id) ? /正在确认上次发送/ : /新消息未发送/);
+          assert.match(notice(), replies.has(id) ? /正在确认上次发送/ : id === rejected ? /已有任务正在执行/ : /新消息未发送/);
           assert.equal(notice().includes('已有任务正在执行'), id === rejected && !replies.has(id));
         }
         view.show('focus');

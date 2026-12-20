@@ -170,7 +170,7 @@ const { JSDOM } = require('jsdom');
 
   coord.dispose();
 
-  const { runtimePromptId, markPendingRun, settlePendingRun, interruptedRuns, dismissInterruptedRuns } = await import('../public/runtime-draft.js');
+  const { runtimePromptId, markPendingRun, settlePendingRun, interruptedRuns } = await import('../public/runtime-draft.js');
   const beforeReview = restoreRuntimeDraft(runtimeDraftKey(loc));
   const old = { item: { ...validItem, kind: 'project' }, owner: validOwner };
   const peer = { ...old, item: { ...old.item, workspace: { ...old.item.workspace, workspaceEpoch: 'other' } }, owner: null };
@@ -185,10 +185,10 @@ const { JSDOM } = require('jsdom');
     let warnings = 0;
     const finish = watchSubmittedPrompt(record, original, lease, () => warnings++);
     writeRuntimeText(record, 'newer');
-    assert.equal(warnings, 1, 'warn before reload when the cumulative review limit prevents saving');
+    assert.equal(warnings, 0, 'an older request cannot exhaust the next backup');
     writeRuntimeText(record, 'newer still');
-    assert.equal(warnings, 1);
-    assert.deepEqual(interruptedRuns(dormant, 'backend-2').texts.map(t => t.length), [70000]);
+    assert.equal(warnings, 0);
+    assert.deepEqual(interruptedRuns(dormant, 'backend-2').texts.map(t => t.length), [70000,70000]);
     settlePendingRun(old, prior);
     assert.equal(finish('rejected'), true);
     assert.deepEqual(interruptedRuns(dormant, 'backend-2').texts, [original]);
@@ -237,13 +237,13 @@ const { JSDOM } = require('jsdom');
       if (key === recovered.key) throw new dom.window.DOMException('unavailable', 'SecurityError');
       return get.call(this, key);
     };
-    assert.equal(dismissInterruptedRuns(recovered), false);
+    assert.equal(interruptedRuns(dormant, 'backend-2'), null);
   } finally { dom.window.Storage.prototype.getItem = get; }
   assert.deepEqual(interruptedRuns(dormant, 'backend-2').texts, [...recovered.texts, 'new-after-review']);
-  assert.ok(dismissInterruptedRuns(recovered));
+  settlePendingRun(old);
   assert.deepEqual(interruptedRuns(dormant, 'backend-2').texts, ['new-after-review']);
   settlePendingRun(next, added);
-  ok('D4-1: an explicit dismissal clears only the exact pending run', !interruptedRuns(dormant, 'backend-2'));
+  ok('D4-1: a matching settlement clears only the exact pending run', !interruptedRuns(dormant, 'backend-2'));
   markPendingRun(old);
   ok('D4-1: a pending approval leaves a notice but no approval payload', interruptedRuns(dormant, 'backend-2')?.texts.length === 0);
   settlePendingRun(old);
@@ -268,6 +268,28 @@ const { JSDOM } = require('jsdom');
   ok('D4-1: an interrupted unbound or oversize send is not truncated into recovery', !markPendingRun(old, 'z'.repeat(DRAFT_MAX_CHARS + 1)) && !markPendingRun(dormant, 'other'));
 
 
+  {
+    const { projectRuntimeDraftKey, pendingProjectDraftSend, reconcileFirstSend, savedRuntimeInputs } = await import('../public/runtime-draft.js');
+    const a = { ...validItem, kind:'project', conversationId:'a'.repeat(36), provisional:true, projectDraft:true };
+    const b = { ...a, conversationId:'b'.repeat(36) };
+    const shared = RUNTIME_DRAFT_PREFIX + 'new-project:ws-1:epoch-1';
+    const native = runtimeDraftKey(extractStableLocator(a,null));
+    const record = {item:a,owner:null};
+    saveRuntimeDraft(shared, 'old first');
+    saveRuntimeDraft(shared + ':first-send',a.conversationId);
+    reconcileFirstSend(record);
+    assert.equal(restoreRuntimeDraft(projectRuntimeDraftKey(a)), 'old first');
+    assert.equal(pendingProjectDraftSend(a), a.conversationId);
+    reconcileFirstSend(record);
+    assert.equal(pendingProjectDraftSend(a),a.conversationId);
+    saveRuntimeDraft(projectRuntimeDraftKey(b),'B only');
+    Object.assign(a,{projectDraft:false,provisional:false});
+    saveRuntimeDraft(native,'A new');
+    reconcileFirstSend(record);
+    assert.equal(savedRuntimeInputs(record,'backend-2'),'old first');
+    assert.equal(restoreRuntimeDraft(native),'A new');
+    ok('legacy promotion with two distinct drafts keeps both and isolates B',restoreRuntimeDraft(projectRuntimeDraftKey(b))==='B only');
+  }
   console.log(`Runtime draft tests: ${checks}/${checks}`);
 })().catch(e => {
   console.error(e);

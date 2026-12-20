@@ -124,8 +124,8 @@ const { JSDOM } = require('jsdom');
   await settled('关闭会话');
   ok('opening historical session loads history and auto-resumes once without confirmation or quota wording',
     historyReads === 1 && posts.filter(p => p.action === 'resume').length === 1 && layer.hidden && !centralHost.textContent.includes('名额'));
-  ok('auto-resume sends only its captured conversation and the automatic recovery guard',
-    JSON.stringify(posts.find(p => p.action === 'resume')) === '{"action":"resume","conversationId":"history","args":{"automatic":true}}');
+  ok('auto-resume sends only its captured conversation without a command or approval',
+    JSON.stringify(posts.find(p => p.action === 'resume')) === '{"action":"resume","conversationId":"history"}');
   ok('third readback updates the authoritative count without a duplicate central counter', state.runtimeStore.resources().totalCount === 3 && !centralHost.querySelector('.runtime-resource-count'));
   menu('关闭会话').click(); await settled('恢复会话');
   await until(() => centralHost.textContent.includes('safe historical fixture'));

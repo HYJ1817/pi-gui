@@ -53,13 +53,6 @@ const RUNTIME_NOTICE_TEXT = new Map([
   ['发送未获确认，草稿已保留。请刷新状态；不会自动重试。', 'Send was not confirmed. The draft was kept. Refresh status. It will not retry automatically.'],
   ['停止未获确认，请刷新状态。', 'Stop was not confirmed. Refresh status.'],
   ['操作未获确认，请刷新状态；不会自动重试。', 'The operation was not confirmed. Refresh status. It will not retry automatically.'],
-  ['未找到已发送的消息，草稿已保留。', 'The sent message was not found. The draft was kept.'],
-  ['暂时无法确认发送结果，草稿已保留。', 'The send result could not be confirmed. The draft was kept.'],
-  ['该历史会话正在其他视图中使用，历史内容与草稿已保留。', 'This historical session is in use in another view. History and draft were kept.'],
-  ['会话历史文件已变化或不可用，历史内容与草稿已保留。', 'The session history file changed or is unavailable. History and draft were kept.'],
-  ['会话运行实例恢复失败，历史内容与草稿已保留，可重试恢复。', 'The session runtime could not be restored. History and draft were kept. You can retry recovery.'],
-  ['会话运行实例未能就绪，历史内容与草稿已保留，可重试恢复。', 'The session runtime did not become ready. History and draft were kept. You can retry recovery.'],
-  ['会话恢复未获确认，草稿已保留。', 'Session recovery was not confirmed. The draft was kept.'],
   ['会话尚未就绪或运行身份已变化，草稿已保留。', 'The session is not ready or its runtime identity changed. The draft was kept.'],
   ['历史尚未同步，草稿已保留。请重试发送。', 'History has not synced yet. The draft was kept. Try sending again.'],
   ['模型偏好尚未得到 Pi 确认，草稿已保留。请重新选择模型后发送。', 'Pi has not confirmed the model preference. The draft was kept. Select the model again before sending.'],
@@ -181,7 +174,7 @@ export function conversationPhase(record, view, {
 }) {
   const item = record?.item;
   const failure = record?.generationFailure;
-  // Transport has its own persistent notice. Do not compete with it using a stale timer.
+  // A disconnected transport cannot prove current activity.
   if (blocked) return phase('offline');
   if (item?.error === 'cleanup_pending') return phase('error', uiText('清理未完成', 'Cleanup incomplete'));
   if (item?.lifecycle === 'disposing') return phase('closing', uiText('清理中', 'Cleaning up'));
@@ -194,7 +187,7 @@ export function conversationPhase(record, view, {
   }
   if (launching) return phase('launching', uiText('正在启动…', 'Starting…'), true);
   if (view.pendingHistory) return phase('loading', uiText('读取会话记录…', 'Reading session history…'));
-  if (view.autoResuming && !record?.owner) return phase('restoring', uiText('正在恢复会话…', 'Restoring session…'));
+  if (view.autoResuming && !record?.owner) return phase('restoring');
   if (item?.lifecycle === 'starting') return phase('launching', uiText('启动会话…', 'Starting session…'));
   if (!view.history && item?.lifecycle === 'ready') {
     if (record.approvals.length) return phase('approval');
@@ -220,10 +213,9 @@ export function conversationPhase(record, view, {
     return phase('error', attributed() ? '' : generationFailureText(failure), true);
   }
   if (view.history?.page) return phase('history', uiText('只读历史正文 · 执行步骤已截断', 'Read-only messages · Execution steps trimmed'));
-  if (record?.timelineTruncated || view.history?.execution?.truncated) {
-    return phase('partial', uiText('仅显示最近输出与执行记录', 'Showing recent output and execution records'));
+  if (record?.timelineTruncated || view.history?.execution?.truncated || record?.truncated || view.history?.truncated) {
+    return phase('partial');
   }
-  if (record?.truncated || view.history?.truncated) return phase('partial', uiText('仅显示最近输出', 'Showing recent output'));
   if (!record?.owner && item?.lifecycle === 'dormant' && item.provisional === true && !item.draftUnavailable
     && !item.hasHistory && !view.history && !record.timeline.length && !record.text) return phase('draft');
   if (view.history) return phase('history');

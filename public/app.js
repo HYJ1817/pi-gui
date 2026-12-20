@@ -98,6 +98,7 @@ import {
 } from './usage.js';
 import { requestSessionStats } from './session-stats.js';
 import { bindClassicAttachmentPicker, filesFromDataTransfer, handleFiles, renderAttachments } from './attachments.js';
+import { openActionMenu, MENU_ICONS } from './ui/action-menu.js';
 import { loadProjects, openDirPicker, setSessionsSlot, setProjectSessionActions, flushProjectSessionAction, registeredProject, registeredProjects, expandConversationProject, projectForConversation, setConversationProject } from './projects.js';
 import { loadProviders, openProvidersPanel, openProviderAuthPanel, setProviderModelPicker, restartPi as restartClassicPi } from './providers.js';
 import { applyProjectPreferences, openProjectSettings, hasProjectSettingsTarget } from './project-config.js';
@@ -221,9 +222,10 @@ setRuntimeOperationObserver(runtimeFallback.observeOperation);
 const runtimeConversation = createRuntimeConversation({ host: runtimeViewElement(), models: runtimeModels, onTitle: setRuntimeTitle,
   batchToolUpdates: true,
   navigationPending: () => S.openingRuntimeChat,
+  onChooseProject: chooseChatProject,
   hydrate: (id, owner) => recoverRuntimes.one(id, owner), subagentOpener: openSubagentConversation, fallback: runtimeFallback,
   onBrowserExpand: target => runtimeSecondary?.openBrowserPreview(target) || Promise.resolve({ ok: false, code: 'desktop_required' }),
-  onModelSettings: () => $('navProviders').click(), onReviewDraft: id => sessionSelection.select(id) });
+  onModelSettings: () => $('navProviders').click() });
 const classicSubagentTasks = createSubagentTasks({ getHost: () => S.thread || ensureThread(), openHistory: openSubagentConversation });
 let replacedClassicSubagentSession = null;
 function syncClassicSubagentTasks() {
@@ -303,7 +305,11 @@ const sessionSelection = createSessionSelection({
     });
   },
   register: args => launchRuntimeSession({ action: 'open-session', args }),
-  failed(result) {
+  failed(result, draftProject) {
+    if (draftProject && result?.code === 'workspace_unavailable') {
+      chooseChatProject($('navNew'), draftProject.path);
+      return;
+    }
     const notice = runtimeActionNotice(result);
     // A missing registration/readback can coincide with an incomplete setup.
     // Do not claim it caused a specific owner, resource or transport failure.
@@ -425,6 +431,16 @@ function openProjectSession(session, project, userIndex = null) {
   void sessionSelection.open(project, session, userIndex);
   return true;
 }
+function chooseChatProject(anchor, unavailable) {
+  const choices = registeredProjects().filter(project => project.path !== unavailable);
+  openActionMenu(anchor, [
+    ...choices.map(project => ({ label: project.name || project.path, icon: MENU_ICONS.folder,
+      onClick: () => newOrdinarySession(project) })),
+    ...(choices.length ? [{ separator: true }] : []),
+    { label: uiText('添加文件夹', 'Add folder'), icon: MENU_ICONS.folder, onClick: openDirPicker },
+  ]);
+}
+
 function newOrdinarySession(project = selectedProject()) {
   if (!project?.path) return false;
   startedOrdinarySelection = true;

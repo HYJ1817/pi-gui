@@ -6,7 +6,7 @@ import { launchRuntimeSession, resourceText, runtimeActionNotice,
 import { isRuntimeCompacting } from './runtime-store.js';
 import { createRuntimeDraftCoordinator, textDraftKey, onRuntimeTextChange, editRuntimeText, writeRuntimeText,
   clearRuntimeDraft, restoreRuntimeDraft, saveRuntimeDraft, captureRuntimeTextDraft, textDraftPromoted,
-  DRAFT_MAX_CHARS, pendingProjectDraftSend, runtimePromptId, watchSubmittedPrompt } from './runtime-draft.js';
+  DRAFT_MAX_CHARS, reconcileFirstSend, runtimePromptId, watchSubmittedPrompt } from './runtime-draft.js';
 import { createTurnReceipt } from './turn-receipt.js';
 import { isMemoryOnlyDraft } from './draft.js';
 import { openModal } from './ui/modal.js';
@@ -99,15 +99,9 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
     const draftNote = node('p', 'rtc-draft-notice');
     draftNote.setAttribute('role', 'status');
     body.append(draftNote);
-    const pendingReview = record => {
-      const pending = pendingProjectDraftSend(record?.item);
-      return pending && (record.item.projectDraft === true || pending === record.item.conversationId);
-    };
     draftStatus = () => {
       const r = store.get(selected);
-      draftNote.textContent = pendingReview(r)
-        ? uiText('请在主对话确认上次发送结果。', 'Check the previous send in the main conversation.')
-        : input.value.length > DRAFT_MAX_CHARS
+      draftNote.textContent = input.value.length > DRAFT_MAX_CHARS
           ? uiText('草稿超过本地恢复上限，请复制保存完整文本。', 'Draft exceeds the restore limit. Copy it before leaving.')
           : input.value && isMemoryOnlyDraft(textDraftKey(r), input.value)
             ? uiText('草稿仅保存在内存中，请在刷新前复制。', 'Draft is only in memory. Copy it before refreshing.')
@@ -145,12 +139,12 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
     const send = button(uiText('发送', 'Send'), async () => {
       const transport = getRuntimeTransport();
       const r = store.get(selected), text = input.value.trim();
-      if (!transport.online || transport.recovering || !r?.owner || r.item.draftUnavailable || !text || busy || pendingReview(r) || r.item.activity !== 'idle' || isRuntimeCompacting(r)) return;
+      if (!transport.online || transport.recovering || !r?.owner || r.item.draftUnavailable || !text || busy || r.item.activity !== 'idle' || isRuntimeCompacting(r)) return;
       const owner = { ...r.owner }, id = selected;
       const draft = input.value, draftRevision = r.draftRevision;
       const captured = captureDraft(r), lease = beginRuntimeSubmission(id);
       if (!lease) return;
-      let finishReview;
+      let finishBackup;
       try {
         flush();
         const command = { type: 'prompt', id: runtimePromptId(), message: text };
@@ -158,21 +152,21 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
         lease.promptId = command.id;
         if (!local) {
           lease.receipt = createTurnReceipt(command, lease.current);
-          finishReview = watchSubmittedPrompt(r, draft, lease, () => {
-            toast(uiText('未能保存发送原文，刷新前请核对会话。', 'Could not save the original input. Check the session before refreshing.'), 'warn', { important: true });
+          finishBackup = watchSubmittedPrompt(r, draft, lease, () => {
+            toast(uiText('发送原文未保存。', 'Original input not saved.'), 'warn', { important: true });
           });
         }
         const result = await action({ action: 'command', owner, command }, null, lease);
-        const disposition = result?.ok ? (local ? 'handled' : await lease.receipt.result) : 'unknown';
+        const disposition = result?.ok ? (local ? 'handled' : await lease.receipt.result) : result?.network ? lease.receipt?.status : 'unknown';
         const current = store.get(id);
         const latest = captureDraft(current);
         if (!lease.current() || !transportReady(transport.epoch) || !same(current?.owner, owner) || !same(owner, current.owner)) return;
         const accepted = ['started', 'handled', 'queued'].includes(disposition);
-        if (!accepted && alive && selected === id && result?.ok) {
-          notice.textContent = uiText('消息未确认接纳，草稿已保留。请核对会话后再发送。', 'Send unconfirmed. Check the session before resending your draft.');
+        if (!accepted && alive && selected === id && (result?.ok || result?.network)) {
+          notice.textContent = uiText('发送未获确认，草稿已保留。', 'Send unconfirmed. Draft kept.');
         }
-        if (finishReview?.(disposition) === false && alive && selected === id) {
-          notice.textContent = uiText('核对副本暂存失败，请在重启前核对会话。', 'Could not save a review copy. Check history before restarting.');
+        if (finishBackup?.(disposition) === false && alive && selected === id) {
+          notice.textContent = uiText('发送原文未保存。', 'Original input not saved.');
         }
         const promoted = textDraftPromoted(captured, latest), sameKey = latest.key === captured.key;
         if (!promoted && !sameKey) return;
@@ -190,7 +184,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
         } else if (promoted && migratePromotedDraft(current, captured, latest) && oldKeyOwned) {
           clearRuntimeDraft(captured.key, draft);
         }
-      } finally { finishReview?.(); lease.receipt?.cancel(); lease.release(); }
+      } finally { finishBackup?.(); lease.receipt?.cancel(); lease.release(); }
     }); send.classList.add('primary'); controls.append(send);
     const stop = button(uiText('停止', 'Stop'), () => {
       const record = store.get(selected);
@@ -253,7 +247,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
         const staleApproval = payload.command?.type === 'extension_ui_response'
           && (!same(owner, payload.owner) || !same(payload.owner, owner));
         if (!staleApproval && (!submission || (submission.current() && selected === payload.owner.conversationId))) {
-          notice.textContent = result.cancelled ? '' : runtimeActionNotice(result, payload.action) || (result.ok === false ? `${result.error || uiText('操作未完成', 'Operation was not completed')}${result.code ? ' (' + result.code + ')' : ''}` : '');
+          notice.textContent = result.cancelled || submission && result.network ? '' : runtimeActionNotice(result, payload.action) || (result.ok === false ? `${result.error || uiText('操作未完成', 'Operation was not completed')}${result.code ? ' (' + result.code + ')' : ''}` : '');
           after?.(result);
         }
         await refresh(); return staleApproval ? null : result;
@@ -335,19 +329,19 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       const kind = outcomeOf(r.item);
       title.textContent = r.item.workspace.branch || uiText('独立会话', 'Isolated session');
       state.textContent = `${labelFor(r.item.lifecycle)} · ${labelFor(r.item.activity)}${kind ? ' · ' + outcomeLabel(kind) : ''}`
-        + `${r.item.error === 'generation_failed' && kind !== 'interrupted' ? uiText(' · 生成失败，请重试或检查模型', ' · Generation failed. Try again or check the model.') : r.item.error && kind !== 'interrupted' ? uiText(' · 运行异常', ' · Runtime error') : ''}`
-        + `${r.truncated ? uiText(' · 显示最近输出', ' · Showing recent output') : ''}`;
+        + `${r.item.error === 'generation_failed' && kind !== 'interrupted' ? uiText(' · 生成失败，请重试或检查模型', ' · Generation failed. Try again or check the model.') : r.item.error && kind !== 'interrupted' ? uiText(' · 运行异常', ' · Runtime error') : ''}`;
       if (r.item.error === 'cleanup_pending') state.textContent = uiText('清理未完成', 'Cleanup incomplete');
       const compacting = isRuntimeCompacting(r);
       if (compacting && r.item.lifecycle === 'ready') state.textContent = runtimeCompactionStatus(r);
       output.textContent = r.text || uiText('等待任务', 'Waiting for a task'); tools.textContent = r.tools.map(t => `${t.name} · ${t.state}`).join(' / ');
+      if (renderedId !== selected && !runtimeSubmissionPending(selected) && r.item.kind === 'project') reconcileFirstSend(r);
       const latestDraft = captureDraft(r);
       if (renderedId === selected && renderedDraft) migratePromotedDraft(r, renderedDraft, latestDraft);
       if (renderedId !== selected && !r.draft && !r.draftRevision) r.draft = restoreRuntimeDraft(latestDraft.key);
       renderedDraft = latestDraft;
       if (input.value !== r.draft) input.value = r.draft;
       renderedId = selected;
-      input.readOnly = Boolean(r.item.draftUnavailable || pendingReview(r));
+      input.readOnly = Boolean(r.item.draftUnavailable);
       draftStatus();
       send.disabled = transportBlocked || busy || runtimeSubmissionPending(selected) || input.readOnly || r.item.lifecycle !== 'ready' || r.item.activity !== 'idle' || compacting;
       stop.disabled = transportBlocked || busy || !r.owner || (compacting ? compactionStopPending(r) : r.item.activity === 'idle');

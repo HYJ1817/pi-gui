@@ -2,7 +2,7 @@ import { json, readRawBody, parseJsonObject, sendRequestError } from './http-uti
 
 const CODES = new Set(['stale_runtime', 'stale_workspace', 'unknown_workspace', 'workspace_in_use', 'workspace_archived', 'workspace_unavailable',
   'unknown_conversation', 'invalid_request', 'invalid_command', 'invalid_cursor', 'runtime_not_ready',
-  'runtime_start_failed', 'runtime_recovery_required', 'registry_unavailable', 'metadata_write_failed', 'cleanup_pending', 'pi_entry_unproven', 'session_unavailable',
+  'runtime_start_failed', 'registry_unavailable', 'metadata_write_failed', 'cleanup_pending', 'pi_entry_unproven', 'session_unavailable',
   'stop_in_progress', 'runtime_busy', 'stale_approval', 'maintenance', 'auth_syncing', 'process_limit', 'process_control_disabled', 'cancelled',
   'stale_generation', 'stale_process', 'invalid_permission', 'invalid_args', 'unknown_project', 'session_in_use', 'tool_guard_unavailable', 'draft_unavailable',
   'edit_unavailable', 'edit_in_progress', 'stale_history', 'unknown_user_message', 'history_unparsable', 'navigate_unavailable',
@@ -68,7 +68,7 @@ export function createRuntimeRoutes({ registry, validateWorkspace = async () => 
         }
         case 'resume':
           if (body.args !== undefined && (!closed(body.args, ['automatic']) || body.args.automatic !== true)) fail();
-          result = body.args ? await registry.resume(body.conversationId, { automatic: true }) : await registry.resume(body.conversationId);
+          result = await registry.resume(body.conversationId);
           break;
         case 'focus': result = await registry.focus(body.owner); break;
         case 'blur': result = await registry.blur(body.owner); break;

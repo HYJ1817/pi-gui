@@ -22,10 +22,11 @@ import { applySearchTitle } from './session-search.js';
 import { patchRuntimeTitle } from './runtime-state.js';
 import { acceptTitleEvent, resolveTitleSnapshot, titleKey } from './title-revision.js';
 import { confirmModal } from './ui/modal.js';
-import { feedbackContext, toast } from './ui/toast.js';
+import { feedbackContext, toast, withdrawToast } from './ui/toast.js';
 
 const listeners = new Set();
 const generating = new Set();
+let lastTitleFailure = null;
 let cache = null;
 let loading = null;
 
@@ -213,6 +214,16 @@ export async function generateAiTitle(target = {}) {
   const key = scope === 'runtime' ? `runtime:${target.conversationId || ''}` : `classic:${target.id || ''}`;
   if (generating.has(key)) return { ok: false, code: 'busy' };
   const context = feedbackContext();
+  if (lastTitleFailure?.key === key) {
+    withdrawToast(lastTitleFailure.token);
+    lastTitleFailure = null;
+  }
+  const showFailure = message => {
+    withdrawToast(lastTitleFailure?.token);
+    const token = Symbol();
+    lastTitleFailure = { key, token };
+    toast(message, 'error', { context, dedupeToken: token });
+  };
   const notifyRow = () => document.dispatchEvent(new CustomEvent('pi-gui:title-generating', { detail: { key } }));
   generating.add(key);
   try {
@@ -223,7 +234,7 @@ export async function generateAiTitle(target = {}) {
     const res = await generateSessionTitle(body);
     if (!res || res.ok !== true) {
       if (res?.code === 'unsupported') void loadSessionTitleSettings({ force: true });
-      toast((res && res.error) || '标题生成失败，已保留原标题', 'error', { context });
+      showFailure((res && res.error) || '标题生成失败，已保留原标题');
       return res || { ok: false, code: 'failed' };
     }
     if (res.requiresConfirmation && res.proposal) {
@@ -238,7 +249,7 @@ export async function generateAiTitle(target = {}) {
       if (ok !== true) return { ok: false, code: 'cancelled' };
       const applied = await applySessionTitle(res.proposal.id);
       if (!applied || applied.ok !== true) {
-        toast((applied && applied.error) || '标题未能应用，已保留原标题', 'error', { context });
+        showFailure((applied && applied.error) || '标题未能应用，已保留原标题');
         return applied || { ok: false, code: 'failed' };
       }
       applyTitleEvent({
@@ -261,7 +272,7 @@ export async function generateAiTitle(target = {}) {
     }
     return res;
   } catch (err) {
-    toast('标题生成失败，已保留原标题', 'error', { context });
+    showFailure('标题生成失败，已保留原标题');
     return { ok: false, code: 'failed' };
   } finally {
     generating.delete(key);

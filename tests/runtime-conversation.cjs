@@ -189,15 +189,15 @@ const { JSDOM } = require('jsdom');
     const priorRequests = requests.length;
     input().value = '断线期间保留的草稿'; input().dispatchEvent(new dom.window.Event('input'));
     setRuntimeTransport({ online: false, recovering: false }); view.draw();
-    ok('Runtime 断线显示执行状态未知并禁用发送和停止，草稿仍可编辑',
-      host.querySelector('.rtc-notice').textContent.includes('执行状态未知') && !input().disabled
+    ok('Runtime 断线静默重连并禁用发送和停止，草稿仍可编辑',
+      !host.querySelector('.rtc-notice').textContent.includes('执行状态未知') && !input().disabled
         && btn('发送').disabled && btn('停止').disabled);
     btn('发送').click(); btn('停止').click(); await tick();
     ok('Runtime 断线期间不发送或停止且保留草稿',
       requests.length === priorRequests && runtimeStore.get('A').draft === '断线期间保留的草稿');
     setRuntimeTransport({ online: false, recovering: true }); view.draw();
-    ok('Runtime 权威同步期间仍锁住操作并显示同步提示',
-      host.querySelector('.rtc-notice').textContent.includes('正在重连并同步') && btn('发送').disabled && btn('停止').disabled);
+    ok('Runtime 权威同步期间仍锁住操作且不显示技术提示',
+      !host.querySelector('.rtc-notice').textContent && btn('发送').disabled && btn('停止').disabled);
     setRuntimeTransport({ online: true, recovering: false }); view.draw();
     ok('Runtime 权威同步成功后恢复操作且草稿保留', !input().disabled && !btn('停止').disabled
       && input().value === '断线期间保留的草稿');
@@ -648,7 +648,7 @@ const { JSDOM } = require('jsdom');
     assert.equal(await restartRecovery(20), true);
     ok('backend restart retains old summary and draft without owner', restartRecord.owner === null
       && restartRecord.text === 'old output' && restartRecord.draft === 'unsent draft'
-      && restartRecord.runtimeUncertain === true);
+      && restartRecord.backendHandoff === true);
     restartPhase = 'ready';
     assert.equal(await restartRecovery(21), true);
     ok('new owner revision restores authoritative native history', restartRecord.owner?.runtimeGeneration === resumedOwner.runtimeGeneration
@@ -673,7 +673,7 @@ const { JSDOM } = require('jsdom');
   ok('历史证据不含旧名额文案', !historyDescription().includes('名额'));
   ok('历史正文只读但恢复期间保留阅读和编辑草稿能力', !input().disabled && !output().querySelector('[contenteditable="true"]'));
   ok('恢复失败时不无限重试且保留历史、草稿与轻量失败提示',
-    host.querySelector('.rtc-notice').textContent.includes('历史内容与草稿已保留')
+    host.querySelector('.rtc-notice').textContent.includes('会话恢复失败')
     && output().textContent.includes('历史问题'));
   requests.length = 0;
   sidebarMenu('D', '恢复会话').click(); await tick();
@@ -738,7 +738,7 @@ const { JSDOM } = require('jsdom');
   gate('history:D').open({ ok: true, locator: locator('D'), messages: [{ role: 'user', text: 'D-历史' }], truncated: false });
   await tick(4);
   ok('D 的历史返回后，当前会话 E 不显示 D 的历史', !out2().textContent.includes('D-历史'));
-  ok('D 的历史返回不改 E 自己的读取状态', state2() === pendingEState && state2().includes('读取会话记录'));
+  ok('D 的历史返回不改 E 自己的读取状态', state2() === pendingEState && state2() === '');
   ok('D 的历史返回不改 E 的 notice', notice2() === '');
   view2.show('D'); await tick();
   ok('切回 D 能看到自己的历史', out2().textContent.includes('D-历史'));
@@ -886,7 +886,7 @@ const { JSDOM } = require('jsdom');
   btn('发送').click(); btn('发送').click(); await tick();
   ok('冷历史读取期间自动后台恢复已去重，且尚未提前提交 prompt（草稿保留）',
     coldCalls.filter(c => c.action === 'resume').length === 1
-    && coldCalls.find(c => c.action === 'resume').args?.automatic === true
+    && !coldCalls.find(c => c.action === 'resume').args
     && !coldCalls.some(c => c.command?.type === 'prompt') && input().value === '显式继续冷会话');
   releaseColdHistory({ ok: true, locator: coldLocator, messages: [{ role: 'user', text: '冷恢复前的原生问题' }] });
   await tick();
@@ -922,21 +922,25 @@ const { JSDOM } = require('jsdom');
   const closedCrashFrame = { type:'runtime_closed', backendInstance:'backend', owner:crashOwner, conversationId:crashId, item:crashItem };
   observeRuntimeFrame(closedCrashFrame);
   await tick();
-  ok('崩溃的 Runtime 保留可操作提示和草稿，只在用户显式请求后重新打开',
-    !crashCalls.some(c=>c.action==='resume'||c.command?.type==='prompt') && /会话进程已退出/.test(host.querySelector('.rtc-notice').textContent)
-    && btn('重试恢复').hidden === false && input().value === '退出后的新草稿');
-  ok('崩溃的恢复指引只出现一次，不叠加通用运行异常',
-    !/运行异常/.test(host.querySelector('.rtc-feedback').textContent));
-  btn('重试恢复').click();
-  await tick();
-  ok('恢复按钮只请求恢复自己的会话，不重发输入',
+  ok('进程退出静默恢复，保留草稿', !host.querySelector('.rtc-notice').textContent
+    && host.querySelector('.rtc-retry-resume').hidden && input().value === '退出后的新草稿');
+  ok('自动重新连接只请求恢复自己的会话，不重发输入',
     crashCalls.filter(c=>c.action==='resume' && c.conversationId===crashId && !c.args).length===1 && !crashCalls.some(c=>c.command?.type==='prompt'));
   crashItem = { ...crashItem, owner:resumedCrashOwner, lifecycle:'ready', error:null, revision:3 };
   observeRuntimeFrame({type:'runtime_state', owner:resumedCrashOwner, item:crashItem}); await tick();
   assert.equal(observeRuntimeFrame(closedCrashFrame), false, 'late closure cannot replace the resumed generation');
   ok('新实例就绪清除遗留错误，旧内容和新草稿不重发',
-    btn('重试恢复').hidden && !/会话进程已退出/.test(host.querySelector('.rtc-notice').textContent)
+    host.querySelector('.rtc-retry-resume').hidden && !/会话进程已退出/.test(host.querySelector('.rtc-notice').textContent)
     && input().value === '退出后的新草稿' && !crashCalls.some(c=>c.command?.type==='prompt'));
+  crashItem = { ...crashItem, owner:null, lifecycle:'dormant', error:'runtime_unavailable', revision:4 };
+  observeRuntimeFrame({...closedCrashFrame,owner:resumedCrashOwner,item:crashItem}); await tick();
+  ok('恢复后再次空闲退出只提示一次，不循环启动', crashCalls.filter(c=>c.action==='resume').length===1
+    && !host.querySelector('.rtc-retry-resume').hidden && host.querySelector('.rtc-notice').textContent==='会话恢复失败');
+  input().value='z'.repeat(131073); input().dispatchEvent(new dom.window.Event('input'));
+  ok('草稿超限时仅显示持久化风险', !host.querySelector('.rtc-draft-notice').hidden
+    && host.querySelector('.rtc-retry-resume').hidden && host.querySelector('.rtc-notice').hidden);
+  input().value='退出后的新草稿'; input().dispatchEvent(new dom.window.Event('input'));
+  assert.equal(host.querySelector('.rtc-retry-resume').hidden,false);
   crashedView.dispose();
   // An earlier ordinary auto-resume must recheck after a queued sidebar
   // action. The same durable row may have failed in that meantime.
@@ -954,8 +958,8 @@ const { JSDOM } = require('jsdom');
   crashItem = { ...crashItem, owner:null, lifecycle:'dormant', error:'runtime_unavailable', revision:3 };
   observeRuntimeFrame({type:'runtime_closed', backendInstance:'backend', owner:queuedCrashOwner, conversationId:queuedCrashId, item:crashItem});
   queuedCrashGate.resolve({ok:true}); await queuedCrashAction; await tick();
-  ok('已排队的后台恢复遇到新退出标记，不发请求且保留显式恢复入口',
-    !crashCalls.some(c=>c.action==='resume' && c.conversationId===queuedCrashId) && btn('重试恢复').hidden===false);
+  ok('已排队的后台恢复遇到新退出标记，只恢复一次',
+    crashCalls.filter(c=>c.action==='resume' && c.conversationId===queuedCrashId).length === 1 && host.querySelector('.rtc-retry-resume').hidden);
   racedView.dispose();
   // A delayed failure from an old window's automatic request cannot make
   // a subsequently recovered and normally closed generation look crashed.
@@ -976,14 +980,43 @@ const { JSDOM } = require('jsdom');
   await oldDispatch.promise;
   crashItem={...crashItem, owner:otherWindowOwner, lifecycle:'ready', revision:2};
   observeRuntimeFrame({type:'runtime_state',owner:otherWindowOwner,item:crashItem});
-  oldResponse.resolve({ok:false,code:'runtime_recovery_required'}); await tick();
+  oldResponse.resolve({ok:false,code:'workspace_in_use'}); await tick();
   crashItem={...crashItem, owner:null, lifecycle:'dormant', error:null, revision:3};
   observeRuntimeFrame({type:'runtime_closed',backendInstance:'backend',owner:otherWindowOwner,conversationId:delayedExitId,item:crashItem});
   await tick();
   ok('另一窗口恢复后迟到的退出回执，不会让之后正常关闭的新实例继承旧错误',
-    btn('重试恢复').hidden && !/会话进程已退出/.test(host.querySelector('.rtc-notice').textContent));
+    host.querySelector('.rtc-retry-resume').hidden && !/会话进程已退出/.test(host.querySelector('.rtc-notice').textContent));
   delayedView.dispose();
   global.fetch=crashFetch;
+
+  // A ready instance may exit before the HTTP receipt for its launch.
+  for (const status of [409, 200]) {
+    const target = 'EXIT-BEFORE-' + status, bound = owner(target, 'early');
+    const receipt = Promise.withResolvers(), dispatched = Promise.withResolvers();
+    let launches = 0;
+    global.fetch = async (url, opts = {}) => {
+      if (opts.body && JSON.parse(opts.body).action === 'resume' && ++launches === 1) {
+        dispatched.resolve();
+        return { ok: status === 200, status, json: () => receipt.promise };
+      }
+      return crashFetch(url, opts);
+    };
+    crashItem = { ...crashItem, conversationId: target, workspace: workspace(target),
+      nativeSessionId: bound.sessionId, revision: 1, error: null };
+    seedRuntimeSnapshot({ok:true, backendInstance:'backend', items:[crashItem]});
+    const early = createRuntimeConversation({host});
+    early.show(target);
+    await dispatched.promise;
+    crashItem = {...crashItem, owner:bound, lifecycle:'ready', revision:2};
+    observeRuntimeFrame({type:'runtime_state', owner:bound, item:crashItem});
+    crashItem = {...crashItem, owner:null, lifecycle:'dormant', error:'runtime_unavailable', revision:3};
+    observeRuntimeFrame({type:'runtime_closed', backendInstance:'backend', owner:bound, conversationId:target, item:crashItem});
+    receipt.resolve(status === 200 ? {ok:true, conversationId:target, owner:bound} : {ok:false, code:'workspace_in_use'});
+    await tick(); await tick();
+    ok('已绑定实例在恢复回执前退出，仅重新拉起一次 ' + status, launches === 2);
+    early.dispose();
+    global.fetch = crashFetch;
+  }
 
   const crashedDraftId = 'DRAFT-EXIT-BEFORE-BINDING';
   crashItem = { conversationId:crashedDraftId, kind:'project', provisional:true, projectDraft:true, nativeSessionId:null,
@@ -995,7 +1028,7 @@ const { JSDOM } = require('jsdom');
   input().value = '未绑定的输入';
   input().dispatchEvent(new dom.window.Event('input'));
   await tick();
-  btn('重试恢复').click(); await tick();
+  await tick();
   ok('原生身份绑定前崩溃的草稿，会话可以显式恢复而不会发送输入',
     crashCalls.filter(c=>c.action==='resume'&&c.conversationId===crashedDraftId&&!c.args).length===1
     && !crashCalls.some(c=>c.command?.type==='prompt') && input().value==='未绑定的输入');
@@ -1023,8 +1056,28 @@ const { JSDOM } = require('jsdom');
   observeRuntimeFrame({type:'runtime_closed',backendInstance:'backend',owner:factoryOwner,conversationId:ownFailureId,item:crashItem});
   factoryReply.resolve({ok:false,code:'tool_guard_unavailable'}); await tick();
   ok('本次启动未曾就绪就失败，即使修订号变化也保留真实失败及重试按钮',
-    !btn('重试恢复').hidden && /工具写入协调未能就绪/.test(host.querySelector('.rtc-notice').textContent));
+    !host.querySelector('.rtc-retry-resume').hidden && /^会话恢复失败$/.test(host.querySelector('.rtc-notice').textContent));
   failedFactoryView.dispose();
+  const loopId = 'START-FAIL-EXIT', startOwner = {...owner(loopId),sessionId:null};
+  let launches = 0;
+  crashItem={...crashItem,conversationId:loopId,nativeSessionId:'s-'+loopId,workspace:workspace(loopId),revision:1};
+  global.fetch=async (url,opts={})=>{
+    if (opts.body && JSON.parse(opts.body).action==='resume') {
+      launches++;
+      crashItem={...crashItem,owner:startOwner,lifecycle:'starting',revision:2};
+      return {ok:true,json:async()=>({ok:true,owner:startOwner})};
+    }
+    return crashFetch(url,opts);
+  };
+  seedRuntimeSnapshot({ok:true,backendInstance:'backend',items:[crashItem]});
+  const loopView=createRuntimeConversation({host});loopView.show(loopId);await tick();
+  crashItem={...crashItem,lifecycle:'error',error:'runtime_unavailable',revision:3};
+  observeRuntimeFrame({type:'runtime_state',owner:startOwner,item:crashItem});await tick();
+  crashItem={...crashItem,lifecycle:'dormant',owner:null,revision:4};
+  observeRuntimeFrame({type:'runtime_closed',backendInstance:'backend',owner:startOwner,conversationId:loopId,item:crashItem});
+  await tick();
+  ok('未绑定就退出，延迟清理后不再自启动',launches===1 && !host.querySelector('.rtc-retry-resume').hidden);
+  loopView.dispose();
   global.fetch = beforeCrashFetch;
 
   // Pi can report its bridge ready before the registry binds the native session.
@@ -1161,13 +1214,8 @@ const { JSDOM } = require('jsdom');
     const restarted = createRuntimeConversation({ host });
     restarted.show(target);
     await tick();
-    const button = host.querySelector('.rtc-run-review');
-    ok('D4-1 重启后能主动核对，不执行待审批动作', !button.hidden && !host.querySelector('.rtc-approval')
-      && !requests.some(r => r.command?.type === 'extension_ui_response' || r.command?.type === 'prompt'));
-    button.click();
-    ok('D4-1 只读回看原输入，不自动填回、更不自动重发',
-      document.querySelector('#modalCard textarea[readonly]')?.value === 'first input' && !input().value);
-    closeModal();
+    ok('重启无核对或旧审批，不自动填回或重发', !host.querySelector('.rtc-run-review,.rtc-approval')
+      && !input().value && !requests.some(r => r.command?.type === 'extension_ui_response' || r.command?.type === 'prompt'));
     restarted.dispose();
   }
 
@@ -1201,7 +1249,7 @@ const { JSDOM } = require('jsdom');
       } else {
         emit(1, { type: 'extension_ui_request', method: 'confirm', id: 'approval-id',
           title: 'Fixture approval', ...(receipt ? { generationRequestId: receipt } : {}) });
-        assert.ok(interruptedRuns(runtimeStore.get(id), 'fresh-backend'), 'an unresolved approval stays reviewable');
+        assert.equal(interruptedRuns(runtimeStore.get(id), 'fresh-backend'), null, 'approval is live only');
       }
       if (terminal) emit(2, { type: 'agent_settled', generationRequestId: terminal, aborted: phase === 'aborted',
         generationResult: { requestId: terminal, outcome, hasVisibleOutput: true } });
@@ -1211,7 +1259,7 @@ const { JSDOM } = require('jsdom');
       const reopened = createRuntimeConversation({ host });
       reopened.show(id);
       ok('restored approval after missed start respects exact terminal: ' + phase,
-        host.querySelector('.rtc-run-review').hidden === !remains);
+        !host.querySelector('.rtc-run-review,.rtc-approval'));
       reopened.dispose();
     }
   }
@@ -1286,7 +1334,7 @@ const { JSDOM } = require('jsdom');
             assert.equal(commands[1]?.type, 'steer');
             emit({ type: 'execution_submission', command: 'steer', id: 'native-steer' });
             releaseHttp(); await tick();
-            assert.match(host.querySelector('.rtc-state').textContent, /停止或 Esc 会清空全部排队消息/);
+            assert.match(host.querySelector('.rtc-state').textContent, /^追加指令已排队$/);
             assert.doesNotMatch(document.querySelector('#toasts').textContent, /追加指令已排队/);
             assert.ok(!host.querySelector('.rtc-notice').textContent.includes('追加指令已排队'),
               'queued follow-up feedback is transient instead of occupying the persistent status line');
@@ -1306,7 +1354,7 @@ const { JSDOM } = require('jsdom');
         reopened.show(target); await tick();
         const review = interruptedRuns(runtimeStore.get(target), fresh.backendInstance);
         outcomes[phase] = review?.texts ?? null;
-        assert.equal(host.querySelector('.rtc-run-review').hidden, !review);
+        assert.equal(host.querySelector('.rtc-run-review'), null);
         assert.equal(input().value, '');
         assert.equal(commands.length, phase === 'done' ? 2 : 1, 'the new backend must not replay the accepted draft');
         if (phase === 'stored') assert.equal(id, 'armed-prompt');
@@ -2233,7 +2281,7 @@ const { JSDOM } = require('jsdom');
     seedRuntimeSnapshot({backendInstance:'backend-retry',items:[retryItem(retryA),retryItem(retryB)]});
     const retryView=createRuntimeConversation({host});retryView.show(retryA);await tick();
     input().value='keep retry draft';input().dispatchEvent(new dom.window.Event('input'));
-    ok('自动历史首次失败明确提示且只读一次',reads.get(retryA)===1&&host.querySelector('.rtc-notice').textContent.includes('读取历史失败'));
+    ok('自动历史首次失败明确提示且只读一次',reads.get(retryA)===1&&host.querySelector('.rtc-notice').textContent.includes('会话恢复失败'));
     available=true;for(let i=0;i<12;i++)refreshRuntimeViews();await tick();
     ok('历史失败后后台重画不形成自动请求忙循环',reads.get(retryA)===1);
     retryView.show(retryA);await tick();
@@ -2242,7 +2290,7 @@ const { JSDOM } = require('jsdom');
     retryView.show(retryA);for(let i=0;i<8;i++)refreshRuntimeViews();await tick();
     ok('成功历史继续复用缓存，不因重复选择或后台帧重读',reads.get(retryA)===2);
     retryView.show(retryB);await tick();
-    ok('另一会话的首次历史失败不会继承A的成功缓存',reads.get(retryB)===1&&host.querySelector('.rtc-notice').textContent.includes('读取历史失败'));
+    ok('另一会话的首次历史失败不会继承A的成功缓存',reads.get(retryB)===1&&host.querySelector('.rtc-notice').textContent.includes('会话恢复失败'));
     retryView.show(retryA);retryView.show(retryB);await tick();
     ok('A到B再返回B的明确导航也能重试并呈现B历史',reads.get(retryB)===2&&output().textContent.includes('Recovered history '+retryB)&&!output().textContent.includes(retryA));
     ok('所有历史失败恢复都不自动发送 prompt 或其它写命令', !mutations.some(body => body.action === 'command'));
@@ -2731,8 +2779,8 @@ const { JSDOM } = require('jsdom');
     workspace: workspace(longId), lifecycle: 'ready', activity: 'idle', provisional: false }] });
   runtimeStore.history(longId, [{ role: 'assistant', content: 'a'.repeat(1024 * 1024 + 1) }], owner(longId), 0);
   pristineView.show(longId); await tick();
-  ok('已发送的长会话继续提示真实截断，切入时不重复回读', draftHydrations === 2
-    && runtimeStore.get(longId).truncated && pristineHost.querySelector('.rtc-state').textContent.includes('仅显示最近输出'));
+  ok('已发送的长会话记录截断且不在输入区提示，切入时不重复回读', draftHydrations === 2
+    && runtimeStore.get(longId).truncated && !pristineHost.querySelector('.rtc-state').textContent.includes('仅显示最近输出'));
   pristineView.dispose(); pristineHost.remove();
 
   // Lose the response after Pi admitted the first prompt, then re-open a new
@@ -2771,73 +2819,23 @@ const { JSDOM } = require('jsdom');
     hostA.querySelector('.rtc-send').click(); await tick();
     ok('首条消息已交给唯一目标且回执仍在飞', JSON.stringify(promptTargets) === JSON.stringify([draftA]));
     sender.dispose();
+    loseReply({ ok:false, network:true }); await tick();
     seedRuntimeSnapshot(recoveredSnapshot);
-    const hostB = document.createElement('div'); document.body.append(hostB);
-    const review = [];
-    const reopened = createRuntimeConversation({ host: hostB, onReviewDraft: id => { review.push(id); reopened.show(id); } });
-    reopened.show(draftA);
-    reopened.show(draftB); await tick();
-    const retry = hostB.querySelector('.rtc-send'), reviewButton = hostB.querySelector('.rtc-draft-review');
-    retry.click(); await tick();
-    ok('首发回执丢失后新草稿不能重复发送，保留查看原会话入口',
-      retry.disabled && !reviewButton.hidden && hostB.querySelector('textarea').readOnly && promptTargets.length === 1);
-    ok('另一个空草稿不能显示仍属于旧首发记录的正文', hostB.querySelector('textarea').value === ''
-      && runtimeStore.get(draftB).draft === '');
-    // Switching away from the unfilled placeholder must not write a blank
-    // value to the old project slot while the receipt is still unresolved.
-    reopened.show(draftA);
-    reopened.show(draftB);
-    assert.equal(hostB.querySelector('textarea').value, '');
-    ok('另一个空草稿不能继承上次结果未知的附件', hostB.querySelector('.rtc-attachment-tray').hidden);
-    const { fetchRuntimeSessions } = await import('../public/api.js');
     const { pendingProjectDraftSend } = await import('../public/runtime-draft.js');
-    const wrappedFetch = global.fetch;
-    let releaseOlderRead, holdReviewRead = true;
-    global.fetch = async (url, opts = {}) => {
-      if (!opts.body && String(url) === '/api/runtime-sessions' && holdReviewRead) {
-        holdReviewRead = false;
-        return { ok: true, json: () => new Promise(resolve => { releaseOlderRead = resolve; }) };
-      }
-      return wrappedFetch(url, opts);
-    };
-    try {
-      reviewButton.click(); await tick();
-      assert.equal(typeof releaseOlderRead, 'function');
-      const newer = await fetchRuntimeSessions();
-      assert.equal(seedRuntimeSnapshot(newer), true, 'newer authoritative state contains promoted A');
-      releaseOlderRead({ ok: true, backendInstance: 'backend', items: [itemB] });
-      await tick();
-      ok('迟到的旧快照不能消耗首发记录或把旧正文移到新草稿',
-        pendingProjectDraftSend(itemB) === draftA && !reviewButton.hidden && !reviewButton.disabled
-        && hostB.querySelector('textarea').value === '' && promptTargets.length === 1 && review.length === 0);
-      holdReviewRead = true;
-      reviewButton.click(); await tick();
-      releaseOlderRead({ ...recoveredSnapshot, items: [{ ...itemA, owner: null }, itemB] });
-      await tick();
-      ok('整体快照虽被接收，单条过期的首发修订也不能解除草稿归属保护',
-        pendingProjectDraftSend(itemB) === draftA && !reviewButton.hidden && !reviewButton.disabled
-        && hostB.querySelector('textarea').value === '' && promptTargets.length === 1 && review.length === 0);
-      // Even an accepted read is not authority to modify the journal after
-      // the user has moved away from the exact review view.
-      holdReviewRead = true;
-      reviewButton.click(); await tick();
-      reopened.show(draftA);
-      releaseOlderRead({ ...recoveredSnapshot });
-      await tick();
-      reopened.show(draftB);
-      ok('选择已变化的核对不能迁移或清除未确认的旧草稿',
-        pendingProjectDraftSend(itemB) === draftA && !reviewButton.hidden && !reviewButton.disabled
-        && hostB.querySelector('textarea').value === '' && promptTargets.length === 1 && review.length === 0);
-    } finally { global.fetch = wrappedFetch; }
-    reviewButton.click(); await tick();
-    ok('检查后附件仅回到原会话，既未丢失也未重复提交', hostB.querySelector('.rtc-attachment-tray').textContent.includes('新附件.txt')
-      && hostB.querySelectorAll('.rtc-attachment-tray .att').length === 1 && promptTargets.length === 1);
-    ok('检查已提交身份后仅回到原会话，新草稿没有搬入旧正文',
-      review.length === 1 && review[0] === draftA && runtimeStore.get(draftB).draft === '' && promptTargets.length === 1);
-    ok('从已访问过的原会话找回未确认文本，切走再返回仍保留', hostB.querySelector('textarea').value === 'once only');
+    const hostB = document.createElement('div'); document.body.append(hostB);
+    const reopened = createRuntimeConversation({ host: hostB });
+    reopened.show(draftA);
+    await tick();
+    ok('旧版首发回执丢失时自动归还原会话草稿和附件', hostB.querySelector('textarea').value === 'once only'
+      && hostB.querySelector('.rtc-attachment-tray').textContent.includes('新附件.txt')
+      && !hostB.querySelector('.rtc-draft-review') && !pendingProjectDraftSend(itemA));
     reopened.show(draftB);
+    await tick();
+    ok('新草稿可编辑且没有继承旧首发正文或附件', !hostB.querySelector('textarea').readOnly
+      && hostB.querySelector('textarea').value === '' && hostB.querySelector('.rtc-attachment-tray').hidden);
     reopened.show(draftA);
     assert.equal(hostB.querySelector('textarea').value, 'once only');
+    assert.deepEqual(promptTargets, [draftA]);
     reopened.dispose();
   } finally {
     global.fetch = priorFetch;
@@ -3019,7 +3017,7 @@ const { JSDOM } = require('jsdom');
       ok('P0: 恢复失败的 C 保留历史、草稿、轻量失败提示与重试入口且不循环重试',
         p0Host.querySelector('.rtc-output').textContent.includes('历史-' + p0C)
         && p0Input().value === 'C 草稿'
-        && p0Host.querySelector('.rtc-notice').textContent.includes('历史内容与草稿已保留')
+        && p0Host.querySelector('.rtc-notice').textContent.includes('会话恢复失败')
         && !p0Host.querySelector('.rtc-retry-resume').hidden
         && p0ResumeCalls.filter(c => c === p0C).length === 1);
       p0View.show(p0B); await tick();

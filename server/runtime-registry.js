@@ -44,8 +44,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   const diagLog = typeof logEvent === 'function' ? logEvent : () => {};
   const safeLog = (event, details = {}) => { try { diagLog(event, details); } catch { /* observation only */ } };
   const backendInstance = randomUUID(), records = new Map(), lives = new Map(), leases = new Map(), revisions = new Map();
-  // The first open can reuse a transient project slot. Explicit peer drafts
-  // keep their own durable GUI identity before ever starting Pi.
+  // Project text is scoped to a conversation. Keep that GUI identity
+  // across restarts without creating a native Pi session.
   const provisional = new Set();
   const discardedDrafts = new Set();
   const reusableDrafts = new WeakSet();
@@ -425,6 +425,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       nativeSessionId: record.sessionId || null, hasHistory: Boolean(record.sessionLocator), provisional: provisional.has(record.conversationId),
       ...(unavailableDrafts.has(record) ? { draftUnavailable: true } : {}),
       ...(independentDraft ? { independentDraft: true } : {}),
+      ...(storedDraftKinds.get(record) === 'reusable' ? { reusableDraft: true } : {}),
       ...(provisional.has(record.conversationId) && (reusableDrafts.has(record) || independentDraft) ? { projectDraft: true } : {}),
       sessionName: record.sessionName || null, title: title.title,
       titleSource: title.source,
@@ -1233,14 +1234,10 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         records.set(record.conversationId, record);
         if (!sessionId && !sessionLocator && !unflushedBranch) provisional.add(record.conversationId);
         if (reuseDraft) reusableDrafts.add(record);
-        const currentDraft = freshDraft ? reusable() : null;
-        const retain = currentDraft && !storedDraftKinds.has(currentDraft);
-        if (freshDraft) storedDraftKinds.set(record, 'independent');
-        if (retain) storedDraftKinds.set(currentDraft, 'reusable');
-        try { save({ writeDraftIndex: freshDraft }); } catch (error) {
+        if (reuseDraft || freshDraft) storedDraftKinds.set(record, freshDraft ? 'independent' : 'reusable');
+        try { save({ writeDraftIndex: Boolean(reuseDraft || freshDraft) }); } catch (error) {
           records.delete(record.conversationId);
           provisional.delete(record.conversationId);
-          if (retain) storedDraftKinds.delete(currentDraft);
           throw error;
         }
       }
@@ -1277,17 +1274,15 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       return { ok: true, event };
     });
   }
-  function resume(id, { automatic = false } = {}) {
+  function resume(id) {
     try { guardStore(); } catch (error) { return Promise.reject(error); }
     const existingRecord = records.get(id);
-    // Automatic and explicit intents must not share an admission failure.
-    const canCoalesce = Boolean(!automatic && existingRecord && projectWorkspace(existingRecord.workspace)
+    const canCoalesce = Boolean(existingRecord && projectWorkspace(existingRecord.workspace)
       && !isSubagentRequestId(existingRecord.requestId) && !lives.get(id)?.retired);
     if (canCoalesce && pendingResumes.has(id)) return pendingResumes.get(id);
     const promise = withNativeAdmission(existingRecord?.sessionId, () => serialize(async () => {
       guardStore();
       const record = records.get(id); if (!record) throw fail('unknown_conversation');
-      if (automatic && runnerExits.has(record)) throw fail('runtime_recovery_required');
       const project = projectWorkspace(record.workspace);
       const live = lives.get(id);
       if (live) {
@@ -1304,7 +1299,10 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         return project && !isSubagentRequestId(record.requestId) ? reserveProjectLaunch(record, { workspaceChecked })
           : launchRecord(record, { workspaceChecked });
       }, { workspace: { ...record.workspace }, sessionId: record.sessionId });
-    }).then(completeProjectLaunch)).finally(() => {
+    }).then(completeProjectLaunch)).catch(error => {
+      safeLog('runtime.resume_failed', { phase: 'resume', code: error?.code || 'runtime_unavailable' });
+      throw error;
+    }).finally(() => {
       if (pendingResumes.get(id) === promise) pendingResumes.delete(id);
     });
     if (canCoalesce) pendingResumes.set(id, promise);

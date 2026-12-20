@@ -90,7 +90,7 @@ parentPort.on('message', async (m) => {
     }, {
       maxTokens: 64,
       temperature: 0.2,
-      reasoning: 'minimal',
+      ...(model.thinkingLevelMap?.off === null ? { reasoning: 'minimal' } : {}),
       cacheRetention: 'none',
       disableContinuation: true,
       sessionId: m.sessionId,

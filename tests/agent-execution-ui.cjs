@@ -849,7 +849,8 @@ runSessionSuite(async ({ ok, equal, deep, stats, mountPage }) => {
   const historicalItem = key => item(key, { owner: null, lifecycle: 'dormant', activity: 'idle',
     nativeSessionId: 's-' + key, workspace: { projectId: 'project', workspaceId: 'ws-' + key, workspaceEpoch: 'epoch' } });
   runtimeStore.seed({ backendInstance: 'backend', items: [historicalItem('H'), historicalItem('K')] });
-  global.fetch = async (requestUrl) => ({ ok: true, json: async () => {
+  global.fetch = async (requestUrl, options) => ({ ok: true, json: async () => {
+    if (options?.body && JSON.parse(options.body).action === 'resume') return { ok: false, code: 'session_unavailable' };
     const isK = String(requestUrl).includes('conversationId=K');
     return isK
       ? { ok: true, locator: historyLocator('K'), messages: [{ role: 'user', text: 'K 的历史' }], truncated: false,
@@ -859,7 +860,7 @@ runSessionSuite(async ({ ok, equal, deep, stats, mountPage }) => {
   } });
   const historyHost = d.createElement('div'); d.body.appendChild(historyHost);
   const historyView = createRuntimeConversation({ host: historyHost });
-  historyView.show('H'); await tick();
+  historyView.show('H', { autoResume: false }); await tick();
   await tick(20);
   const historyKinds = nativeConversationChildren(historyHost.querySelector('.rtc-output')).filter(node => node.nodeType === 1).map(node => node.dataset?.role
     || (node.classList.contains('ui2-runtime-thinking') ? 'thinking'
@@ -874,14 +875,20 @@ runSessionSuite(async ({ ok, equal, deep, stats, mountPage }) => {
   ok('历史恢复计划与最终回答', historyHost.textContent.includes('修复') && historyHost.textContent.includes('最终回答'));
   const historyDescription = historyHost.querySelector('.rtc-output').getAttribute('aria-description');
   ok('历史缺少运行边界时明确说明计划归属不确定', historyDescription.includes('归属不确定'));
-  ok('历史记录截断时沿用既有提示且明确说明执行记录截断', historyHost.querySelector('.rtc-state').textContent.includes('仅显示最近输出与执行记录')
+  ok('历史截断说明留在历史区，不占用输入框', historyHost.querySelector('.rtc-state').hidden
+    && !historyHost.querySelector('.rtc-state').textContent.includes('仅显示最近输出')
     && historyDescription.includes('仅显示最近部分') && historyDescription.includes('更早的执行记录已截断'));
   ok('历史视图不展示工具原始输出或参数', !historyHost.textContent.includes('SECRET'));
 
-  historyView.show('K'); await tick(20);
+  historyView.show('K', { autoResume: false }); await tick(20);
   await tick(20);
   ok('切换会话后只显示 K 自己的历史，不串 H 的内容', historyHost.textContent.includes('K 的历史')
     && !historyHost.textContent.includes('最终回答') && !historyHost.textContent.includes('先看代码'));
+  historyView.show('H'); await tick(20);
+  ok('恢复失败只显示重试，历史截断说明仍可访问',
+    historyHost.querySelector('.rtc-notice').textContent === '会话恢复失败'
+    && !historyHost.querySelector('.rtc-retry-resume').hidden && historyHost.querySelector('.rtc-state').hidden
+    && historyHost.querySelector('.rtc-output').getAttribute('aria-description').includes('更早的执行记录已截断'));
   historyView.dispose();
   global.fetch = w.fetch;
 

@@ -33,10 +33,10 @@ export function createSessionSelection({ lookup, register, present, failed = () 
     catch { return { ok: false, code: 'session_unavailable' }; }
   }
 
-  function presentRegistered(result, userIndex, token, focusComposer = false) {
+  function presentRegistered(result, userIndex, token, focusComposer = false, draftProject = null) {
     if (token !== intent) return false;
     if (result?.ok === true && lookup(result.conversationId)) return show(result.conversationId, userIndex, focusComposer);
-    failed(result);
+    failed(result, draftProject);
     return false;
   }
 
@@ -76,7 +76,7 @@ export function createSessionSelection({ lookup, register, present, failed = () 
       // The next view can focus its editable composer immediately. This is
       // synchronous with presentation: no user event can hit the old target.
       if (token === intent) setDraftOpening(null);
-      return presentRegistered(result, null, token, focusComposer);
+      return presentRegistered(result, null, token, focusComposer, project);
     } finally {
       if (token === intent) setDraftOpening(null);
     }

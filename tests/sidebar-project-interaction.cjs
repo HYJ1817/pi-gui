@@ -588,7 +588,8 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
       assert.equal(api.markPendingRun({ ...pending, owner: { conversationId: item.conversationId,
         runtimeId: 'old-run', backendInstance: 'old', runtimeGeneration: 1 } }, 'review before sending'), true);
       assert.equal(api.belongsToWithoutHistory(pending), false);
-      api.dismissInterruptedRuns(api.interruptedRuns(pending, runtimeBackend));
+      api.settlePendingRun({ ...pending, owner: { conversationId: item.conversationId,
+        runtimeId: 'old-run', backendInstance: 'old', runtimeGeneration: 1 } });
       assert.equal(api.belongsToWithoutHistory(pending), true);
     } finally { w.seedRuntimeSnapshot({ ok: true, backendInstance: runtimeBackend, items: runtimeItems }); }
   });
@@ -1003,6 +1004,17 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     const aItem = draft(a, A), bItem = draft(b, B);
     runtimeItems.push(aItem, bItem);
     w.seedRuntimeSnapshot({ ok: true, backendInstance: 'fixture-backend', items: runtimeItems });
+    const listed = () => w.projectSessionRows([], A).some(row => row.conversationId === a);
+    assert.equal(listed(), false, 'a blank unselected draft has no sidebar row');
+    w.runtimeStore.get(a).draft = 'saved input';
+    assert.equal(listed(), true, 'a draft with text remains accessible');
+    w.runtimeStore.get(a).draft = '';
+    const uploadKey = 'pi-gui.attach-draft.v1:runtime:new-project:' +
+      ['fixture-backend', a, 'project-' + a, 'one', a].join(':');
+    w.sessionStorage.setItem(uploadKey, JSON.stringify({ v: 1, at: Date.now(), items: [], missing: true }));
+    assert.equal(listed(), true, 'an interrupted upload alone keeps its draft accessible');
+    w.sessionStorage.removeItem(uploadKey);
+    assert.equal(listed(), false, 'removing the only attachment leaves an empty slot');
     const lease = w.beginRuntimeSubmission(a);
     assert.ok(lease?.current());
     registerRuntimeRows = true;

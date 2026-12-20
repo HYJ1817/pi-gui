@@ -174,6 +174,14 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     const restored=await resuming.resume(opened.conversationId);await tick();assert.equal(restored.ok,true);
     assert.equal(resuming.getOwner(opened.conversationId).sessionId,previous.sessionId);assert.equal(spawned.length,5);
    });
+   await check('a missing project is unavailable for both resume and new chat and is never recreated', async () => {
+    const cwd = projects[0].path;
+    const unavailable = error => error.code === 'workspace_unavailable';
+    await assert.rejects(ordinary.withResume({workspace:{...workspace,cwd}}, () => assert.fail('admitted')), unavailable);
+    await assert.rejects(ordinary.open({project:cwd,requestId:require('node:crypto').randomUUID(),readOnly:true,reuseDraft:true}), unavailable);
+    assert.equal(fs.existsSync(cwd),false);
+    assert.equal(spawned.length,5);
+   });
   }finally{await resuming.dispose();}
   let enterShared, releaseShared;
   const entered = new Promise(resolve => { enterShared = resolve; });
@@ -473,7 +481,8 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     assert.equal(a.conversationId,b.conversationId);
     assert.equal(a.item.projectDraft,true);
     assert.equal(a.item.owner,null);
-    assert.equal(disk().some(item=>item.conversationId===a.conversationId),false);
+    assert.equal(a.item.reusableDraft,true);
+    assert.equal(disk().some(item=>item.conversationId===a.conversationId && !item.sessionId && !item.sessionLocator),true);
    });
    const legacy=await drafts.openProjectSession({workspace,sessionId:'legacy-native-without-file',readOnly:true});
    await check('existing native identities with unavailable history stay durable instead of being guessed empty',()=>{
@@ -481,12 +490,13 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     assert.equal(disk().some(item=>item.conversationId===legacy.conversationId),true);
    });
    await drafts.dispose();drafts=createRuntimeRegistry(draftOptions);
-   await check('backend restart restores sent history and drops only newly-created unsent drafts',()=>{
+   await check('backend restart retains the reusable GUI draft without inventing native history',()=>{
     const items=drafts.snapshot().items;
-    assert.equal(items.length,2);
+    assert.equal(items.length,3);
     assert.equal(items.some(item=>item.conversationId===fresh.conversationId),true);
     assert.equal(items.some(item=>item.conversationId===legacy.conversationId),true);
-    assert.equal(items.every(item=>item.provisional===false),true);
+    assert.equal(items.filter(item=>item.provisional===false).length,2);
+    assert.equal(items.filter(item=>item.provisional && item.reusableDraft && !item.nativeSessionId && !item.owner).length,1);
    });
    for (const boundary of ['admission','profile','factory','start','resume','open']) {
     await check('draft index revoked during '+boundary+' fails closed and releases its lease',async()=>{

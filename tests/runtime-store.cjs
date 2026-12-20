@@ -52,20 +52,20 @@ const assert = require('node:assert/strict');
     recovering.apply(event(oldOwner, 1, { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '已显示的旧输出' } }));
     recovering.seed({ backendInstance: newOwner.backendInstance, items: [{ conversationId: 'A', nativeSessionId: newOwner.sessionId,
       workspace, owner: newOwner, lifecycle: 'ready', activity: 'idle' }] });
-    assert.equal(record.runtimeUncertain, true); checks++;
+    assert.equal(record.backendHandoff, false); checks++;
     assert.equal(record.owner.runtimeGeneration, newOwner.runtimeGeneration); checks++;
     assert.equal(record.text, '已显示的旧输出'); checks++;
     assert.equal(record.draft, '保留的重启前草稿'); checks++;
     assert.equal(record.needsNativeHistory, true); checks++;
     recovering.apply(event(newOwner, 1, { type: 'agent_start' }));
-    assert.equal(record.runtimeUncertain, false); checks++;
+    assert.equal(record.settled, false); checks++;
 
     const idleStore = createRuntimeStore();
     idleStore.seed({ backendInstance: oldOwner.backendInstance, items: [{ conversationId: 'A', workspace, owner: oldOwner,
       lifecycle: 'ready', activity: 'idle' }] });
     idleStore.seed({ backendInstance: newOwner.backendInstance, items: [{ conversationId: 'A', workspace, owner: newOwner,
       lifecycle: 'ready', activity: 'idle' }] });
-    assert.equal(idleStore.get('A').runtimeUncertain, false); checks++;
+    assert.equal(idleStore.get('A').backendHandoff, false); checks++;
 
     // Manual compaction is active even when the generation slot is idle.
     const compacting = createRuntimeStore();
@@ -79,7 +79,7 @@ const assert = require('node:assert/strict');
     assert.equal(old.compactionResult.code, 'completed'); checks++;
     compacting.seed({ backendInstance: newOwner.backendInstance, items: [{ ...before, owner: newOwner }] });
     const current = compacting.get('A');
-    assert.equal(current.runtimeUncertain, true); checks++;
+    assert.equal(current.backendHandoff, false); checks++;
     assert.equal(current.needsNativeHistory, true); checks++;
     assert.equal(current.draft, 'unsubmitted'); checks++;
     assert.equal(current.compactionId, null); checks++;
@@ -111,7 +111,7 @@ const assert = require('node:assert/strict');
     assert.equal(oldRecord.owner, null); assert.equal(oldRecord.item.revision, 0);
     assert.equal(oldRecord.cursor, 0); assert.equal(oldRecord.approvals.length, 0);
     assert.equal(oldRecord.text, 'history before restart'); assert.equal(oldRecord.draft, 'draft across backend restart');
-    assert.equal(oldRecord.runtimeUncertain, true); assert.equal(oldRecord.needsNativeHistory, true); checks++;
+    assert.equal(oldRecord.backendHandoff, true); assert.equal(oldRecord.needsNativeHistory, true); checks++;
     restarted.seed({ backendInstance: newBackend, items: [{ conversationId: 'A', nativeSessionId: 'native-s1', workspace,
       owner: newOwner, lifecycle: 'ready', activity: 'idle', revision: 1 }] });
     assert.equal(restarted.get('A'), oldRecord); assert.equal(oldRecord.owner, newOwner);

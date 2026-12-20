@@ -51,6 +51,10 @@ electron/main.cjs                             │   server.js（后端）
 
 `log-contract` 的策略是**事件目录**，不是泛化日志 API：未知 `event` 或未声明的字段直接丢弃。调用方传入的消息、文本、URL、命令、路径、异常对象不会被序列化。
 
+标题生成失败事件 `session-title.invalid_output`（来源 `session-title`，WARN）仅记录耗时
+`durationMs` 与原因 `reason`（empty、output_limit、ambiguous、unsafe、too_long、generic、echo）。
+不记录生成文本、推理内容、会话标识或输入。
+
 ### 2.2 进程角色与文件
 
 | 角色 | 写入者 | 文件 |

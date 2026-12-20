@@ -317,11 +317,11 @@ async function waitFor(fn, ms = 3000) {
         { role: 'user', content: '问题' }, { role: 'assistant', content: '回答', provider: 'p', model: 'm' },
       ] });
       w.target(s);
-      w.setResult({ ok: true, text: '好的，以下是标题：\n修复登录' });
+      w.setResult({ ok: true, text: '登录失败\n修复登录' });
       trigger(w);
-      await waitFor(() => w.logs.some((x) => x.event === 'session-title.invalid_output'));
+      await waitFor(() => w.logs.some((x) => x.event === 'session-title.invalid_output' && x.details.reason === 'ambiguous'));
       check('3c. 不合格输出（解释 / 多行）被拒，原标题保留', () =>
-        !w.store.entry('classic:' + s.id)?.auto && w.logs.some((x) => x.event === 'session-title.invalid_output'));
+        !w.store.entry('classic:' + s.id)?.auto && w.logs.some((x) => x.event === 'session-title.invalid_output' && x.details.reason === 'ambiguous'));
       w.service.dispose();
     }
     {
@@ -368,6 +368,50 @@ async function waitFor(fn, ms = 3000) {
 
     /* ================= 4. 手动生成 ================= */
     section('4. 手动生成与确认流程');
+    {
+      const w = makeWorld(), conversationId = crypto.randomUUID();
+      const s = writeSession('long-incomplete', { entries: [{ role: 'user', content: '检查超限历史' }] });
+      fs.truncateSync(s.file, 32 * 1024 * 1024 + 1);
+      w.runtime({ conversationId, sessionId:s.id, sessionLocator:s.file, cwd });
+      const result = await w.service.generateRuntime(conversationId);
+      check('超限未读完时不误报没有回复，不调用模型', () => result.code === 'context_incomplete' && !w.calls.length);
+      w.service.dispose();
+    }
+    for (const image of [false, true]) {
+      const w = makeWorld(), conversationId = crypto.randomUUID();
+      const large = 'x'.repeat(5 * 1024 * 1024);
+      const s = writeSession('long-middle-' + image, { entries: [
+        { role: 'user', content: image ? [{type:'text', text:'解释图片'}, {type:'image', mimeType:'image/png', data:large}] : '分析结果' },
+        ...(!image ? [{role:'toolResult', content:large}] : []),
+        { role: 'assistant', content:'中间的有效回复', provider:'p', model:'m' },
+        { role: 'user', content:'继续' },
+        { role: 'toolResult', content:large },
+        { role: 'assistant', content:'本次失败', stopReason:'error', provider:'p', model:'m' },
+      ] });
+      w.runtime({ conversationId, sessionId:s.id, sessionLocator:s.file, cwd });
+      const result = await w.service.generateRuntime(conversationId);
+      check('大记录中间的回复可生成标题，图片=' + image, () => result.applied && w.calls.length === 1
+        && w.calls[0].user.includes('中间的有效回复') && !w.calls[0].user.includes('本次失败')
+        && !w.calls[0].user.includes('xxxxxxxx'));
+      w.service.dispose();
+    }
+    for (const [scope, size, stopReason] of [['runtime', 800, 'stop'], ['classic', 5000, 'stop'], ['runtime', 5000, 'aborted']]) {
+      const w = makeWorld(), conversationId = crypto.randomUUID(), stable = 'd'.repeat(16);
+      const s = writeSession('long-' + scope + size, { entries: [
+        { role: 'user', content: '检查标题生成' },
+        { role: 'assistant', content: '工具调用中', provider: 'other', model: 'other', stopReason: 'toolUse' },
+        { role: 'toolResult', content: 'TOOL_PRIVATE' + 'x'.repeat(size * 1024) },
+        { role: 'assistant', content: '最终检查结果', provider: 'p', model: 'm', stopReason },
+      ] });
+      w.runtime({ conversationId, sessionId: s.id, sessionLocator: s.file, cwd });
+      w.target({ ...s, id: stable, sessionId: s.id });
+      const result = await (scope === 'runtime' ? w.service.generateRuntime(conversationId) : w.service.generateClassic(stable));
+      check('长工具记录后的标题素材 ' + scope + ' ' + stopReason, () => stopReason === 'stop'
+        ? result.applied && w.calls.length === 1 && w.calls[0].providerId === 'p' && w.calls[0].modelId === 'm'
+          && w.calls[0].user.includes('最终检查结果') && !w.calls[0].user.includes('TOOL_PRIVATE')
+        : !result.ok && !w.calls.length);
+      w.service.dispose();
+    }
     {
       const w = makeWorld();
       const s = writeSession('manual', { entries: [

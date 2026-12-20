@@ -21,7 +21,7 @@ const section = (title) => console.log('\n--- ' + title + ' ---');
   const {
     TITLE_SYSTEM_PROMPT,
     buildTitlePrompt,
-    normalizeGeneratedTitle,
+    normalizeGeneratedTitle, inspectGeneratedTitle,
     parseSessionTitleContext,
   } = await import('../server/session-title-context.js');
 
@@ -234,8 +234,8 @@ const section = (title) => console.log('\n--- ' + title + ' ---');
     normalizeGeneratedTitle('第一行\n第二行') === null);
   check('2g. 空 / 纯空白被拒', () =>
     normalizeGeneratedTitle('   ') === null && normalizeGeneratedTitle(null) === null);
-  check('2h. 解释性开场白被拒', () =>
-    normalizeGeneratedTitle('好的，以下是标题：修复登录') === null
+  check('2h. 清理明确的标题前缀，拒绝单独的开场白', () =>
+    normalizeGeneratedTitle('好的，以下是标题：修复登录') === '修复登录'
     && normalizeGeneratedTitle('Here is a title') === null);
   check('2i. 超过 80 字符被拒', () => normalizeGeneratedTitle('标'.repeat(81)) === null);
   check('2j. 无意义标题被拒', () =>
@@ -248,9 +248,22 @@ const section = (title) => console.log('\n--- ' + title + ' ---');
   check('2l. 无意义前缀「关于 / 用户想要」被去掉', () =>
     normalizeGeneratedTitle('关于修复登录接口 401 的问题') === '修复登录接口 401 的问题'
     && normalizeGeneratedTitle('用户想要修复登录') === '修复登录');
-  check('2m. 控制字符 / 零宽字符被拒', () =>
+  check('2m. 保留控制字符防护，清理零宽空格', () =>
     normalizeGeneratedTitle('标题\u0000内容') === null
-    && normalizeGeneratedTitle('标题\u200b内容') === null);
+    && normalizeGeneratedTitle('标题\u200b内容') === '标题内容' && normalizeGeneratedTitle('标题\u2066内容') === null);
+  check('2o. 嵌套格式和独立说明', () =>
+    normalizeGeneratedTitle('好的，以下是标题：\n\n**「长会话标题验证」**。') === '长会话标题验证'
+    && normalizeGeneratedTitle('~~~markdown\n### **标题：** “调试 app.js”\n~~~') === '调试 app.js'
+    && normalizeGeneratedTitle('Title: Login failure\nReason: concise') === 'Login failure');
+  check('2p. 不将多个候选、截断或包装后的复述写入标题', () =>
+    normalizeGeneratedTitle('标题：登录错误\n标题：网络错误') === null
+    && normalizeGeneratedTitle('修复登录', { stopReason: 'length' }) === null
+    && normalizeGeneratedTitle('标题：**修复登录**', { userText: '修复登录' }) === null);
+  check('2q. 保留幂运算并拒绝双向控制', () =>
+    normalizeGeneratedTitle('x ** y ** z 计算') === 'x ** y ** z 计算'
+    && inspectGeneratedTitle('登录修复\u061c').reason === 'unsafe');
+  check('2r. 空输出和截断分开诊断', () => inspectGeneratedTitle('').reason === 'empty'
+    && inspectGeneratedTitle('', { stopReason: 'length' }).reason === 'output_limit');
   check('2n. 保留技术名称与错误码', () =>
     normalizeGeneratedTitle('get_state 返回 500 的排查') === 'get_state 返回 500 的排查'
     && normalizeGeneratedTitle('Claude Sonnet 5.5 报 401') === 'Claude Sonnet 5.5 报 401');
