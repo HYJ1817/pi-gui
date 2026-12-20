@@ -123,8 +123,14 @@ export function createOrdinarySessions({ getProjects, sessions, getRegistry, cur
     const registered = getProjects().find(p => same(p.path, project));
     if (!registered) fail('unknown_project');
     const cwd = path.resolve(registered.path);
-    const real = canonicalPath(cwd);
-    const stat = fs.statSync(real);
+    let real, stat;
+    try {
+      real = canonicalPath(cwd);
+      stat = fs.statSync(real);
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) fail('workspace_unavailable');
+      throw error;
+    }
     if (!stat.isDirectory()) fail('workspace_unavailable');
     const realKey = normalizeForCompare(real);
     const projectId = hash(realKey);

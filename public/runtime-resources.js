@@ -13,6 +13,9 @@ export function resourceText(resources = runtimeStore.resources()) {
   return uiText(`${resources.totalCount} 个会话正在运行`, `${resources.totalCount} sessions running`);
 }
 export function runtimeActionNotice(result, action) {
+  if (result?.code === 'workspace_unavailable') {
+    return uiText('项目目录不可用，请选择其他项目。', 'Project folder unavailable. Choose another project.');
+  }
   if (result?.code === 'runtime_submission_pending') {
     return uiText('正在确认消息是否发出，请稍后再重启或关闭此会话。', 'Wait for the send result before restarting or closing this session.');
   }
@@ -140,8 +143,9 @@ export function createResourceLauncher({ read, send, seed = () => {}, capture, a
     // Readback updates counts and owners, never authorizes or repeats a launch.
     // A failed readback must not hide the actual operation result.
     try {
-      const snapshot = await read();
-      if (snapshot?.ok !== false) seed(snapshot);
+      if (options?.signal?.aborted) return result;
+      const snapshot = await read(options);
+      if (!options?.signal?.aborted && snapshot?.ok !== false) seed(snapshot);
     } catch { /* Best-effort readback; lifecycle refresh reconciles later. */ }
     return result;
   };

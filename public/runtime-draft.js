@@ -145,17 +145,18 @@ export function runtimeDraftKey(locator) {
   ].map(encodeURIComponent).join(':');
 }
 
-/** Legacy project slots still use their workspace key. Explicit peer drafts
- * have a durable GUI conversation ID and keep their own first-send record. */
+// New drafts always have their own destination, including reusable drafts.
+// A shared pre-upgrade slot is read only for its registered first sender.
+function legacyProjectKey(item) {
+  const ws = item?.workspace;
+  if (item?.draftUnavailable || item?.kind !== 'project' || !isValidIdentity(ws?.workspaceId)
+    || !isValidIdentity(ws.workspaceEpoch)) return null;
+  return RUNTIME_DRAFT_PREFIX + 'new-project:' + [ws.workspaceId, ws.workspaceEpoch].map(encodeURIComponent).join(':');
+}
+
 export function projectRuntimeDraftKey(item) {
-  const workspace = item?.workspace;
-  if (item?.draftUnavailable || item?.kind !== 'project' || !isValidIdentity(workspace?.workspaceId) || !isValidIdentity(workspace?.workspaceEpoch)) return null;
-  const parts = [workspace.workspaceId, workspace.workspaceEpoch];
-  if (item.independentDraft === true) {
-    if (!isValidIdentity(item.conversationId)) return null;
-    parts.push(item.conversationId);
-  }
-  return RUNTIME_DRAFT_PREFIX + 'new-project:' + parts.map(encodeURIComponent).join(':');
+  const key = legacyProjectKey(item);
+  return key && isValidIdentity(item.conversationId) ? key + ':' + encodeURIComponent(item.conversationId) : null;
 }
 
 function firstSendKey(item) {
@@ -164,13 +165,16 @@ function firstSendKey(item) {
 }
 
 export function pendingProjectDraftSend(item) {
-  const id = readDraftText(firstSendKey(item));
+  const key = firstSendKey(item);
+  if (!key) return null;
+  const id = readDraftText(key);
   return /^[\da-f-]{36}$/.test(id) ? id : null;
 }
 
 export function beginProjectDraftSend(item) {
   const key = firstSendKey(item);
-  if (!key || !/^[\da-f-]{36}$/.test(item.conversationId) || pendingProjectDraftSend(item)) return false;
+  if (!key || !/^[\da-f-]{36}$/.test(item.conversationId)) return false;
+  if (pendingProjectDraftSend(item) === item.conversationId) return true;
   if (writeDraftText(key, item.conversationId)) return true;
   removeDraft(key);
   return false;
@@ -178,6 +182,45 @@ export function beginProjectDraftSend(item) {
 
 export function finishProjectDraftSend(item, expectedId) {
   if (expectedId && pendingProjectDraftSend(item) === expectedId) removeDraft(firstSendKey(item));
+}
+
+// Do not mistake an unreadable destination for an empty one. Preserve the
+// source and its ownership marker through conflicts and storage failures.
+function moveDraft(source, destination) {
+  if (!source || !destination || source === destination) return false;
+  try {
+    const original = restoreRuntimeDraft(source);
+    if (!original) return false;
+    const existing = restoreRuntimeDraft(destination);
+    if (existing !== original && (existing || localStorage.getItem(destination) !== null
+      || saveRuntimeDraft(destination, original).status !== 'saved')) return false;
+    if (restoreRuntimeDraft(destination) !== original) return false;
+    clearRuntimeDraft(source, original);
+    return localStorage.getItem(source) === null;
+  } catch { return false; }
+}
+
+export function reconcileFirstSend(record) {
+  const { item, owner } = record;
+  const project = projectRuntimeDraftKey(item);
+  if (!project) return;
+  const legacy = legacyProjectKey(item);
+  if (!item.independentDraft) {
+    const marker = legacy + ':first-send';
+    const holder = readDraftText(marker);
+    // Legacy unjournalled drafts belonged to the sole reusable project slot.
+    try {
+      const own = holder === item.conversationId;
+      if (own || item.projectDraft && localStorage.getItem(marker) === null) {
+        if (own && item.projectDraft && !beginProjectDraftSend(item)) return;
+        const destination = item.projectDraft ? project : runtimeDraftKey(extractStableLocator(item, owner));
+        if (moveDraft(legacy, destination) && own) removeDraft(marker);
+      }
+    } catch { /* Keep the old slot intact until storage is available. */ }
+  }
+  if (item.provisional !== false || pendingProjectDraftSend(item) !== item.conversationId) return;
+  const native = runtimeDraftKey(extractStableLocator(item, owner));
+  if (moveDraft(project, native)) finishProjectDraftSend(item, item.conversationId);
 }
 
 /**
@@ -336,13 +379,13 @@ function runRows(key) {
   try {
     const raw = key && localStorage.getItem(key);
     // Only a missing key is an empty list. An unreadable list cannot
-    // authorize an overwrite or a dismissal of older review copies.
+    // authorize overwriting earlier inputs.
     if (raw === null) return [];
-    if (!raw || raw.length > DRAFT_MAX_CHARS * 6 + 4096) return null;
+    if (!raw) return null;
     const rows = JSON.parse(raw);
     return Array.isArray(rows) && rows.every(row => isValidIdentity(row?.backend)
       && isValidIdentity(row?.writer) && Array.isArray(row.texts)
-      && row.texts.every(text => typeof text === 'string')) ? rows : null;
+      && row.texts.every(text => typeof text === 'string' && text.length <= DRAFT_MAX_CHARS)) ? rows : null;
   } catch { return null; }
 }
 
@@ -353,9 +396,10 @@ function writeRuns(key, rows) {
       localStorage.removeItem(key);
       return localStorage.getItem(key) === null;
     }
-    if (rows.reduce((n, row) => n + row.texts.reduce((m, text) => m + text.length, 0), 0) > DRAFT_MAX_CHARS) return false;
+    // Bound each request separately: a previous dead writer must not consume
+    // the next prompt's allowance.
+    if (rows.some(row => row.texts.reduce((n, text) => n + text.length, 0) > DRAFT_MAX_CHARS)) return false;
     const value = JSON.stringify(rows);
-    if (value.length > DRAFT_MAX_CHARS * 6 + 4096) return false;
     localStorage.setItem(key, value);
     return localStorage.getItem(key) === value;
   } catch { return false; }
@@ -370,7 +414,7 @@ export function runtimePromptId() {
   return 'prompt-' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function runWriter(record, requestId, approval) {
+function runWriter(record, requestId) {
   const owner = record?.owner;
   if (!owner?.backendInstance || !owner?.runtimeId || !owner?.runtimeGeneration
     || owner.conversationId !== record.item?.conversationId) return null;
@@ -380,14 +424,13 @@ function runWriter(record, requestId, approval) {
   if (requestId != null) {
     if (typeof requestId !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/.test(requestId)) return null;
     parts.push(requestId);
-    if (approval) parts.push('approval');
-  } else if (approval) return null;
+  }
   const writer = JSON.stringify(parts);
   return isValidIdentity(writer) ? writer : null;
 }
 
-export function markPendingRun(record, text = '', requestId = null, { approval = false } = {}) {
-  const key = runScope(record), writer = runWriter(record, requestId, approval);
+export function markPendingRun(record, text = '', requestId = null) {
+  const key = runScope(record), writer = runWriter(record, requestId);
   if (!key || !writer) return false;
   const rows = runRows(key);
   if (!rows) return false;
@@ -445,8 +488,8 @@ export function watchSubmittedPrompt(record, text, lease, onFailure) {
   };
 }
 
-export function settlePendingRun(record, requestId = null, { approval = false } = {}) {
-  const key = runScope(record), writer = runWriter(record, requestId, approval);
+export function settlePendingRun(record, requestId = null) {
+  const key = runScope(record), writer = runWriter(record, requestId);
   if (!key || !writer) return;
   const rows = runRows(key);
   if (rows?.some(row => row.writer === writer)) writeRuns(key, rows.filter(row => row.writer !== writer));
@@ -455,10 +498,10 @@ export function settlePendingRun(record, requestId = null, { approval = false } 
 export function interruptPendingRun(record, requestId) {
   const key = runScope(record), rows = runRows(key);
   if (!rows) return;
-  const writers = [runWriter(record, requestId, false), runWriter(record, requestId, true)];
+  const writer = runWriter(record, requestId);
   let changed = false;
   for (const row of rows) {
-    if (writers.includes(row.writer) && !row.interrupted) row.interrupted = changed = true;
+    if (row.writer === writer && !row.interrupted) row.interrupted = changed = true;
   }
   if (changed) writeRuns(key, rows);
 }
@@ -477,13 +520,16 @@ export function interruptedRuns(record, backend) {
     // request. Surface the uncertainty once the writer is no longer active.
     return record.item.activity === 'idle' && record.settled === true && !record.activePromptId;
   });
-  return rows?.length ? { key, rows, texts: rows.flatMap(row => row.texts),
-    restarted: rows.some(row => row.backend !== backend) } : null;
+  return rows?.length ? { key, texts: rows.flatMap(row => row.texts) } : null;
 }
 
-export function dismissInterruptedRuns({ key, rows }) {
-  // A newer draft, or another window adding to this record, must survive.
-  const reviewed = new Set(rows.map(row => JSON.stringify(row)));
-  const current = runRows(key);
-  return Boolean(current && writeRuns(key, current.filter(row => !reviewed.has(JSON.stringify(row)))));
+// Optional plain-text copy from the existing session menu. No journal
+// mutations, executable payload, approval or insertion in the live composer.
+export function savedRuntimeInputs(record, backend) {
+  if (!record || record.item.draftUnavailable) return '';
+  const { item } = record, texts = interruptedRuns(record, backend)?.texts || [];
+  const legacy = legacyProjectKey(item);
+  if (legacy && readDraftText(legacy + ':first-send') === item.conversationId) texts.push(restoreRuntimeDraft(legacy));
+  if (!item.projectDraft && pendingProjectDraftSend(item) === item.conversationId) texts.push(restoreRuntimeDraft(projectRuntimeDraftKey(item)));
+  return texts.filter(Boolean).join('\n\n');
 }

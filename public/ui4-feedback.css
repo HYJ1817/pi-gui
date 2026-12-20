@@ -430,10 +430,6 @@ body:has(> #composerPopover.model-mode:not([hidden])) > .toasts.ui4-feedback-toa
 
 .runtime-conversation .rtc-notice {
   margin: 0;
-  padding: 7px 10px;
-  border-left: 2px solid var(--ui-border-strong);
-  border-radius: 0 var(--ui-radius-control) var(--ui-radius-control) 0;
-  background: var(--ui-code-surface);
   color: var(--ui-text-secondary);
   font-size: 12px;
   line-height: 1.6;

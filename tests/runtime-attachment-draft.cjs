@@ -113,6 +113,9 @@ const { JSDOM } = require('jsdom');
     saveAttachmentDraft(temporary, [privateItem]) && !localStorage.getItem(tempKey)
     && !!tab.getItem(tempKey) && !/正文|C:|data:image/.test(tab.getItem(tempKey)));
   const indexed = { item: { ...draft.item, independentDraft: true } };
+  const reusable = { item: { ...draft.item, reusableDraft: true } };
+  ok('已登记的可复用项目草稿按会话身份跨后端恢复附件', provisionalAttachmentKey(reusable, 'backend') !== temporary
+    && provisionalAttachmentKey(reusable, 'backend') === provisionalAttachmentKey(reusable, 'restarted'));
   const durable = provisionalAttachmentKey(indexed, 'backend'), durableKey = attachmentDraftKey(durable);
   ok('独立草稿仅持久化可复核的收据，后端重启后按完整会话身份定位',
     saveAttachmentDraft(durable, [privateItem]) && !!localStorage.getItem(durableKey)

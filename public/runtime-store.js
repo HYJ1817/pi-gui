@@ -121,9 +121,6 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       /* Display-only observation time. It is never used as P5 run evidence;
        * the native fallback uses it to label a settled turn's wall clock. */
       settledAt: null,
-      /* backendInstance 变化期间，旧 owner 的运行可能已经执行或停止。
-       * 这条只读提示保留到下一轮真实 agent_start，不能把空闲会话误报为中断。 */
-      runtimeUncertain: false,
       backendHandoff: false,
       /* 真实思考状态：仅由 Pi 协议事件 thinking_start / thinking_delta 点亮，
        * 思考结束、正文生成、工具调用、审批等待、停止、出错或回合结束时立即归零。 */
@@ -762,9 +759,6 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       detachedRecords = new Map([...records.values()].map(record => [record.item?.conversationId, record]));
       for (const record of records.values()) {
         clearApprovalTimers(record);
-        const active = record.item?.activity === 'running' || record.item?.activity === 'stopping'
-          || isRuntimeCompacting(record) || record.settled === false || record.activeTurnInput || record.pendingStop;
-        if (active) record.runtimeUncertain = true;
         record.backendHandoff = true;
         /* 旧 backend 的 owner 不能再用于 send/stop。保留 item、timeline 和
          * draft 供恢复提示使用，直到新快照重新绑定权威 owner。 */
@@ -827,7 +821,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
          * 避免把一次未知执行直接清成空白。 */
         const oldActive = priorRecord?.item?.activity === 'running' || priorRecord?.item?.activity === 'stopping'
           || isRuntimeCompacting(priorRecord) || priorRecord?.settled === false || priorRecord?.activeTurnInput;
-        if (priorRecord && sameIdentity && (backendChanged || priorRecord.backendHandoff || priorRecord.runtimeUncertain && !priorRecord.owner)) {
+        if (priorRecord && sameIdentity && (backendChanged || priorRecord.backendHandoff)) {
           priorRecord.owner = item.owner;
           priorRecord.item = item;
           priorRecord.cursor = 0;
@@ -860,7 +854,6 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
           priorRecord.activePromptId = null;
           priorRecord.activeTurnInput = null;
           priorRecord.executionLive = { frame: null, input: null, echo: null, responseSequence: null };
-          priorRecord.runtimeUncertain = oldActive || priorRecord.runtimeUncertain;
           priorRecord.backendHandoff = !item.owner;
           records.set(item.conversationId, priorRecord);
           continue;
@@ -1018,7 +1011,6 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       r.settled = false;
       r.settledAt = null;
       r.thinkingActive = false;
-      r.runtimeUncertain = false;
     }
     if (e.type === 'agent_settled' || e.type === 'agent_end' || e.type === 'turn_end') r.thinkingActive = false;
     const ended = e.type === 'agent_settled' || e.type === 'execution_stop'

@@ -43,7 +43,7 @@ export function provisionalAttachmentKey(record, backendInstance, { binding = fa
   // The server still verifies the original upload receipt and workspace
   // epoch before a restored item can be sent or used as a preview.
   try {
-    if (item.independentDraft === true) {
+    if (item.independentDraft === true || item.reusableDraft === true) {
       return INDEPENDENT + [scope.projectId, scope.workspaceId, scope.workspaceEpoch, scope.conversationId]
         .map(encodeURIComponent).join(':');
     }

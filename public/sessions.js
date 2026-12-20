@@ -57,7 +57,8 @@ import { clearSessionPlans, refreshSessionPlans } from './session-plans.js';
 import { projectExpanded, setProjectExpanded, paintProjectDisclosure } from './sidebar-expansion.js';
 import { showChat } from './ui/workspace-surface.js';
 import { runtimeSubmissionPending, runtimeStore, onRuntimeChange, observeRuntimeFrame } from './runtime-state.js';
-import { clearRuntimeDraft, extractStableLocator, interruptedRuns, pendingProjectDraftSend, projectRuntimeDraftKey, restoreRuntimeDraft, runtimeDraftKey } from './runtime-draft.js';
+import { provisionalAttachmentKey, readAttachmentSnapshot } from './runtime-attachment-draft.js';
+import { clearRuntimeDraft, extractStableLocator, interruptedRuns, savedRuntimeInputs, finishProjectDraftSend, pendingProjectDraftSend, projectRuntimeDraftKey, restoreRuntimeDraft, runtimeDraftKey } from './runtime-draft.js';
 import {
   generateAiTitle,
   isTitleGenerating,
@@ -341,12 +342,19 @@ function sessionMenuItems(s, row, titleEl, project, preview = false, refresh = n
   const previewBlocked = preview && !refresh;
   const mutationTarget = { id: s.id, sessionId: s.sessionId, title: s.title };
   const lifecycle = runtimeMenu(s);
+  const record = runtimeStore.get(s.conversationId);
+  const backup = savedRuntimeInputs(record, runtimeStore.backendInstance());
+  if (backup) lifecycle.push({ label: '复制暂存输入', onClick: async () => {
+    if (runtimeStore.get(s.conversationId) !== record || savedRuntimeInputs(record, runtimeStore.backendInstance()) !== backup) return;
+    try { await navigator.clipboard.writeText(backup); }
+    catch { toast('复制失败', 'warn'); }
+  } });
   const renameUnavailable = (!s.sessionId && !s.conversationId) || !project;
   const currentReason = '当前会话正在使用，请先切换到其它会话再归档或删除。';
   const previewReason = '请先打开这个项目的会话，再执行该操作。';
   const draft = runtimeStore.get(s.conversationId);
   const discardableDraft = draft?.item.independentDraft === true && draft.item.provisional === true;
-  const discardDisabled = discardableDraft && (Boolean(draft.owner) || runtimeSubmissionPending(s.conversationId) || Boolean(pendingProjectDraftSend(draft.item)));
+  const discardDisabled = discardableDraft && (Boolean(draft.owner) || runtimeSubmissionPending(s.conversationId));
   return [
     ...lifecycle,
     ...aiTitleMenuItems(s, project),
@@ -841,6 +849,17 @@ export function belongsToWithoutHistory(record) {
     && pendingProjectDraftSend(record.item) !== record.item.conversationId && !restoreRuntimeDraft(runtimeDraftKey(extractStableLocator(record.item, null))).trim();
 }
 
+// A blank project slot is still addressable via New Chat. Do not discard
+// its server identity or hide a draft with input or an unresolved upload.
+function blankProjectSlot(record) {
+  const { item, owner, draft } = record;
+  if (!item.projectDraft || !item.provisional || owner || item.hasHistory || item.draftUnavailable
+    || draft || runtimeSubmissionPending(item.conversationId) || pendingProjectDraftSend(item)
+    || restoreRuntimeDraft(projectRuntimeDraftKey(item)) || savedRuntimeInputs(record, runtimeStore.backendInstance())) return false;
+  const uploads = readAttachmentSnapshot(provisionalAttachmentKey(record, runtimeStore.backendInstance()));
+  return !uploads.unavailable && !uploads.missing && !uploads.items.length;
+}
+
 export function projectSessionRows(sessions, project, worktreeProjectId = null, runtimeHistory = []) {
   const verified = new Map(runtimeHistory.map(row => [row.conversationId, row.nativeSessionId]));
   const managed = runtimeStore.values().filter(({ item }) => item.kind === 'project'
@@ -874,6 +893,7 @@ export function projectSessionRows(sessions, project, worktreeProjectId = null, 
     // stays with that listing. Keep unsaved and active records visible immediately.
     if (listed.has(item.nativeSessionId)) continue;
     const selected = item.conversationId === selectedConversation;
+    if (!selected && blankProjectSlot(record)) continue;
     const recovered = item.nativeSessionId && verified.get(item.conversationId) === item.nativeSessionId;
     if (record.owner || !item.hasHistory || item.kind === 'worktree' || selected || recovered) rows.push(projectRow(record, null));
   }
@@ -1341,13 +1361,14 @@ async function doDiscardRuntimeDraft(draft) {
   if (await confirmModal({ title: '丢弃这个草稿？', message: '这会移除这条未发送的草稿和本地正文。',
     okText: '丢弃草稿', danger: true }) !== true) return;
   if (runtimeStore.get(id) !== draft || draft.owner || !draft.item.provisional
-    || runtimeSubmissionPending(id) || pendingProjectDraftSend(draft.item)) return;
+    || runtimeSubmissionPending(id)) return;
   const key = projectRuntimeDraftKey(draft.item);
   try {
     const result = await runtimeSessionAction({ action: 'discard-draft', conversationId: id });
     if (result.ok && result.event?.conversationId === id) {
       observeRuntimeFrame(result.event);
       clearRuntimeDraft(key);
+      finishProjectDraftSend(draft.item, id);
     } else toast('草稿未能丢弃，请刷新后重试。', 'warn');
   } catch { toast('草稿未能丢弃，请刷新后重试。', 'warn'); }
 }

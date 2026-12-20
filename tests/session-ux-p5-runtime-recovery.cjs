@@ -850,7 +850,7 @@ for (const surface of ['central', 'dialog']) test(surface + ' warns when a revie
     })));
     await tick();
     const warning = dialog ? modal.querySelector('.wt-notice') : host.querySelector('.rtc-notice');
-    assert.match(warning.textContent, /暂存失败|未能保存发送原文/);
+    assert.match(warning.textContent, /暂存失败|未能保存发送原文|原文未保存/);
     assert.equal(field.value, 'new input');
     assert.equal(runtimeStore.get(a.conversationId).draft, 'new input');
   } finally { w.Storage.prototype.setItem = set; }
@@ -1217,7 +1217,7 @@ for (const mode of ['accepted', 'edited', 'edited-again', 'failure', 'owner-chan
       const old = snapshot.items[1];
       snapshot.items[1] = { ...old, kind: 'project', projectDraft: true, provisional: true,
         owner: { ...old.owner, workspaceId: a.workspaceId }, workspace: { ...project.workspace, conversationId: b.conversationId } };
-      saveRuntimeDraft(key, 'first prompt');
+      saveRuntimeDraft(projectRuntimeDraftKey(snapshot.items[1]), 'first prompt');
     }
     seedRuntimeSnapshot(snapshot);
     if (mode === 'edited' || mode === 'edited-before-and-after') {
@@ -1233,10 +1233,11 @@ for (const mode of ['accepted', 'edited', 'edited-again', 'failure', 'owner-chan
     const expected = mode === 'edited-before-and-after' ? 'after promotion' : mode === 'edited' ? 'later draft'
       : ['failure', 'edited-again', 'owner-changed'].includes(mode) ? 'first prompt' : '';
     assert.equal(runtimeStore.get(a.conversationId).draft, expected);
+    if (sharedProject) assert.equal(restoreRuntimeDraft(projectRuntimeDraftKey(snapshot.items[1])), 'first prompt');
     if (!replaced && !sharedProject) {
       assert.equal(restoreRuntimeDraft(native), expected);
       assert.equal(restoreRuntimeDraft(key), '');
-    } else assert.equal(restoreRuntimeDraft(key), 'first prompt');
+    } else if (replaced) assert.equal(restoreRuntimeDraft(key), 'first prompt');
     assert.equal(restoreRuntimeDraft(sibling), 'sibling draft');
     assert.equal(calls.filter(request => request.command?.type === 'prompt').length, 1);
   });
@@ -1334,13 +1335,14 @@ for (const switchToSibling of [false, true]) {
     const old = snapshot.items[1];
     snapshot.items[1] = { ...old, kind: 'project', projectDraft: true, provisional: true,
       owner: { ...old.owner, workspaceId: a.workspaceId }, workspace: { ...project.workspace, conversationId: b.conversationId } };
-    saveRuntimeDraft(key, 'B own draft');
+    const siblingKey = projectRuntimeDraftKey(snapshot.items[1]);
+    saveRuntimeDraft(siblingKey, 'B own draft');
     seedRuntimeSnapshot(snapshot);
     if (switchToSibling) { pick(b); await tick(); type(field, 'B next'); }
     ack.resolve({ ok: true });
     await tick();
     await new Promise(resolve => setTimeout(resolve, DRAFT_SAVE_DEBOUNCE_MS + 10));
-    assert.equal(restoreRuntimeDraft(key), switchToSibling ? 'B next' : 'B own draft');
+    assert.equal(restoreRuntimeDraft(siblingKey), switchToSibling ? 'B next' : 'B own draft');
     assert.equal(restoreRuntimeDraft(runtimeDraftKey(locator(a))), 'A next');
   });
 }

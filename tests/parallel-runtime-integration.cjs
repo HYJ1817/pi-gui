@@ -401,12 +401,12 @@ rl.on('line',async line=>{
         headers:{'content-type':'application/json'}, body:JSON.stringify({action:'resume',conversationId:ids[0],...(args ? {args} : {})})});
       const count = children.length;
       try {
-        const denied = await post({ automatic:true });
-        assert.equal(denied.status, 409); assert.equal((await denied.json()).code, 'runtime_recovery_required');
-        assert.equal(owner(ids[0]), null); assert.equal(children.length, count);
+        const restored = await post({ automatic:true });
+        assert.equal(restored.status, 200); assert.equal((await restored.json()).ok, true);
         const invalid = await post({ automatic:false });
         assert.equal(invalid.status, 400); assert.equal((await invalid.json()).code, 'invalid_request');
         const explicit = await post();
+        assert.equal(children.length, count + 1);
         assert.equal(explicit.status, 200); assert.equal((await explicit.json()).ok, true);
       } finally {
         server.closeAllConnections();
@@ -431,7 +431,7 @@ rl.on('line',async line=>{
       assert.equal(draft.provisional, true);
       assert.equal(draft.nativeSessionId, null);
       assert.equal(draft.hasHistory, false);
-      await assert.rejects(() => registry.resume(draft.conversationId,{automatic:true}), {code:'runtime_recovery_required'});
+      await registry.resume(draft.conversationId);
       await registry.resume(draft.conversationId);
       await until(() => owner(draft.conversationId)?.sessionId);
       const recovered = owner(draft.conversationId);
