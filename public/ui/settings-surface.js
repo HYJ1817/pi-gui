@@ -3,7 +3,7 @@ import { iconMarkup } from './icons.js';
  * each detail has its own card and disposal, separate from the global modal. */
 import { $ } from '../state.js';
 import { openWorkSurface, runtimeComposerInput, showChat, workspaceView } from './workspace-surface.js';
-import { registerUiText } from '../ui-language.js';
+import { registerUiText, uiText } from '../ui-language.js';
 
 /* 保留历史目的地的归属解析，不保留隐藏导航按钮或第二份页面。
  * 组合根仍负责选择正确的 builder；alias 本身不创建页面或后台服务。 */
@@ -16,6 +16,21 @@ function resolveDestination(destination) {
 /** 旧目的地的解析结果（纯函数，供迁移审计与测试核对）。 */
 export function resolveSettingsDestination(destination) {
   return resolveDestination(destination);
+}
+
+// These actions belong to the workspace. Don't link to unrelated preferences.
+function settingsSearchHint(query) {
+  if (/^(通知|notifications?)$/.test(query)) return uiText(
+    '点击侧栏的铃铛查看通知。', 'Open the bell in the sidebar to view notifications.');
+  if (/^(思考|思考等级|推理强度|thinking|reasoning)$/.test(query)) return uiText(
+    '在会话输入框中点击模型名称，查看当前模型支持的思考等级。',
+    'Select the model name in the composer to see its available thinking levels.');
+  if (/^(草稿|drafts?)$/.test(query)) return uiText(
+    '在侧栏选择原会话，查看该会话的草稿。', 'Select the original conversation in the sidebar to view its draft.');
+  if (/^(附件|添加附件|attachments?)$/.test(query)) return uiText(
+    '点击会话输入框旁的加号添加附件，也可以拖入文件。',
+    'Use the plus button by the composer or drop a file there to attach it.');
+  return uiText('没有匹配的设置，请换个关键词。', 'No matching settings. Try another keyword.');
 }
 
 export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) {
@@ -31,6 +46,11 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
   // The overview is a projection of the same destinations, never a second search index.
   let overview = null;
   const searchInput = $('settingsSearchInput');
+  const detailHint = document.createElement('p');
+  detailHint.className = 'settings-description';
+  detailHint.setAttribute('role', 'status');
+  detailHint.hidden = true;
+  searchInput?.closest('.settings-search-bar')?.after(detailHint);
   let composing = false;
   const inComposition = event => composing || event.isComposing || event.keyCode === 229;
   const returnStatus = document.createElement('p');
@@ -102,7 +122,6 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
       const empty = document.createElement('p');
       empty.className = 'settings-description';
       empty.setAttribute('role', 'status');
-      register(empty, '没有匹配的设置，请换个关键词。', 'No matching settings. Try another keyword.');
       const mirrors = new Map();
       for (const section of menu.querySelectorAll('section')) {
         const group = document.createElement('section'); group.className = 'settings-section ds-settings-card';
@@ -182,6 +201,7 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
       detailButton = target;
       target?.setAttribute('aria-current', 'page'); target?.classList.add('is-active');
     }
+    filterSettings();
     return instance;
   }
 
@@ -205,7 +225,12 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
       if (group) group.hidden = section.hidden;
       if (hasMatch) found = true;
     }
-    if (overview) overview.empty.hidden = found || !q;
+    detailHint.hidden = Boolean(overview || found || !q);
+    if (!detailHint.hidden) detailHint.textContent = settingsSearchHint(q);
+    if (overview) {
+      overview.empty.hidden = found || !q;
+      if (!overview.empty.hidden) overview.empty.textContent = settingsSearchHint(q);
+    }
   }
   if (searchInput) {
     searchInput.addEventListener('compositionstart', () => { composing = true; });
