@@ -57,7 +57,7 @@ SIGTERM、拒绝停止、桌面父子握手后再收到信号。观察同组命�
 | 无 | 模型读取与确认、思考、文件与并行命令、审批、停止、重试、流式阅读、后台和减少动态效果。上滚后须观察到正文实际增长并核对期间的最大滚动位移。 |
 | `MODEL_MOTION_CONVERSATION=1` | 对照同一读文件问题，验证首次启动拒绝后手动发送、折叠、真实键盘焦点、不同主题、宽窄、英文和 130% 字号。记录系统原生视口和 DPI，遇到系统最小尺寸取整时另校准 CSS 视口。附加 `MODEL_MOTION_BASELINE=1` 可只记录原版本已有的比较项。 |
 | `MODEL_MOTION_CONTEXT=1` | 回环响应提供高用量，由真实 Pi 触发自动压缩。核对未知用量、手动取消、503、重试、草稿、恢复后边界及侧栏读数。 |
-| `MODEL_MOTION_STABILITY=1` | 附件、后台自动备用及覆盖页、消息确认、排队、审批、进程异常、重启与核对上轮。并读 exercise 与恢复两阶段的检查及清理记录。 |
+| `MODEL_MOTION_STABILITY=1` | 附件、后台自动备用及覆盖页、消息确认、排队、审批、进程异常、重启、断线重连、回执丢失及 HTML 产物。并读 exercise 与恢复两阶段的检查及清理记录。 |
 
 `PI_GUI_MODEL_MOTION_REAL=1 node tests/model-session-motion-electron.cjs` 是独立 Windows 正常沙箱打包专项；先重建 `dist-app`，再将包复制到唯一 TEMP，用观察 bootstrap 加载生产 main/backend/renderer。它使用真实 Pi、隔离 agent/project/data 与确定性回环模型服务，通过公开扩展 hook 保持实际工具步骤可观测，并记录原速视频、RPC 时序及身份清理结果。它不使用真实账号、外部付费模型或用户项目；模拟模型服务、真实 Pi 工具执行、正常沙箱和包内 UI 分别记录，不据此声称外部供应商性能。`node tests/fixtures/model-loading-measure.cjs` 另测真实 Pi stdio 控制面读取，零 prompt；其亚毫秒结果不能代替 Electron 交互耗时。
 

@@ -168,7 +168,7 @@ async function nativeState(conversationId) {
   return result?.ok ? { conversationId, lifecycle: item.lifecycle, activity: item.activity, model: data?.model && { provider: data.model.provider, id: data.model.id }, thinkingLevel: data?.thinkingLevel, sessionId: data?.sessionId } : null;
 }
 async function observeNative() {
-  await read(`(async()=>{window.__motionNativeUnsubscribe?.();window.__motionNative=[];const {onRuntimeChange}=await import('/runtime-state.js');window.__motionNativeUnsubscribe=onRuntimeChange(frame=>{if(frame.type==='runtime_event'&&frame.event?.type==='response')window.__motionNative.push({time:Date.now(),conversationId:frame.owner?.conversationId,id:frame.event.id,command:frame.event.command,success:frame.event.success===true});});return true})()`);
+  await read(`(async()=>{window.__motionNativeUnsubscribe?.();window.__motionNative=[];const {onRuntimeChange}=await import('/runtime-state.js');window.__motionNativeUnsubscribe=onRuntimeChange(frame=>{if(frame?.type==='runtime_event'&&frame.event?.type==='response')window.__motionNative.push({time:Date.now(),conversationId:frame.owner?.conversationId,id:frame.event.id,command:frame.event.command,success:frame.event.success===true});});return true})()`);
 }
 async function collectNative() {
   const events = await read(`window.__motionNative?.splice(0)||[]`);
@@ -368,7 +368,7 @@ async function run() {
     if (process.env.MOTION_STABILITY === '1') {
       stage = phase = 'stability-' + process.env.MOTION_PASS;
       await require('./stability-desktop.cjs')({ win, world, out, report, save, check, shot, until, click, key, read, visible,
-        newChat, type, focus, send, choose, closePicker, api, facts, inputValue, trayCount, attachFixture, settled, outputHas, sleep, journal });
+        newChat, type, focus, send, choose, closePicker, api, facts, inputValue, trayCount, attachFixture, settled, outputHas, sleep, journal, observeNative, collectNative });
       report.completed = true;
       return;
     }

@@ -56,7 +56,8 @@ async function main() {
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     let body; try { body = JSON.parse(Buffer.concat(chunks)); } catch { res.writeHead(400); res.end(); return; }
     const prompt = textOf((body.messages || []).filter(message => message.role === 'user').at(-1)?.content);
-    const tag = env.MOTION_CONTEXT === '1' && prompt.startsWith('<conversation>') ? 'SUMMARY'
+    const tag = env.MOTION_STABILITY === '1' && prompt.includes('<助手回复>') && prompt.includes('MOTION_DONE TITLE_CONTEXT') ? 'TITLE_GENERATE'
+      : env.MOTION_CONTEXT === '1' && prompt.startsWith('<conversation>') ? 'SUMMARY'
       : env.MOTION_CONVERSATION === '1' && prompt === 'Read fixture.txt and summarize the task.' ? 'REFERENCE'
       : /MOTION_([A-Z0-9_]+)/.exec(prompt)?.[1] || 'QUICK';
     const lastUserIndex = (body.messages || []).findLastIndex(message => message.role === 'user');
@@ -81,6 +82,22 @@ async function main() {
       choices: [{ index: 0, delta: value, finish_reason: finish }] }) + '\n\n'); } };
     const finish = (text = 'MOTION_DONE ' + tag) => { if (res.destroyed) return; delta({ content: text }); delta({}, 'stop'); fact.end = Date.now(); res.end('data: [DONE]\n\n'); };
     delta({ role: 'assistant' });
+    if (tag === 'TITLE_GENERATE') {
+      const attempt = requests.filter(row => row.tag === tag).length;
+      if (attempt === 1) finish('好的，以下是标题：\n\n**「长会话标题验证」**。');
+      else if (attempt === 2) finish('');
+      else {
+        delta({ reasoning_content: 'fixture reasoning only' });
+        delta({}, 'length');
+        fact.end = Date.now();
+        res.end('data: [DONE]\n\n');
+      }
+      return;
+    }
+    if (tag === 'TITLE_CONTEXT' && env.MOTION_STABILITY === '1') {
+      delta({ reasoning_content: 'fixture '.repeat(72000) });
+      finish(); return;
+    }
     const calls = values => {
       delta({ tool_calls: values.map(([name, args], index) => ({ index, id: 'motion-' + tag + '-' + toolResults + '-' + index, type: 'function', function: { name, arguments: JSON.stringify(args) } })) });
       delta({}, 'tool_calls'); fact.end = Date.now(); res.end('data: [DONE]\n\n');
@@ -106,6 +123,10 @@ async function main() {
     if (tag === 'PARALLEL' && !toolResults) {
       delta({ reasoning_content: 'Run two independent commands concurrently.' });
       setTimeout(() => calls([['bash', { command: 'node -e "setTimeout(()=>console.log(\'PARALLEL_A\'),3200)"' }], ['bash', { command: 'node -e "setTimeout(()=>console.log(\'PARALLEL_B\'),3200)"' }]]), 700); return;
+    }
+    if (tag === 'ARTIFACT' && !toolResults) {
+      calls([['html_render', { title: '恢复测试', html: '<article style="padding:16px"><h2>会话报告</h2><p>本地预览 · Sample</p><progress value="75" max="100"></progress></article>' }]]);
+      return;
     }
     if (tag === 'CRASH' && !toolResults && env.MOTION_STABILITY === '1') {
       setTimeout(() => calls([['read', { path: 'crash-fixture.txt' }]]), 600); return;
@@ -170,9 +191,15 @@ async function main() {
   fs.writeFileSync(preload, `process.env.Z4_NETWORK_ROLE=process.argv.some(value=>value===${JSON.stringify(entry.entryPath)})?'pi':'backend';require(${JSON.stringify(guard)});\n`);
   fs.mkdirSync(path.join(world, 'tmp/network'));
   Object.assign(env, { Z4_NETWORK_ROLE: 'backend', Z4_NETWORK_TRACE: path.join(world, 'tmp/network/trace.jsonl'), NODE_OPTIONS: '--require=' + JSON.stringify(preload), MOTION_PRELOAD: preload });
-  const dist = path.join(ROOT, 'dist-app/Pi GUI-win32-x64'), copy = path.join(world, 'application'); fs.cpSync(dist, copy, { recursive: true });
+  const dist = path.join(process.env.MODEL_MOTION_OUTPUT_ROOT || ROOT, 'dist-app/Pi GUI-win32-x64');
+  const copy = path.join(world, 'application'); fs.cpSync(dist, copy, { recursive: true });
   const appDir = path.join(copy, 'resources/app'), manifestPath = path.join(appDir, 'package.json'), manifest = JSON.parse(fs.readFileSync(manifestPath));
   env.MOTION_MAIN = path.join(appDir, manifest.main);
+  if (env.MOTION_STABILITY === '1' && env.MOTION_BASELINE !== '1') {
+    const backend = fs.readFileSync(path.join(appDir, 'server.cjs'), 'utf8');
+    if (backend.includes('runtime_recovery_required') || !backend.includes('workspace_unavailable')
+      || !backend.includes('reusableDraft: true')) throw Error('stale_package:runtime_registry');
+  }
   const hashes = {};
   for (const name of ['runtime-models.js', 'runtime-conversation.js', 'runtime-picker.js', 'ui3-model-picker.js', 'thinking-float.js', 'thinking-float.css', 'thinking-dots.js', 'thinking-dots.css', 'sessions.js', 'tool-view.js', 'execution-timeline-view.js', 'app-shell.css', 'ui/session-orbit.js']) {
     if (env.MOTION_BASELINE === '1' && !fs.existsSync(path.join(appDir, 'public', name))) continue;
@@ -198,6 +225,14 @@ async function main() {
   await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
   for (const pass of (env.MOTION_STABILITY === '1' ? ['exercise', 'restart'] : ['single'])) {
   env.MOTION_PASS = pass;
+  if (pass === 'restart') {
+    const folder = path.join(world, 'offline-project');
+    fs.mkdirSync(folder);
+    const file = path.join(world, 'data/projects.json');
+    const projects = JSON.parse(fs.readFileSync(file, 'utf8'));
+    projects.items.push({ path: folder, name: 'Offline fixture' });
+    fs.writeFileSync(file, JSON.stringify(projects));
+  }
   const child = spawn(path.join(copy, 'Pi GUI.exe'), ['--disable-background-networking', '--proxy-server=http://127.0.0.1:' + proxy.address().port, '--proxy-bypass-list=127.0.0.1;localhost;[::1]', '--user-data-dir=' + path.join(world, 'profile')], { cwd: world, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const tracker = createTracker({ pid: child.pid, marker: copy, snapshot: desktopSnapshot });
   let trackingError = null;
