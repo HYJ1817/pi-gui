@@ -80,7 +80,7 @@ async function xlsxBytes() {
 module.exports = { docxParts, pptxParts, zipParts, xlsxBytes, PNG };
 
 async function unitTests() {
-  const world = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-office-test-'));
+  const world = require('./fixtures/test-temp.cjs').testTemp('pi-office-test-');
   let passed = 0;
   const check = (label, fn) => { fn(); passed++; console.log('PASS ' + label); };
   const { JSDOM } = require('jsdom');

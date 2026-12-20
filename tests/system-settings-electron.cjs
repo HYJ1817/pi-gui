@@ -13,7 +13,7 @@ const p2 = process.argv.includes('--p2-only');
 const outputAt = process.argv.indexOf('--output-root');
 const buildRoot = outputAt < 0 ? ROOT : process.argv[outputAt + 1];
 assert.ok(buildRoot && path.isAbsolute(buildRoot), '--output-root requires an absolute build directory');
-const world = fs.mkdtempSync(path.join(os.tmpdir(), packaged ? 'pi-system-packaged-' : 'pi-system-desktop-'));
+const world = require('./fixtures/test-temp.cjs').testTemp(packaged ? 'pi-system-packaged-' : 'pi-system-desktop-', { evidence: true });
 const out = path.join(world, 'evidence'); fs.mkdirSync(out);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const profile = path.join(world, 'profile');

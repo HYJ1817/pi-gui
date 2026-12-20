@@ -22,7 +22,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
-const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-env-setup-'));
+const TMP_ROOT = require('./fixtures/test-temp.cjs').testTemp('pi-gui-env-setup-');
 
 let pass = 0;
 let fail = 0;

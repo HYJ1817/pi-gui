@@ -241,7 +241,7 @@ runSessionSuite(async ({ ok, equal, deep, stats, mountPage }) => {
   console.log('P3-D：服务端会话文件读取');
   {
     const sessionHistory = await import(pathToFileURL(path.join(ROOT, 'server', 'session-history.js')).href);
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-p3-history-'));
+    const root = require('./fixtures/test-temp.cjs').testTemp('pi-p3-history-');
     const file = path.join(root, 'session.jsonl');
     const entry = (id, parentId, message) => ({ type: 'message', id, parentId, timestamp: '2026-11-16T00:00:00Z', message });
     fs.writeFileSync(file, [

@@ -339,6 +339,6 @@ async function browserTests(world) {
 
 module.exports = { pdfFixture };
 if (require.main === module) {
-  const world = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-pdf-test-'));
+  const world = process.argv.includes('--browser') ? fs.mkdtempSync(path.join(os.tmpdir(), 'pi-pdf-test-')) : require('./fixtures/test-temp.cjs').testTemp('pi-pdf-test-', { evidence: true });
   (process.argv.includes('--browser') ? browserTests(world) : unitTests(world)).catch(error => { console.error(error); console.error('PDF fixtures/evidence: ' + world); process.exitCode = 1; });
 }

@@ -6,7 +6,7 @@ const helper=fs.readFileSync(path.join(__dirname,'../electron/update-helper.ps1'
 const prefix=helper.slice(0,helper.indexOf('\ntry {\n  No-Reparse $Request'));
 function fixture(t,body){
   if(process.platform!=='win32'){t.skip('Windows recovery handles');return;}
-  const world=fs.mkdtempSync(path.join(os.tmpdir(),'pi-update-rollback-'));
+  const world=require('./fixtures/test-temp.cjs').testTemp('pi-update-rollback-');
   const script=path.join(world,'probe.ps1');
   fs.writeFileSync(script,prefix+`\nInitialize-Recovery\n$installDir=Join-Path $runDir 'installed'\n$backup=Join-Path $runDir 'backup'\n$null=New-Item -ItemType Directory -Path $installDir\n[IO.File]::WriteAllText((Join-Path $installDir 'old.txt'),'original')\n$inventory=@(Get-Inventory $installDir)\nCopy-Item -LiteralPath $installDir -Destination $backup -Recurse\n`+body);
   return execFileSync(path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe'),['-NoProfile','-NonInteractive','-File',script,'-Request',path.join(world,'request.json')],{encoding:'utf8',windowsHide:true,timeout:30000}).trim();

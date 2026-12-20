@@ -2,7 +2,7 @@
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),{spawn}=require('node:child_process');
 const ROOT=path.resolve(__dirname,'..');
 if(!process.versions.electron){
-  const world=fs.mkdtempSync(path.join(os.tmpdir(),'pi-update-ui-'));
+  const world=require('./fixtures/test-temp.cjs').testTemp('pi-update-ui-', { evidence: true });
   // Only this disposable fixture receives a low integrity label. The desktop
   // test runner has a restricted Windows token; user data ACLs stay untouched.
   if(process.platform==='win32')require('node:child_process').execFileSync('icacls',[world,'/setintegritylevel','(OI)(CI)L'],{stdio:'ignore',windowsHide:true});

@@ -31,7 +31,7 @@ const BASE = `http://127.0.0.1:${PORT}`;
  * PI_BIN 指到一个不存在的命令是双保险：即使将来有人把 PI_CWD 加回来，
  * 重试循环也只会立刻失败，不会真去拉起一个 pi 会话（同 tests/git.cjs 的做法）。 */
 const fixture = require('./fixtures/visual-replies-support.cjs');
-const DATA = fixture.createWorld();
+const DATA = fixture.createWorld({ manualCleanup: true });
 function serverEnv(world, port, switches = {}) {
   return { ...fixture.childEnvironment(world), PORT: String(port), PI_CWD: '', PI_BIN: 'pi-gui-test-nonexistent-bin', ...switches };
 }
@@ -327,7 +327,7 @@ async function closeFixture(child, dir) {
    * 一起关掉。非秘密的供应商管理必须继续可用，能力快照保持 false。 */
   const KEY_OFF_PORT = PORT + 2;
   const KEY_OFF_BASE = `http://127.0.0.1:${KEY_OFF_PORT}`;
-  const KEY_OFF_DATA = fixture.createWorld();
+  const KEY_OFF_DATA = fixture.createWorld({ manualCleanup: true });
   const keyOff = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
     cwd: ROOT,
     env: serverEnv(KEY_OFF_DATA, KEY_OFF_PORT, { PI_GUI_PROVIDER_KEY_INPUT: '0' }),
@@ -356,7 +356,7 @@ async function closeFixture(child, dir) {
    * /api/providers 兼容入口继续可用。用独立的临时数据目录与端口。 */
   const OFF_PORT = PORT + 1;
   const OFF_BASE = `http://127.0.0.1:${OFF_PORT}`;
-  const OFF_DATA = fixture.createWorld();
+  const OFF_DATA = fixture.createWorld({ manualCleanup: true });
   const off = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
     cwd: ROOT,
     env: serverEnv(OFF_DATA, OFF_PORT, { PI_GUI_PROVIDER_MANAGEMENT: '0' }),

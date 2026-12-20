@@ -45,7 +45,7 @@ const grantRecord = (id, target) => ({
 });
 
 async function harness({ directory } = {}) {
-  const stateDir = directory || fs.mkdtempSync(path.join(os.tmpdir(), 'pi-external-files-'));
+  const stateDir = directory || require('./fixtures/test-temp.cjs').testTemp('pi-external-files-');
   const handlers = new Map();
   const ipcMain = {
     handle(channel, fn) { handlers.set(channel, fn); },
@@ -246,7 +246,7 @@ async function harness({ directory } = {}) {
   });
 
   await check('persistent grants are restored through the same settings file on the next start', async () => {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-external-files-restart-'));
+    const directory = require('./fixtures/test-temp.cjs').testTemp('pi-external-files-restart-');
     const first = await harness({ directory });
     const saved = grantRecord('7'.repeat(32), 'C:\\reports\\kept');
     first.replies.push(inspectReply('directory', 'C:\\reports\\kept'));
@@ -300,7 +300,7 @@ async function harness({ directory } = {}) {
   });
 
   await check('a failed persistent write withdraws the new grant instead of claiming it was saved', async () => {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-external-files-savefail-'));
+    const directory = require('./fixtures/test-temp.cjs').testTemp('pi-external-files-savefail-');
     const h = await harness({ directory });
     fs.writeFileSync(path.join(directory, 'external-file-grants.json'), 'x'.repeat(17000));
     h.replies.push(inspectReply('file', 'C:\\reports\\v3\\done.md'));
@@ -322,7 +322,7 @@ async function harness({ directory } = {}) {
   });
 
   await check('a revoke that cannot be saved is rolled back and reported as still effective', async () => {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-external-files-revfail-'));
+    const directory = require('./fixtures/test-temp.cjs').testTemp('pi-external-files-revfail-');
     const saved = grantRecord('6'.repeat(32), 'C:\\reports\\kept');
     fs.writeFileSync(
       path.join(directory, 'external-file-grants.json'),

@@ -14,7 +14,7 @@ const SOURCE = path.resolve(__dirname, '..');
 const outputAt = process.argv.indexOf('--output-root');
 const OUTPUT = outputAt < 0 ? SOURCE : process.argv[outputAt + 1];
 assert.ok(OUTPUT && path.isAbsolute(OUTPUT), '--output-root must be absolute');
-const world = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-preview-packaged-'));
+const world = require('./fixtures/test-temp.cjs').testTemp('pi-preview-packaged-', { evidence: true });
 const out = path.join(world, 'evidence'); fs.mkdirSync(out);
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const digest = file => hash(fs.readFileSync(file));

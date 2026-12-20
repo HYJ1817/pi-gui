@@ -9,12 +9,11 @@
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { Readable, Writable } = require('node:stream');
 
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-env-download-'));
+const TMP = require('./fixtures/test-temp.cjs').testTemp('pi-gui-env-download-');
 let pass = 0;
 let fail = 0;
 function check(name, fn) {

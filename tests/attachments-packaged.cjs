@@ -18,7 +18,7 @@ const resources = ['attachments.js', 'attachment-types.js', 'attachment-view.js'
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
 async function main() {
-  const world = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-attachments-packaged-'));
+  const world = require('./fixtures/test-temp.cjs').testTemp('pi-attachments-packaged-', { evidence: true });
   const results = [];
   try {
     for (const form of ['app', 'sea']) {

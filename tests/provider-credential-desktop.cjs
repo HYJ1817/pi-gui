@@ -14,7 +14,7 @@ const ROOT = path.resolve(__dirname, '..');
 if (process.versions.electron) {
   main().catch(error => { console.error(error); require('electron').app.exit(1); });
 } else {
-  const world = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-cred-desktop-'));
+  const world = require('./fixtures/test-temp.cjs').testTemp('pi-cred-desktop-', { evidence: true });
   if (process.platform === 'win32') execFileSync('icacls.exe', [world, '/setintegritylevel', '(OI)(CI)L'], { stdio: 'ignore', windowsHide: true });
   const env = { ...process.env, CRED_DESKTOP_WORLD: world };
   delete env.ELECTRON_RUN_AS_NODE;

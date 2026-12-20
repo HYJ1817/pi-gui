@@ -17,7 +17,7 @@ if (process.argv.includes('--check-driver')) {
 if (process.env.PI_GUI_MODEL_MOTION_REAL !== '1') { console.log('SKIP: set PI_GUI_MODEL_MOTION_REAL=1 for isolated real Pi / packaged Electron acceptance'); process.exit(0); }
 async function main() {
   if (process.platform !== 'win32' || process.argv.includes('--no-sandbox')) throw Error('normal_windows_sandbox_required');
-  const world = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-model-motion-'));
+  const world = require('./fixtures/test-temp.cjs').testTemp('pi-model-motion-', { evidence: true });
   for (const name of ['home', 'appdata', 'localappdata', 'tmp', 'agent', 'data', 'runtime', 'logs', 'profile', 'evidence', 'project']) fs.mkdirSync(path.join(world, name));
   if (process.env.MODEL_MOTION_CREDENTIAL === '1') {
     const sid = execFileSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true }).match(/S-1-[\d-]+/)?.[0];

@@ -56,7 +56,7 @@ async function startHarness() {
 
 async function launchChrome() {
   if (!CHROME) throw new Error('未找到 Chrome/Edge；可用 UI2C_CHROME 指定');
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-p4d-functional-'));
+  const profile = require('./fixtures/test-temp.cjs').testTemp('pi-p4d-functional-');
   const chrome = spawn(CHROME, [
     '--headless=new', '--disable-gpu', '--no-sandbox', '--no-first-run', '--no-default-browser-check',
     '--disable-sync', '--disable-background-networking', '--disable-default-apps',

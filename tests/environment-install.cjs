@@ -23,7 +23,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { npmShim } = require('./fixtures/pi-npm-shim.cjs');
 
-const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-env-install-'));
+const TMP_ROOT = require('./fixtures/test-temp.cjs').testTemp('pi-gui-env-install-');
 const ORIGINAL_PATH = process.env.PATH;
 const WINDOWS = process.platform === 'win32';
 /* 受管目录布局按宿主平台取 `pi.cmd` / `pi`、`cmd/git.exe` / `bin/git`；

@@ -25,8 +25,8 @@ function validateWorld(world, tempRoot = os.tmpdir()) {
     || inside(ROOT, real) || fs.lstatSync(world).isSymbolicLink()) throw Error('invalid_fixture_root');
   return real;
 }
-function createWorld() {
-  const world = fs.mkdtempSync(path.join(os.tmpdir(), PREFIX));
+function createWorld({ manualCleanup = false } = {}) {
+  const world = manualCleanup ? fs.mkdtempSync(path.join(os.tmpdir(), PREFIX)) : require('./test-temp.cjs').testTemp(PREFIX, { evidence: true });
   validateWorld(world);
   for (const name of ['home', 'appdata', 'localappdata', 'tmp', 'profile', 'logs', 'agent', 'data', 'runtime', 'evidence', 'project-a', 'project-b']) {
     fs.mkdirSync(path.join(world, name));

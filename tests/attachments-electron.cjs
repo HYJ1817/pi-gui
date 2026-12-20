@@ -10,7 +10,7 @@ const { spawn } = require('node:child_process');
 const ROOT = path.resolve(__dirname, '..');
 
 if (!process.versions.electron) {
-  const world = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-attachments-'));
+  const world = require('./fixtures/test-temp.cjs').testTemp('pi-attachments-', { evidence: true });
   const env = { ...process.env, ATTACHMENT_WORLD: world };
   delete env.ELECTRON_RUN_AS_NODE;
   const electronRoot = path.dirname(require.resolve('electron/package.json'));

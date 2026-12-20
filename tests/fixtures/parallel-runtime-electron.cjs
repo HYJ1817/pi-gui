@@ -129,7 +129,7 @@ async function runOfflineSafetyChecks() {
   const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), vm = require('node:vm');
   const assert = require('node:assert/strict'), cp = require('node:child_process'), { createHash } = require('node:crypto');
   const root = path.resolve(__dirname, '../..'), source = fs.readFileSync(path.join(root, 'tests/parallel-runtime-live.cjs'), 'utf8');
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-parallel-driver-safety-'));
+  const temp = require('./test-temp.cjs').testTemp('pi-parallel-driver-safety-', { evidence: true });
   const checks = [], verify = (name, fn) => { fn(); checks.push({ name, pass: true }); };
   const env = { ...process.env, GIT_DIR: path.join(temp, 'outside/.git'), GIT_WORK_TREE: path.join(temp, 'outside'),
     GIT_INDEX_FILE: path.join(temp, 'outside-index'), GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: temp,

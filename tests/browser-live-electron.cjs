@@ -55,7 +55,10 @@ function identity(moduleRoot) {
   return {head:command(['rev-parse','HEAD']),branch:command(['branch','--show-current']),status:command(['status','--short']),moduleRoot:moduleRoot||ROOT,paths,files:Object.fromEntries(Object.entries(paths).map(([file,target])=>[file,fs.existsSync(target)?shaFile(target):null])),composition,testFiles:Object.fromEntries(testPaths.map(file=>[file,shaFile(path.join(ROOT,file))]))};
 }
 async function driver() {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(),'pi-gui-browser-p3-'));
+  // The manual settings restart probe reuses the entire world in a second process.
+  const temp = process.env.PI_GUI_P3_SETTINGS_ONLY === '1'
+    ? fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-browser-p3-'))
+    : require('./fixtures/test-temp.cjs').testTemp('pi-gui-browser-p3-', { evidence: true });
   const evidence = insideTemp(process.env.PI_GUI_BROWSER_P3_EVIDENCE || path.join(temp,'evidence'));
   fs.mkdirSync(evidence,{recursive:true});
   let binary = process.env.PI_GUI_BROWSER_P3_ELECTRON || require('electron'), moduleRoot='';

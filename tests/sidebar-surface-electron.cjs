@@ -383,7 +383,7 @@ async function run(config) {
   // new profile and single process can never qualify the complete matrix.
   const singleDpr = process.env.PI_GUI_SURFACE_TEST_DPR;
   if (singleDpr !== undefined && (config.mode !== 'after' || !['1', '1.5'].includes(singleDpr))) throw Error('invalid_dpr_selection');
-  const world = h.createWorld();
+  const world = h.createWorld({ manualCleanup: true });
   const out = fs.mkdtempSync(path.join(world, 'evidence', 'sidebar-surface-' + config.mode + '-'));
   const report = { schemaVersion: 1, mode: config.mode, diagnosticNoSandbox: config.diagnostic, startedAt: new Date().toISOString(),
     qualification: 'unverified', completed: false, world, evidence: out, checks: 0, passed: 0, failed: 0, screenshots: 0,

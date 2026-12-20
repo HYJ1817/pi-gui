@@ -84,7 +84,7 @@ async function main(){
  if(realModel&&!packaged)throw Error('real_model_acceptance_requires_packaged');
  if(attachmentRestart&&(realModel||soak||['--preflight','--exercise','--rename-probe'].some(flag=>process.argv.includes(flag))))throw Error('choose_one_acceptance_mode');
  const fixtureFile=realModel?REAL_FIXTURE:FIXTURE;
- const world=fs.mkdtempSync(path.join(os.tmpdir(),'pi-unified-runtime-')),out=path.join(world,'evidence');
+ const world=require('./fixtures/test-temp.cjs').testTemp('pi-unified-runtime-', { evidence: true }),out=path.join(world,'evidence');
  const summary={startedAt:new Date().toISOString(),world,kind:realModel?'real-Pi-production-package-real-model-acceptance':packaged?'real-Pi-production-package-loopback-model-protocol-fixture':'real-Pi-production-source-loopback-model-protocol-fixture',externalModel:realModel,externalModelProvider:realModel?'magpie/devin-swe-2-1 via loopback gateway 127.0.0.1:3425':null,authRead:false,phases:[],requests:[],unverified:realModel?['full canonical']:['external model inference','full canonical','normal sandbox unless a normal run completes']};
  let modelServer,child,tracker;const controls=new Map();let requestNo=0;
  const save=()=>fs.writeFileSync(path.join(out,'summary.json'),JSON.stringify(summary,null,2));
