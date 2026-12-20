@@ -179,6 +179,90 @@ test('composer is opt-in and only accepts a current empty-draft offer; no typing
   } finally { mutations.disconnect(); suggestion.dispose(); resetPromptSuggestionSettings(); dom.window.close(); Object.assign(global,original); }
 });
 
+test('live turns recover an unavailable preference without replaying turns or overriding opt-out', async t => {
+  const { bundle } = require('./esm-bundle.cjs');
+  const dom = new JSDOM('<textarea></textarea>', { url:'http://fixture.invalid/', runScripts:'outside-only' });
+  const w = dom.window, input = w.document.querySelector('textarea');
+  w.eval(bundle(require.resolve('../public/runtime-prompt-suggestion.js')).code);
+  const state = { ok:true, instance:'2d9a9341-873e-402d-b811-abf9d0176ebf', revision:1, enabled:true };
+  const calls = [], reads = [];
+  w.fetch = async url => {
+    reads.push(url);
+    if (reads.length === 1) throw Error('temporary disconnect');
+    return { json:async () => state };
+  };
+  const suggestion = w.createRuntimePromptSuggestion({ input, delay:0,
+    scope:() => ({ epoch:1, branch:2, owner, eligible:true, competing:false }),
+    request:async (_,cursor) => { calls.push(cursor); return { ok:true, suggestion:reply }; },
+  });
+  t.after(() => { suggestion.dispose(); w.close(); });
+  w.resetPromptSuggestionSettings();
+  assert.equal(await w.loadPromptSuggestionSettings(true), null);
+  suggestion.listen({ ...frame(3,{ type:'agent_start' }), _replay:true });
+  await wait(0);
+  assert.equal(reads.length,1);
+  suggestion.listen(settled);
+  const turn = async n => {
+    const requestId = 'turn-' + n;
+    suggestion.listen(frame(n-1,{ type:'agent_start', generationRequestId:requestId }));
+    await wait(0);
+    suggestion.listen(frame(n,{ type:'agent_settled', generationRequestId:requestId,
+      generationResult:{ requestId, outcome:'success', hasVisibleOutput:true } }));
+    await wait(10);
+  };
+  for (const n of [6,8,10]) await turn(n);
+  assert.deepEqual(calls,[6,8,10]);
+  w.applyPromptSuggestionSettings({ ...state, enabled:false, revision:2 });
+  await turn(12);
+  assert.deepEqual(calls,[6,8,10]);
+  assert.deepEqual(reads,Array(2).fill('/api/prompt-suggestions/settings'));
+});
+
+test('closing a modal without a Runtime redraw wakes only a fresh unsent suggestion', async t => {
+  const { bundle } = require('./esm-bundle.cjs');
+  const dom = new JSDOM('<textarea></textarea><div class="modal"></div>', { url:'http://fixture.invalid/', runScripts:'outside-only' });
+  const w = dom.window, input = w.document.querySelector('textarea'), modal = w.document.querySelector('.modal');
+  w.eval(bundle(require.resolve('../public/runtime-prompt-suggestion.js')).code);
+  w.applyPromptSuggestionSettings({ ok:true, instance:'2d9a9341-873e-402d-b811-abf9d0176ebf', revision:1, enabled:true });
+  const calls = [];
+  const suggestion = w.createRuntimePromptSuggestion({ input, delay:0,
+    scope:() => ({ epoch:1, branch:2, owner, eligible:true, competing:!modal.hidden }),
+    request:async (_,cursor) => { calls.push(cursor); return { ok:true, suggestion:reply }; },
+  });
+  t.after(() => { suggestion.dispose(); w.close(); });
+  suggestion.listen(settled);
+  await wait(10);
+  assert.deepEqual(calls,[]);
+  modal.hidden = true;
+  await wait(10);
+  assert.deepEqual(calls,[4]);
+
+  suggestion.listen({ ...settled, eventSequence:5 });
+  modal.hidden = false; // opens during debounce
+  await wait(10);
+  assert.deepEqual(calls,[4]);
+  modal.hidden = true;
+  await wait(10);
+  assert.deepEqual(calls,[4,5]);
+
+  modal.hidden = false;
+  suggestion.listen({ ...settled, eventSequence:6 });
+  input.value = 'new draft';
+  input.dispatchEvent(new w.Event('input'));
+  input.value = '';
+  modal.hidden = true;
+  await wait(10);
+  assert.deepEqual(calls,[4,5]);
+
+  modal.hidden = false;
+  suggestion.listen({ ...settled, eventSequence:7 });
+  const later = w.Date.now() + 45_000;
+  w.Date.now = () => later;
+  modal.hidden = true;
+  await wait(10);
+  assert.deepEqual(calls,[4,5],'an old result cannot be sampled when the dialog finally closes');
+});
+
 test('deduped windows retain other readers on cancellation, but final reader or timeout aborts SDK', async () => {
   const { createRuntimePromptSuggestion } = await import('../server/runtime-prompt-suggestion.js');
   let hits = 0, sdkSignal, complete;
