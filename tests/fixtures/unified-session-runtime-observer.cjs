@@ -384,7 +384,10 @@ async function exercise(){
  requireCheck(setThinking.ok&&(await state(explicitOwner)).data?.thinkingLevel==='high'
    &&(await state(sessions.E.owner)).data?.thinkingLevel==='off','restart respects the existing explicit thinking setting and leaves a different project unchanged');
  sessions.B.owner=explicitOwner;
- stage='close-isolation';await menu(sessions.C.conversationId,'关闭会话');await until(async()=>{const x=await ordinary(sessions.C.conversationId);return !x.owner&&x.lifecycle==='dormant';},'C_closed');requireCheck((await ordinary(sessions.B.conversationId)).owner.runtimeId===explicitOwner.runtimeId&&(await control('/control/status')).requests.some(x=>x.label==='E'&&!x.finishedAt),'Close C preserves B identity and E stream');
+ stage='close-isolation';await menu(sessions.C.conversationId,'关闭会话');
+ await until(()=>visible('#confirmLayer:not([hidden]) #confirmCard button.danger'),'close_confirmation');
+ await click('#confirmCard button.danger');
+ await until(async()=>{const x=await ordinary(sessions.C.conversationId);return !x.owner&&x.lifecycle==='dormant';},'C_closed');requireCheck((await ordinary(sessions.B.conversationId)).owner.runtimeId===explicitOwner.runtimeId&&(await control('/control/status')).requests.some(x=>x.label==='E'&&!x.finishedAt),'Close C preserves B identity and E stream');
  stage='native-write-read';await focus(sessions.D.conversationId);await sendText('UNIFIED_TOOLS_TOOLS');await until(()=>hasOutput('TOOLS_DONE'),'native_tools_complete');const bytes=fs.readFileSync(path.join(sessions.D.workspace.cwd,'native-TOOLS.txt'));requireCheck(bytes.toString()==='TOOLS_NATIVE_WRITE','real Pi native write creates exact TEMP bytes',{bytes:bytes.length,sha256:require('node:crypto').createHash('sha256').update(bytes).digest('hex')});const ev=await read('window.__unifiedEvents');requireCheck(['write','read'].every(tool=>ev.some(x=>x.owner?.conversationId===sessions.D.conversationId&&x.type==='tool_execution_end'&&x.tool===tool&&!x.isError)),'real Pi native write and subsequent native read both finish without tool errors');
  await nativeImageAttachment(sessions.D.owner);
  stage='two-native-parent-sessions';for(const [label,child] of [['A','UA'],['B','UB']]){await focus(sessions[label].conversationId);await sendText('UNIFIED_SUBAGENT_'+child);await until(()=>hasOutput(child+'_DONE'),'parent_spawn_complete_'+label);}

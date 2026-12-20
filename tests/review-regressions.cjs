@@ -177,7 +177,8 @@ function docx(xml) {
       try {
         view.show('A'); await tick(); assert.equal(store.get('A').owner.runtimeGeneration, 'one');
         observeRuntimeFrame({ type: 'runtime_event', owner: owner('one'), eventSequence: 1, event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'new body' } } });
-        menuAction('关闭会话'); await tick(); assert.equal(store.get('A').item.lifecycle, 'dormant');
+        menuAction('关闭会话'); await tick();
+        document.querySelector('#confirmCard button.danger').click(); await tick(); assert.equal(store.get('A').item.lifecycle, 'dormant');
         assert.equal(reads, 2); assert.ok(host.textContent.includes('history-2')); assert.ok(!host.textContent.includes('history-1'));
       } finally { view.dispose(); }
     });

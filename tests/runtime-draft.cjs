@@ -46,6 +46,112 @@ const { JSDOM } = require('jsdom');
     owner: validOwner,
   };
 
+  {
+    const { syncApprovalNotice } = await import('../public/runtime-draft.js');
+    const record = { item: { ...validItem, kind: 'project' }, owner: validOwner,
+      approvals: [{ id: 'private-id', title: 'private-approval' }] };
+    syncApprovalNotice(record, validOwner.backendInstance);
+    assert.equal(localStorage.length, 1);
+    assert.ok(!localStorage.getItem(localStorage.key(0)).includes('private'));
+    const reopened = { item: { ...record.item, owner: null }, owner: null, approvals: [] };
+    syncApprovalNotice(reopened, validOwner.backendInstance, { snapshot: true });
+    assert.ok(!reopened.approvalInvalidated);
+    syncApprovalNotice({ ...reopened, item: { ...reopened.item, nativeSessionId: 'another' } }, 'next', { snapshot: true });
+    assert.equal(localStorage.length, 1);
+    syncApprovalNotice(reopened, 'next', { snapshot: true });
+    ok('冷重启只提示同一会话之前的审批已失效，不还原审批', reopened.approvalInvalidated && !reopened.approvals.length);
+    assert.equal(localStorage.length, 0);
+    syncApprovalNotice(record, validOwner.backendInstance);
+    record.approvals = [];
+    syncApprovalNotice(record, validOwner.backendInstance);
+    assert.equal(localStorage.length, 0, 'resolved approvals do not leave a restart marker');
+  }
+  {
+    const { syncApprovalNotice } = await import('../public/runtime-draft.js');
+    const { runtimeStore, seedRuntimeSnapshot, observeRuntimeFrame, respondToRuntimeApproval,
+      setRuntimeApprovalObserver } = await import('../public/runtime-state.js');
+    setRuntimeApprovalObserver(syncApprovalNotice);
+    const stale = [];
+    for (const action of ['deadline', 'close', 'snapshot', 'answered']) {
+      const owner = { ...validOwner, conversationId: action, backendInstance: 'backend-' + action };
+      const row = { ...validItem, conversationId: action, owner, kind: 'project', lifecycle: 'ready', revision: 1 };
+      const dormant = { ...row, owner: null, lifecycle: 'dormant', revision: 2 };
+      const seed = (backendInstance, item) => seedRuntimeSnapshot({ backendInstance, items: [item] });
+      seed(owner.backendInstance, row);
+      const deadline = Date.now() + 60000;
+      assert.ok(observeRuntimeFrame({ type: 'runtime_event', owner, eventSequence: 1,
+        event: { type: 'extension_ui_request', method: 'confirm', id: 'pending', approvalDeadline: deadline } }));
+      assert.equal(localStorage.length, 1);
+      if (action === 'deadline') {
+        const now = Date.now;
+        try {
+          Date.now = () => deadline;
+          assert.equal(await respondToRuntimeApproval(owner, runtimeStore.get(action).approvals[0],
+            () => assert.fail('expired approval must not be sent')), null);
+        } finally { Date.now = now; }
+      } else if (action === 'answered') {
+        const record = runtimeStore.get(action);
+        const old = { ...record.approvals[0] };
+        await respondToRuntimeApproval(owner, record.approvals[0], async () => ({ ok: true }));
+        assert.equal(localStorage.length, 0);
+        runtimeStore.reconcileApprovals(owner, [old], record.cursor);
+        assert.equal(record.approvals.length, 0, 'a delayed events read cannot revive an answered approval');
+        assert.equal(localStorage.length, 0);
+        assert.ok(observeRuntimeFrame({ type: 'runtime_event', owner, eventSequence: 2,
+          event: { ...old, type: 'extension_ui_request', approvalDeadline: deadline + 1 } }));
+        assert.equal(record.approvals.length, 1, 'a later request may reuse the same ID');
+        await respondToRuntimeApproval(owner, record.approvals[0], async () => ({ ok: true }));
+      } else if (action === 'close') {
+        assert.ok(observeRuntimeFrame({ type: 'runtime_closed', backendInstance: owner.backendInstance,
+          conversationId: action, owner, item: dormant }));
+      } else seed(owner.backendInstance, dormant);
+      assert.equal(runtimeStore.get(action).approvals.length, 0);
+      if (localStorage.length) stale.push(action);
+      localStorage.clear();
+    }
+    assert.deepEqual(stale, [], 'expiration and confirmed closure clear the restart marker');
+  }
+  {
+    const { runtimeStore, seedRuntimeSnapshot, observeRuntimeFrame,
+      respondToRuntimeApproval } = await import('../public/runtime-state.js');
+    const { createRuntimeRecovery } = await import('../public/runtime-recovery.js');
+    const id = 'delayed-recovery';
+    const owner = { ...validOwner, conversationId: id, backendInstance: 'before-restart' };
+    const row = { ...validItem, conversationId: id, owner, kind: 'project', lifecycle: 'ready', revision: 1 };
+    seedRuntimeSnapshot({ backendInstance: owner.backendInstance, items: [row] });
+    const record = runtimeStore.get(id);
+    const frame = (eventSequence, event) => ({ type: 'runtime_event', owner, eventSequence, event });
+    const a = { type: 'extension_ui_request', method: 'confirm', id: 'A', approvalDeadline: Date.now() + 60000 };
+    const c = { ...a, id: 'C' };
+    const reply = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const response = Promise.withResolvers();
+    const recover = createRuntimeRecovery({ store: runtimeStore, observe: observeRuntimeFrame,
+      read(request) { started.resolve(request); return response.promise; } });
+    try {
+      assert.ok(observeRuntimeFrame(frame(1, a)));
+      const answering = respondToRuntimeApproval(owner, record.approvals[0], () => reply.promise);
+      const recovering = recover.one(id, owner);
+      assert.deepEqual(await started.promise, { action: 'events', owner, cursor: 1 });
+      const delayed = { ok: true, owner, cursor: 2, events: [frame(2, c)], approvals: [a, c] };
+      reply.resolve({ ok: true });
+      await answering;
+      assert.equal(localStorage.length, 0);
+      response.resolve(delayed);
+      assert.equal(await recovering, true);
+      assert.deepEqual(record.approvals.map(item => item.id), ['C'], 'replay must not revive answered A');
+      assert.deepEqual([...record.approvalTimers.keys()], ['C']);
+      assert.equal(localStorage.length, 1);
+      await respondToRuntimeApproval(owner, record.approvals[0], async () => ({ ok: true }));
+      assert.equal(record.approvals.length, 0);
+      assert.equal(record.approvalTimers.size, 0);
+      assert.equal(localStorage.length, 0);
+      seedRuntimeSnapshot({ backendInstance: 'after-restart', items: [{ ...row, owner: null, lifecycle: 'dormant' }] });
+      ok('跨游标恢复只保留未答复审批，重启无误报', !runtimeStore.get(id).approvalInvalidated);
+    } finally {
+      for (const { timer } of record.approvalTimers.values()) clearTimeout(timer);
+    }
+  }
   const loc = extractStableLocator(validItem, validOwner);
   ok('提取完整稳定 locator', loc && loc.projectId === 'proj-1' && loc.workspaceId === 'ws-1'
     && loc.workspaceEpoch === 'epoch-1' && loc.conversationId === 'conv-1' && loc.nativeSessionId === 'native-1');

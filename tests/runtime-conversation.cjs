@@ -682,6 +682,8 @@ const { JSDOM } = require('jsdom');
   /* ---- 16/17：close → dormant；restart → 新 runtime identity 且旧 owner 不再命中 ---- */
   requests.length = 0;
   view.show('A'); sidebarMenu('A', '关闭会话').click(); await tick();
+  ok('确认前不会关闭当前会话', requests.length === 0);
+  document.querySelector('#confirmCard button.danger').click(); await tick();
   ok('关闭会话带 A 的 captured owner', requests[0]?.action === 'close' && requests[0].owner.conversationId === 'A' && requests[0].owner.runtimeGeneration === 'one');
   observeRuntimeFrame({ type: 'runtime_state', owner: owner('A'), item: { conversationId: 'A', createdAt: '2026-01-01T00:00:00.000Z',
     workspace: { branch: 'branch-A', projectId: 'project' }, owner: null, lifecycle: 'dormant', activity: 'idle', attention: false, focused: false, error: null, stop: null } });
@@ -1260,6 +1262,13 @@ const { JSDOM } = require('jsdom');
       reopened.show(id);
       ok('restored approval after missed start respects exact terminal: ' + phase,
         !host.querySelector('.rtc-run-review,.rtc-approval'));
+      if (phase === 'interrupted') {
+        assert.match(host.querySelector('.rtc-state').textContent, /待审批请求已失效/);
+        seedRuntimeSnapshot({ backendInstance: fresh.backendInstance, items: [{ ...row, owner: fresh, revision: 2,
+          lifecycle: 'error', error: 'cleanup_pending' }] });
+        assert.match(host.querySelector('.rtc-state').textContent, /清理未完成/);
+        assert.equal(host.querySelector('.rtc-state').hidden, false);
+      }
       reopened.dispose();
     }
   }

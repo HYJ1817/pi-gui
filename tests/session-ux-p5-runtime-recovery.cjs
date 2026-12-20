@@ -1309,6 +1309,9 @@ for (const from of ['main', 'modal']) {
     await tick();
     assert.equal(button('重启').disabled, false);
     button('关闭会话').click();
+    assert.equal(lifecycleCalls(a).length, 0, 'close waits for confirmation');
+    const { el } = await import('../public/state.js');
+    el.confirmCard.querySelector('button.danger').click();
     await tick();
     assert.equal(lifecycleCalls(a).length, 1, 'the user can explicitly retry after acknowledgement');
     closeModal();

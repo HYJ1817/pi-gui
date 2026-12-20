@@ -151,6 +151,7 @@ module.exports = async function compaction(t) {
     .findIndex(b=>b.querySelector('.action-menu-label')?.textContent==='关闭会话'&&!b.disabled)+1`);
   if (!button) throw Error('missing Close action');
   await click('#actionMenu button:nth-of-type(' + button + ')');
+  await click('#confirmCard button.danger');
   await until(async () => (await item())?.lifecycle==='dormant', 'native close via menu');
   check(await selected()===draft, 'closing the background runtime via the menu keeps the new draft selected');
   await focus(id);

@@ -110,6 +110,7 @@ const assert = require('node:assert/strict');
       owner: null, lifecycle: 'dormant', activity: 'idle', revision: 0 }] });
     assert.equal(oldRecord.owner, null); assert.equal(oldRecord.item.revision, 0);
     assert.equal(oldRecord.cursor, 0); assert.equal(oldRecord.approvals.length, 0);
+    assert.equal(oldRecord.approvalInvalidated, true);
     assert.equal(oldRecord.text, 'history before restart'); assert.equal(oldRecord.draft, 'draft across backend restart');
     assert.equal(oldRecord.backendHandoff, true); assert.equal(oldRecord.needsNativeHistory, true); checks++;
     restarted.seed({ backendInstance: newBackend, items: [{ conversationId: 'A', nativeSessionId: 'native-s1', workspace,
@@ -128,6 +129,7 @@ const assert = require('node:assert/strict');
     changedSession.seed({ backendInstance: newBackend, items: [{ conversationId: 'A', nativeSessionId: 'native-s2', workspace,
       owner: null, lifecycle: 'dormant', activity: 'idle', revision: 0 }] });
     assert.equal(changedSession.get('A').text, ''); assert.equal(changedSession.get('A').draft, '');
+    assert.ok(!changedSession.get('A').approvalInvalidated);
     assert.equal(changedSession.get('A').approvals.length, 0); assert.equal(changedSession.get('A').cursor, 0);
     assert.equal(changedSession.get('A').item.revision, 0); checks++;
     const emptyReplacement = createRuntimeStore();
@@ -177,6 +179,19 @@ const assert = require('node:assert/strict');
     assert.notEqual(replacement, first);
     assert.equal(replacement.id, first.id);
     assert.equal(replacement.title, 'Replacement request'); checks++;
+
+    // A pending list can be ahead of the local stream. An explicit request
+    // beyond that read is a new request even when neither has a deadline.
+    const recovered = { ...replacement, title: 'From list' };
+    assert.equal(reusedRequest.reconcileApprovals(A, [recovered], 3), true);
+    const fromList = reusedRequest.get('A').approvals[0];
+    assert.ok(reusedRequest.beginApproval(A, fromList));
+    reusedRequest.finishApproval(A, fromList, true);
+    assert.ok(sendApproval(3, recovered.title));
+    assert.equal(reusedRequest.get('A').approvals.length, 0, 'delayed event belongs to the answered list');
+    assert.ok(sendApproval(4, 'Next request'));
+    assert.ok(reusedRequest.reconcileApprovals(A, [{ ...recovered, title: 'Next request' }], 4));
+    assert.equal(reusedRequest.get('A').approvals[0].title, 'Next request'); checks++;
 
     const reconciled = createRuntimeStore();
     reconciled.seed({ backendInstance: 'backend', items: [{ conversationId: 'A', owner: A, lifecycle: 'ready', activity: 'running' }] });

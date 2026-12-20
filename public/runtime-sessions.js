@@ -1,7 +1,7 @@
 import { fetchRuntimeSessions, runtimeSessionAction } from './api.js';
 import { getRuntimeTransport, runtimeStore as store, observeRuntimeFrame, onRuntimeChange, seedRuntimeSnapshot, respondToRuntimeApproval,
   beginRuntimeSubmission, runtimeSubmissionPending, onRuntimeSubmissionChange } from './runtime-state.js';
-import { launchRuntimeSession, resourceText, runtimeActionNotice,
+import { launchRuntimeSession, resourceText, runtimeActionNotice, runtimeClosePrompt,
   compactionStopPending, runtimeCompactionStatus, stopRuntimeCompaction } from './runtime-resources.js';
 import { isRuntimeCompacting } from './runtime-store.js';
 import { createRuntimeDraftCoordinator, textDraftKey, onRuntimeTextChange, editRuntimeText, writeRuntimeText,
@@ -9,7 +9,8 @@ import { createRuntimeDraftCoordinator, textDraftKey, onRuntimeTextChange, editR
   DRAFT_MAX_CHARS, reconcileFirstSend, runtimePromptId, watchSubmittedPrompt } from './runtime-draft.js';
 import { createTurnReceipt } from './turn-receipt.js';
 import { isMemoryOnlyDraft } from './draft.js';
-import { openModal } from './ui/modal.js';
+import { el } from './state.js';
+import { openModal, confirmModal } from './ui/modal.js';
 import { toast } from './ui/toast.js';
 import { onUiLanguageChange, uiText } from './ui-language.js';
 import { approvalResponseCommand } from './approval-model.js';
@@ -259,7 +260,17 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
         if (r.ok && token === intent) { flush(); selected = r.conversationId; }
       });
     }
-    async function owned(name, extra = {}) { const r = store.get(selected); if (r?.owner) await action({ action: name, owner: { ...r.owner }, ...extra }); }
+    async function owned(name, extra = {}) {
+      const id = selected, r = store.get(id);
+      if (!r?.owner) return;
+      const owner = { ...r.owner };
+      if (name === 'close') {
+        if (!el.confirmLayer.hidden || !await confirmModal(runtimeClosePrompt(r))) return;
+        const latest = store.get(id)?.owner;
+        if (!alive || selected !== id || !same(owner, latest) || !same(latest, owner) || runtimeSubmissionPending(id)) return;
+      }
+      await action({ action: name, owner, ...extra });
+    }
     async function choose(id) {
       const token = ++intent;
       flush(); selected = id; processBox.replaceChildren(); draw(); const r = store.get(id); if (!r?.owner) return;
@@ -333,6 +344,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       if (r.item.error === 'cleanup_pending') state.textContent = uiText('清理未完成', 'Cleanup incomplete');
       const compacting = isRuntimeCompacting(r);
       if (compacting && r.item.lifecycle === 'ready') state.textContent = runtimeCompactionStatus(r);
+      if (r.approvalInvalidated) state.textContent += uiText(' · 上次运行的待审批请求已失效', ' · Previous pending approvals expired');
       output.textContent = r.text || uiText('等待任务', 'Waiting for a task'); tools.textContent = r.tools.map(t => `${t.name} · ${t.state}`).join(' / ');
       if (renderedId !== selected && !runtimeSubmissionPending(selected) && r.item.kind === 'project') reconcileFirstSend(r);
       const latestDraft = captureDraft(r);

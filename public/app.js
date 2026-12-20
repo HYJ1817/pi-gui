@@ -136,8 +136,8 @@ import { isRuntimeCompacting } from './runtime-store.js';
 import { createRuntimeModels } from './runtime-models.js';
 import { createRuntimeFallback } from './runtime-fallback.js';
 import { createRuntimeRecovery } from './runtime-recovery.js';
-import { extractStableLocator } from './runtime-draft.js';
-import { projectDraftSubmission, runtimeSubmissionBlocksLifecycle, onRuntimeChange, runtimeStore, setRuntimeStoreRejectObserver, seedRuntimeSnapshot, observeRuntimeFrame, refreshRuntimeViews, setRuntimeTransport } from './runtime-state.js';
+import { extractStableLocator, syncApprovalNotice } from './runtime-draft.js';
+import { projectDraftSubmission, runtimeSubmissionBlocksLifecycle, onRuntimeChange, runtimeStore, setRuntimeApprovalObserver, setRuntimeStoreRejectObserver, seedRuntimeSnapshot, observeRuntimeFrame, refreshRuntimeViews, setRuntimeTransport } from './runtime-state.js';
 /* P24：日常使用面 —— 命令注册表、快捷键、草稿恢复、状态条。
  * 全部由这一层装配：它们要调的动作都在别的模块里，装配层是唯一同时认识
  * 「谁提供动作」与「谁需要动作」的地方。 */
@@ -171,6 +171,7 @@ configureNotificationLogging(logRendererEvent);
 setRequestFailureReporter((route, reason, status) => {
   logRendererEvent('network.request_failed', { route, reason, httpStatus: status });
 });
+setRuntimeApprovalObserver(syncApprovalNotice);
 setRuntimeStoreRejectObserver((reason, extra = {}) => {
   logRendererEvent('ui.runtime_frame_rejected', {
     reason,
