@@ -298,14 +298,19 @@ export function installSubagentExtension(pi, connection, transport = subagentTra
         const receipts = entries.map(value => value.receipt);
         // A wait can still be handshaking when the receipt arrives. Only a
         // successful terminal result suppresses the normal wake-up.
-        const pending = [...s.waiting].filter(wait => entries.some(({ taskId }) => wait.ids.has(taskId)));
-        if (pending.length) {
-          await abortable(signal, () => Promise.all(pending.map(wait => wait.promise)));
-          if (!current(s, ctx) || signal.aborted) continue;
-        }
-        // A response can outlive Stop even when the parent was already idle
-        // and Pi emits no settlement event for the abort.
-        const { allowed, epoch } = await permit(s, receipts, signal);
+        const matchingWaits = () => [...s.waiting].filter(wait => entries.some(({ taskId }) => wait.ids.has(taskId)));
+        let allowed, epoch;
+        let pending = matchingWaits();
+        do {
+          if (pending.length) {
+            await abortable(signal, () => Promise.all(pending.map(wait => wait.promise)));
+            if (!current(s, ctx) || signal.aborted) break;
+          }
+          ({ allowed, epoch } = await permit(s, receipts, signal));
+          // A wait can start during the permit round trip. Never carry a
+          // permit across that wait, or yield again before the fenced send.
+          pending = matchingWaits();
+        } while (pending.length && current(s, ctx) && !signal.aborted);
         if (!current(s, ctx) || signal.aborted || !fenceCurrent(connection, epoch)) continue;
         s.lastBatch = allowed;
         for (const { receipt, summary, taskId } of entries) {
