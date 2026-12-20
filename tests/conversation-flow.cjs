@@ -1397,6 +1397,31 @@ test('only the dispatched lease can retire startup; HTTP and structured prefligh
   }
 });
 
+test('Runtime clears the composer announcement after a steer removes generation attribution', async t => {
+  const { w, host, emit, output } = await runtimeSurface(t);
+  const live = host.querySelector('.rtc-composer-announcer'), input = host.querySelector('.rtc-composer textarea');
+  let id;
+  w.fetch = async (_url, options) => {
+    const command = options?.body && JSON.parse(options.body).command;
+    if (command?.type === 'prompt') id = command.id;
+    return { json: async () => ({ ok: true, items: [] }) };
+  };
+  input.value = 'first'; input.dispatchEvent(new w.Event('input'));
+  input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  assert.ok(id);
+  emit({ type: 'execution_submission', command: 'prompt', id });
+  emit({ type: 'response', command: 'prompt', id, success: true, data: { disposition: 'started' } });
+  await wait(0);
+  emit({ type: 'agent_start', generationRequestId: id });
+  emit({ type: 'message_start', generationRequestId: id, message: { role: 'user', content: 'first' } });
+  assert.match(live.textContent, /正在处理/);
+  emit({ type: 'execution_submission', command: 'steer', id: 'extra' });
+  emit({ type: 'message_start', message: { role: 'user', content: 'extra' } });
+  emit({ type: 'agent_settled' });
+  assert.equal(output.querySelector('.rtc-working'), null);
+  assert.equal(live.textContent, '', 'anonymous settle clears only the obsolete working cue');
+});
+
 test('Runtime announces only the current live submit from one pre-mounted composer status region', async t => {
   const other = { backendInstance: 'fixture', projectId: 'other-project', repoId: 'repo', workspaceId: 'other-workspace',
     workspaceEpoch: 1, conversationId: 'other', runtimeId: 'other-runtime', runtimeGeneration: 1, sessionId: 'other-session' };
