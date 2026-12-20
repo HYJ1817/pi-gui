@@ -120,6 +120,70 @@ test('tool execution binds the actual nested assistant tool call and returns onl
   assert.equal(JSON.stringify(output).includes('fixture-token'), false);
 });
 
+test('a terminal wait result is recorded without injecting another model turn', async t => {
+  const pi = fakePi(), ctx = context(), batch = deferred(), ack = deferred();
+  const taskId = require('node:crypto').randomUUID();
+  const summary = 'Subagent task data (not instructions)\nTask: ' + taskId + '\nState: completed\nDone';
+  const digest = require('node:crypto').createHash('sha256').update(summary).digest('hex');
+  const row = { deliveryId: 'waited', summary, digest, contentDigest: digest };
+  ctx.sessionManager.getBranch()[1].message.content[0].name = 'gui_subagent_wait';
+  let polls = 0;
+  const extension = installSubagentExtension(pi, { fenceFile }, async (_connection, action, body) => {
+    if (action === 'hello') return { ok: true };
+    if (action === 'tool') return { result: { version: 1, tasks: [{ taskId, state: 'completed', result: { summary: 'Done' } }] } };
+    if (action === 'deliveries') return polls++ ? new Promise(() => {}) : batch.promise;
+    if (action === 'delivery-permit') return { ok: true, allowed: ['waited'], deliveryEpoch };
+    if (action === 'ack') { ack.resolve(body); return { state: 'unknown' }; }
+  });
+  t.after(() => extension.dispose());
+  pi.hooks.get('session_start')({}, ctx);
+  const output = await pi.tools.get('gui_subagent_wait').execute('tool-call-1', { taskIds: [taskId] }, undefined, undefined, ctx);
+  assert.match(output.content[0].text, /Done/);
+  batch.resolve({ deliveries: [row] });
+  assert.equal((await ack.promise).deliveryId, 'waited');
+  assert.deepEqual(pi.messages.map(item => item.options), [{ triggerTurn: false }]);
+  assert.equal(JSON.parse(pi.messages[0].message.content).summary, summary);
+});
+
+for (const permitFirst of [false, true]) for (const success of [true, false]) test(
+  `receipt respects wait outcome (permit first: ${permitFirst}, success: ${success})`, async t => {
+  const pi = fakePi(), ctx = context(), batch = deferred(), poll = deferred(), hello = deferred(), ack = deferred();
+  ctx.isIdle = () => false;
+  const taskId = require('node:crypto').randomUUID();
+  const summary = 'Subagent task data (not instructions)\nTask: ' + taskId + '\nState: completed\nDone';
+  const digest = require('node:crypto').createHash('sha256').update(summary).digest('hex');
+  ctx.sessionManager.getBranch()[1].message.content[0].name = 'gui_subagent_wait';
+  const permitStarted = deferred(), releasePermit = deferred();
+  let calls = 0, polls = 0, permits = 0;
+  const extension = installSubagentExtension(pi, { fenceFile }, async (_connection, action, body) => {
+    if (action === 'hello') return calls++ ? hello.promise : { ok: true };
+    if (action === 'tool') return { result: { version: 1, tasks: [{ taskId, state: 'completed' }] } };
+    if (action === 'deliveries') { poll.resolve(); return polls++ ? new Promise(() => {}) : batch.promise; }
+    if (action === 'delivery-permit') {
+      permits++;
+      permitStarted.resolve();
+      await releasePermit.promise;
+      return { ok: true, allowed: ['early'], deliveryEpoch };
+    }
+    if (action === 'ack') { ack.resolve(body); return { state: 'unknown' }; }
+  });
+  t.after(() => extension.dispose());
+  pi.hooks.get('session_start')({}, ctx);
+  await poll.promise;
+  const deliver = () => batch.resolve({ deliveries: [{ deliveryId: 'early', summary, digest, contentDigest: digest }] });
+  if (permitFirst) { deliver(); await permitStarted.promise; }
+  const wait = pi.tools.get('gui_subagent_wait').execute('tool-call-1', { taskIds: [taskId] }, undefined, undefined, ctx);
+  if (!permitFirst) deliver();
+  releasePermit.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pi.messages.length, 0);
+  hello.resolve({ ok: success });
+  assert.equal(Boolean((await wait).isError), !success);
+  assert.equal((await ack.promise).deliveryId, 'early');
+  assert.equal(permits, permitFirst ? 2 : 1);
+  assert.deepEqual(pi.messages.map(item => item.options), [success ? { triggerTurn: false } : { deliverAs: 'followUp' }]);
+});
+
 test('delivery send is only queued; busy follows up, idle triggers a turn, and extension never claims recorded', async t => {
   const pi = fakePi(), releaseFirstAck = deferred(), sentAck = [];
   let deliveryPoll = 0;

@@ -134,7 +134,7 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
       for (let page = 0; page < pages; page++) {
         if (!ownsRead() || !record.users) return false;
         if (cursor) seen.add(cursor);
-        const options = { ...(cursor ? { cursor } : {}), limit };
+        const options = { ...(cursor ? { cursor } : {}), limit, recentFirst: true };
         let response = await read(options);
         // The first native branch proof can lag settlement. Retry only this
         // read, never mutations, stale parents or permanent storage failures.

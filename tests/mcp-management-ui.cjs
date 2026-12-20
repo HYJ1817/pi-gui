@@ -71,7 +71,9 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
   };
   const calls = [];
   let projectItems = [{ name: 'Workspace', path: 'C:\\workspace' }];
+  let activeProject = projectItems[0].path;
   let serversFail = false;
+  let staleConversation = false;
   let serversGate = null;
   let trustPreview = null;
   let forceArgsProtected = false;
@@ -189,9 +191,14 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     const ok = (data) => ({ ok: true, status: 200, json: async () => data, text: async () => JSON.stringify(data) });
     const pathOnly = target.split('?')[0];
 
-    if (target === '/api/status') return ok({ ok: true, cwd: 'C:\\workspace', hasProject: true });
-    if (target === '/api/projects') return ok({ ok: true, active: 'C:\\workspace', items: projectItems });
+    if (target === '/api/status') return ok({ ok: true, cwd: activeProject, hasProject: true });
+    if (target === '/api/projects') return ok({ ok: true, active: activeProject, items: projectItems });
+    if (target === '/api/projects/activate') {
+      activeProject = body.path;
+      return ok({ ok: true, cwd: activeProject });
+    }
     if (target === '/api/mcp/servers' && method === 'GET') {
+      if (staleConversation) return ok({ ok: false, code: 'workspace-stale', error: 'MCP 工作区不可用。' });
       if (serversGate) await serversGate;
       return ok(serversFail ? { ok: false, error: '读取 MCP 摘要失败（fixture）' } : summary);
     }
@@ -451,6 +458,7 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
       { name: 'Second', path: 'C:\\second' },
     ];
     try {
+      await w.loadProjects(); // 实际页面的侧栏也已登记 Second
       $('navMcp').click();
       await tick();
       const trigger = () => d.querySelector('.mcp-toolbar .project-picker-trigger');
@@ -497,10 +505,49 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
       const activation = calls.filter((call) => call.target === '/api/projects/activate');
       assert.equal(activation.length, switches + 1, '选择项目仍走既有的 activateProject');
       assert.equal(activation.at(-1).body?.path, 'C:\\second');
+      assert.equal(w.S.cwd, 'C:\\second');
+      assert.match(trigger().textContent, /Second/);
     } finally {
       projectItems = [{ name: 'Workspace', path: 'C:\\workspace' }];
+      activeProject = projectItems[0].path;
+      await w.loadStatus();
+      await w.loadProjects();
       $('navMcp').click();
       await tick(80);
+    }
+  });
+
+  await check('失效的会话作用域必须显式重选登记项目，不能自动回退 Classic', async () => {
+    const card = d.createElement('div');
+    d.body.append(card);
+    const current = { conversationId: '10000000-0000-4000-8000-000000000000', projectPath: projectItems[0].path };
+    let close;
+    const start = calls.length;
+    const scopes = () => calls.slice(start).filter(c => c.target === '/api/mcp/servers')
+      .map(c => JSON.parse(decodeURIComponent(c.mcpScope)));
+    try {
+      staleConversation = true;
+      w.openMcpSettings({ workspace: current, present: (build, dispose) => { close = dispose; build(card); } });
+      await tick();
+      assert.match(card.textContent, /MCP 工作区不可用/);
+      clickText(card, 'button', '重试');
+      await tick();
+      assert.deepEqual(scopes(), Array(2).fill({ conversationId: current.conversationId }));
+      const trigger = card.querySelector('.is-error .project-picker-trigger');
+      assert.ok(trigger, '失效工作区应保留项目选择器');
+      trigger.getBoundingClientRect = () => ({ top: 100, bottom: 134, left: 100, right: 340, width: 240, height: 34 });
+      trigger.click();
+      await tick();
+      staleConversation = false;
+      clickText(d, '.ds-picker-menu [role="option"]', 'Workspace');
+      await tick();
+      assert.deepEqual(scopes().at(-1), { project: current.projectPath });
+      assert.ok(card.querySelector('.mcp-toolbar'));
+      assert.ok(!calls.slice(start).some(c => c.method === 'POST'));
+    } finally {
+      staleConversation = false;
+      close?.();
+      card.remove();
     }
   });
 

@@ -6,7 +6,7 @@ import { launchRuntimeSession, resourceText, runtimeActionNotice, runtimeClosePr
 import { isRuntimeCompacting } from './runtime-store.js';
 import { createRuntimeDraftCoordinator, textDraftKey, onRuntimeTextChange, editRuntimeText, writeRuntimeText,
   clearRuntimeDraft, restoreRuntimeDraft, saveRuntimeDraft, captureRuntimeTextDraft, textDraftPromoted,
-  DRAFT_MAX_CHARS, reconcileFirstSend, runtimePromptId, watchSubmittedPrompt } from './runtime-draft.js';
+  DRAFT_MAX_CHARS, reconcileFirstSend, showRecoveryNotice, runtimePromptId, watchSubmittedPrompt } from './runtime-draft.js';
 import { createTurnReceipt } from './turn-receipt.js';
 import { isMemoryOnlyDraft } from './draft.js';
 import { el } from './state.js';
@@ -346,7 +346,10 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       if (compacting && r.item.lifecycle === 'ready') state.textContent = runtimeCompactionStatus(r);
       if (r.approvalInvalidated) state.textContent += uiText(' · 上次运行的待审批请求已失效', ' · Previous pending approvals expired');
       output.textContent = r.text || uiText('等待任务', 'Waiting for a task'); tools.textContent = r.tools.map(t => `${t.name} · ${t.state}`).join(' / ');
-      if (renderedId !== selected && !runtimeSubmissionPending(selected) && r.item.kind === 'project') reconcileFirstSend(r);
+      if (!runtimeSubmissionPending(selected)) {
+        if (renderedId !== selected && r.item.kind === 'project') reconcileFirstSend(r);
+        showRecoveryNotice(r);
+      }
       const latestDraft = captureDraft(r);
       if (renderedId === selected && renderedDraft) migratePromotedDraft(r, renderedDraft, latestDraft);
       if (renderedId !== selected && !r.draft && !r.draftRevision) r.draft = restoreRuntimeDraft(latestDraft.key);

@@ -55,7 +55,7 @@ async function fixture(liveA = false, liveB = true) {
       if (holdReads) { const gate = deferred(); gate.snapshot = snapshot(); heldReads.push(gate); return gate.promise; }
       return json(snapshot());
     }
-    if (url.pathname === '/api/sessions') return json({ ok: true, sessions: items.map(entry => ({
+    if (url.pathname === '/api/sessions') return json({ ok: true, sessions: items.filter(entry => entry.nativeSessionId).map(entry => ({
       id: 'listed-' + entry.conversationId, sessionId: entry.nativeSessionId, title: entry.title,
       titleRevision: 0, createdAt: entry.createdAt, updatedAt: Date.parse(entry.createdAt), messageCount: 2,
     })) });
@@ -122,6 +122,74 @@ async function run(liveA, liveB, body) {
   try { await body(f); equal(f.errors, [], 'no jsdom or unhandled UI errors'); }
   finally { await f.close(); }
 }
+
+test('pinning reorders only the sidebar, survives reread and can be undone', () => run(false, true, async f => {
+  const first = () => f.d.querySelector('.pj-sess').dataset.conversationId;
+  equal(first(), A);
+  const pin = f.menuItem(f.open(B), '置顶');
+  ok(pin && !pin.disabled, 'pin available');
+  pin.click(); await f.settle();
+  equal(first(), B);
+  ok(f.row(B).querySelector('.pj-sess-primary').getAttribute('aria-label').includes('已置顶'));
+  await f.w.refreshSidebarSessions();
+  equal(first(), B);
+  const fetch = f.w.fetch;
+  f.w.fetch = (url, opts) => String(url).startsWith('/api/sessions?')
+    ? { ok: true, json: async () => ({ ok: true, sessions: [], nativeHistoryIssue: 'secure_files_unsupported' }) }
+    : fetch(url, opts);
+  await f.w.refreshSidebarSessions();
+  f.menuItem(f.open(B), '取消置顶').click(); await f.settle();
+  f.w.fetch = fetch;
+  await f.w.refreshSidebarSessions();
+  ok(!f.row(B).querySelector('.pj-sess-primary').getAttribute('aria-label').includes('已置顶'), 'unpin survives scanner recovery');
+  equal(first(), A);
+  equal(f.requests, []);
+  equal(f.shown, [A]);
+}));
+
+for (const draft of [false, true]) test('clear pinned aliases only after confirmed removal, draft=' + draft, () => run(true, false, async f => {
+  if (draft) {
+    f.patch(B, { independentDraft: true, projectDraft: true, provisional: true, hasHistory: false, nativeSessionId: null });
+    f.seed();
+    f.record(B).draft = 'fixture';
+  }
+  const fetch = f.w.fetch;
+  let success = false;
+  f.w.fetch = async (url, options) => {
+    if (String(url).endsWith('/api/sessions/project-delete')) return { status: 200, json: async () => ({ ok: success }) };
+    return fetch(url, options);
+  };
+  await f.w.refreshSidebarSessions();
+  f.menuItem(f.open(B), '置顶').click();
+  await f.settle();
+  const pinned = () => JSON.stringify(f.w.localStorage).includes('runtime:' + B);
+  ok(pinned(), 'target pinned');
+  for (const i of [0, 1]) {
+    success = i === 1;
+    f.menuItem(f.open(B), draft ? '丢弃草稿' : '删除会话').click();
+    await f.confirmClose();
+    if (draft) await f.respond(i, { ok: success, event: { type: 'runtime_draft_discarded', conversationId: B, backendInstance } });
+    await f.settle();
+    equal(pinned(), !success, 'only successful removal clears the pin');
+  }
+  ok(!JSON.stringify(f.w.localStorage).includes('file:listed-' + B), 'file alias retired');
+}));
+
+test('unlisted history explains unavailable actions and cannot mutate', () => run(true, true, async f => {
+  const fetch = f.w.fetch;
+  f.w.fetch = (url, opts) => String(url).startsWith('/api/sessions?')
+    ? { ok: true, json: async () => ({ ok: true, sessions: [], nativeHistoryIssue: 'secure_files_unsupported' }) }
+    : fetch(url, opts);
+  await f.w.refreshSidebarSessions();
+  const menu = f.open(B);
+  for (const name of ['归档', '删除会话']) {
+    const action = f.menuItem(menu, name);
+    ok(action?.disabled && action.title.includes('历史') && menu.textContent.includes('历史'), name);
+    action.click();
+  }
+  equal(f.requests, []);
+  ok(f.d.querySelector('.pj-search-input').placeholder.includes('正文'));
+}));
 
 test('resume is single-flight across retained buttons, reopened menus and readback', () => run(false, true, async f => {
   f.record(A).draft = 'draft A';

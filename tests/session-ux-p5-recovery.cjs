@@ -50,6 +50,25 @@ test('returns one bounded native history turn with safe metadata, exact block an
   assert.doesNotMatch(JSON.stringify(history), /RAW_ARGS_SENTINEL|RAW_RESULT_SENTINEL/);
 });
 
+test('an interrupted tool batch stays interrupted on reload without masking a real error', async () => {
+  const { projectExecutionHistory } = await import('../server/execution-timeline-history.js');
+  const stopped = message('a2', 'r1', 'assistant', [], { stopReason: 'aborted' });
+  const record = { ...checkpoint, status: 'cancelled', tools: [{ ...checkpoint.tools[0], status: 'failed' }] };
+  for (const [output, expected] of [['Operation aborted', 'interrupted'], ['Permission denied', 'failed']]) {
+    const error = message('r1', 'a1', 'toolResult', [text(output)], {
+      toolCallId: 'call-1', toolName: 'read', isError: true, details: {},
+    });
+    const { execution } = projectExecutionHistory([input, first, error, stopped], [record],
+      { sessionId: 'native', leafId: 'a2' });
+    const turn = execution.p5.turns[0];
+    assert.equal(turn.status, 'cancelled');
+    assert.equal(turn.items[0].status, expected);
+    assert.equal(execution.timeline.find(block => block.kind === 'tools').tools[0].state,
+      expected === 'failed' ? 'error' : expected);
+    assert.ok(!JSON.stringify(execution).includes(output));
+  }
+});
+
 test('Classic exposes Stop ownership only for the recorded final abort on the selected branch', async () => {
   const { projectExecutionHistory } = await import('../server/execution-timeline-history.js');
   const stopped = { ...answer, message: { ...answer.message, stopReason: 'aborted' } };

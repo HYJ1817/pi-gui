@@ -1221,6 +1221,27 @@ const { JSDOM } = require('jsdom');
     restarted.dispose();
   }
 
+  {
+    const { markPendingRun, settlePendingRun, syncApprovalNotice } = await import('../public/runtime-draft.js');
+    const { setRuntimeApprovalObserver } = await import('../public/runtime-state.js');
+    setRuntimeApprovalObserver(syncApprovalNotice); // Same wiring as app.js.
+    const id = 'warm-restart', prior = owner(id);
+    const item = { conversationId: id, kind: 'project', workspace: workspace(id), owner: prior,
+      nativeSessionId: prior.sessionId, lifecycle: 'ready', activity: 'idle', hasHistory: true, revision: 1 };
+    seedRuntimeSnapshot({ backendInstance: prior.backendInstance, items: [item] });
+    const view = createRuntimeConversation({ host });
+    view.show(id);
+    const origin = { item, owner: prior };
+    assert.ok(markPendingRun(origin, 'private follow-up', 'queued'));
+    document.querySelector('#toasts').replaceChildren();
+    seedRuntimeSnapshot({ backendInstance: 'warm-new', items: [{ ...item, owner: null, lifecycle: 'dormant', focused: false }] });
+    await tick();
+    assert.match(document.querySelector('#toasts').textContent, /复制暂存输入/);
+    assert.doesNotMatch(document.querySelector('#toasts').textContent, /private follow-up/);
+    settlePendingRun(origin, 'queued');
+    view.dispose();
+  }
+
   // An active turn can start before this renderer subscribes. Its first visible
   // frame may be an approval; use the server's exact turn ID, never mere idle.
   {
@@ -2753,6 +2774,23 @@ const { JSDOM } = require('jsdom');
       owner: { ...owner(target), backendInstance: 'replacement' } }] });
     pickerView.show(target); selectPng('retired.png'); await settle();
     ok('选择器原会话已退出 Registry 时丢弃结果，不得转投当前会话', pickedImages.length === 2 && tray().hidden);
+    seedRuntimeSnapshot({ backendInstance: 'backend', items: [unsubmitted] });
+    pickerView.show(freshId);
+    host.querySelector('.rtc-attach').click();
+    observeRuntimeFrame({ type: 'runtime_state', owner: freshOwner.owner, item: freshOwner }); await settle();
+    selectPng('中文附件🌱.png'); await settle();
+    ok('同一草稿在原生选文件期间首次绑定，不静默丢弃中文文件',
+      pickedImages.length === 3 && pickedImages.at(-1).name === '中文附件🌱.png'
+      && pickedImages.at(-1).scope.conversationId === freshId && !tray().hidden);
+    host.querySelector('.rtc-attach').click();
+    seedRuntimeSnapshot({ backendInstance: 'next', items: [{ ...freshOwner, owner: { ...freshOwner.owner, backendInstance: 'next' } }] });
+    pickerView.show(freshId); selectPng('stale.png'); await settle();
+    ok('后端重启即使复用相同稳定身份也不能接收旧选择器文件', pickedImages.length === 3);
+    seedRuntimeSnapshot({ backendInstance: 'next', items: [{ ...sibling, independentDraft: true, draftUnavailable: true }] });
+    pickerView.show(another);
+    const unavailable = host.querySelector('.rtc-attach');
+    ok('附件不可用时可访问名称说明禁用原因', unavailable.disabled && unavailable.getAttribute('aria-label').includes('草稿'));
+    localStorage.removeItem(attachKey(freshId));
     pickerView.dispose();
     for (const key of [target, peer]) localStorage.removeItem(attachKey(key));
   }

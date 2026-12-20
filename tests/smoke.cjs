@@ -6850,7 +6850,7 @@ staticCheck();
       await openRowMenu(cur.querySelector('.pj-sess-menu-trigger'));
       check('会话：当前会话也显示完整菜单项（含 AI 生成标题）', () => {
         const labels = rowMenuLabels();
-        return labels.join(',') === '恢复会话,AI 生成标题,重命名,归档,删除会话' || JSON.stringify(labels);
+        return labels.join(',') === '恢复会话,AI 生成标题,重命名,置顶,归档,删除会话' || JSON.stringify(labels);
       });
       check('会话：当前会话的归档与删除禁用，说明需先切换', () =>
         rowMenuItem('归档').disabled && rowMenuItem('删除会话').disabled && /先切换/.test(rowMenuEl().textContent));
@@ -6895,7 +6895,7 @@ staticCheck();
       await openRowMenu(row.querySelector('.pj-sess-menu-trigger'));
       check('会话：非当前会话也显示完整菜单项（含 AI 生成标题）', () => {
         const labels = rowMenuLabels();
-        return labels.join(',') === '恢复会话,AI 生成标题,重命名,归档,删除会话' || JSON.stringify(labels);
+        return labels.join(',') === '恢复会话,AI 生成标题,重命名,置顶,归档,删除会话' || JSON.stringify(labels);
       });
       const beforeDisabledRename = sessionCalls.length;
       const beforeTitleCalls = titleRenameCalls.length;

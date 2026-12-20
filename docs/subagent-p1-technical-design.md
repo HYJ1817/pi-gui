@@ -112,7 +112,7 @@ type TaskHandle = {
 | --- | --- | --- |
 | `gui_subagent_spawn` | 上述 tasks；单项就是一个元素 | 每项独立 handle 或明确拒绝；返回 accepted/queued/starting 不表示执行完成；默认异步 |
 | `gui_subagent_status` | 本来源允许读取的 taskIds，或本 root 的分页 cursor | 安全状态、进度、结果可用性；不启动、不可枚举其它父任务 |
-| `gui_subagent_wait` | taskIds、可选 timeoutMs | 返回已知结果与仍在运行的 handles；等待超时不取消；常规异步完成不要求模型轮询 |
+| `gui_subagent_wait` | taskIds、可选 timeoutMs | 等待指定任务全部进入终态，或超时返回已知结果与仍在运行的 handles。启动与进度变化不提前结束等待，超时不取消。 |
 | `gui_subagent_cancel` | taskIds | 每项 cancelling／已确认终态、cleanup 状态；幂等，失败不伪造成功 |
 
 每个返回都有协议 version 与稳定错误 code；text content 是给模型的精简结论，details 只包含投影白名单，不带 token/path/raw payload。单 batch 在完整 schema、key 去重与来源权限校验后才产生副作用；逐项准备失败允许其它独立项继续，返回逐项状态，不声称 batch 事务性回滚。
@@ -195,7 +195,7 @@ PublicTaskProjection 含名称、任务摘要、状态、进度事实（当前�
 
 1. 权威 agent_settled、当前原生分支与任务语义结果共同决定 terminal；`agent_end`、prompt response、退出码 0、无输出均不单独代表成功。子失败也生成一条明确失败结果。
 2. 同一原子存储提交保存 terminal task 和 pending delivery，deliveryId 由 taskId/attempt/result version 派生；并发完成可合并为一个结果消息，保留每项 ID。
-3. 自带 Extension 通过可取消的私有长轮询获取待投递项（loopback、随 scope 释放），同 epoch 维护 inflight 集合。它用 `pi.sendMessage` 发送带 deliveryId 的 custom message：运行中 `deliverAs:"followUp"`，空闲时 `triggerTurn:true`；结果标明是子任务数据，不是更高权限的新指令。
+3. 自带 Extension 通过可取消的私有长轮询获取待投递项。若指定任务的 wait 仍在握手或执行，先等它结束再申请投递许可。仅对已通过工具成功返回终态的任务（最近 512 个 ID），使用 `pi.sendMessage` 和 `triggerTurn:false` 记录结果，避免为同一结果再启动确认轮。其他后台结果仍在运行中使用 `deliverAs:"followUp"`，空闲时使用 `triggerTurn:true`。所有投递均核对 permit 与当前 epoch，按原生分支证据确认。
 4. backend 观察匹配 message_end，再用当前 session/branch 的原生 entries 证明 custom message 已记录，核对 deliveryId 和内容摘要，才将 delivery 标记 recorded。不能相信 Extension 自报 ACK 或 appendEntry 的单独“已投递”标记。
 5. HTTP 断连／ACK 丢失先查询同一 delivery 的记录与 Extension inflight，不能立刻重复 enqueue。无法证明是否仍排队时记 delivery_unknown、保留可见结果，停止自动重投该项；已确认旧进程退出并恢复同一来源后，按原生记录对账再决定补投。
 
@@ -252,6 +252,8 @@ Git common-dir 的协调要覆盖**父会话、普通并行会话和原生 child
 worktree 清理不自动 force、不删分支、不自动 merge/reset/stash。dirty、未合并、Git lock、身份不明或 cleanup 未确认一律保留，现有管理界面可见；task completed 不是删除依据。当前 Worktree 源码已取消按累计记录数／manifest 总大小拒绝准入，P2 不恢复旧阶段的数量限制；以分页、任务存储分片、输入预算及真实资源／磁盘压力控制成本，容量错误明确报告，不承诺无穷多隔离工作区。[G16](subagent-p1-architecture-mapping.md#g16)
 
 ## 9. UI 与完整过程
+
+Classic 和 Runtime 面板首次加载优先显示最近创建的 25 项，向后分页读取更早的任务。游标绑定父会话和排序方向。创建工作树失败等没有子会话的任务也保留在列表中。失败摘要使用已知错误码及宿主归类的模型失败原因，不展示原始供应商错误或任意错误码。
 
 父时间线沿现有工具展示增加原生任务轻量行：名称、任务摘要、实际模型、明确状态、可信进度和耗时。多项共享同一组展开收起，完整清单可继续加载；失败／取消分别标识。复用当前 tool-view 组件，不给每个子项叠高亮框，不重复“正在执行任务”等说明。
 

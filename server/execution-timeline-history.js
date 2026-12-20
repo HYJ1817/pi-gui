@@ -7,7 +7,7 @@ import { projectRuntimeMessageImages } from './message-image-references.js';
 import { sessionMessageBody } from './pi-compat.js';
 import { matchExecutionTimelineRecords } from './execution-timeline-store.js';
 import { createExecutionToolProjection } from './execution-timeline.js';
-import { boundText, contentText, MAX_BLOCK_TEXT, MAX_CONTENT_SEGMENTS, MAX_USER_TEXT,
+import { boundText, contentText, interruptedToolResults, MAX_BLOCK_TEXT, MAX_CONTENT_SEGMENTS, MAX_USER_TEXT,
   safeToolName, timelineFromMessages, usageProjection } from '../public/runtime-timeline.js';
 import { PLAN_TOOL_NAME } from '../lib/execution-timeline-contract.js';
 
@@ -31,6 +31,7 @@ function timing(startedAt, endedAt, durationMs) {
 const position = (sequence, part = 0) => ({ domain: 'history', stream: 'native', sequence, part });
 
 function activityItems(turnId, rows, recordedTools) {
+  const interrupted = interruptedToolResults(rows.map(row => row.body));
   const records = new Map(recordedTools.map((tool, startOrder) => [turnId + ':tool:' + tool.resultId, { tool, startOrder }]));
   const items = [];
   let declarations = new Map();
@@ -60,10 +61,11 @@ function activityItems(turnId, rows, recordedTools) {
       const recorded = records.get(id)?.tool;
       const duration = recorded?.durationMs ?? (Number.isFinite(message.durationMs) && message.durationMs >= 0
         ? Math.min(message.durationMs, 24 * 60 * 60 * 1000) : undefined);
-      const status = message.isError === true ? 'failed' : message.isError === false ? 'completed'
+      const status = interrupted.get(message) === response.body ? 'interrupted'
+        : message.isError === true ? 'failed' : message.isError === false ? 'completed'
         : recorded?.status ?? 'unknown';
       const summary = projector?.observe({ type: 'tool_execution_end', toolCallId: call.id,
-        toolName, isError: status === 'failed', result: { details: message.details } });
+        toolName, isError: status === 'failed' || status === 'interrupted', result: { details: message.details } });
       items.push({
         id, turnId, parentId: turnId + ':activity', callId: call.id, toolName,
         kind: toolName === 'subagent' ? 'subagent' : 'tool',

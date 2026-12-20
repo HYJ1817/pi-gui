@@ -11,6 +11,16 @@ const sameOwner = (a,b) => a && b && Object.keys(a).length === Object.keys(b).le
 // that transition and still distinguish every replacement launch.
 const sameLaunch = (a,b) => a && b && Object.keys(a).every(key=>key==='sessionId'||a[key]===b[key]);
 const reads = new Set(['read','ls','find','grep']);
+// Only host-classified generation outcomes cross into the task ledger. Never
+// persist exception text, provider payloads or arbitrary provider codes.
+function generationError(result) {
+  const reason = result?.outcome === 'failed' && result.failure?.class;
+  if (['rate_limited','quota_exhausted','auth_error','provider_unavailable','context_overflow',
+    'request_incompatible','transport_interrupted'].includes(reason)) return 'child_' + reason;
+  if (reason === 'retryable_provider_error') return 'child_provider_unavailable';
+  if (reason === 'model_unavailable') return 'model_selection_unavailable';
+  return 'child_generation_failed';
+}
 const workspaceKeys = ['projectId','repoId','workspaceId','workspaceEpoch','cwd','root','branch'];
 const workspaceIdentity = value => Object.fromEntries(workspaceKeys.filter(key => value[key] !== undefined).map(key => [key, value[key]]));
 
@@ -201,7 +211,7 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
       parent(record.scope);
       service.settle(record.scope,record.taskId,{state:success?'completed':event.aborted?'interrupted':'failed',
         result:success?{summary:text,truncated:message.stopReason==='length'}:null,
-        errorCode:success?null:'child_generation_failed',cleanup});
+        errorCode:success?null:generationError(event.generationResult),cleanup});
     } catch {
       let cleanup='unknown';
       try {await stopChild({taskId:record.taskId,childConversationId:record.conversationId});cleanup='confirmed';}catch{ /* Keep unconfirmed cleanup and its lease. */ }

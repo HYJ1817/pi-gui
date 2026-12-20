@@ -848,9 +848,41 @@ runSessionSuite(async ({ ok, equal, deep, stats, mountPage }) => {
     workspaceEpoch: 'epoch', nativeSessionId: 's-' + key });
   const historicalItem = key => item(key, { owner: null, lifecycle: 'dormant', activity: 'idle',
     nativeSessionId: 's-' + key, workspace: { projectId: 'project', workspaceId: 'ws-' + key, workspaceEpoch: 'epoch' } });
-  runtimeStore.seed({ backendInstance: 'backend', items: [historicalItem('H'), historicalItem('K')] });
+  // Pi bash appends this status to any partial output. The next aborted
+  // assistant may have no content, so no assistant bubble survives reload.
+  const abortHistory = [
+    { role: 'user', timestamp: 1000, content: [text('执行检查')] },
+    { role: 'assistant', timestamp: 1100, stopReason: 'toolUse', content: [
+      { type: 'toolCall', id: 'cmd', name: 'bash', arguments: { command: 'SECRET_CMD' } },
+    ] },
+    { role: 'toolResult', timestamp: 2100, toolName: 'bash', toolCallId: 'cmd', isError: true,
+      content: [text('SECRET_OUTPUT\n\nCommand aborted')], details: {} },
+    { role: 'assistant', timestamp: 2200, stopReason: 'aborted', content: [] },
+  ];
+  const interrupted = timelineFromMessages(abortHistory);
+  deep(interrupted.blocks.map(block => block.kind), ['user', 'tools'], '中断恢复不添加空助手气泡');
+  equal(interrupted.blocks[1].tools[0].state, 'interrupted', 'Pi 命令中断在刷新后仍为中断');
+  ok('中断恢复不传递工具结果与参数', !JSON.stringify(interrupted).includes('SECRET'));
+  const [request, calls, abortedResult, abortedResponse] = abortHistory;
+  const recoveredStates = messages => timelineFromMessages(messages).blocks
+    .flatMap(block => (block.tools || []).map(tool => tool.state));
+  deep(recoveredStates([request, { ...calls, content: [{ ...calls.content[0], name: 'powershell' }] },
+    { ...abortedResult, toolName: 'powershell' }, abortedResponse]), ['interrupted'], 'PowerShell 停止与 Bash 同样保留中断');
+  deep(recoveredStates([request, calls, abortedResult, { ...abortedResponse, stopReason: 'stop' }]),
+    ['error'], '工具输出本身不能证明中断');
+  deep(recoveredStates([request, calls, abortedResult, request, abortedResponse]),
+    ['error'], '下一轮中断不改写上一轮工具错误');
+  deep(recoveredStates([request, { ...calls, content: [...calls.content,
+    { type: 'toolCall', id: 'other', name: 'bash', arguments: {} }] }, abortedResult,
+    { ...abortedResult, toolCallId: 'other', content: [text('Command aborted\n\nCommand exited with code 1')] },
+    abortedResponse]), ['interrupted', 'error'], '同一批命令中真实失败保留，普通输出中的中断字样无效');
+  runtimeStore.seed({ backendInstance: 'backend', items: [historicalItem('H'), historicalItem('K'), historicalItem('Stopped')] });
   global.fetch = async (requestUrl, options) => ({ ok: true, json: async () => {
     if (options?.body && JSON.parse(options.body).action === 'resume') return { ok: false, code: 'session_unavailable' };
+    if (String(requestUrl).includes('conversationId=Stopped')) return {
+      ok: true, locator: historyLocator('Stopped'), messages: [{ role: 'user', text: '执行检查' }],
+      execution: { timeline: interrupted.blocks, truncated: false },
+    };
     const isK = String(requestUrl).includes('conversationId=K');
     return isK
       ? { ok: true, locator: historyLocator('K'), messages: [{ role: 'user', text: 'K 的历史' }], truncated: false,
@@ -879,6 +911,12 @@ runSessionSuite(async ({ ok, equal, deep, stats, mountPage }) => {
     && !historyHost.querySelector('.rtc-state').textContent.includes('仅显示最近输出')
     && historyDescription.includes('仅显示最近部分') && historyDescription.includes('更早的执行记录已截断'));
   ok('历史视图不展示工具原始输出或参数', !historyHost.textContent.includes('SECRET'));
+
+  historyView.show('Stopped', { autoResume: false }); await tick(20);
+  const stoppedTitle = historyHost.querySelector('.conversation-work-title')?.textContent;
+  ok('停止后刷新有中断证据但没有用户归属，不误报一项失败', () => assert.match(stoppedTitle, /^已中断(?: · 用时[^·]+)?$/));
+  equal(historyHost.querySelector('.turn-outcome-label')?.textContent, '已中断', '停止后刷新保留中断终态');
+  equal(historyHost.querySelector('.conversation-work-icon')?.dataset.icon, 'stop', '中断记录使用停止图标');
 
   historyView.show('K', { autoResume: false }); await tick(20);
   await tick(20);

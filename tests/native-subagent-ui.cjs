@@ -80,6 +80,20 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
   check('third-party details cannot masquerade as native', () => assert.equal(renderEntry({ ...makeEntry({ toolName: 'subagent', toolCallId: 'external' }), details: { tasks: [task()] } }).querySelector('.native-subagent-cancel'), null));
   check('requested model not misrepresented as actual', () => assert.match(nativeTaskActivity({ nativeTask: task(2, { actualModel: null }) }).summary, /请求模型 test\/requested/));
   const failedSelection = task(24, { state: 'failed', errorCode: 'model_selection_unconfirmed', actualModel: null });
+  check('parallel task failures explain workspace and provider problems after a cold query', () => {
+    for (const [errorCode, zh, en] of [
+      ['isolation_unavailable', /工作树/, /worktree/i], ['tool_coordination_unproven', /写入/, /write/i],
+      ['child_rate_limited', /限流/, /rate limit/i], ['resource_pressure', /资源/, /resource/i],
+    ]) {
+      const failed = task(24, { state: 'failed', errorCode, childConversationId: null, actualModel: null });
+      const cold = createSubagentTaskStore();
+      cold.merge(parent, [failed]);
+      const nativeTask = cold.get(parent).tasks.get(id(24));
+      assert.match(nativeTaskActivity({ nativeTask }).summary, zh);
+      assert.match(nativeTaskActivity({ nativeTask }, 'en').summary, en);
+      assert.doesNotMatch(nativeTaskActivity({ nativeTask }).facts, /查看执行记录/);
+    }
+  });
   check('model failure survives store and presentation projection', () => {
     const view = nativeTaskActivity({ nativeTask: projectNativeTask(failedSelection) });
     assert.match(view.summary, /^未能确认子代理模型/);
@@ -197,8 +211,8 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
     assert.equal(await panel.refresh(), true);
     check(target.kind + ' sparse task settles without forcing more inventory open or moving cursor', () => {
       assert.deepEqual(reads.slice(before), [
-        { parent: target, limit: 25 }, { parent: target, taskIds: [id(80)] },
-        { parent: target, limit: 25 }, { parent: target, taskIds: [id(80)] },
+        { parent: target, limit: 25, recentFirst: true }, { parent: target, taskIds: [id(80)] },
+        { parent: target, limit: 25, recentFirst: true }, { parent: target, taskIds: [id(80)] },
       ]);
       assert.equal(panel.node.querySelectorAll('.tl-native-subagent').length, 26);
       assert.equal(sparse.get(target).cursor, '25');
@@ -217,7 +231,7 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
     openHistory: value => histories.push(value),
   });
   ui.setParent(parent);
-  check('query is parent-scoped and paginated', () => assert.deepEqual(requests[0], { parent, limit: 25 }));
+  check('query is parent-scoped and paginated', () => assert.deepEqual(requests[0], { parent, limit: 25, recentFirst: true }));
   check('initial task inventory loads without adding a panel to an untouched conversation', () => {
     assert.equal(host.contains(ui.node), false);
     assert.equal(ui.node.hidden, true);
@@ -261,7 +275,7 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
   check('older same-parent projection is verified separately', () => assert.deepEqual(requests.at(-1), { parent, taskIds: [id(1)] }));
   resolveQuery({ version: 1, tasks: [task(1, { revision: 2, state: 'cancelling' })], cursor: null }); await tick();
   host.querySelector('.native-subagent-more').click();
-  check('opaque cursor is forwarded without paths', () => assert.deepEqual(requests.at(-1), { parent, cursor: 'page2', limit: 25 }));
+  check('opaque cursor is forwarded without paths', () => assert.deepEqual(requests.at(-1), { parent, cursor: 'page2', limit: 25, recentFirst: true }));
   resolveQuery({ version: 1, tasks: Array.from({ length: 35 }, (_, i) => task(i + 26)), cursor: null }); await tick();
   check('multiple pages have no total task cap', () => assert.equal(host.querySelectorAll('.tl-native-subagent').length, 60));
   check('exhausted cursor hides load more', () => assert.equal(host.querySelector('.native-subagent-more').hidden, true));

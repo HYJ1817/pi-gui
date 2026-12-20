@@ -1033,7 +1033,9 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
     /* ---------- 回合边界：只认 Pi 的真实 agent_start / agent_settled ---------- */
     if (e.type === 'bridge_status' && e.state !== 'ready' && r.approvals.length) r.approvalInvalidated = true;
     if (e.type === 'agent_start') {
+      const invalidated = r.approvalInvalidated;
       r.approvalInvalidated = false;
+      if (invalidated) onApprovalsReconciled?.(r, { newRun: true });
       /* 上一轮已 settled → 本次是新的 session 级 run（真正的新任务），
        * 旧计划卡片留在时间线里，但「当前计划」从这里切换。
        * 上一轮未 settled → 同一任务内的重试/压缩/继续，不得清计划。 */
@@ -1252,6 +1254,7 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
         && (e.approvalDeadline == null || approval.approvalDeadline === e.approvalDeadline));
       for (const approval of expired) clearApprovalTimer(r, approval.id, approval.approvalDeadline ?? null);
       r.approvals = r.approvals.filter(approval => !expired.includes(approval));
+      if (expired.length && !r.approvals.length) r.approvalInvalidated = true;
     }
     if (['stop_state', 'auto_retry_start', 'compaction_start', 'execution_branch', 'extension_error'].includes(e.type)) {
       r.thinkingActive = false;
@@ -1618,6 +1621,7 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
   function expireApproval(record, approval) {
     clearApprovalTimer(record, approval.id, approval.approvalDeadline);
     record.approvals = record.approvals.filter(item => item !== approval);
+    if (!record.approvals.length) record.approvalInvalidated = true;
     try { approvalExpiredObserver?.({ owner: record.owner, id: approval.id, approvalDeadline: approval.approvalDeadline }); }
     catch { /* observer only */ }
   }

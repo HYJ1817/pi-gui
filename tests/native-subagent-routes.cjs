@@ -166,6 +166,20 @@ test('task listing pages beyond the old 24-row display window without truncating
   assert.deepEqual(seen, f.tasks.map(task => task.taskId));
 });
 
+test('fresh panel sees recent failures even without a child conversation, with stable older pages', async () => {
+  for (const kind of ['classic','runtime']) {
+    const f = await fixture({ kind, count: 28 });
+    for (const task of f.tasks.slice(-3)) Object.assign(task, { state: 'failed', errorCode: 'isolation_unavailable',
+      childConversationId: null, cleanup: 'confirmed' });
+    const body = { parent: f.parent, recentFirst: true };
+    const first = await f.routes.query(body);
+    assert.equal(first.tasks.filter(task => task.state === 'failed' && task.errorCode === 'isolation_unavailable' && !task.canViewDetails).length, 3);
+    const next = await f.routes.query({ ...body, cursor: first.cursor });
+    assert.deepEqual([...first.tasks,...next.tasks].map(t => t.taskId), f.tasks.map(t => t.taskId).reverse());
+    await assert.rejects(f.routes.query({ parent: f.parent, cursor: first.cursor }), { code: 'invalid_task_cursor' });
+  }
+});
+
 test('exact inventory refreshes already-known tasks without paging or disclosing foreign anchors', async () => {
   for (const kind of ['classic', 'runtime']) {
     const f = await fixture({ kind, count: 80 }), other = await fixture({ kind });

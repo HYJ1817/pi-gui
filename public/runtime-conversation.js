@@ -108,7 +108,7 @@ import {
   sameStableLocator,
   runtimeDraftKey,
   projectRuntimeDraftKey,
-  pendingProjectDraftSend, reconcileFirstSend,
+  pendingProjectDraftSend, reconcileFirstSend, showRecoveryNotice,
   beginProjectDraftSend,
   finishProjectDraftSend,
   saveRuntimeDraft,
@@ -776,14 +776,19 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   modelRow.append(modelSelect, thinkingSelect, modelPicker.button); root.append(modelRow);
 
   const notice = el('p', 'rtc-notice'); notice.setAttribute('role', 'status');
+  const workspaceChanged = code => ['stale_workspace', 'unknown_workspace', 'unknown_project'].includes(code);
+  const needsProject = code => code === 'workspace_unavailable' || workspaceChanged(code);
   const retryResume = channel ? null : el('button', 'btn ghost tiny rtc-retry-resume', '重试');
   if (retryResume) {
     retryResume.type = 'button';
     retryResume.hidden = true;
     retryResume.onclick = () => {
       if (!alive || !active || !id) return;
-      if (current().resumeFailure === 'workspace_unavailable' && onChooseProject) {
-        onChooseProject(retryResume, store.get(id)?.item.workspace?.cwd);
+      const failure = current().resumeFailure;
+      if (needsProject(failure) && onChooseProject) {
+        // A replacement folder may have the same path. Explicit selection opens
+        // a project draft under freshly verified identity, never rebinds history.
+        onChooseProject(retryResume, failure === 'workspace_unavailable' ? store.get(id)?.item.workspace?.cwd : undefined);
       } else void autoResumeOrdinarySession(id, { force: true });
     };
   }
@@ -1271,8 +1276,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     });
   }
   function addDraftFiles(files, target, scope) {
-    if (navigationPending() || !files?.length || !ownsUpload(target, scope)) return;
-    const view = viewOf(target);
+    if (!files?.length) return;
+    const record = store.get(target);
+    const view = views.get(target);
+    if (!view || navigationPending() || !ownsUpload(target, scope) || stoppingRun(record, view)
+      || (!record?.owner && needsProject(view.resumeFailure))) {
+      if (active && id === target) toast(uiText('附件未添加，请在会话就绪后重新选择。', 'Files not added. Select them again when the conversation is ready.'), 'info');
+      return;
+    }
     if (view.pending || runtimeSubmissionPending(target)) {
       // Files must never join a prompt that is already awaiting acceptance.
       view.filesDeferred = true;
@@ -1298,8 +1309,19 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const presentAttachmentPicker = channel ? null : bindAttachmentPicker(attach, fileInput, () => {
     if (!active || !attachmentPageActive) return null;
     const target = id, scope = uploadScope(target), key = attachmentKey(target), pageEpoch = attachmentPageEpoch;
+    const backendEpoch = store.backendEpoch();
+    const temporary = provisionalAttachmentKey(store.get(target), store.backendInstance());
     return files => {
-      if (pageEpoch !== attachmentPageEpoch || (key && key !== attachmentKey(target))) return;
+      if (!files?.length || pageEpoch !== attachmentPageEpoch || !alive) return;
+      const current = store.get(target);
+      // The first native binding changes the storage key while the picker is open.
+      // Only carry that selection over for the exact same registered draft.
+      const binding = temporary && key === temporary && extractStableLocator(current?.item, current?.owner)
+        && temporary === provisionalAttachmentKey(current, store.backendInstance(), { binding: true });
+      if (backendEpoch !== store.backendEpoch() || (key && key !== attachmentKey(target) && !binding)) {
+        if (active && id === target) toast(uiText('会话已变化，附件未添加，请重新选择。', 'Conversation changed. Select the files again.'), 'info');
+        return;
+      }
       addDraftFiles(files, target, scope);
     };
   });
@@ -1767,7 +1789,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
               : { ok: false });
             if (!ownsBackend()) return;
             if (!result?.ok) {
-              if (result?.code === 'workspace_unavailable') view.resumeFailure = result.code;
+              if (needsProject(result?.code)) view.resumeFailure = result.code;
               else if (dormant.item.provisional) view.notice = draftStartNotice(store.get(target), result?.code) || runtimeActionNotice(result);
               else view.resumeFailure = 'runtime_unavailable';
               return;
@@ -2202,7 +2224,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const reading = view.autoResuming && view.autoHistoryOrdinary && HISTORY_READ_NOTICES.includes(view.notice);
     const text = [
       view.resumeFailure && !view.historyOnly && !record?.owner && transport.online && !transport.recovering
-        ? view.resumeFailure === 'workspace_unavailable' ? uiText('项目目录不可用', 'Project folder unavailable')
+        ? workspaceChanged(view.resumeFailure) ? uiText('工作区已变化，请选择项目开始新对话', 'Workspace changed. Choose a project for a new chat.')
+          : view.resumeFailure === 'workspace_unavailable' ? uiText('项目目录不可用', 'Project folder unavailable')
           : uiText('会话恢复失败', 'Session recovery failed') : '',
       record?.item.draftUnavailable ? uiText('草稿不可用', 'Draft unavailable') : '',
       view.filesDeferred ? uiText('附件未添加。请等发送结果确认后重新添加。', 'Files were not added. Add them again after sending is confirmed.') : '',
@@ -3973,7 +3996,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (active) onTitle(title.textContent, r?.item?.workspace?.cwd || '');
     drawModels(r, view);
     drawSubmissionNotice(r, view, child.notice);
-    const missingFolder = !r?.owner && view.resumeFailure === 'workspace_unavailable';
+    const missingFolder = !r?.owner && needsProject(view.resumeFailure);
     if (retryResume) {
       retryResume.textContent = missingFolder && onChooseProject ? uiText('选择项目', 'Choose project') : uiText('重试', 'Retry');
       retryResume.disabled = !active || view.autoResuming || transportBlocked;
@@ -4165,6 +4188,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       maybeRestoreDraft(id);
     }
     if (!channel) {
+      // Focus is re-established after the new backend's first snapshot. The
+      // mounted composer is already visible even when focused is still false.
+      if (active && r && !runtimeSubmissionPending(id)) showRecoveryNotice(r);
       const previousNotice = view.attachmentNotice;
       maybeRestoreAttachments(id, view);
       if (view.attachmentNotice !== previousNotice) drawSubmissionNotice(r, view, child.notice);
@@ -4208,10 +4234,16 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       send.disabled = missingFolder || selecting || Boolean(r?.item.draftUnavailable) || transportBlocked || busy || submitting || Boolean(modelBlocked) || Boolean(attachmentsInvalid) || compacting || (live && !restoringInFlight
         ? !r.owner.sessionId || r.item.lifecycle !== 'ready' || (r.item.activity !== 'idle' && !steer)
         : !restoringInFlight && (r?.item?.lifecycle !== 'dormant' || !resumeWorkspace(r.item) || (!curLoc && r.item.hasHistory === true)));
-      attach.disabled = missingFolder || selecting || Boolean(r?.item.draftUnavailable) || busy || submitting || !uploadScope(id);
-      attach.title = blocked
+      const attachReason = missingFolder ? uiText('项目文件夹不可用，仅可查看历史消息', 'Project folder unavailable. History is read-only.')
+        : selecting ? uiText('正在切换会话，请稍后添加附件', 'Switching conversations. Add files when ready.')
+        : r?.item.draftUnavailable ? uiText('草稿不可用，请重新打开会话后添加附件', 'Draft unavailable. Reopen the conversation to add files.')
+        : stopping ? uiText('正在停止任务，请稍后添加附件', 'Stopping the task. Add files when ready.')
+        : busy || submitting ? uiText('正在发送，请稍后添加附件', 'Sending. Add files after sending finishes.')
+        : !uploadScope(id) ? uiText('工作区尚未就绪，暂时无法添加附件', 'Workspace not ready. Files cannot be added yet.') : '';
+      attach.disabled = Boolean(attachReason);
+      attach.title = attachReason || (blocked
         ? uiText('添加文件：当前模型不支持图片，普通文件仍可用', 'Add files. This model does not support images, but regular files are available.')
-        : uiText('添加文件：图片 / PDF / Word / 文本', 'Add files: image / PDF / Word / text');
+        : uiText('添加文件：图片 / PDF / Word / 文本', 'Add files: image / PDF / Word / text'));
       attach.setAttribute('aria-label', attach.title);
       drawAttachments(id, view, blocked);
       drawFallbackStatus();

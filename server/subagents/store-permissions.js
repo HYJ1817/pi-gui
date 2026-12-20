@@ -30,23 +30,23 @@ if ($rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid.Value -or 
 if (($rules[0].FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -ne [Security.AccessControl.FileSystemRights]::FullControl) { exit 1 }
 `;
 const fail = () => { throw Object.assign(new Error('subagent_storage_private_unavailable'), { code: 'subagent_storage_private_unavailable' }); };
-const stamp = stat => `${stat.dev}:${stat.ino}:${stat.birthtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.mode}`;
+const stamp = stat => `${stat.dev}:${stat.ino}:${stat.birthtimeNs}:${stat.ctimeNs}:${stat.size}:${stat.mode}`;
 
 export function createStorePermissions({ io = fs, privacyCheck } = {}) {
   const knownFiles = new Map();
   let knownDirectory = null;
   function check(file, directory, initialize = false) {
-    const stat = io.lstatSync(file);
+    const stat = io.lstatSync(file, { bigint: true });
     if (stat.isSymbolicLink() || (directory ? !stat.isDirectory() : !stat.isFile())) fail();
     if (privacyCheck) {
       if (privacyCheck(file, { directory, initialize }) !== true) fail();
       return;
     }
     if (process.platform !== 'win32') {
-      if ((stat.mode & 0o077) !== 0 || typeof process.getuid === 'function' && stat.uid !== process.getuid()) fail();
+      if ((stat.mode & 0o077n) !== 0n || typeof process.getuid === 'function' && stat.uid !== BigInt(process.getuid())) fail();
       return;
     }
-    const identity = `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
+    const identity = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
     if (directory ? knownDirectory === identity : knownFiles.get(file) === stamp(stat)) return;
     const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const env = { ...process.env };
@@ -57,12 +57,12 @@ export function createStorePermissions({ io = fs, privacyCheck } = {}) {
     });
     if (result.status !== 0) fail();
     if (directory) knownDirectory = identity;
-    else knownFiles.set(file, stamp(io.lstatSync(file)));
+    else knownFiles.set(file, stamp(io.lstatSync(file, { bigint: true })));
   }
   function ownedFile(file) {
     // Exclusively created empty files inherit from the already verified private
     // directory. Pin the final metadata only after writing through our handle.
-    if (!privacyCheck && process.platform === 'win32') knownFiles.set(file, stamp(io.lstatSync(file)));
+    if (!privacyCheck && process.platform === 'win32') knownFiles.set(file, stamp(io.lstatSync(file, { bigint: true })));
   }
   return { check, ownedFile, forgetFile: file => knownFiles.delete(file) };
 }

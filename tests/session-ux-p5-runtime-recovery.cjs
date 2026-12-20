@@ -684,7 +684,7 @@ test('reconnect settles only the captured idle generation, cursor and branch', a
   }
 });
 
-async function sessionSurfaces(t, suffix, { sleeping = false, receipt = 'started', kind } = {}) {
+async function sessionSurfaces(t, suffix, { sleeping = false, receipt = 'started', kind, onChooseProject } = {}) {
   const { observeRuntimeFrame } = await import('../public/runtime-state.js');
   const w = new JSDOM(fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8'), {
     url: 'http://fixture.invalid/', pretendToBeVisual: true,
@@ -710,7 +710,7 @@ async function sessionSurfaces(t, suffix, { sleeping = false, receipt = 'started
     const target = new URL(url, 'http://fixture.invalid').searchParams.get('conversationId');
     const body = options.body ? JSON.parse(options.body) : null;
     if (body) calls.push(body);
-    const reply = body ? held.get(body.action + ':' + body.owner?.conversationId) : target && defer();
+    const reply = body ? held.get(body.action + ':' + (body.owner?.conversationId ?? body.conversationId)) : target && defer();
     if (!body && target) reads.push(reply);
     return { ok: true, json: async () => {
       const result = reply ? await reply.promise : body ? { ok: true, data: { messages: [] } } : { ...snapshot };
@@ -722,7 +722,7 @@ async function sessionSurfaces(t, suffix, { sleeping = false, receipt = 'started
       return result;
     } };
   };
-  const view = createRuntimeConversation({ host });
+  const view = createRuntimeConversation({ host, onChooseProject });
   configureRuntimeSessions({ focusView: id => view.show(id) });
   t.after(() => { closeModal(); configureRuntimeSessions({}); view.dispose(); setRuntimeTransport({ online: true }); w.close(); });
   const { el } = await import('../public/state.js');
@@ -735,6 +735,63 @@ async function sessionSurfaces(t, suffix, { sleeping = false, receipt = 'started
   const type = (input, text) => { input.value = text; input.dispatchEvent(new w.Event('input')); };
   return { a, b, c, view, w, host, modal, open, pick, closeModal, type, calls, reads, held, tick, runtimeStore, setRuntimeTransport, snapshot, seedRuntimeSnapshot };
 }
+
+async function assertUploadBlocked(host, tick) {
+  const win = host.ownerDocument.defaultView, original = global.fetch;
+  let uploads = 0;
+  global.fetch = (url, opts) => {
+    if (String(url).startsWith('/api/upload?')) { uploads++; return { ok: false, json: async () => ({ ok: false }) }; }
+    return original(url, opts);
+  };
+  try {
+    for (const type of ['drop', 'paste']) {
+      const event = new win.Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, type === 'drop' ? 'dataTransfer' : 'clipboardData',
+        { value: { files: [new win.File(['example'], 'sample.txt')] } });
+      host.querySelector('.rtc-composer').dispatchEvent(event);
+    }
+    await tick();
+    assert.equal(uploads, 0);
+    assert.equal(host.querySelector('.rtc-attachment-tray').hidden, true);
+  } finally { global.fetch = original; }
+}
+
+test('stopping disables upload through the picker, paste and drop', async t => {
+  const { a, host, view, tick, snapshot, seedRuntimeSnapshot } = await sessionSurfaces(t, 'stopping-files', { kind: 'project' });
+  snapshot.items[0].activity = 'stopping';
+  snapshot.items[0].revision++;
+  seedRuntimeSnapshot(snapshot);
+  view.show(a.conversationId);
+  assert.equal(host.querySelector('.rtc-attach').disabled, true);
+  await assertUploadBlocked(host, tick);
+});
+
+test('cold resume distinguishes a changed workspace from a retryable launch failure', async t => {
+  const choices = [];
+  const { a, b, host, view, calls, held, tick } = await sessionSurfaces(t, 'cold-stale', {
+    sleeping: true, kind: 'project', onChooseProject: (...args) => choices.push(args),
+  });
+  const retry = host.querySelector('.rtc-retry-resume');
+  for (const [target, code] of [[a, 'stale_workspace'], [b, 'runtime_start_failed']]) {
+    const reply = defer();
+    held.set('resume:' + target.conversationId, reply);
+    view.show(target.conversationId, { automaticHistory: false });
+    reply.resolve({ ok: false, code });
+    await tick();
+    assert.equal(retry.hidden, false);
+    if (target === a) {
+      assert.match(host.querySelector('.rtc-notice').textContent, /工作区已变化/);
+      assert.equal(retry.textContent, '选择项目');
+      assert.equal(host.querySelector('textarea').readOnly, true);
+      await assertUploadBlocked(host, tick);
+    } else assert.equal(retry.textContent, '重试');
+    retry.click();
+    await tick();
+    assert.equal(choices.length, 1);
+    assert.equal(calls.filter(c => c.action === 'resume' && c.conversationId === target.conversationId).length, target === a ? 1 : 2);
+    assert.ok(!calls.some(c => c.command));
+  }
+});
 
 test('managed workspace selects its exact epoch on every opening and never targets an unrelated row', async t => {
   const { a, c, modal, open, closeModal, calls } = await sessionSurfaces(t, 'managed');

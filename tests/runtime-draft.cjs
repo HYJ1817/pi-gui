@@ -9,7 +9,7 @@ const { JSDOM } = require('jsdom');
   let checks = 0;
   const ok = (label, value) => { assert.ok(value, label); checks++; console.log('  ok  ' + label); };
 
-  const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', { url: 'http://127.0.0.1/' });
+  const dom = new JSDOM('<!DOCTYPE html><html><body><div id="toasts"></div></body></html>', { url: 'http://127.0.0.1/' });
   global.window = dom.window;
   global.document = dom.window.document;
   global.localStorage = dom.window.localStorage;
@@ -89,6 +89,7 @@ const { JSDOM } = require('jsdom');
           assert.equal(await respondToRuntimeApproval(owner, runtimeStore.get(action).approvals[0],
             () => assert.fail('expired approval must not be sent')), null);
         } finally { Date.now = now; }
+        assert.equal(runtimeStore.get(action).approvalInvalidated, true, 'deadline at click time leaves a notice');
       } else if (action === 'answered') {
         const record = runtimeStore.get(action);
         const old = { ...record.approvals[0] };
@@ -282,6 +283,51 @@ const { JSDOM } = require('jsdom');
   const peer = { ...old, item: { ...old.item, workspace: { ...old.item.workspace, workspaceEpoch: 'other' } }, owner: null };
   const dormant = { item: old.item, owner: null };
   const next = { ...old, owner: { ...validOwner, backendInstance: 'backend-2' } };
+  {
+    const { createRuntimeStore } = await import('../public/runtime-store.js');
+    const { syncApprovalNotice, showRecoveryNotice, savedRuntimeInputs } = await import('../public/runtime-draft.js');
+    const row = { ...old.item, owner: null, lifecycle: 'dormant', activity: 'idle', focused: false };
+    const reopen = (item = row) => {
+      const store = createRuntimeStore({ onApprovalsReconciled: (r, options) =>
+        syncApprovalNotice(r, store.backendInstance(), options) });
+      store.seed({ backendInstance: 'backend-2', items: [item] });
+      return store.get(row.conversationId);
+    };
+    const toasts = document.querySelector('#toasts');
+    const id = runtimePromptId();
+    assert.ok(markPendingRun(old, 'secret question', id));
+    assert.ok(markPendingRun(old, 'secret follow-up', id));
+    syncApprovalNotice({ ...old, approvals: [{ id: 'private' }] }, 'backend-1');
+    assert.equal(reopen().approvalInvalidated, true);
+    const other = reopen({ ...row, nativeSessionId: 'other' });
+    showRecoveryNotice(other);
+    assert.equal(toasts.textContent, '');
+    assert.ok(!other.approvalInvalidated);
+    const reopened = reopen();
+    showRecoveryNotice(reopened);
+    ok('后台会话连续冷启动后首次打开仍提示审批失效', reopened.approvalInvalidated && !reopened.approvals.length);
+    ok('仅在打开相应会话时提示复制暂存输入，不泄露正文', /复制暂存输入/.test(toasts.textContent)
+      && !/secret|private/.test(toasts.textContent));
+    assert.equal(savedRuntimeInputs(reopened, 'backend-2'), 'secret question\n\nsecret follow-up');
+    assert.equal(reopened.draft, '');
+    assert.ok(!reopen().approvalInvalidated, 'opening consumes only the previous approval marker');
+    settlePendingRun(old, id);
+    toasts.replaceChildren();
+    const mounted = { ...old, item: { ...old.item, focused: true }, approvals: [] };
+    syncApprovalNotice(mounted, 'backend-1', { snapshot: true });
+    showRecoveryNotice(mounted);
+    assert.ok(markPendingRun(mounted, 'warm follow-up', id));
+    mounted.owner = null;
+    mounted.item = { ...row, focused: true };
+    syncApprovalNotice(mounted, 'backend-2', { snapshot: true });
+    showRecoveryNotice(mounted);
+    ok('已打开的会话在后端换代后无需重新打开即可看到提示', /复制暂存输入/.test(toasts.textContent));
+    toasts.replaceChildren();
+    showRecoveryNotice(mounted);
+    assert.equal(toasts.textContent, '');
+    settlePendingRun(old, id);
+    toasts.replaceChildren();
+  }
   {
     const { writeRuntimeText, watchSubmittedPrompt } = await import('../public/runtime-draft.js');
     const lease = { current: () => true, promptId: runtimePromptId() };

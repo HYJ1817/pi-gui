@@ -304,8 +304,8 @@ export function createSearchBar() {
   const input = document.createElement('input');
   input.type = 'search';
   input.className = 'pj-search-input';
-  input.placeholder = '搜索会话…';
-  input.setAttribute('aria-label', '在当前项目里搜索会话');
+  input.placeholder = uiText('搜索标题和正文…', 'Search titles and messages…');
+  input.setAttribute('aria-label', uiText('在当前项目里搜索会话标题和正文', 'Search conversation titles and messages in this project'));
   input.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown Enter');
   input.value = query;
   input.maxLength = MAX_QUERY;

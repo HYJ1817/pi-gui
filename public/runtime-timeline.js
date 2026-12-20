@@ -184,8 +184,34 @@ export function boundTimeline(blocks, {
   return { blocks: list, truncated };
 }
 
-function toolState(result) {
+// Pi reports both ordinary failures and aborts as isError. Only recognize
+// its abort result in the tool batch immediately preceding an aborted
+// response. The latter can be empty and leave no block of its own.
+export function interruptedToolResults(messages) {
+  const interrupted = new Map();
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i]?.role !== 'assistant' || messages[i].stopReason !== 'aborted') continue;
+    let start = i - 1;
+    while (messages[start]?.role === 'toolResult') start--;
+    const response = messages[start];
+    if (start === i - 1 || response?.role !== 'assistant' || response.stopReason !== 'toolUse') continue;
+    const batch = nativeToolResults(messages.slice(start, i)).get(response);
+    for (const result of batch.values()) {
+      if (result.isError !== true || !Array.isArray(result.content) || result.content.length !== 1) continue;
+      const part = result.content[0];
+      if (part?.type !== 'text' || typeof part.text !== 'string') continue;
+      if (part.text === 'Operation aborted' || ['bash', 'powershell'].includes(result.toolName)
+          && (part.text === 'Command aborted' || part.text.endsWith('\n\nCommand aborted'))) {
+        interrupted.set(result, response);
+      }
+    }
+  }
+  return interrupted;
+}
+
+function toolState(result, interrupted) {
   if (!result) return 'incomplete';
+  if (interrupted) return 'interrupted';
   return result.isError === true ? 'error' : 'success';
 }
 
@@ -207,6 +233,7 @@ function durationOf(assistant, result) {
 export function timelineFromMessages(messages, { messageMeta = null, onBlock = null, nativePath = false } = {}) {
   const list = Array.isArray(messages) ? messages : [];
   const results = new Map();
+  const interrupted = interruptedToolResults(list);
   const byResponse = nativePath ? nativeToolResults(list) : null;
   for (const message of list) {
     if (message?.role !== 'toolResult' || typeof message.toolCallId !== 'string') continue;
@@ -355,7 +382,7 @@ export function timelineFromMessages(messages, { messageMeta = null, onBlock = n
       current.tools.push({
         id: 't' + (id + 1) + '-' + current.tools.length,
         name,
-        state: toolState(result),
+        state: toolState(result, interrupted.get(result) === message),
         waiting: false,
         durationMs: durationOf(message, result),
       });

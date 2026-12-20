@@ -1,4 +1,5 @@
-import { promptSuggestionsEnabled, onPromptSuggestionSettings } from './prompt-suggestion-settings.js';
+import { loadPromptSuggestionSettings, promptSuggestionSettings, promptSuggestionsEnabled,
+  onPromptSuggestionSettings } from './prompt-suggestion-settings.js';
 import { normalizePromptSuggestion } from './prompt-suggestion-model.js';
 import { uiText, onUiLanguageChange } from './ui-language.js';
 
@@ -20,14 +21,28 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
   hint.textContent = 'Tab';
   button.append(copy, hint);
   let observation = null, suggestion = '', timer = null, requestAbort = null, composed = false, disposed = false, visibility = null;
+  let expiry = null;
+  function stopWatching() {
+    if (expiry !== null) win.clearTimeout(expiry);
+    expiry = null;
+    visibility?.disconnect();
+    visibility = null;
+  }
+  function watchComposer(until) {
+    if (visibility || typeof win.MutationObserver !== 'function') return;
+    visibility = new win.MutationObserver(refresh);
+    visibility.observe(doc.body, { subtree: true, attributes: true,
+      attributeFilter: until === undefined ? ['hidden','aria-expanded','class','inert','style'] : ['hidden','aria-expanded'] });
+    visibility.observe(input, { attributes: true, attributeFilter: ['readonly','disabled','aria-expanded'] });
+    if (until !== undefined) expiry = win.setTimeout(clear, Math.max(0, until - Date.now()));
+  }
   const clear = () => {
     observation = null;
     if (timer !== null) win.clearTimeout(timer);
     timer = null;
     requestAbort?.abort();
     requestAbort = null;
-    visibility?.disconnect();
-    visibility = null;
+    stopWatching();
     suggestion = '';
     if (spoken.data) spoken.data = '';
     render();
@@ -74,6 +89,9 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
     if (!current || ownerKey(frame.owner) !== ownerKey(current.owner)) { refresh(); return; }
     const event = frame.event;
     if (['execution_submission','execution_branch','execution_stop','agent_start','stop_state','message_edit','bridge_status'].includes(event?.type)) clear();
+    // A failed reconnect GET leaves consent unknown. Recheck at a live start,
+    // never on typing or by replaying a completed turn after settings arrive.
+    if (event?.type === 'agent_start' && !frame._replay && !promptSuggestionSettings()) void loadPromptSuggestionSettings();
     const terminal = event?.generationResult;
     if (event?.type !== 'agent_settled' || event.aborted || terminal?.outcome !== 'success'
       || terminal.hasVisibleOutput !== true || !Number.isSafeInteger(frame.eventSequence)
@@ -95,22 +113,25 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
     observation.waiting = null;
     maybeFetch(scope());
   }
+  function readyToFetch(current) {
+    if (!emptyObservation(current) || !current.eligible || Date.now() > observation.until) return false;
+    // Closing a modal/popover or unlocking the input need not redraw Runtime.
+    if (current.competing || input.disabled || input.readOnly) {
+      watchComposer(observation.until);
+      return false;
+    }
+    return true;
+  }
   function maybeFetch(current) {
     const captured = observation;
-    if (!captured || captured.waiting || captured.attempted || timer !== null || !valid(current)
-      || current.competing || !current.eligible || Date.now() > captured.until) return;
+    if (!captured || captured.waiting || captured.attempted || timer !== null || !readyToFetch(current)) return;
+    stopWatching();
     timer = win.setTimeout(async () => {
       timer = null;
-      const now = scope();
-      if (observation !== captured || !valid(now) || now.competing || !now.eligible || Date.now() > captured.until) return;
+      if (observation !== captured || !readyToFetch(scope())) return;
       captured.attempted = true;
       const controller = requestAbort = new AbortController();
-      // Observe only while a chargeable client request is in flight.
-      if (typeof win.MutationObserver === 'function') {
-        visibility = new win.MutationObserver(refresh);
-        visibility.observe(doc.body, { subtree: true, attributes: true,
-          attributeFilter: ['hidden','aria-expanded','class','inert','style'] });
-      }
+      watchComposer();
       try {
         const result = await request(captured.owner, captured.cursor, controller.signal);
         if (observation !== captured || controller.signal.aborted || !valid(scope()) || scope()?.competing || !scope()?.eligible
@@ -123,8 +144,7 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
       finally {
         if (requestAbort === controller) {
           requestAbort = null;
-          visibility?.disconnect();
-          visibility = null;
+          stopWatching();
         }
       }
     }, delay);

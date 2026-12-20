@@ -82,6 +82,7 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
   let holdSearch = false;
   let heldSearch = null;
   let hideLong = false;
+  let manifestMissing = false;
   let unsupportedConfig = false;
   let nativeHistoryUnsupported = false;
   let openFailure = null;
@@ -100,6 +101,7 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
         configReadIssue: 'secure_files_unsupported', warnings: ['当前平台不支持安全读取项目配置，已使用默认值。请在 Windows 端管理项目设置。'] });
     }
     if (u.pathname === '/api/projects' && (!opts.method || opts.method === 'GET')) {
+      if (manifestMissing) return json({ ok: true, active: '', items: [], manifestMissing: true });
       return json({ ok: true, active, items: projects().filter((p) => !(hideLong && p.path === LONG)) });
     }
     if (u.pathname === '/api/projects/activate') {
@@ -186,6 +188,38 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
   const boxOf = (p) => rowOf(p)?.nextElementSibling || null;
   const click = (node) => node.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
   const activeBox = () => $('pjSessionsBox');
+
+  await check('目录切换期间、失败和迟到响应均不能误提交父目录', async () => {
+    const original = w.fetch;
+    const waits = new Map();
+    w.fetch = (url, options) => {
+      const u = new URL(url, w.location.href);
+      if (u.pathname !== '/api/fs') return original(url, options);
+      const name = u.searchParams.get('path');
+      if (!name) return Promise.resolve(json({ ok: true, path: A, dirs: [{ name: 'B', path: B }, { name: 'C', path: C }] }));
+      return new Promise(resolve => waits.set(name, data => resolve(json(data))));
+    };
+    try {
+      $('btnAddProject').click(); await tick();
+      const confirm = d.querySelector('#modalCard .primary');
+      const selected = d.querySelector('#modalCard .selected-path');
+      const children = d.querySelectorAll('#modalCard .dir-item');
+      assert.equal(confirm.disabled, false);
+      children[0].click();
+      assert.equal(confirm.disabled, true, '加载子目录时不能提交父目录');
+      waits.get(B)({ ok: false, error: 'read failed' }); await tick();
+      assert.equal(confirm.disabled, true);
+      assert.ok(!selected.textContent.includes(A));
+      children[0].click(); children[1].click();
+      waits.get(C)({ ok: true, path: C, dirs: [] }); await tick();
+      waits.get(B)({ ok: true, path: B, dirs: [] }); await tick();
+      assert.ok(selected.textContent.includes(C));
+      assert.equal(confirm.disabled, false);
+    } finally {
+      w.fetch = original;
+      d.querySelector('#modalCard .modal-actions button')?.click();
+    }
+  });
 
   await check('BUG-V100-02: 真正的项目切换失败只在环境未就绪时引导检查，保留具体失败', async () => {
     const originalRun = w.S.bridgeRun;
@@ -1120,6 +1154,20 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     assert.deepEqual(opened, [url]);
     assert.equal(picks, 0);
     root.remove();
+  });
+
+  await check('项目清单丢失后重试仍显示警告，恢复有效清单后才清除', async () => {
+    w.localStorage.clear();
+    manifestMissing = true;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await w.loadProjects();
+      assert.match($('projects').textContent, /未找到原来的项目清单/);
+      assert.equal($('projects').querySelector('.pj-select'), null);
+    }
+    manifestMissing = false;
+    await w.loadProjects();
+    assert.doesNotMatch($('projects').textContent, /未找到原来的项目清单/);
+    assert.ok($('projects').querySelector('.pj-select'));
   });
 
   console.log(`\nSidebar project interaction: ${passed}/${passed + failed}; failed=${failed}`);

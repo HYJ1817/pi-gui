@@ -104,7 +104,8 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
       capabilities: { ...projected.capabilities, cancel: canCancel } };
   }
   async function query(body) {
-    if (!closed(body, ['parent', 'cursor', 'limit', 'taskIds'], ['parent'])) fail('invalid_request');
+    if (!closed(body, ['parent', 'cursor', 'limit', 'taskIds', 'recentFirst'], ['parent'])
+      || Object.hasOwn(body, 'recentFirst') && (body.recentFirst !== true || Object.hasOwn(body, 'taskIds'))) fail('invalid_request');
     const request = parentInput(body.parent);
     if (Object.hasOwn(body, 'taskIds')) {
       if (Object.hasOwn(body, 'cursor') || Object.hasOwn(body, 'limit') || !Array.isArray(body.taskIds)
@@ -120,7 +121,10 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
     const limit = body.limit === undefined ? 25 : body.limit;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) fail('invalid_request');
     const { parent, rows } = await inventory(request);
-    const scope = hash([request, parent.sessionId]);
+    // Cold panels need the latest wave even when older tasks fill a page.
+    // Keep the immutable creation order for cursors, independent of progress.
+    if (body.recentFirst) rows.reverse();
+    const scope = hash(body.recentFirst ? [request, parent.sessionId, 'recent'] : [request, parent.sessionId]);
     let offset = 0;
     if (body.cursor !== undefined) {
       const cursor = decode(body.cursor);
