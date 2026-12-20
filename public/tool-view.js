@@ -33,7 +33,7 @@ import { subagentActivity } from './subagent-activity.js';
 import { nativeTaskActivity, needsNativeTaskCleanup } from './subagent-model.js';
 import { memoryActivity } from './memory-activity.js';
 import { browserActivity } from './browser-activity.js';
-import { guiBrowserActivity } from './gui-browser-activity.js';
+import { guiBrowserActivity, GUI_BROWSER_TOOLS } from './gui-browser-activity.js';
 import { processActivity } from './process-activity.js';
 import { htmlArtifactActivity } from './html-artifact-activity.js';
 import { mcpActivity } from './mcp-activity.js';
@@ -59,12 +59,13 @@ function syncToolLabel(node, p, entry, moving) {
   const status = node.dataset.status === 'running' && entry.waiting ? 'waiting' : node.dataset.status;
   const title = p.customLabel ? entry.label : workActionLabel(entry.label, getUiLanguage(), status);
   updateThinkingFloatText(p.label, title + (entry.known ? '' : ' ' + entry.name), moving);
-  const label = statusText(status);
+  const restricted = entry.detailState === 'restricted';
+  const label = restricted && status === 'success' && GUI_BROWSER_TOOLS.has(entry.name)
+    ? uiText('调用结束，结果不可用', 'Call ended, result unavailable') : statusText(status);
   if (p.dot.title !== label) p.dot.title = label;
   setText(p.statusText, p.nativeState || label);
   setText(p.outHead, uiText('输出', 'Output'));
   setText(p.argHead, uiText('详细信息', 'Details'));
-  const restricted = entry.detailState === 'restricted';
   if (p.detailNote.hidden === restricted) p.detailNote.hidden = !restricted;
   setText(p.detailNote, restricted ? uiText('当前视图无权读取原始参数与输出', 'Raw arguments and output are unavailable in this view.') : '');
 }
@@ -73,9 +74,9 @@ export function refreshToolLanguage(host) {
   for (const node of host.querySelectorAll('.tl-item')) {
     const p = tl(node);
     if (!p || !node._tlEntry) continue;
-    if (p.subagents || p.nativeState) {
-      // Reformat the same allowlisted task facts without replacing controls or
-      // re-reading a task. Ordinary tools only need their static labels updated.
+    const entry = node._tlEntry;
+    if (p.subagents || p.nativeState || (entry.detailState === 'restricted' && GUI_BROWSER_TOOLS.has(entry.name))) {
+      // Reformat only the allowlisted projection. Keep controls, expansion and focus.
       updateEntry(node, node._tlEntry);
       continue;
     }
@@ -317,7 +318,7 @@ export function updateEntry(node, entry) {
    * 一律不进 DOM（见下面的 argsText 分支）。 */
   const language = getUiLanguage();
   const native = nativeTaskActivity(entry, language);
-  const semantic = native || htmlArtifactActivity(entry) || processActivity(entry) || web || subagentActivity(entry, language) || memoryActivity(entry) || guiBrowserActivity(entry) || browserActivity(entry) || mcpActivity(entry);
+  const semantic = native || htmlArtifactActivity(entry) || processActivity(entry) || web || subagentActivity(entry, language) || memoryActivity(entry) || guiBrowserActivity(entry, language) || browserActivity(entry) || mcpActivity(entry);
   /* P23：一个适配器都不认识的工具名 —— 走 generic fallback。
    * **这正是一条 schema/工具面漂移**（pi 或 Extension 加了新工具），
    * 记下来进诊断；只记「有个不认识的工具名」这件事，不记名字（名字是数据）。 */

@@ -9,6 +9,7 @@
  * native DOM for Pi and contains no React or backend code. */
 
 import { BROWSER_TOOLS } from '../browser-activity.js';
+import { GUI_BROWSER_TOOLS } from '../gui-browser-activity.js';
 import { MCP_RESOURCE_TOOLS, parseMcpToolName } from '../mcp-activity.js';
 
 const READ_TOOLS = new Set(['read', 'read_file', 'readfile', 'cat', 'ls', 'list', 'view', 'open']);
@@ -104,7 +105,7 @@ export function workActionKind(value) {
   if (SEARCH_TOOLS.has(name)) return 'search';
   if (COMMAND_TOOLS.has(name)) return 'command';
   if (EDIT_TOOLS.has(name)) return name === 'write' || name === 'create_file' ? 'write' : 'edit';
-  if (WEB_TOOLS.has(name) || BROWSER_TOOLS.has(name) || name.startsWith('web_')) return 'web';
+  if (WEB_TOOLS.has(name) || BROWSER_TOOLS.has(name) || GUI_BROWSER_TOOLS.has(name) || name.startsWith('web_')) return 'web';
   if (MCP_RESOURCE_TOOLS.includes(name) || parseMcpToolName(name)) return 'mcp';
   if (name === 'skill' || name === 'load_skill') return 'skill';
   if (name === 'subagent' || name === 'task') return 'subagent';
