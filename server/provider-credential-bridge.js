@@ -20,7 +20,12 @@ export function createProviderCredentialBridge({ sdk, draftLookup, consentStore,
 
   function prune() {
     const time = now();
-    for (const [id, stage] of approved) if (stage.expires <= time) approved.delete(id);
+    for (const [id, stage] of approved) {
+      if (stage.expires > time) continue;
+      // Worker 已销毁过期密钥。草稿仍在编辑时保留非秘密绑定，避免改用已存凭据。
+      if (stage.kind === 'set' && draftLookup?.(id)?.expires > time) continue;
+      approved.delete(id);
+    }
   }
 
   // Read-only qualification is asynchronous and coalesced by the store. The
@@ -215,6 +220,7 @@ export function createProviderCredentialBridge({ sdk, draftLookup, consentStore,
     catch { return fail('invalid_request'); }
     const stage = approved.get(draft.draftId);
     const staged = !crossOrigin && stage?.kind === 'set' && currentApproval(stage) ? stage : null;
+    if (!crossOrigin && stage?.kind === 'set' && !staged) return fail('expired');
     const inspection = crossOrigin || staged ? null : await sdk.inspectDiscovery(draft.providerId);
     if (!draftCurrent(draft) || draftFrozen(draft.draftId) || guardBusy()) return fail('draft_conflict');
     const credentialSource = crossOrigin ? 'none' : staged ? 'staged' : inspection?.present === true ? 'stored' : inspection?.present === false ? 'none' : null;
@@ -249,7 +255,7 @@ export function createProviderCredentialBridge({ sdk, draftLookup, consentStore,
     prune();
     const busy = guardBusy();
     if (busy) return busy;
-    if (inFlight || approved.size) return fail('config_busy');
+    if (inFlight || [...approved.values()].some(stage => stage.expires > now())) return fail('config_busy');
     inFlight = true;
     try {
       // The only caller is the main process private channel. Paths are fixed by

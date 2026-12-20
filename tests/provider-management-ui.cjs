@@ -962,7 +962,7 @@ test('inline key is used to fetch before save and can be discarded before saving
     assert.ok(discard);
     discard.click();
     const confirm = await uiWaitFor(() => [...window.document.getElementById('confirmCard').querySelectorAll('button')]
-      .find(button => button.textContent === '放弃暂存'));
+      .find(button => button.textContent === '取消输入'));
     confirm.click();
     assert.ok(await uiWaitFor(() => !card.querySelector('.pm-discard-stage')));
     assert.equal(calls.credentialStages.at(-1).mode, 'discard');

@@ -553,6 +553,7 @@ export function needsBuiltinOverride(draft) {
 
 export function setEnvReference(draft, value) {
   const reference = String(value || '');
+  if (draft.nativeStage && reference.trim() === String(draft.envReference || '').trim()) return draft;
   return finish({
     ...draft,
     envReference: reference,

@@ -44,7 +44,7 @@ const errors = Object.freeze({
   credential_conflict: [409, '无法证明目标没有存量凭据，请检查 Pi 认证或换用新标识。'],
   credential_unavailable: [503, '无法确认 Pi 的供应商标识和凭据状态，请检查 Pi 版本和认证配置后重试。'],
   oauth_conflict: [409, '该凭据槽已有 OAuth 登录，请确认是否替换或清除。'],
-  expired: [409, '凭据暂存已过期，请重新输入。'],
+  expired: [409, '本次凭据已过期，请重新输入。'],
   credential_transport_unsupported: [422, '明文 HTTP 目标不能保存密钥（本机回环服务除外）。请改用 HTTPS 端点，或确保服务仅在本机回环地址监听。'],
   config_busy: [423, '供应商配置正在被其他进程使用。'],
   config_invalid: [422, '配置已损坏，请先检查原文件。'],

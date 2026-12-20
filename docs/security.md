@@ -54,7 +54,7 @@ flow/prompt ID 与 revision 防止旧交互覆盖当前阶段，取消与超时�
 2026-12-08 用户明确撤销“完整 Key 不进入普通 renderer”的限制，并要求直接内联输入。
 当前新增收集面是供应商主表单及受应用认证保护的
 `POST /api/provider-management/credential-stage` 请求体：`set` 携新输入，`clear/discard`
-不携输入，响应只返回状态或固定错误。新值短暂存在于输入 DOM、对话框局部内存、HTTP
+不携输入，响应只返回状态或固定错误。新值存在于本次编辑的输入 DOM、对话框局部内存、HTTP
 解析/转发内存和原有私有 worker；草稿 DTO、配置、快照、SSE、日志、持久收据与 journal
 不含新 Key。旧 `auth.json` 无原值读回接口；旧 Key 与 OAuth token 不回填页面。
 该变更明确扩大了普通 renderer 的 XSS 信任风险，不能把密码遮罩、contextIsolation、
@@ -95,7 +95,7 @@ HTTP staging 检查的是后端实例已有的桌面握手、SDK 资格及草稿
 
 ### 供应商目录、测试与导入
 
-- 主页面直接内联输入新 Key，显示/隐藏仅作用于本次新值；编辑空输入保留旧 Key。点击拉取、连接/单模型测试或保存时即时 stage，成功后清空输入，不再打开独立粘贴窗；清除、同槽 OAuth 替换/清除仍明确确认。`discard` 仅放弃本次暂存，不删除旧 Key。
+- 主页面直接内联输入新 Key，显示/隐藏仅作用于本次新值。拉取、连接/单模型测试后保留输入以便查看和修改，同页脚本可读取新值的时间也随之延长。删空或取消输入会撤销本次新值，不删除已存 Key。清除、同槽 OAuth 替换/清除仍须明确确认。
 - 明确点击拉取/测试可携 `confirm:true` 直接请求，无须另开目录授权窗。后端仍核验内存草稿、连接、启动身份、凭据来源/代次和私有桥，再签发限时 permit；该布尔值不允许普通页面指定秘密或把既有 Key 改绑到任意目标。携认证服务跨推理目标修改仍须新 provider ID 的无凭据复制。
 - 快照 `discoveryModes` 由真实 transport 接线决定：只有 `authorizeNative/executeNative/nativeCurrent/verifyNative` 四个 hook 都存在才声明 `pi-credential`，不依赖首次桌面握手或存储 ACL。模式声明不是秘密访问授权；每次带凭据请求仍须通过私有桥与精确绑定检查，前端不能自行添加模式。
 - `connection.modelsUrl` 是 GUI metadata 的完整目录地址，既不写入 Pi provider 配置，也不改变推理地址。目录地址跨 origin 时使用无认证来源，不能携带推理 Key；同 origin 仍受精确目标/路径、DNS 钉定、拒绝重定向、请求时限/响应上限和取消守卫约束。
@@ -1261,7 +1261,7 @@ Agent 必须来自内置 registry。
 `~/.pi/agent/models.json` 中的字面量/引用配置保留，但不回显。GUI 不另建秘密库。
 `provider-management.json` 仅含服务偏好、Models URL、无认证回环标记等非秘密 metadata；
 新输入先由当前表单局部内存持有，经唯一的 `/credential-stage` 请求体进入专用 worker
-内存，暂存成功后清空表单；主保存才由 Pi SDK 写入原生凭据文件。该文件为明文，权限与
+内存，确认配置已保存、换草稿或关闭表单时清空本次输入。主保存才由 Pi SDK 写入原生凭据文件。该文件为明文，权限与
 同用户风险仍适用；请求体及内联输入均不得进入草稿持久化、日志、收据或 journal。
 
 - **项目配置不保存任何密钥**：`<项目>/.pi-gui/config.json` 的字段白名单里根本

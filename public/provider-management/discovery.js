@@ -48,8 +48,8 @@ const FAILURE_REASON = Object.freeze({
   loopback_requires_consent: '回环目标需要单独授权，且不允许携带凭据',
   redirect_rejected: '供应商返回了重定向，已停止发现',
   too_large: '模型目录响应超过大小限制',
-  not_json: '供应商返回的模型目录格式不受支持',
-  http_401: '供应商拒绝了认证请求（401）',
+  not_json: '未收到有效的模型目录，请检查 Base URL 或在高级设置中指定 Models URL',
+  http_401: '认证失败（401），请检查 API Key 和服务地址',
   http_403: '供应商拒绝了目录访问权限（403）',
   http_404: '授权目标没有模型目录（404）',
   http_429: '供应商限制了目录查询频率（429），请稍后重试',
@@ -122,6 +122,7 @@ export function createDiscoveryController({
     source: 'none',
     lastError: '',
     requestSeq: 0,
+    credentialGeneration: 0,
     consentId: null,
     consentExpiresAt: null,
     consentState: 'unapproved',
@@ -650,7 +651,7 @@ export function createDiscoveryController({
       }
       return applyTestResult(snapshot, { state: result.ok === true ? 'success' : 'failed', result });
     },
-    cancel() {
+    cancel({ credentialChanged = false } = {}) {
       clearTimer();
       const cancelSeq = ++activeRequest;
       const ids = [...new Set([state.operationId, state.test.operationId].filter(Boolean))];
@@ -662,10 +663,12 @@ export function createDiscoveryController({
         || state.status === DISCOVERY_STATUS.DEBOUNCING || state.status === DISCOVERY_STATUS.REFRESHING;
       const localReason = wasBusy ? DISCOVERY_REASON.cancel_requested : '';
       const current = notify({
+        credentialGeneration: state.credentialGeneration + (credentialChanged ? 1 : 0),
         status: state.consentId ? DISCOVERY_STATUS.AUTHORIZED_IDLE : initialStatus(supported),
         reason: localReason,
         operationId: null,
-        ...(wasTesting ? { test: { ...state.test, status: 'idle', reason: localReason, operationId: null } } : {}),
+        ...(credentialChanged || wasTesting
+          ? { test: { status: 'idle', facts: null, error: '', reason: localReason, operationId: null } } : {}),
       });
       if (ids.length) {
         // 「已请求取消」不等于后端已停止。只有取消请求得到明确结果（已取消，

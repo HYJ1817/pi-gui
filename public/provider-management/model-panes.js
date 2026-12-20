@@ -431,6 +431,7 @@ export function renderModelPanes({
   let composing = false;
   const pickers = new Set();
   const modelTests = new Map();
+  let testGeneration = currentDiscovery?.credentialGeneration;
   const visibleLimits = { candidates: MODEL_BATCH_SIZE, chosen: MODEL_BATCH_SIZE };
   const evidenceIdentity = value => JSON.stringify([value?.providerId || '', value?.connection || null,
     value?.authMode || '', value?.envReference || '', value?.piRegistrationReference || '',
@@ -439,6 +440,11 @@ export function renderModelPanes({
   let invalidatedTest = null;
 
   function collectModelTest() {
+    // 编辑密钥不会改动草稿字段，但所有旧密钥的单模型结果都已失效。
+    if (testGeneration !== currentDiscovery?.credentialGeneration) {
+      modelTests.clear();
+      testGeneration = currentDiscovery?.credentialGeneration;
+    }
     const test = currentDiscovery?.test;
     for (const [id, prior] of modelTests) {
       if (prior.status === 'running' && (test?.modelId !== id || test?.status !== 'running')) modelTests.delete(id);

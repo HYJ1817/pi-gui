@@ -792,6 +792,61 @@ test('FIX-07: pinned requests bypass the global agent and its proxy or pooled so
   assert.equal(result.ok, true);
   assert.equal(requester.requests[0].agent, false);
 });
+test('a web page at /models only falls through to an authorized directory candidate', async t => {
+  const { net, consent } = await modules();
+  const store = consent.createDiscoveryConsentStore({ strict: true });
+  t.after(() => store.dispose());
+  const api = 'openai-responses';
+  const baseUrl = 'https://api.fixture.invalid';
+  const html = { body: '  <!DOCTYPE html><html>dashboard</html>' };
+  const models = { body: '{"data":[{"id":"fixture-mini"}]}' };
+  async function run(responses, modelsUrl) {
+    const issued = await consentFor(store, { connection: { baseUrl, api, ...(modelsUrl ? { modelsUrl } : {}) }, api,
+      credentialSource: 'staged', credentialRevision: 'stage-1', workerEpoch: 'epoch-1' });
+    const requester = fakeRequester(responses.map(response => req => req.emit('response', fakeRes(response))));
+    const transport = net.createDiscoveryTransport({ consentStore: store, io: { requester },
+      lookup: async () => [{ address: '93.184.216.34', family: 4 }] });
+    const result = await transport({ consentId: issued.consentId, url: issued.candidatePaths[0],
+      key: 'fixture-inline-key', credentialRevision: 'stage-1' });
+    return { result, paths: requester.requests.map(request => request.path) };
+  }
+  const recovered = await run([html, models]);
+  assert.deepEqual(recovered.paths, ['/models', '/v1/models']);
+  assert.equal(recovered.result.models[0].id, 'fixture-mini');
+  const denied = await run([html, { status: 401 }]);
+  assert.equal(denied.result.status, 401);
+  assert.equal(denied.result.code, 'http_status');
+  const explicit = await run([html, models], baseUrl + '/models');
+  assert.deepEqual(explicit.paths, ['/models']);
+  assert.equal(explicit.result.code, 'not_json');
+  assert.equal((await run([html, html])).result.code, 'not_json');
+  for (const first of [{ status: 401 }, { status: 403 }, { status: 429 }, { body: '{"data":[]}' }, { body: 'malformed' }]) {
+    assert.deepEqual((await run([first, models])).paths, ['/models']);
+  }
+});
+
+test('authentication and rate limit headers stop fallback even when the body is interrupted', async t => {
+  const { net, consent } = await modules();
+  const store = consent.createDiscoveryConsentStore({ strict: true });
+  t.after(() => store.dispose());
+  const issued = await consentFor(store, { connection: { ...httpsConnection, baseUrl: 'https://api.fixture.invalid' } });
+  assert.equal(issued.candidatePaths.length, 2);
+  for (const status of [401, 403, 429]) {
+    const requester = fakeRequester([req => {
+      const res = fakeRes({ status, headers: { 'retry-after': '60' } });
+      req.emit('response', res);
+      res.emit('error', new Error('fixture interrupted'));
+    }]);
+    const transport = net.createDiscoveryTransport({ consentStore: store, io: { requester },
+      lookup: async () => [{ address: '93.184.216.34', family: 4 }] });
+    const result = await transport({ consentId: issued.consentId, url: issued.candidatePaths[0] });
+    assert.equal(requester.requests.length, 1);
+    assert.equal(result.code, 'http_status');
+    assert.equal(result.status, status);
+    assert.equal(Number.isFinite(result.retryAt), status === 429);
+  }
+});
+
 test('P3 scopes known directory suffixes and rejects ambiguous path escapes', async () => {
   const { net, consent } = await modules();
   assert.deepEqual(net.planScopedCandidates({ baseUrl: 'https://fixture.invalid/tenant-a/v1', api: 'openai-completions' }),

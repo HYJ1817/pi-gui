@@ -213,7 +213,12 @@ export function openProviderDialog({
   // P5：受限窗控制器与目标指纹。任何目标/认证来源变化都要撤销服务端暂存与授权。
   const credentials = legacy ? null : createCredentialController();
   let credentialBusy = false;
-  const keyInputState = { value: '', revealed: false, busy: false, committing: false };
+  const keyInputState = { value: '', revealed: false, attempted: false, busy: false, committing: false };
+  // 只记录当前输入对应的批准对象，不另存密钥。编辑后必须用新值重新申请。
+  let inputStage = null;
+  function hasPendingKey() {
+    return Boolean(keyInputState.value) && (!inputStage || inputStage !== draft?.nativeStage);
+  }
   let stagingInlineKey = false;
   let storageRepairBusy = false;
   const repairActionStates = new Map();
@@ -676,7 +681,7 @@ export function openProviderDialog({
   }
 
   async function stageInlineKeyIfNeeded() {
-    if (!keyInputState.value) return true;
+    if (!hasPendingKey()) return true;
     return stageInlineCredential('set');
   }
 
@@ -696,6 +701,7 @@ export function openProviderDialog({
       return false;
     }
     const input = keyInputState.value;
+    if (action === 'set') keyInputState.attempted = true;
     const priorStage = draft.nativeStage;
     let requestEpoch = lifecycleEpoch;
     const restoreUnstagedMode = () => {
@@ -749,22 +755,25 @@ export function openProviderDialog({
       if (!current()) { closeLateDraft(handle.draftId); return false; }
       if (!result?.ok) {
         restoreUnstagedMode();
-        errorState = { title: '凭据暂存失败', message: result?.message || '请重试。' };
+        errorState = { title: '未能应用凭据', message: result?.message || '请重试。' };
         renderStatus();
         return false;
       }
-      keyInputState.value = '';
-      keyInputState.revealed = false;
-      discovery?.cancel();
+      if (action === 'clear') {
+        keyInputState.value = '';
+        keyInputState.revealed = false;
+      }
+      discovery?.cancel({ credentialChanged: true });
       draftStore.dispatch({ type: 'native-stage', stage: { action, draftId: handle.draftId, connectionRevision: handle.connectionRevision } });
       draft = draftStore.get();
+      inputStage = action === 'set' ? draft.nativeStage : null;
       successState = null;
       renderStatus();
       return true;
     } catch {
       if (!disposed && lifecycleEpoch === requestEpoch) {
         restoreUnstagedMode();
-        errorState = { title: '凭据暂存失败', message: '请求没有完成，请重试。' };
+        errorState = { title: '未能应用凭据', message: '请求没有完成，请重试。' };
         renderStatus();
       }
       return false;
@@ -782,15 +791,17 @@ export function openProviderDialog({
     const stage = draft.nativeStage;
     const startingEpoch = lifecycleEpoch;
     const ok = await confirmModal({
-      title: '放弃已暂存的凭据？',
-      message: '保存会保留原凭据；本次暂存的输入或清除操作会丢弃。',
-      okText: '放弃暂存',
+      title: stage.action === 'set' ? '取消本次密钥输入？' : '撤销清除密钥？',
+      message: '已保存的凭据不会改变。',
+      okText: stage.action === 'set' ? '取消输入' : '撤销清除',
       cancelText: '保留',
       danger: true,
     });
     if (!ok || disposed || saving || credentialBusy || storageRepairBusy ||
         lifecycleEpoch !== startingEpoch || draft?.nativeStage !== stage) return;
     credentialBusy = true;
+    keyInputState.busy = true;
+    rebuildConnection({ credentialsOnly: true });
     const epoch = lifecycleEpoch;
     try {
       const handle = await ensureDraftHandle();
@@ -799,16 +810,21 @@ export function openProviderDialog({
         draftId: handle.draftId, draftRevision: handle.draftRevision, mode: 'discard' });
       if (disposed || lifecycleEpoch !== epoch) return;
       if (!result?.ok) {
-        errorState = { title: '暂存未放弃', message: result?.message || '请重试。' };
+        errorState = { title: '未能撤销更改', message: result?.message || '请重试。' };
       } else {
         keyInputState.value = '';
         keyInputState.revealed = false;
-        discovery?.cancel();
+        discovery?.cancel({ credentialChanged: true });
         draftStore.dispatch({ type: 'native-stage-clear' });
         successState = null;
       }
       renderStatus();
-    } finally { credentialBusy = false; refreshHeader(); }
+    } finally {
+      credentialBusy = false;
+      keyInputState.busy = false;
+      if (!disposed && view === 'setup') rebuildConnection({ credentialsOnly: true });
+      refreshHeader();
+    }
   }
 
   async function repairCredentialStorage() {
@@ -877,7 +893,20 @@ export function openProviderDialog({
         showAuth(providerId, item?.name || draft.displayName || providerId);
       },
       onKeyInput: value => {
+        if (inputStage || !keyInputState.value) {
+          // 旧密钥的测试回执不能显示在新输入下，即使请求尚未返回。
+          connectionActionFlight = null;
+          discovery?.cancel({ credentialChanged: true });
+        }
+        if (!keyInputState.value || !value) keyInputState.attempted = false;
+        inputStage = null;
         keyInputState.value = value;
+        if (!value && draft.nativeStage?.action === 'set') {
+          // 手动删空与取消输入一样，不能留下可供保存或拉取的旧批准。
+          keyInputState.revealed = false;
+          revokeDraftArtifacts();
+          focusCredentialInput();
+        }
         refreshHeader();
       },
       onRetryCredentials: () => refreshDesktopCapabilities(),
@@ -893,6 +922,8 @@ export function openProviderDialog({
       const focusedControl = ['pm-api-key-input', 'pm-api-key-visibility', 'pm-cancel-key-input', 'pm-credential-retry', 'pm-credential-repair', 'pm-clear-credential', 'pm-discard-stage']
         .find(name => active?.classList?.contains(name));
       const detailsOpen = previousCredential.querySelector('details')?.open;
+      const oldInput = previousCredential.querySelector('[data-provider-api-key]');
+      if (oldInput) oldInput.value = '';
       previousCredential.replaceWith(nextCredential);
       next.dispose?.();
       if (restoreFocus) {
@@ -974,7 +1005,7 @@ export function openProviderDialog({
     view = 'setup';
     draft = nextDraft;
     disposeDiscovery();
-    if (successState?.title !== '已放弃暂存凭据') successState = null;
+    if (successState?.title !== '请重新输入 API Key') successState = null;
     conflictState = null;
     if (!errorState?.validation) currentErrors = { errors: {}, modelErrors: {} };
     connectionView?.dispose?.();
@@ -1067,13 +1098,18 @@ export function openProviderDialog({
     unsubscribe = draftStore.subscribe((state, action) => {
       const previous = draft;
       draft = state;
+      if (action?.type === 'mark-saved' || (previous?.nativeStage && !state.nativeStage)) {
+        inputStage = null;
+        keyInputState.value = '';
+        keyInputState.revealed = false;
+      }
       const nextTarget = draftTargetSignature(state);
       const nextAuth = effectiveAuthMode(state);
       const targetContextChanged = nextTarget !== targetSignature || nextAuth !== authSignature;
       if (targetContextChanged) {
         // 冲突处理本身也会撤销暂存；不要因此把用户需要的恢复按钮一并清掉。
         if (conflictState && action?.type !== 'native-stage-clear') { conflictState = null; renderStatus(); }
-        if (!stagingInlineKey && (credentialBusy || previous?.nativeStage || action?.field === 'providerId' ||
+        if (!stagingInlineKey && (credentialBusy || previous?.nativeStage || keyInputState.attempted || action?.field === 'providerId' ||
             ['env-reference', 'auth-mode'].includes(action?.type))) {
           keyInputState.value = '';
           keyInputState.revealed = false;
@@ -1104,13 +1140,12 @@ export function openProviderDialog({
         resetCacheState();
         const hadStage = Boolean(previous?.nativeStage);
         revokeDraftArtifacts();
-        if (hadStage && !state.nativeStage) {
-          // 改环境变量引用/端点会同时清掉暂存；界面必须立刻收回“已暂存”的说法，
-          // 否则用户会以为保存仍会写入刚才的密钥。
+        if (hadStage && !state.nativeStage && action?.type !== 'native-stage-clear' && action?.type !== 'mark-saved') {
+          // 只在用户换目标时提示。主动删空或取消输入不要求重填。
           successState = {
             tone: 'info',
-            title: '已放弃暂存凭据',
-            message: '目标或认证来源已变化，请重新输入 API Key。',
+            title: '请重新输入 API Key',
+            message: '服务地址或认证来源已变化。',
           };
           if (view === 'setup') rebuildConnection();
           renderStatus();
@@ -1422,7 +1457,7 @@ export function openProviderDialog({
           if (stage.draftId && credentials) { try { void credentials.closeDraft(stage.draftId); } catch { /* best effort */ } }
           draftStore.dispatch({ type: 'native-stage-clear' });
           errorState = {
-            title: '凭据暂存已失效',
+            title: '请重新输入 API Key',
             message: '草稿绑定已变化，请重新输入 API Key。',
             actions: [button('重新配置凭据', 'pm-btn pm-btn-small', focusCredentialInput)],
           };
@@ -1459,7 +1494,7 @@ export function openProviderDialog({
       // 从提交请求发出到响应返回期间，目标/认证来源仍可能变化。旧回调不能
       // 把结果标到新目标上，也不能关闭用户正在编辑的新草稿。
       // 目标没变也可能改过名称或模型：不提交旧内容，也不让旧回执关闭新草稿。
-      if (keyInputState.value || JSON.stringify(toDraftPayload(draft)) !== handle.payloadSignature) {
+      if (hasPendingKey() || JSON.stringify(toDraftPayload(draft)) !== handle.payloadSignature) {
         saving = false;
         dialogCard?.removeAttribute('aria-busy');
         refreshHeader();

@@ -276,6 +276,13 @@ function restrictedFetch({ url, headers = {}, addresses, timeoutMs, signal, maxB
         res.destroy();
         return;
       }
+      // 响应头已足以确认拒绝或限流，不能因读取错误页中断而继续发送凭据。
+      if ([401, 403, 429].includes(res.statusCode)) {
+        finish({ ...fail('http_status', res.statusCode),
+          ...(res.statusCode === 429 ? { retryAt: retryAt(res.headers['retry-after']) } : {}) });
+        res.destroy();
+        return;
+      }
       const declared = Number(res.headers['content-length'] ?? 0);
       if (declared > maxBytes) { finish(fail('too_large', res.statusCode)); res.destroy(); return; }
       res.on('data', chunk => {
@@ -285,8 +292,7 @@ function restrictedFetch({ url, headers = {}, addresses, timeoutMs, signal, maxB
         chunks.push(chunk);
       });
       res.on('end', () => {
-        if (!settled) finish({ ok: true, status: res.statusCode, body: Buffer.concat(chunks),
-          ...(res.statusCode === 429 ? { retryAt: retryAt(res.headers['retry-after']) } : {}) });
+        if (!settled) finish({ ok: true, status: res.statusCode, body: Buffer.concat(chunks) });
       });
     });
     try { req.end(body === null ? undefined : body); }
@@ -634,16 +640,18 @@ export function createDiscoveryTransport({ consentStore, timeoutMs = DEFAULT_TIM
         const afterRequest = check(candidate);
         if (afterRequest) return afterRequest;
         if (!result.ok) {
-          if (['aborted', 'timeout', 'too_large', 'redirect_rejected', 'private_address', 'invalid_target'].includes(result.code)) return result;
+          if (['aborted', 'timeout', 'too_large', 'redirect_rejected', 'private_address', 'invalid_target', 'http_status'].includes(result.code)) return result;
           lastStatus = result.status ?? null;
           continue;
         }
-        if (result.status === 401 || result.status === 403 || result.status === 429) {
-          return { ...fail('http_status', result.status), ...(result.retryAt === undefined ? {} : { retryAt: result.retryAt }) };
-        }
         if (result.status < 200 || result.status >= 300) { lastStatus = result.status; continue; }
+        const text = result.body.toString('utf8');
+        // 有些站点对 /models 返回 200 首页。只继续已授权的目录候选，
+        // 不解析网页链接；下一轮仍逐项复核授权与总时限。
+        if (!inference && consent.scoped && candidate !== attempts.at(-1) &&
+            /^\s*<(?:!doctype\s+html|html)\b/iu.test(text)) continue;
         let json;
-        try { json = JSON.parse(result.body.toString('utf8')); } catch { return check(candidate) ?? fail(inference ? 'invalid_inference_response' : 'not_json', result.status); }
+        try { json = JSON.parse(text); } catch { return check(candidate) ?? fail(inference ? 'invalid_inference_response' : 'not_json', result.status); }
         if (inference) {
           const beforeReturn = check(candidate);
           if (beforeReturn) return beforeReturn;
