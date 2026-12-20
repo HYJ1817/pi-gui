@@ -328,6 +328,32 @@ test('replacement writer lock after flush is preserved, not mistaken for our aut
   a.deepEqual(fs.readFileSync(f.file), before);
   a.equal(fs.readFileSync(lock, 'utf8'), 'replacement-owner');
 });
+test('distinct file IDs still fence replacement locks when Number stats collide', async t => {
+  const [{ createSubagentStore }] = await modules;
+  const f = await fixture(t, { privacyCheck: () => true });
+  const lock = path.join(f.directory, `.writer-${f.root.rootJobId}.lock`);
+  const before = fs.readFileSync(f.file);
+  // NTFS file references can exceed Number.MAX_SAFE_INTEGER. Simulate two
+  // adjacent references with the same rounded birth time on any filesystem.
+  const read = method => (file, options) => {
+    const stat = fs[method](file, options);
+    if (!options?.bigint && stat.isFile()) {
+      stat.ino = Number(2n ** 60n + BigInt(stat.ino % 2));
+      stat.birthtimeMs = 1;
+    }
+    return stat;
+  };
+  const io = { ...fs, lstatSync: read('lstatSync'), fstatSync: read('fstatSync') };
+  const store = createSubagentStore({ dataDir: f.dataDir, io, privacyCheck: () => true, checkpoint(phase) {
+    if (phase === 'temp-flushed') {
+      fs.renameSync(lock, lock + '-saved');
+      fs.writeFileSync(lock, '', { mode: 0o600 });
+    }
+  } });
+  bad(() => store.acceptIntents(f.root.rootJobId, 1, [intent()]), 'subagent_storage_unsafe');
+  a.deepEqual(fs.readFileSync(f.file), before);
+  a.equal(fs.existsSync(lock), true);
+});
 test('same-revision external rewrite after flush conflicts instead of overwriting latest bytes', async t => {
   const [{ createSubagentStore }] = await modules;
   const f = await fixture(t);
