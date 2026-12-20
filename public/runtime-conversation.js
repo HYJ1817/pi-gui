@@ -502,6 +502,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const preflight = event.type === 'response' && event.command === 'prompt' && event.success === false
       && event.id === result?.requestId;
     const terminal = event.type === 'agent_settled';
+    // Steering can revoke the generation ID. Retire the live announcement
+    // without claiming a result for the original prompt or clearing its draft.
+    if (run.started && event.type === 'execution_submission' && event.command === 'steer') run.steered = true;
+    if (terminal && run.steered && !event.generationRequestId && !result?.requestId) {
+      resetSpokenRun();
+      return;
+    }
     const requestId = terminal || preflight ? terminalPromptId(event) : event.generationRequestId;
     if (requestId !== run.requestId) return;
     if (event.type === 'agent_start' || event.type === 'message_start' && event.message?.role === 'user') {

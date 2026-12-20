@@ -87,6 +87,11 @@ async function fixture(liveA = false, liveB = true) {
   };
   return {
     w, d, errors, requests, reads, shown, selection, row, open, menuItem, patch,
+    async confirmClose() {
+      await until(() => !d.getElementById('confirmLayer').hidden, 'close confirmation');
+      d.querySelector('#confirmCard button.danger').click();
+      await tick();
+    },
     record: id => w.runtimeStore.get(id),
     seed: () => w.seedRuntimeSnapshot(snapshot()),
     async respond(index, result = { ok: true }) { await until(() => posted[index], 'captured POST starts'); posted[index].resolve(json(result)); },
@@ -137,6 +142,19 @@ test('resume is single-flight across retained buttons, reopened menus and readba
   ok(f.d.getElementById('confirmLayer').hidden, 'more than 100 sessions needs no quota confirmation');
 }));
 
+test('close waits for an explicit decision and rechecks its owner', () => run(true, true, async f => {
+  const layer = f.d.getElementById('confirmLayer');
+  f.menuItem(f.open(A), '关闭会话').click(); await f.settle();
+  ok(!layer.hidden && layer.textContent.includes('关闭会话'), 'close asks first');
+  equal(f.requests.length, 0, 'no POST before confirmation');
+  layer.querySelector('.modal-actions button').click(); await f.settle();
+  equal(f.requests.length, 0, 'cancel keeps the session');
+  f.menuItem(f.open(A), '关闭会话').click(); await f.settle();
+  f.patch(A, { owner: owner(A, 'two') }); f.seed();
+  layer.querySelector('.danger').click(); await f.settle();
+  equal(f.requests.length, 0, 'old decision cannot close the replacement');
+}));
+
 test('restart locks close too, captures the full owner and waits for authoritative replacement', () => run(true, true, async f => {
   const menu = f.open(A), restart = f.menuItem(menu, '重启会话'), close = f.menuItem(menu, '关闭会话');
   f.hold(); restart.click(); close.click(); restart.click(); await f.settle();
@@ -148,7 +166,7 @@ test('restart locks close too, captures the full owner and waits for authoritati
   ok(f.menuItem(f.open(A), '关闭会话').disabled, 'lock includes pending GET');
   await f.releaseRead();
   equal(f.record(A).owner.runtimeGeneration, 'two', 'restart uses snapshot owner, not the captured old generation');
-  f.menuItem(f.open(A), '关闭会话').click(); await f.settle();
+  f.menuItem(f.open(A), '关闭会话').click(); await f.confirmClose(); await f.settle();
   equal(f.requests[1], { action: 'close', owner: owner(A, 'two') }, 'the next action captures the replacement owner');
   f.patch(A, { owner: null, lifecycle: 'dormant' }); await f.respond(1); await f.settle();
   ok(!f.menuItem(f.open(A), '恢复会话').disabled, 'close readback exposes dormant recovery');
@@ -156,7 +174,7 @@ test('restart locks close too, captures the full owner and waits for authoritati
 }));
 
 test('locks are per conversation and closing A never blocks or retargets B', () => run(true, false, async f => {
-  const close = f.menuItem(f.open(A), '关闭会话'); close.click(); close.click();
+  const close = f.menuItem(f.open(A), '关闭会话'); close.click(); close.click(); await f.confirmClose();
   f.selection.select(B);
   const resume = f.menuItem(f.open(B), '恢复会话'); ok(!resume.disabled, 'unrelated B remains available'); resume.click(); await f.settle();
   equal(f.requests, [{ action: 'close', owner: owner(A) }, { action: 'resume', conversationId: B }], 'independent actions run concurrently');
@@ -194,22 +212,22 @@ test('partial restart failure reads the actual dormant state and preserves its d
 }));
 
 test('cleanup failure releases its lock and retry uses the actual cleanup owner', () => run(true, true, async f => {
-  f.menuItem(f.open(A), '关闭会话').click();
+  f.menuItem(f.open(A), '关闭会话').click(); await f.confirmClose();
   f.patch(A, { owner: owner(A, 'retired'), lifecycle: 'error', error: 'cleanup_pending' });
   await f.respond(0, { ok: false, code: 'cleanup_pending' }); await f.settle();
   ok(f.d.getElementById('toasts').textContent.includes('清理未完成'), 'known cleanup error keeps its real semantics');
   equal(f.w.runtimeStore.resources().totalCount, 102, 'unconfirmed cleanup does not lower occupancy');
-  const retry = f.menuItem(f.open(A), '关闭会话'); ok(!retry.disabled, 'failed close can be explicitly retried'); retry.click(); await f.settle();
+  const retry = f.menuItem(f.open(A), '关闭会话'); ok(!retry.disabled, 'failed close can be explicitly retried'); retry.click(); await f.confirmClose(); await f.settle();
   equal(f.requests[1], { action: 'close', owner: owner(A, 'retired') }, 'retry captures the reconciled full owner');
   f.patch(A, { owner: null, lifecycle: 'dormant', error: null }); await f.respond(1); await f.settle();
   equal(f.reads.length, 2, 'cleanup failure and retry both reconcile');
 }));
 
 test('network failure is recoverable and never falls back to Classic commands', () => run(true, true, async f => {
-  f.menuItem(f.open(A), '关闭会话').click(); await f.reject(0); await f.settle();
+  f.menuItem(f.open(A), '关闭会话').click(); await f.confirmClose(); await f.reject(0); await f.settle();
   equal(f.reads.length, 1, 'network failure still checks actual resources');
   ok(f.d.getElementById('toasts').textContent.includes('fixture_network_failed'), 'network outcome is reported');
-  const retry = f.menuItem(f.open(A), '关闭会话'); ok(!retry.disabled, 'network failure releases the lock'); retry.click(); await f.settle();
+  const retry = f.menuItem(f.open(A), '关闭会话'); ok(!retry.disabled, 'network failure releases the lock'); retry.click(); await f.confirmClose(); await f.settle();
   equal(f.requests, [{ action: 'close', owner: owner(A) }, { action: 'close', owner: owner(A) }], 'retry remains on the same captured Runtime owner');
   f.patch(A, { owner: null, lifecycle: 'dormant' }); await f.respond(1); await f.settle();
 }));
@@ -229,7 +247,7 @@ test('a retained menu cannot mutate an owner that changed before activation', ()
   const close = f.menuItem(f.open(A), '关闭会话');
   f.patch(A, { owner: owner(A, 'two') }); f.seed(); close.click(); await f.settle();
   equal(f.requests, [], 'stale full-owner menu is rejected before sending');
-  const current = f.menuItem(f.open(A), '关闭会话'); current.click(); await f.settle();
+  const current = f.menuItem(f.open(A), '关闭会话'); current.click(); await f.confirmClose(); await f.settle();
   equal(f.requests[0], { action: 'close', owner: owner(A, 'two') }, 'reopening obtains the new actual owner');
   f.patch(A, { owner: null, lifecycle: 'dormant' }); await f.respond(0); await f.settle();
 }));
@@ -258,7 +276,7 @@ test('late success for A reconciles A but cannot select, clear or notify in B', 
 }));
 
 test('late failure for A does not post an A error into the newly selected B', () => run(true, true, async f => {
-  f.menuItem(f.open(A), '关闭会话').click(); f.selection.select(B);
+  f.menuItem(f.open(A), '关闭会话').click(); await f.confirmClose(); f.selection.select(B);
   await f.respond(0, { ok: false, code: 'runtime_busy', error: 'fixture A only' }); await f.settle();
   equal(f.selection.selected, B, 'late failure preserves B selection');
   equal(f.reads.length, 1, 'late failure still reconciles authoritative resources');
@@ -282,7 +300,7 @@ test('restart during an older resource GET requires a post-mutation trailing rea
 test('failed older GET still leaves one post-mutation readback opportunity', () => run(true, true, async f => {
   f.hold(); const oldRead = f.w.refreshRuntimeResources();
   await until(() => f.reads.length === 1, 'pre-mutation snapshot starts');
-  f.menuItem(f.open(A), '关闭会话').click();
+  f.menuItem(f.open(A), '关闭会话').click(); await f.confirmClose();
   f.patch(A, { owner: null, lifecycle: 'dormant' }); await f.respond(0); await f.settle();
   await f.rejectRead(); await oldRead; await f.settle();
   equal(f.reads.length, 2, 'the old failure does not consume the mutation readback');
@@ -294,7 +312,7 @@ test('failed older GET still leaves one post-mutation readback opportunity', () 
 test('old GET and trailing read failure are bounded and do not misreport an accepted close', () => run(true, true, async f => {
   f.hold(); const oldRead = f.w.refreshRuntimeResources();
   await until(() => f.reads.length === 1, 'pre-mutation snapshot starts');
-  f.menuItem(f.open(A), '关闭会话').click();
+  f.menuItem(f.open(A), '关闭会话').click(); await f.confirmClose();
   f.patch(A, { owner: null, lifecycle: 'dormant' }); await f.respond(0); await f.settle();
   f.failNextRead(); await f.rejectRead(); await oldRead; await f.settle();
   equal(f.reads.length, 2, 'the trailing failure does not start an unbounded retry loop');
@@ -312,13 +330,13 @@ test('owner changes during the shared-flight microtask cannot reach the POST', (
   equal(f.requests, [], 'owner is revalidated after the microtask handoff');
   ok(!f.w.runtimeLifecyclePending(A), 'rejecting a stale handoff releases the shared lock');
   const close = f.menuItem(f.open(A), '关闭会话'); ok(!close.disabled, 'fresh menu remains available');
-  close.click(); await f.settle();
+  close.click(); await f.confirmClose(); await f.settle();
   equal(f.requests[0], { action: 'close', owner: owner(A, 'two') }, 'only the fresh owner can reach the backend');
   f.patch(A, { owner: null, lifecycle: 'dormant' }); await f.respond(0); await f.settle();
 }));
 
 test('workspace replacement also suppresses late errors even if selection ID is unchanged', () => run(true, true, async f => {
-  f.menuItem(f.open(A), '关闭会话').click(); await f.settle();
+  f.menuItem(f.open(A), '关闭会话').click(); await f.confirmClose(); await f.settle();
   f.w.S.workspaceGeneration++;
   await f.respond(0, { ok: false, code: 'cleanup_pending' }); await f.settle();
   equal(f.reads.length, 1, 'workspace replacement does not skip authoritative resource reconciliation');

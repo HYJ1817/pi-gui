@@ -192,6 +192,11 @@ const pub = path.join(root, 'public');
       assert.equal(items()[0].textContent.trim(), btnShortcuts.textContent.trim());
       items()[0].click();
       assert.equal(btnShortcuts.getAttribute('aria-current'), 'page');
+      searchInput.value = '附件'; searchInput.oninput();
+      const hint = menu.querySelector('[role=status]');
+      assert.ok(hint && !hint.hidden && hint.textContent.includes('输入框'));
+      searchInput.value = '快捷'; searchInput.oninput();
+      assert.ok(hint.hidden);
       d.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       assert.equal(d.activeElement, btnShortcuts);
       assert.equal(items().length, 1);
@@ -203,6 +208,12 @@ const pub = path.join(root, 'public');
       assert.match(empty.textContent, /没有匹配|未找到/);
       searchInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
       assert.equal(d.activeElement, searchInput);
+      for (const [q, where] of [['通知', '侧栏'], ['思考', '模型'], ['草稿', '会话'], ['附件', '输入框']]) {
+        filter(q);
+        assert.ok(!empty.hidden && empty.textContent.includes(where), q + ' points to the actual control');
+      }
+      filter('NO_RESULT_XYZ');
+      assert.match(empty.textContent, /没有匹配|未找到/);
       filter('ZIP');
       assert.equal(empty.hidden, true);
       assert.equal(items().length, 1);

@@ -44,7 +44,7 @@ import { uiText } from './ui-language.js';
  */
 import { fetchSessions, switchSession, renameSession, archiveSession, deleteSession } from './api.js';
 import { afterSessionSwitch } from './rpc.js';
-import { S, ownsWorkspace } from './state.js';
+import { S, el as shellElements, ownsWorkspace } from './state.js';
 import { setTitleText } from './shell.js';
 import { isNewSessionEntry, projectSessionTitle, sessionDisplayTitle } from './session-title.js';
 import { fmtTime, sameProjectPath as samePath } from './util.js';
@@ -80,7 +80,7 @@ import {
 import { forgetTitleSnapshot, titleKey } from './title-revision.js';
 import {
   launchRuntimeSession, refreshRuntimeResources, runtimeActionNotice,
-  runtimeLifecyclePending, runRuntimeLifecycleAction,
+  runtimeLifecyclePending, runRuntimeLifecycleAction, runtimeClosePrompt,
 } from './runtime-resources.js';
 import { runtimeSessionAction } from './api.js';
 import { createLayoutMotion } from './ui/layout-motion.js';
@@ -404,9 +404,15 @@ function runtimeMenu(s) {
     return runRuntimeLifecycleAction(target, async () => {
       // The shared flight starts in a microtask. Recheck immediately before the
       // POST, not before waiting for that handoff or using an old menu's owner.
+      const matches = current => current && (captured ? current.owner
+        && Object.keys(captured).length === Object.keys(current.owner).length
+        && Object.keys(captured).every(key => captured[key] === current.owner[key]) : !current.owner);
       const current = runtimeStore.get(target);
-      if (!current || (captured ? !current.owner || Object.keys(captured).length !== Object.keys(current.owner).length
-        || Object.keys(captured).some(key => captured[key] !== current.owner[key]) : current.owner)) {
+      if (action === 'close' && matches(current)) {
+        if (!shellElements.confirmLayer.hidden || !await confirmModal(runtimeClosePrompt(current))) return;
+        if (!stillCurrent()) return;
+      }
+      if (!matches(runtimeStore.get(target))) {
         if (stillCurrent()) toast('会话已变化，请重新打开菜单。', 'warn');
         return;
       }

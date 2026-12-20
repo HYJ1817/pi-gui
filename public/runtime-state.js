@@ -12,7 +12,14 @@
 import { createRuntimeStore } from './runtime-store.js';
 import { observeRuntimeExecution, retireRuntimeExecution, runtimeExecutionFallbackEcho, seedRuntimeExecution } from './execution-timeline-state.js';
 
-export const runtimeStore = createRuntimeStore();
+let syncApprovalNotice = () => {};
+export function setRuntimeApprovalObserver(observer) {
+  syncApprovalNotice = observer;
+}
+
+export const runtimeStore = createRuntimeStore({
+  onApprovalsReconciled: (record, options) => syncApprovalNotice(record, runtimeStore.backendInstance(), options),
+});
 
 // One pending composer submission for the same session and authority cut.
 // This survives opening/closing a dialog, but is not a server acknowledgement.
@@ -126,6 +133,7 @@ export function onRuntimeLifecycle(fn) { lifecycleListeners.add(fn); return () =
 export function setRuntimeStoreRejectObserver(fn) { runtimeStore.setRejectObserver(fn); }
 function broadcast(frame) { for (const fn of [...listeners]) fn(frame); }
 runtimeStore.setApprovalExpiredObserver(({ owner, id, approvalDeadline }) => {
+  syncApprovalNotice(runtimeStore.get(owner?.conversationId), runtimeStore.backendInstance());
   broadcast({ type: 'runtime_approval_expired', owner, id, approvalDeadline });
 });
 // 共享待提交状态，防止中央/弹窗同时提交同一审批。后端仍是权限校验的唯一裁决者。
@@ -134,7 +142,12 @@ export async function respondToRuntimeApproval(owner, approval, send) {
   broadcast();
   let result;
   try { result = await send(); return result; }
-  finally { runtimeStore.finishApproval(owner, approval, result?.ok === true); broadcast(); }
+  finally {
+    runtimeStore.finishApproval(owner, approval, result?.ok === true);
+    const current = runtimeStore.get(owner.conversationId);
+    if (ownerIdentity(current?.owner) === ownerIdentity(owner)) syncApprovalNotice(current, owner.backendInstance);
+    broadcast();
+  }
 }
 export function seedRuntimeSnapshot(snapshot) {
   const accepted = runtimeStore.seed(snapshot);
@@ -167,6 +180,7 @@ export function observeRuntimeFrame(frame) {
   const id = frame.owner?.conversationId || frame.conversationId;
   const prior = runtimeStore.get(id);
   const lifecycle = prior?.item?.lifecycle, owner = prior?.owner, error = prior?.item?.error;
+  const pendingApproval = prior?.approvals.length;
   let fallbackInputSequence = null;
   try {
     observeRuntimeExecution(frame, prior);
@@ -174,6 +188,9 @@ export function observeRuntimeFrame(frame) {
   } catch { /* Legacy rendering remains available without the execution hint. */ }
   if (!runtimeStore.apply(frame, { fallbackInputSequence })) return false;
   const next = runtimeStore.get(id);
+  if (next && (pendingApproval !== next.approvals.length || next.approvals.length && frame.type === 'runtime_state')) {
+    syncApprovalNotice(next, runtimeStore.backendInstance());
+  }
   // Both composers share the lease. Closing a dialog cannot turn dispatch
   // into acceptance, nor should it lose a subsequent live response.
   const lease = submissions.get(id);

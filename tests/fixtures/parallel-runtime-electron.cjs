@@ -984,6 +984,8 @@ async function recovery() {
   const closedByRow = restoredPeers[0];
   await focus(closedByRow.conversationId);
   await menuAction(closedByRow.conversationId, '关闭会话');
+  await until(() => visible('#confirmLayer:not([hidden]) #confirmCard button.danger'), 'close_confirmation');
+  await click('#confirmCard button.danger');
   await until(async () => (await api()).items.some(item => item.conversationId === closedByRow.conversationId
     && item.lifecycle === 'dormant' && !item.owner), 'close_ordinary_peer');
   requireCheck((await state(closedByRow)).code === 'stale_runtime' && (await state(finalOwner)).data?.sessionId === finalOwner.sessionId,
@@ -994,6 +996,8 @@ async function recovery() {
   'parallel recovery closes return all other slots without disturbing the current owner');
   await focus(finalOwner.conversationId); await shot('recovery-native-restarted-dark-wide');
   await menuAction(finalOwner.conversationId, '关闭会话');
+  await until(() => visible('#confirmLayer:not([hidden]) #confirmCard button.danger'), 'close_confirmation');
+  await click('#confirmCard button.danger');
   await until(async () => (await api()).liveCount === 0, 'close_recovered_ordinary');
   const afterClose = await api();
   requireCheck(afterClose.liveCount === 0 && !afterClose.items.some(item => item.owner)

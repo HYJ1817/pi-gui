@@ -366,6 +366,26 @@ export function createRuntimeDraftCoordinator({ onStatus } = {}) {
   };
 }
 
+// One informational marker per stable native conversation. It never stores
+// request IDs, parameters, responses or any authority to answer an approval.
+export function syncApprovalNotice(record, backend, { snapshot = false } = {}) {
+  if (!record || !isValidIdentity(backend) || record.item.draftUnavailable) return;
+  try {
+    const scope = runScope(record);
+    if (!scope) return;
+    const key = scope + ':approval';
+    const prior = localStorage.getItem(key);
+    if (record.approvals.length && record.owner?.backendInstance === backend) {
+      if (prior !== backend) localStorage.setItem(key, backend);
+    } else if (snapshot && prior && prior !== backend && isValidIdentity(prior)) {
+      record.approvalInvalidated = true;
+      localStorage.removeItem(key);
+    } else if (!snapshot && prior === backend && (!record.owner || record.owner.backendInstance === backend)) {
+      localStorage.removeItem(key);
+    }
+  } catch { /* Unavailable storage cannot block live approval handling. */ }
+}
+
 // A transport acknowledgement is not a durable Pi message. Keep only the
 // original composer text of an unflushed prompt / accepted steer until Pi
 // settles. No wire command, attachment metadata or approval content is stored.

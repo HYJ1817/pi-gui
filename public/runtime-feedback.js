@@ -212,6 +212,9 @@ export function conversationPhase(record, view, {
     // belongs beside the retained input, never under an earlier successful reply.
     return phase('error', attributed() ? '' : generationFailureText(failure), true);
   }
+  if (record?.approvalInvalidated && !view.history?.page && item?.activity !== 'running') return phase('interrupted', uiText(
+    '上次运行的待审批请求已失效，请核对执行记录。',
+    'Pending approvals from the previous run have expired. Check the execution history.'));
   if (view.history?.page) return phase('history', uiText('只读历史正文 · 执行步骤已截断', 'Read-only messages · Execution steps trimmed'));
   if (record?.timelineTruncated || view.history?.execution?.truncated || record?.truncated || view.history?.truncated) {
     return phase('partial');

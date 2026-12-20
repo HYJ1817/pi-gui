@@ -127,7 +127,8 @@ const { JSDOM } = require('jsdom');
   ok('auto-resume sends only its captured conversation without a command or approval',
     JSON.stringify(posts.find(p => p.action === 'resume')) === '{"action":"resume","conversationId":"history"}');
   ok('third readback updates the authoritative count without a duplicate central counter', state.runtimeStore.resources().totalCount === 3 && !centralHost.querySelector('.runtime-resource-count'));
-  menu('关闭会话').click(); await settled('恢复会话');
+  menu('关闭会话').click(); await until(() => !layer.hidden);
+  layer.querySelector('button.danger').click(); await settled('恢复会话');
   await until(() => centralHost.textContent.includes('safe historical fixture'));
   ok('close preserves dormant conversation and reads back actual count without auto-restarting',
     state.runtimeStore.get('history').item.lifecycle === 'dormant' && state.runtimeStore.resources().totalCount === 2
@@ -138,7 +139,8 @@ const { JSDOM } = require('jsdom');
   ok('sidebar fourth succeeds once without duplicate clicks and retains live composer', state.runtimeStore.resources().totalCount === 4 && posts.filter(p => p.action === 'resume').length === 2 && !btn(centralHost, '发送').disabled && layer.hidden);
   ok('explicit sidebar resume does not send the automatic recovery flag',
     JSON.stringify(posts.filter(p => p.action === 'resume')[1]) === '{"action":"resume","conversationId":"history"}');
-  menu('关闭会话').click(); await settled('恢复会话');
+  menu('关闭会话').click(); await until(() => !layer.hidden);
+  layer.querySelector('button.danger').click(); await settled('恢复会话');
   launchError = { ok: false, error: 'fixture launch failed', code: 'spawn_failed' };
   menu('恢复会话').click(); await settled('恢复会话');
   await until(() => document.querySelector('#toasts').textContent.includes('fixture launch failed'));
@@ -217,7 +219,7 @@ const { JSDOM } = require('jsdom');
   await until(() => modal.querySelector('.runtime-resource-count').textContent === '6 个会话正在运行' && !btn(modal, '关闭会话').disabled);
   ok('legacy workspace starts subsequent session once without confirmation', posts.filter(p => p.action === 'start').length === 1 && layer.hidden);
   ok('legacy workspace start sends no admission fields', JSON.stringify(posts.find(p => p.action === 'start').args) === '{"id":"legacy","epoch":"e"}');
-  posts = []; btn(modal, '关闭会话').click(); await until(() => btn(modal, '恢复会话'));
+  posts = []; btn(modal, '关闭会话').click(); confirm.querySelector('button.danger').click(); await until(() => btn(modal, '恢复会话'));
   ok('legacy close keeps the captured full owner', JSON.stringify(posts.find(p => p.action === 'close')?.owner) === JSON.stringify(owner('legacy')));
   btn(modal, '恢复会话').click(); await until(() => !btn(modal, '重启').disabled);
   ok('legacy resume is allowed at count five without confirmation', posts.filter(p => p.action === 'resume').length === 1 && !('allowThird' in posts.find(p => p.action === 'resume')) && layer.hidden);

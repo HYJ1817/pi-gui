@@ -6,6 +6,18 @@ import { getRuntimeTransport, runtimeStore, seedRuntimeSnapshot, onRuntimeLifecy
 import { isRuntimeCompacting, runtimeCompactionId } from './runtime-store.js';
 import { uiText } from './ui-language.js';
 
+export function runtimeClosePrompt(record) {
+  return {
+    title: uiText('关闭会话？', 'Close session?'),
+    context: record.item.title || '',
+    message: uiText('关闭会中断当前任务，待审批请求将失效。已保存的历史记录会保留。',
+      'Closing interrupts any active task and expires pending approvals. Saved history is kept.'),
+    okText: uiText('关闭会话', 'Close session'),
+    cancelText: uiText('取消', 'Cancel'),
+    danger: true,
+  };
+}
+
 export function resourceText(resources = runtimeStore.resources()) {
   if (!Number.isInteger(resources?.totalCount) || resources.totalCount < 0) {
     return uiText('运行数量暂不可用', 'Running count unavailable');

@@ -535,7 +535,13 @@ send({type:'response',id:c.id,command:c.type,success:true,data:c.type==='get_sta
     const thirdUrl = 'http://127.0.0.1:' + thirdLogs.lines.findLast(l => /^READY \d+/.test(l.text)).text.split(' ')[1];
     check(await (await fetch(thirdUrl)).text() === 'D_B', 'P32.4-D third conversation owns real Browser and ready Node service before close');
     await read(`import('/runtime-state.js').then(m=>{window.__dClosedCounts=[];window.__dOff=m.onRuntimeChange(()=>{if(m.runtimeStore.get(${JSON.stringify(idB)})?.item.lifecycle==='dormant')window.__dClosedCounts.push(m.runtimeStore.resources().totalCount)})})`);
-    await centerButton('关闭会话');
+    await click('.pj-sess[data-conversation-id=' + JSON.stringify(idB) + '] .pj-sess-menu-trigger');
+    const closeIndex = await read(`[...document.querySelectorAll('#actionMenu button')]
+      .findIndex(b => b.querySelector('.action-menu-label')?.textContent === '关闭会话' && !b.disabled) + 1`);
+    if (!closeIndex) throw Error('missing Close action');
+    await click('#actionMenu button:nth-of-type(' + closeIndex + ')');
+    await until(() => read("!!document.querySelector('#confirmLayer:not([hidden]) #confirmCard button.danger')"));
+    await click('#confirmCard button.danger');
     await until(async () => { state = await api(); return state.totalCount === 2 && state.items.find(r => r.conversationId === idB)?.lifecycle === 'dormant'; }, 30000);
     check(await read(`window.__dClosedCounts.length>0&&window.__dClosedCounts[0]===3`), 'P32.4-D closed SSE does not optimistically reduce the authoritative running count');
     check(thirdBrowser.isDestroyed() && ![...host.records.values()].some(r => r.scope.runtimeId === thirdOwner.runtimeId), 'P32.4-D close disposes third Browser owner before running-count readback drops');

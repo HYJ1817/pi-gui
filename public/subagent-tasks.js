@@ -85,6 +85,8 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
     const unverified = record.unverified.size ? uiText('部分已显示的子任务状态未确认，暂不可取消。请刷新重试。',
       'Some task states are unconfirmed. Refresh before cancelling those tasks.') : '';
     const error = record.error === 'page' ? uiText('子任务分页未推进。请刷新重试。', 'No new tasks on this page. Refresh to retry.')
+      : record.error === 'storage' ? uiText('应用数据目录位于项目内，子代理已停用。请在项目外配置数据目录后重启应用。',
+        'Subagents are disabled because app data is inside a project. Configure a data folder outside all projects and restart the app.')
       : record.error ? uiText('子任务读取失败，已显示的状态保留。请刷新重试。', 'Could not load tasks. Previous states are still shown. Refresh to retry.') : '';
     notice.textContent = record.pending ? uiText('读取子任务…', 'Loading tasks…') : [error, unverified].filter(Boolean).join(' ');
     notice.hidden = !notice.textContent;
@@ -127,17 +129,30 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
       catch { return { ok: false }; }
     }
     const valid = response => response?.ok !== false && response?.version === 1 && Array.isArray(response.tasks);
-    record.pending = true; record.error = ''; store.notify(target);
+    record.pending = true; store.notify(target);
     try {
       for (let page = 0; page < pages; page++) {
         if (!ownsRead() || !record.users) return false;
         if (cursor) seen.add(cursor);
-        const response = await read({ ...(cursor ? { cursor } : {}), limit });
+        const options = { ...(cursor ? { cursor } : {}), limit };
+        let response = await read(options);
+        // The first native branch proof can lag settlement. Retry only this
+        // read, never mutations, stale parents or permanent storage failures.
+        if (!cursor) {
+          for (const delay of [250, 750]) {
+            if (!['history_unavailable', 'native_history_unavailable'].includes(response?.code)) break;
+            if (!ownsRead() || !record.users) return false;
+            await new Promise(resolve => setTimeout(resolve, delay));
+            if (!ownsRead() || !record.users) return false;
+            response = await read(options);
+          }
+        }
         if (!ownsRead()) return false;
         if (!valid(response)) {
-          record.error = 'read';
+          record.error = response?.code === 'subagent_storage_inside_project' ? 'storage' : 'read';
           return false;
         }
+        record.error = '';
         reconcile(response.tasks);
         loadedPages++;
         cursor = typeof response.cursor === 'string' && response.cursor ? response.cursor : null;
