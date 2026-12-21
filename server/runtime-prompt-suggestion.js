@@ -24,7 +24,8 @@ function predictionResult(result) {
   if (result.stopReason !== 'stop') {
     return { ...NONE, reason: result.stopReason === 'length' ? 'output_limit' : 'generation_failed' };
   }
-  return { ok: true, suggestion: normalizePromptSuggestion(result.text) };
+  const suggestion = normalizePromptSuggestion(result.text);
+  return suggestion === null ? { ...NONE, reason: 'no_suggestion' } : { ok: true, suggestion };
 }
 
 function text(message) {

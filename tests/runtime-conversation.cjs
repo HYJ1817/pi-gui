@@ -1238,6 +1238,14 @@ const { JSDOM } = require('jsdom');
     await tick();
     assert.match(document.querySelector('#toasts').textContent, /复制暂存输入/);
     assert.doesNotMatch(document.querySelector('#toasts').textContent, /private follow-up/);
+    const saved = host.querySelector('.rtc-recovered-inputs');
+    assert.ok(saved && !saved.hidden, 'after a backend restart original input is accessible in this session');
+    const opened = new Promise(resolve => saved.addEventListener('toggle', resolve, { once: true }));
+    saved.querySelector('summary').click();
+    assert.equal(saved.open, true);
+    await opened;
+    assert.match(saved.textContent, /private follow-up/);
+    assert.equal(input().value, '');
     settlePendingRun(origin, 'queued');
     view.dispose();
   }
@@ -1366,6 +1374,7 @@ const { JSDOM } = require('jsdom');
             emit({ type: 'queue_update', count: 2 });
             releaseHttp(); await tick();
             assert.match(host.querySelector('.rtc-queue')?.textContent || '', /2 条.*Esc/);
+            assert.match(host.querySelector('.rtc-queue-items').textContent, /follow-up/);
             assert.equal(host.querySelector('.rtc-sent')?.textContent, '已发送');
             assert.match(host.querySelector('.rtc-state').textContent, /^追加指令已排队$/);
             assert.doesNotMatch(document.querySelector('#toasts').textContent, /追加指令已排队/);
@@ -1377,6 +1386,7 @@ const { JSDOM } = require('jsdom');
             emit({ type: 'queue_update', count: 0 });
             emit({ type: 'stop_state', state: 'stopped', pending: false, queue: 'cleared', clearedCount: 1 });
             assert.match(host.querySelector('.rtc-queue').textContent, /已清空/);
+            assert.doesNotMatch(host.querySelector('.rtc-queue-items').textContent, /follow-up/);
             emit({ type: 'agent_settled' });
             assert.doesNotMatch(host.querySelector('.rtc-state').textContent, /追加指令已排队/);
             assert.deepEqual(interruptedRuns(runtimeStore.get(target), 'restarted')?.texts, [text, 'follow-up'],
@@ -1457,6 +1467,63 @@ const { JSDOM } = require('jsdom');
       current.dispose();
       global.fetch = previousFetch;
     }
+  }
+
+  {
+    const target = 'cancellable-queue', who = owner(target), other = owner('queue-peer');
+    const items = [who, other].map(owner => ({ owner, kind: 'project', conversationId: owner.conversationId,
+      workspace: workspace(owner.conversationId), nativeSessionId: owner.sessionId, lifecycle: 'ready',
+      activity: 'running', hasHistory: false, revision: 1 }));
+    runtimeStore.seed({ backendInstance: who.backendInstance, items });
+    const previous = global.fetch, commands = [];
+    global.fetch = async (_, options) => {
+      const body = options?.body && JSON.parse(options.body);
+      if (body?.command) commands.push(body.command);
+      return { json: async () => ({ ok: true }) };
+    };
+    const current = createRuntimeConversation({ host });
+    let seq = 0;
+    const emit = event => observeRuntimeFrame({ type: 'runtime_event', owner: who, eventSequence: ++seq, event });
+    const type = value => { input().value = value; input().dispatchEvent(new dom.window.Event('input')); };
+    const stage = value => {
+      type(value);
+      input().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      assert.equal(input().value, '');
+    };
+    try {
+      current.show(target);
+      emit({ type: 'agent_start', generationRequestId: 'turn-a' });
+      emit({ type: 'message_start', message: { role: 'user', content: 'original' }, generationRequestId: 'turn-a' });
+      stage('cancel only this');
+      stage('<img onerror=alert(1)>');
+      const rows = () => [...host.querySelectorAll('.rtc-queue-item')];
+      assert.equal(rows().length, 2);
+      assert.equal(rows()[1].querySelector('img'), null);
+      assert.deepEqual(commands, []);
+      rows()[0].querySelector('.rtc-queue-cancel').click();
+      assert.equal(rows().length, 1);
+      const { interruptedRuns } = await import('../public/runtime-draft.js');
+      assert.deepEqual(interruptedRuns(runtimeStore.get(target), 'restart').texts, ['<img onerror=alert(1)>']);
+      current.show(other.conversationId);
+      assert.equal(rows().length, 0);
+      current.show(target);
+      type('still editing');
+      rows()[0].querySelector('.rtc-queue-now').click();
+      await tick();
+      assert.deepEqual(commands.map(c => [c.type, c.message]), [['steer', '<img onerror=alert(1)>']]);
+      assert.equal(input().value, 'still editing');
+      assert.equal(rows()[0].querySelector('.rtc-queue-cancel'), null);
+      emit({ type: 'queue_update', count: 0 });
+      stage('keep on stop');
+      const late = rows()[0].querySelector('.rtc-queue-now');
+      emit({ type: 'stop_state', state: 'stopping', pending: true });
+      late.click();
+      await tick();
+      assert.equal(commands.length, 1);
+      assert.equal(rows().length, 0);
+      assert.ok(interruptedRuns(runtimeStore.get(target), 'restart').texts.includes('keep on stop'));
+      ok('排队原文逐条撤回、立即追加、切换隔离及停止不重发', true);
+    } finally { current.dispose(); global.fetch = previous; }
   }
 
   /* ---- R2: Runtime 未发送纯文本草稿持久化与安全恢复集成测试 ---- */

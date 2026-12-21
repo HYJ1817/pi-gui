@@ -271,8 +271,9 @@ test('prediction failures expose only closed reasons after validation and never 
     [{ok:false,code:'model_unavailable'},'model_unavailable'], [{ok:false,code:'native-failed'},'generation_failed'],
     [{ok:false,code:'unavailable'},'unavailable'], [{ok:false,code:'PRIVATE'},'generation_failed'],
     [new Error('PRIVATE'),'generation_failed'], [{ok:true,stopReason:'length'},'output_limit'],
-    [{ok:false,code:'cancelled'},null], [{ok:true,stopReason:'stop',text:''},null],
-    [{ok:true,stopReason:'stop',text:'Bearer PRIVATE01234567890'},null],
+    [{ok:false,code:'cancelled'},null],
+    ...['', '   ', '无建议', 'none', 'first\nsecond', 'a'.repeat(241), 'Bearer PRIVATE01234567890']
+      .map(text => [{ok:true,stopReason:'stop',text},'no_suggestion']),
   ]) {
     let calls = 0, timeout;
     const service = createRuntimePromptSuggestion({
@@ -290,6 +291,52 @@ test('prediction failures expose only closed reasons after validation and never 
     assert.equal(calls,1);
     assert.equal(timeout,12_000);
   }
+});
+
+test('only a current completed prediction without usable text shows a non-insertable status', async t => {
+  const { createRuntimePromptSuggestion } = await import('../server/runtime-prompt-suggestion.js');
+  const { bundle } = require('./esm-bundle.cjs');
+  const dom = new JSDOM('<textarea></textarea>', { url:'http://fixture.invalid/', runScripts:'outside-only' });
+  const w = dom.window, input = w.document.querySelector('textarea');
+  w.eval(bundle(require.resolve('../public/runtime-prompt-suggestion.js')).code);
+  w.applyPromptSuggestionSettings({ok:true,instance:'2d9a9341-873e-402d-b811-abf9d0176ebf',revision:1,enabled:true});
+  const state = {owner,epoch:1,branch:2,eligible:true};
+  let scenario, snapshot, calls = 0, requests = 0;
+  const service = createRuntimePromptSuggestion({
+    settings, readPromptCredentialGeneration, validateWorkspace:async()=>{}, now:()=>now,
+    registry:{promptSuggestionRoute:async()=>verifiedRoute,promptSuggestionSnapshot:()=>snapshot},
+    sdk:{generate(){
+      calls++;
+      if (scenario === 'stale') snapshot.item.execution.branchEpoch++;
+      if (scenario === 'cancelled') return {ok:false,code:'cancelled'};
+      return {ok:true,stopReason:'stop',text:'Bearer PRIVATE01234567890'};
+    }},
+  });
+  const suggestion = w.createRuntimePromptSuggestion({input,delay:0,scope:()=>state,
+    request:(target,cursor,signal)=>{ requests++; return service(target,cursor,{signal}); }});
+  input.after(suggestion.button,suggestion.announcement);
+  t.after(()=>{ suggestion.dispose(); w.close(); });
+  input.focus();
+  for (scenario of ['not sampled','stale','cancelled','filtered']) {
+    snapshot = makeSnapshot();
+    if (scenario === 'not sampled') snapshot.item.compacting = true;
+    const offset = requests * snapshot.events.length;
+    snapshot.events = snapshot.events.map(e=>({...e,eventSequence:e.eventSequence+offset}));
+    const previousCalls = calls;
+    suggestion.listen(snapshot.events.at(-1));
+    await wait(10);
+    assert.equal(calls - previousCalls,scenario === 'not sampled' ? 0 : 1,scenario);
+    if (scenario !== 'filtered') assert.equal(suggestion.announcement.textContent,'',scenario);
+  }
+  assert.match(suggestion.announcement.textContent,/预测.*没有可用建议/);
+  assert.doesNotMatch(w.document.body.textContent,/PRIVATE/);
+  assert.equal(suggestion.announcement.className,'rtc-draft-notice');
+  assert.equal(suggestion.button.hidden,true);
+  assert.equal(suggestion.handleKeydown(new w.KeyboardEvent('keydown',{key:'Tab'})),false);
+  assert.equal(input.value,'');
+  input.value='draft'; input.dispatchEvent(new w.Event('input'));
+  assert.equal(suggestion.announcement.textContent,'');
+  assert.equal(requests,4);
 });
 
 test('prediction failure is a local status, never an insertable suggestion or raw error', async t => {

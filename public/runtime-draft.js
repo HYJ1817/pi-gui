@@ -551,9 +551,19 @@ export function watchSubmittedPrompt(record, text, lease, onFailure) {
 
 export function settlePendingRun(record, requestId = null) {
   const key = runScope(record), writer = runWriter(record, requestId);
-  if (!key || !writer) return;
+  if (!key || !writer) return false;
   const rows = runRows(key);
-  if (rows?.some(row => row.writer === writer)) writeRuns(key, rows.filter(row => row.writer !== writer));
+  return Boolean(rows && (!rows.some(row => row.writer === writer)
+    || writeRuns(key, rows.filter(row => row.writer !== writer))));
+}
+
+// Only previous backend instances or explicitly interrupted submissions.
+// A different live writer may still be sending. This grants no replay authority.
+export function recoveredInputTexts(record, backend) {
+  if (!backend || !record || record.item.draftUnavailable) return [];
+  const scope = runScope(record);
+  return (scope && runRows(scope) || []).filter(row => row.backend !== backend || row.interrupted === true)
+    .flatMap(row => row.texts).filter(text => text.trim());
 }
 
 export function interruptPendingRun(record, requestId) {

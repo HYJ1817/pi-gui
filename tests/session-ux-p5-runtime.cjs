@@ -246,14 +246,27 @@ test('Runtime groups only its current owned live evidence and preserves the orig
   assert.equal(output.querySelectorAll('[data-role="user"]').length, 2, 'unverified fallback provenance cannot deduplicate an input');
   assert.notEqual(turnOf(repeated), retriedTurn);
   assert.equal(repeated.dataset.historyUserIndex, '2', 'the hidden native echo still advances the target ordinal');
-  repeated.querySelector('.message-edit').click();
+  const editButton = repeated.querySelector('button.message-edit');
+  assert.equal(editButton.disabled, true);
+  assert.equal(repeated.querySelector('.message-copy').disabled, false);
+  editButton.click();
+  assert.equal(output.querySelector('.message-edit-input'), null);
+  emit({ type: 'agent_settled', aborted: false }, fallback);
+  assert.equal(observeRuntimeFrame({ type: 'runtime_state', owner: fallback,
+    item: { ...item(fallback, meta), activity: 'idle', revision: 2 } }), true);
+  assert.equal(repeated.querySelector('button.message-edit'), editButton);
+  assert.equal(editButton.disabled, false);
+  emit({ type: 'queue_update', steering: ['queued'], followUp: [] }, fallback);
+  assert.equal(editButton.disabled, true);
+  emit({ type: 'queue_update', steering: [], followUp: [] }, fallback);
+  assert.equal(editButton.disabled, false);
+  editButton.click();
   await new Promise(resolve => setImmediate(resolve));
   const edit = fetches.map(({ options }) => {
     try { return JSON.parse(options?.body); } catch { return null; }
   }).find(body => body?.action === 'edit-preflight' && body.edit?.kind === 'edit');
   assert.equal(edit?.edit?.userIndex, 2, 'the original edit preflight targets the corresponding native entry');
 
-  emit({ type: 'agent_settled', aborted: false }, fallback);
   const editOriginal = runtimeStore.beginUserEdit(fallback.conversationId, fallback, 0);
   assert.ok(editOriginal);
   assert.equal(runtimeStore.applyUserEdit(fallback.conversationId, fallback, editOriginal, { text: '保留任务，替换旧尾部' }), true);

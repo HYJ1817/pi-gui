@@ -8,6 +8,7 @@ const ownerKey = owner => owner ? JSON.stringify(OWNER_KEYS.map(key => owner[key
 
 function failureText(reason) {
   switch (reason) {
+    case 'no_suggestion': return uiText('本次预测没有可用建议，可直接输入。', 'No usable suggestion this time. You can keep typing.');
     case 'timeout': return uiText('下一条消息预测超时，可直接输入。', 'Suggestion timed out. You can keep typing.');
     case 'unsupported': return uiText('当前 Pi 不支持独立预测。', 'This Pi version does not support standalone suggestions.');
     case 'model_unavailable': return uiText('预测失败，当前模型不可用。请检查模型配置。', 'Suggestion failed. Check the current model configuration.');

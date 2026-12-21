@@ -79,6 +79,13 @@ async function main() {
       assert.ok(original.querySelector('.msg-att-chip'));
       assert.ok(original.querySelector('.message-edit'));
     });
+    check('disables the Classic edit button on live input without blocking copy', () => {
+      const edit = original.querySelector('button.message-edit');
+      assert.equal(edit.disabled, true);
+      edit.click();
+      assert.equal(original.querySelector('.message-edit-input'), null);
+      assert.equal(original.querySelector('.message-copy').disabled, false);
+    });
     check('keeps existing working node directly mounted', () => {
       assert.strictEqual(S.working, dots);
       assert.strictEqual(dots.parentElement, S.thread);
@@ -301,6 +308,54 @@ async function main() {
       });
     }
     send('agent_settled', { aborted: false }, 3);
+    M.setStreaming(true);
+    M.rebuildFromMessages([{ role: 'user', content: [text('Original task')] }], owner.sessionId);
+    const edit = S.thread.querySelector('button.message-edit');
+    const requests = [];
+    const target = { ok: true, canEdit: true, sessionId: owner.sessionId, entryId: 'u1', parentId: null,
+      leafId: 'a1', userIndex: 0, text: 'Original task', hasImages: false, hasToolsAfter: false };
+    global.fetch = async (url, options) => {
+      if (url !== '/api/message-edit') return { ok: true, json: async () => ({ ok: true }) };
+      requests.push(JSON.parse(options.body));
+      const reply = requests.length === 1 ? { ...target, canEdit: false, reason: 'session_streaming' } : target;
+      return { ok: true, json: async () => reply };
+    };
+    check('Classic history respects an existing run and restores its edit button in place', () => {
+      assert.equal(edit.disabled, true);
+      edit.click();
+      assert.equal(S.thread.querySelector('.message-edit-input'), null);
+      M.setStreaming(false);
+      assert.equal(edit.disabled, false);
+    });
+    edit.click();
+    M.setStreaming(true);
+    await frame();
+    const field = S.thread.querySelector('.message-edit-input');
+    const submit = S.thread.querySelector('.message-edit-submit');
+    field.value = 'keep my draft';
+    field.dispatchEvent(new w.Event('input'));
+    field.setSelectionRange(2, 6);
+    check('Classic preserves input but blocks resend when busy during the opening preflight', () => {
+      assert.equal(edit.disabled, true);
+      assert.equal(submit.disabled, true);
+      assert.equal(field.readOnly, false);
+      assert.match(S.thread.querySelector('.message-edit-status').textContent, /正在生成/);
+      submit.click();
+      assert.deepEqual(requests.map(body => body.action), ['preflight']);
+    });
+    S.stopping = true;
+    M.setStreaming(false);
+    assert.equal(edit.disabled, true, 'settlement alone does not release the stop barrier');
+    S.stopping = false;
+    M.setStreaming(false);
+    await frame();
+    check('Classic rechecks the original target once without replacing or sending the draft', () => {
+      assert.equal(edit.disabled, false);
+      assert.equal(S.thread.querySelector('.message-edit-input'), field);
+      assert.deepEqual([field.value, field.selectionStart, field.selectionEnd], ['keep my draft', 2, 6]);
+      assert.equal(submit.disabled, false);
+      assert.deepEqual(requests, [requests[0], requests[0]]);
+    });
   } finally {
     M.clearThread();
     T.resetTimeline();

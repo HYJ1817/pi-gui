@@ -45,7 +45,7 @@ import { closeUsagePopover } from './ui/usage-popover.js';
 import { preserveTextSelection } from './ui/text-selection.js';
 import { bindDetailsMotion } from './ui/disclosure-motion.js';
 import { thinkingPreview } from './ui/work-presentation.js';
-import { openMessageEditor, closeMessageEditor, messageEditErrorText, messageEditRequestId, messageEditorBusy, resolveEditAcceptance, rememberPendingMessageEdit, retainMessageEditDraft, clearPendingMessageEdit, readPendingMessageEdit, isEditInProgress } from './ui/message-edit.js';
+import { activeMessageEditor, openMessageEditor, closeMessageEditor, messageEditErrorText, messageEditRequestId, messageEditorBusy, resolveEditAcceptance, rememberPendingMessageEdit, retainMessageEditDraft, clearPendingMessageEdit, readPendingMessageEdit, isEditInProgress } from './ui/message-edit.js';
 import { confirmModal } from './ui/modal.js';
 import { toast } from './ui/toast.js';
 import { messageEditPreflight, messageEditResend, messageEditStatus, messageEditRecover } from './api.js';
@@ -597,10 +597,12 @@ document.addEventListener('pi-gui:classic-transport', () => {
 
 document.addEventListener('pi-gui:classic-approval', event => {
   classicApprovalPending = event.detail?.pending === true;
+  refreshClassicEdits();
   syncClassicStepMotion();
 });
 
 export function setClassicThinking(active) {
+  refreshClassicEdits();
   const next = active === true && S.streaming === true && !S.stopping && !hasRunning();
   const changed = S.thinkingActive !== next;
   S.thinkingActive = next;
@@ -652,6 +654,7 @@ export function syncToolWorking() {
 export function setStreaming(on) {
   const changed = S.streaming !== on || S.thinkingActive !== false;
   S.streaming = on;
+  refreshClassicEdits();
   S.thinkingActive = false;
   activeThinkingBlock = null;
   syncClassicStepMotion();
@@ -797,7 +800,7 @@ function updateClassicUserArticle(article, text, images, userIndex) {
   userTextByArticle.set(article, text);
   const body = article.querySelector('.msg-body');
   if (body) body.replaceWith(userBody(msg));
-  const actions = messageActions(text, { onEdit: () => openClassicEditor(article, msg, userIndex) });
+  const actions = classicUserActions(article, msg, userIndex);
   const oldActions = article.querySelector('.message-actions');
   if (oldActions) oldActions.replaceWith(actions);
   else article.appendChild(actions);
@@ -1051,8 +1054,27 @@ async function regenerateClassicTurn(button, userIndex) {
   }
 }
 
+function classicEditIdle() {
+  return !S.streaming && !S.stopping && !classicApprovalPending;
+}
+
+function refreshClassicEdits() {
+  if (!S.thread) return;
+  const disabled = !classicEditIdle();
+  for (const button of S.thread.querySelectorAll('button.message-edit')) button.disabled = disabled;
+  const editor = activeMessageEditor();
+  if (editor && S.thread.contains(editor.element)) void editor.refreshAvailability();
+}
+
+function classicUserActions(article, msg, userIndex) {
+  return messageActions(textOf(msg), {
+    editDisabled: !classicEditIdle(),
+    onEdit: () => openClassicEditor(article, msg, userIndex),
+  });
+}
+
 function openClassicEditor(article, msg, userIndex) {
-  if (!article?.isConnected || !Number.isInteger(userIndex)) return null;
+  if (!classicEditIdle() || !article?.isConnected || !Number.isInteger(userIndex)) return null;
   const body = article.querySelector('.msg-body');
   const actions = article.querySelector('.message-actions');
   const text = textOf(msg);
@@ -1064,6 +1086,7 @@ function openClassicEditor(article, msg, userIndex) {
     hasImages: images.length > 0,
     kind: 'edit',
     mount: article,
+    isTargetIdle: () => article.isConnected && classicEditIdle(),
     originals: [body, actions].filter(Boolean),
     returnFocus: actions?.querySelector('.message-edit'),
     pendingScope: {
@@ -1152,9 +1175,7 @@ function renderUser(msg, { userIndex = null } = {}) {
   role.textContent = '你';
 
   userTextByArticle.set(wrap, textOf(msg));
-  wrap.append(role, userBody(msg), messageActions(textOf(msg), {
-    onEdit: () => openClassicEditor(wrap, msg, index),
-  }));
+  wrap.append(role, userBody(msg), classicUserActions(wrap, msg, index));
   t.appendChild(wrap);
   /* 立刻注册导航点（§11）：不等 assistant 回复完 —— 用户刚发完就该能
    * 在左边看到自己这一条的位置。 */
@@ -1871,9 +1892,7 @@ export function rebuildFromMessages(data, sessionId = threadSessionId || S.state
       wrap.innerHTML = '<div class="msg-role">你</div>';
       userTextByArticle.set(wrap, textOf(item.message));
       wrap.appendChild(userBody(item.message));
-      wrap.appendChild(messageActions(textOf(item.message), {
-        onEdit: () => openClassicEditor(wrap, item.message, index),
-      }));
+      wrap.appendChild(classicUserActions(wrap, item.message, index));
       frag.appendChild(wrap);
       if (supplemental) {
         wrap.dataset.turnContinued = '';

@@ -297,7 +297,8 @@ async function runningEdit(t, suffix, { regenerateText, resend } = {}) {
   const { closeMessageEditor } = await import('../public/ui/message-edit.js');
   const a = owner('edit-A-' + suffix), b = owner('edit-B-' + suffix);
   const busyItem = o => ({ ...liveItem(o), activity: 'running' });
-  seedRuntimeSnapshot({ backendInstance: a.backendInstance, items: [busyItem(a), busyItem(b)] });
+  const initial = regenerateText ? busyItem(a) : { ...liveItem(a), revision: 0 };
+  seedRuntimeSnapshot({ backendInstance: a.backendInstance, items: [initial, busyItem(b)] });
   const preflights = [], sends = [];
   const target = { ok: true, canEdit: true, sessionId: a.sessionId, userIndex: 0, text: regenerateText ?? 'original',
     entryId: 'u1', parentId: null, leafId: 'a1', hasImages: false, hasToolsAfter: true };
@@ -328,8 +329,8 @@ async function runningEdit(t, suffix, { regenerateText, resend } = {}) {
   const message = { role: 'user', content: target.text };
   emit(a, 1, { type: 'message_start', message });
   emit(a, 2, { type: 'message_end', message });
-  emit(a, 3, { type: 'agent_start' });
   if (regenerateText) {
+    emit(a, 3, { type: 'agent_start' });
     const answer = { role: 'assistant', content: [{ type: 'text', text: 'done' }], stopReason: 'stop' };
     emit(a, 4, { type: 'message_start', message: answer });
     emit(a, 5, { type: 'message_end', message: answer });
@@ -342,8 +343,13 @@ async function runningEdit(t, suffix, { regenerateText, resend } = {}) {
     return { a, sends, tick, echo: () => emit(a, 7, { type: 'message_start', message }) };
   }
   const open = host.querySelector('button.message-edit');
+  assert.equal(open.disabled, false, 'parallel B does not block editing A');
   open.click();
   await tick();
+  // The run starts after opening, while the first native preflight is in flight.
+  emit(a, 3, { type: 'agent_start' });
+  assert.equal(open.disabled, true, 'agent_start precedes the running snapshot');
+  state(a, 1, 'running');
   await new Promise(resolve => w.requestAnimationFrame(resolve));
   const input = host.querySelector('.message-edit-input');
   const submit = host.querySelector('.message-edit-submit');
@@ -373,7 +379,7 @@ for (const echoFirst of [true, false]) {
 }
 
 test('Runtime rechecks a busy message edit in place only after its own idle transition', async t => {
-  const { w, d, view, host, input, submit, status, target, blocked, preflights, sends,
+  const { w, d, view, host, open, input, submit, status, target, blocked, preflights, sends,
     a, b, state, settle, tick, refreshRuntimeViews } = await runningEdit(t, 'success');
   assert.equal(submit.disabled, true, 'a busy target cannot be submitted while its first preflight is pending');
   preflights[0].resolve(blocked);
@@ -387,7 +393,9 @@ test('Runtime rechecks a busy message edit in place only after its own idle tran
   settle();
   await tick();
   assert.equal(preflights.length, 1, 'neither a parallel idle nor settlement alone authorizes a retry');
+  assert.equal(open.disabled, true);
   state(a, 2, 'idle');
+  assert.equal(open.disabled, false);
   refreshRuntimeViews();
   view.draw();
   await tick();
@@ -456,9 +464,9 @@ test('cancelling a busy recheck returns focus and fences its late reply from a r
   input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   assert.equal(d.activeElement, open);
   assert.equal(input.isConnected, false);
-  state(a, 3, 'running');
   open.click();
   await tick();
+  state(a, 3, 'running');
   preflights[2].resolve(blocked);
   const replacement = host.querySelector('.message-edit-input');
   const submit = host.querySelector('.message-edit-submit');
@@ -1089,16 +1097,20 @@ test('pending prompt gives explicit feedback for pasted and dropped files withou
 });
 
 test('a dirty edit is recovered only after a new matching preflight and never sent by navigation', async t => {
-  const { a, b, w, view, host, input, target, blocked, preflights, sends, tick } = await runningEdit(t, 'local-draft');
+  const { a, b, w, view, host, input, target, blocked, preflights, sends, tick, state, settle } = await runningEdit(t, 'local-draft');
   preflights[0].resolve(blocked);
   await tick();
   input.value = 'dirty edit';
   input.dispatchEvent(new w.Event('input'));
+  settle();
+  let revision = 1;
   async function reopen(reply) {
     view.show(b.conversationId);
+    state(a, ++revision, 'idle');
     view.show(a.conversationId);
     host.querySelector('button.message-edit').click();
     await tick();
+    state(a, ++revision, 'running');
     const field = host.querySelector('.message-edit-input');
     assert.equal(field.value, 'original', 'never expose a draft before the fresh proof');
     preflights.at(-1).resolve(reply);
@@ -1195,15 +1207,18 @@ test('failed sibling keeps the recovery gate closed but need not reparse verifie
 
 for (const mode of ['away', 'reopened', 'newer-typing', 'wrong-entry', 'cancel']) {
   test('unsubmitted edit before initial preflight awaits both proofs: ' + mode, async t => {
-    const { a, b, w, view, host, input, blocked, preflights, sends, tick } = await runningEdit(t, 'early-' + mode);
+    const { a, b, w, view, host, input, blocked, preflights, sends, tick, state, settle } = await runningEdit(t, 'early-' + mode);
     const type = (field, value) => { field.value = value; field.dispatchEvent(new w.Event('input')); };
     type(input, 'very early edit');
     if (mode === 'cancel') input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
     view.show(b.conversationId);
     if (mode === 'away') { preflights[0].resolve(blocked); await tick(); }
+    settle();
+    state(a, 2, 'idle');
     view.show(a.conversationId);
     host.querySelector('button.message-edit').click();
     await tick();
+    state(a, 3, 'running');
     const field = host.querySelector('.message-edit-input');
     assert.equal(field.value, 'original');
     preflights[1].resolve(blocked);
