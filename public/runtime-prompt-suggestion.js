@@ -9,6 +9,13 @@ const ownerKey = owner => owner ? JSON.stringify(OWNER_KEYS.map(key => owner[key
 function failureText(reason) {
   switch (reason) {
     case 'no_suggestion': return uiText('本次预测没有可用建议，可直接输入。', 'No usable suggestion this time. You can keep typing.');
+    case 'not_enabled': return uiText('服务端未确认开启预测，请检查预测设置。', 'Suggestions are not confirmed on the server. Check your settings.');
+    case 'context_unavailable': return uiText('本轮内容不适合预测或已过期，可直接输入。', 'This turn is ineligible or too old for a suggestion. You can keep typing.');
+    case 'session_unavailable': return uiText('无法核实当前会话，已跳过预测。', 'Could not verify this session. Suggestion skipped.');
+    case 'route_unverified': return uiText('无法核实当前模型，已跳过预测。请检查模型设置。', 'Could not verify the current model. Check your model settings.');
+    case 'profile_unverified': return uiText('无法确认模型配置与会话一致，请重新连接会话。', 'Could not verify the model configuration. Reconnect this session.');
+    case 'busy': return uiText('预测服务繁忙，本轮已跳过。', 'The suggestion service is busy. This turn was skipped.');
+    case 'duplicate': return uiText('本轮预测请求已处理，不会重复请求。', 'This turn’s suggestion request was already handled.');
     case 'timeout': return uiText('下一条消息预测超时，可直接输入。', 'Suggestion timed out. You can keep typing.');
     case 'unsupported': return uiText('当前 Pi 不支持独立预测。', 'This Pi version does not support standalone suggestions.');
     case 'model_unavailable': return uiText('预测失败，当前模型不可用。请检查模型配置。', 'Suggestion failed. Check the current model configuration.');
@@ -183,8 +190,14 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
         const current = scope();
         if (!valid(current) || current.competing || !current.eligible) return;
         if (result?.ok !== true) captured.failure = 'unavailable';
-        else if (result.suggestion === null && failureText(result.reason)) captured.failure = result.reason;
-        else suggestion = normalizePromptSuggestion(result.suggestion) || '';
+        else {
+          suggestion = normalizePromptSuggestion(result.suggestion) || '';
+          // Also handle older servers returning a bare null. Never render
+          // unrecognized server strings or revive revoked requests.
+          if (!suggestion && !['cancelled','stale'].includes(result.reason)) {
+            captured.failure = failureText(result.reason) ? result.reason : 'no_suggestion';
+          }
+        }
         render();
       } finally {
         if (requestAbort === controller) {
