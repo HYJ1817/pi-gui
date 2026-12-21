@@ -10,15 +10,16 @@ const booleanState = new Set(['wrap', 'lineNumbers', 'muted', 'rendered', 'formu
 const enumState = new Map([['mode', new Set(['fit', 'original'])], ['scale', new Set(['fit', '50', '75', '100', '125', '150', '200'])], ['encoding', new Set(['auto', 'utf-8', 'gb18030', 'utf-16le', 'utf-16be'])]]);
 const short = (value, max = 4096) => typeof value === 'string' && value.length <= max && !/[\x00-\x1f]/.test(value) ? value : '';
 export const pathKey = (path, cwd = '') => /^[a-z]:[\\/]/i.test(cwd || path) ? String(path).replace(/\\/g, '/').toLowerCase() : String(path);
-export const scopeKey = ({ cwd = '', conversationId = '', sessionId = '' } = {}) => JSON.stringify([pathKey(cwd), conversationId || '', sessionId || '']);
-export const sameScope = (a, b) => scopeKey(a) === scopeKey(b);
+export const scopeKey = ({ cwd = '', conversationId = '', sessionId = '', projectDraft, runtimeWorkspace } = {}) =>
+  JSON.stringify([pathKey(cwd), conversationId || '', sessionId || '', ...(projectDraft ? [runtimeWorkspace] : [])]);
+export const sameScope = (a, b) => scopeKey(a) === scopeKey(b) && a?.runtimeWorkspace === b?.runtimeWorkspace;
 /* The backend binds file access to the workspace root + conversation (the
  * fileId hash never includes the session id); the session id only namespaces
  * per-session tab *history*. The access-relevant root is cwd+conversation, but
  * only an unknown-to-known session is a history refinement. Switching between
  * known sessions still retires pending opens and session-local close records. */
 export const workspaceKey = ({ cwd = '', conversationId = '' } = {}) => JSON.stringify([pathKey(cwd), conversationId || '']);
-export const sameWorkspace = (a, b) => workspaceKey(a) === workspaceKey(b);
+export const sameWorkspace = (a, b) => workspaceKey(a) === workspaceKey(b) && a?.runtimeWorkspace === b?.runtimeWorkspace;
 
 function archivePath(value) {
   if (typeof value !== 'string' || !value.length || value.length > 1024 || /^[\/]|[\\:\x00-\x1f\x7f-\x9f]/.test(value)) return false;
@@ -63,32 +64,49 @@ export function requestKey(request) {
   return `${request.external ? 'external:' : 'workspace:'}${pathKey(request.path, request.cwd)}`;
 }
 
-function storedTab(tab) {
+// Apply the same exclusions to tab descriptors and tree navigation. An active
+// key or selection can itself contain the entire path of an omitted reader.
+const sensitive = /^(?:\.git|\.pi|\.ssh|\.aws|\.gnupg|\.uploads|\.env(?:\..*)?|\.npmrc|\.pypirc|\.netrc|auth\.json|credentials(?:\..*)?|secrets?(?:\..*)?|id_(?:rsa|ed25519|ecdsa|dsa)|.*\.(?:pem|key|pfx|p12))$/i;
+function navigationPath(path) {
+  return short(path) && !path.includes(':') && path.split(/[\\/]/).every(part =>
+    part && part !== '.' && part !== '..' && !sensitive.test(part.replace(/[. ]+$/, '')));
+}
+
+function storedTab(tab, projectDraft) {
+  if (!tab || typeof tab !== 'object') return null;
   const request = tab.request || tab;
-  if (request.external || request.source === 'attachment' || request.source === 'archive' || !short(request.path)
-    || /^(?:[\\/]|[a-z]:)/i.test(request.path) || request.path.split(/[\\/]/).includes('..')) return null;
+  if (request.external || request.grantId || request.source === 'attachment' || request.source === 'archive'
+    || !navigationPath(request.path)) return null;
   const result = {
-    path: short(request.path), name: short(request.name, 512), cwd: short(request.cwd),
+    path: request.path, name: short(request.path.split(/[\\/]/).pop(), 512), cwd: short(request.cwd),
     conversationId: short(request.conversationId, 256) || null,
     fileId: short(request.fileId, 256), state: readingState(tab.state),
   };
   // Restoring without the old object token would silently read a replacement.
   if (!result.fileId) return null;
+  // Text searches can contain copied document content. Archive navigation
+  // can contain member names. Neither belongs in a new draft receipt.
+  if (projectDraft) {
+    delete result.state.search;
+    delete result.state.selected;
+    delete result.state.expanded;
+  }
   for (const key of ['line', 'column', 'endLine', 'endColumn']) {
     if (Number.isSafeInteger(request[key]) && request[key] > 0) result[key] = request[key];
   }
   return result;
 }
 
-function project(value) {
+function project(value, projectDraft) {
   if (!value || typeof value !== 'object') return null;
-  const tabs = (Array.isArray(value.tabs) ? value.tabs : []).slice(0, FILES_TAB_LIMIT).map(storedTab).filter(Boolean);
+  const tabs = (Array.isArray(value.tabs) ? value.tabs : []).slice(0, FILES_TAB_LIMIT)
+    .map(tab => storedTab(tab, projectDraft)).filter(Boolean);
   return {
     tabs,
-    active: short(value.active, 4200),
+    active: tabs.some(tab => requestKey(tab) === value.active) ? value.active : '',
     tree: {
-      expanded: (Array.isArray(value.tree?.expanded) ? value.tree.expanded : []).filter((p) => short(p) && !p.startsWith('/') && !p.includes('..')).slice(0, 96),
-      selected: short(value.tree?.selected),
+      expanded: (Array.isArray(value.tree?.expanded) ? value.tree.expanded : []).filter(navigationPath).slice(0, 96),
+      selected: navigationPath(value.tree?.selected) ? value.tree.selected : '',
       scrollTop: Math.max(0, Math.min(Number(value.tree?.scrollTop) || 0, 1e8)),
       hidden: value.tree?.hidden === true,
     },
@@ -110,18 +128,28 @@ function storedScopes(storage) {
   } catch { return []; }
 }
 
-export function readFilesState(identity, storage = globalThis.localStorage) {
+function filesStorage(identity) {
+  try { return identity.projectDraft ? globalThis.sessionStorage : globalThis.localStorage; }
+  catch { return null; }
+}
+function canRemember(identity) {
+  return identity.cwd && (identity.sessionId ? !String(identity.sessionId).startsWith('pending:')
+    : identity.conversationId && identity.projectDraft && identity.runtimeWorkspace);
+}
+
+export function readFilesState(identity, storage = filesStorage(identity)) {
+  if (!canRemember(identity)) return null;
   const key = scopeKey(identity);
   const cached = memory.get(key);
-  const value = project(cached || storedScopes(storage).find((item) => item.key === key)?.value);
+  const value = project(cached || storedScopes(storage).find((item) => item.key === key)?.value, identity.projectDraft);
   if (cached) { memory.delete(key); memory.set(key, value); }
   return value;
 }
 
-export function writeFilesState(identity, value, storage = globalThis.localStorage) {
-  if (!identity.cwd || !identity.sessionId || String(identity.sessionId).startsWith('pending:')) return;
+export function writeFilesState(identity, value, storage = filesStorage(identity)) {
+  if (!canRemember(identity)) return;
   const key = scopeKey(identity);
-  const safe = project(value);
+  const safe = project(value, identity.projectDraft);
   if (!safe) return;
   memory.delete(key);
   memory.set(key, safe);
