@@ -1237,20 +1237,29 @@ const { JSDOM } = require('jsdom');
     seedRuntimeSnapshot({ backendInstance: 'warm-new', items: [{ ...item, owner: null, lifecycle: 'dormant', focused: false }] });
     await tick();
     assert.match(document.querySelector('#toasts').textContent, /复制暂存输入/);
-    assert.doesNotMatch(document.querySelector('#toasts').textContent, /private follow-up/);
-    const saved = host.querySelector('.rtc-recovered-inputs');
+    assert.doesNotMatch(document.querySelector('#toasts').textContent, /private follow-up|未自动重发/);
+    const saved = host.querySelector('.rtc-output .rtc-recovery-record');
     assert.ok(saved && !saved.hidden, 'after a backend restart original input is accessible in this session');
-    assert.match(host.querySelector('.rtc-recovery-record')?.textContent || '', /private follow-up/,
-      'the unconfirmed body is visible in the conversation record');
-    const opened = new Promise(resolve => saved.addEventListener('toggle', resolve, { once: true }));
-    saved.querySelector('summary').click();
-    assert.equal(saved.open, true);
-    await opened;
+    assert.equal(host.querySelector('.rtc-recovered-inputs'), null, 'composer must not duplicate the recovery card');
     assert.match(saved.textContent, /private follow-up/);
+    assert.equal(host.querySelectorAll('.rtc-recovery-record').length, 1);
+    assert.equal(host.textContent.split('未自动重发').length, 2, 'delivery warning appears once');
     assert.equal(input().value, '');
+    const beforeHistory = global.fetch;
+    try {
+      global.fetch = async () => ({ json: async () => ({ ok:true, locator:locator(id), sessionId:prior.sessionId,
+        messages:[{role:'user',text:'search target',messageId:'search-id'}] }) });
+      assert.equal(await view.openHistory(locator(id), {messageId:'search-id', userIndex:0}), true);
+      assert.equal(host.querySelector('.rtc-output').dataset.historyMatchState, 'found');
+      assert.match(host.querySelector('.rtc-recovery-record')?.textContent || '', /private follow-up/,
+        'locating a match in this session must not hide the only recovered copy');
+      view.leave();
+      view.show(id, {autoResume:false});
+      assert.equal(host.querySelectorAll('.rtc-recovery-record').length, 1);
+    } finally { global.fetch = beforeHistory; }
     settlePendingRun(origin, 'queued');
     view.draw();
-    assert.equal(saved.hidden, true, 'settling a copy refreshes the open view');
+    assert.equal(host.querySelector('.rtc-recovery-record'), null, 'settling a copy refreshes the open view');
     view.dispose();
   }
 
@@ -1362,9 +1371,9 @@ const { JSDOM } = require('jsdom');
           if (phase !== 'dispatch') emit({ type: 'execution_submission', command: 'prompt', id });
           emit({ type: 'agent_start', generationRequestId: id });
           if (phase === 'failed') {
-            assert.equal(host.querySelector('.rtc-recovered-inputs').hidden, true);
+            assert.equal(host.querySelector('.rtc-recovery-record'), null);
             emit({ type: 'agent_settled', generationRequestId: id, generationResult: { requestId: id, outcome: 'error', hasVisibleOutput: true } });
-            assert.equal(host.querySelector('.rtc-recovered-inputs').hidden, false, 'failed input available without reopening');
+            assert.ok(host.querySelector('.rtc-recovery-record-text'), 'failed input available without reopening');
           }
           if (phase === 'stored') {
             stale();
@@ -1556,7 +1565,7 @@ const { JSDOM } = require('jsdom');
       try {
         storage.setItem = () => { throw Error('quota exceeded'); };
         emit({ type: 'stop_state', state: 'stopping', pending: true });
-        assert.equal(host.querySelector('.rtc-recovered-inputs').hidden, false);
+        assert.match(host.querySelector('.rtc-recovery-record-text')?.textContent || '', /keep on stop/);
         assert.deepEqual(recoveredInputTexts(runtimeStore.get(target), who.backendInstance), ['keep on stop']);
       } finally { storage.setItem = originalSet; }
       late.click();

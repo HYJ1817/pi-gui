@@ -395,8 +395,8 @@ export function showRecoveryNotice(record) {
     if (recoveryNotices.has(key)) return;
     if (recoveryNotices.size >= 128) recoveryNotices.delete(recoveryNotices.values().next().value);
     recoveryNotices.add(key);
-    toast(uiText('上次运行的输入可能未执行，未自动重发。可从会话菜单复制暂存输入。',
-      'Previous input may not have run. Nothing was resent. Copy saved inputs from the session menu.'),
+    toast(uiText('可从会话菜单复制暂存输入。',
+      'Copy saved inputs from the session menu.'),
     'warn', { dedupeToken: Symbol() });
   }
 }

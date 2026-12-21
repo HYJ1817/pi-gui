@@ -4386,7 +4386,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       attach.disabled = Boolean(attachReason);
       enqueue.disabled = send.disabled;
       const recovered = queue.render(r, view, store.backendInstance(), languageRevision, !isBlockingHistory(view) && !missingFolder);
-      renderRecoveryRecord(view.history?.match ? [] : recovered);
+      renderRecoveryRecord(recovered);
       attach.title = attachReason || (blocked
         ? uiText('添加文件：当前模型不支持图片，普通文件仍可用', 'Add files. This model does not support images, but regular files are available.')
         : uiText('添加文件：图片 / PDF / Word / 文本', 'Add files: image / PDF / Word / text'));

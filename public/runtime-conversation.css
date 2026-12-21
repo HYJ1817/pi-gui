@@ -22,16 +22,14 @@
 .rtc-sent,.rtc-queue{font-size:var(--text-xs);line-height:var(--leading-caption);color:var(--ds-text-secondary)}
 .rtc-sent{margin-block-start:var(--ui-space-1);margin-inline-end:var(--ui-space-2)}
 .rtc-queue:empty{display:none}
-.rtc-queue-items,.rtc-recovered-inputs{max-block-size:16vh;overflow:auto;overscroll-behavior:contain;font-size:var(--text-sm);line-height:var(--leading-caption);margin-block-end:var(--ui-space-1)}
-.rtc-queue-items:empty,.rtc-recovered-inputs[hidden],.rtc-composer-actions>.rtc-enqueue[hidden]{display:none}
-.rtc-queue-item,.rtc-input-copies>.rtc-queue-text{display:flex;align-items:center;gap:var(--ui-space-1);padding:var(--ui-space-1) var(--ui-space-2);border-radius:var(--radius-sm);background:var(--ds-bg-active)}
-.rtc-queue-item+.rtc-queue-item,.rtc-input-copies>.rtc-queue-text{margin-block-start:var(--ui-space-1)}
+.rtc-queue-items{max-block-size:16vh;overflow:auto;overscroll-behavior:contain;font-size:var(--text-sm);line-height:var(--leading-caption);margin-block-end:var(--ui-space-1)}
+.rtc-queue-items:empty,.rtc-composer-actions>.rtc-enqueue[hidden]{display:none}
+.rtc-queue-item{display:flex;align-items:center;gap:var(--ui-space-1);padding:var(--ui-space-1) var(--ui-space-2);border-radius:var(--radius-sm);background:var(--ds-bg-active)}
+.rtc-queue-item+.rtc-queue-item{margin-block-start:var(--ui-space-1)}
 .rtc-queue-text{flex:1;min-inline-size:0;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;color:var(--ds-text-primary)}
 .rtc-queue-item>.rtc-queue-text{max-block-size:10vh;overflow:auto}
 .rtc-queue-item>button{flex:none}
-.rtc-recovered-inputs>summary,.rtc-queue-item>span:last-child{color:var(--ds-text-secondary);font-size:var(--text-xs)}
-.rtc-recovered-inputs>summary{cursor:pointer;padding:var(--ui-space-1)}
-.rtc-recovered-inputs>summary:focus-visible{outline:2px solid var(--ds-focus);outline-offset:-2px}
+.rtc-queue-item>span:last-child{color:var(--ds-text-secondary);font-size:var(--text-xs)}
 .rtc-composer .rtc-feedback>.rtc-state{margin-block-start:var(--ui-space-1);font-size:var(--text-sm);line-height:var(--leading-caption);color:var(--ds-text-secondary)}
 .runtime-conversation[data-phase="compaction-failed"] .rtc-feedback>.rtc-state{color:var(--ds-text-danger)}
 .rtc-composer .rtc-feedback>.rtc-notice:not(:empty){display:inline;margin-inline-end:var(--ui-space-1)}

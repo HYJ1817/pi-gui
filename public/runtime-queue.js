@@ -17,18 +17,8 @@ function node(tag, className, text) {
 export function createRuntimeQueue({ host, current, deliver, refresh }) {
   const held = new Set();
   const list = node('div', 'rtc-queue-items');
-  const recovery = node('details', 'rtc-recovered-inputs');
-  const summary = node('summary', '');
-  const copies = node('div', 'rtc-input-copies');
-  recovery.append(summary, copies);
-  host.prepend(recovery, list);
+  host.prepend(list);
   let revision = 0, rendered, scope, recovered;
-  recovery.ontoggle = () => {
-    copies.replaceChildren();
-    if (recovery.open && !recovery.hidden) {
-      for (const text of recovered) copies.append(node('div', 'rtc-queue-text', text));
-    }
-  };
 
   function remove(row, retain) {
     if (!held.delete(row)) return;
@@ -122,12 +112,7 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
         && recovered.length === next.length && recovered.every((text, i) => text === next[i]);
       scope = { key, backend, runs, language };
       if (unchanged) return recovered;
-      recovery.open = false;
-      copies.replaceChildren();
       recovered = next;
-      recovery.hidden = !recovered.length;
-      summary.textContent = uiText(`暂存输入（${recovered.length}）· 执行状态未确认，未自动重发`,
-        `Saved inputs (${recovered.length}) · Delivery unconfirmed, not resent`);
     }
     return recovered;
   }
