@@ -23,7 +23,7 @@ import { createSurfaceMotion } from './surface-motion.js';
  *
  * ---------- items 的形态 ----------
  *
- *   { label, icon, danger, disabled, disabledReason, onClick }
+ *   { label, icon, danger, disabled, disabledReason, onDisabledPress, onClick }
  *   { separator: true }
  *
  * `icon` 是**常量 SVG 字符串**（见 `MENU_ICONS`）；这里不做任何 URL / 用户数据
@@ -215,6 +215,20 @@ export function openActionMenu(anchor, items = []) {
       if (typeof item.disabledReason === 'string' && item.disabledReason) {
         button.title = item.disabledReason;
         button.setAttribute('aria-describedby', noteId);
+        // Native disabled buttons suppress click. Opt-in feedback must never
+        // invoke the action, or dismiss a newer menu after a delayed release.
+        if (typeof item.onDisabledPress === 'function') {
+          let pressed = null;
+          button.addEventListener('pointerdown', e => { pressed = e.button === 0 ? e.pointerId : null; });
+          button.addEventListener('pointercancel', () => { pressed = null; });
+          button.addEventListener('pointerup', e => {
+            const matched = pressed === e.pointerId && e.button === 0;
+            pressed = null;
+            if (!matched || openState?.menu !== menu) return;
+            closeActionMenu({ restoreFocus: true });
+            item.onDisabledPress(item.disabledReason);
+          });
+        }
       }
     }
     if (typeof item.icon === 'string' && item.icon) {

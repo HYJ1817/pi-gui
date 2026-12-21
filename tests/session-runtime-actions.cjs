@@ -175,6 +175,37 @@ for (const draft of [false, true]) test('clear pinned aliases only after confirm
   ok(!JSON.stringify(f.w.localStorage).includes('file:listed-' + B), 'file alias retired');
 }));
 
+test('archive/delete rejection leaves the menu closed and shows the error', () => run(true, false, async f => {
+  const fetch = f.w.fetch;
+  f.w.fetch = async (url, options) => {
+    if (/project-(archive|delete)$/.test(String(url))) {
+      return { status: 409, json: async () => ({ ok: false, error: '拒绝 ' + String(url).split('-').pop() }) };
+    }
+    return fetch(url, options);
+  };
+  for (const [label, action] of [['归档', 'archive'], ['删除会话', 'delete']]) {
+    f.menuItem(f.open(B), label).click();
+    if (action === 'delete') await f.confirmClose();
+    await f.settle();
+    equal(f.d.getElementById('actionMenu'), null);
+    ok(f.d.querySelector('#toasts').textContent.includes('拒绝 ' + action), label);
+  }
+}));
+
+test('blocked archive/delete dismiss the menu and explain the live owner without writing', () => run(true, true, async f => {
+  for (const name of ['归档', '删除会话']) {
+    const action = f.menuItem(f.open(B), name);
+    ok(action.disabled, name);
+    for (const type of ['pointerdown', 'pointerup']) {
+      action.dispatchEvent(new f.w.MouseEvent(type, { bubbles: true, button: 0 }));
+    }
+    equal(f.d.getElementById('actionMenu'), null, 'menu dismissed');
+    ok(f.d.querySelector('#toasts').textContent.includes('关闭会话'), 'switching alone cannot release a live owner');
+    equal(f.d.activeElement, f.row(B).querySelector('.pj-sess-menu-trigger'), 'focus restored');
+  }
+  equal(f.requests, []);
+}));
+
 test('unlisted history explains unavailable actions and cannot mutate', () => run(true, true, async f => {
   const fetch = f.w.fetch;
   f.w.fetch = (url, opts) => String(url).startsWith('/api/sessions?')

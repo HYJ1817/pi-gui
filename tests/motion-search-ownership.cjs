@@ -62,6 +62,21 @@ function world() {
   return { w, dom, results, input, pending, animations, picks, settle, flush, type, respond, ready, row, keyActivate };
 }
 
+test('a locator targets history without declaring the conversation read-only or stopped', async t => {
+  const x = world(); t.after(() => x.dom.window.close());
+  const locator = { projectId: 'p', workspaceId: 'w', workspaceEpoch: 'one', conversationId: 'a', nativeSessionId: 'native-a' };
+  await x.ready([{ ...item('a'), locator }, item('b')]);
+  const row = x.row('a');
+  assert.equal(row.querySelector('.pj-sr-badge').textContent, '查看历史');
+  assert.match(row.querySelector('.pj-sr-head').getAttribute('aria-label'), /查看历史/);
+  assert.equal(x.row('b').querySelector('.pj-sr-badge'), null);
+  x.w.applySearchTitle('native-a', '新标题');
+  assert.equal(row.querySelector('.pj-sr-head').getAttribute('aria-label'), '查看历史：新标题');
+  row.querySelector('.pj-sr-hit').click();
+  assert.equal(x.picks[0].res.locator, locator);
+  assert.equal(x.picks[0].match.messageId, 'message-a');
+});
+
 test('changed query keeps old nodes but synchronously blocks pointer activation before debounce', async t => {
   const x = world(); t.after(() => x.dom.window.close()); await x.ready();
   const row = x.row('a'), head = row.querySelector('.pj-sr-head');

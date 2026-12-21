@@ -1264,7 +1264,8 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     state.error = '';
     state.data = serversResult;
     const preview = configResult?.ok === true ? configResult.projectTrust : null;
-    state.projectTrust = preview?.token && typeof preview.trusted === 'boolean' && preview.trusted === trust()
+    state.projectTrust = typeof preview?.token === 'string' && preview.token.trim()
+      && typeof preview.trusted === 'boolean' && preview.trusted === trust()
       ? preview : null;
     if (configResult && configResult.ok === true && configResult.revisions) {
       state.revisions = {
@@ -1653,17 +1654,17 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     toolbarPicker = projectPicker;
     projectPicker.trigger.dataset.focusKey = 'project';
     projectField.appendChild(projectPicker.element);
-    // Trust belongs to the selected project, including projects without servers.
+    // Keep the decision next to the selected project, even with no servers.
+    let guidance;
     if (currentProject && state.data && trust() !== true) {
       const approve = trustButton(true);
-      const detail = node('details', 'settings-inline-status mcp-project-trust');
-      detail.appendChild(node('summary', '', trust() === false ? '当前项目未被信任' : '信任状态未知'));
-      const reason = trust() === false
-        ? 'Pi 的 MCP 命令会忽略 .pi/mcp.json，项目级写入也会被拒绝。仅重启不会改变信任决定。'
-        : '读不到当前项目的信任状态，已禁止写入项目配置。';
-      detail.appendChild(node('p', '', approve ? reason : reason + ' 请在项目目录中运行 Pi，使用 /trust 后重新打开此页。'));
-      projectField.appendChild(detail);
+      projectField.appendChild(badge(trust() === false ? '当前项目未被信任' : '信任状态未知', 'warn'));
       if (approve) projectField.appendChild(approve);
+      const reason = trust() === false
+        ? 'Pi 会忽略项目的 .pi/mcp.json，项目级写入也会被拒绝。'
+        : '读不到当前项目的信任状态，已禁止写入项目配置。';
+      guidance = node('div', 'settings-inline-status mcp-project-trust', approve ? reason
+        : reason + '无法获取与当前项目状态一致的安全授权预览。请核对项目目录和代码，在该项目目录启动交互式 pi，使用 /trust 核对并决定是否信任，再重新打开此页。');
     }
     bar.appendChild(projectField);
 
@@ -1673,6 +1674,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     scan.appendChild(node('span', '', '从其他工具扫描'));
     scan.onclick = openScan;
     bar.appendChild(scan);
+    if (guidance) bar.appendChild(guidance);
     return bar;
   }
 
@@ -1731,7 +1733,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     if (!all.length) {
       const empty = node('div', 'mcp-group-empty');
       if (scope === 'project' && trust() !== true) {
-        empty.appendChild(node('p', '', '项目级 mcp.json 里还没有条目；当前项目未信任，项目配置不会生效，写入也会被拒绝。'));
+        empty.appendChild(node('p', '', '项目级 mcp.json 里还没有条目。请先核对上方的项目信任状态。'));
       } else {
         empty.appendChild(node('p', '', scope === 'project' ? '项目级 mcp.json 里还没有条目。' : '全局 mcp.json 里还没有条目。'));
         const add = button('btn', scope === 'project' ? '新增项目服务器' : '新增全局服务器');
