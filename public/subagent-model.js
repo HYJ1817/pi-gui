@@ -43,6 +43,7 @@ const taskFailures = {
   child_provider_unavailable: ['模型服务暂不可用。请检查服务状态。', 'Model service unavailable. Check provider status.'],
   child_context_overflow: ['任务超出模型上下文上限。请缩短任务。', 'Model context limit exceeded. Shorten the task.'],
   child_request_incompatible: ['请求与模型不兼容。请检查模型设置。', 'Incompatible model request. Check model settings.'],
+  child_content_blocked: ['供应商因内容策略拦截了请求。请检查任务内容。', 'The provider blocked this request under its content policy. Review the task.'],
   child_transport_interrupted: ['模型连接中断。请先核对执行结果。', 'Model connection interrupted. Check the task outcome first.'],
   model_selection_unconfirmed: ['未能确认子代理模型。请检查模型和思考级别设置后重试。',
     'Could not confirm the subagent model. Check the model and thinking level, then retry.'],

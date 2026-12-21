@@ -55,6 +55,8 @@ async function finish(aborted=false){
   if(!current)return;const message={role:'assistant',content:[{type:'text',text:'verified-'+current}],
     stopReason:aborted?'aborted':current.includes('UNKNOWN')?'unknown':'stop'};
   if(current.includes('RATE-LIMIT')) Object.assign(message,{stopReason:'error',content:[],errorMessage:'429 PRIVATE_FIXTURE'});
+  if(current.includes('BLOCKED-CONTENT')) Object.assign(message,{stopReason:'error',content:[],
+    errorMessage:'400 '+JSON.stringify({error:{code:'content_blocked',message:'PRIVATE_FIXTURE'}})});
   append(message);send({type:'message_end',message});streaming=false;current=null;
   await hooks.get('agent_settled')({},ctx);send({type:'agent_settled',aborted});
 }
@@ -220,6 +222,15 @@ test('parallel provider errors retain only the normalized cause while siblings f
   const rows=()=>receipt.tasks.map(row=>getTask(f,row.taskId));
   await until(()=>rows().every(task=>['completed','failed'].includes(task.state)));
   assert.deepEqual(rows().map(task=>task.errorCode||task.state),['child_rate_limited','completed','child_rate_limited']);
+  assert.doesNotMatch(JSON.stringify(f.store.listRoots()),/PRIVATE_FIXTURE/);
+});
+
+test('content policy errors retain a safe reason in the child ledger',async t=>{
+  const f=await fixture(t);
+  const receipt=await f.parent.spawn([input('first','BLOCKED-CONTENT')]);
+  const row=()=>getTask(f,receipt.tasks[0].taskId);
+  await until(()=>row().state==='failed');
+  assert.equal(row().errorCode,'child_content_blocked');
   assert.doesNotMatch(JSON.stringify(f.store.listRoots()),/PRIVATE_FIXTURE/);
 });
 

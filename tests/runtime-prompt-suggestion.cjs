@@ -263,6 +263,68 @@ test('closing a modal without a Runtime redraw wakes only a fresh unsent suggest
   assert.deepEqual(calls,[4,5],'an old result cannot be sampled when the dialog finally closes');
 });
 
+test('prediction failures expose only closed reasons after validation and never resample', async () => {
+  const { createRuntimePromptSuggestion } = await import('../server/runtime-prompt-suggestion.js');
+  const empty = {ok:true,suggestion:null};
+  for (const [result, reason] of [
+    [{ok:false,code:'timeout'},'timeout'], [{ok:false,code:'unsupported'},'unsupported'],
+    [{ok:false,code:'model_unavailable'},'model_unavailable'], [{ok:false,code:'native-failed'},'generation_failed'],
+    [{ok:false,code:'unavailable'},'unavailable'], [{ok:false,code:'PRIVATE'},'generation_failed'],
+    [new Error('PRIVATE'),'generation_failed'], [{ok:true,stopReason:'length'},'output_limit'],
+    [{ok:false,code:'cancelled'},null], [{ok:true,stopReason:'stop',text:''},null],
+    [{ok:true,stopReason:'stop',text:'Bearer PRIVATE01234567890'},null],
+  ]) {
+    let calls = 0, timeout;
+    const service = createRuntimePromptSuggestion({
+      settings, readPromptCredentialGeneration, registry:{promptSuggestionRoute:async()=>verifiedRoute,promptSuggestionSnapshot:()=>makeSnapshot()},
+      validateWorkspace:async()=>{}, now:()=>now,
+      sdk:{generate(args) {
+        calls++; timeout=args.timeout;
+        if (result instanceof Error) throw result;
+        return {error:'PRIVATE',text:'PRIVATE',...result};
+      }},
+    });
+    const expected = reason ? {...empty,reason} : empty;
+    assert.deepEqual(await Promise.all([service(owner,4),service(owner,4)]),[expected,expected]);
+    assert.deepEqual(await service(owner,4),empty);
+    assert.equal(calls,1);
+    assert.equal(timeout,12_000);
+  }
+});
+
+test('prediction failure is a local status, never an insertable suggestion or raw error', async t => {
+  const { bundle } = require('./esm-bundle.cjs');
+  const dom = new JSDOM('<textarea></textarea>', { url:'http://fixture.invalid/', runScripts:'outside-only' });
+  const w = dom.window, input = w.document.querySelector('textarea');
+  w.eval(bundle(require.resolve('../public/runtime-prompt-suggestion.js')).code);
+  w.applyPromptSuggestionSettings({ok:true,instance:'2d9a9341-873e-402d-b811-abf9d0176ebf',revision:1,enabled:true});
+  const state = {owner,epoch:1,branch:2,eligible:true};
+  let reason='timeout', calls=0;
+  const suggestion = w.createRuntimePromptSuggestion({input,delay:0,scope:()=>state,
+    request:async()=>{ calls++; return {ok:true,suggestion:null,reason,error:'PRIVATE'}; }});
+  input.after(suggestion.button,suggestion.announcement);
+  t.after(()=>{ suggestion.dispose(); w.close(); });
+  input.focus();
+  suggestion.listen(settled); await wait(10);
+  assert.equal(suggestion.button.hidden,true);
+  assert.match(suggestion.announcement.textContent,/预测.*超时/);
+  assert.equal(suggestion.announcement.classList.contains('rtc-prompt-announcer'),false);
+  assert.equal(suggestion.handleKeydown(new w.KeyboardEvent('keydown',{key:'Tab'})),false);
+  assert.equal(input.value,'');
+  input.value='my draft'; input.dispatchEvent(new w.Event('input'));
+  assert.equal(suggestion.announcement.textContent,'');
+  input.value=''; reason='PRIVATE';
+  suggestion.listen({...settled,eventSequence:5}); await wait(10);
+  assert.doesNotMatch(w.document.body.textContent,/PRIVATE/);
+  reason='model_unavailable';
+  suggestion.listen({...settled,eventSequence:6}); await wait(10);
+  assert.match(suggestion.announcement.textContent,/模型不可用/);
+  state.epoch++;
+  suggestion.refresh();
+  assert.equal(suggestion.announcement.textContent,'');
+  assert.equal(calls,3);
+});
+
 test('deduped windows retain other readers on cancellation, but final reader or timeout aborts SDK', async () => {
   const { createRuntimePromptSuggestion } = await import('../server/runtime-prompt-suggestion.js');
   let hits = 0, sdkSignal, complete;
@@ -283,7 +345,7 @@ test('deduped windows retain other readers on cancellation, but final reader or 
   const pending=one(owner,4,{signal:third.signal});
   await wait(10); third.abort(); assert.equal((await pending).suggestion,null); assert.equal(sdkSignal.aborted,true);
   const timeout=build(10);
-  assert.equal((await timeout(owner,4)).suggestion,null); assert.equal(sdkSignal.aborted,true);
+  assert.deepEqual(await timeout(owner,4),{ok:true,suggestion:null,reason:'timeout'}); assert.equal(sdkSignal.aborted,true);
 });
 
 test('eligibility follows the actual model-generation and Runtime event projection contract', async () => {

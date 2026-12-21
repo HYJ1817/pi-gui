@@ -16,7 +16,7 @@ const reads = new Set(['read','ls','find','grep']);
 function generationError(result) {
   const reason = result?.outcome === 'failed' && result.failure?.class;
   if (['rate_limited','quota_exhausted','auth_error','provider_unavailable','context_overflow',
-    'request_incompatible','transport_interrupted'].includes(reason)) return 'child_' + reason;
+    'request_incompatible','content_blocked','transport_interrupted'].includes(reason)) return 'child_' + reason;
   if (reason === 'retryable_provider_error') return 'child_provider_unavailable';
   if (reason === 'model_unavailable') return 'model_selection_unavailable';
   return 'child_generation_failed';

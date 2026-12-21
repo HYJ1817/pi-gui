@@ -6,6 +6,18 @@ import { uiText, onUiLanguageChange } from './ui-language.js';
 const OWNER_KEYS = ['backendInstance','projectId','repoId','workspaceId','workspaceEpoch','conversationId','runtimeId','runtimeGeneration','sessionId'];
 const ownerKey = owner => owner ? JSON.stringify(OWNER_KEYS.map(key => owner[key] ?? null)) : null;
 
+function failureText(reason) {
+  switch (reason) {
+    case 'timeout': return uiText('下一条消息预测超时，可直接输入。', 'Suggestion timed out. You can keep typing.');
+    case 'unsupported': return uiText('当前 Pi 不支持独立预测。', 'This Pi version does not support standalone suggestions.');
+    case 'model_unavailable': return uiText('预测失败，当前模型不可用。请检查模型配置。', 'Suggestion failed. Check the current model configuration.');
+    case 'unavailable': return uiText('预测服务暂时不可用，可直接输入。', 'Suggestions are temporarily unavailable. You can keep typing.');
+    case 'output_limit': return uiText('预测结果超出长度限制，未显示建议。', 'The suggestion exceeded the output limit.');
+    case 'generation_failed': return uiText('下一条消息预测失败，可直接输入。', 'Suggestion failed. You can keep typing.');
+    default: return '';
+  }
+}
+
 export function createRuntimePromptSuggestion({ input, scope, request, delay = 300 }) {
   const doc = input.ownerDocument, win = doc.defaultView;
   const button = doc.createElement('button'), copy = doc.createElement('span'), hint = doc.createElement('kbd');
@@ -52,12 +64,21 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
   const currentObservation = current => !disposed && promptSuggestionsEnabled() && identityMatches(current) && !composed;
   const emptyObservation = current => currentObservation(current) && !input.value.length;
   const valid = current => emptyObservation(current) && !input.disabled && !input.readOnly;
-  function visible() {
-    const current = scope();
+  function visible(current = scope()) {
     return !!suggestion && valid(current) && current.eligible && !current.competing;
   }
   function render() {
-    const hidden = !visible();
+    const current = scope();
+    const failure = observation?.failure && valid(current) && current.eligible && !current.competing
+      ? failureText(observation.failure) : '';
+    if (failure) {
+      if (announcement.className !== 'rtc-draft-notice') announcement.className = 'rtc-draft-notice';
+      if (spoken.data !== failure) spoken.data = failure;
+    } else if (announcement.className !== 'rtc-prompt-announcer') {
+      spoken.data = '';
+      announcement.className = 'rtc-prompt-announcer';
+    }
+    const hidden = !visible(current);
     if (button.hidden !== hidden) button.hidden = hidden;
     if (!button.hidden) {
       copy.textContent = suggestion;
@@ -133,15 +154,17 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
       const controller = requestAbort = new AbortController();
       watchComposer();
       try {
-        const result = await request(captured.owner, captured.cursor, controller.signal);
-        if (observation !== captured || controller.signal.aborted || !valid(scope()) || scope()?.competing || !scope()?.eligible
-          || result?.ok !== true || typeof result.suggestion !== 'string') return;
-        const offered = normalizePromptSuggestion(result.suggestion);
-        if (!offered) return;
-        suggestion = offered;
+        let result;
+        try { result = await request(captured.owner, captured.cursor, controller.signal); }
+        catch { result = { ok: false }; }
+        if (observation !== captured || controller.signal.aborted || result?.aborted) return;
+        const current = scope();
+        if (!valid(current) || current.competing || !current.eligible) return;
+        if (result?.ok !== true) captured.failure = 'unavailable';
+        else if (result.suggestion === null && failureText(result.reason)) captured.failure = result.reason;
+        else suggestion = normalizePromptSuggestion(result.suggestion) || '';
         render();
-      } catch { /* suggestion only */ }
-      finally {
+      } finally {
         if (requestAbort === controller) {
           requestAbort = null;
           stopWatching();

@@ -13,6 +13,20 @@ const LIMIT = 160;
 const FRESH_MS = 20_000;
 const RETAIN_MS = 60_000;
 const NONE = Object.freeze({ ok: true, suggestion: null });
+const DEADLINE = Symbol('prediction deadline');
+const SDK_FAILURES = new Set(['timeout', 'unsupported', 'model_unavailable', 'unavailable']);
+
+function predictionResult(result) {
+  if (result?.ok !== true) {
+    if (result?.code === 'cancelled') return NONE;
+    return { ...NONE, reason: SDK_FAILURES.has(result?.code) ? result.code : 'generation_failed' };
+  }
+  if (result.stopReason !== 'stop') {
+    return { ...NONE, reason: result.stopReason === 'length' ? 'output_limit' : 'generation_failed' };
+  }
+  return { ok: true, suggestion: normalizePromptSuggestion(result.text) };
+}
+
 function text(message) {
   if (message?.imageRefs?.length) return '';
   const value = message?.content;
@@ -118,7 +132,7 @@ export function createRuntimePromptSuggestion({ registry, sdk, validateWorkspace
     const controller = new AbortController();
     const slot = { at: now(), consent, controller, waiters: new Set(), done: false, promise: null };
     slot.promise = Promise.resolve().then(async () => {
-      const cancel = setTimeout(() => controller.abort(), timeoutMs);
+      const cancel = setTimeout(() => controller.abort(DEADLINE), timeoutMs);
       let watch = null, checking = false;
       const currentRoute = async route => {
         try {
@@ -140,15 +154,20 @@ export function createRuntimePromptSuggestion({ registry, sdk, validateWorkspace
           try { if (!await currentRoute(route)) controller.abort(); }
           finally { checking = false; }
         }, 500);
-        const result = await sdk.generate({ providerId: scope.providerId, modelId: scope.modelId, system: SYSTEM,
-          user: scope.user, timeout: 5000, signal: controller.signal, modelRoute: {api:route.api,baseUrl:route.baseUrl}, profileStamp: route.stamp });
-        if (controller.signal.aborted) return NONE;
+        let result;
+        try {
+          result = await sdk.generate({ providerId: scope.providerId, modelId: scope.modelId, system: SYSTEM,
+            user: scope.user, timeout: timeoutMs, signal: controller.signal, modelRoute: {api:route.api,baseUrl:route.baseUrl}, profileStamp: route.stamp });
+        } catch { result = { ok: false }; }
+        // Only our own deadline is a reportable abort. Recheck ownership even
+        // for failures so a late error cannot appear on a different turn.
+        if (controller.signal.aborted && controller.signal.reason !== DEADLINE) return NONE;
         await validateWorkspace(owner);
         const retained = await currentRoute(route);
         const after = capture(owner, cursor);
-        if (!retained || controller.signal.aborted || settings.grant() !== consent || after?.branch !== scope.branch || after.request !== scope.request
-          || !result?.ok || result.stopReason !== 'stop') return NONE;
-        return { ok: true, suggestion: normalizePromptSuggestion(result.text) };
+        if (!retained || settings.grant() !== consent || after?.branch !== scope.branch || after.request !== scope.request) return NONE;
+        if (controller.signal.reason === DEADLINE) return { ...NONE, reason: 'timeout' };
+        return controller.signal.aborted ? NONE : predictionResult(result);
       } catch { return NONE; }
       finally { clearTimeout(cancel); clearInterval(watch); slot.done = true; --active; }
     });

@@ -18,6 +18,7 @@ const REASONS={
   rate_limited:'当前模型触发限流',quota_exhausted:'当前模型额度已耗尽',
   provider_unavailable:'模型服务暂时不可用',retryable_provider_error:'模型服务端暂时出错',
   model_unavailable:'当前模型不可用',auth_error:'当前模型认证失败，自动备用未执行',
+  content_blocked:'供应商因内容策略拦截了请求，自动备用未执行',
   request_incompatible:'请求与模型不兼容，自动备用未执行',context_overflow:'上下文超出上限，自动备用未执行',
   transport_interrupted:'模型连接中断，未自动重发。请先核对执行结果',
   user_cancelled:'请求已取消',unknown:'模型请求失败，无法确认可安全重试',
@@ -32,6 +33,7 @@ const CONNECTION_DETAILS = new Map([
   ['Provider finish_reason: network_error', 'provider_network_error'],
 ]);
 const SAFE_CONNECTION_DETAILS = new Set(CONNECTION_DETAILS.values());
+const CONTENT_BLOCK_CODES = new Set(['content_blocked','content-blocked','content_policy_violation','content_filter']);
 /* Pi RPC loses SDK status objects. Only parse known HTTP display prefixes from
  * pi-ai error-body.formatProviderError / SDK APIError.makeMessage. Do not scan
  * arbitrary text for status numbers. Structured body codes are read privately. */
@@ -40,13 +42,15 @@ export function classifyGenerationError({message='',source='unknown',stopReason}
   const raw=trusted && typeof message==='string'?message.slice(0,8192).trim():'';
   const match=/^(?:([45]\d\d)(?=[:\s])|(?:OpenAI API error|Anthropic API error|Google API error|Mistral API error|Bedrock API error) \(([45]\d\d)\):)/.exec(raw);
   const statusCode=match?Number(match[1]||match[2]):null;
-  let code=null, bodyMessage='';
+  let code=null, bodyMessage='', contentBlocked=false;
   try {const obj=JSON.parse(raw.slice(match?.[0].length||0).replace(/^:\s*/,''));
     const e=obj?.error||obj; code=e?.code||e?.type; bodyMessage=typeof e?.message==='string'?e.message:'';
+    contentBlocked=CONTENT_BLOCK_CODES.has(e?.code) || CONTENT_BLOCK_CODES.has(e?.type);
   } catch { /* Unstructured formats remain conservative. */ }
   let cls='unknown';
   if(stopReason==='aborted' || raw==='Retry cancelled') cls='user_cancelled';
   else if(statusCode===401 || statusCode===403) cls='auth_error';
+  else if(statusCode===400 && contentBlocked) cls='content_blocked';
   else if(code==='context_length_exceeded' || code==='model_context_window_exceeded'
     || /^(?:Your input exceeds the context window|prompt (?:is )?too long|context_length_exceeded)/i.test(bodyMessage||raw)) cls='context_overflow';
   else if(statusCode===400 || statusCode===413 || statusCode===422) cls='request_incompatible';
