@@ -400,6 +400,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
         const approvalOwner = { ...r.owner }, approvalConversation = selected;
         const choice = approvalChoice(a);
         const row = node('div', 'runtime-approval'); row.append(node('p', '', choice?.title || a.title));
+        const actions = node('div', 'rtc-approval-actions');
         appendChoiceDetails(row, choice);
         if (a.message) row.append(node('p', '', a.message));
         row._runtimeApproval = a;
@@ -415,21 +416,21 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
           row.querySelectorAll('button,textarea').forEach(control => { control.disabled = true; });
           return respondToRuntimeApproval(approvalOwner, a, () => action({ action: 'command', owner: approvalOwner, command: approvalResponseCommand(a, response) }));
         };
-        if (a.method === 'confirm') { const yes=button(uiText('允许一次', 'Allow once'), () => respond({ confirmed: true })); yes.classList.add('primary'); row.append(yes, button(uiText('拒绝', 'Reject'), () => respond({ confirmed: false }))); }
+        if (a.method === 'confirm') { const yes=button(uiText('允许一次', 'Allow once'), () => respond({ confirmed: true })); yes.classList.add('primary'); actions.append(yes, button(uiText('拒绝', 'Reject'), () => respond({ confirmed: false }))); }
         else if (a.method === 'select') for (const [index, value] of a.options.entries()) {
           const label = choice?.labels[index] || a.optionLabels?.[index] || value;
           const b = button(label, () => respond({ value }));
-          if (choice?.initial && index === 1) b.classList.add('primary');
-          row.append(b);
+          if (choice && index === choice.primaryIndex) b.classList.add('primary');
+          actions.append(b);
         }
         else {
           const value = node('textarea'); value.setAttribute('aria-label', a.title || uiText('审批输入', 'Approval input'));
           const priorDraft = approvalDrafts.get(a);
           if (priorDraft && same(priorDraft.owner, approvalOwner) && same(approvalOwner, priorDraft.owner)) value.value = priorDraft.value;
           value.addEventListener('input', () => approvalDrafts.set(a, { owner: approvalOwner, value: value.value }));
-          const submit=button(uiText('提交', 'Submit'), () => respond({ value: value.value })); submit.classList.add('primary'); row.append(value, submit);
+          const submit=button(uiText('提交', 'Submit'), () => respond({ value: value.value })); submit.classList.add('primary'); row.append(value); actions.append(submit);
         }
-        const cancel=button(uiText('取消', 'Cancel'), () => respond({ cancelled: true })); cancel.classList.add('ghost'); row.append(cancel);
+        const cancel=button(uiText('取消', 'Cancel'), () => respond({ cancelled: true })); cancel.classList.add('ghost'); actions.append(cancel); row.append(actions);
         row.querySelectorAll('button,textarea').forEach(control => { control.disabled = a.submitting === true; }); approvals.append(row);
       }
     }

@@ -428,6 +428,8 @@ export function renderRuntimeApproval(row, { approval, respond } = {}) {
   status.setAttribute('role', 'status');
   status.setAttribute('aria-live', 'polite');
   row.appendChild(status);
+  const actions = document.createElement('div');
+  actions.className = 'rtc-approval-actions';
 
   const setBusy = (on, text = '') => {
     submitting = on;
@@ -501,7 +503,7 @@ export function renderRuntimeApproval(row, { approval, respond } = {}) {
     b.textContent = label;
     b.onclick = () => void send(response);
     buttons.push(b);
-    row.appendChild(b);
+    actions.appendChild(b);
     return b;
   };
 
@@ -513,7 +515,7 @@ export function renderRuntimeApproval(row, { approval, respond } = {}) {
     button(uiText('拒绝', 'Reject'), 'btn', { confirmed: false });
   } else if (method === 'select') {
     for (const [index,value] of (approval.options || []).entries()) {
-      button(choice?.labels[index] || String(value), choice?.initial && index === 1 ? 'btn primary' : 'btn', { value: String(value) });
+      button(choice?.labels[index] || String(value), choice && index === choice.primaryIndex ? 'btn primary' : 'btn', { value: String(value) });
     }
   } else {
     const value = document.createElement('textarea');
@@ -522,6 +524,7 @@ export function renderRuntimeApproval(row, { approval, respond } = {}) {
     textareaButton(value);
     button(uiText('提交', 'Submit'), 'btn primary', () => ({ value: value.value }));
   }
+  row.appendChild(actions);
   const cancel = button(uiText('取消', 'Cancel'), 'btn ghost', { cancelled: true });
   return { send, cancel, buttons };
 }
@@ -795,11 +798,11 @@ function present(entry) {
 
     if (kind === 'select') {
       const list = document.createElement('div');
-      list.className = 'modal-list';
+      list.className = choice ? 'rtc-approval-actions' : 'modal-list';
       for (const [index, opt] of request.options.entries()) {
         const item = document.createElement('button');
         item.type = 'button';
-        item.className = 'modal-item';
+        item.className = choice ? (index === choice.primaryIndex ? 'btn primary' : 'btn') : 'modal-item';
         item.textContent = choice?.labels[index] || opt;
         const value = request.optionValues[index];
         item.onclick = () => void decide('value', value, item);

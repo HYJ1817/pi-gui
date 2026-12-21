@@ -63,7 +63,7 @@ function check(name, fn) { fn(); count++; console.log('  ok  ' + name); }
     const hooks = new Map(), dialogs = [], leases = [];
     let revision = 1, answer = 'always', source = 'builtin', id = 0;
     const guard = installToolGuard({ on: (name, fn) => hooks.set(name, fn),
-      getAllTools: () => ['read', 'bash', 'write'].map(name => ({ name, sourceInfo: { source } })) },
+      getAllTools: () => ['read', 'bash', 'write', 'edit'].map(name => ({ name, sourceInfo: { source } })) },
       { post: async (action, body) => {
         if (action === 'begin') leases.push(body);
         return { approvalRequired: true, approvalRevision: revision };
@@ -99,6 +99,33 @@ function check(name, fn) { fn(); count++; console.log('  ok  ' + name); }
       assert.equal((await call(input)).block, true);
       answer = 'always';
       assert.equal(await call(input), undefined);
+      const writeInput = { path: 'demo.js', content: 'console.log("hello")' };
+      const beforeWriteDialogs = dialogs.length;
+      assert.equal(await call(writeInput, 'write'), undefined);
+      assert.doesNotMatch(dialogs[beforeWriteDialogs].title, /hello/);
+      assert.match(dialogs.at(-1).title, /hello/);
+      assert.ok(dialogs.at(-1).title.length <= 190);
+      assert.doesNotMatch(JSON.stringify(dialogs.slice(beforeWriteDialogs)), /PRIVATE-VALUE/);
+      const afterWriteDialogs = dialogs.length;
+      assert.equal(await call(writeInput, 'write'), undefined);
+      assert.equal(dialogs.length, afterWriteDialogs, 'same exact write is allowed for this session');
+      const edit = { path:'demo.js', edits:[{oldText:'hello',newText:'world'}] };
+      assert.equal(await call(edit, 'edit'), undefined);
+      assert.match(dialogs.at(-1).title, /hello.*world/);
+      const beforeRepeat = dialogs.length;
+      assert.equal(await call(edit, 'edit'), undefined);
+      assert.equal(dialogs.length, beforeRepeat);
+      answer = 'deny';
+      assert.ok((await call({ ...writeInput, content: 'changed' }, 'write')).block);
+      assert.ok((await call({ ...edit, edits:[{oldText:'hello',newText:'else'}] }, 'edit')).block);
+      assert.ok((await call({ ...writeInput, content:'password=PRIVATE-VALUE' }, 'write')).block);
+      assert.doesNotMatch(dialogs.at(-1).title, /PRIVATE-VALUE/);
+      assert.ok(!dialogs.at(-1).options.some(item => item.startsWith('本会话')));
+      assert.ok((await call({ ...writeInput, content:'输出示例'.repeat(200) }, 'write')).block);
+      assert.match(dialogs.at(-1).message, /输出示例.*截断/);
+      const prefix = 'write · {"path":"demo.js","content":"';
+      assert.ok((await call({ ...writeInput, content:'字'.repeat(549-prefix.length)+'😀尾' }, 'write')).block);
+      assert.doesNotMatch(dialogs.at(-1).message, /[\ud800-\udbff]…/);
       hooks.get('session_start')({}, ctx);
       answer = 'deny';
       assert.equal((await call(input)).block, true);
@@ -107,7 +134,7 @@ function check(name, fn) { fn(); count++; console.log('  ok  ' + name); }
       await call({ command: 'curl -H "authorization: Bearer PRIVATE-VALUE"' }, 'bash');
       await call({ path: 'demo.js', content: 'PRIVATE-VALUE', token: 'PRIVATE-VALUE' }, 'write');
       assert.doesNotMatch(JSON.stringify(dialogs), /PRIVATE-VALUE/);
-      assert.equal(leases.length, 3);
+      assert.equal(leases.length, 7);
     } finally { guard.dispose(); }
   }
   const { S } = await import('../public/state.js');

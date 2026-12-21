@@ -260,15 +260,19 @@
 
 .rtc-approval,
 .runtime-approval {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
   gap: var(--ui-space-2);
-  margin: var(--ui-space-2) 0;
+  margin: 0;
   padding: var(--ui-space-3);
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-space-3);
   background: var(--ui-panel-surface);
+}
+
+.rtc-approval + .rtc-approval, .runtime-approval + .runtime-approval {
+  margin-block-start: var(--ui-space-2);
 }
 
 .rtc-approval > p,
@@ -287,6 +291,30 @@
   font-weight: var(--ui-weight-strong);
 }
 
+.rtc-approval-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ui-space-2);
+  min-width: 0;
+  padding-top: var(--ui-space-1);
+}
+
+.rtc-approval-actions .btn {
+  min-height: var(--ui-control-height);
+  height: auto;
+  white-space: normal;
+  text-align: center;
+}
+
+.rtc-approval-actions .btn.primary {
+  min-width: 96px;
+}
+
+.rtc-approval-actions .btn.ghost {
+  margin-inline-start: auto;
+}
+
 .modal-card[data-surface="approval"] > .approval-arguments,
 .rtc-approval > .approval-arguments,
 .runtime-approval > .approval-arguments {
@@ -296,6 +324,7 @@
   user-select: text;
 }
 
+.rtc-approval > .rtc-approval-deadline,
 .rtc-approval > .rtc-approval-note,
 .runtime-approval > .rtc-approval-note {
   margin: 0;
@@ -376,6 +405,14 @@
 
   .modal-card[data-surface="approval"] .modal-actions .btn {
     flex: 1 1 auto;
+  }
+
+  .rtc-approval-actions .btn {
+    flex: 1 1 auto;
+  }
+
+  .rtc-approval-actions .btn.ghost {
+    margin-inline-start: 0;
   }
 }
 

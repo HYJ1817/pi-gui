@@ -4437,6 +4437,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         const approvalOwner = { ...r.owner }, approvalId = id;
         const choice = approvalChoice(a);
         const row = el('div', 'rtc-approval'); row.append(el('p', '', choice?.title || a.title));
+        const actions = el('div', 'rtc-approval-actions');
         appendChoiceDetails(row, choice);
         if (a.message) row.append(el('p', '', a.message));
         if (Number.isSafeInteger(a.approvalDeadline)) {
@@ -4470,13 +4471,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           '一次性决定；取消会拒绝本次请求。',
           'One-time decision. Cancel rejects this request.',
         )));
-        if (a.method === 'confirm') { const yes = el('button', 'btn primary', uiText('允许一次', 'Allow once')); const no = el('button', 'btn', uiText('拒绝', 'Reject')); yes.type = no.type = 'button'; yes.onclick = () => respond({ confirmed: true }); no.onclick = () => respond({ confirmed: false }); row.append(yes, no); }
+        if (a.method === 'confirm') { const yes = el('button', 'btn primary', uiText('允许一次', 'Allow once')); const no = el('button', 'btn', uiText('拒绝', 'Reject')); yes.type = no.type = 'button'; yes.onclick = () => respond({ confirmed: true }); no.onclick = () => respond({ confirmed: false }); actions.append(yes, no); }
         else if (a.method === 'select') for (const [index, value] of a.options.entries()) {
           const label = choice?.labels[index] || a.optionLabels?.[index] || value;
           const b = el('button', 'btn', label);
           b.type = 'button'; b.onclick = () => respond({ value });
-          if (choice?.initial && index === 1) b.classList.add('primary');
-          row.append(b);
+          if (choice && index === choice.primaryIndex) b.classList.add('primary');
+          actions.append(b);
         }
         else {
           const value = el('textarea');
@@ -4485,9 +4486,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           if (priorDraft && same(priorDraft.owner, approvalOwner) && same(approvalOwner, priorDraft.owner)) value.value = priorDraft.value;
           value.addEventListener('input', () => approvalDrafts.set(a, { owner: approvalOwner, value: value.value }));
           const submit = el('button', 'btn primary', uiText('提交', 'Submit'));
-          submit.type = 'button'; submit.onclick = () => respond({ value: value.value }); row.append(value, submit);
+          submit.type = 'button'; submit.onclick = () => respond({ value: value.value }); row.append(value); actions.append(submit);
         }
-        const cancel = el('button', 'btn ghost', uiText('取消', 'Cancel')); cancel.type = 'button'; cancel.onclick = () => respond({ cancelled: true }); row.append(cancel);
+        const cancel = el('button', 'btn ghost', uiText('取消', 'Cancel')); cancel.type = 'button'; cancel.onclick = () => respond({ cancelled: true }); actions.append(cancel); row.append(actions);
         row.querySelectorAll('button,textarea').forEach(control => { control.disabled = a.submitting === true; });
         approvals.append(row);
       }

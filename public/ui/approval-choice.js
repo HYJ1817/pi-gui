@@ -11,8 +11,9 @@ export function approvalChoice(request) {
   if (!values || values[0] !== reject) return null;
   const initial = values.length === 3 && values[1] === inspect && values[2] === once;
   const scoped = values.length === 3 && values[1] === once && values[2] === remember;
-  if (!initial && !scoped && !(values.length === 2 && values[1] === once)) return null;
-  const match = /^(read|ls|find|grep|write|edit|bash) · (.+)$/.exec(request.title);
+  const oneShotOnly = values.length === 2 && values[1] === once;
+  if (!initial && !scoped && !oneShotOnly) return null;
+  const match = /^(read|ls|find|grep|write|edit|bash) · (.+)$/s.exec(request.title);
   if (!match) return null;
   const [, tool, text] = match;
   const names = { read: ['读取文件','Read file'], ls: ['列出目录','List directory'],
@@ -37,7 +38,7 @@ export function approvalChoice(request) {
     detail = text.replace(/ · 部分参数已隐藏 \/ Some fields hidden$/, uiText(' · 部分参数已隐藏',' · Some fields hidden'));
   }
   return {
-    title, detail, initial,
+    title, detail, initial, primaryIndex: values.indexOf(once),
     note: scoped ? uiText('始终允许仅对本会话中参数相同的调用生效。', 'Always allow applies only to identical arguments in this session.') : '',
     labels: values.map(value => value === reject ? uiText('拒绝','Reject') : value === inspect ? uiText('查看参数','View arguments')
       : value === once ? uiText('允许一次','Allow once') : uiText('本会话始终允许','Always allow this session')),

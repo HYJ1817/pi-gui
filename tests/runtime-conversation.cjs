@@ -1598,6 +1598,11 @@ const { JSDOM } = require('jsdom');
       emit({ ...selectRequest('details', [reject, once, remember]), title: 'read · {"path":"src/demo.js","limit":12}' });
       assert.match(host.querySelector('.approval-arguments').textContent, /src\/demo.js/);
       assert.doesNotMatch(host.querySelector('.rtc-approvals').textContent, /Always allow|一次性决定/);
+      assert.ok(host.querySelector('.rtc-approval-actions'), '审批动作应集中在独立操作区');
+      assert.equal([...host.querySelectorAll('.rtc-approval button')].find(b => b.textContent === '允许一次')?.classList.contains('primary'), true,
+        '本会话授权路径仍以允许一次作为当前区域主动作');
+      assert.equal([...host.querySelectorAll('.rtc-approval button')].find(b => b.textContent === '本会话始终允许')?.classList.contains('primary'), false,
+        '扩大授权范围的动作不能抢主按钮层级');
       choose('本会话始终允许');
       await tick();
       assert.deepEqual(commands.map(c => [c.id, c.value]), [['summary', inspect], ['details', remember]]);

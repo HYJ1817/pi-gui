@@ -68,20 +68,49 @@ function approvalSummary(name, input, cwd, source) {
   return `${action[name]} · ${scope}` + (size === null ? '' : ` · ${size} 字节 / bytes`);
 }
 
-// Project only known scalar fields after the user requests details. Neither
-// arbitrary extension payloads nor file bodies belong in Pi's UI event stream.
+// Only project recognized fields on explicit inspection. Filter the whole
+// body before clipping, including the old half of each replacement.
+const sensitive = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]|token|passw|secret|credential|authorization|cookie|api[_ -]?key|bearer|private[ _-]?(?:key|value)|[a-z]+:\/\/|[a-z0-9_-]{32}|(?:sk-|gh[pousr]_)[a-z0-9_-]{10}|(?:^|[\\/])(?:\.env\b|\.ssh\b|id_rsa\b|auth\.json\b)|\.(?:pem|pfx|key)\b/i;
+function fileChangeDetails(name, input) {
+  const { path: target } = input;
+  const exact = (obj, keys) => obj && typeof obj === 'object' && !Array.isArray(obj)
+    && Object.keys(obj).length === keys.length && keys.every(k => Object.hasOwn(obj, k));
+  const pair = change => exact(change, ['oldText','newText'])
+    && typeof change.oldText === 'string' && typeof change.newText === 'string';
+  let change;
+  if (name === 'write' && exact(input, ['path','content']) && typeof input.content === 'string') {
+    change = { content: input.content };
+  } else if (name === 'edit') {
+    if (exact(input, ['path','edits']) && Array.isArray(input.edits) && input.edits.length
+      && input.edits.length <= 16 && input.edits.every(pair)) change = { edits: input.edits };
+    else if (exact(input, ['path','oldText','newText']) && pair({oldText:input.oldText,newText:input.newText})) {
+      change = { oldText: input.oldText, newText: input.newText };
+    }
+  }
+  const safePath = typeof target === 'string' && target.trim() && target.length <= 420
+    && !/[\r\n\t]/.test(target) && !sensitive.test(target);
+  const values = change?.edits ? change.edits.flatMap(e => [e.oldText, e.newText]) : Object.values(change || {});
+  if (!safePath || !change || values.some(value => sensitive.test(value))) {
+    const shown = safePath ? { path: target } : {};
+    if (name === 'write' && typeof input.content === 'string') shown.contentBytes = Buffer.byteLength(input.content);
+    return { text: name + ' · ' + JSON.stringify(shown) + ' · 部分参数已隐藏 / Some fields hidden', complete:false };
+  }
+  return { text: name + ' · ' + JSON.stringify({path:target, ...change}), complete:true };
+}
+
 function approvalDetails(name, input) {
+  if (name === 'write' || name === 'edit') return fileChangeDetails(name, input);
   const fields = {
     read: ['path','offset','limit'], ls: ['path','limit'], find: ['path','pattern','limit'],
     grep: ['path','pattern','glob','ignoreCase','literal','context','limit'],
-    write: ['path'], edit: ['path'], bash: ['command','timeout'],
+    bash: ['command','timeout'],
   };
   const shown = {};
   let complete = true;
   for (const [key,value] of Object.entries(input)) {
     if (!fields[name].includes(key)) { complete = false; continue; }
     if (typeof value === 'string') {
-      if (value.length > 420 || /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]|token|passw|secret|credential|authorization|cookie|api[_-]?key|bearer|[a-z]+:\/\/|[a-z0-9_-]{32}/i.test(value)
+      if (value.length > 420 || /[\r\n\t]/.test(value) || sensitive.test(value)
         || key === 'command' && !/^(?:git (?:status|diff|log|show|branch)|pwd|ls|dir)(?: [\w./-]+)*$/.test(value)) {
         complete = false; continue;
       }
@@ -220,7 +249,8 @@ export function installToolGuard(pi, connection) {
               `${name} · ${summary}\n不会展示原始参数。是否仅允许本次调用？ / Raw arguments hidden. Allow this call once?`, {signal,timeout:120000}) === true;
           } else {
             const details = approvalDetails(name, event.input);
-            if (readOnly && details.complete && details.text.length <= 190 && Number.isSafeInteger(proof.revision)) {
+            const grantable = ['read','ls','find','grep','write','edit'].includes(name);
+            if (grantable && details.complete && details.text.length <= 190 && Number.isSafeInteger(proof.revision)) {
               grant = createHash('sha256').update(JSON.stringify([sourceIdentity,input,proof.revision])).digest('hex');
             }
             approvalApproved = !!grant && s.grants.has(grant);
@@ -236,7 +266,7 @@ export function installToolGuard(pi, connection) {
                   rememberGrant = !!grant && choice === remember;
                   approvalApproved = choice === once || rememberGrant;
                 } else {
-                  const message = details.text.length <= 550 ? details.text : details.text.slice(0,550) + '…（已截断 / truncated）';
+                  const message = details.text.length <= 550 ? details.text : details.text.slice(0,550).replace(/[\ud800-\udbff]$/, '') + '…（已截断 / truncated）';
                   approvalApproved = await ctx.ui.confirm('仅允许本次？ / Allow once?',message,options) === true;
                 }
               }
