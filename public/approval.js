@@ -20,6 +20,7 @@
 
 import { S } from './state.js';
 import { uiText } from './ui-language.js';
+import { approvalChoice, appendChoiceDetails } from './ui/approval-choice.js';
 import { closeModal, confirmModal, confirmSurfaceMeta, dismissConfirm, modalSurfaceMeta, openModal } from './ui/modal.js';
 import { feedbackContext, toast } from './ui/toast.js';
 import { sendCommand } from './api.js';
@@ -324,7 +325,8 @@ if (typeof document !== 'undefined') document.addEventListener('pi-gui:workspace
 
 /** 卡片上的「来源 / 一次性 / 超时」事实行。全部来自协议真实字段或模型常量。 */
 function contextNote(request, deadline = request.approvalDeadline) {
-  const bits = ['此请求来自经典会话，与 Runtime / Planner 视图分别归属', '一次性决定（协议没有「总是允许」）', '取消会拒绝本次请求'];
+  const bits = ['此请求来自经典会话，与 Runtime / Planner 视图分别归属',
+    request.kind === 'select' ? '请核对选项的适用范围' : '一次性决定（协议没有「总是允许」）', '取消会拒绝本次请求'];
   const remaining = deadline == null ? request.timeout : Math.max(0, deadline - Date.now());
   if (remaining != null) {
     const seconds = Math.ceil(remaining / 1000);
@@ -407,15 +409,18 @@ export function renderRuntimeApproval(row, { approval, respond } = {}) {
     : uiText('Pi Extension 请求', 'Pi Extension request'));
 
   const title = document.createElement('p');
-  title.textContent = approval.title || uiText('Pi Extension 请求', 'Pi Extension request');
+  const choice = approvalChoice(approval);
+  title.textContent = choice?.title || approval.title || uiText('Pi Extension 请求', 'Pi Extension request');
   row.appendChild(title);
+  appendChoiceDetails(row, choice);
   const note = document.createElement('p');
   note.className = 'rtc-approval-note';
-  note.textContent = uiText(
+  note.textContent = choice ? choice.note : method === 'select' ? uiText('请核对选项的适用范围。取消会拒绝本次请求。',
+    'Check the scope of your choice. Cancel rejects this request.') : uiText(
     '一次性决定；取消会拒绝本次请求。',
     'One-time decision. Cancel rejects this request.',
   );
-  row.appendChild(note);
+  if (note.textContent) row.appendChild(note);
 
   const status = document.createElement('div');
   status.className = 'ui4-confirm-status';
@@ -507,7 +512,9 @@ export function renderRuntimeApproval(row, { approval, respond } = {}) {
     button(uiText('允许一次', 'Allow once'), 'btn primary', { confirmed: true });
     button(uiText('拒绝', 'Reject'), 'btn', { confirmed: false });
   } else if (method === 'select') {
-    for (const value of approval.options || []) button(String(value), 'btn', { value: String(value) });
+    for (const [index,value] of (approval.options || []).entries()) {
+      button(choice?.labels[index] || String(value), choice?.initial && index === 1 ? 'btn primary' : 'btn', { value: String(value) });
+    }
   } else {
     const value = document.createElement('textarea');
     value.setAttribute('aria-label', approval.title || uiText('审批输入', 'Approval input'));
@@ -692,8 +699,10 @@ function present(entry) {
   openModal((card, close) => {
     const h = document.createElement('h3');
     h.id = 'ui4ApprovalTitle';
-    h.textContent = model.title;
+    const choice = approvalChoice(request);
+    h.textContent = choice?.title || model.title;
     card.appendChild(h);
+    appendChoiceDetails(card, choice);
 
     const src = document.createElement('div');
     src.className = 'ui4-confirm-source';
@@ -717,7 +726,7 @@ function present(entry) {
     const note = document.createElement('div');
     note.className = 'ui4-confirm-context';
     note.id = 'ui4ApprovalContext';
-    note.textContent = model.context;
+    note.textContent = choice?.note ? choice.note + ' ' + model.context : model.context;
     card.appendChild(note);
 
     const status = document.createElement('div');
@@ -791,7 +800,7 @@ function present(entry) {
         const item = document.createElement('button');
         item.type = 'button';
         item.className = 'modal-item';
-        item.textContent = opt;
+        item.textContent = choice?.labels[index] || opt;
         const value = request.optionValues[index];
         item.onclick = () => void decide('value', value, item);
         buttons.push(item);

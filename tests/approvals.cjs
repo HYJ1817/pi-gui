@@ -58,6 +58,58 @@ function check(name, fn) { fn(); count++; console.log('  ok  ' + name); }
       });
     } finally { guard.dispose(); }
   }
+  {
+    const { installToolGuard } = await import('../extensions/pi-gui-tool-guard/index.js');
+    const hooks = new Map(), dialogs = [], leases = [];
+    let revision = 1, answer = 'always', source = 'builtin', id = 0;
+    const guard = installToolGuard({ on: (name, fn) => hooks.set(name, fn),
+      getAllTools: () => ['read', 'bash', 'write'].map(name => ({ name, sourceInfo: { source } })) },
+      { post: async (action, body) => {
+        if (action === 'begin') leases.push(body);
+        return { approvalRequired: true, approvalRevision: revision };
+      } });
+    const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 'fixture' },
+      ui: { select: async (title, options) => {
+        dialogs.push({ title, options });
+        return options.find(value => value.startsWith('查看参数'))
+          || options.find(value => value.startsWith(answer === 'always' ? '本会话始终允许' : '拒绝'));
+      }, confirm: async (title, message) => { dialogs.push({ title, message }); return false; } } };
+    async function call(input, toolName = 'read') {
+      const toolCallId = String(++id);
+      const decision = await hooks.get('tool_call')({ toolName, toolCallId, input }, ctx);
+      await hooks.get('tool_execution_end')({ toolCallId });
+      return decision;
+    }
+    try {
+      const input = { path: 'src/demo.js', limit: 12 };
+      assert.equal(await call(input), undefined);
+      assert.equal(dialogs.length, 2);
+      assert.doesNotMatch(dialogs[0].title, /demo.js/);
+      assert.match(dialogs[1].title, /src\/demo.js.*12/);
+      answer = 'deny';
+      assert.equal(await call(input), undefined);
+      assert.equal(dialogs.length, 2);
+      assert.equal(leases[1].approvalRevision, 1);
+      assert.doesNotMatch(JSON.stringify(leases), /demo.js/);
+      assert.equal((await call({ ...input, limit: 13 })).block, true);
+      source = 'extension';
+      assert.equal((await call(input)).block, true);
+      source = 'builtin';
+      revision++;
+      assert.equal((await call(input)).block, true);
+      answer = 'always';
+      assert.equal(await call(input), undefined);
+      hooks.get('session_start')({}, ctx);
+      answer = 'deny';
+      assert.equal((await call(input)).block, true);
+      await call({ command: 'git status --short' }, 'bash');
+      assert.match(JSON.stringify(dialogs.at(-1)), /git status --short/);
+      await call({ command: 'curl -H "authorization: Bearer PRIVATE-VALUE"' }, 'bash');
+      await call({ path: 'demo.js', content: 'PRIVATE-VALUE', token: 'PRIVATE-VALUE' }, 'write');
+      assert.doesNotMatch(JSON.stringify(dialogs), /PRIVATE-VALUE/);
+      assert.equal(leases.length, 3);
+    } finally { guard.dispose(); }
+  }
   const { S } = await import('../public/state.js');
   const { confirmModal, dismissConfirm } = await import('../public/ui/modal.js');
 

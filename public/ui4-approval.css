@@ -266,35 +266,49 @@
   gap: var(--ui-space-2);
   margin: var(--ui-space-2) 0;
   padding: var(--ui-space-3);
-  border: 1px solid var(--ui-warning-border);
-  border-radius: var(--ui-radius-card);
-  background: var(--ui-warning-surface);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-space-3);
+  background: var(--ui-panel-surface);
 }
 
 .rtc-approval > p,
 .runtime-approval > p {
   flex: 1 1 100%;
-  margin: 0 0 var(--ui-space-1);
-  font-size: 12.5px;
+  margin: 0;
+  font-size: var(--ui-font-body);
   line-height: 1.6;
   color: var(--ui-text-primary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
+.rtc-approval > p:first-child,
+.runtime-approval > p:first-child {
+  font-weight: var(--ui-weight-strong);
+}
+
+.modal-card[data-surface="approval"] > .approval-arguments,
+.rtc-approval > .approval-arguments,
+.runtime-approval > .approval-arguments {
+  font-family: var(--ui-font-mono);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
 .rtc-approval > .rtc-approval-note,
 .runtime-approval > .rtc-approval-note {
   margin: 0;
-  font-size: 11.5px;
+  font-size: var(--ui-font-caption);
   line-height: 1.5;
   color: var(--ui-text-secondary);
 }
 
 .rtc-approval .btn,
 .runtime-approval .btn {
-  height: auto;
-  min-height: 32px;
-  white-space: nowrap;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .rtc-approval textarea,

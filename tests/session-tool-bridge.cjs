@@ -23,6 +23,10 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
       assert.deepEqual(settings.get(),{ok:true,enabled:false});
       assert.deepEqual(settings.set(true),{ok:true,enabled:true});
       assert.equal(settings.requireApproval(),true);
+      const revision = settings.revision();
+      assert.equal(settings.set(false).ok,true);
+      assert.equal(settings.set(true).ok,true);
+      assert.notEqual(settings.revision(),revision);
       fs.writeFileSync(path.join(settingsDir,'tool-approval-settings.json'),'{}');
       assert.deepEqual(settings.get(),{ok:false,code:'approval_settings_unavailable'});
       assert.throws(()=>settings.requireApproval(),error=>error.code==='approval_settings_unavailable');
@@ -312,6 +316,18 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
       await x.hooks.get('tool_execution_end')({toolCallId:'approval-yes'});
     } finally { x.installed.dispose(); }
   }));
+  await check('a settings change invalidates a session grant between hello and lease admission',async()=>{
+    let revision=1;
+    await fixture({requireToolApproval:()=>true,approvalRevision:()=>revision},async(_guard,spec)=>{
+      const sessionId='native-fixture';
+      const hello=await send(spec,'hello',{sessionId});
+      assert.equal(hello.approvalRevision,1);
+      revision++;
+      const rejected=await send(spec,'begin',{sessionId,callId:'old',toolCallId:'old',readOnly:true,
+        approvalApproved:true,approvalRevision:hello.approvalRevision});
+      assert.equal(rejected.code,'tool_approval_required');
+    });
+  });
   await check('next tool call uses the live approval setting, even in the same native session',async()=>{
     let enabled=true, confirms=0;
     await fixture({requireToolApproval:()=>enabled},async(_guard,spec)=>{

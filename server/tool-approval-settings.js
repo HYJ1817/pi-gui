@@ -19,6 +19,7 @@ function decode(snapshot) {
 export function createToolApprovalSettings({ dataDir } = {}) {
   if (typeof dataDir !== 'string' || !dataDir) throw new Error('tool-approval-settings: dataDir required');
   const file = path.join(dataDir, FILE_NAME);
+  let revision = 0;
 
   function snapshot() {
     return readPersistenceFile(file, MAX_BYTES);
@@ -41,6 +42,7 @@ export function createToolApprovalSettings({ dataDir } = {}) {
       const previous = snapshot();
       const bytes = Buffer.from(JSON.stringify({ version: 1, enabled }), 'utf8');
       replacePersistenceFile(file, bytes, { previous, maxBytes: MAX_BYTES });
+      revision++;
       return { ok: true, enabled };
     } catch {
       return { ok: false, code: 'approval_settings_unavailable' };
@@ -67,5 +69,5 @@ export function createToolApprovalSettings({ dataDir } = {}) {
     });
   }
 
-  return { get, requireApproval, set, handle };
+  return { get, requireApproval, set, handle, revision: () => revision };
 }

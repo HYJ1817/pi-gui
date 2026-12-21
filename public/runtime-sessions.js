@@ -14,6 +14,7 @@ import { openModal, confirmModal } from './ui/modal.js';
 import { toast } from './ui/toast.js';
 import { onUiLanguageChange, uiText } from './ui-language.js';
 import { approvalResponseCommand } from './approval-model.js';
+import { approvalChoice, appendChoiceDetails } from './ui/approval-choice.js';
 
 const same = (a, b) => a && b && Object.keys(a).every(k => a[k] === b[k]);
 const approvalIdentity = (owner, approval) => JSON.stringify([
@@ -239,8 +240,9 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
     }
     async function action(payload, after, submission = null) {
       const transport = getRuntimeTransport();
-      if (!transport.online || transport.recovering || busy || !alive || (submission && !submission.current())) return;
-      if (!submission) busy = true;
+      const approval = payload.command?.type === 'extension_ui_response';
+      if (!transport.online || transport.recovering || (busy && !approval) || !alive || (submission && !submission.current())) return;
+      if (!submission && !approval) busy = true;
       draw();
       try { const result = await (['start', 'resume'].includes(payload.action) ? launchRuntimeSession(payload) : runtimeSessionAction(payload, submission ? { signal: AbortSignal.timeout(30000) } : undefined)); if (!alive) return result;
         if (!transportReady(transport.epoch)) return result;
@@ -252,7 +254,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
           after?.(result);
         }
         await refresh(); return staleApproval ? null : result;
-      } finally { if (!submission) busy = false; if (alive) draw(); }
+      } finally { if (!submission && !approval) busy = false; if (alive) draw(); }
     }
     async function launch(payload) {
       const token = ++intent;
@@ -396,11 +398,15 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
           approvals.append(priorRow); continue;
         }
         const approvalOwner = { ...r.owner }, approvalConversation = selected;
-        const row = node('div', 'runtime-approval'); row.append(node('p', '', a.title));
+        const choice = approvalChoice(a);
+        const row = node('div', 'runtime-approval'); row.append(node('p', '', choice?.title || a.title));
+        appendChoiceDetails(row, choice);
         if (a.message) row.append(node('p', '', a.message));
         row._runtimeApproval = a;
         row._runtimeOwner = approvalOwner;
-        row.append(node('p', 'rtc-approval-note', uiText(
+        if (!choice || choice.note) row.append(node('p', 'rtc-approval-note', choice ? choice.note : a.method === 'select' ? uiText(
+          '请核对选项的适用范围。取消会拒绝本次请求。', 'Check the scope of your choice. Cancel rejects this request.',
+        ) : uiText(
           '一次性决定；取消会拒绝本次请求。',
           'One-time decision. Cancel rejects this request.',
         )));
@@ -410,7 +416,12 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
           return respondToRuntimeApproval(approvalOwner, a, () => action({ action: 'command', owner: approvalOwner, command: approvalResponseCommand(a, response) }));
         };
         if (a.method === 'confirm') { const yes=button(uiText('允许一次', 'Allow once'), () => respond({ confirmed: true })); yes.classList.add('primary'); row.append(yes, button(uiText('拒绝', 'Reject'), () => respond({ confirmed: false }))); }
-        else if (a.method === 'select') for (const [index, value] of a.options.entries()) row.append(button(a.optionLabels?.[index] || value, () => respond({ value })));
+        else if (a.method === 'select') for (const [index, value] of a.options.entries()) {
+          const label = choice?.labels[index] || a.optionLabels?.[index] || value;
+          const b = button(label, () => respond({ value }));
+          if (choice?.initial && index === 1) b.classList.add('primary');
+          row.append(b);
+        }
         else {
           const value = node('textarea'); value.setAttribute('aria-label', a.title || uiText('审批输入', 'Approval input'));
           const priorDraft = approvalDrafts.get(a);

@@ -487,7 +487,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   guiPort = () => null, browser = null, processAdmission = () => true, readModelsConfig = () => null,
   sessionDir = null, extraArgs = [], supervisorFactory = createPiSupervisor, createChanges = null, mutationAdmission = null, toolScheduler = null, candidateAudit = null,
   captureProviderLaunch = null, usesPromptAgentProfile = null, readPromptCredentialGeneration = null, htmlArtifactStore = null, htmlPublication = null, previewHtml = null, prepareHtml = null, logEvent = null,
-  requireToolApproval = () => false } = {}) {
+  requireToolApproval = () => false, approvalRevision } = {}) {
   const profile = resolveExecutionProfile(context, executionProfile);
   const restricted = profile !== null;
   const childBrowser = restricted && typeof browser?.extensionPath === 'string' && path.isAbsolute(browser.extensionPath) ? browser : null;
@@ -566,6 +566,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     canRevalidate:(previous,witness) => guardAdvance(previous,witness) && guardCurrent(witness),onEvent:emit,audit:restricted ? null : candidateAudit,
     resolveCoordination:restrictedPolicy || nativeParentPolicy ? resolveToolCoordination : null,
     requireToolApproval:restricted ? () => false : requireToolApproval,
+    approvalRevision,
     getPendingEditAcceptance: () => pendingEditAcceptance?.promise,
     isStoppingEdit: witness => rpc.getState().stop?.pending && guardOwnerMatches(witness),
     ...(restrictedPolicy ? { toolPolicy: restrictedPolicy.toolPolicy, bindToolPolicy: restrictedPolicy.bindToolPolicy }

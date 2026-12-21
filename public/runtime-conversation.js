@@ -74,6 +74,7 @@ import { autoGrowTextarea, bindComposerPointerFocus, playSendFlight } from './co
 import { thinkingAvailability } from './thinking-availability.js';
 import { thinkingPreview } from './ui/work-presentation.js';
 import { approvalResponseCommand } from './approval-model.js';
+import { approvalChoice, appendChoiceDetails } from './ui/approval-choice.js';
 import { setThinkingFloatPaused, updateThinkingFloatText } from './thinking-float.js';
 import { normalizePlan } from './plan-model.js';
 import { boundText, MAX_BLOCK_TEXT, MAX_USER_TEXT, usageProjection } from './runtime-timeline.js';
@@ -2114,11 +2115,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const stopping = payload.command?.type === 'abort';
     if (stopping && view.pendingSteer && !view.dispatching) view.submitController?.abort();
     const transport = channel ? { online: true, recovering: false, epoch: null } : getRuntimeTransport();
-    if (channel || !alive || !transport.online || transport.recovering || (view.pending && !stopping) || (stopping && stoppingRun(store.get(target), view))) return null;
-    const pendingKey = stopping ? 'pendingStop' : 'pending';
+    // Each approval already owns its in-flight state in respondToRuntimeApproval.
+    // A new dialog can arrive before the previous HTTP response.
+    const approval = payload.command?.type === 'extension_ui_response';
+    if (channel || !alive || !transport.online || transport.recovering || (view.pending && !stopping && !approval) || (stopping && stoppingRun(store.get(target), view))) return null;
+    const pendingKey = approval ? null : stopping ? 'pendingStop' : 'pending';
     if (stopping) queue?.interrupt(target);
     const backendEpoch = store.backendEpoch();
-    view[pendingKey] = true; if (id === target) draw();
+    if (pendingKey) view[pendingKey] = true;
+    if (id === target) draw();
     try {
       const currentTransport = channel ? transport : getRuntimeTransport();
       if (!channel && (currentTransport.epoch !== transport.epoch || !currentTransport.online || currentTransport.recovering)) return null;
@@ -2134,7 +2139,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       view.notice = result.cancelled ? '' : runtimeActionNotice(result) || (result.ok === false ? `${result.error || '操作未完成'}${result.code ? ' (' + result.code + ')' : ''}` : '');
       return result;
     } finally {
-      view[pendingKey] = false;
+      if (pendingKey) view[pendingKey] = false;
       if (alive && id === target) draw();
     }
   }
@@ -4412,7 +4417,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           approvals.append(priorRow); continue;
         }
         const approvalOwner = { ...r.owner }, approvalId = id;
-        const row = el('div', 'rtc-approval'); row.append(el('p', '', a.title));
+        const choice = approvalChoice(a);
+        const row = el('div', 'rtc-approval'); row.append(el('p', '', choice?.title || a.title));
+        appendChoiceDetails(row, choice);
         if (a.message) row.append(el('p', '', a.message));
         if (Number.isSafeInteger(a.approvalDeadline)) {
           const deadline = el('p', 'rtc-approval-deadline');
@@ -4439,12 +4446,20 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           row.querySelectorAll('button,textarea').forEach(control => { control.disabled = true; });
           return respondToRuntimeApproval(approvalOwner, a, () => action(approvalId, { action: 'command', owner: approvalOwner, command: approvalResponseCommand(a, response) }));
         };
-        row.append(el('p', 'rtc-approval-note', uiText(
+        if (!choice || choice.note) row.append(el('p', 'rtc-approval-note', choice ? choice.note : a.method === 'select' ? uiText(
+          '请核对选项的适用范围。取消会拒绝本次请求。', 'Check the scope of your choice. Cancel rejects this request.',
+        ) : uiText(
           '一次性决定；取消会拒绝本次请求。',
           'One-time decision. Cancel rejects this request.',
         )));
         if (a.method === 'confirm') { const yes = el('button', 'btn primary', uiText('允许一次', 'Allow once')); const no = el('button', 'btn', uiText('拒绝', 'Reject')); yes.type = no.type = 'button'; yes.onclick = () => respond({ confirmed: true }); no.onclick = () => respond({ confirmed: false }); row.append(yes, no); }
-        else if (a.method === 'select') for (const [index, value] of a.options.entries()) { const label = a.optionLabels?.[index] || value; const b = el('button', 'btn', label); b.type = 'button'; b.onclick = () => respond({ value }); row.append(b); }
+        else if (a.method === 'select') for (const [index, value] of a.options.entries()) {
+          const label = choice?.labels[index] || a.optionLabels?.[index] || value;
+          const b = el('button', 'btn', label);
+          b.type = 'button'; b.onclick = () => respond({ value });
+          if (choice?.initial && index === 1) b.classList.add('primary');
+          row.append(b);
+        }
         else {
           const value = el('textarea');
           value.setAttribute('aria-label', a.title || uiText('审批输入', 'Approval input'));

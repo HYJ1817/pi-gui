@@ -33,7 +33,7 @@ const gitMarker = root => {
 export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = getCwd, readState, supported, toolPolicy: defaultToolPolicy = null, bindToolPolicy = null,
   capture = () => null, isCurrent = () => true, canRevalidate = () => false, isInitializing = () => false, onEvent = () => {}, audit = null,
   initializationMs = 30000, readTimeoutMs = 1000, retryDelayMs = 50, resolveCoordination = null, allowLegacyPolicy = () => false,
-  requireToolApproval = () => false, getPendingEditAcceptance = () => null, isStoppingEdit = null } = {}) {
+  requireToolApproval = () => false, approvalRevision = () => 0, getPendingEditAcceptance = () => null, isStoppingEdit = null } = {}) {
   let server = null, binding = null, disposed = false, preparing = null, preparingOptions = null, revision = 0;
   const bindings = new Set();
   const sourceKey = () => launch.identityKey?.() ?? launch.packageDir?.() ?? null;
@@ -212,11 +212,11 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
           if (changingNative && b.epoch === epoch) revoke(b);
           throw error;
         }
-        return json(res,200,{ok:true,approvalRequired:requireToolApproval() === true});
+        return json(res,200,{ok:true,approvalRequired:requireToolApproval() === true,approvalRevision:approvalRevision()});
       }
       if (body.sessionId !== b.native || !text(b.native)) fail('stale_runtime');
       if (req.url !== '/begin') fail('invalid_request');
-      if (!closed(body,['sessionId','callId','toolCallId','readOnly','approvalApproved',...(b.toolPolicy?['evidence','launchProof','registry']:[]),...(audit?['audit']:[])]) || !text(body.callId) || !text(body.toolCallId) || typeof body.readOnly !== 'boolean'
+      if (!closed(body,['sessionId','callId','toolCallId','readOnly','approvalApproved','approvalRevision',...(b.toolPolicy?['evidence','launchProof','registry']:[]),...(audit?['audit']:[])]) || !text(body.callId) || !text(body.toolCallId) || typeof body.readOnly !== 'boolean'
         || Object.hasOwn(body,'approvalApproved') && typeof body.approvalApproved !== 'boolean' || b.calls.has(body.callId)) fail('invalid_request');
       // The extension reports a registry observation, not its own authorization.
       // Only the policy and per-launch proof bound by backend prepare can classify
@@ -235,7 +235,11 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
       const refreshing = revalidation(b,witness);
       await current(b,b.native,witness,epoch,refreshing);
       check(b,witness,epoch,refreshing);
-      if (requireToolApproval() && body.approvalApproved !== true) fail('tool_approval_required');
+      const checkApproval = () => {
+        if (requireToolApproval() && body.approvalApproved !== true
+          || Object.hasOwn(body,'approvalRevision') && body.approvalRevision !== approvalRevision()) fail('tool_approval_required');
+      };
+      checkApproval();
       b.witness = witness;
       if (b.paused || b.calls.has(body.callId)) fail('tool_wait_cancelled');
       // A nested control call under codemode/another writer would still inherit
@@ -252,7 +256,7 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
         check(b,witness,epoch);
         await audit?.({phase:'begin',callId:body.callId,audit:body.audit});
         check(b,witness,epoch);
-        if (requireToolApproval() && body.approvalApproved !== true) fail('tool_approval_required');
+        checkApproval();
         if (b.paused || res.destroyed || b.calls.get(body.callId) !== call) fail('tool_wait_cancelled');
       } catch (error) {
         // Acquisition failure never owned a writer. Once granted, loss of an ACK

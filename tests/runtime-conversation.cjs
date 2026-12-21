@@ -1566,6 +1566,46 @@ const { JSDOM } = require('jsdom');
     } finally { current.dispose(); global.fetch = previous; }
   }
 
+  {
+    const target = 'two-step-approval', who = owner(target);
+    runtimeStore.seed({ backendInstance: who.backendInstance, items: [{ owner: who, kind: 'project',
+      conversationId: target, workspace: workspace(target), nativeSessionId: who.sessionId,
+      lifecycle: 'ready', activity: 'running', hasHistory: false, revision: 1 }] });
+    const previous = global.fetch, commands = [];
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    global.fetch = async (_, options) => {
+      const body = options?.body && JSON.parse(options.body);
+      if (body?.command?.type === 'extension_ui_response') {
+        commands.push(body.command);
+        if (commands.length === 1) await gate;
+      }
+      return { json: async () => ({ ok: true }) };
+    };
+    const current = createRuntimeConversation({ host });
+    let seq = 0;
+    const emit = event => observeRuntimeFrame({ type: 'runtime_event', owner: who, eventSequence: ++seq, event });
+    try {
+      current.show(target);
+      const reject = '拒绝 / Reject', inspect = '查看参数 / View arguments', once = '允许一次 / Allow once';
+      const remember = '本会话始终允许相同参数 / Always allow identical arguments this session';
+      emit({ ...selectRequest('summary', [reject, inspect, once]), title: 'read · 读取文件 · 路径范围未知 / path unknown' });
+      const choose = label => [...host.querySelectorAll('.rtc-approval button')].find(b => b.textContent === label).click();
+      choose('查看参数');
+      await tick();
+      emit({ ...selectRequest('details', [reject, once, remember]), title: 'read · {"path":"src/demo.js","limit":12}' });
+      assert.match(host.querySelector('.approval-arguments').textContent, /src\/demo.js/);
+      assert.doesNotMatch(host.querySelector('.rtc-approvals').textContent, /Always allow|一次性决定/);
+      choose('本会话始终允许');
+      await tick();
+      assert.deepEqual(commands.map(c => [c.id, c.value]), [['summary', inspect], ['details', remember]]);
+      release();
+      await tick();
+      assert.equal(host.querySelector('.rtc-approval'), null);
+      ok('首步回执延迟时仍可以提交参数页决定，界面本地化且保留原协议值', true);
+    } finally { release(); current.dispose(); global.fetch = previous; }
+  }
+
   /* ---- R2: Runtime 未发送纯文本草稿持久化与安全恢复集成测试 ---- */
   localStorage.clear();
   const draftView1 = createRuntimeConversation({ host });
