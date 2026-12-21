@@ -1247,6 +1247,8 @@ const { JSDOM } = require('jsdom');
     assert.match(saved.textContent, /private follow-up/);
     assert.equal(input().value, '');
     settlePendingRun(origin, 'queued');
+    view.draw();
+    assert.equal(saved.hidden, true, 'settling a copy refreshes the open view');
     view.dispose();
   }
 
@@ -1309,7 +1311,7 @@ const { JSDOM } = require('jsdom');
     const previous = global.fetch;
     const outcomes = {};
     try {
-      for (const phase of ['prepare', 'dispatch', 'stored', 'early-done', 'done']) {
+      for (const phase of ['prepare', 'dispatch', 'stored', 'early-done', 'done', 'failed']) {
         const target = 'D4lease-' + phase, old = owner(target), text = 'next-' + phase;
         const row = { conversationId: target, kind: 'project', workspace: workspace(target),
           owner: old, nativeSessionId: old.sessionId, lifecycle: 'ready', activity: 'idle', hasHistory: false, revision: 1 };
@@ -1357,6 +1359,11 @@ const { JSDOM } = require('jsdom');
         if (phase !== 'early-done') {
           if (phase !== 'dispatch') emit({ type: 'execution_submission', command: 'prompt', id });
           emit({ type: 'agent_start', generationRequestId: id });
+          if (phase === 'failed') {
+            assert.equal(host.querySelector('.rtc-recovered-inputs').hidden, true);
+            emit({ type: 'agent_settled', generationRequestId: id, generationResult: { requestId: id, outcome: 'error', hasVisibleOutput: true } });
+            assert.equal(host.querySelector('.rtc-recovered-inputs').hidden, false, 'failed input available without reopening');
+          }
           if (phase === 'stored') {
             stale();
             emit({ type: 'agent_settled' });
@@ -1408,9 +1415,9 @@ const { JSDOM } = require('jsdom');
         reopened.dispose();
       }
       assert.deepEqual(outcomes, { prepare: ['next-prepare'], dispatch: ['next-dispatch'], stored: ['next-stored'],
-        'early-done': null, done: null });
+        'early-done': null, done: null, failed: ['next-failed'] });
       ok('D4-1 同 owner 旧终态不消费新提交或核对副本，只有本轮终态清理，换代不自动重发',
-        Object.values(outcomes).filter(Boolean).length === 3);
+        Object.values(outcomes).filter(Boolean).length === 4);
     } finally { global.fetch = previous; }
   }
 
@@ -1476,9 +1483,12 @@ const { JSDOM } = require('jsdom');
       activity: 'running', hasHistory: false, revision: 1 }));
     runtimeStore.seed({ backendInstance: who.backendInstance, items });
     const previous = global.fetch, commands = [];
+    let releaseSecond;
+    const second = new Promise(resolve => { releaseSecond = resolve; });
     global.fetch = async (_, options) => {
       const body = options?.body && JSON.parse(options.body);
       if (body?.command) commands.push(body.command);
+      if (body?.command?.message === 'second pending') await second;
       return { json: async () => ({ ok: true }) };
     };
     const current = createRuntimeConversation({ host });
@@ -1494,6 +1504,14 @@ const { JSDOM } = require('jsdom');
       current.show(target);
       emit({ type: 'agent_start', generationRequestId: 'turn-a' });
       emit({ type: 'message_start', message: { role: 'user', content: 'original' }, generationRequestId: 'turn-a' });
+      const { recoveredInputTexts } = await import('../public/runtime-draft.js');
+      stage('cancel despite removal failure');
+      const storage = Object.getPrototypeOf(localStorage), originalRemove = storage.removeItem;
+      try {
+        storage.removeItem = () => { throw Error('storage failure'); };
+        host.querySelector('.rtc-queue-cancel').click();
+      } finally { storage.removeItem = originalRemove; }
+      assert.deepEqual(recoveredInputTexts(runtimeStore.get(target), 'restart'), []);
       stage('cancel only this');
       stage('<img onerror=alert(1)>');
       const rows = () => [...host.querySelectorAll('.rtc-queue-item')];
@@ -1513,13 +1531,35 @@ const { JSDOM } = require('jsdom');
       assert.deepEqual(commands.map(c => [c.type, c.message]), [['steer', '<img onerror=alert(1)>']]);
       assert.equal(input().value, 'still editing');
       assert.equal(rows()[0].querySelector('.rtc-queue-cancel'), null);
+      stage('second pending');
+      rows().find(row => row.querySelector('.rtc-queue-now')).querySelector('.rtc-queue-now').click();
+      await tick();
+      emit({ type: 'queue_update', count: 2 });
+      emit({ type: 'queue_update', count: 1 });
+      emit({ type: 'message_start', message: { role: 'user', content: '<img onerror=alert(1)>' } });
+      releaseSecond();
+      await tick();
+      assert.deepEqual(rows().map(row => row.querySelector('.rtc-queue-text').textContent), ['second pending']);
+      stage('third pending');
+      rows().find(row => row.querySelector('.rtc-queue-now')).querySelector('.rtc-queue-now').click();
+      await tick();
+      emit({ type: 'queue_update', count: 2 });
+      emit({ type: 'queue_update', count: 1 });
+      emit({ type: 'message_start', message: { role: 'user', content: 'second pending' } });
+      assert.deepEqual(rows().map(row => row.querySelector('.rtc-queue-text').textContent), ['third pending']);
       emit({ type: 'queue_update', count: 0 });
       stage('keep on stop');
       const late = rows()[0].querySelector('.rtc-queue-now');
-      emit({ type: 'stop_state', state: 'stopping', pending: true });
+      const originalSet = storage.setItem;
+      try {
+        storage.setItem = () => { throw Error('quota exceeded'); };
+        emit({ type: 'stop_state', state: 'stopping', pending: true });
+        assert.equal(host.querySelector('.rtc-recovered-inputs').hidden, false);
+        assert.deepEqual(recoveredInputTexts(runtimeStore.get(target), who.backendInstance), ['keep on stop']);
+      } finally { storage.setItem = originalSet; }
       late.click();
       await tick();
-      assert.equal(commands.length, 1);
+      assert.deepEqual(commands.map(c => c.message), ['<img onerror=alert(1)>','second pending','third pending']);
       assert.equal(rows().length, 0);
       assert.ok(interruptedRuns(runtimeStore.get(target), 'restart').texts.includes('keep on stop'));
       ok('排队原文逐条撤回、立即追加、切换隔离及停止不重发', true);

@@ -605,6 +605,19 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           if (view) view.exitAttempted = false;
         }
         trackSubmittedRun(source, frame.event);
+        const view = views.get(source.item.conversationId);
+        const queued = view?.queuedInput;
+        if (queued && frame.event.type === 'message_start' && frame.event.message?.role === 'user'
+          && queued.input === source.activeTurnInput && queued.sentFrom < source.userIndexSeq) {
+          const echo = source.timeline.at(-1);
+          const matched = echo?.kind === 'user' && !echo.truncated && echo.text === queued.texts[0].trim();
+          const texts = matched ? queued.texts.slice(1) : queued.texts;
+          // A previous queued input may be consumed while the next steer
+          // awaits HTTP. Only advance past an exact, older FIFO echo.
+          if (matched && view.submission?.steerIndex === queued.sentFrom
+            && source.userIndexSeq === queued.sentFrom + 1) view.submission.steerIndex = source.userIndexSeq;
+          view.queuedInput = texts.length ? { ...queued, texts, sentFrom: source.userIndexSeq } : null;
+        }
       }
       const delta = frame.event?.type === 'message_update' && frame.event.assistantMessageEvent;
       if (delta?.type === 'text_delta' || delta?.type === 'thinking_delta') {
@@ -1748,7 +1761,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
 
   function currentQueuedInput(row) {
     const record = store.get(row.target), transport = getRuntimeTransport();
-    return alive && record.item.conversationId === row.target && record.item.lifecycle === 'ready'
+    return alive && record?.item.conversationId === row.target && record.item.lifecycle === 'ready'
       && !record.item.draftUnavailable
       && !record.needsNativeHistory && transport.online && !transport.recovering && transport.epoch === row.transport
       && store.backendEpoch() === row.backend && record.branchEpoch === row.branch
@@ -1786,7 +1799,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     view.submission = lease;
     if (firstProjectSend) lease.firstRevision = revision;
     const steer = steeringInput(record, view);
-    const sentFrom = steer && record.userIndexSeq;
+    if (steer) lease.steerIndex = record.userIndexSeq;
     view.pendingSteer = Boolean(steer);
     lease.launchEpoch = steer ? null : transportAtStart.epoch;
     view.unconfirmedPromptId = null;
@@ -2013,6 +2026,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       if (admitted) {
         accepted = true;
+        const sentFrom = lease.steerIndex;
         if (steer && !lease.settled && currentRecord.activeTurnInput === steer && currentRecord.userIndexSeq === sentFrom) {
           const previous = view.queuedInput;
           const texts = previous?.input === steer && previous.sentFrom === sentFrom ? previous.texts : [];

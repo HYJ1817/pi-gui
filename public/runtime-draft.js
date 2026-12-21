@@ -450,19 +450,38 @@ function runRows(key) {
   } catch { return null; }
 }
 
+let runRevision = 0;
+export function pendingRunRevision() { return runRevision; }
+// A full store may reject even a marker update. Keep only scoped writer
+// identities in memory. Text still comes from the original saved row.
+const interruptedWriters = new Set();
+const interruptionKey = (scope, writer) => JSON.stringify([scope, writer]);
+function isInterrupted(scope, row) {
+  return row.interrupted === true || interruptedWriters.has(interruptionKey(scope, row.writer));
+}
+
 function writeRuns(key, rows) {
   try {
     if (!key) return false;
     if (!rows.length) {
-      localStorage.removeItem(key);
-      return localStorage.getItem(key) === null;
+      try { localStorage.removeItem(key); }
+      catch {
+        // A storage implementation may reject removal but allow replacement.
+        localStorage.setItem(key, '[]');
+      }
+      const after = localStorage.getItem(key);
+      if (after !== null && after !== '[]') return false;
+      runRevision++;
+      return true;
     }
     // Bound each request separately: a previous dead writer must not consume
     // the next prompt's allowance.
     if (rows.some(row => row.texts.reduce((n, text) => n + text.length, 0) > DRAFT_MAX_CHARS)) return false;
     const value = JSON.stringify(rows);
     localStorage.setItem(key, value);
-    return localStorage.getItem(key) === value;
+    if (localStorage.getItem(key) !== value) return false;
+    runRevision++;
+    return true;
   } catch { return false; }
 }
 
@@ -496,7 +515,7 @@ export function markPendingRun(record, text = '', requestId = null) {
   const rows = runRows(key);
   if (!rows) return false;
   let row = rows.find(entry => entry.writer === writer);
-  if (!row) rows.push(row = { backend: record.owner.backendInstance, writer, texts: [] });
+  if (!row) rows.push(row = { backend: record.owner.backendInstance, writer, texts: [], interrupted: false });
   if (text.trim()) row.texts.push(text);
   return writeRuns(key, rows);
 }
@@ -553,8 +572,10 @@ export function settlePendingRun(record, requestId = null) {
   const key = runScope(record), writer = runWriter(record, requestId);
   if (!key || !writer) return false;
   const rows = runRows(key);
-  return Boolean(rows && (!rows.some(row => row.writer === writer)
+  const settled = Boolean(rows && (!rows.some(row => row.writer === writer)
     || writeRuns(key, rows.filter(row => row.writer !== writer))));
+  if (settled) interruptedWriters.delete(interruptionKey(key, writer));
+  return settled;
 }
 
 // Only previous backend instances or explicitly interrupted submissions.
@@ -562,7 +583,7 @@ export function settlePendingRun(record, requestId = null) {
 export function recoveredInputTexts(record, backend) {
   if (!backend || !record || record.item.draftUnavailable) return [];
   const scope = runScope(record);
-  return (scope && runRows(scope) || []).filter(row => row.backend !== backend || row.interrupted === true)
+  return (scope && runRows(scope) || []).filter(row => row.backend !== backend || isInterrupted(scope, row))
     .flatMap(row => row.texts).filter(text => text.trim());
 }
 
@@ -574,14 +595,18 @@ export function interruptPendingRun(record, requestId) {
   for (const row of rows) {
     if (row.writer === writer && !row.interrupted) row.interrupted = changed = true;
   }
-  if (changed) writeRuns(key, rows);
+  if (changed && !writeRuns(key, rows)) {
+    if (interruptedWriters.size >= 256) interruptedWriters.delete(interruptedWriters.values().next().value);
+    interruptedWriters.add(interruptionKey(key, writer));
+    runRevision++;
+  }
 }
 
 export function interruptedRuns(record, backend) {
   if (!backend) return null;
   const key = runScope(record), owner = record?.owner;
   const rows = runRows(key)?.filter(row => {
-    if (row.backend !== backend || row.interrupted || !owner || record.item.lifecycle === 'error') return true;
+    if (row.backend !== backend || isInterrupted(key, row) || !owner || record.item.lifecycle === 'error') return true;
     let writer;
     try { writer = JSON.parse(row.writer); } catch { return true; }
     if (!Array.isArray(writer) || writer[0] !== owner.backendInstance

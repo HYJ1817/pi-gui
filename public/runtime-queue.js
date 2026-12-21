@@ -1,6 +1,6 @@
 import { uiText } from './ui-language.js';
 import { interruptPendingRun, markPendingRun, recoveredInputTexts, runtimePromptId,
-  settlePendingRun, textDraftKey } from './runtime-draft.js';
+  pendingRunRevision, settlePendingRun, textDraftKey } from './runtime-draft.js';
 
 // Pi has no per-message removal. Hold plain text before handing it to Pi.
 // Timers belong to this renderer only. Stored copies are never scheduled.
@@ -34,7 +34,10 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
     if (!held.delete(row)) return;
     clearTimeout(row.timer);
     if (retain) interruptPendingRun(row.origin, row.id);
-    else settlePendingRun(row.origin, row.id);
+    else if (!settlePendingRun(row.origin, row.id)) {
+      row.view.notice = uiText('排队已结束，但未能清除本地副本。重启后可能仍显示在暂存输入中。',
+        'No longer queued. The local copy could not be cleared and may appear in saved inputs after restart.');
+    }
     revision++;
   }
 
@@ -112,11 +115,16 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
     // Re-read only on a scope change or a change to the local queue, never
     // for every streamed token. Keep copies separate from the Pi transcript.
     const key = visible && record && !record.item.draftUnavailable && textDraftKey(record);
-    if (scope?.key !== key || scope?.backend !== backend || scope?.revision !== revision || scope?.language !== language) {
-      scope = { key, backend, revision, language };
+    const runs = pendingRunRevision();
+    if (scope?.key !== key || scope?.backend !== backend || scope?.runs !== runs || scope?.language !== language) {
+      const next = key ? recoveredInputTexts(record, backend) : [];
+      const unchanged = scope?.key === key && scope?.backend === backend && scope?.language === language
+        && recovered.length === next.length && recovered.every((text, i) => text === next[i]);
+      scope = { key, backend, runs, language };
+      if (unchanged) return;
       recovery.open = false;
       copies.replaceChildren();
-      recovered = key ? recoveredInputTexts(record, backend) : [];
+      recovered = next;
       recovery.hidden = !recovered.length;
       summary.textContent = uiText(`暂存输入（${recovered.length}）· 执行状态未确认，未自动重发`,
         `Saved inputs (${recovered.length}) · Delivery unconfirmed, not resent`);
