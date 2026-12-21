@@ -6,6 +6,26 @@ import { uiText, onUiLanguageChange } from './ui-language.js';
 const OWNER_KEYS = ['backendInstance','projectId','repoId','workspaceId','workspaceEpoch','conversationId','runtimeId','runtimeGeneration','sessionId'];
 const ownerKey = owner => owner ? JSON.stringify(OWNER_KEYS.map(key => owner[key] ?? null)) : null;
 
+function failureText(reason) {
+  switch (reason) {
+    case 'no_suggestion': return uiText('本次预测没有可用建议，可直接输入。', 'No usable suggestion this time. You can keep typing.');
+    case 'not_enabled': return uiText('服务端未确认开启预测，请检查预测设置。', 'Suggestions are not confirmed on the server. Check your settings.');
+    case 'context_unavailable': return uiText('本轮内容不适合预测或已过期，可直接输入。', 'This turn is ineligible or too old for a suggestion. You can keep typing.');
+    case 'session_unavailable': return uiText('无法核实当前会话，已跳过预测。', 'Could not verify this session. Suggestion skipped.');
+    case 'route_unverified': return uiText('无法核实当前模型，已跳过预测。请检查模型设置。', 'Could not verify the current model. Check your model settings.');
+    case 'profile_unverified': return uiText('无法确认模型配置与会话一致，请重新连接会话。', 'Could not verify the model configuration. Reconnect this session.');
+    case 'busy': return uiText('预测服务繁忙，本轮已跳过。', 'The suggestion service is busy. This turn was skipped.');
+    case 'duplicate': return uiText('本轮预测请求已处理，不会重复请求。', 'This turn’s suggestion request was already handled.');
+    case 'timeout': return uiText('下一条消息预测超时，可直接输入。', 'Suggestion timed out. You can keep typing.');
+    case 'unsupported': return uiText('当前 Pi 不支持独立预测。', 'This Pi version does not support standalone suggestions.');
+    case 'model_unavailable': return uiText('预测失败，当前模型不可用。请检查模型配置。', 'Suggestion failed. Check the current model configuration.');
+    case 'unavailable': return uiText('预测服务暂时不可用，可直接输入。', 'Suggestions are temporarily unavailable. You can keep typing.');
+    case 'output_limit': return uiText('预测结果超出长度限制，未显示建议。', 'The suggestion exceeded the output limit.');
+    case 'generation_failed': return uiText('下一条消息预测失败，可直接输入。', 'Suggestion failed. You can keep typing.');
+    default: return '';
+  }
+}
+
 export function createRuntimePromptSuggestion({ input, scope, request, delay = 300 }) {
   const doc = input.ownerDocument, win = doc.defaultView;
   const button = doc.createElement('button'), copy = doc.createElement('span'), hint = doc.createElement('kbd');
@@ -21,6 +41,7 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
   hint.textContent = 'Tab';
   button.append(copy, hint);
   let observation = null, suggestion = '', timer = null, requestAbort = null, composed = false, disposed = false, visibility = null;
+  let pendingSettings = null;
   let expiry = null;
   function stopWatching() {
     if (expiry !== null) win.clearTimeout(expiry);
@@ -37,6 +58,7 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
     if (until !== undefined) expiry = win.setTimeout(clear, Math.max(0, until - Date.now()));
   }
   const clear = () => {
+    pendingSettings = null;
     observation = null;
     if (timer !== null) win.clearTimeout(timer);
     timer = null;
@@ -52,12 +74,21 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
   const currentObservation = current => !disposed && promptSuggestionsEnabled() && identityMatches(current) && !composed;
   const emptyObservation = current => currentObservation(current) && !input.value.length;
   const valid = current => emptyObservation(current) && !input.disabled && !input.readOnly;
-  function visible() {
-    const current = scope();
+  function visible(current = scope()) {
     return !!suggestion && valid(current) && current.eligible && !current.competing;
   }
   function render() {
-    const hidden = !visible();
+    const current = scope();
+    const failure = observation?.failure && valid(current) && current.eligible && !current.competing
+      ? failureText(observation.failure) : '';
+    if (failure) {
+      if (announcement.className !== 'rtc-draft-notice') announcement.className = 'rtc-draft-notice';
+      if (spoken.data !== failure) spoken.data = failure;
+    } else if (announcement.className !== 'rtc-prompt-announcer') {
+      spoken.data = '';
+      announcement.className = 'rtc-prompt-announcer';
+    }
+    const hidden = !visible(current);
     if (button.hidden !== hidden) button.hidden = hidden;
     if (!button.hidden) {
       copy.textContent = suggestion;
@@ -83,27 +114,46 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
       : !emptyObservation(current))) clear();
     else { maybeFetch(current); render(); }
   }
-  function listen(frame) {
+  function listen(frame, until = Date.now() + 8000) {
     if (disposed || frame?.type !== 'runtime_event') { refresh(); return; }
     const current = scope();
     if (!current || ownerKey(frame.owner) !== ownerKey(current.owner)) { refresh(); return; }
     const event = frame.event;
     if (['execution_submission','execution_branch','execution_stop','agent_start','stop_state','message_edit','bridge_status'].includes(event?.type)) clear();
-    // A failed reconnect GET leaves consent unknown. Recheck at a live start,
-    // never on typing or by replaying a completed turn after settings arrive.
-    if (event?.type === 'agent_start' && !frame._replay && !promptSuggestionSettings()) void loadPromptSuggestionSettings();
+    if (frame._replay) return;
+    if (event?.type === 'agent_start' && !promptSuggestionSettings()) void loadPromptSuggestionSettings();
     const terminal = event?.generationResult;
     if (event?.type !== 'agent_settled' || event.aborted || terminal?.outcome !== 'success'
       || terminal.hasVisibleOutput !== true || !Number.isSafeInteger(frame.eventSequence)
       || (event.generationRequestId && event.generationRequestId !== terminal.requestId)
-      || current.branch !== frame.execution?.branchEpoch || !promptSuggestionsEnabled() || composed) return;
+      || current.branch !== frame.execution?.branchEpoch || composed) return;
+    if (!promptSuggestionSettings()) {
+      // Keep just one live turn within the same 8 s freshness budget. A
+      // switch, new run or user edit revokes it even if the owner returns.
+      if (input.value.length && current.pendingSubmission?.promptId !== terminal.requestId) return;
+      const candidate = pendingSettings = { epoch: current.epoch, until: Date.now() + 8000 };
+      void loadPromptSuggestionSettings().then(() => {
+        if (disposed || pendingSettings !== candidate) return;
+        pendingSettings = null;
+        if (!promptSuggestionsEnabled() || Date.now() > candidate.until || scope()?.epoch !== candidate.epoch) return;
+        // GET can already reflect a newer opt-in even before its SSE
+        // notification. Both timestamps come from the same backend.
+        const settings = promptSuggestionSettings();
+        if (settings.revision && settings.changedAt === null) return;
+        listen(frame, candidate.until);
+      });
+      return;
+    }
+    if (!promptSuggestionsEnabled()) return;
+    const { changedAt } = promptSuggestionSettings();
+    if (changedAt && !(frame.execution.observedAt > changedAt)) return;
     if (observation?.cursor === frame.eventSequence && identityMatches(current)) return;
     const admitted = current.pendingSubmission?.promptId && current.pendingSubmission.promptId === terminal.requestId
       ? current.pendingSubmission : null;
     if (input.value.length && !admitted) return;
     clear();
     observation = { owner: { ...frame.owner }, ownerId: ownerKey(frame.owner), cursor: frame.eventSequence,
-      epoch: current.epoch, branch: current.branch, waiting: admitted, until: Date.now() + 8_000 };
+      epoch: current.epoch, branch: current.branch, waiting: admitted, until };
     maybeFetch(current);
   }
   function confirm(lease, accepted) {
@@ -133,15 +183,23 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
       const controller = requestAbort = new AbortController();
       watchComposer();
       try {
-        const result = await request(captured.owner, captured.cursor, controller.signal);
-        if (observation !== captured || controller.signal.aborted || !valid(scope()) || scope()?.competing || !scope()?.eligible
-          || result?.ok !== true || typeof result.suggestion !== 'string') return;
-        const offered = normalizePromptSuggestion(result.suggestion);
-        if (!offered) return;
-        suggestion = offered;
+        let result;
+        try { result = await request(captured.owner, captured.cursor, controller.signal); }
+        catch { result = { ok: false }; }
+        if (observation !== captured || controller.signal.aborted || result?.aborted) return;
+        const current = scope();
+        if (!valid(current) || current.competing || !current.eligible) return;
+        if (result?.ok !== true) captured.failure = 'unavailable';
+        else {
+          suggestion = normalizePromptSuggestion(result.suggestion) || '';
+          // Also handle older servers returning a bare null. Never render
+          // unrecognized server strings or revive revoked requests.
+          if (!suggestion && !['cancelled','stale'].includes(result.reason)) {
+            captured.failure = failureText(result.reason) ? result.reason : 'no_suggestion';
+          }
+        }
         render();
-      } catch { /* suggestion only */ }
-      finally {
+      } finally {
         if (requestAbort === controller) {
           requestAbort = null;
           stopWatching();
@@ -170,7 +228,7 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
     event.preventDefault();
     return true;
   }
-  const edit = () => { if (observation?.waiting) clear(); else refresh(); };
+  const edit = () => { if (pendingSettings || observation?.waiting) clear(); else refresh(); };
   const start = () => { composed = true; clear(); };
   const end = () => { composed = false; refresh(); };
   button.addEventListener('click', accept);
@@ -178,7 +236,12 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
   input.addEventListener('focus', render);
   input.addEventListener('compositionstart', start);
   input.addEventListener('compositionend', end);
-  const offSettings = onPromptSuggestionSettings(refresh);
+  const offSettings = onPromptSuggestionSettings((_, fromRead) => {
+    // Later consent changes (including a broadcast while GET is pending)
+    // must never authorize a turn that finished before the user opted in.
+    if (!fromRead) pendingSettings = null;
+    refresh();
+  });
   const offLanguage = onUiLanguageChange(render);
   return { button, announcement, listen, confirm, refresh, clear, handleKeydown, dispose() {
     disposed = true; clear(); offLanguage();

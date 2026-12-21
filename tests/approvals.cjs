@@ -37,6 +37,106 @@ function check(name, fn) { fn(); count++; console.log('  ok  ' + name); }
 
   const model = await import('../public/approval-model.js');
   const approval = await import('../public/approval.js');
+  {
+    const { installToolGuard } = await import('../extensions/pi-gui-tool-guard/index.js');
+    const hooks = new Map(), prompts = [];
+    const guard = installToolGuard({ on: (name, fn) => hooks.set(name, fn),
+      getAllTools: () => [{ name: 'write', sourceInfo: { source: 'builtin' } }] },
+      { post: async () => ({ approvalRequired: true }) });
+    try {
+      const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 'fixture' },
+        ui: { confirm: async (_, message) => { prompts.push(message); return false; } } };
+      for (const path of ['private-name.txt', '../private-name.txt']) {
+        const decision = await hooks.get('tool_call')({ toolCallId: 'fixture', toolName: 'write',
+          input: { path, content: 'PRIVATE-FIXTURE' } }, ctx);
+        assert.equal(decision.block, true);
+      }
+      check('builtin approval describes target scope and size without disclosing the path or content', () => {
+        assert.match(prompts[0], /工作目录内.*15 字节/);
+        assert.match(prompts[1], /工作目录外/);
+        assert.doesNotMatch(prompts.join(''), /private-name|PRIVATE-FIXTURE/);
+      });
+    } finally { guard.dispose(); }
+  }
+  {
+    const { installToolGuard } = await import('../extensions/pi-gui-tool-guard/index.js');
+    const hooks = new Map(), dialogs = [], leases = [];
+    let revision = 1, answer = 'always', source = 'builtin', id = 0;
+    const guard = installToolGuard({ on: (name, fn) => hooks.set(name, fn),
+      getAllTools: () => ['read', 'bash', 'write', 'edit'].map(name => ({ name, sourceInfo: { source } })) },
+      { post: async (action, body) => {
+        if (action === 'begin') leases.push(body);
+        return { approvalRequired: true, approvalRevision: revision };
+      } });
+    const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 'fixture' },
+      ui: { select: async (title, options) => {
+        dialogs.push({ title, options });
+        return options.find(value => value.startsWith('查看参数'))
+          || options.find(value => value.startsWith(answer === 'always' ? '本会话始终允许' : '拒绝'));
+      }, confirm: async (title, message) => { dialogs.push({ title, message }); return false; } } };
+    async function call(input, toolName = 'read') {
+      const toolCallId = String(++id);
+      const decision = await hooks.get('tool_call')({ toolName, toolCallId, input }, ctx);
+      await hooks.get('tool_execution_end')({ toolCallId });
+      return decision;
+    }
+    try {
+      const input = { path: 'src/demo.js', limit: 12 };
+      assert.equal(await call(input), undefined);
+      assert.equal(dialogs.length, 2);
+      assert.doesNotMatch(dialogs[0].title, /demo.js/);
+      assert.match(dialogs[1].title, /src\/demo.js.*12/);
+      answer = 'deny';
+      assert.equal(await call(input), undefined);
+      assert.equal(dialogs.length, 2);
+      assert.equal(leases[1].approvalRevision, 1);
+      assert.doesNotMatch(JSON.stringify(leases), /demo.js/);
+      assert.equal((await call({ ...input, limit: 13 })).block, true);
+      source = 'extension';
+      assert.equal((await call(input)).block, true);
+      source = 'builtin';
+      revision++;
+      assert.equal((await call(input)).block, true);
+      answer = 'always';
+      assert.equal(await call(input), undefined);
+      const writeInput = { path: 'demo.js', content: 'console.log("hello")' };
+      const beforeWriteDialogs = dialogs.length;
+      assert.equal(await call(writeInput, 'write'), undefined);
+      assert.doesNotMatch(dialogs[beforeWriteDialogs].title, /hello/);
+      assert.match(dialogs.at(-1).title, /hello/);
+      assert.ok(dialogs.at(-1).title.length <= 190);
+      assert.doesNotMatch(JSON.stringify(dialogs.slice(beforeWriteDialogs)), /PRIVATE-VALUE/);
+      const afterWriteDialogs = dialogs.length;
+      assert.equal(await call(writeInput, 'write'), undefined);
+      assert.equal(dialogs.length, afterWriteDialogs, 'same exact write is allowed for this session');
+      const edit = { path:'demo.js', edits:[{oldText:'hello',newText:'world'}] };
+      assert.equal(await call(edit, 'edit'), undefined);
+      assert.match(dialogs.at(-1).title, /hello.*world/);
+      const beforeRepeat = dialogs.length;
+      assert.equal(await call(edit, 'edit'), undefined);
+      assert.equal(dialogs.length, beforeRepeat);
+      answer = 'deny';
+      assert.ok((await call({ ...writeInput, content: 'changed' }, 'write')).block);
+      assert.ok((await call({ ...edit, edits:[{oldText:'hello',newText:'else'}] }, 'edit')).block);
+      assert.ok((await call({ ...writeInput, content:'password=PRIVATE-VALUE' }, 'write')).block);
+      assert.doesNotMatch(dialogs.at(-1).title, /PRIVATE-VALUE/);
+      assert.ok(!dialogs.at(-1).options.some(item => item.startsWith('本会话')));
+      assert.ok((await call({ ...writeInput, content:'输出示例'.repeat(200) }, 'write')).block);
+      assert.match(dialogs.at(-1).message, /输出示例.*截断/);
+      const prefix = 'write · {"path":"demo.js","content":"';
+      assert.ok((await call({ ...writeInput, content:'字'.repeat(549-prefix.length)+'😀尾' }, 'write')).block);
+      assert.doesNotMatch(dialogs.at(-1).message, /[\ud800-\udbff]…/);
+      hooks.get('session_start')({}, ctx);
+      answer = 'deny';
+      assert.equal((await call(input)).block, true);
+      await call({ command: 'git status --short' }, 'bash');
+      assert.match(JSON.stringify(dialogs.at(-1)), /git status --short/);
+      await call({ command: 'curl -H "authorization: Bearer PRIVATE-VALUE"' }, 'bash');
+      await call({ path: 'demo.js', content: 'PRIVATE-VALUE', token: 'PRIVATE-VALUE' }, 'write');
+      assert.doesNotMatch(JSON.stringify(dialogs), /PRIVATE-VALUE/);
+      assert.equal(leases.length, 7);
+    } finally { guard.dispose(); }
+  }
   const { S } = await import('../public/state.js');
   const { confirmModal, dismissConfirm } = await import('../public/ui/modal.js');
 

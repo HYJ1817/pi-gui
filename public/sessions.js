@@ -413,7 +413,9 @@ function sessionMenuItems(s, row, titleEl, project, preview = false, refresh = n
   const discardDisabled = discardableDraft && (Boolean(draft.owner) || runtimeSubmissionPending(s.conversationId));
   const unlisted = s.conversationId && !s.nativeListed;
   const reason = unlisted ? uiText('没有可安全操作的原生历史文件，无法归档或删除。', 'No verified history file is available to archive or delete.')
-    : s.current || s.runtimeOwner ? currentReason : previewReason;
+    : s.runtimeOwner ? uiText('请先在此菜单选择「关闭会话」，再归档或删除。', 'Choose Close session before archiving or deleting.')
+    : s.current ? currentReason : previewReason;
+  const blockedMutation = { disabledReason: reason, onDisabledPress: message => toast(message, 'warn') };
   return [
     ...lifecycle,
     ...aiTitleMenuItems(s, project),
@@ -429,12 +431,12 @@ function sessionMenuItems(s, row, titleEl, project, preview = false, refresh = n
       onClick: () => void doDiscardRuntimeDraft(draft) }] : []),
     ...(discardableDraft ? [] : [s.archived
       ? { label: '取消归档', icon: MENU_ICONS.restore, disabled: s.current || previewBlocked || Boolean(s.runtimeOwner) || unlisted,
-        disabledReason: reason, onClick: () => doArchive(mutationTarget, false, capturedProject, mutationView) }
+        ...blockedMutation, onClick: () => doArchive(mutationTarget, false, capturedProject, mutationView) }
       : { label: '归档', icon: MENU_ICONS.archive, disabled: s.current || previewBlocked || Boolean(s.runtimeOwner) || unlisted,
-        disabledReason: reason, onClick: () => doArchive(mutationTarget, true, capturedProject, mutationView) },
+        ...blockedMutation, onClick: () => doArchive(mutationTarget, true, capturedProject, mutationView) },
     { separator: true },
     { label: '删除会话', icon: MENU_ICONS.trash, danger: true, disabled: s.current || previewBlocked || Boolean(s.runtimeOwner) || unlisted,
-      disabledReason: reason, onClick: () => doDelete(mutationTarget, capturedProject, mutationView) }]),
+      ...blockedMutation, onClick: () => doDelete(mutationTarget, capturedProject, mutationView) }]),
   ];
 }
 

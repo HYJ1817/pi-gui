@@ -1237,8 +1237,29 @@ const { JSDOM } = require('jsdom');
     seedRuntimeSnapshot({ backendInstance: 'warm-new', items: [{ ...item, owner: null, lifecycle: 'dormant', focused: false }] });
     await tick();
     assert.match(document.querySelector('#toasts').textContent, /复制暂存输入/);
-    assert.doesNotMatch(document.querySelector('#toasts').textContent, /private follow-up/);
+    assert.doesNotMatch(document.querySelector('#toasts').textContent, /private follow-up|未自动重发/);
+    const saved = host.querySelector('.rtc-output .rtc-recovery-record');
+    assert.ok(saved && !saved.hidden, 'after a backend restart original input is accessible in this session');
+    assert.equal(host.querySelector('.rtc-recovered-inputs'), null, 'composer must not duplicate the recovery card');
+    assert.match(saved.textContent, /private follow-up/);
+    assert.equal(host.querySelectorAll('.rtc-recovery-record').length, 1);
+    assert.equal(host.textContent.split('未自动重发').length, 2, 'delivery warning appears once');
+    assert.equal(input().value, '');
+    const beforeHistory = global.fetch;
+    try {
+      global.fetch = async () => ({ json: async () => ({ ok:true, locator:locator(id), sessionId:prior.sessionId,
+        messages:[{role:'user',text:'search target',messageId:'search-id'}] }) });
+      assert.equal(await view.openHistory(locator(id), {messageId:'search-id', userIndex:0}), true);
+      assert.equal(host.querySelector('.rtc-output').dataset.historyMatchState, 'found');
+      assert.match(host.querySelector('.rtc-recovery-record')?.textContent || '', /private follow-up/,
+        'locating a match in this session must not hide the only recovered copy');
+      view.leave();
+      view.show(id, {autoResume:false});
+      assert.equal(host.querySelectorAll('.rtc-recovery-record').length, 1);
+    } finally { global.fetch = beforeHistory; }
     settlePendingRun(origin, 'queued');
+    view.draw();
+    assert.equal(host.querySelector('.rtc-recovery-record'), null, 'settling a copy refreshes the open view');
     view.dispose();
   }
 
@@ -1301,7 +1322,7 @@ const { JSDOM } = require('jsdom');
     const previous = global.fetch;
     const outcomes = {};
     try {
-      for (const phase of ['prepare', 'dispatch', 'stored', 'early-done', 'done']) {
+      for (const phase of ['prepare', 'dispatch', 'stored', 'early-done', 'done', 'failed']) {
         const target = 'D4lease-' + phase, old = owner(target), text = 'next-' + phase;
         const row = { conversationId: target, kind: 'project', workspace: workspace(target),
           owner: old, nativeSessionId: old.sessionId, lifecycle: 'ready', activity: 'idle', hasHistory: false, revision: 1 };
@@ -1349,6 +1370,11 @@ const { JSDOM } = require('jsdom');
         if (phase !== 'early-done') {
           if (phase !== 'dispatch') emit({ type: 'execution_submission', command: 'prompt', id });
           emit({ type: 'agent_start', generationRequestId: id });
+          if (phase === 'failed') {
+            assert.equal(host.querySelector('.rtc-recovery-record'), null);
+            emit({ type: 'agent_settled', generationRequestId: id, generationResult: { requestId: id, outcome: 'error', hasVisibleOutput: true } });
+            assert.ok(host.querySelector('.rtc-recovery-record-text'), 'failed input available without reopening');
+          }
           if (phase === 'stored') {
             stale();
             emit({ type: 'agent_settled' });
@@ -1363,13 +1389,22 @@ const { JSDOM } = require('jsdom');
             host.querySelector('.rtc-send').click(); releaseModel(true); await tick();
             assert.equal(commands[1]?.type, 'steer');
             emit({ type: 'execution_submission', command: 'steer', id: 'native-steer' });
+            emit({ type: 'queue_update', count: 2 });
             releaseHttp(); await tick();
+            assert.match(host.querySelector('.rtc-queue')?.textContent || '', /2 条.*Esc/);
+            assert.match(host.querySelector('.rtc-queue-items').textContent, /follow-up/);
+            assert.equal(host.querySelector('.rtc-sent')?.textContent, '已发送');
             assert.match(host.querySelector('.rtc-state').textContent, /^追加指令已排队$/);
             assert.doesNotMatch(document.querySelector('#toasts').textContent, /追加指令已排队/);
             assert.ok(!host.querySelector('.rtc-notice').textContent.includes('追加指令已排队'),
               'queued follow-up feedback is transient instead of occupying the persistent status line');
             assert.match(host.querySelector('.rtc-stop').title, /清空全部排队消息/);
             assert.deepEqual(interruptedRuns(runtimeStore.get(target), 'restarted')?.texts, [text, 'follow-up']);
+            emit({ type: 'stop_state', state: 'stopping', pending: true });
+            emit({ type: 'queue_update', count: 0 });
+            emit({ type: 'stop_state', state: 'stopped', pending: false, queue: 'cleared', clearedCount: 1 });
+            assert.match(host.querySelector('.rtc-queue').textContent, /已清空/);
+            assert.doesNotMatch(host.querySelector('.rtc-queue-items').textContent, /follow-up/);
             emit({ type: 'agent_settled' });
             assert.doesNotMatch(host.querySelector('.rtc-state').textContent, /追加指令已排队/);
             assert.deepEqual(interruptedRuns(runtimeStore.get(target), 'restarted')?.texts, [text, 'follow-up'],
@@ -1391,9 +1426,9 @@ const { JSDOM } = require('jsdom');
         reopened.dispose();
       }
       assert.deepEqual(outcomes, { prepare: ['next-prepare'], dispatch: ['next-dispatch'], stored: ['next-stored'],
-        'early-done': null, done: null });
+        'early-done': null, done: null, failed: ['next-failed'] });
       ok('D4-1 同 owner 旧终态不消费新提交或核对副本，只有本轮终态清理，换代不自动重发',
-        Object.values(outcomes).filter(Boolean).length === 3);
+        Object.values(outcomes).filter(Boolean).length === 4);
     } finally { global.fetch = previous; }
   }
 
@@ -1450,6 +1485,179 @@ const { JSDOM } = require('jsdom');
       current.dispose();
       global.fetch = previousFetch;
     }
+  }
+
+  for (const first of ['<img onerror=alert(1)>', '长'.repeat(5462)]) {
+    const target = 'cancellable-queue-' + first.length, who = owner(target), other = owner('queue-peer');
+    const items = [who, other].map(owner => ({ owner, kind: 'project', conversationId: owner.conversationId,
+      workspace: workspace(owner.conversationId), nativeSessionId: owner.sessionId, lifecycle: 'ready',
+      activity: 'running', hasHistory: false, revision: 1 }));
+    runtimeStore.seed({ backendInstance: who.backendInstance, items });
+    const previous = global.fetch, commands = [];
+    let releaseSecond;
+    const second = new Promise(resolve => { releaseSecond = resolve; });
+    global.fetch = async (_, options) => {
+      const body = options?.body && JSON.parse(options.body);
+      if (body?.command) commands.push(body.command);
+      if (body?.command?.message === 'second pending') await second;
+      return { json: async () => ({ ok: true }) };
+    };
+    const current = createRuntimeConversation({ host });
+    let seq = 0;
+    const emit = event => observeRuntimeFrame({ type: 'runtime_event', owner: who, eventSequence: ++seq, event });
+    const type = value => { input().value = value; input().dispatchEvent(new dom.window.Event('input')); };
+    const stage = value => {
+      type(value);
+      input().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      assert.equal(input().value, '');
+    };
+    try {
+      current.show(target);
+      emit({ type: 'agent_start', generationRequestId: 'turn-a' });
+      emit({ type: 'message_start', message: { role: 'user', content: 'original' }, generationRequestId: 'turn-a' });
+      const { recoveredInputTexts } = await import('../public/runtime-draft.js');
+      stage('cancel despite removal failure');
+      const storage = Object.getPrototypeOf(localStorage), originalRemove = storage.removeItem;
+      try {
+        storage.removeItem = () => { throw Error('storage failure'); };
+        host.querySelector('.rtc-queue-cancel').click();
+      } finally { storage.removeItem = originalRemove; }
+      assert.deepEqual(recoveredInputTexts(runtimeStore.get(target), 'restart'), []);
+      stage('cancel only this');
+      stage(first);
+      const rows = () => [...host.querySelectorAll('.rtc-queue-item')];
+      assert.equal(rows().length, 2);
+      assert.equal(rows()[1].querySelector('img'), null);
+      assert.deepEqual(commands, []);
+      rows()[0].querySelector('.rtc-queue-cancel').click();
+      assert.equal(rows().length, 1);
+      const { interruptedRuns } = await import('../public/runtime-draft.js');
+      assert.deepEqual(interruptedRuns(runtimeStore.get(target), 'restart').texts, [first]);
+      current.show(other.conversationId);
+      assert.equal(rows().length, 0);
+      current.show(target);
+      type('still editing');
+      rows()[0].querySelector('.rtc-queue-now').click();
+      await tick();
+      assert.deepEqual(commands.map(c => [c.type, c.message]), [['steer', first]]);
+      assert.equal(input().value, 'still editing');
+      assert.equal(rows()[0].querySelector('.rtc-queue-cancel'), null);
+      stage('second pending');
+      rows().find(row => row.querySelector('.rtc-queue-now')).querySelector('.rtc-queue-now').click();
+      await tick();
+      emit({ type: 'queue_update', count: 2 });
+      emit({ type: 'queue_update', count: 1 });
+      emit({ type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: first }] } });
+      releaseSecond();
+      await tick();
+      assert.deepEqual(rows().map(row => row.querySelector('.rtc-queue-text').textContent), ['second pending']);
+      stage('third pending');
+      rows().find(row => row.querySelector('.rtc-queue-now')).querySelector('.rtc-queue-now').click();
+      await tick();
+      emit({ type: 'queue_update', count: 2 });
+      emit({ type: 'queue_update', count: 1 });
+      emit({ type: 'message_start', message: { role: 'user', content: 'second pending' } });
+      assert.deepEqual(rows().map(row => row.querySelector('.rtc-queue-text').textContent), ['third pending']);
+      emit({ type: 'queue_update', count: 0 });
+      stage('keep on stop');
+      const late = rows()[0].querySelector('.rtc-queue-now');
+      const originalSet = storage.setItem;
+      try {
+        storage.setItem = () => { throw Error('quota exceeded'); };
+        emit({ type: 'stop_state', state: 'stopping', pending: true });
+        assert.match(host.querySelector('.rtc-recovery-record-text')?.textContent || '', /keep on stop/);
+        assert.deepEqual(recoveredInputTexts(runtimeStore.get(target), who.backendInstance), ['keep on stop']);
+      } finally { storage.setItem = originalSet; }
+      late.click();
+      await tick();
+      assert.deepEqual(commands.map(c => c.message), [first,'second pending','third pending']);
+      assert.equal(rows().length, 0);
+      assert.ok(interruptedRuns(runtimeStore.get(target), 'restart').texts.includes('keep on stop'));
+      ok('排队原文逐条撤回、立即追加、切换隔离及停止不重发', true);
+    } finally { current.dispose(); global.fetch = previous; }
+  }
+
+  {
+    const target = 'two-step-approval', who = owner(target);
+    runtimeStore.seed({ backendInstance: who.backendInstance, items: [{ owner: who, kind: 'project',
+      conversationId: target, workspace: workspace(target), nativeSessionId: who.sessionId,
+      lifecycle: 'ready', activity: 'running', hasHistory: false, revision: 1 }] });
+    const previous = global.fetch, commands = [];
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    global.fetch = async (_, options) => {
+      const body = options?.body && JSON.parse(options.body);
+      if (body?.command?.type === 'extension_ui_response') {
+        commands.push(body.command);
+        if (commands.length === 1) await gate;
+      }
+      return { json: async () => ({ ok: true }) };
+    };
+    const current = createRuntimeConversation({ host });
+    let seq = 0;
+    const emit = event => observeRuntimeFrame({ type: 'runtime_event', owner: who, eventSequence: ++seq, event });
+    try {
+      current.show(target);
+      const reject = '拒绝 / Reject', inspect = '查看参数 / View arguments', once = '允许一次 / Allow once';
+      const remember = '本会话始终允许相同参数 / Always allow identical arguments this session';
+      emit({ ...selectRequest('summary', [reject, inspect, once]), title: 'read · 读取文件 · 路径范围未知 / path unknown' });
+      const choose = label => [...host.querySelectorAll('.rtc-approval button')].find(b => b.textContent === label).click();
+      choose('查看参数');
+      await tick();
+      emit({ ...selectRequest('details', [reject, once, remember]), title: 'read · {"path":"src/demo.js","limit":12}' });
+      assert.match(host.querySelector('.approval-arguments').textContent, /src\/demo.js/);
+      assert.doesNotMatch(host.querySelector('.rtc-approvals').textContent, /Always allow|一次性决定/);
+      assert.ok(host.querySelector('.rtc-approval-actions'), '审批动作应集中在独立操作区');
+      assert.equal([...host.querySelectorAll('.rtc-approval button')].find(b => b.textContent === '允许一次')?.classList.contains('primary'), true,
+        '本会话授权路径仍以允许一次作为当前区域主动作');
+      assert.equal([...host.querySelectorAll('.rtc-approval button')].find(b => b.textContent === '本会话始终允许')?.classList.contains('primary'), false,
+        '扩大授权范围的动作不能抢主按钮层级');
+      choose('本会话始终允许');
+      await tick();
+      assert.deepEqual(commands.map(c => [c.id, c.value]), [['summary', inspect], ['details', remember]]);
+      release();
+      await tick();
+      assert.equal(host.querySelector('.rtc-approval'), null);
+      ok('首步回执延迟时仍可以提交参数页决定，界面本地化且保留原协议值', true);
+    } finally { release(); current.dispose(); global.fetch = previous; }
+  }
+
+  {
+    const { applyPromptSuggestionSettings, resetPromptSuggestionSettings } = await import('../public/prompt-suggestion-settings.js');
+    const target = 'natural-conversation', who = owner(target);
+    const item = { owner: who, kind: 'project', conversationId: target, workspace: workspace(target),
+      nativeSessionId: who.sessionId, lifecycle: 'ready', activity: 'idle', hasHistory: false, revision: 1,
+      execution: { branchEpoch: 2, startSequence: 1, observedAt: Date.now() } };
+    seedRuntimeSnapshot({ backendInstance: who.backendInstance, items: [item] });
+    const previous = global.fetch, calls = [];
+    global.fetch = async (_, options) => {
+      const body = options?.body && JSON.parse(options.body);
+      if (body?.action === 'prompt-suggestion') calls.push(body.cursor);
+      return { json: async () => ({ ok: true, suggestion: '再换个例子。' }) };
+    };
+    const current = createRuntimeConversation({ host });
+    let seq = 0, revision = 1;
+    const state = activity => observeRuntimeFrame({ type: 'runtime_state', owner: who,
+      item: { ...item, activity, revision: ++revision, eventSequence: seq } });
+    const emit = event => observeRuntimeFrame({ type: 'runtime_event', owner: who, eventSequence: ++seq, execution: item.execution, event });
+    try {
+      current.show(target);
+      applyPromptSuggestionSettings({ ok:true, instance:'2d9a9341-873e-402d-b811-abf9d0176ebf', revision:1, enabled:true, changedAt:item.execution.observedAt-1 });
+      for (let turn = 1; turn <= 4; turn++) {
+        const generationRequestId = 'natural-' + turn;
+        state('running');
+        emit({ type: 'execution_submission', command: 'prompt', id: generationRequestId });
+        emit({ type: 'agent_start', generationRequestId });
+        emit({ type: 'message_start', generationRequestId, message: { role:'user', content:'解释一下彩虹。' } });
+        emit({ type: 'message_end', generationRequestId, message: { role:'assistant', content:[{ type:'text', text:'光线经过水滴时会发生折射和反射。' }], stopReason:'stop' } });
+        emit({ type: 'agent_settled', generationRequestId, generationResult: { requestId:generationRequestId, outcome:'success', hasVisibleOutput:true } });
+        state('idle');
+        await new Promise(resolve => setTimeout(resolve, 400));
+        assert.equal(calls.length, turn, 'each enabled natural turn reaches the suggestion API');
+        assert.equal(host.querySelector('.rtc-prompt-suggestion').hidden, false);
+      }
+      ok('连续四轮自然对话各触发一次预测并显示建议', true);
+    } finally { current.dispose(); resetPromptSuggestionSettings(); global.fetch = previous; }
   }
 
   /* ---- R2: Runtime 未发送纯文本草稿持久化与安全恢复集成测试 ---- */
@@ -3172,6 +3380,67 @@ const { JSDOM } = require('jsdom');
       p0Host.remove();
     } finally {
       global.fetch = prevFetch;
+    }
+  }
+
+  // A project draft may already be starting when its composer receives Enter.
+  for (const phase of ['starting', 'ready-unbound', 'reading', 'dormant', 'replaced']) {
+    const { createRuntimeModels } = await import('../public/runtime-models.js');
+    const target = global.crypto.randomUUID(), bound = owner(target);
+    const reserved = { ...bound, sessionId: null };
+    const item = { conversationId: target, kind: 'project', projectDraft: true, provisional: true,
+      workspace: workspace(target), hasHistory: false, activity: 'idle', revision: 1,
+      lifecycle: phase === 'dormant' ? 'dormant' : phase === 'starting' ? 'starting' : 'ready',
+      owner: phase === 'dormant' ? null : phase === 'reading' ? bound : reserved,
+      nativeSessionId: phase === 'reading' ? bound.sessionId : null };
+    const host = document.createElement('div'); document.body.append(host);
+    const requests = [], prior = global.fetch, read = Promise.withResolvers(), reply = Promise.withResolvers();
+    let view, launches = 0;
+    const models = createRuntimeModels({ onChange: () => view?.draw(),
+      draftRequest: async scope => ({ ok: true, scope, models: [] }),
+      request: async ({ command }) => {
+        await read.promise;
+        return { ok: true, data: command.type === 'get_state' ? { model: { provider: 'demo', id: 'a' } }
+          : command.type === 'get_available_models' ? { models: [] } : { levels: ['off'] } };
+      } });
+    global.fetch = async (_url, options = {}) => ({ json: async () => {
+      if (!options.body) return { ok: true, backendInstance: 'backend', items: [item] };
+      const body = JSON.parse(options.body);
+      if (body.action === 'resume') { launches++; return { ok: true, owner: reserved }; }
+      if (body.command?.type === 'prompt') { requests.push(body); return reply.promise; }
+      return { ok: true };
+    } });
+    try {
+      seedRuntimeSnapshot({ backendInstance: 'backend', items: [item] });
+      view = createRuntimeConversation({ host, models }); view.show(target);
+      const editor = host.querySelector('textarea'), send = host.querySelector('.rtc-send');
+      const enter = () => editor.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
+      editor.value = '只发送一次'; editor.dispatchEvent(new dom.window.Event('input'));
+      enter(); await tick(); enter();
+      const waiting = send.getAttribute('aria-busy') === 'true' && send.disabled && !requests.length
+        && !host.querySelector('.rtc-notice').textContent.includes('正在确认上次发送');
+      const next = phase === 'replaced' ? owner(target, 'two') : bound;
+      observeRuntimeFrame({ type: 'runtime_state', owner: next, item: { ...item, owner: next,
+        nativeSessionId: next.sessionId, lifecycle: 'ready', revision: 2 } });
+      read.resolve(); await tick();
+      if (phase === 'replaced') {
+        ok('首发等待绑定时更换代次不沿用旧提交', waiting && !requests.length && !launches && editor.value === '只发送一次');
+        continue;
+      }
+      ok('一次 Enter 在原会话绑定和模型回读后仅派发一次 ' + phase, requests.length === 1
+        && requests[0].command.message === '只发送一次' && JSON.stringify(requests[0].owner) === JSON.stringify(bound)
+        && launches === Number(phase === 'dormant'));
+      enter();
+      ok('首发同一草稿重复 Enter 不误报上次发送 ' + phase, waiting && send.disabled
+        && !host.querySelector('.rtc-notice').textContent.includes('正在确认上次发送'));
+      if (phase === 'reading') reply.resolve({ ok: false, network: true });
+      else { acceptPrompt(requests[0]); reply.resolve({ ok: true }); }
+      await tick(); view.draw(); await tick();
+      ok('首发只在接纳后清稿，结果未知不自动重放 ' + phase, requests.length === 1 && !send.disabled
+        && editor.value === (phase === 'reading' ? '只发送一次' : ''));
+    } finally {
+      read.resolve(); reply.resolve({ ok: false, network: true });
+      view?.dispose(); models.dispose(); host.remove(); global.fetch = prior;
     }
   }
 

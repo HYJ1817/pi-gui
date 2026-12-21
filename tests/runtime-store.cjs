@@ -6,6 +6,21 @@ const assert = require('node:assert/strict');
   const A = owner('A'), B = owner('B'); store.seed({ backendInstance: 'backend', items: [{ conversationId: 'A', owner: A }, { conversationId: 'B', owner: B }] });
   const event = (o, seq, e) => ({ type: 'runtime_event', owner: o, eventSequence: seq, event: e });
   const { projectRuntimeEvent } = await import('../server/session-runtime.js');
+  {
+    const queued = createRuntimeStore();
+    queued.seed({ backendInstance: 'backend', items: [{ conversationId: 'A', owner: A }] });
+    const snapshot = projectRuntimeEvent({ type: 'queue_update', steering: ['PRIVATE', 'PRIVATE'], followUp: ['PRIVATE'], bridgeRun: 1 });
+    assert.deepEqual(snapshot, { type: 'queue_update', count: 3, bridgeRun: 1 }); checks++;
+    queued.apply(event(A, 1, snapshot));
+    assert.equal(queued.get('A').queueCount, 3); checks++;
+    queued.apply(event(A, 2, projectRuntimeEvent({ type: 'queue_update', steering: [], followUp: [] })));
+    assert.equal(queued.get('A').queueCount, 0); checks++;
+    queued.apply(event(A, 3, projectRuntimeEvent({ type: 'queue_update', steering: [] })));
+    assert.equal(queued.get('A').queueCount, null); checks++;
+    queued.apply(event(A, 4, snapshot));
+    queued.apply(event(A, 6, { type: 'turn_end' }));
+    assert.equal(queued.get('A').queueCount, null); checks++;
+  }
   const { OPTION_VALUE_MAX, OPTION_TOTAL_MAX_BYTES } = await import('../public/approval-model.js');
   const { MAX_BLOCKS, MAX_TIMELINE_CHARS, blockChars, timelineFromMessages } = await import('../public/runtime-timeline.js');
   {

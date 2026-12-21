@@ -260,41 +260,84 @@
 
 .rtc-approval,
 .runtime-approval {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
   gap: var(--ui-space-2);
-  margin: var(--ui-space-2) 0;
+  margin: 0;
   padding: var(--ui-space-3);
-  border: 1px solid var(--ui-warning-border);
-  border-radius: var(--ui-radius-card);
-  background: var(--ui-warning-surface);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-space-3);
+  background: var(--ui-panel-surface);
+}
+
+.rtc-approval + .rtc-approval, .runtime-approval + .runtime-approval {
+  margin-block-start: var(--ui-space-2);
 }
 
 .rtc-approval > p,
 .runtime-approval > p {
   flex: 1 1 100%;
-  margin: 0 0 var(--ui-space-1);
-  font-size: 12.5px;
+  margin: 0;
+  font-size: var(--ui-font-body);
   line-height: 1.6;
   color: var(--ui-text-primary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
+.rtc-approval > p:first-child,
+.runtime-approval > p:first-child {
+  font-weight: var(--ui-weight-strong);
+}
+
+.rtc-approval-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ui-space-2);
+  min-width: 0;
+  padding-top: var(--ui-space-1);
+}
+
+.rtc-approval-actions .btn {
+  min-height: var(--ui-control-height);
+  height: auto;
+  white-space: normal;
+  text-align: center;
+}
+
+.rtc-approval-actions .btn.primary {
+  min-width: 96px;
+}
+
+.rtc-approval-actions .btn.ghost {
+  margin-inline-start: auto;
+}
+
+.modal-card[data-surface="approval"] > .approval-arguments,
+.rtc-approval > .approval-arguments,
+.runtime-approval > .approval-arguments {
+  font-family: var(--ui-font-mono);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.rtc-approval > .rtc-approval-deadline,
 .rtc-approval > .rtc-approval-note,
 .runtime-approval > .rtc-approval-note {
   margin: 0;
-  font-size: 11.5px;
+  font-size: var(--ui-font-caption);
   line-height: 1.5;
   color: var(--ui-text-secondary);
 }
 
 .rtc-approval .btn,
 .runtime-approval .btn {
-  height: auto;
-  min-height: 32px;
-  white-space: nowrap;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .rtc-approval textarea,
@@ -362,6 +405,14 @@
 
   .modal-card[data-surface="approval"] .modal-actions .btn {
     flex: 1 1 auto;
+  }
+
+  .rtc-approval-actions .btn {
+    flex: 1 1 auto;
+  }
+
+  .rtc-approval-actions .btn.ghost {
+    margin-inline-start: 0;
   }
 }
 

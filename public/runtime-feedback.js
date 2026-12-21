@@ -38,6 +38,7 @@ const RUNTIME_NOTICE_TEXT = new Map([
   ['模型服务端暂时出错', 'The model service encountered a temporary error'],
   ['当前模型不可用', 'The current model is unavailable'],
   ['当前模型认证失败，自动备用未执行', 'Authentication failed. Automatic fallback was skipped'],
+  ['供应商因内容策略拦截了请求，自动备用未执行', 'The provider blocked the request under its content policy. Automatic fallback was skipped'],
   ['请求与模型不兼容，自动备用未执行', 'The request is incompatible with the model. Automatic fallback was skipped'],
   ['上下文超出上限，自动备用未执行', 'The context limit was exceeded. Automatic fallback was skipped'],
   ['请求已取消', 'The request was cancelled'],
@@ -139,12 +140,14 @@ export function generationFailureText(value) {
   }[failure.detail] || {
     rate_limited: uiText('请求触发限流', 'The model reached its rate limit'),
     auth_error: uiText('供应商认证失败', 'Provider authentication failed'),
+    content_blocked: uiText('供应商因内容策略拦截了请求', 'The provider blocked the request under its content policy'),
     request_incompatible: uiText('请求与模型不兼容', 'The request is incompatible with this model'),
     context_overflow: uiText('上下文超出模型上限', 'The model context limit was exceeded'),
     unknown: uiText('供应商未返回可显示的详情', 'No further provider details are available'),
   }[failure.class] || runtimeNoticeText(failure.reason);
   const hint = {
     auth_error: uiText('请检查供应商登录状态或 API Key。', 'Check the provider sign-in or API key.'),
+    content_blocked: uiText('请检查并调整请求内容。', 'Review and adjust the request content.'),
     request_incompatible: uiText('请检查模型支持的输入类型。', 'Check the input types this model supports.'),
     context_overflow: uiText('请压缩上下文或缩短输入。', 'Compact the context or shorten the input.'),
     rate_limited: uiText('请稍后再试。', 'Wait a moment before retrying.'),

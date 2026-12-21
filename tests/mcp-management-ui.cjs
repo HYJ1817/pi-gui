@@ -2249,12 +2249,69 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     assert.equal(d.activeElement, add);
   });
 
+  await check('Classic 工作树只为实际 cwd 确认信任，不能用登记的主项目替代，确认中切换不提交', async () => {
+    const original = w.S.cwd;
+    const tree = 'C:\\worktrees\\feature';
+    const before = calls.length;
+    try {
+      w.S.cwd = tree;
+      summary.trust = { trusted: false, requiresTrust: true };
+      trustPreview = { trusted: false, token: 'fixture-tree' };
+      $('navMcp').click();
+      await tick(160);
+      assert.equal(page().querySelector('.project-picker-trigger').textContent.trim(), 'feature');
+      clickText(page(), 'button', '信任此项目…');
+      await tick(30);
+      assert.equal($('ui4ConfirmContext').textContent, tree);
+      w.S.cwd = original;
+      confirmYes('确认信任');
+      await tick(60);
+      assert.equal(calls.slice(before).filter(c => c.method === 'POST').length, 0);
+    } finally {
+      w.S.cwd = original;
+      trustPreview = null;
+    }
+  });
+
+  await check('项目组可就地确认信任，预览缺失、空白或不匹配只允许重新读取，不启动服务', async () => {
+    const before = calls.length;
+    summary.trust = { trusted: false, requiresTrust: true };
+    trustPreview = null;
+    $('navMcp').click();
+    await tick(160);
+    const group = () => page().querySelector('.mcp-group.is-project');
+    const button = () => group().querySelector('[data-focus-key="group-project-trust"]');
+    for (const next of [{ trusted: false, token: ' ' }, { trusted: true, token: 'old' }, { trusted: false, token: 'fresh' }]) {
+      assert.equal(button(), null);
+      assert.equal(page().querySelector('[data-focus-key="project-trust"]'), null);
+      trustPreview = next;
+      clickText(page(), 'button', '重新获取预览');
+      await tick(90);
+    }
+    button().click();
+    await tick(30);
+    assert.equal($('ui4ConfirmContext').textContent, 'C:\\workspace');
+    assert.match($('confirmCard').textContent, /运行本地代码/);
+    assert.equal(calls.slice(before).filter(c => c.method === 'POST').length, 0);
+    confirmYes('确认信任');
+    await tick(90);
+    const posts = calls.slice(before).filter(c => c.method === 'POST');
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].body.action, 'set-project-trust');
+    assert.equal(posts[0].body.token, 'fresh');
+    assert.equal(posts[0].body.confirm, true);
+    assert.equal(posts[0].body.trusted, true);
+    assert.match(group().textContent, /撤销信任/);
+    trustPreview = null;
+  });
+
   await check('项目 MCP 的信任需二次确认，取消无副作用，信任后不自动运行或伪报连接，可显式撤销', async () => {
     summary.trust = { trusted: false, requiresTrust: true };
     trustPreview = { trusted: false, token: 'grant-token' };
     $('navMcp').click();
     await tick(160);
-    const writes = () => postBodies('/api/mcp/config').filter(b => b.action === 'set-project-trust');
+    const start = postBodies('/api/mcp/config').length;
+    const writes = () => postBodies('/api/mcp/config').slice(start).filter(b => b.action === 'set-project-trust');
     const runs = () => postBodies('/api/mcp/status').length + postBodies('/api/mcp/config').filter(b => b.action === 'test').length;
     const before = runs();
     const approve = clickText(page(), 'button', '信任此项目…');
@@ -2354,6 +2411,8 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     await tick(160);
     assert.equal(page().querySelector('[data-focus-key="project-trust"]'), null);
     assert.match(page().textContent, /读不到当前项目的信任状态/);
+    assert.equal(page().querySelector('.mcp-project-trust').closest('details:not([open])'), null);
+    assert.match(page().querySelector('.mcp-project-trust').textContent, /\/trust/);
     trustPreview = null;
   });
 
@@ -2363,6 +2422,11 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     $('navMcp').click();
     await tick(160);
     assert.ok(page().textContent.includes('当前项目未被信任'));
+    const blocked = page().querySelector('.mcp-project-trust');
+    assert.equal(blocked.closest('details:not([open])'), null);
+    assert.match(blocked.textContent, /无法.*安全.*预览/);
+    assert.match(blocked.textContent, /项目目录.*pi.*\/trust.*重新打开/);
+    assert.equal(page().querySelector('[data-focus-key="project-trust"]'), null);
     const projRow = d.querySelector('.mcp-server[data-name="proj"]');
     assert.ok(projRow.textContent.includes('项目未信任'));
     assert.equal(projRow.querySelector('[data-focus-key="toggle:project:proj"]').disabled, true);

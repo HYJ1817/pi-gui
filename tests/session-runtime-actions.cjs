@@ -33,6 +33,7 @@ function equal(actual, expected, label) { assert.deepEqual(actual, expected, lab
 function deferred() { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
 
 async function fixture(liveA = false, liveB = true) {
+  const archived = new Set(), writes = [];
   const errors = [], requests = [], reads = [], posted = [], heldReads = [], shown = [];
   const console = new VirtualConsole(); console.on('jsdomError', error => errors.push(error.message));
   const dom = new JSDOM(html, { url: 'http://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: console });
@@ -45,6 +46,7 @@ async function fixture(liveA = false, liveB = true) {
   const json = data => ({ status: 200, json: async () => data });
   w.fetch = async (input, options = {}) => {
     const url = new URL(input, w.location.href);
+    if (options.body) writes.push(url.pathname);
     if (url.pathname === '/api/runtime-sessions') {
       if (options.body) {
         const body = JSON.parse(options.body), gate = deferred(); requests.push(body); posted.push(gate);
@@ -56,7 +58,7 @@ async function fixture(liveA = false, liveB = true) {
       return json(snapshot());
     }
     if (url.pathname === '/api/sessions') return json({ ok: true, sessions: items.filter(entry => entry.nativeSessionId).map(entry => ({
-      id: 'listed-' + entry.conversationId, sessionId: entry.nativeSessionId, title: entry.title,
+      id: 'listed-' + entry.conversationId, sessionId: entry.nativeSessionId, title: entry.title, archived: archived.has(entry.conversationId),
       titleRevision: 0, createdAt: entry.createdAt, updatedAt: Date.parse(entry.createdAt), messageCount: 2,
     })) });
     throw Error('unexpected fixture route: ' + url.pathname);
@@ -86,7 +88,7 @@ async function fixture(liveA = false, liveB = true) {
     items = items.map(entry => entry.conversationId === id ? { ...entry, ...changes, revision: entry.revision + 1 } : entry);
   };
   return {
-    w, d, errors, requests, reads, shown, selection, row, open, menuItem, patch,
+    w, d, errors, requests, reads, shown, selection, row, open, menuItem, patch, archived, writes,
     async confirmClose() {
       await until(() => !d.getElementById('confirmLayer').hidden, 'close confirmation');
       d.querySelector('#confirmCard button.danger').click();
@@ -175,18 +177,66 @@ for (const draft of [false, true]) test('clear pinned aliases only after confirm
   ok(!JSON.stringify(f.w.localStorage).includes('file:listed-' + B), 'file alias retired');
 }));
 
+test('archive/delete rejection leaves the menu closed and shows the error', () => run(true, false, async f => {
+  const fetch = f.w.fetch;
+  f.w.fetch = async (url, options) => {
+    if (/project-(archive|delete)$/.test(String(url))) {
+      return { status: 409, json: async () => ({ ok: false, error: '拒绝 ' + String(url).split('-').pop() }) };
+    }
+    return fetch(url, options);
+  };
+  for (const [label, action] of [['归档', 'archive'], ['删除会话', 'delete']]) {
+    f.menuItem(f.open(B), label).click();
+    equal(f.d.getElementById('actionMenu'), null, 'closed before confirmation or response');
+    if (action === 'delete') await f.confirmClose();
+    await f.settle();
+    equal(f.d.getElementById('actionMenu'), null);
+    ok(f.d.querySelector('#toasts').textContent.includes('拒绝 ' + action), label);
+  }
+}));
+
+for (const input of ['pointer', 'click', 'dispatch']) {
+  test('blocked session actions only explain the live owner via ' + input, () => run(true, true, async f => {
+    for (const name of ['归档', '删除会话', '取消归档']) {
+      if (name === '取消归档') {
+        f.archived.add(B);
+        await f.w.refreshSidebarSessions();
+        f.d.querySelector('.pj-sess-arch-toggle').click();
+      }
+      const action = f.menuItem(f.open(B), name);
+      equal(action.getAttribute('aria-disabled'), 'true', name);
+      equal(action.tabIndex, -1, 'not in tab order');
+      if (input === 'click') action.click();
+      else if (input === 'dispatch') action.dispatchEvent(new f.w.MouseEvent('click', { bubbles: true }));
+      else for (const type of ['pointerdown', 'pointerup']) {
+        action.dispatchEvent(new f.w.MouseEvent(type, { bubbles: true, button: 0 }));
+      }
+      equal(f.d.getElementById('actionMenu'), null, 'menu dismissed');
+      ok(f.d.querySelector('#toasts').textContent.includes('关闭会话'), 'switching alone cannot release a live owner');
+      equal(f.d.activeElement, f.row(B).querySelector('.pj-sess-menu-trigger'), 'focus restored');
+      ok(f.d.getElementById('confirmLayer').hidden, 'no confirmation');
+    }
+    equal(f.writes, []);
+    equal(f.requests, []);
+  }));
+}
+
 test('unlisted history explains unavailable actions and cannot mutate', () => run(true, true, async f => {
   const fetch = f.w.fetch;
   f.w.fetch = (url, opts) => String(url).startsWith('/api/sessions?')
     ? { ok: true, json: async () => ({ ok: true, sessions: [], nativeHistoryIssue: 'secure_files_unsupported' }) }
     : fetch(url, opts);
   await f.w.refreshSidebarSessions();
-  const menu = f.open(B);
   for (const name of ['归档', '删除会话']) {
+    const menu = f.open(B);
     const action = f.menuItem(menu, name);
-    ok(action?.disabled && action.title.includes('历史') && menu.textContent.includes('历史'), name);
+    ok(action?.getAttribute('aria-disabled') === 'true' && action.title.includes('历史') && menu.textContent.includes('历史'), name);
     action.click();
+    equal(f.d.getElementById('actionMenu'), null);
+    ok(f.d.querySelector('#toasts').textContent.includes('历史'), 'unverified history explained');
+    ok(f.d.getElementById('confirmLayer').hidden, 'no confirmation');
   }
+  equal(f.writes, []);
   equal(f.requests, []);
   ok(f.d.querySelector('.pj-search-input').placeholder.includes('正文'));
 }));

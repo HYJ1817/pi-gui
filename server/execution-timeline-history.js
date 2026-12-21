@@ -189,7 +189,12 @@ export function projectExecutionHistory(entries, records, { sessionId, leafId, c
       additionalInputs: members.slice(1).filter(row => row.body.role === 'user')
         .map(row => ({ id: row.id, userIndex: row.userIndex })),
       from: first.index, through: last.index, entryIds: members.map(row => row.id),
-      finalResponseId: record.finalResponseId, blockIds: blocks.map(block => block.id),
+      // Empty native aborts have no answer node. A dangling answer anchor
+      // would make Runtime discard the entire witnessed turn on recovery.
+      finalResponseId: !classic && record.status === 'cancelled' && last.id === record.finalResponseId
+        && last.body.stopReason === 'aborted' && Array.isArray(last.body.content) && !last.body.content.length
+        ? null : record.finalResponseId,
+      blockIds: blocks.map(block => block.id),
       ...(classic && record.stopOwned && last.id === record.finalResponseId && last.body.stopReason === 'aborted'
         ? { stopOwned: true } : {}),
       ...(record.viewAlias ? { viewAlias: record.viewAlias } : {}),

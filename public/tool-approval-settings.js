@@ -49,8 +49,8 @@ export function createToolApprovalRow({ setStatus = () => {} } = {}) {
       return uiText('设置未能保存。若状态不可读，可重置为关闭。', 'Could not save. Reset to off if the status cannot be read.');
     }
     return uiText(
-      'bash、write、edit 等工具执行前显示确认。关闭或后端失联时不会自动放行。',
-      'Ask before running tools such as bash, write, and edit. A disconnected backend never auto-approves a call.'
+      'bash、write、edit 等工具执行前显示确认。部分只读调用可在本会话内记住相同参数。更改设置会清除记忆。',
+      'Ask before running tools such as bash, write, and edit. Identical read-only calls can be allowed for this session. Changing this setting clears decisions.'
     );
   }
 

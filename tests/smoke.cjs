@@ -6853,11 +6853,16 @@ staticCheck();
         return labels.join(',') === '恢复会话,AI 生成标题,重命名,置顶,归档,删除会话' || JSON.stringify(labels);
       });
       check('会话：当前会话的归档与删除禁用，说明需先切换', () =>
-        rowMenuItem('归档').disabled && rowMenuItem('删除会话').disabled && /先切换/.test(rowMenuEl().textContent));
+        ['归档', '删除会话'].every(label => rowMenuItem(label).getAttribute('aria-disabled') === 'true')
+        && /先切换/.test(rowMenuEl().textContent));
       const beforeDisabledCalls = sessionCalls.length;
       const beforeDisabledConfirm = $('confirmLayer').hidden;
-      rowMenuItem('归档')?.click();
-      rowMenuItem('删除会话')?.click();
+      for (const label of ['归档', '删除会话']) {
+        rowMenuItem(label).click();
+        check('会话：当前会话点击禁用的' + label + '收起菜单并回焦', () =>
+          rowMenuEl() === null && window.document.activeElement === cur.querySelector('.pj-sess-menu-trigger'));
+        if (!rowMenuEl()) await openRowMenu(cur.querySelector('.pj-sess-menu-trigger'));
+      }
       check('会话：点击禁用操作不会写盘或弹删除确认', () => sessionCalls.length === beforeDisabledCalls && $('confirmLayer').hidden === beforeDisabledConfirm);
       check('会话：菜单是可访问的浮层（role=menu / menuitem / aria-expanded）', () =>
         Boolean(rowMenuEl() && rowMenuEl().getAttribute('role') === 'menu'

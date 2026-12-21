@@ -8,6 +8,12 @@
 
 入口统一调用 `openFileReference(request)`，请求沿用 `{path,name,cwd,conversationId,fileId,workspace,generation,external,grantId,line,column,endLine,endColumn,bytes}`。附件额外允许 `{source:'attachment',file:File,name,size,attachmentId}`，只读取该 File；禁止将附件绝对 path 当成授权工作区文件。附件业务/视觉不重构。
 
+### 同一窗口刷新文件标签
+
+原生会话按目录、会话和原生会话 ID 恢复。首发前，只有后端已登记、身份完整的项目草稿才可在当前窗口的 sessionStorage 保存导航记录，按后端实例、项目、工作区及代次、目录和会话隔离。身份未确认或草稿不可用时不恢复。草稿记录不含查找文本或归档成员导航。
+
+文件树首次返回前再次刷新，保留待恢复的标签。用户已关闭的标签不再补回，当前选择和顺序优先。活动项仅引用可保存的工作区标签，外部文件、授权、附件、归档成员及常见敏感路径（如 .env、.ssh、auth.json）不随标签恢复。激活时以原 fileId 重新核对元数据，失败时不读取替换文件，也不申请授权。
+
 ### 工作区文本编辑
 
 工作区 `text` / `markdown` 文件的元数据含 `editWorkspace` 时，预览工具栏显示「编辑」。外部授权文件、附件和压缩包成员只读。`POST /api/files/edit` 按原会话、工作区、代次、相对路径和 `fileId` 重新校验，返回正文、签名版本 `revision` 和 `maxBytes`。打开失败时保留原预览。平台和路径限制见[文件面板安全边界](security.md#文件面板与工作区文本编辑)。

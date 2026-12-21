@@ -1,5 +1,8 @@
 /* Refined Runtime surface. The transcript remains the original scroll owner;
  * this composer keeps the existing textarea node and session-local drafts. */
+.rtc-recovery-record{margin-block:var(--ui-space-4);padding:var(--ui-space-3);border:1px dashed var(--ds-border-default);border-radius:var(--ui-radius-card);background:var(--ds-bg-secondary);color:var(--ds-text-secondary)}
+.rtc-recovery-record-title{margin:0 0 var(--ui-space-2);font-size:var(--text-sm);line-height:var(--leading-caption);font-weight:var(--font-weight-control)}
+.rtc-recovery-record-text{padding:var(--ui-space-2);margin-block-start:var(--ui-space-1);border-radius:var(--radius-sm);background:var(--ds-surface-input);color:var(--ds-text-primary);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 /* Child tabs use the existing panel geometry and transcript/composer owners. */
 .subagent-conversation-surface{overflow:hidden;min-height:0}
 .subagent-conversation-surface>.runtime-conversation{flex:1;min-height:0}
@@ -16,6 +19,17 @@
 .runtime-conversation .rtc-controls{gap:4px;padding-top:2px}
 .runtime-conversation .rtc-controls>.btn{min-height:28px;height:28px;padding:0 8px;font-size:11px}
 .rtc-composer .rtc-feedback{max-block-size:20vh;overflow:auto;overflow-wrap:anywhere}
+.rtc-sent,.rtc-queue{font-size:var(--text-xs);line-height:var(--leading-caption);color:var(--ds-text-secondary)}
+.rtc-sent{margin-block-start:var(--ui-space-1);margin-inline-end:var(--ui-space-2)}
+.rtc-queue:empty{display:none}
+.rtc-queue-items{max-block-size:16vh;overflow:auto;overscroll-behavior:contain;font-size:var(--text-sm);line-height:var(--leading-caption);margin-block-end:var(--ui-space-1)}
+.rtc-queue-items:empty,.rtc-composer-actions>.rtc-enqueue[hidden]{display:none}
+.rtc-queue-item{display:flex;align-items:center;gap:var(--ui-space-1);padding:var(--ui-space-1) var(--ui-space-2);border-radius:var(--radius-sm);background:var(--ds-bg-active)}
+.rtc-queue-item+.rtc-queue-item{margin-block-start:var(--ui-space-1)}
+.rtc-queue-text{flex:1;min-inline-size:0;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;color:var(--ds-text-primary)}
+.rtc-queue-item>.rtc-queue-text{max-block-size:10vh;overflow:auto}
+.rtc-queue-item>button{flex:none}
+.rtc-queue-item>span:last-child{color:var(--ds-text-secondary);font-size:var(--text-xs)}
 .rtc-composer .rtc-feedback>.rtc-state{margin-block-start:var(--ui-space-1);font-size:var(--text-sm);line-height:var(--leading-caption);color:var(--ds-text-secondary)}
 .runtime-conversation[data-phase="compaction-failed"] .rtc-feedback>.rtc-state{color:var(--ds-text-danger)}
 .rtc-composer .rtc-feedback>.rtc-notice:not(:empty){display:inline;margin-inline-end:var(--ui-space-1)}

@@ -3,16 +3,17 @@ import { getJSON, sendJSON } from './api.js';
 const URL = '/api/prompt-suggestions/settings';
 const listeners = new Set();
 let snapshot = null, loading = null, era = 0, writes = 0, disabling = false;
-const publish = () => { for (const fn of listeners) { try { fn(snapshot); } catch { /* presentation only */ } } };
+const publish = (fromRead = false) => { for (const fn of listeners) { try { fn(snapshot, fromRead); } catch { /* presentation only */ } } };
 
-export function applyPromptSuggestionSettings(value) {
+export function applyPromptSuggestionSettings(value, fromRead = false) {
   if (!value?.ok || typeof value.enabled !== 'boolean' || !/^[0-9a-f-]{36}$/i.test(value.instance ?? '')
     || !Number.isSafeInteger(value.revision) || value.revision < 0) return false;
   if (snapshot?.instance === value.instance && value.revision <= snapshot.revision) return false;
   if (snapshot?.instance !== value.instance) era++;
-  snapshot = { enabled: value.enabled, instance: value.instance, revision: value.revision };
+  snapshot = { enabled: value.enabled, instance: value.instance, revision: value.revision,
+    changedAt: Number.isSafeInteger(value.changedAt) ? value.changedAt : null };
   disabling = false;
-  publish();
+  publish(fromRead);
   return true;
 }
 
@@ -33,7 +34,7 @@ export function loadPromptSuggestionSettings(force = false) {
   if (snapshot && !force) return Promise.resolve(snapshot);
   const requestEra = era;
   const request = Promise.resolve().then(() => getJSON(URL))
-    .then(value => { if (era === requestEra) applyPromptSuggestionSettings(value); return snapshot; })
+    .then(value => { if (era === requestEra) applyPromptSuggestionSettings(value, true); return snapshot; })
     .catch(() => snapshot)
     .finally(() => { if (loading === request) loading = null; });
   loading = request;

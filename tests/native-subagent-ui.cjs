@@ -84,6 +84,7 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
     for (const [errorCode, zh, en] of [
       ['isolation_unavailable', /工作树/, /worktree/i], ['tool_coordination_unproven', /写入/, /write/i],
       ['child_rate_limited', /限流/, /rate limit/i], ['resource_pressure', /资源/, /resource/i],
+      ['child_content_blocked', /内容策略/, /content policy/i],
     ]) {
       const failed = task(24, { state: 'failed', errorCode, childConversationId: null, actualModel: null });
       const cold = createSubagentTaskStore();

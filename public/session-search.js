@@ -281,7 +281,7 @@ export function applySearchTitle(sessionId, title) {
     const titleEl = box.querySelector('.pj-sr-title');
     if (titleEl) titleEl.textContent = title;
     const head = box.querySelector('.pj-sr-head');
-    if (head) head.setAttribute('aria-label', `打开会话：${title}`);
+    if (head) head.setAttribute('aria-label', `${searchAction(box)}：${title}`);
     changed = true;
   }
   return changed;
@@ -498,6 +498,11 @@ function statusLine(text, cls) {
   return node('div', 'pj-sess-hint' + (cls ? ' ' + cls : ''), text);
 }
 
+// A locator selects the historical hit. It says nothing about a live owner.
+function searchAction(box) {
+  return box.dataset.conversationId ? uiText('查看历史', 'View history') : '打开会话';
+}
+
 function updateResult(box, res, onPick) {
   box.classList.toggle('archived', Boolean(res.archived));
   box.dataset.sessionId = res.id;
@@ -512,13 +517,14 @@ function updateResult(box, res, onPick) {
 
   const head = box.querySelector('.pj-sr-head') || node('button', 'pj-sr-head');
   head.type = 'button';
-  head.setAttribute('aria-label', `打开会话：${res.title || '（无标题）'}`);
+  const action = searchAction(box);
+  head.setAttribute('aria-label', `${action}：${res.title || '（无标题）'}`);
   head.onclick = () => activateResult(box, (box._searchResult.matches || [])[0] || null);
   head.onkeydown = event => guardResultKey(box, event);
   const title = head.querySelector('.pj-sr-title') || node('span', 'pj-sr-title');
   title.textContent = res.title || '（无标题）';
   const heading = [title];
-  if (res.locator) heading.push(node('span', 'pj-sr-badge', '并行 · 只读历史'));
+  if (res.locator) heading.push(node('span', 'pj-sr-badge', action));
   if (res.archived) heading.push(node('span', 'pj-sr-badge', '已归档'));
   const time = head.querySelector('.pj-sr-time') || node('span', 'pj-sr-time');
   time.textContent = fmtTime(res.updatedAt);

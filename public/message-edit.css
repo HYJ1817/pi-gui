@@ -101,8 +101,8 @@
   outline-offset: 2px;
 }
 :is(#stream,#runtimeView) .message-action-btn:disabled {
-  opacity: .45;
-  cursor: default;
+  opacity: var(--ds-button-disabled-opacity);
+  cursor: not-allowed;
 }
 :is(#stream,#runtimeView) .message-action-btn svg {
   width: 16px;

@@ -4231,6 +4231,9 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .action-menu-item:disabled{opacity:.45;cursor:not-allowed}
 .action-menu-item:disabled:hover{background:transparent;color:inherit}
 .action-menu-item:disabled:hover .action-menu-ic{color:var(--t3)}
+.action-menu-item[aria-disabled="true"]{opacity:var(--ds-button-disabled-opacity);cursor:not-allowed}
+.action-menu-item[aria-disabled="true"]:hover{background:transparent;color:inherit}
+.action-menu-item[aria-disabled="true"]:hover .action-menu-ic{color:var(--t3)}
 .action-menu-note{padding:7px 8px 4px;border-top:1px solid var(--line-soft);font-size:11px;line-height:1.5;color:var(--t3);overflow-wrap:anywhere}
 /* 低对比分隔线 */
 .action-menu-sep{height:1px;margin:5px 4px;background:var(--line-soft)}
@@ -4419,8 +4422,6 @@ body.rp-resizing{cursor:col-resize;user-select:none}
 .runtime-controls { display: flex; gap: 8px; flex-wrap: wrap; }
 .runtime-output { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; max-height: 32vh; min-height: 100px; overflow: auto; margin: 0; padding: 12px 0; }
 .runtime-body textarea { width: 100%; resize: vertical; min-height: 64px; padding: 10px; background: var(--input); color: var(--t1); border: 1px solid var(--line); border-radius: 6px; font: inherit; }
-.runtime-approval { padding: 12px 0; }
-.runtime-approval .btn { margin-right: 8px; }
 @media (max-width: 720px) { .runtime-layout { grid-template-columns: 1fr; gap: 12px; } .runtime-list { max-height: 120px; } }
 
 /* ---------- P32.4-B：中央的并行会话承载 ----------
@@ -4457,7 +4458,6 @@ body.rp-resizing{cursor:col-resize;user-select:none}
 .runtime-conversation .rtc-state:empty{display:none}
 .runtime-conversation .rtc-controls{display:flex;gap:8px;flex-wrap:wrap}
 .runtime-conversation .rtc-approvals:empty{display:none}
-.runtime-conversation .rtc-approval{padding:8px 0}
 .runtime-resource-count{color:var(--t3);font-size:11px;line-height:1.5;overflow-wrap:anywhere}
 
 /* ---------- UI-2C：UI-2B 的真实 DOM（Runtime 中央对话） ----------

@@ -46,6 +46,86 @@ export function toolTransport(connection, action, body, {signal,timeoutMs = acti
   });
 }
 
+// Fixed labels and sizes only. This text goes through Pi's ordinary confirm
+// channel, which is also visible in session event buffers.
+function approvalSummary(name, input, cwd, source) {
+  if (source?.source !== 'builtin') return '扩展工具，无法核实操作范围。 / Extension tool, scope unknown.';
+  if (name === 'bash' && typeof input?.command === 'string') {
+    const bytes = Buffer.byteLength(input.command);
+    return `执行 Shell 命令（${bytes} 字节），可能修改文件或访问网络。 / Shell command (${bytes} bytes), may modify files or access the network.`;
+  }
+  const action = { read: '读取文件', write: '写入或覆盖文件', edit: '修改文件', ls: '列出目录', grep: '搜索内容', find: '查找文件' };
+  if (!Object.hasOwn(action, name)) return '操作范围未知。 / Scope unknown.';
+  const target = input?.path;
+  let scope = '路径范围未知 / path unknown';
+  if (typeof target === 'string' && target && !/^(?:~|@|file:|[a-z]:[^\\/])/i.test(target)) {
+    const relative = path.relative(cwd, path.resolve(cwd, target));
+    const outside = path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep);
+    scope = outside ? '路径指向工作目录外 / outside working directory' : '路径位于工作目录内 / inside working directory';
+    scope += '（未核实链接 / links unchecked）';
+  }
+  const size = name === 'write' && typeof input?.content === 'string' ? Buffer.byteLength(input.content) : null;
+  return `${action[name]} · ${scope}` + (size === null ? '' : ` · ${size} 字节 / bytes`);
+}
+
+// Only project recognized fields on explicit inspection. Filter the whole
+// body before clipping, including the old half of each replacement.
+const sensitive = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]|token|passw|secret|credential|authorization|cookie|api[_ -]?key|bearer|private[ _-]?(?:key|value)|[a-z]+:\/\/|[a-z0-9_-]{32}|(?:sk-|gh[pousr]_)[a-z0-9_-]{10}|(?:^|[\\/])(?:\.env\b|\.ssh\b|id_rsa\b|auth\.json\b)|\.(?:pem|pfx|key)\b/i;
+function fileChangeDetails(name, input) {
+  const { path: target } = input;
+  const exact = (obj, keys) => obj && typeof obj === 'object' && !Array.isArray(obj)
+    && Object.keys(obj).length === keys.length && keys.every(k => Object.hasOwn(obj, k));
+  const pair = change => exact(change, ['oldText','newText'])
+    && typeof change.oldText === 'string' && typeof change.newText === 'string';
+  let change;
+  if (name === 'write' && exact(input, ['path','content']) && typeof input.content === 'string') {
+    change = { content: input.content };
+  } else if (name === 'edit') {
+    if (exact(input, ['path','edits']) && Array.isArray(input.edits) && input.edits.length
+      && input.edits.length <= 16 && input.edits.every(pair)) change = { edits: input.edits };
+    else if (exact(input, ['path','oldText','newText']) && pair({oldText:input.oldText,newText:input.newText})) {
+      change = { oldText: input.oldText, newText: input.newText };
+    }
+  }
+  const safePath = typeof target === 'string' && target.trim() && target.length <= 420
+    && !/[\r\n\t]/.test(target) && !sensitive.test(target);
+  const values = change?.edits ? change.edits.flatMap(e => [e.oldText, e.newText]) : Object.values(change || {});
+  if (!safePath || !change || values.some(value => sensitive.test(value))) {
+    const shown = safePath ? { path: target } : {};
+    if (name === 'write' && typeof input.content === 'string') shown.contentBytes = Buffer.byteLength(input.content);
+    return { text: name + ' · ' + JSON.stringify(shown) + ' · 部分参数已隐藏 / Some fields hidden', complete:false };
+  }
+  return { text: name + ' · ' + JSON.stringify({path:target, ...change}), complete:true };
+}
+
+function approvalDetails(name, input) {
+  if (name === 'write' || name === 'edit') return fileChangeDetails(name, input);
+  const fields = {
+    read: ['path','offset','limit'], ls: ['path','limit'], find: ['path','pattern','limit'],
+    grep: ['path','pattern','glob','ignoreCase','literal','context','limit'],
+    bash: ['command','timeout'],
+  };
+  const shown = {};
+  let complete = true;
+  for (const [key,value] of Object.entries(input)) {
+    if (!fields[name].includes(key)) { complete = false; continue; }
+    if (typeof value === 'string') {
+      if (value.length > 420 || /[\r\n\t]/.test(value) || sensitive.test(value)
+        || key === 'command' && !/^(?:git (?:status|diff|log|show|branch)|pwd|ls|dir)(?: [\w./-]+)*$/.test(value)) {
+        complete = false; continue;
+      }
+    } else if (!Number.isSafeInteger(value) && typeof value !== 'boolean') { complete = false; continue; }
+    shown[key] = value;
+  }
+  const details = JSON.stringify(shown);
+  const suffix = complete ? '' : ' · 部分参数已隐藏 / Some fields hidden';
+  return { text: name + ' · ' + details + suffix, complete };
+}
+
+const deny = '拒绝 / Reject', once = '允许一次 / Allow once';
+const inspect = '查看参数 / View arguments';
+const remember = '本会话始终允许相同参数 / Always allow identical arguments this session';
+
 export function installToolGuard(pi, connection) {
   let state = null, disposed = false, epoch = 0;
   const leases = new Map();
@@ -58,7 +138,7 @@ export function installToolGuard(pi, connection) {
   function check(s,ctx) { if (!valid(s,ctx)) throw failure('stale_runtime'); if (s.failed) throw failure('tool_guard_unavailable'); }
   function start(ctx) {
     state?.controller.abort();
-    state = {native:ctx.sessionManager.getSessionId(),cwd:ctx.cwd,epoch:++epoch,controller:new AbortController(),failed:false,pending:null,verified:false};
+    state = {native:ctx.sessionManager.getSessionId(),cwd:ctx.cwd,epoch:++epoch,controller:new AbortController(),failed:false,pending:null,verified:false,grants:new Set()};
     return state;
   }
   function delay(ms,signal) {
@@ -90,12 +170,15 @@ export function installToolGuard(pi, connection) {
             // policy bit. Test/in-process adapters from older callers may omit
             // it and retain the historical disabled default.
             if (!connection.post && typeof result.approvalRequired !== 'boolean') throw failure('tool_guard_unavailable');
-            s.verified = true; return result.approvalRequired === true;
+            s.verified = true;
+            if (s.revision !== result.approvalRevision || !result.approvalRequired) s.grants.clear();
+            s.revision = result.approvalRevision;
+            return { approvalRequired:result.approvalRequired === true, revision:s.revision };
           } catch (error) {
             if (!valid(s,ctx)) throw failure('stale_runtime');
-            // Do not turn a cancelled edit into a permanent /fault, or
-            // automatically retry its tool in a subsequently resumed turn.
-            if (s.verified && error?.code === 'tool_edit_interrupted') throw error;
+            // A verified session may lose this call to Stop. Never retry it
+            // across resume or turn a single interruption into a session fault.
+            if (s.verified && ['tool_edit_interrupted','tool_wait_cancelled'].includes(error?.code)) throw error;
             if (['stale_runtime','invalid_request','unauthorized','tool_wait_cancelled'].includes(error?.code)) {
               await markFailed(s); throw failure(error.code);
             }
@@ -108,8 +191,8 @@ export function installToolGuard(pi, connection) {
         throw failure('tool_guard_unavailable');
       })().finally(() => { s.pending = null; });
     }
-    const approvalRequired = await s.pending; check(s,ctx);
-    return { state:s, approvalRequired };
+    const policy = await s.pending; check(s,ctx);
+    return { state:s, ...policy };
   }
   pi.on('session_start',(_event,ctx) => {
     const s = start(ctx);
@@ -118,22 +201,24 @@ export function installToolGuard(pi, connection) {
     void hello(ctx).catch(async () => { if (valid(s,ctx) && !s.failed) await markFailed(s); });
   });
   pi.on('session_shutdown',() => { state?.controller.abort(); });
+  const cancelledCall = () => ({block:true,reason:'Tool call cancelled. This tool did not run.'});
   pi.on('tool_call',async(event,ctx) => {
     let proof;
     try { proof = await hello(ctx); }
     catch (error) {
       if (error?.code === 'tool_edit_interrupted') return {block:true,reason:'Edit confirmation interrupted. This tool did not run.'};
+      if (error?.code === 'tool_wait_cancelled' && state?.verified) return cancelledCall();
       throw error;
     }
     const { state:s, approvalRequired } = proof; check(s,ctx);
-    if (ctx.signal?.aborted) throw failure('tool_wait_cancelled');
+    if (ctx.signal?.aborted) return cancelledCall();
     if (leases.has(event.toolCallId)) throw failure('invalid_request');
     const snapshot = () => {
       const matches = pi.getAllTools().filter(t => t.name === event.toolName);
       if (connection.policyProof && matches.length !== 1) throw failure('tool_policy_denied');
       const source = matches[0]?.sourceInfo;
       const evidence = {name:event.toolName,source:source ? Object.fromEntries(['source','path','scope','origin','baseDir','changelogPath'].filter(key => source[key] !== undefined).map(key => [key,source[key]])) : null};
-      return {source,evidence,identity:JSON.stringify(evidence)};
+      return {source,evidence,unique:matches.length === 1,identity:JSON.stringify([matches.length,evidence])};
     };
     // Capture values, not a reference to mutable sourceInfo. The registry is read
     // again before and after the awaited grant; source overrides cannot inherit a
@@ -151,13 +236,42 @@ export function installToolGuard(pi, connection) {
     }
     let audit;
     try {
-      let approvalApproved = false;
+      let approvalApproved = false, grant = null, rememberGrant = false;
       if (approvalRequired) {
         const name = /^[A-Za-z0-9_.:-]{1,80}$/.test(event.toolName) ? event.toolName : 'tool';
         if (typeof ctx.ui?.confirm !== 'function') return {block:true,reason:'Tool approval is unavailable.'};
         try {
-          approvalApproved = await ctx.ui.confirm('确认工具执行 / Confirm tool execution',
-            `模型请求执行 ${name}。参数可能含有敏感信息，不会展示原始参数。是否仅允许本次调用？ / Allow this ${name} call once? Raw arguments may contain sensitive information and are not shown.`, {signal,timeout:120000}) === true;
+          const summary = approvalSummary(name, event.input, ctx.cwd, source);
+          const reviewable = observed.unique && source?.source === 'builtin' && typeof ctx.ui.select === 'function'
+            && ['read','ls','find','grep','write','edit','bash'].includes(name) && event.input && typeof event.input === 'object';
+          if (!reviewable) {
+            approvalApproved = await ctx.ui.confirm('确认工具执行 / Confirm tool execution',
+              `${name} · ${summary}\n不会展示原始参数。是否仅允许本次调用？ / Raw arguments hidden. Allow this call once?`, {signal,timeout:120000}) === true;
+          } else {
+            const details = approvalDetails(name, event.input);
+            const grantable = ['read','ls','find','grep','write','edit'].includes(name);
+            if (grantable && details.complete && details.text.length <= 190 && Number.isSafeInteger(proof.revision)) {
+              grant = createHash('sha256').update(JSON.stringify([sourceIdentity,input,proof.revision])).digest('hex');
+            }
+            approvalApproved = !!grant && s.grants.has(grant);
+            if (!approvalApproved) {
+              const deadline = Date.now() + 120000;
+              const decision = await ctx.ui.select(name + ' · ' + summary, [deny,inspect,once], {signal,timeout:120000});
+              checkCall();
+              approvalApproved = decision === once;
+              if (decision === inspect && deadline > Date.now()) {
+                const options = {signal,timeout:Math.max(1,deadline-Date.now())};
+                if (details.text.length <= 190) {
+                  const choice = await ctx.ui.select(details.text, grant ? [deny,once,remember] : [deny,once], options);
+                  rememberGrant = !!grant && choice === remember;
+                  approvalApproved = choice === once || rememberGrant;
+                } else {
+                  const message = details.text.length <= 550 ? details.text : details.text.slice(0,550).replace(/[\ud800-\udbff]$/, '') + '…（已截断 / truncated）';
+                  approvalApproved = await ctx.ui.confirm('仅允许本次？ / Allow once?',message,options) === true;
+                }
+              }
+            }
+          }
         } catch {
           return {block:true,reason:'Tool approval is unavailable.'};
         }
@@ -196,9 +310,14 @@ export function installToolGuard(pi, connection) {
       const registry = captureRegistry(), registryIdentity = JSON.stringify(registry);
       lease.submitted = true;
       await post(s,'begin',{callId:lease.id,toolCallId,readOnly,approvalApproved,
+        ...(grant ? {approvalRevision:proof.revision} : {}),
         ...(connection.policyProof?{launchProof:connection.policyProof,evidence:observed.evidence,...(registry?{registry}:{})}:{}),...(audit?{audit}:{})},{signal});
       checkCall();
       if (JSON.stringify(captureRegistry()) !== registryIdentity) throw failure('stale_runtime');
+      if (rememberGrant && s.revision === proof.revision) {
+        if (s.grants.size >= 64) s.grants.delete(s.grants.values().next().value);
+        s.grants.add(grant);
+      }
     } finally {
       if (!lease.submitted && leases.get(toolCallId) === lease) leases.delete(toolCallId);
     }

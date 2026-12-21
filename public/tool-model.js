@@ -403,7 +403,7 @@ export function applyEnd(entry, evt, now = Date.now()) {
  * 落库到工具真正跑起来之间的那点开销，所以比实时测出来的值略大。
  * 同一个 assistant 消息里的多个 toolCall 会算出相近的时长（共享同一个起点）。
  */
-export function entryFromHistory(call, result, assistantMsg) {
+export function entryFromHistory(call, result, assistantMsg, interrupted = false) {
   const name = String(call?.name ?? result?.toolName ?? '');
   const { label, icon, known } = labelFor(name);
   const args = htmlTool(name) ? null : call?.arguments ?? null;
@@ -428,13 +428,13 @@ export function entryFromHistory(call, result, assistantMsg) {
     query: s.query,
     /* 没有 result = 这一轮没跑完（中断、崩溃、或者会话是在工具执行途中被切走的）。
      * §10 要求它**不能消失**，状态标成「未完成」。 */
-    status: result ? (result.isError ? 'error' : 'success') : 'incomplete',
+    status: interrupted ? 'interrupted' : result ? (result.isError ? 'error' : 'success') : 'incomplete',
     startedAt,
     endedAt,
     durationMs: startedAt != null && endedAt != null && endedAt >= startedAt ? endedAt - startedAt : null,
     output: text,
     outputTruncated: bounded.truncated,
-    error: result?.isError ? text : '',
+    error: result?.isError && !interrupted ? text : '',
     exitCode: parseExitCode(text),
     resultLine: '',
     truncated: htmlTool(name) ? null : truncationOf(result?.details),
@@ -444,7 +444,7 @@ export function entryFromHistory(call, result, assistantMsg) {
     fromHistory: true,
   };
 
-  entry.resultLine = resultLineOf(entry);
+  entry.resultLine = interrupted ? '已中断' : resultLineOf(entry);
   return entry;
 }
 

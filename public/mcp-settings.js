@@ -1244,6 +1244,9 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     if (!silent) { state.loading = true; state.error = ''; render(); }
     state.runtimeError = '';
     const workspace = getWorkspace();
+    // Classic MCP follows the actual cwd. /api/projects.active can be the
+    // parent project of a worktree and must never label its trust decision.
+    const targetPath = workspace?.projectPath || S.cwd || '';
     const [serversResult, configResult, projectsResult] = await Promise.all([
       fetchMcpServers(workspace).catch((err) => ({ ok: false, network: true, error: String(err?.message || err) })),
       fetchMcpConfig(workspace).catch(() => null),
@@ -1264,7 +1267,9 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     state.error = '';
     state.data = serversResult;
     const preview = configResult?.ok === true ? configResult.projectTrust : null;
-    state.projectTrust = preview?.token && typeof preview.trusted === 'boolean' && preview.trusted === trust()
+    state.projectTrust = targetPath && targetPath === (workspace?.projectPath || S.cwd)
+      && typeof preview?.token === 'string' && preview.token.trim()
+      && typeof preview.trusted === 'boolean' && preview.trusted === trust()
       ? preview : null;
     if (configResult && configResult.ok === true && configResult.revisions) {
       state.revisions = {
@@ -1273,13 +1278,12 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
       };
       state.revisionsKnown = true;
     }
+    state.projectPath = targetPath;
     if (projectsResult && projectsResult.ok !== false) {
       state.projects = Array.isArray(projectsResult.items) ? projectsResult.items : [];
-      state.projectPath = workspace?.projectPath || projectsResult.active || state.projectPath || S.cwd || '';
       const active = state.projects.find((p) => p.path === state.projectPath);
       state.projectName = active?.name || basename(state.projectPath) || '当前项目';
     } else {
-      state.projectPath = state.projectPath || S.cwd || '';
       state.projectName = basename(state.projectPath) || '当前项目';
     }
     const runtime = state.data.runtime;
@@ -1527,16 +1531,16 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     }
     return wrap;
   }
-  function trustButton(trusted) {
+  function trustButton(trusted, focusKey = 'project-trust') {
     const preview = state.projectTrust;
     const workspace = getWorkspace();
     const cwd = state.projectPath;
     if (!cwd || !preview || preview.trusted === trusted) return null;
     const action = button('btn tiny ghost', trusted ? '信任此项目…' : '撤销信任…');
-    action.dataset.focusKey = 'project-trust';
+    action.dataset.focusKey = focusKey;
     action.disabled = state.busyKeys.has('project-trust') || state.switching;
     action.onclick = async () => {
-      if (action.disabled || state.busyKeys.has('project-trust')) return;
+      if (action.disabled || state.busyKeys.has('project-trust') || !card.contains(action)) return;
       const go = await confirmModal({
         title: trusted ? '信任此项目？' : '撤销此项目的信任？',
         context: cwd,
@@ -1551,18 +1555,25 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
         meta: { enterBlocked: true },
       });
       if (go !== true || !isCurrentWorkspace(workspace)) return;
-      if (state.projectTrust !== preview || cwd !== (workspace?.projectPath || S.cwd) || state.switching) {
+      if (state.projectTrust !== preview || cwd !== (workspace?.projectPath || S.cwd) || state.switching
+          || state.busyKeys.has('project-trust')) {
         toast('项目状态已变化，请重新核对。', 'warn');
         return;
       }
       state.busyKeys.add('project-trust');
-      action.disabled = true;
-      action.setAttribute('aria-busy', 'true');
+      for (const key of ['project-trust', 'group-project-trust']) {
+        const control = controlFor(key);
+        if (control) {
+          control.disabled = true;
+          control.setAttribute('aria-busy', 'true');
+        }
+      }
       const result = await mcpConfigAction({
         action: 'set-project-trust', scope: 'project', confirm: true, trusted, token: preview.token,
       }, workspace).catch(() => null);
       if (!isCurrentWorkspace(workspace)) return;
       state.busyKeys.delete('project-trust');
+      state.projectTrust = null;
       state.statusNote = '';
       state.reloadNotice = '';
       state.trustError = '';
@@ -1653,17 +1664,34 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     toolbarPicker = projectPicker;
     projectPicker.trigger.dataset.focusKey = 'project';
     projectField.appendChild(projectPicker.element);
-    // Trust belongs to the selected project, including projects without servers.
+    // Keep the decision next to the selected project, even with no servers.
+    let guidance;
     if (currentProject && state.data && trust() !== true) {
       const approve = trustButton(true);
-      const detail = node('details', 'settings-inline-status mcp-project-trust');
-      detail.appendChild(node('summary', '', trust() === false ? '当前项目未被信任' : '信任状态未知'));
-      const reason = trust() === false
-        ? 'Pi 的 MCP 命令会忽略 .pi/mcp.json，项目级写入也会被拒绝。仅重启不会改变信任决定。'
-        : '读不到当前项目的信任状态，已禁止写入项目配置。';
-      detail.appendChild(node('p', '', approve ? reason : reason + ' 请在项目目录中运行 Pi，使用 /trust 后重新打开此页。'));
-      projectField.appendChild(detail);
+      projectField.appendChild(badge(trust() === false ? '当前项目未被信任' : '信任状态未知', 'warn'));
       if (approve) projectField.appendChild(approve);
+      else {
+        const retry = button('btn tiny', '重新获取预览');
+        retry.dataset.focusKey = 'retry-project-trust';
+        retry.disabled = state.switching || state.busyKeys.has('project-trust');
+        retry.onclick = async () => {
+          if (retry.disabled || !card.contains(retry)) return;
+          if (testing()) return toast('连接测试进行中，请等待结果。', 'warn');
+          retry.disabled = true;
+          retry.setAttribute('aria-busy', 'true');
+          // GET only. The separate runtime refresh can start stdio servers.
+          await load({ silent: true });
+          if (!disposed && document.activeElement === document.body) {
+            (controlFor('project-trust') || controlFor('retry-project-trust') || controlFor('project'))?.focus();
+          }
+        };
+        projectField.appendChild(retry);
+      }
+      const reason = trust() === false
+        ? 'Pi 会忽略项目的 .pi/mcp.json，项目级写入也会被拒绝。'
+        : '读不到当前项目的信任状态，已禁止写入项目配置。';
+      guidance = node('div', 'settings-inline-status mcp-project-trust', approve ? reason
+        : reason + '无法获取与当前项目状态一致的安全授权预览。重试仍不可用时，请核对项目目录和代码，在该项目目录启动交互式 pi，使用 /trust 核对并决定是否信任，再重新打开此页。');
     }
     bar.appendChild(projectField);
 
@@ -1673,6 +1701,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     scan.appendChild(node('span', '', '从其他工具扫描'));
     scan.onclick = openScan;
     bar.appendChild(scan);
+    if (guidance) bar.appendChild(guidance);
     return bar;
   }
 
@@ -1712,8 +1741,8 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     head.appendChild(copy);
     const headActs = node('div', 'mcp-group-actions');
     if (scope === 'project') {
-      const revoke = trustButton(false);
-      if (revoke) headActs.appendChild(revoke);
+      const decision = trust() === false ? trustButton(true, 'group-project-trust') : trustButton(false);
+      if (decision) headActs.appendChild(decision);
     }
     if (rows.length !== all.length) headActs.appendChild(node('span', 'mcp-group-filtered', `${rows.length} / ${all.length}`));
     if (scope === 'user' || (state.projectPath && trust() === true)) {
@@ -1731,7 +1760,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     if (!all.length) {
       const empty = node('div', 'mcp-group-empty');
       if (scope === 'project' && trust() !== true) {
-        empty.appendChild(node('p', '', '项目级 mcp.json 里还没有条目；当前项目未信任，项目配置不会生效，写入也会被拒绝。'));
+        empty.appendChild(node('p', '', '项目级 mcp.json 里还没有条目。请先核对上方的项目信任状态。'));
       } else {
         empty.appendChild(node('p', '', scope === 'project' ? '项目级 mcp.json 里还没有条目。' : '全局 mcp.json 里还没有条目。'));
         const add = button('btn', scope === 'project' ? '新增项目服务器' : '新增全局服务器');

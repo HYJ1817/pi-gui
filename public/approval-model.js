@@ -145,7 +145,11 @@ export function normalizeApprovalRequest(evt, scope = {}) {
   const requestId = typeof evt.id === 'string' && evt.id ? evt.id : '';
   if (!requestId) return null;
   const kind = evt.method;
-  const title = line(evt.title, TITLE_MAX);
+  // A select title can contain the exact arguments being authorized. Keep
+  // interior spaces (including consecutive spaces in a file name).
+  const title = kind === 'select' && typeof evt.title === 'string'
+    ? evt.title.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, TITLE_MAX)
+    : line(evt.title, TITLE_MAX);
   const message = block(evt.message, MESSAGE_MAX);
   const selectOptions = kind === 'select' ? normalizeSelectOptions(evt.options, { dedupe: true }) : { labels: [], values: [] };
   /* timeout 只作为「Pi 会自己按默认值处理」的事实展示，GUI 不据此替 Pi 决定。 */

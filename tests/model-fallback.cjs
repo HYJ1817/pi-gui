@@ -39,6 +39,32 @@ async function main(){
       ['network somehow maybe bad','unknown',false],
     ];
     for(const [message,cls,retryable] of cases) await check('classification '+message,()=>{const e=classify({message,source:'pi-assistant'});assert.equal(e.class,cls);assert.equal(e.retryable,retryable);assert.ok(!e.reason.includes(message));});
+    await check('content blocking requires trusted structured HTTP 400 evidence and never retries',async()=>{
+      const {projectRuntimeEvent}=await import('../server/session-runtime.js');
+      const {generationFailureText}=await import('../public/runtime-feedback.js');
+      for(const [source,message] of [
+        ['pi-assistant','400 {"error":{"code":"content_blocked","type":"invalid_request_error","message":"PRIVATE"}}'],
+        ['pi-prompt-preflight','OpenAI API error (400): {"error":{"code":"other","type":"content-blocked"}}'],
+        ['pi-assistant','400: {"code":"content_policy_violation"}'],
+        ['pi-assistant','400 {"error":{"type":"content_filter"}}'],
+      ]) {
+        const failure=classify({message,source});
+        const projected=projectRuntimeEvent({type:'agent_settled',generationResult:{requestId:'r',outcome:'failed',failure}}).generationResult.failure;
+        assert.equal(projected.class,'content_blocked');
+        assert.equal(projected.retryable,false);
+        assert.equal(pure.safeFallbackFailure({...projected,retryable:true}).retryable,false);
+        assert.match(projected.reason,/内容.*拦截/);
+        assert.match(generationFailureText(projected),/内容.*拦截.*HTTP 400.*调整/);
+        assert.doesNotMatch(JSON.stringify(projected)+generationFailureText(projected),/PRIVATE|不兼容|输入类型/);
+        assert.equal(classify({message,source:'tool'}).class,'unknown');
+        assert.equal(classify({message,source,stopReason:'aborted'}).class,'user_cancelled');
+      }
+      for(const body of ['content-blocked','{"message":"content_blocked"}','{"code":["content_blocked"]}',
+        '{"error":{"message":"content_blocked","code":"other"}}','{"type":"content_blocked_suffix"}']) {
+        assert.equal(classify({message:'400 '+body,source:'pi-assistant'}).class,'request_incompatible');
+      }
+      assert.equal(classify({message:'403 {"code":"content_blocked"}',source:'pi-assistant'}).class,'auth_error');
+    });
     await check('transport evidence stays bounded, private and subordinate to abort/HTTP authority',()=>{
       const raw='{"code":"UND_ERR_SOCKET","message":"SECRET"}';
       assert.equal(classify({message:'terminated',source:'tool'}).class,'unknown');
@@ -216,7 +242,7 @@ async function uiChecks(){
     emit({type:'agent_settled',bridgeRun:1,generationResult:{requestId:replay.id,outcome:'success',hasVisibleOutput:true}});await tick();assert.equal(w.el.input.value,'');assert.equal(w.S.attachments.length,1);assert.equal(w.S.state.model.providerId,'b');assert.equal(w.S.fallbackRuntime.phase,'completed');});
   await check('A -> B fails -> C succeeds ordered and finite',async()=>{const cmd=await begin();await failed(cmd.id);await confirm(B);const b=calls.filter(c=>c.type==='prompt').at(-1);await failed(b.id,'provider_unavailable');await confirm(C);const c=calls.filter(c=>c.type==='prompt').at(-1);emit({type:'agent_settled',bridgeRun:1,generationResult:{requestId:c.id,outcome:'success',hasVisibleOutput:true}});await tick();assert.equal(calls.filter(c=>c.type==='prompt').length,3);assert.equal(w.S.state.model.providerId,'c');});
   await check('exhausted stops preserves original input no duplicate replay',async()=>{const cmd=await begin();await failed(cmd.id);await confirm(B);await failed(calls.filter(c=>c.type==='prompt').at(-1).id);await confirm(C);const last=calls.filter(c=>c.type==='prompt').at(-1);await failed(last.id);await failed(last.id);assert.equal(calls.filter(c=>c.type==='prompt').length,3);assert.equal(w.S.fallbackRuntime.exhausted,true);assert.equal(w.el.input.value,'original');});
-  for(const cls of ['auth_error','context_overflow','request_incompatible','unknown','user_cancelled'])await check(cls+' stops without switching',async()=>{const cmd=await begin();await failed(cmd.id,cls);assert.equal(calls.filter(c=>c.type==='set_model').length,0);});
+  for(const cls of ['auth_error','context_overflow','request_incompatible','content_blocked','unknown','user_cancelled'])await check(cls+' stops without switching',async()=>{const cmd=await begin();await failed(cmd.id,cls);assert.equal(calls.filter(c=>c.type==='set_model').length,0);});
   await check('transport failure clears progress and keeps input without switching or resending',async()=>{
     const cmd=await begin();await failed(cmd.id,'transport_interrupted');
     assert.equal(w.S.fallbackActive,false);assert.equal(w.S.fallbackRuntime.phase,'stopped');

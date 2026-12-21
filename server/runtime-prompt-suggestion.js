@@ -12,7 +12,26 @@ const changedAfterTurn = event => BOUNDARIES.has(event?.type)
 const LIMIT = 160;
 const FRESH_MS = 20_000;
 const RETAIN_MS = 60_000;
-const NONE = Object.freeze({ ok: true, suggestion: null });
+// Every empty response has a bounded, content-free reason. Never expose
+// registry exceptions, credential evidence or rejected input in the response.
+const empty = reason => ({ ok: true, suggestion: null, reason });
+const PROFILE_CHANGED = Symbol('prediction profile changed');
+const DEADLINE = Symbol('prediction deadline');
+const SDK_FAILURES = new Set(['timeout', 'unsupported', 'model_unavailable', 'unavailable']);
+
+function predictionResult(result) {
+  if (result?.ok !== true) {
+    // The SDK also reports "cancelled" on worker failure. Actual caller
+    // cancellation and revocation have already been checked by interrupted().
+    return empty(SDK_FAILURES.has(result?.code) ? result.code : 'generation_failed');
+  }
+  if (result.stopReason !== 'stop') {
+    return empty(result.stopReason === 'length' ? 'output_limit' : 'generation_failed');
+  }
+  const suggestion = normalizePromptSuggestion(result.text);
+  return suggestion === null ? empty('no_suggestion') : { ok: true, suggestion };
+}
+
 function text(message) {
   if (message?.imageRefs?.length) return '';
   const value = message?.content;
@@ -57,7 +76,7 @@ export function predictionContext(snapshot, cursor, at = Date.now()) {
   // Tool-heavy coding turns can still get a prediction from the submitted
   // user text alone; the assistant may have quoted private tool output.
   if (!tool && (!replied || replied.length > 2400 || unsafePredictionText(replied))) return null;
-  return { branch, request, providerId: answer.provider, modelId: answer.model,
+  return { branch, request, observedAt: observed, providerId: answer.provider, modelId: answer.model,
     user: JSON.stringify({ previousMessage: asked, ...(replied ? { previousReply: replied } : {}) }) };
 }
 
@@ -81,7 +100,7 @@ export function createRuntimePromptSuggestion({ registry, sdk, validateWorkspace
     catch { return null; }
   }
   function waitFor(slot, signal) {
-    if (signal?.aborted) return Promise.resolve(NONE);
+    if (signal?.aborted) return Promise.resolve(empty('cancelled'));
     if (slot.done) return slot.promise;
     const waiter = {};
     slot.waiters.add(waiter);
@@ -92,7 +111,7 @@ export function createRuntimePromptSuggestion({ registry, sdk, validateWorkspace
         resolve(value);
       }
       function cancelled() {
-        done(NONE);
+        done(empty('cancelled'));
         if (!slot.waiters.size && !slot.done) slot.controller.abort();
       }
       signal?.addEventListener('abort', cancelled, { once: true });
@@ -101,24 +120,30 @@ export function createRuntimePromptSuggestion({ registry, sdk, validateWorkspace
   }
   return async function suggest(owner, cursor, { connected = () => true, signal } = {}) {
     const consent = settings?.grant();
-    if (!consent || !Number.isSafeInteger(cursor) || cursor < 1 || signal?.aborted) return NONE;
-    const allowed = () => settings.grant() === consent && !signal?.aborted;
-    try { await validateWorkspace(owner); } catch { return NONE; }
-    if (!connected() || !allowed()) return NONE;
+    if (!consent) return empty('not_enabled');
+    if (!Number.isSafeInteger(cursor) || cursor < 1) return empty('stale');
+    if (signal?.aborted) return empty('cancelled');
+    try { await validateWorkspace(owner); } catch { return empty('session_unavailable'); }
+    if (!connected() || signal?.aborted) return empty('cancelled');
+    if (settings.grant() !== consent) return empty('stale');
     const scope = capture(owner, cursor);
-    if (!scope) return NONE;
+    if (!scope) return empty('context_unavailable');
+    if (settings.grant(scope.observedAt) !== consent) return empty('stale');
     const key = JSON.stringify([owner.backendInstance,owner.conversationId,owner.runtimeId,owner.runtimeGeneration,
       owner.sessionId,owner.workspaceEpoch,scope.branch,cursor]);
     const prior = entries.get(key);
-    if (prior && now() - prior.at < RETAIN_MS) return !prior.done && prior.consent === consent ? waitFor(prior, signal) : NONE;
-    if (active >= 2) return NONE;
+    if (prior && now() - prior.at < RETAIN_MS) {
+      if (prior.done || prior.controller.signal.aborted || prior.consent !== consent) return empty('duplicate');
+      return waitFor(prior, signal);
+    }
+    if (active >= 2) return empty('busy');
     for (const [id, value] of entries) if (now() - value.at >= RETAIN_MS && value.done) entries.delete(id);
-    if (entries.size >= 48) return NONE;
+    if (entries.size >= 48) return empty('busy');
     ++active;
     const controller = new AbortController();
     const slot = { at: now(), consent, controller, waiters: new Set(), done: false, promise: null };
     slot.promise = Promise.resolve().then(async () => {
-      const cancel = setTimeout(() => controller.abort(), timeoutMs);
+      const cancel = setTimeout(() => controller.abort(DEADLINE), timeoutMs);
       let watch = null, checking = false;
       const currentRoute = async route => {
         try {
@@ -126,30 +151,51 @@ export function createRuntimePromptSuggestion({ registry, sdk, validateWorkspace
           return generation?.native === route.native && generation.stamp === route.stamp;
         } catch { return false; }
       };
+      // Never start another profile read after cancellation. Check the turn
+      // again before sampling or displaying a result, including abort errors.
+      const interrupted = ({ verifyTurn = false } = {}) => {
+        if (!slot.waiters.size) return empty('cancelled');
+        if (settings.grant() !== consent) return empty('stale');
+        if (verifyTurn || controller.signal.aborted) {
+          const current = capture(owner, cursor);
+          if (current?.branch !== scope.branch || current.request !== scope.request) return empty('stale');
+        }
+        if (!controller.signal.aborted) return null;
+        if (controller.signal.reason === DEADLINE) return empty('timeout');
+        if (controller.signal.reason === PROFILE_CHANGED) return empty('profile_unverified');
+        return empty('cancelled');
+      };
       try {
-        if (!slot.waiters.size || controller.signal.aborted || settings.grant() !== consent) return NONE;
-        const rawRoute = await registry.promptSuggestionRoute(owner);
-        const route = confirmedRoute(rawRoute, scope);
+        const stopped = interrupted();
+        if (stopped) return stopped;
+        const route = confirmedRoute(await registry.promptSuggestionRoute(owner), scope);
+        const revoked = interrupted();
+        if (revoked) return revoked;
         const witnessed = route && await currentRoute(route);
-        const latest = capture(owner, cursor);
-        if (!witnessed || controller.signal.aborted || settings.grant() !== consent || latest?.branch !== scope.branch || latest.request !== scope.request) return NONE;
+        const blocked = interrupted({ verifyTurn: true });
+        if (blocked) return blocked;
+        if (!route) return empty('route_unverified');
+        if (!witnessed) return empty('profile_unverified');
         // Changes to a live provider profile revoke this prediction only.
         watch = setInterval(async () => {
           if (checking || controller.signal.aborted) return;
           checking = true;
-          try { if (!await currentRoute(route)) controller.abort(); }
+          try { if (!await currentRoute(route)) controller.abort(PROFILE_CHANGED); }
           finally { checking = false; }
         }, 500);
-        const result = await sdk.generate({ providerId: scope.providerId, modelId: scope.modelId, system: SYSTEM,
-          user: scope.user, timeout: 5000, signal: controller.signal, modelRoute: {api:route.api,baseUrl:route.baseUrl}, profileStamp: route.stamp });
-        if (controller.signal.aborted) return NONE;
+        let result;
+        try {
+          result = await sdk.generate({ providerId: scope.providerId, modelId: scope.modelId, system: SYSTEM,
+            user: scope.user, timeout: timeoutMs, signal: controller.signal, modelRoute: {api:route.api,baseUrl:route.baseUrl}, profileStamp: route.stamp });
+        } catch { result = { ok: false }; }
+        const stoppedAfterSample = interrupted();
+        if (stoppedAfterSample) return stoppedAfterSample;
         await validateWorkspace(owner);
+        const stoppedAfterValidation = interrupted();
+        if (stoppedAfterValidation) return stoppedAfterValidation;
         const retained = await currentRoute(route);
-        const after = capture(owner, cursor);
-        if (!retained || controller.signal.aborted || settings.grant() !== consent || after?.branch !== scope.branch || after.request !== scope.request
-          || !result?.ok || result.stopReason !== 'stop') return NONE;
-        return { ok: true, suggestion: normalizePromptSuggestion(result.text) };
-      } catch { return NONE; }
+        return interrupted({ verifyTurn: true }) ?? (retained ? predictionResult(result) : empty('profile_unverified'));
+      } catch { return interrupted({ verifyTurn: true }) ?? empty('unavailable'); }
       finally { clearTimeout(cancel); clearInterval(watch); slot.done = true; --active; }
     });
     entries.set(key, slot);

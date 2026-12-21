@@ -53,13 +53,14 @@ test('server dedupes by owner/cursor and rejects late results after workspace, b
       return new Promise(resolve => { resolver = resolve; }); } }, now:()=>now,
   });
   const [badOwner, disconnected] = await Promise.all([service({...owner,runtimeGeneration:'retired'},4), service(owner,4,{connected:()=>false})]);
-  assert.equal(badOwner.suggestion,null); assert.equal(disconnected.suggestion,null); assert.equal(count,0);
+  assert.deepEqual(badOwner,{ok:true,suggestion:null,reason:'session_unavailable'});
+  assert.deepEqual(disconnected,{ok:true,suggestion:null,reason:'cancelled'}); assert.equal(count,0);
   const a=service(owner,4), b=service(owner,4);
   await wait(0); assert.equal(count,1);
   state.item.execution.branchEpoch=3;
   resolver({ok:true,text:'Add another fixture.',stopReason:'stop'});
-  assert.deepEqual(await a,{ok:true,suggestion:null});
-  assert.deepEqual(await b,{ok:true,suggestion:null});
+  assert.deepEqual(await a,{ok:true,suggestion:null,reason:'stale'});
+  assert.deepEqual(await b,{ok:true,suggestion:null,reason:'stale'});
 });
 
 test('composer is opt-in and only accepts a current empty-draft offer; no typing requests or auto-send', async () => {
@@ -218,6 +219,56 @@ test('live turns recover an unavailable preference without replaying turns or ov
   assert.deepEqual(reads,Array(2).fill('/api/prompt-suggestions/settings'));
 });
 
+test('a successful turn settling before the enabled setting arrives is replayed once', async t => {
+  const { bundle } = require('./esm-bundle.cjs');
+  const dom = new JSDOM('<textarea></textarea>', { url:'http://fixture.invalid/', runScripts:'outside-only' });
+  const w = dom.window, input = w.document.querySelector('textarea');
+  w.eval(bundle(require.resolve('../public/runtime-prompt-suggestion.js')).code);
+  w.resetPromptSuggestionSettings();
+  let resolveSettings, calls = 0;
+  w.fetch = async () => new Promise(resolve => { resolveSettings = (enabled = true, changedAt = now-1) => resolve({ json:async()=>({
+    ok:true, instance:'2d9a9341-873e-402d-b811-abf9d0176ebf', revision:1, enabled, changedAt,
+  }) }); });
+  const suggestion = w.createRuntimePromptSuggestion({ input, delay:0,
+    scope:() => ({ epoch:1, branch:2, owner, eligible:true, competing:false }),
+    request:async()=>{ calls++; return { ok:true, suggestion:'继续补一个例子。' }; },
+  });
+  input.after(suggestion.button, suggestion.announcement);
+  t.after(() => { suggestion.dispose(); w.close(); });
+  void w.loadPromptSuggestionSettings(true);
+  suggestion.listen(settled);
+  assert.equal(calls,0);
+  await wait(0);
+  resolveSettings();
+  await wait(20);
+  assert.equal(calls,1);
+
+  for (const changedAt of [now, now+1]) {
+    w.resetPromptSuggestionSettings();
+    suggestion.listen({...settled,eventSequence:7});
+    await wait(0);
+    resolveSettings(true, changedAt);
+    await wait(10);
+    w.applyPromptSuggestionSettings({ok:true,enabled:true,instance:'2d9a9341-873e-402d-b811-abf9d0176ebf',revision:1,changedAt});
+    assert.equal(calls,1,'GET before broadcast must not authorize earlier or simultaneous turns');
+  }
+
+  for (const invalidate of [
+    () => w.applyPromptSuggestionSettings({ok:true, enabled:true, instance:'2d9a9341-873e-402d-b811-abf9d0176ebf', revision:2}),
+    () => input.dispatchEvent(new w.Event('input')),
+    () => suggestion.listen(frame(9,{type:'agent_start'})),
+    () => w.resetPromptSuggestionSettings(),
+  ]) {
+    w.resetPromptSuggestionSettings();
+    suggestion.listen({...settled,eventSequence:8});
+    await wait(0);
+    invalidate();
+    resolveSettings(w.promptSuggestionSettings() === null);
+    await wait(15);
+    assert.equal(calls,1,'later opt-in cannot authorize an earlier turn');
+  }
+});
+
 test('closing a modal without a Runtime redraw wakes only a fresh unsent suggestion', async t => {
   const { bundle } = require('./esm-bundle.cjs');
   const dom = new JSDOM('<textarea></textarea><div class="modal"></div>', { url:'http://fixture.invalid/', runScripts:'outside-only' });
@@ -263,6 +314,239 @@ test('closing a modal without a Runtime redraw wakes only a fresh unsent suggest
   assert.deepEqual(calls,[4,5],'an old result cannot be sampled when the dialog finally closes');
 });
 
+test('preflight skips identify the failed check and never invoke the model', async () => {
+  const { createRuntimePromptSuggestion } = await import('../server/runtime-prompt-suggestion.js');
+  let calls = 0;
+  for (const [snapshot, route, reason] of [
+    [makeSnapshot('example /tmp/sample'), verifiedRoute, 'context_unavailable'],
+    [makeSnapshot(asked, 'a'.repeat(2401)), verifiedRoute, 'context_unavailable'],
+    [makeSnapshot(), null, 'route_unverified'],
+    [makeSnapshot(), {...verifiedRoute,modelId:'another-model'}, 'route_unverified'],
+    [makeSnapshot(), {...verifiedRoute,stamp:'changed'}, 'profile_unverified'],
+    [makeSnapshot(), new Error('PRIVATE'), 'unavailable'],
+  ]) {
+    const service = createRuntimePromptSuggestion({
+      settings, readPromptCredentialGeneration, validateWorkspace:async()=>{}, now:()=>now,
+      registry:{promptSuggestionSnapshot:()=>snapshot, promptSuggestionRoute:async()=>{
+        if (route instanceof Error) throw route;
+        return route;
+      }},
+      sdk:{ generate(){ calls++; } },
+    });
+    assert.deepEqual(await service(owner,4), {ok:true,suggestion:null,reason});
+    assert.equal(calls,0);
+  }
+});
+
+test('capacity limits and route timeouts report a skip without extra sampling', async () => {
+  const { createRuntimePromptSuggestion } = await import('../server/runtime-prompt-suggestion.js');
+  let calls = 0;
+  const gate = Promise.withResolvers();
+  const options = { settings, readPromptCredentialGeneration, validateWorkspace:async()=>{}, now:()=>now,
+    registry:{promptSuggestionSnapshot:()=>makeSnapshot(),promptSuggestionRoute:()=>gate.promise},
+    sdk:{generate(){ calls++; return {ok:true,stopReason:'stop',text:'One more example?'}; }},
+  };
+  const service = createRuntimePromptSuggestion(options);
+  const active = [service(owner,4), service({...owner,conversationId:'other'},4)];
+  const empty = reason => ({ok:true,suggestion:null,reason});
+  assert.deepEqual(await service({...owner,conversationId:'third'},4),empty('busy'));
+  assert.equal(calls,0);
+  gate.resolve(verifiedRoute);
+  for (const response of await Promise.all(active)) assert.equal(response.suggestion,'One more example?');
+  assert.equal(calls,2);
+  const timedOut = createRuntimePromptSuggestion({...options,timeoutMs:5,registry:{...options.registry,
+    promptSuggestionRoute:async()=>{await wait(20);return verifiedRoute;}}});
+  assert.deepEqual(await timedOut(owner,4),empty('timeout'));
+  assert.equal(calls,2);
+});
+
+test('prediction failures expose only closed reasons after validation and never resample', async () => {
+  const { createRuntimePromptSuggestion } = await import('../server/runtime-prompt-suggestion.js');
+  const empty = {ok:true,suggestion:null};
+  for (const [result, reason] of [
+    [{ok:false,code:'timeout'},'timeout'], [{ok:false,code:'unsupported'},'unsupported'],
+    [{ok:false,code:'model_unavailable'},'model_unavailable'], [{ok:false,code:'native-failed'},'generation_failed'],
+    [{ok:false,code:'unavailable'},'unavailable'], [{ok:false,code:'PRIVATE'},'generation_failed'],
+    [new Error('PRIVATE'),'generation_failed'], [{ok:true,stopReason:'length'},'output_limit'],
+    [{ok:false,code:'cancelled'},'generation_failed'],
+    ...['', '   ', '无建议', 'none', 'first\nsecond', 'a'.repeat(241), 'Bearer PRIVATE01234567890']
+      .map(text => [{ok:true,stopReason:'stop',text},'no_suggestion']),
+  ]) {
+    let calls = 0, timeout;
+    const service = createRuntimePromptSuggestion({
+      settings, readPromptCredentialGeneration, registry:{promptSuggestionRoute:async()=>verifiedRoute,promptSuggestionSnapshot:()=>makeSnapshot()},
+      validateWorkspace:async()=>{}, now:()=>now,
+      sdk:{generate(args) {
+        calls++; timeout=args.timeout;
+        if (result instanceof Error) throw result;
+        return {error:'PRIVATE',text:'PRIVATE',...result};
+      }},
+    });
+    const expected = {...empty,reason};
+    assert.deepEqual(await Promise.all([service(owner,4),service(owner,4)]),[expected,expected]);
+    assert.deepEqual(await service(owner,4),{...empty,reason:'duplicate'});
+    assert.equal(calls,1);
+    assert.equal(timeout,12_000);
+  }
+});
+
+test('only current prediction failures and preflight skips show a non-insertable status', async t => {
+  const { createRuntimePromptSuggestion } = await import('../server/runtime-prompt-suggestion.js');
+  const { bundle } = require('./esm-bundle.cjs');
+  const dom = new JSDOM('<textarea></textarea>', { url:'http://fixture.invalid/', runScripts:'outside-only' });
+  const w = dom.window, input = w.document.querySelector('textarea');
+  w.eval(bundle(require.resolve('../public/runtime-prompt-suggestion.js')).code);
+  w.applyPromptSuggestionSettings({ok:true,instance:'2d9a9341-873e-402d-b811-abf9d0176ebf',revision:1,enabled:true});
+  const state = {owner,epoch:1,branch:2,eligible:true};
+  let scenario, snapshot, calls = 0, requests = 0;
+  const service = createRuntimePromptSuggestion({
+    settings, readPromptCredentialGeneration, validateWorkspace:async()=>{}, now:()=>now,
+    registry:{promptSuggestionRoute:async()=>verifiedRoute,promptSuggestionSnapshot:()=>snapshot},
+    sdk:{generate(){
+      calls++;
+      if (scenario === 'stale') snapshot.item.execution.branchEpoch++;
+      if (scenario === 'cancelled') return {ok:false,code:'cancelled'};
+      return {ok:true,stopReason:'stop',text:'Bearer PRIVATE01234567890'};
+    }},
+  });
+  const suggestion = w.createRuntimePromptSuggestion({input,delay:0,scope:()=>state,
+    request:(target,cursor,signal)=>{ requests++; return service(target,cursor,{signal}); }});
+  input.after(suggestion.button,suggestion.announcement);
+  t.after(()=>{ suggestion.dispose(); w.close(); });
+  input.focus();
+  for (scenario of ['not sampled','stale','cancelled','filtered']) {
+    snapshot = makeSnapshot();
+    if (scenario === 'not sampled') snapshot.item.compacting = true;
+    const offset = requests * snapshot.events.length;
+    snapshot.events = snapshot.events.map(e=>({...e,eventSequence:e.eventSequence+offset}));
+    const previousCalls = calls;
+    suggestion.listen(snapshot.events.at(-1));
+    await wait(10);
+    assert.equal(calls - previousCalls,scenario === 'not sampled' ? 0 : 1,scenario);
+    if (scenario === 'not sampled') assert.match(suggestion.announcement.textContent,/本轮内容/);
+    else if (scenario === 'cancelled') assert.match(suggestion.announcement.textContent,/预测失败/,
+      'a worker may exit without any client or consent cancellation');
+    else if (scenario !== 'filtered') assert.equal(suggestion.announcement.textContent,'',scenario);
+  }
+  assert.match(suggestion.announcement.textContent,/预测.*没有可用建议/);
+  assert.doesNotMatch(w.document.body.textContent,/PRIVATE/);
+  assert.equal(suggestion.announcement.className,'rtc-draft-notice');
+  assert.equal(suggestion.button.hidden,true);
+  assert.equal(suggestion.handleKeydown(new w.KeyboardEvent('keydown',{key:'Tab'})),false);
+  assert.equal(input.value,'');
+  input.value='draft'; input.dispatchEvent(new w.Event('input'));
+  assert.equal(suggestion.announcement.textContent,'');
+  assert.equal(requests,4);
+});
+
+test('prediction failure is a local status, never an insertable suggestion or raw error', async t => {
+  const { bundle } = require('./esm-bundle.cjs');
+  const dom = new JSDOM('<textarea></textarea>', { url:'http://fixture.invalid/', runScripts:'outside-only' });
+  const w = dom.window, input = w.document.querySelector('textarea');
+  w.eval(bundle(require.resolve('../public/runtime-prompt-suggestion.js')).code);
+  w.applyPromptSuggestionSettings({ok:true,instance:'2d9a9341-873e-402d-b811-abf9d0176ebf',revision:1,enabled:true});
+  const state = {owner,epoch:1,branch:2,eligible:true};
+  let reason='timeout', calls=0;
+  const suggestion = w.createRuntimePromptSuggestion({input,delay:0,scope:()=>state,
+    request:async()=>{ calls++; return {ok:true,suggestion:null,reason,error:'PRIVATE'}; }});
+  input.after(suggestion.button,suggestion.announcement);
+  t.after(()=>{ suggestion.dispose(); w.close(); });
+  input.focus();
+  suggestion.listen(settled); await wait(10);
+  assert.equal(suggestion.button.hidden,true);
+  assert.match(suggestion.announcement.textContent,/预测.*超时/);
+  assert.equal(suggestion.announcement.classList.contains('rtc-prompt-announcer'),false);
+  assert.equal(suggestion.handleKeydown(new w.KeyboardEvent('keydown',{key:'Tab'})),false);
+  assert.equal(input.value,'');
+  input.value='my draft'; input.dispatchEvent(new w.Event('input'));
+  assert.equal(suggestion.announcement.textContent,'');
+  input.value=''; reason='PRIVATE';
+  suggestion.listen({...settled,eventSequence:5}); await wait(10);
+  assert.doesNotMatch(w.document.body.textContent,/PRIVATE/);
+  assert.match(suggestion.announcement.textContent,/没有可用建议/);
+  for (const [code, label] of [
+    ['not_enabled',/未确认开启/], [undefined,/没有可用建议/], ['context_unavailable',/本轮内容/], ['profile_unverified',/重新连接/],
+    ['route_unverified',/核实.*模型/], ['busy',/繁忙/], ['duplicate',/已处理/],
+  ]) {
+    reason = code;
+    suggestion.listen({...settled,eventSequence:5+calls}); await wait(10);
+    assert.match(suggestion.announcement.textContent,label);
+    assert.equal(suggestion.button.hidden,true);
+    assert.equal(suggestion.handleKeydown(new w.KeyboardEvent('keydown',{key:'Tab'})),false);
+    assert.equal(input.value,'');
+  }
+  reason='model_unavailable';
+  suggestion.listen({...settled,eventSequence:20}); await wait(10);
+  assert.match(suggestion.announcement.textContent,/模型不可用/);
+  state.epoch++;
+  suggestion.refresh();
+  assert.equal(suggestion.announcement.textContent,'');
+  assert.equal(calls,10);
+});
+
+for (const phase of ['route','postflight']) {
+  test('cancellation while awaiting '+phase+' skips further reads and isolates later callers', async () => {
+    const { createRuntimePromptSuggestion } = await import('../server/runtime-prompt-suggestion.js');
+    const waiting = Promise.withResolvers(), resume = Promise.withResolvers();
+    let reads = 0, samples = 0, checks = 0;
+    const pause = async () => { waiting.resolve(); await resume.promise; };
+    const service = createRuntimePromptSuggestion({
+      settings, now:()=>now, validateWorkspace:async()=>{
+        if (++checks === 2 && phase === 'postflight') await pause();
+      },
+      readPromptCredentialGeneration:async()=>{ reads++; return readPromptCredentialGeneration(); },
+      registry:{promptSuggestionSnapshot:()=>makeSnapshot(),promptSuggestionRoute:async()=>{
+        if (phase === 'route') await pause();
+        return verifiedRoute;
+      }},
+      sdk:{generate(){ samples++; return {ok:true,stopReason:'stop',text:'Do not replay.'}; }},
+    });
+    const client = new AbortController();
+    const first = service(owner,4,{signal:client.signal});
+    await waiting.promise;
+    client.abort();
+    assert.equal((await first).reason,'cancelled');
+    const later = service(owner,4);
+    await wait(0);
+    resume.resolve();
+    const response = await later;
+    await wait(0);
+    assert.deepEqual({reads,samples,reason:response.reason}, phase === 'route'
+      ? {reads:0,samples:0,reason:'duplicate'} : {reads:1,samples:1,reason:'duplicate'});
+  });
+}
+
+test('last waiter cancellation releases both slots without postflight reads', async () => {
+  const { createRuntimePromptSuggestion } = await import('../server/runtime-prompt-suggestion.js');
+  const bothStarted = Promise.withResolvers(), delayed = Promise.withResolvers();
+  let reads = 0, calls = 0, workspaces = 0, released = false;
+  const service = createRuntimePromptSuggestion({
+    settings, now:()=>now, validateWorkspace:async()=>{workspaces++;},
+    readPromptCredentialGeneration:async()=>{
+      if (++reads > 2 && !released) await delayed.promise;
+      return readPromptCredentialGeneration();
+    },
+    registry:{promptSuggestionRoute:async()=>verifiedRoute,promptSuggestionSnapshot:()=>makeSnapshot()},
+    sdk:{generate({signal}){
+      if (++calls === 2) bothStarted.resolve();
+      if (calls > 2) return {ok:true,stopReason:'stop',text:'Try again?'};
+      return new Promise(resolve=>signal.addEventListener('abort',()=>resolve({ok:false,code:'cancelled'}),{once:true}));
+    }},
+  });
+  const client = new AbortController();
+  const requests = ['one','two'].map(conversationId=>service({...owner,conversationId},4,{signal:client.signal}));
+  try {
+    await bothStarted.promise;
+    client.abort();
+    for (const result of await Promise.all(requests)) assert.equal(result.reason,'cancelled');
+    await wait(0);
+    released = true;
+    assert.equal(reads,2);
+    assert.equal(workspaces,2);
+    assert.equal((await service(owner,4)).suggestion,'Try again?');
+  } finally { delayed.resolve(); }
+});
+
 test('deduped windows retain other readers on cancellation, but final reader or timeout aborts SDK', async () => {
   const { createRuntimePromptSuggestion } = await import('../server/runtime-prompt-suggestion.js');
   let hits = 0, sdkSignal, complete;
@@ -283,7 +567,7 @@ test('deduped windows retain other readers on cancellation, but final reader or 
   const pending=one(owner,4,{signal:third.signal});
   await wait(10); third.abort(); assert.equal((await pending).suggestion,null); assert.equal(sdkSignal.aborted,true);
   const timeout=build(10);
-  assert.equal((await timeout(owner,4)).suggestion,null); assert.equal(sdkSignal.aborted,true);
+  assert.deepEqual(await timeout(owner,4),{ok:true,suggestion:null,reason:'timeout'}); assert.equal(sdkSignal.aborted,true);
 });
 
 test('eligibility follows the actual model-generation and Runtime event projection contract', async () => {
@@ -344,7 +628,7 @@ test('real local settings and Runtime HTTP routes enforce default denial, versio
   const { createPromptSuggestionSettings } = await import('../server/prompt-suggestion-settings.js');
   const { createRuntimePromptSuggestion } = await import('../server/runtime-prompt-suggestion.js');
   const broadcasts = [];
-  const authority = createPromptSuggestionSettings({ dataDir:directory, publish: event => broadcasts.push(event) });
+  const authority = createPromptSuggestionSettings({ dataDir:directory, now:()=>now-1, publish: event => broadcasts.push(event) });
   let preflight, routeReads = 0, calls = 0, recalls = 0, router, markStarted, sdkSignal, snapshot = makeSnapshot();
   const reached = new Promise(resolve => { markStarted = resolve; });
   const registry = {
@@ -377,10 +661,10 @@ test('real local settings and Runtime HTTP routes enforce default denial, versio
   const preferences='/api/prompt-suggestions/settings', route='/api/runtime-sessions';
   const suggest = (cursor=4, target=owner) => call(route,'POST',{action:'prompt-suggestion',owner:target,cursor});
   const update = (state, enabled, changed={}) => call(preferences,'PUT',{instance:state.instance,revision:state.revision,enabled,...changed});
-  const empty = [200, {ok:true,suggestion:null}];
+  const empty = reason => [200, {ok:true,suggestion:null,reason}];
   const [status,initial] = await call(preferences);
   assert.equal(status,200); assert.equal(initial.enabled,false); assert.equal(initial.revision,0);
-  assert.deepEqual(await suggest(),empty); assert.equal(routeReads,0); assert.equal(calls,0);
+  assert.deepEqual(await suggest(),empty('not_enabled')); assert.equal(routeReads,0); assert.equal(calls,0);
   assert.equal((await call(preferences,'PUT',{instance:initial.instance,revision:0,enabled:true},{origin:'https://unrelated.invalid'}))[0],403);
   assert.equal((await call(preferences,'PUT',{instance:initial.instance,revision:0,enabled:true},{'x-pi-gui-token':'incorrect'}))[0],401);
   assert.equal((await update(initial,true,{owner}))[0],400);
@@ -389,9 +673,14 @@ test('real local settings and Runtime HTTP routes enforce default denial, versio
   assert.equal(accepted,200); assert.equal(on.enabled,true); assert.equal(on.revision,1);
   assert.equal((await update(initial,false))[0],409);
   assert.equal(createPromptSuggestionSettings({dataDir:directory}).get().enabled,true);
-  assert.deepEqual(await suggest(4,{...owner,runtimeGeneration:'retired'}),empty);
+  assert.deepEqual(await suggest(4,{...owner,runtimeGeneration:'retired'}),empty('session_unavailable'));
   assert.equal(routeReads,0); assert.equal(calls,0);
 
+  const original = snapshot;
+  snapshot = {...original,events:original.events.map(e=>({...e, execution:{...e.execution, observedAt:now-1}}))};
+  assert.deepEqual(await suggest(),empty('stale'));
+  assert.equal(routeReads,0,'server must reject a terminal that did not postdate consent');
+  snapshot = original;
   let release;
   preflight=new Promise(resolve=>{release=resolve;});
   const first=suggest();
@@ -399,18 +688,18 @@ test('real local settings and Runtime HTTP routes enforce default denial, versio
   assert.equal(routeReads,1);
   const [,off]=await update(on,false);
   release(verifiedRoute); preflight=null;
-  assert.deepEqual(await first,empty); assert.equal(calls,0);
+  assert.deepEqual(await first,empty('stale')); assert.equal(calls,0);
   const [,enabledAgain]=await update(off,true);
-  assert.deepEqual(await suggest(),empty); assert.equal(calls,0); // same cursor cannot retry even with a new consent grant
+  assert.deepEqual(await suggest(),empty('duplicate')); assert.equal(calls,0); // same cursor cannot retry even with a new consent grant
   snapshot={...snapshot,events:snapshot.events.map(e=>({...e,eventSequence:e.eventSequence+4}))};
   const second=suggest(8);
   await Promise.race([reached,wait(1000).then(()=>assert.fail('never reached the synthetic SDK'))]);
   assert.equal(sdkSignal.aborted,false);
   const [,finalOff]=await update(enabledAgain,false);
-  assert.deepEqual(await second,empty); assert.equal(calls,1); assert.equal(recalls,1);
+  assert.deepEqual(await second,empty('stale')); assert.equal(calls,1); assert.equal(recalls,1);
   assert.equal(finalOff.enabled,false); assert.equal(createPromptSuggestionSettings({dataDir:directory}).get().enabled,false);
   assert.deepEqual(broadcasts.map(x => [x.type,x.revision,x.enabled]),[true,false,true,false].map((v,i)=>['prompt_suggestion_settings',i+1,v]));
-  assert.deepEqual(await suggest(8),empty); assert.equal(calls,1);
+  assert.deepEqual(await suggest(8),empty('not_enabled')); assert.equal(calls,1);
 });
 
 test('credential generation must match at admission and is revoked in flight without retry', async () => {
@@ -425,7 +714,7 @@ test('credential generation must match at admission and is revoked in flight wit
       return new Promise(resolve=>signal.addEventListener('abort',()=>resolve({ok:true,text:'do not surface',stopReason:'stop'}),{once:true}));
     }},
   };
-  const empty={ok:true,suggestion:null};
+  const empty={ok:true,suggestion:null,reason:'profile_unverified'};
   assert.deepEqual(await createRuntimePromptSuggestion(options)(owner,4),empty); assert.equal(calls,0);
   witnessed={native:'replaced-account-same-endpoint',stamp:verifiedRoute.stamp};
   assert.deepEqual(await createRuntimePromptSuggestion(options)(owner,4),empty); assert.equal(calls,0);
@@ -437,6 +726,6 @@ test('credential generation must match at admission and is revoked in flight wit
   witnessed={...witnessed,stamp:'replaced-file-same-provider'};
   assert.deepEqual(await request,empty); assert.equal(signal.aborted,true);
   witnessed=await readPromptCredentialGeneration();
-  assert.deepEqual(await service(owner,4),empty);
+  assert.deepEqual(await service(owner,4),{ok:true,suggestion:null,reason:'duplicate'});
   assert.equal(calls,1);
 });

@@ -135,6 +135,111 @@ async function settleFixture({ history = [], activeHistory = null, tree = {}, tr
 }
 after(() => { fixtures.forEach(f => f.dispose()); localStorage.clear(); dom.window.close(); });
 
+test('a second reload before root resolves preserves pending history and respects closed tabs', async () => {
+  const [, state] = await imports;
+  const f = await fixture({ history: ['a.txt', 'b.txt'], activeHistory: 'workspace:b.txt' });
+  const saved = () => JSON.parse(localStorage.getItem(state.FILES_STORAGE_KEY)).scopes
+    .find(row => row.key === state.scopeKey(f.identity())).value;
+  window.dispatchEvent(new window.Event('pagehide'));
+  assert.deepEqual(saved().tabs.map(tab => tab.path), ['a.txt', 'b.txt']);
+  assert.equal(saved().active, 'workspace:b.txt');
+  await f.open('a.txt');
+  f.host.querySelector('.files-tab-close').click();
+  await f.open('new.txt');
+  f.dispose();
+  assert.deepEqual(saved().tabs.map(tab => tab.path), ['new.txt', 'b.txt']);
+  assert.equal(saved().active, 'workspace:new.txt');
+});
+
+test('registered project draft reload restores workspace tabs only within the same window and identity', async () => {
+  const [{ mountFilesPanel }, state] = await imports;
+  const { seedRuntimeSnapshot } = await import('../public/runtime-state.js');
+  const { setGitConversationScope } = await import('../public/api.js');
+  const cwd = 'C:/fixture/draft', conversationId = 'draft-files';
+  const previous = localStorage.getItem(state.FILES_STORAGE_KEY);
+  const seed = (backendInstance, workspaceEpoch, overrides = {}) => seedRuntimeSnapshot({ backendInstance, items: [{
+    kind: 'project', projectDraft: true, provisional: true, hasHistory: false, reusableDraft: true,
+    nativeSessionId: null, owner: null, lifecycle: 'dormant', activity: 'idle', revision: 1, conversationId,
+    workspace: { cwd, projectId: 'project', workspaceId: 'workspace', workspaceEpoch }, ...overrides,
+  }] });
+  const reads = [], previews = [];
+  let dispose;
+  async function mount(gate = null) {
+    const host = document.createElement('section');
+    document.body.append(host);
+    const panel = mountFilesPanel(host, { isCurrent: () => true, onDispose(fn) { dispose = () => { fn(); host.remove(); }; } }, {
+      transport: {
+        list: async () => { await gate; return { ok: true, workspace: { id: 'ws', generation: '1' }, entries: [] }; },
+        metadata: async (path, id, options) => {
+          reads.push([path, id, options.fileId]);
+          return { ok: true, file: { path, name: path, fileId: 'id-' + path } };
+        },
+      },
+      previewMount(target, request) {
+        previews.push(request.path);
+        return { dispose() {}, getState: () => ({ scrollTop: 45, content: 'PRIVATE', search: 'PRIVATE_QUERY' }) };
+      },
+    });
+    await tick();
+    return panel;
+  }
+  try {
+    seed('backend-a', '1');
+    setGitConversationScope(conversationId);
+    const panel = await mount();
+    for (const path of ['one.txt', 'two.txt']) await panel.open({ path, cwd, conversationId });
+    window.dispatchEvent(new window.Event('pagehide'));
+    dispose();
+    assert.doesNotMatch(localStorage.getItem(state.FILES_STORAGE_KEY) || '', /draft-files/);
+    const restored = await mount();
+    assert.deepEqual(restored.getState().tabs.map(tab => tab.path), ['one.txt', 'two.txt']);
+    assert.equal(restored.getState().active, 'workspace:two.txt');
+    assert.deepEqual(reads.at(-1), ['two.txt', conversationId, 'id-two.txt']);
+    assert.equal(previews.length, 3);
+    const raw = sessionStorage.getItem(state.FILES_STORAGE_KEY);
+    assert.doesNotMatch(raw, /PRIVATE/);
+    assert.deepEqual(JSON.parse(raw).scopes.at(-1).value.tabs[1].state, { scrollTop: 45 });
+    dispose();
+    for (const args of [['backend-a', '2'], ['backend-b', '1'], ['backend-a', '1', { projectDraft: false }]]) {
+      seed(...args);
+      assert.deepEqual((await mount()).getState().tabs, []);
+      dispose();
+    }
+    assert.equal(reads.length, 3);
+    seed('backend-a', '1', { revision: 2 });
+    const gate = deferred();
+    const binding = await mount(gate.promise);
+    seed('backend-a', '1', { revision: 3, nativeSessionId: 'bound', projectDraft: false, provisional: false });
+    document.dispatchEvent(new CustomEvent('pi-gui:session-evidence-context'));
+    gate.resolve(); await tick();
+    assert.deepEqual(binding.getState().tabs.map(tab => tab.path), ['one.txt', 'two.txt']);
+    assert.equal(binding.getState().active, 'workspace:two.txt');
+    assert.deepEqual(reads.at(-1), ['two.txt', conversationId, 'id-two.txt']);
+    window.dispatchEvent(new window.Event('pagehide'));
+    assert.deepEqual(state.readFilesState({ cwd, conversationId, sessionId: 'bound' }).tabs.map(tab => tab.path),
+      ['one.txt', 'two.txt']);
+  } finally {
+    dispose?.();
+    setGitConversationScope(null);
+    sessionStorage.removeItem(state.FILES_STORAGE_KEY);
+    // The bound session permits search state. Keep its fixture out of other scopes' leak checks.
+    if (previous === null) localStorage.removeItem(state.FILES_STORAGE_KEY);
+    else localStorage.setItem(state.FILES_STORAGE_KEY, previous);
+  }
+});
+
+test('active external paths and sensitive selections never leak through snapshot fields', async () => {
+  const [, state] = await imports;
+  const f = await fixture();
+  f.releaseRoot(); await tick();
+  await f.open('.env.local');
+  window.dispatchEvent(new window.Event('pagehide'));
+  assert.doesNotMatch(localStorage.getItem(state.FILES_STORAGE_KEY), /\.env\.local/);
+  await f.open('C:/PRIVATE/out.txt', { external: true, grantId: 'PRIVATE_GRANT' });
+  f.dispose();
+  assert.doesNotMatch(localStorage.getItem(state.FILES_STORAGE_KEY), /PRIVATE|external:/);
+});
+
 test('opening an attachment while the tree is deferred is never overwritten by late history', async () => {
   const f = await fixture({ history: ['old-a.txt', 'old-b.txt'], activeHistory: 'workspace:old-a.txt' });
   // User opens an attachment before the tree (and thus restoration) resolves.

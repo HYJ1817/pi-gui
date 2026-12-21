@@ -626,7 +626,8 @@ const primaryToolGuard = createSessionToolBridge({scheduler:toolScheduler,launch
   isCurrent:primaryToolCurrent,
   canRevalidate:(previous,witness) => primaryToolAdvance(previous,witness) && primaryToolCurrent(witness),
   isInitializing:(previous,witness) => primaryToolAdvance(previous,witness) && primaryToolCurrent(witness,true) && rpc.providerSessionPending(),
-  onEvent:publishClassicExecution,requireToolApproval:toolApprovalSettings.requireApproval});
+  onEvent:publishClassicExecution,requireToolApproval:toolApprovalSettings.requireApproval,
+  approvalRevision:toolApprovalSettings.revision});
 const primaryNativeParent = createSubagentParent({launch:piLaunch,kind:'classic',
   capture:sessionId=>{const state=rpc.getState(),sessionEpoch=rpc.providerSessionEpoch();return {owner:primaryToolOwner(sessionEpoch),sessionId,
     cwd:runtime.getCurrentCwd(),sessionEpoch,bridgeInstance:state.bridgeInstance,bridgeRun:state.bridgeRun,pid:state.pid};},
@@ -1832,6 +1833,7 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
       adapter = await createSessionRuntime({ context, emit, piLaunch: launch, env: process.env, dataDir: DATA_DIR,
       guiPort: () => server.address()?.port, browser, processAdmission, readModelsConfig: providers.readModelsConfig, mutationAdmission, toolScheduler,
       requireToolApproval: () => toolApprovalSettings.requireApproval(),
+      approvalRevision: toolApprovalSettings.revision,
       parentToolPolicy:nativeParentPolicy,createSubagentToolPolicy,bindToolPolicy:bindRuntimeToolPolicy,probeSubagentModelSelection,
       resolveToolCoordination: context.executionProfile
         ? ()=>nativeConversationsRef?.toolOptions(context.executionProfile.taskId,context.getOwner())

@@ -74,9 +74,10 @@ import { autoGrowTextarea, bindComposerPointerFocus, playSendFlight } from './co
 import { thinkingAvailability } from './thinking-availability.js';
 import { thinkingPreview } from './ui/work-presentation.js';
 import { approvalResponseCommand } from './approval-model.js';
+import { approvalChoice, appendChoiceDetails } from './ui/approval-choice.js';
 import { setThinkingFloatPaused, updateThinkingFloatText } from './thinking-float.js';
 import { normalizePlan } from './plan-model.js';
-import { MAX_BLOCK_TEXT, MAX_USER_TEXT, usageProjection } from './runtime-timeline.js';
+import { boundText, contentText, MAX_BLOCK_TEXT, MAX_USER_TEXT, usageProjection } from './runtime-timeline.js';
 import { projectHtmlArtifactReference } from './html-artifact-model.js';
 import { createHtmlArtifactViewer, mountHtmlArtifacts } from './html-artifact-viewer.js';
 import { renderPlan, setPlanStalled, updatePlan } from './plan-view.js';
@@ -121,6 +122,7 @@ import {
 } from './runtime-draft.js';
 import { isMemoryOnlyDraft } from './draft.js';
 import { createTurnReceipt } from './turn-receipt.js';
+import { createRuntimeQueue } from './runtime-queue.js';
 import { hasRuntimeStartupGap, isRuntimeCompacting, runtimeCompactionId } from './runtime-store.js';
 import {
   saveAttachmentDraft,
@@ -353,7 +355,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
    * 会话的视图态），这样每个实例独立 dispose，测试之间也不共享残留记录。 */
   const projection = display || createRuntimeDisplay();
   const ownsProjection = !display;
-  let id = null, alive = true, active = false, focusEpoch = 0, languageRevision = 0, approvalKey = '', forceApprovalRebuild = false, renderedId = null, renderedHistory = null, renderedLocatorKey = null;
+  let id = null, alive = true, active = false, focusEpoch = 0, languageRevision = 0, approvalKey = '', forceApprovalRebuild = false, renderedId = null, renderedHistory = null, renderedLocatorKey = null, recoveryRecordKey = null;
   const approvalDrafts = new WeakMap();
 
   function viewOf(conversationId) {
@@ -580,9 +582,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const unsubscribe = onRuntimeChange(frame => {
     if (!alive) return;
     promptSuggestion?.listen(frame);
+    if (!channel && frame?.type === 'runtime_event' && ['stop_state', 'execution_branch',
+      'execution_stop', 'bridge_status'].includes(frame.event?.type)) {
+      queue.interrupt(frame.owner.conversationId);
+    }
     if (!channel && frame?.type === 'runtime_transport') {
       const transport = getRuntimeTransport();
       if (!transport.online || transport.recovering) {
+        queue.interrupt();
         resetSpokenRun();
         for (const candidate of views.values()) {
           candidate.autoResumeController?.abort();
@@ -599,6 +606,20 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           if (view) view.exitAttempted = false;
         }
         trackSubmittedRun(source, frame.event);
+        const view = views.get(source.item.conversationId);
+        const queued = view?.queuedInput;
+        if (queued && frame.event.type === 'message_start' && frame.event.message?.role === 'user'
+          && queued.input === source.activeTurnInput && queued.sentFrom < source.userIndexSeq) {
+          // Timeline rows are bounded to 16 KiB. Compare the full event and
+          // never use a truncated prefix or suffix as an identity witness.
+          const matched = contentText(frame.event.message.content) === queued.texts[0].trim();
+          const texts = matched ? queued.texts.slice(1) : queued.texts;
+          // A previous queued input may be consumed while the next steer
+          // awaits HTTP. Only advance past an exact, older FIFO echo.
+          if (matched && view.submission?.steerIndex === queued.sentFrom
+            && source.userIndexSeq === queued.sentFrom + 1) view.submission.steerIndex = source.userIndexSeq;
+          view.queuedInput = texts.length ? { ...queued, texts, sentFrom: source.userIndexSeq } : null;
+        }
       }
       const delta = frame.event?.type === 'message_update' && frame.event.assistantMessageEvent;
       if (delta?.type === 'text_delta' || delta?.type === 'thinking_delta') {
@@ -815,6 +836,22 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   output.setAttribute('aria-relevant', 'additions');
   output.setAttribute('aria-atomic', 'false');
   root.append(output);
+  let recoveryCard = null;
+  function renderRecoveryRecord(texts) {
+    if (texts === recoveryRecordKey && (!texts.length || recoveryCard?.parentNode === output)) return;
+    recoveryRecordKey = texts;
+    recoveryCard?.remove();
+    recoveryCard = null;
+    if (!texts.length) return;
+    const card = recoveryCard = el('section', 'rtc-recovery-record');
+    card.setAttribute('aria-label', uiText('未确认的暂存输入', 'Unconfirmed saved inputs'));
+    card.append(el('p', 'rtc-recovery-record-title', uiText(
+      '暂存输入 · 执行状态未确认，未自动重发',
+      'Saved inputs · Delivery unconfirmed, not resent',
+    )));
+    for (const text of texts) card.append(el('div', 'rtc-recovery-record-text', text));
+    output.append(card);
+  }
   const rail = channel ? null : el('nav', 'convo-nav rtc-convo-nav');
   if (rail) { rail.setAttribute('aria-label', '会话内提问导航'); output.before(rail); }
   const conversationNav = rail ? createConversationNav({ scroller: () => output, rail: () => rail, content: () => output,
@@ -1062,9 +1099,16 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
     if (shouldSendOnEnter(event)) {
       event.preventDefault();
-      if (!send.disabled) send.click();
+      if (!send.disabled) {
+        if (!channel && !enqueue.hidden) enqueue.click();
+        else send.click();
+      }
       else if (!channel && id && !input.readOnly && (input.value.trim() || current().attachments.length)) {
         const view = current(), r = store.get(id);
+        // The same first draft is already being sent. Keep its startup cue;
+        // only a subsequent edit needs a separate unsent warning.
+        if (view.submission?.firstRevision != null && view.submission.firstRevision === r?.draftRevision
+          && input.value === r.draft) return;
         view.unsent = view.pending ? '正在确认上次发送，请稍后再试。'
           : view.pendingStop || r?.item.activity === 'stopping' ? '任务正在停止，消息未发送，草稿已保留。'
             : isRuntimeCompacting(r) ? '压缩期间消息未发送，草稿已保留。'
@@ -1076,6 +1120,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   };
 
   const send = el('button', 'btn primary', '发送'); send.type = 'button';
+  const enqueue = el('button', 'btn ghost rtc-enqueue');
+  enqueue.type = 'button'; enqueue.hidden = true;
   const stop = el('button', 'btn ghost', '停止'); stop.type = 'button';
   send.classList.add('rtc-send'); send.setAttribute('aria-label', '发送消息'); send.title = '发送消息';
   stop.classList.add('rtc-stop'); stop.setAttribute('aria-label', '停止当前会话'); stop.title = '停止当前会话';
@@ -1371,6 +1417,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     return new File([result.blob], attachment.name, { type: attachment.mimeType });
   }
   const attachmentPageHide = () => {
+    queue?.interrupt();
     attachmentPageActive = false; attachmentPageEpoch++;
     messageImages.clear();
     for (const view of views.values()) {
@@ -1401,6 +1448,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     window.addEventListener('pagehide', attachmentPageHide);
     window.addEventListener('pageshow', attachmentPageShow);
   }
+  if (!channel) composerActions.append(enqueue);
   composerActions.append(stop, send); composerBar.append(modelRow, composerActions);
   /* P1 自动备用的按会话状态：与 Classic 的 fallbackStatus 同一个交互形状
    * （details/summary + 转移明细），但数据源是逐会话协调器的快照。 */
@@ -1418,9 +1466,16 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     composer.append(announcer);
   }
   // Keep navigation and the reading area clear. Non-turn notices belong to the composer.
+  const queueStatus = el('div', 'rtc-queue');
+  const queue = channel ? null : createRuntimeQueue({
+    host: composer, current: currentQueuedInput,
+    deliver: row => submitOrdinary(row.target, row.record, row.text.trim(), [], row),
+    refresh: () => { if (alive && active) draw(); },
+  });
+  queueStatus.setAttribute('role', 'status');
   if (!channel) {
     const feedback = el('div', 'rtc-feedback');
-    feedback.append(state, notice, retryResume, locateNotice);
+    feedback.append(state, queueStatus, notice, retryResume, locateNotice);
     composer.append(feedback);
   }
   if (!channel) {
@@ -1715,16 +1770,54 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     return true;
   }
 
-  async function submitOrdinary(target, record, text, attachments) {
+  function bindingFirstDraft(record) {
+    return record?.item.projectDraft === true && record.item.provisional === true
+      && !record.item.hasHistory && !record.item.error && record.item.activity === 'idle'
+      && record.owner?.sessionId === null && ['starting', 'ready'].includes(record.item.lifecycle)
+      && Boolean(resumeWorkspace(record.item));
+  }
+
+  function currentQueuedInput(row) {
+    const record = store.get(row.target), transport = getRuntimeTransport();
+    return alive && record?.item.conversationId === row.target && record.item.lifecycle === 'ready'
+      && !record.item.draftUnavailable
+      && !record.needsNativeHistory && transport.online && !transport.recovering && transport.epoch === row.transport
+      && store.backendEpoch() === row.backend && record.branchEpoch === row.branch
+      && record.compactionRevision === row.compaction && same(row.owner, record.owner) && same(record.owner, row.owner)
+      && steeringInput(record, row.view) === row.turn && textDraftKey(record) === row.key;
+  }
+
+  enqueue.onclick = () => {
+    if (!presented() || !id || navigationPending() || send.disabled || enqueue.hidden || channel) return;
+    const record = store.get(id), view = current(), text = input.value;
+    const turn = steeringInput(record, view);
+    if (!turn || view.attachments.length || !text.trim() || inlineCommandMenu?.acceptSendCommand()) return;
+    flushCurrentDraft(id);
+    const key = textDraftKey(record);
+    if (text !== record.draft || !key || !queue.enqueue({ target: id, record, view, key, turn,
+      owner: { ...record.owner }, transport: getRuntimeTransport().epoch, backend: store.backendEpoch(),
+      compaction: record.compactionRevision, branch: record.branchEpoch }, text)) {
+      view.notice = uiText('未能保存排队消息，草稿已保留。', 'Could not queue the message. Draft retained.');
+    } else {
+      view.notice = '';
+      clearSubmittedDraft(id, record.owner, extractStableLocator(record.item, record.owner), text, record.draftRevision);
+      autoGrowTextarea(input);
+    }
+    draw();
+  };
+
+  async function submitOrdinary(target, record, text, attachments, held = null) {
     const firstProjectSend = record.item.projectDraft === true && textDraftKey(record);
-    const view = viewOf(target), draft = input.value, revision = record.draftRevision;
+    const view = viewOf(target), draft = held ? held.text : input.value, revision = record.draftRevision;
+    if (held && (firstProjectSend || !currentQueuedInput(held))) return false;
     const transportAtStart = channel ? { online: true, recovering: false, epoch: null } : getRuntimeTransport();
     if (!transportAtStart.online || transportAtStart.recovering) return;
     const lease = beginRuntimeSubmission(target);
     if (!lease) return;
     view.submission = lease;
+    if (firstProjectSend) lease.firstRevision = revision;
     const steer = steeringInput(record, view);
-    const sentFrom = steer && record.userIndexSeq;
+    if (steer) lease.steerIndex = record.userIndexSeq;
     view.pendingSteer = Boolean(steer);
     lease.launchEpoch = steer ? null : transportAtStart.epoch;
     view.unconfirmedPromptId = null;
@@ -1736,14 +1829,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       && (steer ? steeringInput(current, view) === steer : current.item.activity === 'idle');
     const locator = extractStableLocator(record.item, record.owner), selection = focusEpoch;
     const workspace = resumeWorkspace(record.item);
-    const fromDormant = !record.owner || Boolean(view.autoResumeFlight);
+    const fromDormant = !record.owner || Boolean(view.autoResumeFlight) || bindingFirstDraft(record);
     const inFlightRestore = view.autoResumeFlight;
     const scope = view.uploadScope, backendEpoch = store.backendEpoch();
     const controller = new AbortController();
     view.submitController = controller;
     let armedId, modelIntent, finishBackup, suggestionReceipt = false, accepted = false;
-    const ownsBackend = () => alive && !controller.signal.aborted && store.backendEpoch() === backendEpoch && lease.current();
-    const attached = () => !controller.signal.aborted && view.attachments.length === attachments.length
+    const ownsBackend = () => alive && !controller.signal.aborted && store.backendEpoch() === backendEpoch && lease.current()
+      && (!held || queue.has(held));
+    const attached = () => held ? currentQueuedInput(held) : !controller.signal.aborted && view.attachments.length === attachments.length
       && (!attachments.length || ownsUpload(target, scope)
         && attachments.every(a => view.attachments.includes(a) && !a.loading && !attachmentSendBlocked(a)));
     view.pending = true; view.notice = ''; view.unsent = ''; view.filesDeferred = false;
@@ -1950,14 +2044,19 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       if (admitted) {
         accepted = true;
+        const sentFrom = lease.steerIndex;
         if (steer && !lease.settled && currentRecord.activeTurnInput === steer && currentRecord.userIndexSeq === sentFrom) {
-          view.queuedInput = { input: steer, sentFrom };
+          const previous = view.queuedInput;
+          const texts = previous?.input === steer && previous.sentFrom === sentFrom ? previous.texts : [];
+          view.queuedInput = { input: steer, sentFrom, texts: [...texts, draft || uiText('附件', 'Attachment')].slice(-12) };
         }
         const saveSteer = steer && !lease.settled && ['project', 'worktree'].includes(currentRecord.item.kind);
-        if (finishBackup?.(disposition) === false || saveSteer && !markPendingRun(currentRecord, draft, lease.promptId)) {
+        const saved = !saveSteer || markPendingRun(currentRecord, draft, lease.promptId);
+        if (finishBackup?.(disposition) === false || !saved) {
           view.notice = uiText('已发送，原文未保存。', 'Sent. Original input not saved.');
         }
         if (saveSteer && lease.interrupted) interruptPendingRun(currentRecord, lease.promptId);
+        if (held) return saved;
         const cleared = clearSubmittedDraft(target, owner, submittedLocator, draft, revision);
         suggestionReceipt = cleared && !steer && !attachments.length;
         if (firstProjectSend) {
@@ -1989,7 +2088,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (finishBackup?.() === false && view.submission === lease) {
         view.notice = uiText('发送原文未保存。', 'Original input not saved.');
       }
-      if (steer && !accepted && ownsBackend() && view.dispatching && record.draft !== draft
+      if (!held && steer && !accepted && ownsBackend() && view.dispatching && record.draft !== draft
         && draft && lease.promptId && !lease.settled && ['project', 'worktree'].includes(record.item.kind)) {
         if (markPendingRun(record, draft, lease.promptId)) interruptPendingRun(record, lease.promptId);
       }
@@ -2033,10 +2132,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const stopping = payload.command?.type === 'abort';
     if (stopping && view.pendingSteer && !view.dispatching) view.submitController?.abort();
     const transport = channel ? { online: true, recovering: false, epoch: null } : getRuntimeTransport();
-    if (channel || !alive || !transport.online || transport.recovering || (view.pending && !stopping) || (stopping && stoppingRun(store.get(target), view))) return null;
-    const pendingKey = stopping ? 'pendingStop' : 'pending';
+    // Each approval already owns its in-flight state in respondToRuntimeApproval.
+    // A new dialog can arrive before the previous HTTP response.
+    const approval = payload.command?.type === 'extension_ui_response';
+    if (channel || !alive || !transport.online || transport.recovering || (view.pending && !stopping && !approval) || (stopping && stoppingRun(store.get(target), view))) return null;
+    const pendingKey = approval ? null : stopping ? 'pendingStop' : 'pending';
+    if (stopping) queue?.interrupt(target);
     const backendEpoch = store.backendEpoch();
-    view[pendingKey] = true; if (id === target) draw();
+    if (pendingKey) view[pendingKey] = true;
+    if (id === target) draw();
     try {
       const currentTransport = channel ? transport : getRuntimeTransport();
       if (!channel && (currentTransport.epoch !== transport.epoch || !currentTransport.online || currentTransport.recovering)) return null;
@@ -2052,7 +2156,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       view.notice = result.cancelled ? '' : runtimeActionNotice(result) || (result.ok === false ? `${result.error || '操作未完成'}${result.code ? ' (' + result.code + ')' : ''}` : '');
       return result;
     } finally {
-      view[pendingKey] = false;
+      if (pendingKey) view[pendingKey] = false;
       if (alive && id === target) draw();
     }
   }
@@ -2511,6 +2615,20 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       && !record.needsNativeHistory && record.timeline.includes(block);
   }
 
+  function editTargetIdle(record, view) {
+    const transport = getRuntimeTransport();
+    return alive && active && id === record.item.conversationId && !view.history && !view.pendingStop
+      && transport.online && !transport.recovering && record.item.lifecycle === 'ready'
+      && record.item.activity === 'idle' && !record.approvals.length && !isRuntimeCompacting(record)
+      && !runtimeSubmissionPending(id);
+  }
+
+  function canEditUserMessage(record, view) {
+    // A live agent_start can precede the corresponding activity snapshot.
+    return Boolean(record?.owner) && !record.needsNativeHistory && record.settled !== false
+      && !(record.queueCount > 0) && editTargetIdle(record, view);
+  }
+
   async function preflightRuntimeMessage(record, owner, block, kind) {
     const targetEntryId = block.messageId;
     const result = await runtimeEditPreflight(owner, { userIndex: block.userIndex, kind });
@@ -2528,6 +2646,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const actions = row.querySelector('.message-actions');
     let pendingRef = null;
     const view = viewOf(conversationId);
+    if (!canEditUserMessage(record, view) || !currentEditBlock(record, owner, block)) return null;
     // Unsubmitted edits never enter the composer or persistent request log.
     // A new owner/branch receives a fresh bucket even if Store reused a row.
     const epoch = store.backendEpoch(), branch = record.item.execution?.branchEpoch;
@@ -2554,13 +2673,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       returnFocus: actions?.querySelector('.message-edit'),
       pendingScope: { kind: 'runtime', conversationId, backendInstance: owner.backendInstance },
       pendingOwner: owner,
-      isTargetIdle: () => {
-        const transport = getRuntimeTransport();
-        return alive && active && id === conversationId && row.isConnected && !view.history && !view.pendingStop
-          && transport.online && !transport.recovering && record.item.lifecycle === 'ready'
-          && record.item.activity === 'idle' && !record.approvals.length && !isRuntimeCompacting(record)
-          && currentEditBlock(record, owner, block);
-      },
+      isTargetIdle: () => row.isConnected && canEditUserMessage(record, view) && currentEditBlock(record, owner, block),
       onClose: () => { view.messageEditor = null; },
       preflight: ({ kind }) => preflightRuntimeMessage(record, owner, block, kind),
       resend: async payload => {
@@ -2632,7 +2745,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       if (pre.canEdit !== true) { notify(messageEditErrorText(pre.reason)); return; }
       const textOk = target.truncated === true
-        ? typeof pre.text === 'string' && pre.text.startsWith(target.text)
+        ? typeof pre.text === 'string' && (pre.text.startsWith(target.text)
+          || boundText(pre.text, MAX_USER_TEXT).text === target.text)
         : pre.text === target.text;
       if (!textOk) { notify(messageEditErrorText('stale_history')); return; }
       if (pre.hasToolsAfter === true) {
@@ -2645,9 +2759,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         if (confirmed !== true) return;
       }
       if (!currentEditBlock(record, owner, target)) { notify(messageEditErrorText('stale_history')); return; }
+      if (!editTargetIdle(record, viewOf(conversationId))) { notify(messageEditErrorText('runtime_busy')); return; }
       const pending = store.beginUserEdit(conversationId, owner, userIndex);
       if (!pending) { notify(messageEditErrorText('stale_history')); return; }
-      pending.editText = target.text;
+      pending.editText = pre.text;
       const requestId = messageEditRequestId();
       rememberPendingMessageEdit({
         requestId,
@@ -2780,6 +2895,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           ? null
           : () => openRuntimeUserEdit(row, block, record, options.notify);
         const actionBar = messageActions(block.text, editAction ? { onEdit: editAction } : {});
+        const editButton = editAction ? actionBar.querySelector('button.message-edit') : null;
+        // A Pi user-message echo is stronger evidence than HTTP dispatch or
+        // queue acceptance. Do not infer a receipt for historic/provisional rows.
+        const sent = !channel && !history && !options.nativePrefix && store.isEchoedInput?.(block)
+          ? el('span', 'rtc-sent', uiText('已发送', 'Sent')) : null;
+        if (sent) row.append(sent);
         row.append(actionBar);
         if (block.messageId) row.dataset.historyMessageId = block.messageId;
         if (Number.isInteger(block.userIndex)) row.dataset.historyUserIndex = String(block.userIndex);
@@ -2811,9 +2932,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         };
         return {
           node: row,
+          editButton,
           update(next, _, recovered) {
             row.setAttribute('aria-label', uiText('你', 'You'));
             row.dataset.roleLabel = uiText('你', 'You');
+            if (sent) sent.textContent = uiText('已发送', 'Sent');
             missingAttachment.textContent = uiText('附件暂不可恢复', 'Attachment cannot be restored');
             contentKey = '';
             if (history || recovered || options.nativePrefix) {
@@ -3718,6 +3841,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       else if (block.kind !== 'thinking') pendingText = [];
     }
     const artifactScopeKey = resolveHtmlArtifactScope(record, view, history)?.key || 'none';
+    const editDisabled = !history && !channel && !canEditUserMessage(record, view);
     for (const block of blocks) {
       if (!block || typeof block.id !== 'string') continue;
       let info = view.timeline.nodes.get(block.id);
@@ -3736,6 +3860,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         info.signature = '';
         view.timeline.nodes.set(block.id, info);
       }
+      // Activity changes independently of the cached message content.
+      if (info.editButton && info.editButton.disabled !== editDisabled) info.editButton.disabled = editDisabled;
       info.node.dataset.blockId = block.id;
       if (Number.isFinite(block.at)) info.node.dataset.turnObservedAt = String(block.at);
       else delete info.node.dataset.turnObservedAt;
@@ -4011,9 +4137,18 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       announceWorking(r, view);
       const phase = currentPhase(r, view, transport);
       root.dataset.phase = phase.kind;
-      if (view.queuedInput && (view.queuedInput.input !== r?.activeTurnInput
+      if (view.queuedInput && (r?.queueCount === 0 || view.queuedInput.input !== r?.activeTurnInput
         || view.queuedInput.sentFrom !== r?.userIndexSeq)) view.queuedInput = null;
-      const queued = view.queuedInput && ['running', 'waiting'].includes(phase.kind);
+      const queued = (r?.queueCount > 0 || view.queuedInput) && ['running', 'waiting'].includes(phase.kind);
+      let queueText = '';
+      if (r?.owner && !view.history && transport.online && !transport.recovering) {
+        if (r.queueCount > 0) queueText = uiText(`${r.queueCount} 条消息排队中，Esc 将停止并清空队列`,
+          `Queued messages: ${r.queueCount}. Esc stops the run and clears the queue.`);
+        else if (queued) queueText = uiText('Esc 将停止并清空队列', 'Esc stops the run and clears the queue.');
+        else if (r.queueNotice === 'unconfirmed') queueText = uiText('队列清空未获确认，请核对消息后再发送。', 'Queue clearing unconfirmed. Check your messages before resending.');
+        else if (r.queueNotice) queueText = uiText(`已清空 ${r.queueNotice} 条排队消息`, `Queued messages cleared: ${r.queueNotice}`);
+      }
+      if (queueStatus.textContent !== queueText) queueStatus.textContent = queueText;
 
       setState(notice.textContent || view.autoResuming && !view.pending ? '' : queued ? uiText('追加指令已排队', 'Follow-up queued')
         : phase.text, !queued && phase.runCue);
@@ -4219,16 +4354,24 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const attachmentsInvalid = view.attachments.length && (!ownsUpload(id, view.uploadScope)
         || view.attachments.some(a => a.loading || attachmentSendBlocked(a) || blocked && a.kind === 'image'));
       const fallbackActive = fallback?.active?.(id) === true;
-      const modelState = models?.get(id), modelBlocked = modelState?.pending || modelState?.writeUnconfirmed;
+      const modelState = models?.get(id);
+      const joiningRead = r?.item.projectDraft === true && r.item.provisional === true && !r.item.hasHistory
+        && !r.item.error && r.item.activity === 'idle' && modelState?.initialRead;
+      const modelBlocked = modelState?.writeUnconfirmed || (modelState?.pending && !joiningRead);
       // Bridge readiness can arrive before Pi's native session ID is bound.
       // During automatic background restore of an opened historical session,
       // allow submitting so submitOrdinary joins the in-flight restore flight.
-      const restoringInFlight = Boolean(view.autoResumeFlight)
-        && (r?.item?.lifecycle === 'starting' || r?.item?.lifecycle === 'ready' && live && !r.owner.sessionId);
+      const restoringInFlight = bindingFirstDraft(r) || (Boolean(view.autoResumeFlight)
+        && (r?.item?.lifecycle === 'starting' || r?.item?.lifecycle === 'ready' && live && !r.owner.sessionId));
       const steer = steeringInput(r, view);
-      send.title = steer ? uiText('追加指令', 'Add instruction') : uiText('发送消息', 'Send message');
+      enqueue.hidden = !steer || !!view.attachments.length || !['project', 'worktree'].includes(r?.item.kind)
+        || r.item.projectDraft === true || !textDraftKey(r);
+      enqueue.textContent = uiText('排队 8 秒', 'Queue 8s');
+      send.title = !enqueue.hidden ? uiText('立即追加，不经过本地队列', 'Send immediately without queuing')
+        : steer ? uiText('追加指令', 'Add instruction') : uiText('发送消息', 'Send message');
       send.setAttribute('aria-label', send.title);
-      if (steer) input.placeholder = uiText('向当前任务追加指令…', 'Add an instruction to the current task…');
+      if (steer) input.placeholder = enqueue.hidden ? uiText('向当前任务追加指令…', 'Add an instruction to the current task…')
+        : uiText('回车排队，8 秒内可取消。点发送立即追加。', 'Enter to queue for 8s. Click Send to add now.');
       const compacting = isRuntimeCompacting(r);
       const submitting = runtimeSubmissionPending(id);
       send.disabled = missingFolder || selecting || Boolean(r?.item.draftUnavailable) || transportBlocked || busy || submitting || Boolean(modelBlocked) || Boolean(attachmentsInvalid) || compacting || (live && !restoringInFlight
@@ -4241,6 +4384,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         : busy || submitting ? uiText('正在发送，请稍后添加附件', 'Sending. Add files after sending finishes.')
         : !uploadScope(id) ? uiText('工作区尚未就绪，暂时无法添加附件', 'Workspace not ready. Files cannot be added yet.') : '';
       attach.disabled = Boolean(attachReason);
+      enqueue.disabled = send.disabled;
+      const recovered = queue.render(r, view, store.backendInstance(), languageRevision, !isBlockingHistory(view) && !missingFolder);
+      renderRecoveryRecord(recovered);
       attach.title = attachReason || (blocked
         ? uiText('添加文件：当前模型不支持图片，普通文件仍可用', 'Add files. This model does not support images, but regular files are available.')
         : uiText('添加文件：图片 / PDF / Word / 文本', 'Add files: image / PDF / Word / text'));
@@ -4289,7 +4435,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           approvals.append(priorRow); continue;
         }
         const approvalOwner = { ...r.owner }, approvalId = id;
-        const row = el('div', 'rtc-approval'); row.append(el('p', '', a.title));
+        const choice = approvalChoice(a);
+        const row = el('div', 'rtc-approval'); row.append(el('p', '', choice?.title || a.title));
+        const actions = el('div', 'rtc-approval-actions');
+        appendChoiceDetails(row, choice);
         if (a.message) row.append(el('p', '', a.message));
         if (Number.isSafeInteger(a.approvalDeadline)) {
           const deadline = el('p', 'rtc-approval-deadline');
@@ -4316,12 +4465,20 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           row.querySelectorAll('button,textarea').forEach(control => { control.disabled = true; });
           return respondToRuntimeApproval(approvalOwner, a, () => action(approvalId, { action: 'command', owner: approvalOwner, command: approvalResponseCommand(a, response) }));
         };
-        row.append(el('p', 'rtc-approval-note', uiText(
+        if (!choice || choice.note) row.append(el('p', 'rtc-approval-note', choice ? choice.note : a.method === 'select' ? uiText(
+          '请核对选项的适用范围。取消会拒绝本次请求。', 'Check the scope of your choice. Cancel rejects this request.',
+        ) : uiText(
           '一次性决定；取消会拒绝本次请求。',
           'One-time decision. Cancel rejects this request.',
         )));
-        if (a.method === 'confirm') { const yes = el('button', 'btn primary', uiText('允许一次', 'Allow once')); const no = el('button', 'btn', uiText('拒绝', 'Reject')); yes.type = no.type = 'button'; yes.onclick = () => respond({ confirmed: true }); no.onclick = () => respond({ confirmed: false }); row.append(yes, no); }
-        else if (a.method === 'select') for (const [index, value] of a.options.entries()) { const label = a.optionLabels?.[index] || value; const b = el('button', 'btn', label); b.type = 'button'; b.onclick = () => respond({ value }); row.append(b); }
+        if (a.method === 'confirm') { const yes = el('button', 'btn primary', uiText('允许一次', 'Allow once')); const no = el('button', 'btn', uiText('拒绝', 'Reject')); yes.type = no.type = 'button'; yes.onclick = () => respond({ confirmed: true }); no.onclick = () => respond({ confirmed: false }); actions.append(yes, no); }
+        else if (a.method === 'select') for (const [index, value] of a.options.entries()) {
+          const label = choice?.labels[index] || a.optionLabels?.[index] || value;
+          const b = el('button', 'btn', label);
+          b.type = 'button'; b.onclick = () => respond({ value });
+          if (choice && index === choice.primaryIndex) b.classList.add('primary');
+          actions.append(b);
+        }
         else {
           const value = el('textarea');
           value.setAttribute('aria-label', a.title || uiText('审批输入', 'Approval input'));
@@ -4329,9 +4486,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           if (priorDraft && same(priorDraft.owner, approvalOwner) && same(approvalOwner, priorDraft.owner)) value.value = priorDraft.value;
           value.addEventListener('input', () => approvalDrafts.set(a, { owner: approvalOwner, value: value.value }));
           const submit = el('button', 'btn primary', uiText('提交', 'Submit'));
-          submit.type = 'button'; submit.onclick = () => respond({ value: value.value }); row.append(value, submit);
+          submit.type = 'button'; submit.onclick = () => respond({ value: value.value }); row.append(value); actions.append(submit);
         }
-        const cancel = el('button', 'btn ghost', uiText('取消', 'Cancel')); cancel.type = 'button'; cancel.onclick = () => respond({ cancelled: true }); row.append(cancel);
+        const cancel = el('button', 'btn ghost', uiText('取消', 'Cancel')); cancel.type = 'button'; cancel.onclick = () => respond({ cancelled: true }); actions.append(cancel); row.append(actions);
         row.querySelectorAll('button,textarea').forEach(control => { control.disabled = a.submitting === true; });
         approvals.append(row);
       }
@@ -4493,6 +4650,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     dispose() {
       cancelPendingPaint();
       resetReadingIntent();
+      queue?.interrupt();
       alive = false;
       inlineCommandMenu?.destroy();
       setThinkingFloatPaused(output, true);

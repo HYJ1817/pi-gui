@@ -72,6 +72,19 @@ export function openFilesPanel(options = {}) {
 function currentIdentity() {
   const conversationId = Api.gitConversationScope() || null;
   const record = conversationId ? runtimeStore.get(conversationId) : null;
+  const item = record?.item, ws = item?.workspace;
+  const runtimeSession = item?.nativeSessionId || record?.owner?.sessionId;
+  // A registered project draft can own a workspace before its first message.
+  // Keep this window's navigation separate from native history and from an
+  // unknown session. Never use Classic's fallback cwd to identify a draft.
+  const binding = { backendInstance: runtimeStore.backendInstance(), projectId: ws?.projectId,
+    workspaceId: ws?.workspaceId, workspaceEpoch: ws?.workspaceEpoch, conversationId };
+  const runtimeWorkspace = ws?.cwd && item.conversationId === conversationId
+    && Object.entries(binding).every(([key, value]) => typeof value === 'string' && value.trim()
+      && value.length <= 512 && !/[\x00-\x1f/\\]/.test(value) && (!record.owner || record.owner[key] === value))
+    ? JSON.stringify(binding) : null;
+  const draft = !runtimeSession && runtimeWorkspace && item.kind === 'project' && item.projectDraft === true
+    && item.provisional === true && !item.draftUnavailable && !item.hasHistory;
   const owner = S.legacyOwner;
   // app accepts the current bridge's owner before publishing its context event;
   // the get_state projection is written afterwards, without a second event.
@@ -82,10 +95,11 @@ function currentIdentity() {
     && owner.runtimeId === S.bridgeInstance && S.bridgeRun != null
     && String(owner.runtimeGeneration) === String(S.bridgeRun) ? owner : null;
   return {
-    cwd: record?.item?.workspace?.cwd || S.cwd || '',
+    cwd: ws?.cwd || S.cwd || '',
     conversationId,
-    sessionId: record?.item?.nativeSessionId || record?.owner?.sessionId
-      || (!conversationId ? classicOwner?.sessionId || S.state?.sessionId : '') || '',
+    sessionId: runtimeSession || (!conversationId ? classicOwner?.sessionId || S.state?.sessionId : '') || '',
+    ...(runtimeWorkspace ? { runtimeWorkspace } : {}),
+    ...(draft ? { projectDraft: true } : {}),
   };
 }
 
@@ -176,7 +190,11 @@ export function mountFilesPanel(host, view, options = {}) {
     toolbar.replaceChildren();
   }
   function snapshot() {
-    return { tabs, active: activeKey, tree: tree?.getState(), layout: geometry.getState() };
+    // pagehide, dispose and debounced writes can all beat the first root list.
+    // Preserve unmerged descriptors without mounting them or reviving closes.
+    const pending = restored?.tabs?.length ? pendingTabs(restored) : [];
+    return { tabs: tabs.concat(pending), active: activeKey || restored?.active,
+      tree: tree?.getState(), layout: geometry.getState() };
   }
   function persistNow() {
     clearTimeout(persistTimer); persistTimer = null;
@@ -523,17 +541,19 @@ export function mountFilesPanel(host, view, options = {}) {
    * a late snapshot must not resurrect closed tabs, drop user-opened ones, or
    * clobber the order and selection the user just chose. Restored history is
    * deduplicated by stable request key against what is already open. */
-  function restoreTabs(value) {
-    if (!value?.tabs?.length) return;
-    if (!sameScope(identity, effectiveIdentity())) return;
-    const existing = new Set(tabs.map((tab) => tab.key));
-    const seen = new Set();
-    const incoming = value.tabs.filter((request) => {
+  function pendingTabs(value) {
+    const seen = new Set(tabs.map(tab => tab.key));
+    return value.tabs.filter((request) => {
       const key = requestKey(request);
-      if (seen.has(key) || existing.has(key) || closedKeys.has(key) || (request.conversationId || null) !== identity.conversationId
+      if (seen.has(key) || closedKeys.has(key) || (request.conversationId || null) !== identity.conversationId
         || (request.cwd && pathKey(request.cwd) !== pathKey(identity.cwd))) return false;
       seen.add(key); return true;
-    }).map((request) => ({ key: requestKey(request), id: `filesTab-${++tabSequence}`, request: boundedRequest(request), state: readingState(request.state), needsValidation: true }));
+    }).slice(0, FILES_TAB_LIMIT - tabs.length);
+  }
+  function restoreTabs(value) {
+    if (!value?.tabs?.length || !sameScope(identity, effectiveIdentity())) return;
+    const hadTabs = tabs.length > 0;
+    const incoming = pendingTabs(value).map((request) => ({ key: requestKey(request), id: `filesTab-${++tabSequence}`, request: boundedRequest(request), state: readingState(request.state), needsValidation: true }));
     if (!incoming.length) return;
     // Attachments and in-memory archive members are never persisted, so any
     // user tab already open wins; restored history only fills in the gaps.
@@ -543,7 +563,7 @@ export function mountFilesPanel(host, view, options = {}) {
     const current = activeTab();
     const key = current ? current.key
       : tabs.some((tab) => tab.key === value.active) ? value.active
-      : (existing.size ? null : tabs[0].key);
+      : (hadTabs ? null : tabs[0].key);
     restoring = true;
     const finish = () => { restoring = false; };
     if (key) void activate(key, { restoreOverlay: true }).finally(finish);
@@ -660,6 +680,7 @@ export function mountFilesPanel(host, view, options = {}) {
   }
   function settleSession(next) {
     if (!alive) return;
+    const draft = identity.projectDraft && sameWorkspace(identity, next) ? restored : null;
     identity = { ...next };
     /* History is namespaced by session, and the snapshot carries more than tabs:
      * it also holds the file-tree state (expanded folders, the hidden-items
@@ -675,6 +696,12 @@ export function mountFilesPanel(host, view, options = {}) {
      * applies it around the surviving user tabs, deduplicated by request key. */
     const liveTree = tree?.getState?.();
     restored = readFilesState(identity, options.storage);
+    if (draft?.tabs?.length) {
+      // A first send can bind before the draft tree has delivered onRoot.
+      // Keep those descriptors first, still subject to pendingTabs and metadata validation.
+      restored = { ...(restored || draft), tabs: [...draft.tabs, ...(restored?.tabs || [])],
+        active: draft.active || restored?.active };
+    }
     geometry.restoreState(restored?.layout);
     installTree(mergeTreeState(liveTree, restored?.tree));
     persistSoon();

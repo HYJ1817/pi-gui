@@ -712,6 +712,47 @@ const resetFiles = () => {
   const decide = (token, trusted, extra = {}) => trust.apply({
     action: 'set-project-trust', scope: 'project', __expectedCwd: PROJECT, trusted, token, confirm: true, ...extra,
   });
+  check('J·首次使用只预览，明确确认后才能创建默认 Pi 目录并保存当前项目决定', () => {
+    for (const hasPi of [false, true]) {
+      const homeDir = fs.mkdtempSync(path.join(TMP, 'new-home-'));
+      const pi = path.join(homeDir, '.pi'), agentDir = path.join(pi, 'agent');
+      if (hasPi) fs.mkdirSync(pi);
+      let blocked = true;
+      const first = createProjectTrust({ runtime, homeDir, agentDir, scope: () => epoch,
+        assertAllowed() { if (blocked) throw Error('blocked'); } });
+      const grant = (plan, confirm) => first.apply({ action: 'set-project-trust', scope: 'project',
+        __expectedCwd: PROJECT, token: plan.token, trusted: true, confirm });
+      const plan = first.preview();
+      assert.ok(plan?.token && plan.trusted === false);
+      assert.equal(grant(plan, false).ok, false);
+      assert.equal(grant(plan, true).ok, false);
+      assert.equal(fs.existsSync(pi), hasPi);
+      assert.equal(fs.existsSync(agentDir), false);
+      blocked = false;
+      const fresh = first.preview();
+      assert.equal(grant(fresh, true).ok, true);
+      assert.deepEqual(read(path.join(agentDir, 'trust.json')), { [canonical]: true });
+      assert.equal(grant(fresh, true).code, 'trust-stale');
+      assert.equal(first.preview().trusted, true);
+    }
+  });
+  check('J·首次授权拒绝预览后新增目录、链接父目录和缺失的自定义 agent 路径', () => {
+    const homeDir = fs.mkdtempSync(path.join(TMP, 'empty-home-'));
+    const pi = path.join(homeDir, '.pi'), agentDir = path.join(pi, 'agent');
+    const options = { runtime, homeDir, agentDir, scope: () => epoch, assertAllowed() {} };
+    const first = createProjectTrust(options);
+    const plan = first.preview();
+    fs.mkdirSync(pi);
+    assert.equal(first.apply({ action: 'set-project-trust', scope: 'project', __expectedCwd: PROJECT,
+      confirm: true, token: plan.token, trusted: true }).code, 'trust-stale');
+    assert.equal(fs.existsSync(agentDir), false);
+    const other = fs.mkdtempSync(path.join(TMP, 'other-home-'));
+    fs.rmdirSync(pi);
+    fs.symlinkSync(other, pi, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.equal(first.preview(), null);
+    assert.deepEqual(fs.readdirSync(other), []);
+    assert.equal(createProjectTrust({ ...options, agentDir: path.join(homeDir, 'custom') }).preview(), null);
+  });
   check('J·预览无副作用，拒绝缺确认、篡改路径和过期工作区', () => {
     const plan = trust.preview();
     assert.equal(plan.trusted, false);

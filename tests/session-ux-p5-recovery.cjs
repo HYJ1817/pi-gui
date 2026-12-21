@@ -87,6 +87,16 @@ test('Classic exposes Stop ownership only for the recorded final abort on the se
   assert.equal(recover({}, { ...stopped, message: { ...stopped.message, stopReason: 'error' } }), undefined);
 });
 
+test('Runtime keeps verified cancelled turns when the final aborted response has no visible body', async () => {
+  const { projectExecutionHistory } = await import('../server/execution-timeline-history.js');
+  const stopped = { ...answer, message: { ...answer.message, stopReason: 'aborted', content: [] } };
+  const record = { ...checkpoint, status: 'cancelled' };
+  const history = projectExecutionHistory([input, first, result, stopped], [record],
+    { sessionId: 'native', leafId: stopped.id });
+  assert.equal(history.execution.p5.turns[0].status, 'cancelled');
+  assert.equal(history.execution.p5.turns[0].finalResponseId, null, 'no visible final block to anchor');
+});
+
 test('replays parallel activities in witnessed start order, independent of declaration and result order', async () => {
   const { projectExecutionHistory } = await import('../server/execution-timeline-history.js');
   const parallel = { ...first, message: { ...first.message, content: [...first.message.content,

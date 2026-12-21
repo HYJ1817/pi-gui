@@ -55,7 +55,8 @@ HTTP 前缀、结构化错误 code/type 和少量已核对的固定 SDK 文案�
 | retryable_provider_error | 其它明确 5xx | 允许 |
 | model_unavailable | 404 + 明确 model_not_found / model_unavailable | 允许 |
 | auth_error | 401/403，优先否决 | 禁止 |
-| request_incompatible | 400/413/422，图片/参数等不兼容 | 禁止 |
+| content_blocked | Pi Assistant 或 prompt 预检返回 HTTP 400，JSON 错误对象的 `code` 或 `type` 精确匹配 `content_blocked`、`content-blocked`、`content_policy_violation` 或 `content_filter`。提示供应商内容策略拦截，不从自由文本猜测 | 禁止 |
+| request_incompatible | 排除内容拦截、上下文超限后的 400/413/422，图片/参数等不兼容 | 禁止 |
 | context_overflow | 明确 context_length_exceeded 等上下文证据 | 禁止 |
 | transport_interrupted | 明确 UND_ERR_SOCKET 或固定 terminated / TypeError: terminated；连接可能在执行中断开，先核对执行结果 | 禁止 |
 | user_cancelled | aborted / retry cancelled / 用户停止 | 禁止 |

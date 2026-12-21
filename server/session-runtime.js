@@ -342,6 +342,12 @@ function projectedMessage(msg) {
   return out;
 }
 export function projectRuntimeEvent(event, activity = null) {
+  if (event?.type === 'queue_update') {
+    // Pi's arrays contain full user prompts. Only the total belongs in SSE.
+    const count = Array.isArray(event.steering) && Array.isArray(event.followUp)
+      ? event.steering.length + event.followUp.length : null;
+    return { type: 'queue_update', count, bridgeRun: event.bridgeRun };
+  }
   /* Tool executions are allowlisted below, including the html completion
    * projection. The stateless pass cannot bind a nameless legacy completion to
    * its tool, so it would replace every ordinary `result` (e.g. the gui_plan
@@ -481,7 +487,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   guiPort = () => null, browser = null, processAdmission = () => true, readModelsConfig = () => null,
   sessionDir = null, extraArgs = [], supervisorFactory = createPiSupervisor, createChanges = null, mutationAdmission = null, toolScheduler = null, candidateAudit = null,
   captureProviderLaunch = null, usesPromptAgentProfile = null, readPromptCredentialGeneration = null, htmlArtifactStore = null, htmlPublication = null, previewHtml = null, prepareHtml = null, logEvent = null,
-  requireToolApproval = () => false } = {}) {
+  requireToolApproval = () => false, approvalRevision } = {}) {
   const profile = resolveExecutionProfile(context, executionProfile);
   const restricted = profile !== null;
   const childBrowser = restricted && typeof browser?.extensionPath === 'string' && path.isAbsolute(browser.extensionPath) ? browser : null;
@@ -560,6 +566,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     canRevalidate:(previous,witness) => guardAdvance(previous,witness) && guardCurrent(witness),onEvent:emit,audit:restricted ? null : candidateAudit,
     resolveCoordination:restrictedPolicy || nativeParentPolicy ? resolveToolCoordination : null,
     requireToolApproval:restricted ? () => false : requireToolApproval,
+    approvalRevision,
     getPendingEditAcceptance: () => pendingEditAcceptance?.promise,
     isStoppingEdit: witness => rpc.getState().stop?.pending && guardOwnerMatches(witness),
     ...(restrictedPolicy ? { toolPolicy: restrictedPolicy.toolPolicy, bindToolPolicy: restrictedPolicy.bindToolPolicy }

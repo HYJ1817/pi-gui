@@ -204,6 +204,43 @@ function section(title) {
     return ok || '禁用操作被执行';
   });
 
+  check('禁用反馈仅处理当前菜单的一次点击，绝不执行动作', () => {
+    const notes = [];
+    let calls = 0;
+    const item = { label: '归档', disabled: true, disabledReason: '使用中',
+      onDisabledPress: reason => notes.push(reason), onClick: () => calls++ };
+    openActionMenu(anchor, [item]);
+    const surface = menuEl();
+    // 模拟尚未结束的退场，确保同锚点重开确实复用了容器。
+    for (const node of [surface, ...surface.children]) node.animate = () => ({ cancel() {} });
+    const old = items()[0];
+    const pointer = (node, type) => node.dispatchEvent(new window.MouseEvent(type, { bubbles: true, button: 0 }));
+    pointer(old, 'pointerdown');
+    closeActionMenu();
+    openActionMenu(anchor, [{ label: 'A' }, item, { label: 'B' }]);
+    const [first, current, last] = items();
+    const reused = surface === menuEl();
+    key('ArrowDown', first);
+    const skipped = window.document.activeElement === last;
+    key('ArrowUp', last);
+    const returned = window.document.activeElement === first;
+    pointer(old, 'pointerup');
+    old.click();
+    click(old);
+    pointer(current, 'pointerdown');
+    pointer(current, 'pointercancel');
+    pointer(current, 'pointerup');
+    const nativeClick = current.click === window.HTMLElement.prototype.click;
+    const kept = actionMenuOpen() && !notes.length;
+    current.onclick();
+    click(current);
+    current.click();
+    const ok = reused && nativeClick && skipped && returned && kept && !actionMenuOpen()
+      && calls === 0 && notes.length === 1 && notes[0] === '使用中';
+    closeActionMenu({ immediate: true });
+    return ok || '旧菜单、取消按压或重复 click 错误执行';
+  });
+
   check('A12. 开始拖动侧栏即可关闭旧菜单，不依赖被取消的兼容 mousedown', () => {
     const handle = window.document.createElement('div'); window.document.body.append(handle);
     handle.onpointerdown = event => event.preventDefault();

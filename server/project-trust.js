@@ -82,13 +82,22 @@ export function createProjectTrust({ runtime, agentDir, homeDir, scope, assertAl
   const tokens = createTokenStore({ ttlMs: 5 * 60_000, maxEntries: 64 });
   const file = path.join(agentDir, 'trust.json');
   const lock = file + '.lock';
+  // Only bootstrap Pi's default location. A missing custom path may be a
+  // disconnected volume or a typo. Never create it as part of a trust grant.
+  const piHome = path.join(homeDir, '.pi');
+  const defaultAgent = agentDir === path.join(piHome, 'agent');
+  const chain = defaultAgent ? [homeDir, piHome, agentDir] : [agentDir];
+
+  function agentIdentity() {
+    return chain.map((dir, index) => index > 0 && !lstat(dir) ? null : directory(dir));
+  }
 
   function snapshot() {
     const cwd = runtime.getCurrentCwd();
     requireSafe(cwd && !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(cwd));
     const project = directory(cwd);
     const dir = fs.realpathSync(cwd);
-    const agent = directory(agentDir);
+    const agent = agentIdentity();
     const { data, revision } = readStore(file);
     const trusted = nearest(data, dir)?.decision === true;
     let mcp = null;
@@ -106,14 +115,14 @@ export function createProjectTrust({ runtime, agentDir, homeDir, scope, assertAl
     }
     const context = scope();
     if (context === null) throw Error('trust-stale');
-    const stamp = JSON.stringify([context, cwd, dir, project, agent, revision, mcp]);
-    return { stamp, data, dir, trusted };
+    const stamp = JSON.stringify([context, cwd, dir, project, revision, mcp]);
+    return { stamp, agent, data, dir, trusted };
   }
 
   function preview() {
     try {
-      const { stamp, trusted } = snapshot();
-      return { trusted, token: tokens.put({ stamp, trusted }) };
+      const { stamp, agent, trusted } = snapshot();
+      return { trusted, token: tokens.put({ stamp, agent, trusted }) };
     } catch { return null; }
   }
 
@@ -127,14 +136,26 @@ export function createProjectTrust({ runtime, agentDir, homeDir, scope, assertAl
     if (!plan || plan.trusted === body.trusted) return stale;
     let held, temporary;
     try {
-      const { stamp, dir, data } = snapshot();
-      if (stamp !== plan.stamp) return stale;
+      const agent = [...plan.agent];
+      const matches = current => current.stamp === plan.stamp && current.agent.every((id, i) => id === agent[i]);
+      const initial = snapshot();
+      if (!matches(initial)) return stale;
+      const { dir, data } = initial;
       assertAllowed(dir);
+      // Missing components are part of the preview. Create them one at a
+      // time after consent, never adopting a directory created by a racer.
+      for (const [i, component] of chain.entries()) {
+        if (agent[i] !== null) continue;
+        if (!matches(snapshot())) return stale;
+        fs.mkdirSync(component, { mode: 0o700 });
+        agent[i] = directory(component);
+        if (!matches(snapshot())) return stale;
+      }
       // Interoperate with Pi's proper-lockfile directory. Never steal a lock,
       // even an apparently stale one; release only our own directory.
       fs.mkdirSync(lock, { mode: 0o700 });
       held = directory(lock);
-      if (snapshot().stamp !== stamp) return stale;
+      if (!matches(snapshot())) return stale;
       for (const name of Object.keys(data)) if (key(name) === key(dir)) delete data[name];
       data[dir] = body.trusted;
       const bytes = Buffer.from(JSON.stringify(data, null, 2) + '\n');
@@ -146,7 +167,7 @@ export function createProjectTrust({ runtime, agentDir, homeDir, scope, assertAl
         fs.writeFileSync(fd, bytes);
         fs.fsyncSync(fd);
       } finally { fs.closeSync(fd); }
-      if (directory(lock) !== held || identity(fs.lstatSync(tmp)) !== temporary.id || snapshot().stamp !== stamp) return stale;
+      if (directory(lock) !== held || identity(fs.lstatSync(tmp)) !== temporary.id || !matches(snapshot())) return stale;
       fs.renameSync(tmp, file);
       temporary = null;
       requireSafe(nearestTrustDecision(file, dir)?.decision === body.trusted);

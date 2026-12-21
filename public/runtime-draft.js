@@ -369,6 +369,7 @@ export function createRuntimeDraftCoordinator({ onStatus } = {}) {
 }
 
 const recoveryScopes = new WeakMap();
+const recoveryNotices = new Set();
 
 export function showRecoveryNotice(record) {
   if (record.item.draftUnavailable) return;
@@ -387,10 +388,16 @@ export function showRecoveryNotice(record) {
   }
   // Read only when opening this conversation, never while enumerating a
   // project. The session menu rechecks the scope before copying plain text.
-  if (runRows(scope)?.some(row => row.backend !== backend && row.texts.some(text => text.trim()))) {
-    toast(uiText('上次运行的输入可能未执行，未自动重发。请核对记录，或从会话菜单选择“复制暂存输入”。',
-      'Previous input may not have run. Nothing was resent. Check the history or use “复制暂存输入” in the session menu to copy it.'),
-    'warn', { duration: 0, dedupeToken: Symbol() });
+  const rows = runRows(scope)?.filter(row => row.backend !== backend && row.texts.some(text => text.trim()));
+  if (rows?.length) {
+    // A dormant record can be replaced before its native owner binds.
+    const key = JSON.stringify([scope, backend, rows.map(row => [row.writer, row.texts.length])]);
+    if (recoveryNotices.has(key)) return;
+    if (recoveryNotices.size >= 128) recoveryNotices.delete(recoveryNotices.values().next().value);
+    recoveryNotices.add(key);
+    toast(uiText('可从会话菜单复制暂存输入。',
+      'Copy saved inputs from the session menu.'),
+    'warn', { dedupeToken: Symbol() });
   }
 }
 
@@ -450,19 +457,38 @@ function runRows(key) {
   } catch { return null; }
 }
 
+let runRevision = 0;
+export function pendingRunRevision() { return runRevision; }
+// A full store may reject even a marker update. Keep only scoped writer
+// identities in memory. Text still comes from the original saved row.
+const interruptedWriters = new Set();
+const interruptionKey = (scope, writer) => JSON.stringify([scope, writer]);
+function isInterrupted(scope, row) {
+  return row.interrupted === true || interruptedWriters.has(interruptionKey(scope, row.writer));
+}
+
 function writeRuns(key, rows) {
   try {
     if (!key) return false;
     if (!rows.length) {
-      localStorage.removeItem(key);
-      return localStorage.getItem(key) === null;
+      try { localStorage.removeItem(key); }
+      catch {
+        // A storage implementation may reject removal but allow replacement.
+        localStorage.setItem(key, '[]');
+      }
+      const after = localStorage.getItem(key);
+      if (after !== null && after !== '[]') return false;
+      runRevision++;
+      return true;
     }
     // Bound each request separately: a previous dead writer must not consume
     // the next prompt's allowance.
     if (rows.some(row => row.texts.reduce((n, text) => n + text.length, 0) > DRAFT_MAX_CHARS)) return false;
     const value = JSON.stringify(rows);
     localStorage.setItem(key, value);
-    return localStorage.getItem(key) === value;
+    if (localStorage.getItem(key) !== value) return false;
+    runRevision++;
+    return true;
   } catch { return false; }
 }
 
@@ -496,7 +522,7 @@ export function markPendingRun(record, text = '', requestId = null) {
   const rows = runRows(key);
   if (!rows) return false;
   let row = rows.find(entry => entry.writer === writer);
-  if (!row) rows.push(row = { backend: record.owner.backendInstance, writer, texts: [] });
+  if (!row) rows.push(row = { backend: record.owner.backendInstance, writer, texts: [], interrupted: false });
   if (text.trim()) row.texts.push(text);
   return writeRuns(key, rows);
 }
@@ -551,9 +577,21 @@ export function watchSubmittedPrompt(record, text, lease, onFailure) {
 
 export function settlePendingRun(record, requestId = null) {
   const key = runScope(record), writer = runWriter(record, requestId);
-  if (!key || !writer) return;
+  if (!key || !writer) return false;
   const rows = runRows(key);
-  if (rows?.some(row => row.writer === writer)) writeRuns(key, rows.filter(row => row.writer !== writer));
+  const settled = Boolean(rows && (!rows.some(row => row.writer === writer)
+    || writeRuns(key, rows.filter(row => row.writer !== writer))));
+  if (settled) interruptedWriters.delete(interruptionKey(key, writer));
+  return settled;
+}
+
+// Only previous backend instances or explicitly interrupted submissions.
+// A different live writer may still be sending. This grants no replay authority.
+export function recoveredInputTexts(record, backend) {
+  if (!backend || !record || record.item.draftUnavailable) return [];
+  const scope = runScope(record);
+  return (scope && runRows(scope) || []).filter(row => row.backend !== backend || isInterrupted(scope, row))
+    .flatMap(row => row.texts).filter(text => text.trim());
 }
 
 export function interruptPendingRun(record, requestId) {
@@ -564,14 +602,18 @@ export function interruptPendingRun(record, requestId) {
   for (const row of rows) {
     if (row.writer === writer && !row.interrupted) row.interrupted = changed = true;
   }
-  if (changed) writeRuns(key, rows);
+  if (changed && !writeRuns(key, rows)) {
+    if (interruptedWriters.size >= 256) interruptedWriters.delete(interruptedWriters.values().next().value);
+    interruptedWriters.add(interruptionKey(key, writer));
+    runRevision++;
+  }
 }
 
 export function interruptedRuns(record, backend) {
   if (!backend) return null;
   const key = runScope(record), owner = record?.owner;
   const rows = runRows(key)?.filter(row => {
-    if (row.backend !== backend || row.interrupted || !owner || record.item.lifecycle === 'error') return true;
+    if (row.backend !== backend || isInterrupted(key, row) || !owner || record.item.lifecycle === 'error') return true;
     let writer;
     try { writer = JSON.parse(row.writer); } catch { return true; }
     if (!Array.isArray(writer) || writer[0] !== owner.backendInstance

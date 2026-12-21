@@ -485,12 +485,25 @@ async function main() {
     assert.equal(modalLayer().hidden, false);
     assert.equal(modalCard().getAttribute('data-surface'), 'approval');
     assert.ok(buttonByText(modalCard(), 'Allow') && buttonByText(modalCard(), 'Block'));
+    assert.match(modalCard().textContent, /选项的适用范围/);
+    assert.doesNotMatch(modalCard().textContent, /一次性决定/);
     buttonByText(modalCard(), 'Allow').click();
     await tick(10);
     assert.equal(lastCommand().id, 'sel1');
     assert.equal(lastCommand().value, 'Allow');
     assert.equal(settledOf('sel1').status, 'answered');
     assert.equal(modalLayer().hidden, true);
+  });
+
+  await check('Classic 保留授权参数中文件名的连续空格，选项按原始值应答', async () => {
+    const remember = '本会话始终允许相同参数 / Always allow identical arguments this session';
+    approval.observeApprovalEvent(request({ id: 'scope-spaces', method: 'select', title: 'read · {"path":"a  b.txt"}',
+      message: '', options: ['拒绝 / Reject', '允许一次 / Allow once', remember] }), S);
+    assert.equal(modalCard().querySelector('.approval-arguments').textContent, '{"path":"a  b.txt"}');
+    assert.equal(modalCard().querySelector('.rtc-approval-actions .btn.primary')?.textContent, '允许一次');
+    buttonByText(modalCard(), '本会话始终允许').click();
+    await tick(10);
+    assert.equal(lastCommand().value, remember);
   });
 
   await check('select 提交中重复点击只发一次', async () => {
@@ -581,6 +594,23 @@ async function main() {
     assert.ok(row.textContent.includes('应答已交给 Pi'));
     assert.ok([...row.querySelectorAll('button')].every((b) => b.disabled));
     assert.ok(!/总是|Always|Bypass/i.test(row.textContent));
+    row.remove();
+  });
+
+  await check('Runtime 接口：相同参数授权把允许一次设为唯一主动作，并使用操作区', async () => {
+    const row = document.createElement('div');
+    row.className = 'rtc-approval';
+    document.body.appendChild(row);
+    const once = '允许一次 / Allow once';
+    const remember = '本会话始终允许相同参数 / Always allow identical arguments this session';
+    approval.renderRuntimeApproval(row, {
+      approval: { id: 'rt-scope', method: 'select', title: 'write · {"path":"demo.js","content":"第一行\u2028第二行"}',
+        options: ['拒绝 / Reject', once, remember] },
+      respond: async () => ({ ok: true }),
+    });
+    assert.ok(row.querySelector('.rtc-approval-actions'));
+    assert.equal(row.querySelector('.rtc-approval-actions .btn.primary')?.textContent, '允许一次');
+    assert.equal(row.querySelectorAll('.rtc-approval-actions .btn.primary').length, 1);
     row.remove();
   });
 

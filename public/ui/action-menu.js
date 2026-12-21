@@ -23,7 +23,7 @@ import { createSurfaceMotion } from './surface-motion.js';
  *
  * ---------- items 的形态 ----------
  *
- *   { label, icon, danger, disabled, disabledReason, onClick }
+ *   { label, icon, danger, disabled, disabledReason, onDisabledPress, onClick }
  *   { separator: true }
  *
  * `icon` 是**常量 SVG 字符串**（见 `MENU_ICONS`）；这里不做任何 URL / 用户数据
@@ -56,7 +56,8 @@ let openState = null; // { menu, anchor, returnFocus, listeners }
 let retiring = null;
 
 function menuItems(menu) {
-  return [...menu.querySelectorAll('[role="menuitem"]')].filter((n) => !n.disabled);
+  return [...menu.querySelectorAll('[role="menuitem"]')]
+    .filter((n) => !n.disabled && n.getAttribute('aria-disabled') !== 'true');
 }
 
 function onKeydown(event) {
@@ -210,12 +211,39 @@ export function openActionMenu(anchor, items = []) {
     button.type = 'button';
     button.setAttribute('role', 'menuitem');
     if (item.disabled) {
-      button.disabled = true;
       button.setAttribute('aria-disabled', 'true');
-      if (typeof item.disabledReason === 'string' && item.disabledReason) {
-        button.title = item.disabledReason;
+      const reason = typeof item.disabledReason === 'string' ? item.disabledReason : '';
+      const feedback = reason && typeof item.onDisabledPress === 'function';
+      button.disabled = !feedback;
+      if (reason) {
+        button.title = reason;
         button.setAttribute('aria-describedby', noteId);
       }
+      // 只有提供说明的受限项接收点击，始终不绑定业务动作。
+      const explain = () => {
+        // 退出动画可能复用节点，迟到的事件只能关闭原实例。
+        if (!feedback || openState !== instance) return;
+        closeActionMenu({ restoreFocus: true });
+        item.onDisabledPress(reason);
+      };
+      button.onclick = explain;
+      if (feedback) {
+        button.tabIndex = -1;
+        let pressed = null;
+        button.addEventListener('pointerdown', e => { pressed = e.button === 0 ? e.pointerId : null; });
+        button.addEventListener('pointercancel', () => { pressed = null; });
+        button.addEventListener('pointerup', e => {
+          const matched = pressed === e.pointerId && e.button === 0;
+          pressed = null;
+          if (matched) explain();
+        });
+      }
+    } else {
+      button.onclick = () => {
+        if (button.disabled) return;
+        closeActionMenu({ restoreFocus: true });
+        if (typeof item.onClick === 'function') item.onClick();
+      };
     }
     if (typeof item.icon === 'string' && item.icon) {
       const icon = el('span', 'action-menu-ic');
@@ -224,11 +252,6 @@ export function openActionMenu(anchor, items = []) {
       button.appendChild(icon);
     }
     button.appendChild(el('span', 'action-menu-label', item.label));
-    button.onclick = () => {
-      if (button.disabled) return;
-      closeActionMenu({ restoreFocus: true });
-      if (typeof item.onClick === 'function') item.onClick();
-    };
     menu.appendChild(button);
   }
   if (reasons.length) {
