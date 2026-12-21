@@ -283,7 +283,7 @@ test('history view groups authorized blocks, reveals precise search hits, and fe
   assert.match(output.textContent, /new live task/);
 });
 
-async function runningEdit(t, suffix) {
+async function runningEdit(t, suffix, { regenerateText, resend } = {}) {
   const dom = new JSDOM(fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8'), {
     url: 'http://fixture.invalid/', pretendToBeVisual: true,
   });
@@ -299,7 +299,7 @@ async function runningEdit(t, suffix) {
   const busyItem = o => ({ ...liveItem(o), activity: 'running' });
   seedRuntimeSnapshot({ backendInstance: a.backendInstance, items: [busyItem(a), busyItem(b)] });
   const preflights = [], sends = [];
-  const target = { ok: true, canEdit: true, sessionId: a.sessionId, userIndex: 0, text: 'original',
+  const target = { ok: true, canEdit: true, sessionId: a.sessionId, userIndex: 0, text: regenerateText ?? 'original',
     entryId: 'u1', parentId: null, leafId: 'a1', hasImages: false, hasToolsAfter: true };
   const blocked = { ...target, canEdit: false, reason: 'runtime_busy' };
   global.fetch = async (_, options) => {
@@ -309,7 +309,10 @@ async function runningEdit(t, suffix) {
       preflights.push({ ...reply, body });
       return { ok: true, json: () => reply.promise };
     }
-    if (body?.action === 'edit-resend') sends.push(body);
+    if (body?.action === 'edit-resend') {
+      sends.push(body);
+      if (resend) return { ok: true, json: () => resend.promise };
+    }
     return { ok: true, json: async () => ({ ok: true, newEntryId: 'new', userIndex: 0 }) };
   };
   const host = d.createElement('div');
@@ -322,10 +325,22 @@ async function runningEdit(t, suffix) {
   const state = (o, revision, activity) => assert.equal(observeRuntimeFrame({
     type: 'runtime_state', owner: o, item: { ...liveItem(o), revision, activity },
   }), true);
-  const message = { role: 'user', content: 'original' };
+  const message = { role: 'user', content: target.text };
   emit(a, 1, { type: 'message_start', message });
   emit(a, 2, { type: 'message_end', message });
   emit(a, 3, { type: 'agent_start' });
+  if (regenerateText) {
+    const answer = { role: 'assistant', content: [{ type: 'text', text: 'done' }], stopReason: 'stop' };
+    emit(a, 4, { type: 'message_start', message: answer });
+    emit(a, 5, { type: 'message_end', message: answer });
+    emit(a, 6, { type: 'agent_settled' });
+    state(a, 2, 'idle');
+    host.querySelector('.message-regenerate').click();
+    await tick();
+    preflights[0].resolve({ ...target, hasToolsAfter: false });
+    await tick();
+    return { a, sends, tick, echo: () => emit(a, 7, { type: 'message_start', message }) };
+  }
   const open = host.querySelector('button.message-edit');
   open.click();
   await tick();
@@ -338,9 +353,29 @@ async function runningEdit(t, suffix) {
     a, b, state, settle, tick, seedRuntimeSnapshot, refreshRuntimeViews };
 }
 
+for (const echoFirst of [true, false]) {
+  test('regeneration keeps one long user message with ' + (echoFirst ? 'echo' : 'HTTP') + ' first', async t => {
+    const regenerateText = (echoFirst ? 'a' : 'b') + 'a'.repeat(16384);
+    const resend = defer();
+    const { a, sends, tick, echo } = await runningEdit(t, 'long-' + echoFirst, { regenerateText, resend });
+    const { runtimeStore } = await import('../public/runtime-state.js');
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0].edit.text.length, regenerateText.length);
+    if (echoFirst) echo();
+    resend.resolve({ ok: true, newEntryId: 'new', userIndex: 0 });
+    await tick();
+    if (!echoFirst) echo();
+    const record = runtimeStore.get(a.conversationId);
+    assert.deepEqual(record.timeline.filter(block => block.kind === 'user').map(block => block.userIndex), [0]);
+    assert.equal(record.userIndexSeq, 1);
+    assert.equal(record.pendingEdit.eventApplied, true);
+  });
+}
+
 test('Runtime rechecks a busy message edit in place only after its own idle transition', async t => {
   const { w, d, view, host, input, submit, status, target, blocked, preflights, sends,
     a, b, state, settle, tick, refreshRuntimeViews } = await runningEdit(t, 'success');
+  assert.equal(submit.disabled, true, 'a busy target cannot be submitted while its first preflight is pending');
   preflights[0].resolve(blocked);
   await tick();
   assert.equal(submit.disabled, true);
@@ -444,6 +479,27 @@ test('cancelling a busy recheck returns focus and fences its late reply from a r
   assert.equal(sends.length, 0);
 });
 
+test('a live turn starting during the final edit preflight cannot consume the old user row', async t => {
+  const { a, input, submit, target, preflights, sends, state, settle, tick } = await runningEdit(t, 'late-busy');
+  const { observeRuntimeFrame, runtimeStore } = await import('../public/runtime-state.js');
+  settle();
+  state(a, 2, 'idle');
+  preflights[0].resolve(target);
+  await tick();
+  input.value = 'edited input';
+  submit.click(); await tick();
+  assert.equal(preflights.length, 2);
+  state(a, 3, 'running');
+  preflights[1].resolve(target);
+  await tick();
+  assert.equal(sends.length, 0);
+  assert.equal(submit.disabled, true);
+  assert.equal(input.value, 'edited input');
+  observeRuntimeFrame(frame(a, 5, { type: 'message_start', message: { role: 'user', content: 'another prompt' } }));
+  assert.deepEqual(runtimeStore.get(a.conversationId).timeline.filter(row => row.kind === 'user').map(row => row.text),
+    ['original', 'another prompt']);
+});
+
 test('a lagging busy response or network interruption gives an in-place read-only retry', async t => {
   const { a, d, w, host, input, submit, status, target, blocked, preflights, sends, state, settle,
     tick, refreshRuntimeViews } = await runningEdit(t, 'retry');
@@ -471,10 +527,12 @@ test('a lagging busy response or network interruption gives an in-place read-onl
   await tick();
   assert.equal(preflights.length, 3, 'double-click starts only one read-only request');
   assert.equal(retry.getAttribute('aria-disabled'), 'true');
+  assert.equal(retry.disabled, true, 'native disabled semantics while the recheck is pending');
   preflights[2].resolve(Promise.reject(new Error('fixture network interruption')));
   await tick();
   assert.match(status.textContent, /无法检查/);
   assert.equal(retry.getAttribute('aria-disabled'), 'false');
+  assert.equal(retry.disabled, false);
   assert.equal(d.activeElement, retry);
   assert.equal(input.readOnly, false);
 

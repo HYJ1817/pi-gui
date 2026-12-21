@@ -381,12 +381,14 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
     }
     recheck.hidden = false;
     recheck.textContent = idleCheck?.pending ? '正在检查…' : '重新检查';
-    recheck.setAttribute('aria-disabled', String(Boolean(idleCheck?.pending) || !isTargetIdle()));
+    recheck.disabled = Boolean(idleCheck?.pending) || !isTargetIdle();
+    recheck.setAttribute('aria-disabled', String(recheck.disabled));
   };
   const syncSubmit = () => {
     const blank = !textarea.value.trim() && !hasImages;
     submit.disabled = closed || busy || unresolved || preflightState === 'blocked' || preflightState === 'waiting' || blank
-      || Boolean(navigationDrafts?.has(userIndex) && preflightState === 'pending');
+      || Boolean(navigationDrafts?.has(userIndex) && preflightState === 'pending')
+      || Boolean(isTargetIdle && !isTargetIdle());
     cancel.disabled = closed || busy;
     textarea.readOnly = busy;
     syncRecheck();
@@ -507,7 +509,8 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
   /* 空闲只触发只读预检，不证明可提交。每个空闲窗口最多自动查一次；
    * 后端状态滞后或暂时失联时允许显式重查，不轮询、不回填、不发送。 */
   const refreshAvailability = async ({ manual = false } = {}) => {
-    if (closed || busy || unresolved || preflightState !== 'waiting') return;
+    if (closed || busy || unresolved) return;
+    if (preflightState !== 'waiting') { syncSubmit(); return; }
     if (!isTargetIdle()) {
       idleCheck = null;
       syncRecheck();
@@ -672,7 +675,8 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
   };
 
   const submitEdit = async () => {
-    if (busy || closed || unresolved || (navigationDrafts?.has(userIndex) && preflightState === 'pending')) return;
+    if (busy || closed || unresolved || (isTargetIdle && !isTargetIdle())
+      || (navigationDrafts?.has(userIndex) && preflightState === 'pending')) return;
     const value = textarea.value;
     if (!value.trim() && !hasImages) {
       setStatus('消息不能为空。', 'error');
@@ -727,6 +731,14 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
           void refreshAvailability();
           return;
         }
+      }
+      // The target can start a different run while the read-only proof is in flight.
+      if (closed) return;
+      if (isTargetIdle && !isTargetIdle()) {
+        busy = false;
+        idleCheck = null;
+        checkAvailability({ reason: 'runtime_busy' });
+        return;
       }
       lastRequest = { requestId, text: value, userIndex: baseline.userIndex };
       draftBound = true;

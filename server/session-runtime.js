@@ -342,6 +342,12 @@ function projectedMessage(msg) {
   return out;
 }
 export function projectRuntimeEvent(event, activity = null) {
+  if (event?.type === 'queue_update') {
+    // Pi's arrays contain full user prompts. Only the total belongs in SSE.
+    const count = Array.isArray(event.steering) && Array.isArray(event.followUp)
+      ? event.steering.length + event.followUp.length : null;
+    return { type: 'queue_update', count, bridgeRun: event.bridgeRun };
+  }
   /* Tool executions are allowlisted below, including the html completion
    * projection. The stateless pass cannot bind a nameless legacy completion to
    * its tool, so it would replace every ordinary `result` (e.g. the gui_plan

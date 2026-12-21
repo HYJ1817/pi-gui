@@ -1058,6 +1058,7 @@ export function createRpcBridge({
       pending: false,
       evidence,
       queue: run.queue,
+      ...(run.clearedCount != null ? { clearedCount: run.clearedCount } : {}),
       bridgeRun: run.run,
       cwd: runtime.getCurrentCwd(),
     });
@@ -1097,7 +1098,12 @@ export function createRpcBridge({
       run.exitGrace.promise,
     ]);
     if (stopRun !== run) return;
-    if (cleared && !cleared.__error) run.queue = 'cleared';
+    if (cleared && !cleared.__error) {
+      run.queue = 'cleared';
+      if (Array.isArray(cleared.steering) && Array.isArray(cleared.followUp)) {
+        run.clearedCount = cleared.steering.length + cleared.followUp.length;
+      }
+    }
     else if (cleared && /unknown command/i.test(String(cleared.__error))) run.queue = 'unsupported';
     else run.queue = 'unknown';
     if (shutdownStarted && run.queue === 'unknown') {

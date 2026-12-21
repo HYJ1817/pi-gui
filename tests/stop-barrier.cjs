@@ -94,7 +94,7 @@ function createFakePi() {
       case 'clear_queue':
         if (state.queueMode === 'unsupported') return respond(cmd, null, false, 'Unknown command: clear_queue');
         if (state.queueMode === 'silent') return undefined;
-        return respond(cmd, { steering: [], followUp: [] });
+        return respond(cmd, { steering: state.queued || [], followUp: [] });
       case 'abort':
         switch (state.abortMode) {
           case 'silent': return undefined;
@@ -385,12 +385,17 @@ async function main() {
 
     await check('3. abort 应答先到 → 以 abort-response 解除；随后的 agent_settled 不产生错误状态', async () => {
       resetLog();
+      pi.state.queued = ['private fixture', 'private fixture'];
       pi.state.abortMode = 'manual';
       const stopping = post({ type: 'abort' });
       await waitFor('abort 到达 Pi', () => has((c) => c.type === 'abort'));
       pi.respondAbort();
       const result = await stopping;
       assert.deepEqual(result, { status: 200, body: { ok: true, stop: { evidence: 'abort-response', queue: 'cleared' } } });
+      pi.state.queued = [];
+      const stopped = published.findLast(e => e.type === 'stop_state' && e.state === 'stopped');
+      assert.equal(stopped.clearedCount, 2);
+      assert.ok(!JSON.stringify(stopped).includes('private fixture'));
       /* 应答之后才到的 agent_settled：只是普通事件，不该再改什么。 */
       pi.settle();
       await sleep(20);

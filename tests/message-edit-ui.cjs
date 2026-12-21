@@ -950,7 +950,7 @@ const path = require('node:path');
     assert.equal(store.seed({ backendInstance: 'b1', items: [item] }), true);
     assert.equal(store.history('c1', [
       { role: 'user', content: 'old question' },
-      { role: 'assistant', content: 'old answer' },
+      { role: 'assistant', content: [{ type: 'text', text: 'old answer' }], stopReason: 'stop' },
     ], owner, 0), true);
     return { store, owner };
   };
@@ -990,6 +990,15 @@ const path = require('node:path');
     assert.equal(store.cancelUserEdit('c1', owner, pending), true);
     assert.equal(store.get('c1').pendingEdit, null);
     assert.equal(store.applyUserEdit('c1', owner, pending, { text: 'x' }), false, 'cancelled pending cannot apply');
+  });
+
+  await pass('an unrelated user echo before an edit refusal leaves the original row and answer intact', async () => {
+    const { store, owner } = makeStore();
+    const pending = store.beginUserEdit('c1', owner, 0);
+    pending.editText = 'my edit';
+    store.apply(event(owner, 1, { type: 'message_start', message: { role: 'user', content: 'other prompt' } }));
+    store.cancelUserEdit('c1', owner, pending);
+    assert.deepEqual(store.get('c1').timeline.map(block => block.text), ['old question', 'old answer', 'other prompt']);
   });
 
   await pass('settled clears a pending edit left by an interrupted run', async () => {

@@ -16,6 +16,9 @@
 .runtime-conversation .rtc-controls{gap:4px;padding-top:2px}
 .runtime-conversation .rtc-controls>.btn{min-height:28px;height:28px;padding:0 8px;font-size:11px}
 .rtc-composer .rtc-feedback{max-block-size:20vh;overflow:auto;overflow-wrap:anywhere}
+.rtc-sent,.rtc-queue{font-size:var(--text-xs);line-height:var(--leading-caption);color:var(--ds-text-secondary)}
+.rtc-sent{margin-block-start:var(--ui-space-1);margin-inline-end:var(--ui-space-2)}
+.rtc-queue:empty{display:none}
 .rtc-composer .rtc-feedback>.rtc-state{margin-block-start:var(--ui-space-1);font-size:var(--text-sm);line-height:var(--leading-caption);color:var(--ds-text-secondary)}
 .runtime-conversation[data-phase="compaction-failed"] .rtc-feedback>.rtc-state{color:var(--ds-text-danger)}
 .rtc-composer .rtc-feedback>.rtc-notice:not(:empty){display:inline;margin-inline-end:var(--ui-space-1)}

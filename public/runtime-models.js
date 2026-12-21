@@ -283,17 +283,20 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
     const scopeOf = currentRecord => JSON.stringify([id, ...['projectId', 'workspaceId', 'workspaceEpoch'].map(key => currentRecord?.item.workspace?.[key] || currentRecord?.owner?.[key])]);
     const scope = scopeOf(record);
     const selection = initialEntry?.selection || 0, draftSelection = draft?.selection;
-    // A resumed runtime initially owns a known history but Pi has not yet
-    // confirmed its session ID. Only that exact binding may retire the entry.
+    // History has a known session ID. An unsent project draft gets its first
+    // ID from the ready snapshot of the exact same reserved runtime.
+    const firstBinding = record?.item.projectDraft === true && record.item.provisional === true
+      && !record.item.hasHistory && !record.item.nativeSessionId;
     const resuming = ['starting', 'ready'].includes(record?.item.lifecycle) && initialEntry?.owner.sessionId === null
-      && record.item.nativeSessionId && !selection && !initialEntry.intent
+      && (record.item.nativeSessionId || firstBinding) && !selection && !initialEntry.intent
       ? { ...initialEntry.owner, sessionId: record.item.nativeSessionId } : null;
     let bound = initialEntry, confirmedToken = null;
     const matches = owner => {
       const currentRecord = store.get(id), entry = entryFor(id);
       const resumed = resuming && bound === initialEntry && currentRecord === record
         && currentRecord.item.lifecycle === 'ready' && currentRecord.item.nativeSessionId === owner?.sessionId
-        && same(resuming, owner) && !initialEntry.selection && !initialEntry.intent;
+        && same(firstBinding ? { ...resuming, sessionId: currentRecord.item.nativeSessionId } : resuming, owner)
+        && !initialEntry.selection && !initialEntry.intent;
       return alive && backendEpoch() === epoch && owner?.sessionId && same(currentRecord?.owner, owner)
         && scopeOf(currentRecord) === scope
         && entry && (!bound || entry === bound || resumed) && entry.selection === selection
@@ -348,6 +351,7 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
       const notice = entry.platformUnsupported ? uiText('当前平台不支持安全读取项目模型偏好，请在 Windows 端查看。',
         'This platform cannot safely read project model preferences. Use Pi GUI on Windows to view them.') : entry.value.notice;
       return { ...entry.value, notice, writeUnconfirmed: Boolean(entry.blocked),
+        initialRead: entry.value.pending && entry.intent === 0 && entry.confirmedIntent == null,
         catalogValid: entry.value.preview ? entry.valid : entry.catalogValid,
         models: [...entry.value.models], levels: entry.value.levels && [...entry.value.levels], availability: thinkingAvailability(entry.value) };
     },

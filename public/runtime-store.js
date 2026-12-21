@@ -95,6 +95,7 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
   const contentIndices = new WeakMap();
   // Native start/end events can still bind a steer when P5 coverage is partial.
   const subsequentRunInputs = new WeakSet();
+  const echoedInputs = new WeakSet();
   let rejectObserver = null;
   const reject = (reason, extra = {}) => { try { rejectObserver?.(reason, extra); } catch { /* observation only */ } };
   const bound = text => {
@@ -640,6 +641,7 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
   }
 
   function clearTransientActivity(record) {
+    record.queueCount = null;
     if (record.activeTurnInput) pendingStops.delete(record.turnStates.get(record.activeTurnInput));
     record.waitingForOutput = false;
     record.thinkingActive = false;
@@ -908,6 +910,7 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
       if (typeof item.compacting === 'boolean' && coversStart) clearCompaction(priorRecord);
       const branchEpoch = branchEpochOf(priorRecord);
       if (!sameIdentity || priorRecord.branchEpoch !== branchEpoch || item.lifecycle && item.lifecycle !== 'ready') {
+        priorRecord.queueNotice = null;
         clearCompaction(priorRecord);
         clearOperationResults(priorRecord);
       } else if (startedCompaction) {
@@ -980,6 +983,12 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
     }
     const branchEpoch = branchEpochOf(r, frame);
     const gap = frame.eventSequence > r.cursor + 1;
+    if (gap || branchEpoch !== r.branchEpoch || frame.event.type === 'execution_branch'
+      || frame.event.type === 'bridge_status' || frame.event.type === 'agent_start'
+      || frame.event.type === 'execution_submission' && frame.event.command === 'prompt') {
+      r.queueNotice = null;
+      r.queueCount = null;
+    }
     if (gap) r.truncated = true;
     if (branchEpoch !== r.branchEpoch || frame.event.type === 'execution_branch'
       || frame.event.type === 'bridge_status' && frame.event.state !== 'ready') clearCompaction(r);
@@ -991,6 +1000,15 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
     }
     observeExecutionFrame(r, frame, r.cursor);
     r.cursor = frame.eventSequence; const e = frame.event;
+    if (e.type === 'queue_update') {
+      r.queueCount = Number.isSafeInteger(e.count) && e.count >= 0 ? e.count : null;
+    }
+    if (e.type === 'stop_state' && e.state === 'stopped' && e.pending === false) {
+      // The last queue snapshot can race delivery. Count only Pi's own clear result.
+      r.queueNotice = e.queue === 'cleared'
+        ? Number.isSafeInteger(e.clearedCount) && e.clearedCount > 0 ? e.clearedCount : null
+        : e.queue === 'unknown' || e.queue === 'unsupported' ? 'unconfirmed' : null;
+    }
     r.branchEpoch = branchEpoch;
     r.retry = nextRetryState(r.retry, e);
     if (e.type === 'execution_submission' || e.type === 'execution_branch' || e.type === 'agent_start' && r.settled
@@ -1073,9 +1091,10 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
        * 只记录用户输入，**不**切换计划。计划切换只发生在 agent_start 的真实
        * 任务边界（见上）。
        *
-       * 编辑事务在飞时，这条 message_start 是修改后消息的回声：就地更新目标
-       * block，绝不 append 第二条用户消息。 */
-      const bounded = boundText(contentText(e.message.content), MAX_USER_TEXT);
+       * 编辑请求未结算时可能先到达另一条输入。比较完整正文，不能仅凭截断后的
+       * 相同尾部把无关输入覆盖到原消息。 */
+      const incomingText = contentText(e.message.content);
+      const bounded = boundText(incomingText, MAX_USER_TEXT);
       r.executionLive.echo = null;
       r.executionLive.responseSequence = null;
       const imageRefs = messageImageReferences(e.message.imageRefs);
@@ -1087,7 +1106,8 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
           return block.kind === 'user' && proof?.sequence === fallbackInputSequence
             && proof.inputSequence === fallbackInputSequence && sameExecutionMetadata(proof, frame.execution);
         }) : null;
-      if (r.pendingEdit && !r.pendingEdit.eventApplied && (bounded.text || hasImages)) {
+      if (r.pendingEdit && !r.pendingEdit.eventApplied && (bounded.text || hasImages)
+        && (typeof r.pendingEdit.editText !== 'string' || incomingText === r.pendingEdit.editText)) {
         const acceptedBeforeEcho = r.pendingEdit.applied;
         if (applyUserEditInternal(r, r.pendingEdit, bounded.text, null, hasImages || r.pendingEdit.target.hasImages === true)) {
           witness(r, r.pendingEdit.target, true);
@@ -1115,6 +1135,7 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
           && boundary.branch === r.branchEpoch && boundary.after === r.timeline.at(-1);
         const input = appendBlock(r, { kind: 'user', text: bounded.text, truncated: bounded.truncated,
           userIndex: r.userIndexSeq++, ...(hasImages ? { hasImages } : {}), ...(imageRefs.length ? { imageRefs } : {}) });
+        echoedInputs.add(input);
         if (!r.settled && (r.runReceivedInput || r.activeTurnInput)) {
           subsequentRunInputs.add(input);
           r.runReceivedInput = true;
@@ -1500,6 +1521,7 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
     backendEpoch: () => backendEpoch,
     canRecoverExecutionHistory, recoverExecutionHistory, recoverLegacyExecutionHistory,
     isSupplementalRunInput: block => subsequentRunInputs.has(block),
+    isEchoedInput: block => echoedInputs.has(block),
     followsManualCompaction: block => compactedInputs.has(block),
     turnSettlement(record, block) {
       if (!record || !block || !record.turnStates) return null;
