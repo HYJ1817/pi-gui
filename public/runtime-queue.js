@@ -121,7 +121,7 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
       const unchanged = scope?.key === key && scope?.backend === backend && scope?.language === language
         && recovered.length === next.length && recovered.every((text, i) => text === next[i]);
       scope = { key, backend, runs, language };
-      if (unchanged) return;
+      if (unchanged) return recovered;
       recovery.open = false;
       copies.replaceChildren();
       recovered = next;
@@ -129,6 +129,7 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
       summary.textContent = uiText(`暂存输入（${recovered.length}）· 执行状态未确认，未自动重发`,
         `Saved inputs (${recovered.length}) · Delivery unconfirmed, not resent`);
     }
+    return recovered;
   }
 
   return { enqueue, interrupt, render, has: row => held.has(row) };

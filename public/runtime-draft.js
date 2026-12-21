@@ -369,6 +369,7 @@ export function createRuntimeDraftCoordinator({ onStatus } = {}) {
 }
 
 const recoveryScopes = new WeakMap();
+const recoveryNotices = new Set();
 
 export function showRecoveryNotice(record) {
   if (record.item.draftUnavailable) return;
@@ -387,10 +388,16 @@ export function showRecoveryNotice(record) {
   }
   // Read only when opening this conversation, never while enumerating a
   // project. The session menu rechecks the scope before copying plain text.
-  if (runRows(scope)?.some(row => row.backend !== backend && row.texts.some(text => text.trim()))) {
-    toast(uiText('上次运行的输入可能未执行，未自动重发。请核对记录，或从会话菜单选择“复制暂存输入”。',
-      'Previous input may not have run. Nothing was resent. Check the history or use “复制暂存输入” in the session menu to copy it.'),
-    'warn', { duration: 0, dedupeToken: Symbol() });
+  const rows = runRows(scope)?.filter(row => row.backend !== backend && row.texts.some(text => text.trim()));
+  if (rows?.length) {
+    // A dormant record can be replaced before its native owner binds.
+    const key = JSON.stringify([scope, backend, rows.map(row => [row.writer, row.texts.length])]);
+    if (recoveryNotices.has(key)) return;
+    if (recoveryNotices.size >= 128) recoveryNotices.delete(recoveryNotices.values().next().value);
+    recoveryNotices.add(key);
+    toast(uiText('上次运行的输入可能未执行，未自动重发。可从会话菜单复制暂存输入。',
+      'Previous input may not have run. Nothing was resent. Copy saved inputs from the session menu.'),
+    'warn', { dedupeToken: Symbol() });
   }
 }
 

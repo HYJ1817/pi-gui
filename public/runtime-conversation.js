@@ -355,7 +355,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
    * 会话的视图态），这样每个实例独立 dispose，测试之间也不共享残留记录。 */
   const projection = display || createRuntimeDisplay();
   const ownsProjection = !display;
-  let id = null, alive = true, active = false, focusEpoch = 0, languageRevision = 0, approvalKey = '', forceApprovalRebuild = false, renderedId = null, renderedHistory = null, renderedLocatorKey = null;
+  let id = null, alive = true, active = false, focusEpoch = 0, languageRevision = 0, approvalKey = '', forceApprovalRebuild = false, renderedId = null, renderedHistory = null, renderedLocatorKey = null, recoveryRecordKey = null;
   const approvalDrafts = new WeakMap();
 
   function viewOf(conversationId) {
@@ -836,6 +836,22 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   output.setAttribute('aria-relevant', 'additions');
   output.setAttribute('aria-atomic', 'false');
   root.append(output);
+  let recoveryCard = null;
+  function renderRecoveryRecord(texts) {
+    if (texts === recoveryRecordKey && (!texts.length || recoveryCard?.parentNode === output)) return;
+    recoveryRecordKey = texts;
+    recoveryCard?.remove();
+    recoveryCard = null;
+    if (!texts.length) return;
+    const card = recoveryCard = el('section', 'rtc-recovery-record');
+    card.setAttribute('aria-label', uiText('未确认的暂存输入', 'Unconfirmed saved inputs'));
+    card.append(el('p', 'rtc-recovery-record-title', uiText(
+      '暂存输入 · 执行状态未确认，未自动重发',
+      'Saved inputs · Delivery unconfirmed, not resent',
+    )));
+    for (const text of texts) card.append(el('div', 'rtc-recovery-record-text', text));
+    output.append(card);
+  }
   const rail = channel ? null : el('nav', 'convo-nav rtc-convo-nav');
   if (rail) { rail.setAttribute('aria-label', '会话内提问导航'); output.before(rail); }
   const conversationNav = rail ? createConversationNav({ scroller: () => output, rail: () => rail, content: () => output,
@@ -4369,7 +4385,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         : !uploadScope(id) ? uiText('工作区尚未就绪，暂时无法添加附件', 'Workspace not ready. Files cannot be added yet.') : '';
       attach.disabled = Boolean(attachReason);
       enqueue.disabled = send.disabled;
-      queue.render(r, view, store.backendInstance(), languageRevision, !isBlockingHistory(view) && !missingFolder);
+      const recovered = queue.render(r, view, store.backendInstance(), languageRevision, !isBlockingHistory(view) && !missingFolder);
+      renderRecoveryRecord(view.history?.match ? [] : recovered);
       attach.title = attachReason || (blocked
         ? uiText('添加文件：当前模型不支持图片，普通文件仍可用', 'Add files. This model does not support images, but regular files are available.')
         : uiText('添加文件：图片 / PDF / Word / 文本', 'Add files: image / PDF / Word / text'));

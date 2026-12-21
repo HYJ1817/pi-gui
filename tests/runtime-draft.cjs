@@ -305,6 +305,8 @@ const { JSDOM } = require('jsdom');
     assert.ok(!other.approvalInvalidated);
     const reopened = reopen();
     showRecoveryNotice(reopened);
+    showRecoveryNotice(reopen());
+    assert.equal(toasts.querySelectorAll('.ui4-feedback-toast').length, 1, 'replacement record cannot duplicate the recovery notice');
     ok('后台会话连续冷启动后首次打开仍提示审批失效', reopened.approvalInvalidated && !reopened.approvals.length);
     ok('仅在打开相应会话时提示复制暂存输入，不泄露正文', /复制暂存输入/.test(toasts.textContent)
       && !/secret|private/.test(toasts.textContent));

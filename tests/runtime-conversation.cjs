@@ -1240,6 +1240,8 @@ const { JSDOM } = require('jsdom');
     assert.doesNotMatch(document.querySelector('#toasts').textContent, /private follow-up/);
     const saved = host.querySelector('.rtc-recovered-inputs');
     assert.ok(saved && !saved.hidden, 'after a backend restart original input is accessible in this session');
+    assert.match(host.querySelector('.rtc-recovery-record')?.textContent || '', /private follow-up/,
+      'the unconfirmed body is visible in the conversation record');
     const opened = new Promise(resolve => saved.addEventListener('toggle', resolve, { once: true }));
     saved.querySelector('summary').click();
     assert.equal(saved.open, true);
