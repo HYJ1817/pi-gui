@@ -218,6 +218,56 @@ test('live turns recover an unavailable preference without replaying turns or ov
   assert.deepEqual(reads,Array(2).fill('/api/prompt-suggestions/settings'));
 });
 
+test('a successful turn settling before the enabled setting arrives is replayed once', async t => {
+  const { bundle } = require('./esm-bundle.cjs');
+  const dom = new JSDOM('<textarea></textarea>', { url:'http://fixture.invalid/', runScripts:'outside-only' });
+  const w = dom.window, input = w.document.querySelector('textarea');
+  w.eval(bundle(require.resolve('../public/runtime-prompt-suggestion.js')).code);
+  w.resetPromptSuggestionSettings();
+  let resolveSettings, calls = 0;
+  w.fetch = async () => new Promise(resolve => { resolveSettings = (enabled = true, changedAt = now-1) => resolve({ json:async()=>({
+    ok:true, instance:'2d9a9341-873e-402d-b811-abf9d0176ebf', revision:1, enabled, changedAt,
+  }) }); });
+  const suggestion = w.createRuntimePromptSuggestion({ input, delay:0,
+    scope:() => ({ epoch:1, branch:2, owner, eligible:true, competing:false }),
+    request:async()=>{ calls++; return { ok:true, suggestion:'继续补一个例子。' }; },
+  });
+  input.after(suggestion.button, suggestion.announcement);
+  t.after(() => { suggestion.dispose(); w.close(); });
+  void w.loadPromptSuggestionSettings(true);
+  suggestion.listen(settled);
+  assert.equal(calls,0);
+  await wait(0);
+  resolveSettings();
+  await wait(20);
+  assert.equal(calls,1);
+
+  for (const changedAt of [now, now+1]) {
+    w.resetPromptSuggestionSettings();
+    suggestion.listen({...settled,eventSequence:7});
+    await wait(0);
+    resolveSettings(true, changedAt);
+    await wait(10);
+    w.applyPromptSuggestionSettings({ok:true,enabled:true,instance:'2d9a9341-873e-402d-b811-abf9d0176ebf',revision:1,changedAt});
+    assert.equal(calls,1,'GET before broadcast must not authorize earlier or simultaneous turns');
+  }
+
+  for (const invalidate of [
+    () => w.applyPromptSuggestionSettings({ok:true, enabled:true, instance:'2d9a9341-873e-402d-b811-abf9d0176ebf', revision:2}),
+    () => input.dispatchEvent(new w.Event('input')),
+    () => suggestion.listen(frame(9,{type:'agent_start'})),
+    () => w.resetPromptSuggestionSettings(),
+  ]) {
+    w.resetPromptSuggestionSettings();
+    suggestion.listen({...settled,eventSequence:8});
+    await wait(0);
+    invalidate();
+    resolveSettings(w.promptSuggestionSettings() === null);
+    await wait(15);
+    assert.equal(calls,1,'later opt-in cannot authorize an earlier turn');
+  }
+});
+
 test('closing a modal without a Runtime redraw wakes only a fresh unsent suggestion', async t => {
   const { bundle } = require('./esm-bundle.cjs');
   const dom = new JSDOM('<textarea></textarea><div class="modal"></div>', { url:'http://fixture.invalid/', runScripts:'outside-only' });
@@ -453,7 +503,7 @@ test('real local settings and Runtime HTTP routes enforce default denial, versio
   const { createPromptSuggestionSettings } = await import('../server/prompt-suggestion-settings.js');
   const { createRuntimePromptSuggestion } = await import('../server/runtime-prompt-suggestion.js');
   const broadcasts = [];
-  const authority = createPromptSuggestionSettings({ dataDir:directory, publish: event => broadcasts.push(event) });
+  const authority = createPromptSuggestionSettings({ dataDir:directory, now:()=>now-1, publish: event => broadcasts.push(event) });
   let preflight, routeReads = 0, calls = 0, recalls = 0, router, markStarted, sdkSignal, snapshot = makeSnapshot();
   const reached = new Promise(resolve => { markStarted = resolve; });
   const registry = {
@@ -501,6 +551,11 @@ test('real local settings and Runtime HTTP routes enforce default denial, versio
   assert.deepEqual(await suggest(4,{...owner,runtimeGeneration:'retired'}),empty);
   assert.equal(routeReads,0); assert.equal(calls,0);
 
+  const original = snapshot;
+  snapshot = {...original,events:original.events.map(e=>({...e, execution:{...e.execution, observedAt:now-1}}))};
+  assert.deepEqual(await suggest(),empty);
+  assert.equal(routeReads,0,'server must reject a terminal that did not postdate consent');
+  snapshot = original;
   let release;
   preflight=new Promise(resolve=>{release=resolve;});
   const first=suggest();

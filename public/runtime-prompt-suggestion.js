@@ -34,6 +34,7 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
   hint.textContent = 'Tab';
   button.append(copy, hint);
   let observation = null, suggestion = '', timer = null, requestAbort = null, composed = false, disposed = false, visibility = null;
+  let pendingSettings = null;
   let expiry = null;
   function stopWatching() {
     if (expiry !== null) win.clearTimeout(expiry);
@@ -50,6 +51,7 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
     if (until !== undefined) expiry = win.setTimeout(clear, Math.max(0, until - Date.now()));
   }
   const clear = () => {
+    pendingSettings = null;
     observation = null;
     if (timer !== null) win.clearTimeout(timer);
     timer = null;
@@ -105,27 +107,46 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
       : !emptyObservation(current))) clear();
     else { maybeFetch(current); render(); }
   }
-  function listen(frame) {
+  function listen(frame, until = Date.now() + 8000) {
     if (disposed || frame?.type !== 'runtime_event') { refresh(); return; }
     const current = scope();
     if (!current || ownerKey(frame.owner) !== ownerKey(current.owner)) { refresh(); return; }
     const event = frame.event;
     if (['execution_submission','execution_branch','execution_stop','agent_start','stop_state','message_edit','bridge_status'].includes(event?.type)) clear();
-    // A failed reconnect GET leaves consent unknown. Recheck at a live start,
-    // never on typing or by replaying a completed turn after settings arrive.
-    if (event?.type === 'agent_start' && !frame._replay && !promptSuggestionSettings()) void loadPromptSuggestionSettings();
+    if (frame._replay) return;
+    if (event?.type === 'agent_start' && !promptSuggestionSettings()) void loadPromptSuggestionSettings();
     const terminal = event?.generationResult;
     if (event?.type !== 'agent_settled' || event.aborted || terminal?.outcome !== 'success'
       || terminal.hasVisibleOutput !== true || !Number.isSafeInteger(frame.eventSequence)
       || (event.generationRequestId && event.generationRequestId !== terminal.requestId)
-      || current.branch !== frame.execution?.branchEpoch || !promptSuggestionsEnabled() || composed) return;
+      || current.branch !== frame.execution?.branchEpoch || composed) return;
+    if (!promptSuggestionSettings()) {
+      // Keep just one live turn within the same 8 s freshness budget. A
+      // switch, new run or user edit revokes it even if the owner returns.
+      if (input.value.length && current.pendingSubmission?.promptId !== terminal.requestId) return;
+      const candidate = pendingSettings = { epoch: current.epoch, until: Date.now() + 8000 };
+      void loadPromptSuggestionSettings().then(() => {
+        if (disposed || pendingSettings !== candidate) return;
+        pendingSettings = null;
+        if (!promptSuggestionsEnabled() || Date.now() > candidate.until || scope()?.epoch !== candidate.epoch) return;
+        // GET can already reflect a newer opt-in even before its SSE
+        // notification. Both timestamps come from the same backend.
+        const settings = promptSuggestionSettings();
+        if (settings.revision && settings.changedAt === null) return;
+        listen(frame, candidate.until);
+      });
+      return;
+    }
+    if (!promptSuggestionsEnabled()) return;
+    const { changedAt } = promptSuggestionSettings();
+    if (changedAt && !(frame.execution.observedAt > changedAt)) return;
     if (observation?.cursor === frame.eventSequence && identityMatches(current)) return;
     const admitted = current.pendingSubmission?.promptId && current.pendingSubmission.promptId === terminal.requestId
       ? current.pendingSubmission : null;
     if (input.value.length && !admitted) return;
     clear();
     observation = { owner: { ...frame.owner }, ownerId: ownerKey(frame.owner), cursor: frame.eventSequence,
-      epoch: current.epoch, branch: current.branch, waiting: admitted, until: Date.now() + 8_000 };
+      epoch: current.epoch, branch: current.branch, waiting: admitted, until };
     maybeFetch(current);
   }
   function confirm(lease, accepted) {
@@ -194,7 +215,7 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
     event.preventDefault();
     return true;
   }
-  const edit = () => { if (observation?.waiting) clear(); else refresh(); };
+  const edit = () => { if (pendingSettings || observation?.waiting) clear(); else refresh(); };
   const start = () => { composed = true; clear(); };
   const end = () => { composed = false; refresh(); };
   button.addEventListener('click', accept);
@@ -202,7 +223,12 @@ export function createRuntimePromptSuggestion({ input, scope, request, delay = 3
   input.addEventListener('focus', render);
   input.addEventListener('compositionstart', start);
   input.addEventListener('compositionend', end);
-  const offSettings = onPromptSuggestionSettings(refresh);
+  const offSettings = onPromptSuggestionSettings((_, fromRead) => {
+    // Later consent changes (including a broadcast while GET is pending)
+    // must never authorize a turn that finished before the user opted in.
+    if (!fromRead) pendingSettings = null;
+    refresh();
+  });
   const offLanguage = onUiLanguageChange(render);
   return { button, announcement, listen, confirm, refresh, clear, handleKeydown, dispose() {
     disposed = true; clear(); offLanguage();

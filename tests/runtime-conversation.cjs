@@ -1613,6 +1613,44 @@ const { JSDOM } = require('jsdom');
     } finally { release(); current.dispose(); global.fetch = previous; }
   }
 
+  {
+    const { applyPromptSuggestionSettings, resetPromptSuggestionSettings } = await import('../public/prompt-suggestion-settings.js');
+    const target = 'natural-conversation', who = owner(target);
+    const item = { owner: who, kind: 'project', conversationId: target, workspace: workspace(target),
+      nativeSessionId: who.sessionId, lifecycle: 'ready', activity: 'idle', hasHistory: false, revision: 1,
+      execution: { branchEpoch: 2, startSequence: 1, observedAt: Date.now() } };
+    seedRuntimeSnapshot({ backendInstance: who.backendInstance, items: [item] });
+    const previous = global.fetch, calls = [];
+    global.fetch = async (_, options) => {
+      const body = options?.body && JSON.parse(options.body);
+      if (body?.action === 'prompt-suggestion') calls.push(body.cursor);
+      return { json: async () => ({ ok: true, suggestion: '再换个例子。' }) };
+    };
+    const current = createRuntimeConversation({ host });
+    let seq = 0, revision = 1;
+    const state = activity => observeRuntimeFrame({ type: 'runtime_state', owner: who,
+      item: { ...item, activity, revision: ++revision, eventSequence: seq } });
+    const emit = event => observeRuntimeFrame({ type: 'runtime_event', owner: who, eventSequence: ++seq, execution: item.execution, event });
+    try {
+      current.show(target);
+      applyPromptSuggestionSettings({ ok:true, instance:'2d9a9341-873e-402d-b811-abf9d0176ebf', revision:1, enabled:true, changedAt:item.execution.observedAt-1 });
+      for (let turn = 1; turn <= 4; turn++) {
+        const generationRequestId = 'natural-' + turn;
+        state('running');
+        emit({ type: 'execution_submission', command: 'prompt', id: generationRequestId });
+        emit({ type: 'agent_start', generationRequestId });
+        emit({ type: 'message_start', generationRequestId, message: { role:'user', content:'解释一下彩虹。' } });
+        emit({ type: 'message_end', generationRequestId, message: { role:'assistant', content:[{ type:'text', text:'光线经过水滴时会发生折射和反射。' }], stopReason:'stop' } });
+        emit({ type: 'agent_settled', generationRequestId, generationResult: { requestId:generationRequestId, outcome:'success', hasVisibleOutput:true } });
+        state('idle');
+        await new Promise(resolve => setTimeout(resolve, 400));
+        assert.equal(calls.length, turn, 'each enabled natural turn reaches the suggestion API');
+        assert.equal(host.querySelector('.rtc-prompt-suggestion').hidden, false);
+      }
+      ok('连续四轮自然对话各触发一次预测并显示建议', true);
+    } finally { current.dispose(); resetPromptSuggestionSettings(); global.fetch = previous; }
+  }
+
   /* ---- R2: Runtime 未发送纯文本草稿持久化与安全恢复集成测试 ---- */
   localStorage.clear();
   const draftView1 = createRuntimeConversation({ host });

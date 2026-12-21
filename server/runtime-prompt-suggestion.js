@@ -72,7 +72,7 @@ export function predictionContext(snapshot, cursor, at = Date.now()) {
   // Tool-heavy coding turns can still get a prediction from the submitted
   // user text alone; the assistant may have quoted private tool output.
   if (!tool && (!replied || replied.length > 2400 || unsafePredictionText(replied))) return null;
-  return { branch, request, providerId: answer.provider, modelId: answer.model,
+  return { branch, request, observedAt: observed, providerId: answer.provider, modelId: answer.model,
     user: JSON.stringify({ previousMessage: asked, ...(replied ? { previousReply: replied } : {}) }) };
 }
 
@@ -121,7 +121,7 @@ export function createRuntimePromptSuggestion({ registry, sdk, validateWorkspace
     try { await validateWorkspace(owner); } catch { return NONE; }
     if (!connected() || !allowed()) return NONE;
     const scope = capture(owner, cursor);
-    if (!scope) return NONE;
+    if (!scope || settings.grant(scope.observedAt) !== consent) return NONE;
     const key = JSON.stringify([owner.backendInstance,owner.conversationId,owner.runtimeId,owner.runtimeGeneration,
       owner.sessionId,owner.workspaceEpoch,scope.branch,cursor]);
     const prior = entries.get(key);
