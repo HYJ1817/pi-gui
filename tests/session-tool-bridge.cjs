@@ -172,6 +172,67 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
   function extension(spec,post){const hooks=new Map();const installed=installToolGuard({on:(type,fn)=>hooks.set(type,fn),getAllTools:()=>[{name:'write',sourceInfo:{source:'builtin',path:'builtin:write',scope:'temporary',origin:'top-level'}}]},
     {url:spec.env.PI_GUI_TOOL_URL,token:spec.env.PI_GUI_TOOL_TOKEN,retryDelayMs:1,...(post?{post}:{})});
     const ctx={cwd:world,sessionManager:{getSessionId:()=> 'native-fixture'}};return{hooks,installed,ctx};}
+  await check('Stop interrupts verified spawn hello only; same parent can dispatch twice after explicit resume',async()=>{
+    const policyFixture=require('./native-subagent-tool-policy.cjs');
+    const {createNativeToolPolicy,bindNativeToolPolicy}=await import('../server/subagents/tool-policy.js');
+    const root=fs.mkdtempSync(path.join(world,'parent-')),source=policyFixture.writePackage(root);
+    const sessionId='native-parent',toolName='gui_subagent_spawn';
+    let stopping=false,gate;
+    await fixture({launch:source.launch,getCwd:()=>root,resolveCoordination:async()=>({commonDir:root}),
+      toolPolicy:createNativeToolPolicy({role:'parent',assets:source.assets}),bindToolPolicy:bindNativeToolPolicy,
+      capture:id=>({id}),isCurrent:w=>!stopping&&w.id===sessionId,isStoppingEdit:w=>stopping&&w.id===sessionId,
+      readState:async()=>{if(gate){gate.entered=true;await gate.promise;}return {sessionId};},
+    },async(guard,spec)=>{
+      const hooks=new Map(),actions=[],ctx={cwd:root,sessionManager:{getSessionId:()=>sessionId}};
+      const tools=[policyFixture.control(toolName,source.control),policyFixture.builtin('read')];
+      const installed=installToolGuard({on:(name,fn)=>hooks.set(name,fn),getActiveTools:()=>tools.map(t=>t.name),
+        getAllTools:()=>tools.map(({name,source})=>({name,sourceInfo:source}))},
+        {policyProof:spec.env.PI_GUI_TOOL_POLICY_PROOF,post:(action,body,options)=>{
+          actions.push(action);
+          return toolTransport({url:spec.env.PI_GUI_TOOL_URL,token:spec.env.PI_GUI_TOOL_TOKEN},action,body,options);
+        }});
+      const spawn=toolCallId=>hooks.get('tool_call')({toolCallId,toolName,input:{}},ctx);
+      try {
+        hooks.get('session_start')({},ctx);
+        await until(()=>installed.status().verified);
+        for(const when of ['during-read','already-paused','resumed-before-reply','call-aborted']){
+          actions.length=0;
+          const proof=await guard.assertReady();
+          const controller=new AbortController();
+          ctx.signal=controller.signal;
+          if(when==='already-paused'){stopping=true;guard.pause();}
+          else gate=Promise.withResolvers();
+          const interrupted=spawn(when).catch(error=>({code:error.code}));
+          if(gate)await until(()=>gate.entered);
+          if(when==='call-aborted'){
+            controller.abort();gate.resolve();
+          }else{
+            if(!stopping){stopping=true;guard.pause();}
+            assert.equal(guard.coordinationReady(),false);
+            assert.equal(guard.resume(),false);
+            if(when==='resumed-before-reply'){stopping=false;assert.equal(guard.resume(),true);}
+          }
+          const result=await interrupted;
+          assert.deepEqual(actions,['hello'],JSON.stringify({when,result,actions}));
+          assert.equal(result.block,true);
+          assert.deepEqual(installed.status(),{failed:false,verified:true,leases:0});
+          gate?.resolve();gate=null;stopping=false;delete ctx.signal;
+          assert.equal(proof(),when==='call-aborted');
+          if(when!=='call-aborted'){
+            await guard.assertReady();
+            assert.equal(guard.resume(),true);
+          }
+          assert.equal(guard.coordinationReady(),true);
+          for(const id of [when+'-next',when+'-again']){
+            assert.equal(await spawn(id),undefined);
+            assert.deepEqual(guard.captureParentBuiltins(id),['read']);
+            await hooks.get('tool_execution_end')({toolCallId:id});
+          }
+          assert.deepEqual(actions,['hello','hello','begin','end','hello','begin','end']);
+        }
+      } finally {gate?.resolve();installed.dispose();}
+    });
+  });
   await check('interrupted edit hello blocks one tool without poisoning the next explicit call or skipping its approval', async()=>{
     let entered, acceptance, verifying, releaseRead, stopping = false;
     const state = {sessionId:'native-fixture'};
@@ -462,6 +523,38 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     return {hooks,ctx,installed,helloCodes,timeouts,signals,hellos:()=>hellos,start:value=>{current=value;hooks.get('session_start')({},ctx);},
       call:id=>hooks.get('tool_call')({toolName:'write',toolCallId:id,input:{}},ctx),end:id=>hooks.get('tool_execution_end')({toolCallId:id})};
   }
+  for(const replaced of [false,true])await check('Classic Stop pending during verified hello, owner replaced='+replaced,()=>classic(async f=>{
+    const x=classicExtension(f);
+    try{
+      x.start('A');await until(()=>x.installed.status().verified);
+      f.hold();
+      const pending=x.call('during-stop').catch(error=>({code:error.code}));
+      await until(()=>f.waiting());
+      // Hold the actual abort response so primaryToolCurrent sees a pending Stop.
+      const child=f.child(),write=child.stdin.write;
+      let finishAbort;
+      child.stdin.write=line=>{
+        if(JSON.parse(line).type!=='abort')return write(line);
+        finishAbort=()=>write(line);
+      };
+      const stop=f.rpc.abortAndWait();
+      if(replaced)f.identity.runtimeGeneration='other';
+      await until(()=>finishAbort);
+      const result=await pending;
+      assert.equal(f.guard.resume(),false);
+      finishAbort();f.release();assert.equal((await stop).ok,true);
+      if(replaced){
+        assert.equal(result.code,'stale_runtime');
+        assert.equal(x.installed.status().failed,true);
+        assert.equal(f.guard.resume(),false);
+      }else{
+        assert.equal(result.block,true,JSON.stringify(result));
+        assert.equal(x.installed.status().failed,false);
+        assert.equal(f.guard.resume(),true);
+        await x.call('after-stop');await x.end('after-stop');
+      }
+    }finally{x.installed.dispose();}
+  }));
   await check('Classic rejected mutation permits a fresh strict same-native proof, never the old proof/input',()=>classic(async f=>{
     await send(f.spec,'hello',{sessionId:'A'});const old=await f.guard.assertReady(),input=f.rpc.captureCommandGuard({type:'prompt'});
     f.rpc.send({type:'switch_session',id:'reject'});assert.equal(f.rpc.providerSessionChanging(),true);assert.equal(old(),false);

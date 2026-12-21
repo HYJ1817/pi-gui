@@ -46,6 +46,28 @@ export function toolTransport(connection, action, body, {signal,timeoutMs = acti
   });
 }
 
+// Fixed labels and sizes only. This text goes through Pi's ordinary confirm
+// channel, which is also visible in session event buffers.
+function approvalSummary(name, input, cwd, source) {
+  if (source?.source !== 'builtin') return '扩展工具，无法核实操作范围。 / Extension tool, scope unknown.';
+  if (name === 'bash' && typeof input?.command === 'string') {
+    const bytes = Buffer.byteLength(input.command);
+    return `执行 Shell 命令（${bytes} 字节），可能修改文件或访问网络。 / Shell command (${bytes} bytes), may modify files or access the network.`;
+  }
+  const action = { read: '读取文件', write: '写入或覆盖文件', edit: '修改文件', ls: '列出目录', grep: '搜索内容', find: '查找文件' };
+  if (!Object.hasOwn(action, name)) return '操作范围未知。 / Scope unknown.';
+  const target = input?.path;
+  let scope = '路径范围未知 / path unknown';
+  if (typeof target === 'string' && target && !/^(?:~|@|file:|[a-z]:[^\\/])/i.test(target)) {
+    const relative = path.relative(cwd, path.resolve(cwd, target));
+    const outside = path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep);
+    scope = outside ? '路径指向工作目录外 / outside working directory' : '路径位于工作目录内 / inside working directory';
+    scope += '（未核实链接 / links unchecked）';
+  }
+  const size = name === 'write' && typeof input?.content === 'string' ? Buffer.byteLength(input.content) : null;
+  return `${action[name]} · ${scope}` + (size === null ? '' : ` · ${size} 字节 / bytes`);
+}
+
 export function installToolGuard(pi, connection) {
   let state = null, disposed = false, epoch = 0;
   const leases = new Map();
@@ -93,9 +115,9 @@ export function installToolGuard(pi, connection) {
             s.verified = true; return result.approvalRequired === true;
           } catch (error) {
             if (!valid(s,ctx)) throw failure('stale_runtime');
-            // Do not turn a cancelled edit into a permanent /fault, or
-            // automatically retry its tool in a subsequently resumed turn.
-            if (s.verified && error?.code === 'tool_edit_interrupted') throw error;
+            // A verified session may lose this call to Stop. Never retry it
+            // across resume or turn a single interruption into a session fault.
+            if (s.verified && ['tool_edit_interrupted','tool_wait_cancelled'].includes(error?.code)) throw error;
             if (['stale_runtime','invalid_request','unauthorized','tool_wait_cancelled'].includes(error?.code)) {
               await markFailed(s); throw failure(error.code);
             }
@@ -118,15 +140,17 @@ export function installToolGuard(pi, connection) {
     void hello(ctx).catch(async () => { if (valid(s,ctx) && !s.failed) await markFailed(s); });
   });
   pi.on('session_shutdown',() => { state?.controller.abort(); });
+  const cancelledCall = () => ({block:true,reason:'Tool call cancelled. This tool did not run.'});
   pi.on('tool_call',async(event,ctx) => {
     let proof;
     try { proof = await hello(ctx); }
     catch (error) {
       if (error?.code === 'tool_edit_interrupted') return {block:true,reason:'Edit confirmation interrupted. This tool did not run.'};
+      if (error?.code === 'tool_wait_cancelled' && state?.verified) return cancelledCall();
       throw error;
     }
     const { state:s, approvalRequired } = proof; check(s,ctx);
-    if (ctx.signal?.aborted) throw failure('tool_wait_cancelled');
+    if (ctx.signal?.aborted) return cancelledCall();
     if (leases.has(event.toolCallId)) throw failure('invalid_request');
     const snapshot = () => {
       const matches = pi.getAllTools().filter(t => t.name === event.toolName);
@@ -157,7 +181,7 @@ export function installToolGuard(pi, connection) {
         if (typeof ctx.ui?.confirm !== 'function') return {block:true,reason:'Tool approval is unavailable.'};
         try {
           approvalApproved = await ctx.ui.confirm('确认工具执行 / Confirm tool execution',
-            `模型请求执行 ${name}。参数可能含有敏感信息，不会展示原始参数。是否仅允许本次调用？ / Allow this ${name} call once? Raw arguments may contain sensitive information and are not shown.`, {signal,timeout:120000}) === true;
+            `${name} · ${approvalSummary(name, event.input, ctx.cwd, source)}\n不会展示原始参数。是否仅允许本次调用？ / Raw arguments hidden. Allow this call once?`, {signal,timeout:120000}) === true;
         } catch {
           return {block:true,reason:'Tool approval is unavailable.'};
         }

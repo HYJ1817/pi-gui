@@ -37,6 +37,27 @@ function check(name, fn) { fn(); count++; console.log('  ok  ' + name); }
 
   const model = await import('../public/approval-model.js');
   const approval = await import('../public/approval.js');
+  {
+    const { installToolGuard } = await import('../extensions/pi-gui-tool-guard/index.js');
+    const hooks = new Map(), prompts = [];
+    const guard = installToolGuard({ on: (name, fn) => hooks.set(name, fn),
+      getAllTools: () => [{ name: 'write', sourceInfo: { source: 'builtin' } }] },
+      { post: async () => ({ approvalRequired: true }) });
+    try {
+      const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 'fixture' },
+        ui: { confirm: async (_, message) => { prompts.push(message); return false; } } };
+      for (const path of ['private-name.txt', '../private-name.txt']) {
+        const decision = await hooks.get('tool_call')({ toolCallId: 'fixture', toolName: 'write',
+          input: { path, content: 'PRIVATE-FIXTURE' } }, ctx);
+        assert.equal(decision.block, true);
+      }
+      check('builtin approval describes target scope and size without disclosing the path or content', () => {
+        assert.match(prompts[0], /工作目录内.*15 字节/);
+        assert.match(prompts[1], /工作目录外/);
+        assert.doesNotMatch(prompts.join(''), /private-name|PRIVATE-FIXTURE/);
+      });
+    } finally { guard.dispose(); }
+  }
   const { S } = await import('../public/state.js');
   const { confirmModal, dismissConfirm } = await import('../public/ui/modal.js');
 

@@ -2,6 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { materializeDir } from '../lib/assets.js';
 import { json, readRawBody } from './http-utils.js';
@@ -32,7 +33,7 @@ const gitMarker = root => {
 export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = getCwd, readState, supported, toolPolicy: defaultToolPolicy = null, bindToolPolicy = null,
   capture = () => null, isCurrent = () => true, canRevalidate = () => false, isInitializing = () => false, onEvent = () => {}, audit = null,
   initializationMs = 30000, readTimeoutMs = 1000, retryDelayMs = 50, resolveCoordination = null, allowLegacyPolicy = () => false,
-  requireToolApproval = () => false, getPendingEditAcceptance = () => null, isStoppingEdit = () => false } = {}) {
+  requireToolApproval = () => false, getPendingEditAcceptance = () => null, isStoppingEdit = null } = {}) {
   let server = null, binding = null, disposed = false, preparing = null, preparingOptions = null, revision = 0;
   const bindings = new Set();
   const sourceKey = () => launch.identityKey?.() ?? launch.packageDir?.() ?? null;
@@ -163,6 +164,18 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
         // This is only a non-authorizing retry hint for an actual in-flight RPC
         // mutation. It must not bind a native, finish initialization or touch leases.
         if (changingNative && !b.paused && !b.calls.size && isInitializing(b.witness,witness)) fail('tool_guard_initializing');
+        // Stop invalidates this proof, not a previously verified parent. Both
+        // captures must still belong to the same owner, including during Stop.
+        const interrupted = () => {
+          if (!valid(b) || b.native !== body.sessionId) return false;
+          const owned = w => isCurrent(w) || isStoppingEdit?.(w);
+          if (owned(b.witness) && owned(witness)) return true;
+          // Classic has no Stop-only predicate. While paused it rejects even
+          // the current owner. Exact snapshots can only classify cancellation:
+          // resume and the next hello still require the owner's live checks.
+          return !isStoppingEdit && b.paused && witness?.owner && witness.sessionId === body.sessionId
+            && isDeepStrictEqual(b.witness,witness) && isDeepStrictEqual(witness,capture(body.sessionId));
+        };
         // After Stop, the child's HTTP hello can overtake the RPC reply for
         // an explicit edit. Wait for the owner to resume *this* submission.
         // No /begin, changing native, approval or lease can use that wait.
@@ -170,7 +183,7 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
         const rejectEdit = () => {
           // A second Stop cancels the outstanding call, not the whole
           // extension. A replaced owner or binding remains terminal.
-          if (valid(b) && b.native === body.sessionId && (isCurrent(witness) || isStoppingEdit(witness))) fail('tool_edit_interrupted');
+          if (interrupted()) fail('tool_edit_interrupted');
           fail('stale_runtime');
         };
         if (edit) {
@@ -178,6 +191,7 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
           if (await bounded(b,() => edit,readTimeoutMs) !== true || res.destroyed || b.epoch !== epoch) rejectEdit();
           check(b,witness,epoch);
         }
+        if (b.paused && !edit && interrupted()) fail('tool_wait_cancelled');
         if (b.paused || !isCurrent(witness)) fail('stale_runtime');
         const refreshing = revalidation(b,witness), previousNative = b.native;
         check(b,witness,epoch,refreshing);
@@ -194,6 +208,7 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
           b.native = body.sessionId; b.witness = witness; b.finishInitial(true);
         } catch (error) {
           if (edit && b.epoch !== epoch) rejectEdit();
+          if (previousNative === body.sessionId && !refreshing && b.lastPauseEpoch > epoch && interrupted()) fail('tool_wait_cancelled');
           if (changingNative && b.epoch === epoch) revoke(b);
           throw error;
         }
@@ -322,7 +337,7 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
         const commonPath = coordination.commonDir ?? null, commonIdentity = commonPath ? directory(commonPath) : null;
         if (Object.hasOwn(coordination,'commonDir') && marker !== gitMarker(rootPath)) fail('stale_workspace');
         if (disposed || cwd !== directory(getCwd()) || rootIdentity !== directory(rootPath) || source !== sourceKey() || contract !== sourceStamp() || toolPolicy && !toolPolicy.current()) return null;
-        const b = {token:randomUUID(),policyProof:toolPolicy?randomUUID():null,toolPolicy,taskBound:coordination.taskLease!=null,gitMarker:Object.hasOwn(coordination,'commonDir')?marker:undefined,commonPath,commonIdentity,cwd,source,contract,guardPath,guardStamp,rootPath,rootIdentity,native:null,epoch:0,revoked:false,paused:false,calls:new Map(),waits:new Set()};
+        const b = {token:randomUUID(),policyProof:toolPolicy?randomUUID():null,toolPolicy,taskBound:coordination.taskLease!=null,gitMarker:Object.hasOwn(coordination,'commonDir')?marker:undefined,commonPath,commonIdentity,cwd,source,contract,guardPath,guardStamp,rootPath,rootIdentity,native:null,epoch:0,lastPauseEpoch:0,revoked:false,paused:false,calls:new Map(),waits:new Set()};
         b.initial = new Promise(resolve => {
           let done = false;
           b.finishInitial = value => { if (done) return; done = true; clearTimeout(b.initialTimer); resolve(value); };
@@ -374,7 +389,7 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
       if (!b || !valid(b) || !b.native || b.witness === undefined || !isCurrent(b.witness)) return false;
       b.paused = false; b.channel.resume(); return true;
     },
-    pause() { revision++; const b = binding; if (!b) return; b.paused = true; b.epoch++; b.channel.pause(); cancelWaits(b); },
+    pause() { revision++; const b = binding; if (!b) return; b.paused = true; b.lastPauseEpoch = ++b.epoch; b.channel.pause(); cancelWaits(b); },
     observe(event) {
       const b = binding; if (!b) return;
       if (event.type === 'agent_settled') { b.channel.settle(); b.calls.clear(); }
