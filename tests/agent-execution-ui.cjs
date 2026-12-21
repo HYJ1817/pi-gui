@@ -864,6 +864,10 @@ runSessionSuite(async ({ ok, equal, deep, stats, mountPage }) => {
   equal(interrupted.blocks[1].tools[0].state, 'interrupted', 'Pi 命令中断在刷新后仍为中断');
   ok('中断恢复不传递工具结果与参数', !JSON.stringify(interrupted).includes('SECRET'));
   const [request, calls, abortedResult, abortedResponse] = abortHistory;
+  const { planHistory } = await import('../public/tool-history.js');
+  const classicTool = rows => planHistory(rows).find(row => row.kind === 'tools').entries[0];
+  equal(classicTool(abortHistory).status, 'interrupted', 'Classic 刷新与 Runtime 共用中断证据');
+  equal(classicTool([request, calls, abortedResult, request, abortedResponse]).status, 'error', 'Classic 不跨用户回合改写失败');
   const recoveredStates = messages => timelineFromMessages(messages).blocks
     .flatMap(block => (block.tools || []).map(tool => tool.state));
   deep(recoveredStates([request, { ...calls, content: [{ ...calls.content[0], name: 'powershell' }] },

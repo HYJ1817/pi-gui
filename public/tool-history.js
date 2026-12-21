@@ -22,6 +22,7 @@
  * 由 messages.js 消费 —— 计划和渲染分开，测试才能钉住配对本身。 */
 
 import { entryFromHistory } from './tool-model.js';
+import { interruptedToolResults } from './runtime-timeline.js';
 import { htmlArtifactFromToolResult } from './html-artifact-model.js';
 
 /** assistant 消息里的 toolCall 部分。 */
@@ -43,6 +44,7 @@ function callsOf(msg) {
  */
 export function planHistory(messages, { withPosition = false } = {}) {
   const list = Array.isArray(messages) ? messages : [];
+  const interrupted = interruptedToolResults(list);
   const out = [];
   const artifactIds = new Set();
   const append = (item, sourceIndex) => out.push(withPosition ? { ...item, sourceIndex } : item);
@@ -97,7 +99,10 @@ export function planHistory(messages, { withPosition = false } = {}) {
 
       /* 这条 assistant 消息的 toolCall 全部挂在它自己后面，顺序不变。
        * 缺 result 的会拿到 status:'incomplete'（entryFromHistory 内部判定）。 */
-      const entries = calls.map((c) => entryFromHistory(c, results.get(c.id) || null, m));
+      const entries = calls.map(c => {
+        const result = results.get(c.id) || null;
+        return entryFromHistory(c, result, m, interrupted.get(result) === m);
+      });
       append({ kind: 'tools', entries }, sourceIndex);
       continue;
     }
