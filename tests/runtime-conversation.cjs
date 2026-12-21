@@ -1476,8 +1476,8 @@ const { JSDOM } = require('jsdom');
     }
   }
 
-  {
-    const target = 'cancellable-queue', who = owner(target), other = owner('queue-peer');
+  for (const first of ['<img onerror=alert(1)>', '长'.repeat(5462)]) {
+    const target = 'cancellable-queue-' + first.length, who = owner(target), other = owner('queue-peer');
     const items = [who, other].map(owner => ({ owner, kind: 'project', conversationId: owner.conversationId,
       workspace: workspace(owner.conversationId), nativeSessionId: owner.sessionId, lifecycle: 'ready',
       activity: 'running', hasHistory: false, revision: 1 }));
@@ -1513,7 +1513,7 @@ const { JSDOM } = require('jsdom');
       } finally { storage.removeItem = originalRemove; }
       assert.deepEqual(recoveredInputTexts(runtimeStore.get(target), 'restart'), []);
       stage('cancel only this');
-      stage('<img onerror=alert(1)>');
+      stage(first);
       const rows = () => [...host.querySelectorAll('.rtc-queue-item')];
       assert.equal(rows().length, 2);
       assert.equal(rows()[1].querySelector('img'), null);
@@ -1521,14 +1521,14 @@ const { JSDOM } = require('jsdom');
       rows()[0].querySelector('.rtc-queue-cancel').click();
       assert.equal(rows().length, 1);
       const { interruptedRuns } = await import('../public/runtime-draft.js');
-      assert.deepEqual(interruptedRuns(runtimeStore.get(target), 'restart').texts, ['<img onerror=alert(1)>']);
+      assert.deepEqual(interruptedRuns(runtimeStore.get(target), 'restart').texts, [first]);
       current.show(other.conversationId);
       assert.equal(rows().length, 0);
       current.show(target);
       type('still editing');
       rows()[0].querySelector('.rtc-queue-now').click();
       await tick();
-      assert.deepEqual(commands.map(c => [c.type, c.message]), [['steer', '<img onerror=alert(1)>']]);
+      assert.deepEqual(commands.map(c => [c.type, c.message]), [['steer', first]]);
       assert.equal(input().value, 'still editing');
       assert.equal(rows()[0].querySelector('.rtc-queue-cancel'), null);
       stage('second pending');
@@ -1536,7 +1536,7 @@ const { JSDOM } = require('jsdom');
       await tick();
       emit({ type: 'queue_update', count: 2 });
       emit({ type: 'queue_update', count: 1 });
-      emit({ type: 'message_start', message: { role: 'user', content: '<img onerror=alert(1)>' } });
+      emit({ type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: first }] } });
       releaseSecond();
       await tick();
       assert.deepEqual(rows().map(row => row.querySelector('.rtc-queue-text').textContent), ['second pending']);
@@ -1559,7 +1559,7 @@ const { JSDOM } = require('jsdom');
       } finally { storage.setItem = originalSet; }
       late.click();
       await tick();
-      assert.deepEqual(commands.map(c => c.message), ['<img onerror=alert(1)>','second pending','third pending']);
+      assert.deepEqual(commands.map(c => c.message), [first,'second pending','third pending']);
       assert.equal(rows().length, 0);
       assert.ok(interruptedRuns(runtimeStore.get(target), 'restart').texts.includes('keep on stop'));
       ok('排队原文逐条撤回、立即追加、切换隔离及停止不重发', true);

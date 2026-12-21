@@ -77,7 +77,7 @@ import { approvalResponseCommand } from './approval-model.js';
 import { approvalChoice, appendChoiceDetails } from './ui/approval-choice.js';
 import { setThinkingFloatPaused, updateThinkingFloatText } from './thinking-float.js';
 import { normalizePlan } from './plan-model.js';
-import { boundText, MAX_BLOCK_TEXT, MAX_USER_TEXT, usageProjection } from './runtime-timeline.js';
+import { boundText, contentText, MAX_BLOCK_TEXT, MAX_USER_TEXT, usageProjection } from './runtime-timeline.js';
 import { projectHtmlArtifactReference } from './html-artifact-model.js';
 import { createHtmlArtifactViewer, mountHtmlArtifacts } from './html-artifact-viewer.js';
 import { renderPlan, setPlanStalled, updatePlan } from './plan-view.js';
@@ -610,8 +610,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         const queued = view?.queuedInput;
         if (queued && frame.event.type === 'message_start' && frame.event.message?.role === 'user'
           && queued.input === source.activeTurnInput && queued.sentFrom < source.userIndexSeq) {
-          const echo = source.timeline.at(-1);
-          const matched = echo?.kind === 'user' && !echo.truncated && echo.text === queued.texts[0].trim();
+          // Timeline rows are bounded to 16 KiB. Compare the full event and
+          // never use a truncated prefix or suffix as an identity witness.
+          const matched = contentText(frame.event.message.content) === queued.texts[0].trim();
           const texts = matched ? queued.texts.slice(1) : queued.texts;
           // A previous queued input may be consumed while the next steer
           // awaits HTTP. Only advance past an exact, older FIFO echo.
