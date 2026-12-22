@@ -126,6 +126,7 @@ const VALIDATION_FIELDS = [
   ['connection', '[data-connection-base-url]', 'setup'],
   ['connectionApi', '[data-connection-base-url]', 'setup'],
   ['modelsUrl', '[data-advanced-field="modelsUrl"]', 'advanced'],
+  ['headers', '[data-advanced-field="userAgent"]', 'advanced'],
   ['envReference', '.pm-env-input', 'advanced'],
   ['piRegistrationReference', '[data-advanced-field="piRegistrationReference"]', 'advanced'],
 ];
@@ -282,7 +283,7 @@ export function openProviderDialog({
     /* 凭据引用与清除意图也算身份：服务端缓存按当前权威凭据代次查询，
      * 草稿改了引用/清除后，迟到的旧代次响应不得再并入。 */
     return JSON.stringify([draft?.providerId || '', draft?.connection?.baseUrl || '',
-      draft?.connection?.api || '', effectiveAuthMode(draft),
+      draft?.connection?.api || '', draft?.connection?.headers || {}, effectiveAuthMode(draft),
       String(draft?.envReference || '').trim(), draft?.credentialAction?.type || 'keep',
       draft?.nativeStage ? [draft.nativeStage.action || '', draft.nativeStage.draftId || ''] : '']);
   }
@@ -297,7 +298,7 @@ export function openProviderDialog({
     if (!value) return '';
     /* 认证来源也是推荐上下文：换 env 引用/本机注册引用会改变 Pi 实际读取的
      * 凭据，同一端点的目录结果不再能代表新目标。 */
-    return JSON.stringify([value.providerId || '', value.connection?.baseUrl || '', value.connection?.api || '',
+    return JSON.stringify([value.providerId || '', value.connection?.baseUrl || '', value.connection?.api || '', value.connection?.headers || {},
       effectiveAuthMode(value), String(value.envReference || '').trim(), String(value.piRegistrationReference || '').trim()]);
   }
 
@@ -1151,7 +1152,7 @@ export function openProviderDialog({
           renderStatus();
         }
       }
-      if (errorState?.validation && ['field', 'connection-field', 'env-reference'].includes(action?.type)) {
+      if (errorState?.validation && ['field', 'connection-field', 'connection-header', 'env-reference'].includes(action?.type)) {
         refreshFieldErrors(state);
       }
       refreshHeader();
@@ -1358,7 +1359,7 @@ export function openProviderDialog({
   function refreshFieldErrors(state) {
     const fields = validateDraftFields(state);
     let changed = false;
-    for (const key of ['connection', 'modelsUrl', 'displayName', 'providerId', 'envReference', 'piRegistrationReference']) {
+    for (const key of ['connection', 'modelsUrl', 'headers', 'displayName', 'providerId', 'envReference', 'piRegistrationReference']) {
       if (!currentErrors.errors[key] || fields[key]) continue;
       delete currentErrors.errors[key];
       changed = true;

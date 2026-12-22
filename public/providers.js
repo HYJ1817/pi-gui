@@ -20,7 +20,7 @@ import {
   commitProviderDraft,
   syncProviderConfiguration,
 } from './api.js';
-import { PROVIDER_CATALOG, isEnvReference, providerManagementCapabilities } from './provider-management/contract.js';
+import { PROVIDER_CATALOG, isEnvReference, providerManagementCapabilities, projectProviderHeaders, validateProviderHeaders } from './provider-management/contract.js';
 import { openModal, confirmModal } from './ui/modal.js';
 import { toast } from './ui/toast.js';
 import { t as defaultTranslate } from './provider-auth-copy.js';
@@ -321,8 +321,10 @@ export function legacySnapshot(data) {
       .filter(model => model && typeof model.id === 'string')
       .map(model => legacyModel(model, name));
     const ids = models.map(model => model.modelId);
+    const headers = projectProviderHeaders(config?.headers);
     const connection = config?.baseUrl
-      ? { baseUrl: String(config.baseUrl), api: String(config.api || 'openai-completions') }
+      ? { baseUrl: String(config.baseUrl), api: String(config.api || 'openai-completions'),
+        ...(Object.keys(headers).length ? { headers } : {}) }
       : null;
     return {
       serviceId: name,
@@ -438,6 +440,10 @@ export function createLegacyProviderApi({ read = fetchProviders, write = apiSave
         api: String(draft.connection?.api || 'openai-completions'),
         models,
       };
+      if (Object.hasOwn(draft.connection ?? {}, 'headers')) {
+        try { config.headers = validateProviderHeaders(draft.connection.headers); }
+        catch { return legacyFailure('invalid_request', '客户端标识请求头无效，请检查后重试。'); }
+      }
       if (request.credentialAction?.type === 'env') config.apiKey = request.credentialAction.reference;
       const result = await write(name, config);
       if (!result?.ok) return result || legacyFailure('unavailable', '保存失败。');

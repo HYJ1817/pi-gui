@@ -867,6 +867,19 @@ test('P3 scopes known directory suffixes and rejects ambiguous path escapes', as
   assert.equal(requester.requests.length, 0);
 });
 
+test('client-header relay directory accepts bounded endpoint metadata without inferring capabilities', async () => {
+  const { pickModelList } = await import('../server/provider-network.js');
+  // Real authorized directory shape: transport metadata is not a capability declaration.
+  const row = { id: 'relay-fixture', object: 'model', created: 1700000000, owned_by: 'relay',
+    supported_endpoint_types: ['openai', 'anthropic'] };
+  assert.deepEqual(pickModelList({ data: [row] }, [], 'openai-completions').models, [{ id: 'relay-fixture' }]);
+  for (const value of [null, 'openai', [], Array(17).fill('openai'), [123], ['unsafe\r\nvalue'], ['x'.repeat(65)], [{ token: 'fixture' }]]) {
+    assert.equal(pickModelList({ data: [{ ...row, supported_endpoint_types: value }] }, [], 'openai-completions').code, 'not_json');
+  }
+  assert.equal(pickModelList({ data: [{ ...row, headers: { token: 'fixture' } }] }, [], 'openai-completions').code, 'not_json');
+  assert.equal(pickModelList({ data: [row] }, ['relay-fixture'], 'openai-completions').code, 'not_json');
+});
+
 test('P3 accepts standard Anthropic and Google directory metadata while keeping the output closed', async () => {
   const net = await import('../server/provider-network.js');
   const anthropic = net.pickModelList({ data: [{ id: 'claude-fixture', type: 'model', display_name: 'Fixture', created_at: '2026-01-01T00:00:00Z' }] }, [], 'anthropic-messages');

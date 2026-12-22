@@ -1,0 +1,200 @@
+{
+  "base": "3f40997afa322f286d5469b56f2485c37f29a1a1",
+  "scope": "Round2 security/fault review; local working-tree bytes. Documentation-only additions after review do not change these source/test hashes.",
+  "sourceAndTestDigest": "843324c01cbd6c068a883528b4b56dd08c59e00a887225fc4179d57ac078a5e6",
+  "sourceAndTestFiles": [
+    {
+      "file": "lib/models-api.js",
+      "bytes": 14619,
+      "sha256": "85b752e649fea94c29ba40fe0fe595ab18a2ce866113498720ce0de81cbd4757"
+    },
+    {
+      "file": "public/app.js",
+      "bytes": 117229,
+      "sha256": "9bf77b0ae44fec981fd1744c3cff88c3a2cae2cfc46fa782a4f0196b72a20722"
+    },
+    {
+      "file": "public/provider-management/advanced.js",
+      "bytes": 3055,
+      "sha256": "ae5da13f06c53fb1691cc96a912dd6ad36c60dd39cce3b38998f5096f0bb8ff8"
+    },
+    {
+      "file": "public/provider-management/contract.js",
+      "bytes": 20794,
+      "sha256": "5405547dbc1a5abb42a036810b56f0d4bcd94a852ad36172df5b8b9e05ac1318"
+    },
+    {
+      "file": "public/provider-management/dialog.js",
+      "bytes": 93710,
+      "sha256": "e42503dca4bcd4d62e377f9352612cb84d7604d6d17fdf72943c0bc09e52b73c"
+    },
+    {
+      "file": "public/provider-management/import-config.js",
+      "bytes": 2973,
+      "sha256": "48f9b62c5c8d325208fc79b0652880b7a49eb7b150370402c9b4fcb17b1edbab"
+    },
+    {
+      "file": "public/provider-management/state.js",
+      "bytes": 40199,
+      "sha256": "a40fd22f39e8c9723f538a16ec81926feab47232b4821d912b366ae884fb1e33"
+    },
+    {
+      "file": "public/providers.js",
+      "bytes": 62719,
+      "sha256": "a37f4cc86c43f8558056a9d1f48cd7373857286d1f93f7623ca9eba099e5f96a"
+    },
+    {
+      "file": "public/runtime-conversation.js",
+      "bytes": 262728,
+      "sha256": "04b6a05c56aebd1cfe6c7c7478601bf3cdd70a2602afeae7e2c9673af5d2e276"
+    },
+    {
+      "file": "public/runtime-draft.js",
+      "bytes": 30064,
+      "sha256": "1835270c81188fdc2f381d9038ea9c94aef451ba6befb3df51389b1ca847cb32"
+    },
+    {
+      "file": "public/runtime-queue.js",
+      "bytes": 6578,
+      "sha256": "d223ad7cc703a26577c1eea171513eff28a0f112a773e45c00eaf2fddcb18dde"
+    },
+    {
+      "file": "public/sessions.js",
+      "bytes": 75804,
+      "sha256": "fd6f5d89028a7fe3fc3be95040731ac1af7519cb00ad211e3dd9e4ed11044712"
+    },
+    {
+      "file": "public/ui/inline-command-menu.js",
+      "bytes": 34222,
+      "sha256": "5b183a9a1eaf1fe8fed88898460675ddae9751364d520a7c0cb63ec0806a6c53"
+    },
+    {
+      "file": "server/provider-config-records.js",
+      "bytes": 22690,
+      "sha256": "5b080038db07b48e3c3df03f067bc8dda8dabbade434e4d7004cec9c8a2a6680"
+    },
+    {
+      "file": "server/provider-discovery-consent.js",
+      "bytes": 10664,
+      "sha256": "5a535f0091b3ed07ec104f240c9d18083e98e221b45933c3e76359ba3aa7bd7b"
+    },
+    {
+      "file": "server/provider-management-discovery.js",
+      "bytes": 26214,
+      "sha256": "14bdf9df6a9db971c0f853bbc11f61af9005d0d7c31053c68c2c9294a2bfa5e2"
+    },
+    {
+      "file": "server/provider-management.js",
+      "bytes": 29538,
+      "sha256": "303da915ba9c8bf000ae0a13e94f916a6112b90818dc18d3f3883edd5fc96ae5"
+    },
+    {
+      "file": "server/provider-network.js",
+      "bytes": 42866,
+      "sha256": "07c744747019f295ecf8811e29a99adaf54dbc4cabad2f3ba846fe018669fcea"
+    },
+    {
+      "file": "server/providers.js",
+      "bytes": 13060,
+      "sha256": "b372b96b639fcaaf3b458845752f8793155c45fb80acd94064d20294a24a9b17"
+    },
+    {
+      "file": "server/session-export.js",
+      "bytes": 5506,
+      "sha256": "da250725c70fe432e93208959f88dcbf9c8ebf3c37a5554597034dc9abeb3855"
+    },
+    {
+      "file": "server/session-runtime.js",
+      "bytes": 77067,
+      "sha256": "b4156313fb0d5115a4fb6180ba5ee3ea458ea9c6f36f011a8e67c75e437435f2"
+    },
+    {
+      "file": "tests/dec22-bugs-electron.cjs",
+      "bytes": 36412,
+      "sha256": "dcf2633e4bb44c811dd52a35922c8de0e145bae2bff1df21094b65942b4687ba"
+    },
+    {
+      "file": "tests/hotfix.cjs",
+      "bytes": 39847,
+      "sha256": "821ffd3f8699dd48fb5b3a5fe6a1e14f69a6cff14a04e1a7de526f5eacac13e6"
+    },
+    {
+      "file": "tests/models-api.cjs",
+      "bytes": 22327,
+      "sha256": "fd6095d5f82fd2a959431afd97c1d5cf340fcf4d4acd5067421d7ab19c9c0c5c"
+    },
+    {
+      "file": "tests/provider-management-contract.cjs",
+      "bytes": 7701,
+      "sha256": "ebafdbc1df9a5fa1af1bf32e58ff07e6e024babca405bd932d540e06424df278"
+    },
+    {
+      "file": "tests/provider-network-policy.cjs",
+      "bytes": 53846,
+      "sha256": "d202879615b959d7d18fd3d4b3ad4ec1557e178ddc4d2a2275d781fd45a18ecd"
+    },
+    {
+      "file": "tests/provider-overhaul-backend.cjs",
+      "bytes": 48797,
+      "sha256": "55082cd51254bed2db032bc27c9b3e61238efc0235e1ce80e3fc12e39f82821d"
+    },
+    {
+      "file": "tests/provider-overhaul-ui.cjs",
+      "bytes": 62948,
+      "sha256": "5e64f30e1d79d5b126bff075cba868d8af3234a7cbf67081e5ddb92b4f7cf022"
+    },
+    {
+      "file": "tests/runtime-conversation.cjs",
+      "bytes": 242966,
+      "sha256": "cd5383118f8fb02c358baadded682cd060db24919c3b038d1efc34406cea9d86"
+    },
+    {
+      "file": "tests/runtime-draft.cjs",
+      "bytes": 38182,
+      "sha256": "2f56ba6acf8d5323803dfd8c78bbba74102c5c5c1810c89b34247c1c57309b5a"
+    },
+    {
+      "file": "tests/session-actions.cjs",
+      "bytes": 28328,
+      "sha256": "7e214147bacd6f44a8fca3e20c68f8eb46df5819e5444f5224a921bd851116de"
+    },
+    {
+      "file": "tests/ui3-inline-commands.cjs",
+      "bytes": 44488,
+      "sha256": "030da470e0f19ff1a99472fc5679a4f4c123d288d1f3841e6f3e8603c02fd87e"
+    }
+  ],
+  "round3Overlay": {
+    "reason": "Inherited builtin endpoint projection and reopen lifecycle, with native OAuth/custom/malformed configuration exclusions.",
+    "sourceFiles": [
+      {
+        "file": "server/provider-management.js",
+        "sha256": "0feca820baf357f4645577a92bcf18938326695e4c99571bbb788bf7000a47a0"
+      },
+      {
+        "file": "tests/provider-overhaul-backend.cjs",
+        "sha256": "ecd0c3e21d68da899330fb0342fd058e684c8bad46971ea138dac0fa106ef03f"
+      }
+    ],
+    "unchangedRound2SourceFiles": 30,
+    "security": {
+      "result": "passed",
+      "blocker": 0,
+      "important": 0,
+      "nit": 0,
+      "preExisting": 0,
+      "independentTempProbes": 20,
+      "targetedRegression": 1
+    },
+    "functional": {
+      "result": "passed",
+      "blocker": 0,
+      "important": 0,
+      "nit": 0,
+      "preExisting": 0,
+      "independentHttpDialogReopenProbes": 25,
+      "originalReproducer": 1,
+      "targetedRegression": 1
+    }
+  }
+}

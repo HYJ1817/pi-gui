@@ -6,9 +6,12 @@ const path = require('node:path');
 const { JSDOM, VirtualConsole } = require('jsdom');
 const { bundle } = require('./esm-bundle.cjs');
 const root = path.resolve(__dirname, '..');
-let passed = 0;
+let passed = 0, failed = 0;
 const tick = async () => { for (let i = 0; i < 12; i++) await new Promise(resolve => setImmediate(resolve)); };
-async function check(name, run) { await run(); passed++; console.log('PASS ' + name); }
+async function check(name, run) {
+  try { await run(); passed++; console.log('PASS ' + name); }
+  catch (error) { failed++; console.error('FAIL ' + name + ': ' + error.stack); }
+}
 const ids = { A: '11111111-1111-4111-8111-111111111111', B: '22222222-2222-4222-8222-222222222222' };
 const owner = id => ({ backendInstance: 'app-fixture', projectId: 'project', repoId: null,
   workspaceId: 'project-fixture', workspaceEpoch: 'epoch', conversationId: ids[id] || id,
@@ -18,7 +21,7 @@ const item = id => ({ conversationId: ids[id] || id, kind: 'project', title: 'Ti
   workspace: { projectId: 'project', repoId: null, workspaceId: 'project-fixture', workspaceEpoch: 'epoch', cwd: '/fixture/project' }, owner: owner(id) });
 (async () => {
   const errors = [], calls = [], downloads = [], pending = [], pendingRestarts = [];
-  let items = [], deferStats = false, deferRestarts = false, resolvePlanRelations;
+  let items = [], deferStats = false, deferRestarts = false, resolvePlanRelations, runtimeMessageCount = 2;
   const console = new VirtualConsole(); console.on('jsdomError', error => errors.push(error.message));
   const dom = new JSDOM(fs.readFileSync(path.join(root, 'public/index.html'), 'utf8'), {
     url: 'http://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: console,
@@ -54,13 +57,16 @@ const item = id => ({ conversationId: ids[id] || id, kind: 'project', title: 'Ti
         return response;
       }
       if (body.action === 'read') return json({ ok: true, data: body.command?.type === 'get_state'
-        ? { sessionId: body.owner.sessionId, model: { provider: 'fixture', id: 'fixture', name: 'fixture', input: ['text'] } }
+        ? { sessionId: body.owner.sessionId, sessionFileName: 'runtime.jsonl', messageCount: runtimeMessageCount,
+          model: { provider: 'fixture', id: 'fixture', name: 'fixture', input: ['text'] } }
         : body.command?.type === 'get_messages' ? { messages: [] } : { models: [] } });
       return json({ ok: true });
     }
     if (url.pathname === '/api/session-titles/rename') return json({ ok: true, title: body.title, revision: 2,
       source: 'manual', conversationId: body.conversationId, sessionId: 'native-' + body.conversationId });
     if (url.pathname === '/api/session-export') return { ok: true, blob: async () => new w.Blob(['fixture']) };
+    if (url.pathname === '/api/files') return json({ ok: true, workspace: { id: 'fixture', generation: 1 }, files: [] });
+    if (url.pathname === '/api/files/search') return json({ ok: true, matches: [{ path: 'docs/hello.md', type: 'file' }] });
     if (url.pathname === '/api/session-titles') return json({ ok: true, settings: { enabled: false }, capability: { supported: false } });
     return json({ ok: true, items: [], sessions: [], files: [], providers: [], models: [], isRepo: false, capabilities: {} });
   };
@@ -337,7 +343,69 @@ const item = id => ({ conversationId: ids[id] || id, kind: 'project', title: 'Ti
       w.showChat(); await tick();
       assert.equal(w.gitConversationScope(), null, 'returning to classic chat releases the scope again');
     });
+    await check('production Classic composer completes @ after Chinese punctuation without sending', async () => {
+      w.showChat(); await tick(); w.S.hasProject = true; w.S.cwd = '/fixture/project';
+      const input = d.getElementById('input'), before = calls.length;
+      try {
+        input.value = '请看：@hel'; input.setSelectionRange(input.value.length, input.value.length);
+        input.dispatchEvent(new w.Event('input', { bubbles: true })); await tick();
+        assert.ok(calls.slice(before).some(call => call.path === '/api/files/search'));
+        assert.ok([...d.querySelectorAll('.ui3-inline-title')].some(node => node.textContent === 'docs/hello.md'));
+        const event = new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+        input.dispatchEvent(event); await tick();
+        assert.equal(event.defaultPrevented, true);
+        assert.equal(input.value, '请看：docs/hello.md ');
+        assert.ok(!calls.slice(before).some(call => call.body?.type === 'prompt' || call.body?.command?.type === 'prompt'));
+      } finally { input.value = ''; input.dispatchEvent(new w.Event('input', { bubbles: true })); w.S.hasProject = false; }
+    });
+    await check('unsent Classic hides export in More and palette and explains direct invocation', async () => {
+      w.showChat(); await tick();
+      const state = w.S.state, before = calls.filter(call => call.path === '/api/session-export').length;
+      w.S.hasProject = true; w.S.bridgeState = 'ready';
+      w.S.state = { sessionId: 'unsent-classic', sessionFileName: 'unsent.jsonl', messageCount: 0 };
+      try {
+        menu(); assert.equal(find('导出会话 HTML'), undefined); find('关闭').click();
+        assert.ok(!w.allCommands({ query: '' }).some(command => command.id === 'session.export'));
+        await w.registeredCommands().find(command => command.id === 'session.export').run(); await tick();
+        assert.match(d.getElementById('toasts').textContent, /先发送.*消息.*导出/);
+        assert.equal(calls.filter(call => call.path === '/api/session-export').length, before);
+      } finally { w.closeModal(); w.S.state = state; w.S.hasProject = false; }
+    });
+    await check('unsent Runtime without owner hides export without borrowing Classic', async () => {
+      const draft = { ...item('Draft'), owner: null, nativeSessionId: null, lifecycle: 'draft' };
+      items.push(draft); w.seedRuntimeSnapshot({ backendInstance: 'app-fixture', items });
+      select('Draft'); await tick();
+      const before = calls.filter(call => call.path === '/api/session-export').length;
+      try {
+        menu(); assert.equal(find('导出会话 HTML'), undefined); find('关闭').click();
+        await w.registeredCommands().find(command => command.id === 'session.export').run(); await tick();
+        assert.match(d.getElementById('toasts').textContent, /先发送.*消息.*导出/);
+        assert.equal(calls.filter(call => call.path === '/api/session-export').length, before);
+      } finally { w.closeModal(); select('B'); }
+    });
+    await check('Runtime started by model selection with zero native messages asks for a first send', async () => {
+      select('B'); await tick(); runtimeMessageCount = 0;
+      const before = calls.filter(call => call.path === '/api/session-export').length;
+      try {
+        menu(); find('导出会话 HTML').click(); await tick();
+        assert.match(d.getElementById('toasts').textContent, /先发送.*消息.*导出/);
+        assert.equal(calls.filter(call => call.path === '/api/session-export').length, before);
+      } finally { runtimeMessageCount = 2; }
+    });
+    await check('Classic with native messages retains menu export and the normal download', async () => {
+      w.showChat(); await tick(); const state = w.S.state;
+      w.S.hasProject = true; w.S.bridgeState = 'ready';
+      w.S.state = { sessionId: 'sent-classic', sessionFileName: 'sent.jsonl', messageCount: 2 };
+      const before = downloads.length;
+      try {
+        menu(); assert.ok(find('导出会话 HTML')); find('导出会话 HTML').click(); await tick();
+        assert.equal(downloads.length, before + 1);
+        const call = calls.filter(call => call.path === '/api/session-export').at(-1);
+        assert.equal(call.headers['X-Pi-Gui-Runtime-Owner'], undefined);
+      } finally { w.S.state = state; w.S.hasProject = false; }
+    });
     assert.deepEqual(errors, []);
-    global.console.log(`Session actions: ${passed}/${passed}; failed=0; skipped=0; jsdom not pixel acceptance`);
+    global.console.log(`Session actions: ${passed}/${passed + failed}; failed=${failed}; skipped=0; jsdom not pixel acceptance`);
+    assert.equal(failed, 0);
   } finally { dom.window.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

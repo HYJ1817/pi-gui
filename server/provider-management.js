@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { apiKeyState, isEnvKeyReference, publicProviderConfig } from './providers.js';
-import { applyProviderCommit, guardNativeCredentialTarget, localNoAuthConfig, own } from './provider-config-records.js';
+import { applyProviderCommit, guardNativeCredentialTarget, isBuiltinProvider, localNoAuthConfig, own } from './provider-config-records.js';
 import { createNativeCommit } from './provider-management-commit.js';
 import { createProviderManagementDiscovery } from './provider-management-discovery.js';
 import { EDITABLE_MODEL_FIELDS, PROVIDER_API_TYPES, PROVIDER_CATALOG, PROVIDER_MANAGEMENT_SCHEMA_VERSION, isModelId, isOpaqueId, isProviderId, isRecord,
@@ -99,11 +99,22 @@ function projectService(id, config, meta, auth) {
   // native OAuth row therefore remains native-oauth even after its label or
   // model order has been persisted to provider-management.json.
   const nativeOAuth = config === undefined && (meta?.source === 'native-oauth' || auth?.authType === 'oauth' || auth?.source === 'native-oauth');
+  // A configured built-in may inherit its endpoint while overriding only
+  // headers/models. Use the same fixed catalog target as commit validation;
+  // never infer a custom, malformed, protocol-changing or native-only target.
+  const inherited = (isRecord(config) || config === undefined && meta?.kind === 'builtin')
+    && !Object.hasOwn(config ?? {}, 'baseUrl') && !nativeOAuth
+    && auth?.authType !== 'oauth' && auth?.source !== 'native-oauth' && meta?.source !== 'native-oauth'
+    && (isBuiltinProvider(id) || meta?.kind === 'builtin')
+    ? PROVIDER_CATALOG.find(item => item.id === id)?.connection : null;
+  const connection = safe.baseUrl && apiSupported ? { baseUrl: safe.baseUrl, api: safe.api }
+    : inherited && (config?.api == null || config.api === inherited.api) ? { ...inherited } : null;
   const authentication = auth ? { credentialStored: tri(auth.credentialStored), configured: tri(auth.authConfigured), remoteVerified: null } :
     { credentialStored: null, configured: null, remoteVerified: null };
   return { serviceId: id, providerId: id, catalogId: isOpaqueId(meta?.catalogId) ? meta.catalogId : null,
     displayName: safeText(meta?.displayName, 200) ?? auth?.displayName ?? id, enabled: meta?.enabled !== false,
-    connection: safe.baseUrl && apiSupported ? { baseUrl: safe.baseUrl, api: safe.api,
+    connection: connection ? { ...connection,
+      ...(safe.headers ? { headers: safe.headers } : {}),
       ...(typeof meta?.modelsUrl === 'string' ? { modelsUrl: meta.modelsUrl } : {}) } : null, credentialState, authentication,
     source: nativeOAuth ? 'native-oauth' : 'configuration', envReference,
     authMode: auth?.authType === 'oauth' || nativeOAuth ? 'oauth' : key.kind === 'env' ? 'environment' : key.kind !== 'none' || credentialState.state === 'saved' ? 'pi-credential' : 'none',

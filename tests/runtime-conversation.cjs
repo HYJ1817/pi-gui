@@ -1219,7 +1219,19 @@ const { JSDOM } = require('jsdom');
     await tick();
     ok('重启无核对或旧审批，不自动填回或重发', !host.querySelector('.rtc-run-review,.rtc-approval')
       && !input().value && !requests.some(r => r.command?.type === 'extension_ui_response' || r.command?.type === 'prompt'));
+    sidebar.setSelectedSession(target);
+    const discard = sidebarMenu(target, '丢弃暂存输入');
+    assert.ok(discard, 'a genuinely submitted prompt remains explicitly discardable after restart');
+    input().value = 'new draft after restart'; input().dispatchEvent(new dom.window.Event('input'));
+    discard.click(); await tick();
+    document.querySelector('#confirmCard button.danger').click(); await tick();
+    ok('真实发送→后端重启→确认丢弃只清除暂存副本', !host.querySelector('.rtc-recovery-record') && input().value === 'new draft after restart'
+      && !requests.some(r => r.command?.type === 'prompt' || r.command?.type === 'extension_ui_response'));
     restarted.dispose();
+    const reopened = createRuntimeConversation({ host });
+    reopened.show(target); await tick();
+    ok('丢弃后重建会话视图不再恢复旧输入，独立草稿仍在', !host.querySelector('.rtc-recovery-record') && input().value === 'new draft after restart');
+    reopened.dispose(); sidebar.setSelectedSession(null);
   }
 
   {
@@ -1262,6 +1274,119 @@ const { JSDOM } = require('jsdom');
     view.draw();
     assert.equal(host.querySelector('.rtc-recovery-record'), null, 'settling a copy refreshes the open view');
     view.dispose();
+  }
+
+  {
+    const { markPendingRun, recoveredInputTexts, interruptPendingRun } = await import('../public/runtime-draft.js');
+    const { dismissConfirm } = await import('../public/ui/modal.js');
+    const { closeActionMenu } = await import('../public/ui/action-menu.js');
+    for (const mode of ['cancel', 'confirm', 'append', 'same-text-writer', 'switch-back', 'restart', 'storage-failure', 'storage-read-failure', 'marker-read-failure', 'storage-event', 'marker-event']) {
+      const target = 'discard-saved-' + mode, peer = target + '-peer', prior = owner(target);
+      const row = { conversationId: target, kind: 'project', workspace: workspace(target), owner: prior,
+        nativeSessionId: prior.sessionId, lifecycle: 'ready', activity: 'idle', hasHistory: true, revision: 1 };
+      const origin = { item: row, owner: prior };
+      assert.ok(markPendingRun(origin, '<private saved input>', 'old'));
+      const fresh = { ...prior, backendInstance: 'discard-backend' };
+      seedRuntimeSnapshot({ backendInstance: fresh.backendInstance, items: [{ ...row, owner: fresh },
+        { ...row, conversationId: peer, workspace: workspace(peer), nativeSessionId: 's-' + peer, owner: owner(peer) }] });
+      let current = createRuntimeConversation({ host });
+      current.show(target); sidebar.setSelectedSession(target);
+      await tick();
+      input().value = 'keep composer'; input().dispatchEvent(new dom.window.Event('input'));
+      const record = runtimeStore.get(target);
+      assert.ok(markPendingRun(record, 'keep live pending', 'live'));
+      current.draw();
+      const before = requests.length;
+      const discard = sidebarMenu(target, '丢弃暂存输入');
+      ok('恢复暂存输入可从侧栏明确丢弃: ' + mode, Boolean(discard));
+      discard.click(); await tick();
+      assert.equal(document.querySelector('#confirmLayer').hidden, false);
+      assert.match(document.querySelector('#confirmCard').textContent, /<private saved input>/);
+      assert.match(document.querySelector('#confirmCard').textContent, /原始本地记录可能继续保留/);
+      assert.equal(document.querySelector('#confirmCard private'), null, 'saved input is text, never markup');
+      assert.ok(host.querySelector('.rtc-recovery-record'));
+      if (mode === 'append') assert.ok(markPendingRun(origin, 'later saved input', 'later'));
+      if (mode === 'same-text-writer') {
+        const { settlePendingRun } = await import('../public/runtime-draft.js');
+        assert.ok(settlePendingRun(origin, 'old'));
+        assert.ok(markPendingRun(origin, '<private saved input>', 'replacement'));
+      }
+      if (mode === 'switch-back') {
+        current.show(peer); sidebar.setSelectedSession(peer);
+        current.show(target); sidebar.setSelectedSession(target);
+      }
+      if (mode === 'restart') seedRuntimeSnapshot({ backendInstance: 'discard-newer', items: [{ ...row, owner: null }] });
+      if (mode === 'storage-event' || mode === 'marker-event') {
+        const { settlePendingRun, captureRecoveredInputs, discardRecoveredInputs } = await import('../public/runtime-draft.js');
+        const scope = (await import('../public/runtime-draft.js')).textDraftKey(record) + ':unsettled';
+        let key = scope;
+        if (mode === 'storage-event') assert.ok(settlePendingRun(origin, 'old'));
+        else {
+          assert.equal(discardRecoveredInputs(record, fresh.backendInstance, captureRecoveredInputs(record, fresh.backendInstance)), 'discarded');
+          key = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).find(key => key.startsWith(scope + ':discarded:'));
+          assert.ok(key);
+          assert.ok(JSON.parse(localStorage.getItem(scope)).some(row => row.texts.includes('<private saved input>')), 'marker event must refresh without changing the journal');
+        }
+        window.dispatchEvent(new dom.window.StorageEvent('storage', { key, storageArea: localStorage }));
+        await tick();
+        assert.equal(host.querySelector('.rtc-recovery-record'), null, 'other-window cleanup refreshes the open card');
+        dismissConfirm();
+      } else if (mode === 'cancel') {
+        document.querySelector('#confirmCard .modal-actions .btn:not(.danger)').click();
+      } else {
+        const proto = dom.window.Storage.prototype, get = proto.getItem, set = proto.setItem, remove = proto.removeItem;
+        try {
+          if (mode === 'storage-read-failure') proto.getItem = function(key) {
+            if (key.endsWith(':unsettled')) throw new Error('unreadable');
+            return get.call(this, key);
+          };
+          if (mode === 'marker-read-failure') {
+            const marker = (await import('../public/runtime-draft.js')).textDraftKey(record) + ':unsettled:discarded:unreadable-marker';
+            localStorage.setItem(marker, '{}');
+            proto.getItem = function(key) {
+              if (key === marker) throw new Error('marker unreadable');
+              return get.call(this, key);
+            };
+          }
+          if (mode === 'storage-failure') {
+            proto.setItem = function(key, value) { if (key.endsWith(':unsettled') || key.includes(':unsettled:discarded:')) throw new Error('quota'); return set.call(this, key, value); };
+            proto.removeItem = function(key) { if (key.endsWith(':unsettled') || key.includes(':unsettled:discarded:')) throw new Error('denied'); return remove.call(this, key); };
+          }
+          document.querySelector('#confirmCard button.danger').click(); await tick();
+          if (mode.startsWith('storage-') || mode === 'marker-read-failure') {
+            assert.equal(document.querySelector('#confirmLayer').hidden, false);
+            assert.ok(host.querySelector('.rtc-recovery-record'), 'an unreadable store cannot erase the displayed copy');
+            assert.match(document.querySelector('#confirmCard').textContent, /未能丢弃/);
+          }
+          if (mode === 'marker-read-failure') {
+            current.dispose();
+            current = createRuntimeConversation({ host });
+            current.show(peer);
+            assert.equal(host.querySelector('.rtc-recovery-record'), null, 'a peer never inherits the unreadable scope');
+            current.show(target); await tick();
+            assert.match(host.querySelector('.rtc-recovery-record')?.textContent || '', /<private saved input>/,
+              'a fresh view still displays the readable journal when discard markers cannot be read');
+            ok('标记不可读时重新打开会话仍展示原始暂存输入且不串会话', true);
+          }
+        } finally { proto.getItem = get; proto.setItem = set; proto.removeItem = remove; }
+      }
+      await tick();
+      if (mode === 'confirm' || mode === 'storage-event' || mode === 'marker-event') {
+        assert.deepEqual(recoveredInputTexts(record, fresh.backendInstance), []);
+        assert.equal(host.querySelector('.rtc-recovery-record'), null);
+        assert.equal(sidebarMenu(target, '丢弃暂存输入'), undefined);
+      } else {
+        assert.ok(recoveredInputTexts(record, fresh.backendInstance).includes('<private saved input>'));
+        assert.ok(host.querySelector('.rtc-recovery-record'));
+      }
+      assert.equal(input().value, 'keep composer');
+      assert.equal(record.draft, 'keep composer');
+      assert.equal(requests.length, before, 'discarding never sends or resumes a prompt');
+      interruptPendingRun({ item: row, owner: fresh }, 'live');
+      assert.ok(recoveredInputTexts(record, fresh.backendInstance).includes('keep live pending'));
+      dismissConfirm(); closeActionMenu({ immediate: true }); current.dispose();
+    }
+    sidebar.setSelectedSession(null);
   }
 
   // An active turn can start before this renderer subscribes. Its first visible
