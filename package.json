@@ -250,7 +250,7 @@
     "test:motion": "npm run test:model-session-motion && node tests/global-motion.cjs && node tests/global-motion-modal.cjs && node tests/global-motion-model.cjs && npm run test:motion:p2",
     "test:model-session-motion": "node tests/draft-model-options.cjs && node tests/execution-step-float.cjs && node tests/session-orbit.cjs && node tests/execution-step-float-chromium.cjs --check-driver && node tests/fixtures/model-loading-measure.cjs --check-driver && node tests/model-session-motion-electron.cjs --check-driver",
     "test:motion:p2": "node tests/global-motion-layout.cjs && node tests/global-motion-selection.cjs && node tests/global-motion-search.cjs && node tests/global-motion-disclosure.cjs && node tests/motion-project-preview-identity.cjs && node tests/motion-refresh-continuity.cjs && node tests/motion-session-refresh.cjs && node tests/motion-capability-refresh.cjs && node tests/motion-search-ownership.cjs",
-    "test:html-widgets": "node tests/html-widget-store.cjs && node tests/html-widget-service.cjs && node tests/html-widget-extension.cjs && node tests/html-widget-frame.cjs && node tests/html-widget-timeline.cjs"
+    "test:html-widgets": "node tests/html-widget-store.cjs && node tests/html-widget-service.cjs && node tests/html-widget-extension.cjs && node tests/html-widget-frame.cjs && node tests/html-widget-timeline.cjs && node tests/html-widget-full-client.cjs --check-driver"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.0",
