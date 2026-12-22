@@ -663,6 +663,7 @@ const section = (t) => console.log('\n--- ' + t + ' ---');
     if (query === 'partial-zero') return { ok: true, matches: [], truncated: true };
     if (query === 'missing') return { ok: true, matches: [] };
     if (query === 'docs/i') return { ok: true, matches: [{ path: 'docs/index.md' }] };
+    if (query === 'space') return { ok: true, matches: [{ path: 'docs/my file.md' }] };
     if (query === '说明') return { ok: true, matches: [{ path: '说明.md' }] };
     return { ok: true, matches: [] };
   };
@@ -693,8 +694,14 @@ const section = (t) => console.log('\n--- ' + t + ' ---');
     assert.deepEqual(fileQueries.at(-1).query, '说明');
     assert.equal(fileMenu.listElement().querySelector('.ui3-inline-item .ui3-inline-title').textContent, '说明.md');
     fileMenu.handleKeydown(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
-    assert.equal(fileInput.value, '@说明.md ');
+    assert.equal(fileInput.value, '说明.md ');
     assert.deepEqual(selectedFiles, ['说明.md']);
+  });
+  await checkAsync('含空格的文件候选用反引号包裹且不带 @', async () => {
+    setFileInput('@space'); await settle();
+    fileMenu.handleKeydown(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    assert.equal(fileInput.value, '`docs/my file.md` ');
+    assert.deepEqual(selectedFiles, ['说明.md', 'docs/my file.md']);
   });
   await checkAsync('文件候选默认分组随界面语言显示', async () => {
     try {

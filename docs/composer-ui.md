@@ -6,6 +6,8 @@ Composer 保留原有的 `composerBox`、`input` 和所有控制按钮 ID。它�
 
 ## 高度与滚动
 
+文件补全中的 `@` 只用于开启搜索。选择候选后插入纯路径并追加空格；含空白的路径包在反引号内，例如 `src/file.ts ` 或 `` `docs/my file.md` ``。路径自身的 `@` 保留，例如 `@types/pkg`。选择不会直接发送消息或上传文件，Classic 与 Runtime 沿用原有文本提交链路。此行为对齐 Pi 1.11 的公开输入契约；本次定向与实际页面证据见 [文件补全验收](roam-composer-paths-acceptance.md)。
+
 `composer.js` 对 `.composer` 外层建立一个 `ResizeObserver`，把实际高度写入 `.stage` 的 `--composer-reserved-height`。`.thread` 的底部 padding 使用这个变量加少量间隙，因此附件和多行输入增加高度时，末条消息仍能滚到面板上方。Observer 只读外层矩形、只写 CSS 变量。Classic / Runtime textarea 共用限高自动增高，高度不超过 `min(184px, 24vh)`，超出时在 textarea 内滚动。输入或布局宽度变化时重新测量，两个界面都不绘制 textarea 原生拖拽调高柄。
 
 Runtime 中央会话出现审批时，审批区、附件托盘和多行输入框各自滚动。高度不足时由托盘和输入框让出空间，不压缩停止按钮，也不把动作行挤出窗口。700px 窗宽处的模型选择器按可用空间换行，不独占一整行。
