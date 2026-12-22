@@ -306,7 +306,7 @@ export function timelineFromMessages(messages, { messageMeta = null, onBlock = n
           if (boundTimeline(blocks).blocks.includes(previous)) previous.artifact = artifact;
           else {
             // An update is recent activity even when the first card has left
-            // the retained history window. Match the live store: publish one
+            // the retained history range. Match the live store: publish one
             // card at this native result instead of updating an evicted row.
             blocks.splice(blocks.indexOf(previous), 1);
             widgetBlocks.set(artifact.widgetId, add({ kind: 'html_artifact', artifact }));

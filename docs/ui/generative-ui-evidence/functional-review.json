@@ -1,0 +1,68 @@
+{
+  "time": "2026-12-22T18:05:33.145Z",
+  "root": "C:\\Users\\21022\\.t3\\worktrees\\pi-GUI\\feat-generative-ui-widg-bff48fb92e4f7d44",
+  "head": "3f40997afa322f286d5469b56f2485c37f29a1a1",
+  "branch": "feat/generative-ui-widgets",
+  "scope": "I01-I05 functional recheck only; native security and UI qualification excluded",
+  "findings": {
+    "Blocker": 0,
+    "Important": 0,
+    "Nit": 0,
+    "PreExisting": 0
+  },
+  "resolved": [
+    "I01",
+    "I02",
+    "I03",
+    "I04",
+    "I05"
+  ],
+  "validation": {
+    "originalProbes": {
+      "passed": 5,
+      "failed": 0,
+      "fixturesUnchanged": true,
+      "report": "round2-report.json"
+    },
+    "newRegressionTests": {
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "command": "node --test --test-reporter=spec --test-name-pattern='real service|get_messages recovery|recent widget updates|large widget submissions are compacted before P5' tests/html-widget-extension.cjs tests/html-widget-timeline.cjs tests/session-ux-p5-recovery.cjs"
+    }
+  },
+  "changedSinceOriginal": [
+    "extensions/pi-gui-html/widget.js",
+    "server/session-runtime.js",
+    "server/execution-timeline-history.js",
+    "public/runtime-timeline.js",
+    "server/html-widget-service.js",
+    "server/html-widget-http.js",
+    "tests/html-widget-extension.cjs",
+    "tests/html-widget-timeline.cjs",
+    "tests/session-ux-p5-recovery.cjs"
+  ],
+  "changedSinceProbes": [],
+  "authorHashMatches": {
+    "extensions/pi-gui-html/widget.js": true,
+    "tests/html-widget-extension.cjs": true
+  },
+  "sourceHashes": {
+    "extensions/pi-gui-html/widget.js": "cb8ac8f7edd1cd883083bd50a842d7a6af1d561bd00de96dd9d9a66e7852db03",
+    "server/session-runtime.js": "80ba885a6fb2443a529d15a202d54f4e82eae27317ac119e9cb29c0e369c4974",
+    "server/execution-timeline-history.js": "f3dc5fd787dfa70c98e3a7b797af8ea2907bdd6af026bae017267a4763dcc7c1",
+    "public/runtime-timeline.js": "f1185c9e9dda4e4f73d4616b9091d33f812e4c91728a09aea52cb59148c4e018",
+    "public/runtime-store.js": "3d75874a09f9aba824f53e2e2ba64e6e9f3164f8ef5e5709567363ff02582f89",
+    "public/runtime-conversation.js": "9758474cfef51027026a91718cff34cb25ad932474acd895458e7912db2ba1ca",
+    "public/messages.js": "706e10718ccb494f45d599110dc7827f787d0ea149dbbc627acda559d40d7dc9",
+    "server/html-widget-service.js": "5d5509b8e601e72fb04261dff41bc9f15d196cbd47eaaa7f060e343c339d53f8",
+    "server/html-widget-http.js": "c7ee83e23c96c6ca0c9d8d7f242a5a243f5e8836af587640da160c8348fb112a",
+    "server/runtime-registry.js": "57da3af1fa7b31ea1781aad7ad9ae3651d04530a0617a54bec8a60932b8bae95",
+    "server.js": "e226ac0b5fbe0d175fa10b503155fb11cc6850051d8c73342f98c11778a858c4",
+    "public/html-widget-send-model.js": "3b3ed8bdf80b47e833846bc481f3a2d29111de2c59fb1ca5c3684512d4bd1d4b",
+    "server/html-artifact-projection.js": "76cebe82124313b97fa5beda9f3c7c659996a1d02f697565a386cc65d73a92e1",
+    "tests/html-widget-extension.cjs": "f1ff8966d38978f7b4d4ee5b796b87cfdf30e07306c3f540474b263528c3c498",
+    "tests/html-widget-timeline.cjs": "984ffb0c76debd28712bfd31e79d7bc8d7e326b8dc3b65e6a90484c4e8ce509b",
+    "tests/session-ux-p5-recovery.cjs": "f3395729c6dbc107753fe9f0c89c136cc15b530051343de29f959b44e20d62e9"
+  }
+}

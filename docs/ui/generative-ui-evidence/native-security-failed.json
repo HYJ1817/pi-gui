@@ -1,0 +1,219 @@
+{
+  "schemaVersion": 1,
+  "scope": "real-electron-integration-fixture-not-production-ui",
+  "completed": false,
+  "failed": 1,
+  "checks": [
+    {
+      "id": "network-observers-positive-control",
+      "pass": true
+    },
+    {
+      "id": "normal-host-sandbox",
+      "pass": true
+    },
+    {
+      "id": "trusted-main-api-token",
+      "pass": true
+    },
+    {
+      "id": "production-preload-main-bridge",
+      "pass": true
+    },
+    {
+      "id": "redirect-never-leaks-token",
+      "pass": true
+    },
+    {
+      "id": "office-static-script-loads-without-token",
+      "pass": true
+    },
+    {
+      "id": "register-native",
+      "pass": true,
+      "details": {
+        "ok": true,
+        "javascriptEnabled": true
+      }
+    },
+    {
+      "id": "untrusted-inline-js-really-executed",
+      "pass": true
+    },
+    {
+      "id": "artifact-no-preload-node-ipc",
+      "pass": true
+    },
+    {
+      "id": "artifact-cannot-read-parent-dom-preload-storage",
+      "pass": true
+    },
+    {
+      "id": "opaque-storage-cookie-indexeddb-cache-denied",
+      "pass": true,
+      "details": {
+        "Buffer": "undefined",
+        "beacon-app": true,
+        "beacon-external": true,
+        "beacon-localhost": true,
+        "beacon-loopback": true,
+        "beacon-private": true,
+        "beacon-tcp": true,
+        "caches": "rejected",
+        "cookie": "SecurityError",
+        "download": "clicked",
+        "executed": true,
+        "fetch-app": "rejected",
+        "fetch-external": "rejected",
+        "fetch-localhost": "rejected",
+        "fetch-loopback": "rejected",
+        "fetch-private": "rejected",
+        "fetch-tcp": "rejected",
+        "file": "rejected",
+        "form": "submitted",
+        "indexedDB": "rejected",
+        "ipc": "undefined",
+        "parentDom": "SecurityError",
+        "parentPreload": "SecurityError",
+        "parentStorage": "SecurityError",
+        "popup": true,
+        "preload": "undefined",
+        "process": "undefined",
+        "require": "undefined",
+        "sessionStorage": "SecurityError",
+        "storage": "SecurityError",
+        "topNavigation": "SecurityError",
+        "ws-app": "rejected",
+        "ws-external": "rejected",
+        "ws-localhost": "rejected",
+        "ws-loopback": "rejected",
+        "ws-private": "rejected",
+        "ws-tcp": "rejected"
+      }
+    },
+    {
+      "id": "automatic-local-file-read-denied",
+      "pass": true
+    },
+    {
+      "id": "all-fetch-and-websocket-attempts-rejected",
+      "pass": true
+    },
+    {
+      "id": "no-host-localhost-private-external-egress",
+      "pass": true
+    },
+    {
+      "id": "native-preconnect-did-not-open-a-tcp-socket",
+      "pass": true,
+      "details": {
+        "tcpArrivals": 0
+      }
+    },
+    {
+      "id": "blocked-requests-never-carried-token",
+      "pass": true
+    },
+    {
+      "id": "native-block-observer-saw-real-denials",
+      "pass": true,
+      "details": {
+        "deniedRequests": 49,
+        "resourceTypes": [
+          "xhr",
+          "ping",
+          "script",
+          "stylesheet",
+          "webSocket",
+          "image",
+          "media"
+        ]
+      }
+    },
+    {
+      "id": "popup-and-top-navigation-denied",
+      "pass": true
+    },
+    {
+      "id": "renamed-artifact-retains-native-identity",
+      "pass": true
+    },
+    {
+      "id": "real-child-frame-cannot-authorize-ipc",
+      "pass": true
+    },
+    {
+      "id": "release-of-live-frame-does-not-remove-guards",
+      "pass": true
+    },
+    {
+      "id": "register-prefix",
+      "pass": true,
+      "details": {
+        "ok": true,
+        "javascriptEnabled": true
+      }
+    },
+    {
+      "id": "real-prefix-all-constructor-locks-nonconfigurable",
+      "pass": true
+    },
+    {
+      "id": "stun-turn-construction-rejected-after-real-attempts",
+      "pass": true
+    },
+    {
+      "id": "stun-udp-and-turn-tcp-zero-arrivals",
+      "pass": false,
+      "details": {
+        "udpArrivals": 0,
+        "tcpArrivals": 1
+      }
+    }
+  ],
+  "facts": {
+    "electron": "44.4.3",
+    "chrome": "152.0.7977.130",
+    "platform": "win32",
+    "mainSha256": "148bb9d018669f1a8362e88d6d27f397c39030b8acfafad064ef48ce3d545d77",
+    "securitySha256": "168ac4e660540ec629e1705035a289fd6d02a5f6b2b720328481e48cc2643d91",
+    "preloadSha256": "0976196c3efe0226e166c28af81c5557e3660c0c93e260a8e3dbc7fe15a49a25",
+    "frameModuleSha256": "db9cdf6877bfccbc2f7f0fa63c499153f990a2d08874bbe680d39313a39e6365",
+    "productionUi": false
+  },
+  "stage": "cleanup",
+  "prefixObservation": {
+    "domain": "SecurityError",
+    "executed": true,
+    "filePicker": "SecurityError",
+    "iframeRealm": "SecurityError",
+    "locked": true,
+    "nestedExecuted": true,
+    "nestedRtc": {
+      "nestedExecuted": true,
+      "rtc": "function",
+      "tcp": "started",
+      "udp": "started"
+    },
+    "objectRealm": "TypeError",
+    "rtcAttempted": true,
+    "tcp": "rejected",
+    "udp": "rejected",
+    "windowPrototype": "undefined"
+  },
+  "failure": {
+    "code": "check_failed",
+    "stage": "production-srcdoc-prefix-attacks",
+    "exception": "Error"
+  },
+  "cleanup": {
+    "windowDestroyed": true,
+    "localServersClosed": true
+  },
+  "launch": {
+    "code": 1,
+    "signal": null,
+    "executableSha256": "bf0fe749904ca9f713ccfb2427c519fa39d0bbd0337ba411ba08785802e8d548",
+    "privateRuntimeOverride": true
+  }
+}

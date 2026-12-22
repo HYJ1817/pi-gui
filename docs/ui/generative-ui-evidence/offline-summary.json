@@ -1,0 +1,93 @@
+{
+  "baseHead": "b8d93574",
+  "workingTreeDifference": "runtime-timeline comment window to range for existing static module scanner; acceptance documentation",
+  "fullCanonicalRun": false,
+  "records": [
+    {
+      "command": "npm run test:html-artifacts",
+      "exitCode": 0,
+      "result": {
+        "widgetSuites": {
+          "passed": 124,
+          "failed": 0,
+          "skipped": 0
+        },
+        "legacyStore": {
+          "passedScenarios": 135,
+          "skipped": 3,
+          "reason": "Windows file-symlink privilege unavailable"
+        }
+      },
+      "log": ".shots/generative-ui/post-main-html-artifacts.log",
+      "logSha256": "897b48c2092cb0ca975da023e2780a0d41345d35f9fdb7bf45d93a354f6b3ae4",
+      "logCompletedAt": "2026-12-22T19:04:40.515Z"
+    },
+    {
+      "command": "node tests/runtime-conversation.cjs",
+      "exitCode": 0,
+      "result": {
+        "passed": 369,
+        "failed": 0
+      },
+      "log": ".shots/generative-ui/post-main-runtime-conversation.log",
+      "logSha256": "419ea5c55933dd57e5c983fcb47723ed8f77ff9bb98543b2444b1bffcb4c94c5",
+      "logCompletedAt": "2026-12-22T19:03:43.758Z"
+    },
+    {
+      "command": "node tests/session-runtime.cjs",
+      "exitCode": 0,
+      "result": {
+        "passed": 26,
+        "failed": 0
+      },
+      "log": ".shots/generative-ui/post-main-session-runtime.log",
+      "logSha256": "d6e2003e9f503153e107e1be26a3a3cddc613479505d2bafef664b3ccf3fe594",
+      "logCompletedAt": "2026-12-22T19:03:38.911Z"
+    },
+    {
+      "command": "node tests/runtime-registry.cjs",
+      "exitCode": 0,
+      "result": {
+        "passed": 104,
+        "failed": 0,
+        "refreshCases": 23
+      },
+      "log": ".shots/generative-ui/post-main-runtime-registry.log",
+      "logSha256": "fce5a66ab5f4df2645a418571c5be75422e394a0fcd7bb7a1322ae48535636d3",
+      "logCompletedAt": "2026-12-22T19:03:40.661Z"
+    },
+    {
+      "command": "node tests/modules.cjs",
+      "exitCode": 0,
+      "result": {
+        "passed": 138,
+        "failed": 0
+      },
+      "log": ".shots/generative-ui/post-main-modules-recheck.log",
+      "logSha256": "9959d680738c0d7995a227dd91bb0861da8da0245689dc80d6cf1d9127d0af05",
+      "logCompletedAt": "2026-12-22T19:06:10.623Z"
+    },
+    {
+      "command": "node scripts/run-test-group.mjs --validate",
+      "exitCode": 0,
+      "result": {
+        "canonicalLeaves": 468
+      },
+      "log": ".shots/generative-ui/post-main-test-plan.log",
+      "logSha256": "469cfcaf103c280923c313d330010754b18d5910557db1de999992d7d607fa74",
+      "logCompletedAt": "2026-12-22T19:03:35.317Z"
+    },
+    {
+      "command": "node --test tests/html-artifact-frame.cjs tests/html-widget-frame.cjs",
+      "exitCode": 0,
+      "result": {
+        "passed": 43,
+        "failed": 0,
+        "skipped": 0
+      },
+      "log": ".shots/generative-ui/presentation-layers.log",
+      "logSha256": "3f79dd4196e53d26dbec02e276be8c4ec653ddf5b109821e4c65c384d7abd73b",
+      "logCompletedAt": "2026-12-22T18:58:59.449Z"
+    }
+  ]
+}

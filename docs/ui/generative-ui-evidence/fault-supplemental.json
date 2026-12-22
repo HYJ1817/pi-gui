@@ -1,0 +1,25 @@
+[
+  {
+    "case": "S1-normal-abort-retry-native-append",
+    "abortReleased": false,
+    "sameTupleReused": true,
+    "staleRetryRejected": true,
+    "afterAppendVersion": 3,
+    "publishes": 3
+  },
+  {
+    "case": "S2-exclusion-during-async-publication-check",
+    "competitorRejected": true,
+    "releasedOnStale": true,
+    "version": 2
+  },
+  {
+    "case": "S3-eight-CAS-unknown-restart-echo",
+    "attempts": 8,
+    "dispatches": 1,
+    "first": "widget_state_conflict",
+    "afterNewHandler": "widget_submission_unknown",
+    "nativeEcho": "accepted",
+    "changedPayload": "widget_submission_conflict"
+  }
+]

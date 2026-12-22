@@ -1,0 +1,1742 @@
+{
+  "layer": "normal production Electron; injected read/state fixture; no real Pi/model/store proof",
+  "qualification": {
+    "executable": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-generative-electron-startup-mxyxcvom\\electron-runtime\\electron.exe",
+    "executableSha256": "bf0fe749904ca9f713ccfb2427c519fa39d0bbd0337ba411ba08785802e8d548",
+    "overrideDistPath": "C:/Users/21022/AppData/Local/Temp/pi-generative-electron-startup-mxyxcvom/electron-runtime",
+    "versions": {
+      "node": "24.21.0",
+      "acorn": "8.18.0",
+      "ada": "4.0.0",
+      "amaro": "1.1.11",
+      "ares": "1.34.8",
+      "brotli": "1.2.0",
+      "cldr": "48.0",
+      "icu": "78.2",
+      "llhttp": "9.4.3",
+      "merve": "1.2.2",
+      "modules": "149",
+      "napi": "10",
+      "nbytes": "0.1.4",
+      "ncrypto": "0.0.1",
+      "nghttp2": "1.70.0",
+      "nghttp3": "",
+      "ngtcp2": "",
+      "openssl": "0.0.0",
+      "simdjson": "4.6.7",
+      "simdutf": "7.7.0",
+      "sqlite": "3.53.4",
+      "tz": "2025c",
+      "undici": "7.29.1",
+      "unicode": "17.0",
+      "uv": "1.52.1",
+      "uvwasi": "0.0.23",
+      "v8": "15.2.124.28-electron.0",
+      "zlib": "1.3.2.1-motley",
+      "zstd": "1.6.0",
+      "electron": "44.4.3",
+      "chrome": "152.0.7977.130"
+    },
+    "sourceRoot": "C:\\Users\\21022\\.t3\\worktrees\\pi-GUI\\feat-generative-ui-widg-bff48fb92e4f7d44",
+    "priorStartupFailure": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\tmp\\pi-visual-replies-QIqNJP\\evidence\\widget-ui-report.json",
+    "sourceDigests": {
+      "public/html-artifact-viewer.js": "2ee17332cd16c3748515cf7b59b4f1329bf53ec5ac2e32ca499233e2cc178f1e",
+      "public/html-artifact-frame.js": "db9cdf6877bfccbc2f7f0fa63c499153f990a2d08874bbe680d39313a39e6365",
+      "public/html-artifact-interactions.js": "9b8b6c1d20546a895b548d5e7ef55383f05be024ded267e6107b4c6fbee93edf",
+      "public/html-artifact.css": "64a15f7f45d6807016a02737979f2e2855167195b7e1e730b13789685ce85890",
+      "public/html-widget-contract.js": "cc25aed97933e628155f755e1e3659918038bdf4b0a57e3c48ee9b9b09c20974",
+      "public/html-widget-controller.js": "5f1f65e90e04bd52585b157880178dd32316a5ac82caf64376c34061f8f4e16e",
+      "public/html-widget-controls.js": "f920035fabe68e304d4178b0be1bdc2732640a139255786d8f40a2f86d8a4cf8",
+      "public/html-widget-panel.js": "f6c5dcea6e62b876a924ae0a1837b0fa9604916054d39a5a3be08463fcbfc498",
+      "public/html-widget-runtime.js": "99d2315a931ddd0a19aa938b9f07bd9c2ba240e599f58681b1dbbb285da2be2c",
+      "public/html-widget-submissions.js": "099a98bfa1b6a9afcae36546a2ea5e2cf350ae2860acccda727b888628271ea1"
+    }
+  },
+  "startedAt": "2026-12-22T19:20:45.601Z",
+  "checks": [
+    {
+      "id": "normal-sandbox",
+      "pass": true
+    },
+    {
+      "id": "default-controls-dark-wide",
+      "pass": true,
+      "facts": {
+        "author": 44,
+        "button": {
+          "background": "oklch(0.571 0.21 264)",
+          "color": "rgb(255, 255, 255)",
+          "height": 32
+        },
+        "disabled": "0.5",
+        "input": {
+          "background": "color(srgb 0.0681953 0.0682112 0.0682127)",
+          "color": "oklch(0.97 0 none)",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32,
+          "radius": "12px"
+        },
+        "overflow": false,
+        "scheme": "dark"
+      }
+    },
+    {
+      "id": "keyboard-focus-dark-wide",
+      "pass": true,
+      "facts": {
+        "id": "kind",
+        "outline": "solid",
+        "visible": true
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-expand",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 1119.5,
+          "y": 95
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": true,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 1106.5,
+          "y": 82,
+          "width": 26,
+          "height": 26,
+          "top": 82,
+          "right": 1132.5,
+          "bottom": 108,
+          "left": 1106.5
+        }
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"放大\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 651.8958740234375,
+          "y": 782
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 638.8958740234375,
+          "y": 769,
+          "width": 26,
+          "height": 26,
+          "top": 769,
+          "right": 664.8958740234375,
+          "bottom": 795,
+          "left": 638.8958740234375
+        }
+      }
+    },
+    {
+      "id": "zoom-inline-dark-wide",
+      "pass": true
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"适应宽度\"], .html-artifact-surface[open] button[title=\"按可用宽度重新排版\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 706.2187919616699,
+          "y": 782
+        },
+        "target": "BUTTON.btn ghost tiny",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 672.5521240234375,
+          "y": 768,
+          "width": 67.33333587646484,
+          "height": 28,
+          "top": 768,
+          "right": 739.8854598999023,
+          "bottom": 796,
+          "left": 672.5521240234375
+        }
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"关闭全屏\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 761.2291870117188,
+          "y": 782
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 748.2291870117188,
+          "y": 769,
+          "width": 26,
+          "height": 26,
+          "top": 769,
+          "right": 774.2291870117188,
+          "bottom": 795,
+          "left": 748.2291870117188
+        }
+      }
+    },
+    {
+      "id": "fullscreen-preserves-inline-dark-wide",
+      "pass": true,
+      "facts": {
+        "identity": 0.21118889543985953,
+        "input": "kept DOM input",
+        "scroll": 120,
+        "state": {
+          "choice": 7,
+          "saved": 12
+        },
+        "sameFrame": true
+      }
+    },
+    {
+      "id": "pointer-target-.html-widget-panel-toggle",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 1127.5,
+          "y": 64
+        },
+        "target": "svg.[object SVGAnimatedString]",
+        "hover": true,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 1114.5,
+          "y": 51,
+          "width": 26,
+          "height": 26,
+          "top": 51,
+          "right": 1140.5,
+          "bottom": 77,
+          "left": 1114.5
+        }
+      }
+    },
+    {
+      "id": "live-panel-dark-wide",
+      "pass": true,
+      "facts": {
+        "singleTitle": true,
+        "barInHead": true,
+        "headerHeight": 46,
+        "barHeight": 28,
+        "singleRow": true,
+        "panelToggleHidden": true,
+        "sameFrame": true
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-expand",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 1289,
+          "y": 113
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": true,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 1276,
+          "y": 100,
+          "width": 26,
+          "height": 26,
+          "top": 100,
+          "right": 1302,
+          "bottom": 126,
+          "left": 1276
+        }
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"放大\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 651.8958740234375,
+          "y": 782
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 638.8958740234375,
+          "y": 769,
+          "width": 26,
+          "height": 26,
+          "top": 769,
+          "right": 664.8958740234375,
+          "bottom": 795,
+          "left": 638.8958740234375
+        }
+      }
+    },
+    {
+      "id": "zoom-panel-dark-wide",
+      "pass": true
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"适应宽度\"], .html-artifact-surface[open] button[title=\"按可用宽度重新排版\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 706.2187919616699,
+          "y": 782
+        },
+        "target": "BUTTON.btn ghost tiny",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 672.5521240234375,
+          "y": 768,
+          "width": 67.33333587646484,
+          "height": 28,
+          "top": 768,
+          "right": 739.8854598999023,
+          "bottom": 796,
+          "left": 672.5521240234375
+        }
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"关闭全屏\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 761.2291870117188,
+          "y": 782
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 748.2291870117188,
+          "y": 769,
+          "width": 26,
+          "height": 26,
+          "top": 769,
+          "right": 774.2291870117188,
+          "bottom": 795,
+          "left": 748.2291870117188
+        }
+      }
+    },
+    {
+      "id": "fullscreen-preserves-panel-dark-wide",
+      "pass": true,
+      "facts": {
+        "identity": 0.21118889543985953,
+        "input": "kept DOM input",
+        "scroll": 120,
+        "state": {
+          "choice": 7,
+          "saved": 12
+        },
+        "sameFrame": true
+      }
+    },
+    {
+      "id": "pointer-target-.html-widget-surface .rp-head [aria-label=\"返回消息中的组件\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 1284,
+          "y": 69
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 1270,
+          "y": 55,
+          "width": 28,
+          "height": 28,
+          "top": 55,
+          "right": 1298,
+          "bottom": 83,
+          "left": 1270
+        }
+      }
+    },
+    {
+      "id": "live-return-dark-wide",
+      "pass": true,
+      "facts": {
+        "identity": 0.21118889543985953,
+        "input": "kept DOM input",
+        "scroll": 120,
+        "state": {
+          "choice": 7,
+          "saved": 12
+        },
+        "sameFrame": true
+      }
+    },
+    {
+      "id": "pointer-target-#workPanelClose",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 1161,
+          "y": 23
+        },
+        "target": "svg.[object SVGAnimatedString]",
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 1147,
+          "y": 9,
+          "width": 28,
+          "height": 28,
+          "top": 9,
+          "right": 1175,
+          "bottom": 37,
+          "left": 1147
+        }
+      }
+    },
+    {
+      "id": "default-controls-dark-narrow",
+      "pass": true,
+      "facts": {
+        "author": 44,
+        "button": {
+          "background": "oklch(0.571 0.21 264)",
+          "color": "rgb(255, 255, 255)",
+          "height": 32
+        },
+        "disabled": "0.5",
+        "input": {
+          "background": "color(srgb 0.0681953 0.0682112 0.0682127)",
+          "color": "oklch(0.97 0 none)",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32,
+          "radius": "12px"
+        },
+        "overflow": false,
+        "scheme": "dark"
+      }
+    },
+    {
+      "id": "keyboard-focus-dark-narrow",
+      "pass": true,
+      "facts": {
+        "id": "kind",
+        "outline": "solid",
+        "visible": true
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-expand",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 654.3333740234375,
+          "y": 95
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": true,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 641.3333740234375,
+          "y": 82,
+          "width": 26,
+          "height": 26,
+          "top": 82,
+          "right": 667.3333740234375,
+          "bottom": 108,
+          "left": 641.3333740234375
+        }
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"放大\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 342.5625,
+          "y": 564
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 329.5625,
+          "y": 551,
+          "width": 26,
+          "height": 26,
+          "top": 551,
+          "right": 355.5625,
+          "bottom": 577,
+          "left": 329.5625
+        }
+      }
+    },
+    {
+      "id": "zoom-inline-dark-narrow",
+      "pass": true
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"适应宽度\"], .html-artifact-surface[open] button[title=\"按可用宽度重新排版\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 396.8854179382324,
+          "y": 564
+        },
+        "target": "BUTTON.btn ghost tiny",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 363.21875,
+          "y": 550,
+          "width": 67.33333587646484,
+          "height": 28,
+          "top": 550,
+          "right": 430.55208587646484,
+          "bottom": 578,
+          "left": 363.21875
+        }
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"关闭全屏\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 451.8958435058594,
+          "y": 564
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 438.8958435058594,
+          "y": 551,
+          "width": 26,
+          "height": 26,
+          "top": 551,
+          "right": 464.8958435058594,
+          "bottom": 577,
+          "left": 438.8958435058594
+        }
+      }
+    },
+    {
+      "id": "fullscreen-preserves-inline-dark-narrow",
+      "pass": true,
+      "facts": {
+        "identity": 0.21118889543985953,
+        "input": "kept DOM input",
+        "scroll": 120,
+        "state": {
+          "choice": 7,
+          "saved": 12
+        },
+        "sameFrame": true
+      }
+    },
+    {
+      "id": "pointer-target-.html-widget-panel-toggle",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 662.3333740234375,
+          "y": 64
+        },
+        "target": "svg.[object SVGAnimatedString]",
+        "hover": true,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 649.3333740234375,
+          "y": 51,
+          "width": 26,
+          "height": 26,
+          "top": 51,
+          "right": 675.3333740234375,
+          "bottom": 77,
+          "left": 649.3333740234375
+        }
+      }
+    },
+    {
+      "id": "live-panel-dark-narrow",
+      "pass": true,
+      "facts": {
+        "singleTitle": true,
+        "barInHead": true,
+        "headerHeight": 46,
+        "barHeight": 28,
+        "singleRow": true,
+        "panelToggleHidden": true,
+        "sameFrame": true
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-expand",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 670.3333740234375,
+          "y": 113
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": true,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 657.3333740234375,
+          "y": 100,
+          "width": 26,
+          "height": 26,
+          "top": 100,
+          "right": 683.3333740234375,
+          "bottom": 126,
+          "left": 657.3333740234375
+        }
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"放大\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 342.5625,
+          "y": 564
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 329.5625,
+          "y": 551,
+          "width": 26,
+          "height": 26,
+          "top": 551,
+          "right": 355.5625,
+          "bottom": 577,
+          "left": 329.5625
+        }
+      }
+    },
+    {
+      "id": "zoom-panel-dark-narrow",
+      "pass": true
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"适应宽度\"], .html-artifact-surface[open] button[title=\"按可用宽度重新排版\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 396.8854179382324,
+          "y": 564
+        },
+        "target": "BUTTON.btn ghost tiny",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 363.21875,
+          "y": 550,
+          "width": 67.33333587646484,
+          "height": 28,
+          "top": 550,
+          "right": 430.55208587646484,
+          "bottom": 578,
+          "left": 363.21875
+        }
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"关闭全屏\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 451.8958435058594,
+          "y": 564
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 438.8958435058594,
+          "y": 551,
+          "width": 26,
+          "height": 26,
+          "top": 551,
+          "right": 464.8958435058594,
+          "bottom": 577,
+          "left": 438.8958435058594
+        }
+      }
+    },
+    {
+      "id": "fullscreen-preserves-panel-dark-narrow",
+      "pass": true,
+      "facts": {
+        "identity": 0.21118889543985953,
+        "input": "kept DOM input",
+        "scroll": 120,
+        "state": {
+          "choice": 7,
+          "saved": 12
+        },
+        "sameFrame": true
+      }
+    },
+    {
+      "id": "pointer-target-.html-widget-surface .rp-head [aria-label=\"返回消息中的组件\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 667.3333740234375,
+          "y": 69
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 653.3333740234375,
+          "y": 55,
+          "width": 28,
+          "height": 28,
+          "top": 55,
+          "right": 681.3333740234375,
+          "bottom": 83,
+          "left": 653.3333740234375
+        }
+      }
+    },
+    {
+      "id": "live-return-dark-narrow",
+      "pass": true,
+      "facts": {
+        "identity": 0.21118889543985953,
+        "input": "kept DOM input",
+        "scroll": 120,
+        "state": {
+          "choice": 7,
+          "saved": 12
+        },
+        "sameFrame": true
+      }
+    },
+    {
+      "id": "pointer-target-#workPanelClose",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 542.0104370117188,
+          "y": 23
+        },
+        "target": "svg.[object SVGAnimatedString]",
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 528.0104370117188,
+          "y": 9,
+          "width": 28,
+          "height": 28,
+          "top": 9,
+          "right": 556.0104370117188,
+          "bottom": 37,
+          "left": 528.0104370117188
+        }
+      }
+    },
+    {
+      "id": "default-controls-light-wide",
+      "pass": true,
+      "facts": {
+        "author": 44,
+        "button": {
+          "background": "oklch(0.488 0.217 264)",
+          "color": "rgb(255, 255, 255)",
+          "height": 32
+        },
+        "disabled": "0.5",
+        "input": {
+          "background": "oklch(0.992 0 0)",
+          "color": "oklch(0.21 0.006 285.885)",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32,
+          "radius": "12px"
+        },
+        "overflow": false,
+        "scheme": "light"
+      }
+    },
+    {
+      "id": "keyboard-focus-light-wide",
+      "pass": true,
+      "facts": {
+        "id": "kind",
+        "outline": "solid",
+        "visible": true
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-expand",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 1119.5,
+          "y": 95
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": true,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 1106.5,
+          "y": 82,
+          "width": 26,
+          "height": 26,
+          "top": 82,
+          "right": 1132.5,
+          "bottom": 108,
+          "left": 1106.5
+        }
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"放大\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 651.8958740234375,
+          "y": 782
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 638.8958740234375,
+          "y": 769,
+          "width": 26,
+          "height": 26,
+          "top": 769,
+          "right": 664.8958740234375,
+          "bottom": 795,
+          "left": 638.8958740234375
+        }
+      }
+    },
+    {
+      "id": "zoom-inline-light-wide",
+      "pass": true
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"适应宽度\"], .html-artifact-surface[open] button[title=\"按可用宽度重新排版\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 706.2187919616699,
+          "y": 782
+        },
+        "target": "BUTTON.btn ghost tiny",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 672.5521240234375,
+          "y": 768,
+          "width": 67.33333587646484,
+          "height": 28,
+          "top": 768,
+          "right": 739.8854598999023,
+          "bottom": 796,
+          "left": 672.5521240234375
+        }
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"关闭全屏\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 761.2291870117188,
+          "y": 782
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 748.2291870117188,
+          "y": 769,
+          "width": 26,
+          "height": 26,
+          "top": 769,
+          "right": 774.2291870117188,
+          "bottom": 795,
+          "left": 748.2291870117188
+        }
+      }
+    },
+    {
+      "id": "fullscreen-preserves-inline-light-wide",
+      "pass": true,
+      "facts": {
+        "identity": 0.21118889543985953,
+        "input": "kept DOM input",
+        "scroll": 120,
+        "state": {
+          "choice": 7,
+          "saved": 12
+        },
+        "sameFrame": true
+      }
+    },
+    {
+      "id": "pointer-target-.html-widget-panel-toggle",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 1127.5,
+          "y": 64
+        },
+        "target": "svg.[object SVGAnimatedString]",
+        "hover": true,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 1114.5,
+          "y": 51,
+          "width": 26,
+          "height": 26,
+          "top": 51,
+          "right": 1140.5,
+          "bottom": 77,
+          "left": 1114.5
+        }
+      }
+    },
+    {
+      "id": "live-panel-light-wide",
+      "pass": true,
+      "facts": {
+        "singleTitle": true,
+        "barInHead": true,
+        "headerHeight": 46,
+        "barHeight": 28,
+        "singleRow": true,
+        "panelToggleHidden": true,
+        "sameFrame": true
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-expand",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 1289,
+          "y": 113
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": true,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 1276,
+          "y": 100,
+          "width": 26,
+          "height": 26,
+          "top": 100,
+          "right": 1302,
+          "bottom": 126,
+          "left": 1276
+        }
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"放大\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 651.8958740234375,
+          "y": 782
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 638.8958740234375,
+          "y": 769,
+          "width": 26,
+          "height": 26,
+          "top": 769,
+          "right": 664.8958740234375,
+          "bottom": 795,
+          "left": 638.8958740234375
+        }
+      }
+    },
+    {
+      "id": "zoom-panel-light-wide",
+      "pass": true
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"适应宽度\"], .html-artifact-surface[open] button[title=\"按可用宽度重新排版\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 706.2187919616699,
+          "y": 782
+        },
+        "target": "BUTTON.btn ghost tiny",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 672.5521240234375,
+          "y": 768,
+          "width": 67.33333587646484,
+          "height": 28,
+          "top": 768,
+          "right": 739.8854598999023,
+          "bottom": 796,
+          "left": 672.5521240234375
+        }
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"关闭全屏\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 761.2291870117188,
+          "y": 782
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 748.2291870117188,
+          "y": 769,
+          "width": 26,
+          "height": 26,
+          "top": 769,
+          "right": 774.2291870117188,
+          "bottom": 795,
+          "left": 748.2291870117188
+        }
+      }
+    },
+    {
+      "id": "fullscreen-preserves-panel-light-wide",
+      "pass": true,
+      "facts": {
+        "identity": 0.21118889543985953,
+        "input": "kept DOM input",
+        "scroll": 120,
+        "state": {
+          "choice": 7,
+          "saved": 12
+        },
+        "sameFrame": true
+      }
+    },
+    {
+      "id": "pointer-target-.html-widget-surface .rp-head [aria-label=\"返回消息中的组件\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 1284,
+          "y": 69
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 1270,
+          "y": 55,
+          "width": 28,
+          "height": 28,
+          "top": 55,
+          "right": 1298,
+          "bottom": 83,
+          "left": 1270
+        }
+      }
+    },
+    {
+      "id": "live-return-light-wide",
+      "pass": true,
+      "facts": {
+        "identity": 0.21118889543985953,
+        "input": "kept DOM input",
+        "scroll": 120,
+        "state": {
+          "choice": 7,
+          "saved": 12
+        },
+        "sameFrame": true
+      }
+    },
+    {
+      "id": "pointer-target-#workPanelClose",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 1161,
+          "y": 23
+        },
+        "target": "svg.[object SVGAnimatedString]",
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 1147,
+          "y": 9,
+          "width": 28,
+          "height": 28,
+          "top": 9,
+          "right": 1175,
+          "bottom": 37,
+          "left": 1147
+        }
+      }
+    },
+    {
+      "id": "default-controls-light-narrow",
+      "pass": true,
+      "facts": {
+        "author": 44,
+        "button": {
+          "background": "oklch(0.488 0.217 264)",
+          "color": "rgb(255, 255, 255)",
+          "height": 32
+        },
+        "disabled": "0.5",
+        "input": {
+          "background": "oklch(0.992 0 0)",
+          "color": "oklch(0.21 0.006 285.885)",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32,
+          "radius": "12px"
+        },
+        "overflow": false,
+        "scheme": "light"
+      }
+    },
+    {
+      "id": "keyboard-focus-light-narrow",
+      "pass": true,
+      "facts": {
+        "id": "kind",
+        "outline": "solid",
+        "visible": true
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-expand",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 654.3333740234375,
+          "y": 95
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": true,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 641.3333740234375,
+          "y": 82,
+          "width": 26,
+          "height": 26,
+          "top": 82,
+          "right": 667.3333740234375,
+          "bottom": 108,
+          "left": 641.3333740234375
+        }
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"放大\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 342.5625,
+          "y": 564
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 329.5625,
+          "y": 551,
+          "width": 26,
+          "height": 26,
+          "top": 551,
+          "right": 355.5625,
+          "bottom": 577,
+          "left": 329.5625
+        }
+      }
+    },
+    {
+      "id": "zoom-inline-light-narrow",
+      "pass": true
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"适应宽度\"], .html-artifact-surface[open] button[title=\"按可用宽度重新排版\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 396.8854179382324,
+          "y": 564
+        },
+        "target": "BUTTON.btn ghost tiny",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 363.21875,
+          "y": 550,
+          "width": 67.33333587646484,
+          "height": 28,
+          "top": 550,
+          "right": 430.55208587646484,
+          "bottom": 578,
+          "left": 363.21875
+        }
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"关闭全屏\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 451.8958435058594,
+          "y": 564
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 438.8958435058594,
+          "y": 551,
+          "width": 26,
+          "height": 26,
+          "top": 551,
+          "right": 464.8958435058594,
+          "bottom": 577,
+          "left": 438.8958435058594
+        }
+      }
+    },
+    {
+      "id": "fullscreen-preserves-inline-light-narrow",
+      "pass": true,
+      "facts": {
+        "identity": 0.21118889543985953,
+        "input": "kept DOM input",
+        "scroll": 120,
+        "state": {
+          "choice": 7,
+          "saved": 12
+        },
+        "sameFrame": true
+      }
+    },
+    {
+      "id": "pointer-target-.html-widget-panel-toggle",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 662.3333740234375,
+          "y": 64
+        },
+        "target": "svg.[object SVGAnimatedString]",
+        "hover": true,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 649.3333740234375,
+          "y": 51,
+          "width": 26,
+          "height": 26,
+          "top": 51,
+          "right": 675.3333740234375,
+          "bottom": 77,
+          "left": 649.3333740234375
+        }
+      }
+    },
+    {
+      "id": "live-panel-light-narrow",
+      "pass": true,
+      "facts": {
+        "singleTitle": true,
+        "barInHead": true,
+        "headerHeight": 46,
+        "barHeight": 28,
+        "singleRow": true,
+        "panelToggleHidden": true,
+        "sameFrame": true
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-expand",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 670.3333740234375,
+          "y": 113
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": true,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 657.3333740234375,
+          "y": 100,
+          "width": 26,
+          "height": 26,
+          "top": 100,
+          "right": 683.3333740234375,
+          "bottom": 126,
+          "left": 657.3333740234375
+        }
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"放大\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 342.5625,
+          "y": 564
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 329.5625,
+          "y": 551,
+          "width": 26,
+          "height": 26,
+          "top": 551,
+          "right": 355.5625,
+          "bottom": 577,
+          "left": 329.5625
+        }
+      }
+    },
+    {
+      "id": "zoom-panel-light-narrow",
+      "pass": true
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"适应宽度\"], .html-artifact-surface[open] button[title=\"按可用宽度重新排版\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 396.8854179382324,
+          "y": 564
+        },
+        "target": "BUTTON.btn ghost tiny",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 363.21875,
+          "y": 550,
+          "width": 67.33333587646484,
+          "height": 28,
+          "top": 550,
+          "right": 430.55208587646484,
+          "bottom": 578,
+          "left": 363.21875
+        }
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"关闭全屏\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 451.8958435058594,
+          "y": 564
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 438.8958435058594,
+          "y": 551,
+          "width": 26,
+          "height": 26,
+          "top": 551,
+          "right": 464.8958435058594,
+          "bottom": 577,
+          "left": 438.8958435058594
+        }
+      }
+    },
+    {
+      "id": "fullscreen-preserves-panel-light-narrow",
+      "pass": true,
+      "facts": {
+        "identity": 0.21118889543985953,
+        "input": "kept DOM input",
+        "scroll": 120,
+        "state": {
+          "choice": 7,
+          "saved": 12
+        },
+        "sameFrame": true
+      }
+    },
+    {
+      "id": "pointer-target-.html-widget-surface .rp-head [aria-label=\"返回消息中的组件\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 667.3333740234375,
+          "y": 69
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 653.3333740234375,
+          "y": 55,
+          "width": 28,
+          "height": 28,
+          "top": 55,
+          "right": 681.3333740234375,
+          "bottom": 83,
+          "left": 653.3333740234375
+        }
+      }
+    },
+    {
+      "id": "live-return-light-narrow",
+      "pass": true,
+      "facts": {
+        "identity": 0.21118889543985953,
+        "input": "kept DOM input",
+        "scroll": 120,
+        "state": {
+          "choice": 7,
+          "saved": 12
+        },
+        "sameFrame": true
+      }
+    },
+    {
+      "id": "pointer-target-#workPanelClose",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 542.0104370117188,
+          "y": 23
+        },
+        "target": "svg.[object SVGAnimatedString]",
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 528.0104370117188,
+          "y": 9,
+          "width": 28,
+          "height": 28,
+          "top": 9,
+          "right": 556.0104370117188,
+          "bottom": 37,
+          "left": 528.0104370117188
+        }
+      }
+    },
+    {
+      "id": "pointer-target-.html-widget-panel-toggle",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 662.3333740234375,
+          "y": 94
+        },
+        "target": "svg.[object SVGAnimatedString]",
+        "hover": true,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 649.3333740234375,
+          "y": 81,
+          "width": 26,
+          "height": 26,
+          "top": 81,
+          "right": 675.3333740234375,
+          "bottom": 107,
+          "left": 649.3333740234375
+        }
+      }
+    },
+    {
+      "id": "tab-close-restores-inline",
+      "pass": true
+    },
+    {
+      "id": "dispose-removes-owned-dom",
+      "pass": true
+    },
+    {
+      "id": "dispose-clears-native-frame",
+      "pass": true
+    }
+  ],
+  "shots": [
+    {
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-inline-dark-wide.png",
+      "width": 1320,
+      "height": 820,
+      "dpr": 1.5,
+      "theme": "dark",
+      "reducedMotion": false
+    },
+    {
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-fullscreen-inline-dark-wide.png",
+      "width": 1320,
+      "height": 820,
+      "dpr": 1.5,
+      "theme": "dark",
+      "reducedMotion": false
+    },
+    {
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-panel-dark-wide.png",
+      "width": 1320,
+      "height": 820,
+      "dpr": 1.5,
+      "theme": "dark",
+      "reducedMotion": false
+    },
+    {
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-fullscreen-panel-dark-wide.png",
+      "width": 1320,
+      "height": 820,
+      "dpr": 1.5,
+      "theme": "dark",
+      "reducedMotion": false
+    },
+    {
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-inline-dark-narrow.png",
+      "width": 701,
+      "height": 602,
+      "dpr": 1.5,
+      "theme": "dark",
+      "reducedMotion": false
+    },
+    {
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-focus-dark-narrow.png",
+      "width": 701,
+      "height": 602,
+      "dpr": 1.5,
+      "theme": "dark",
+      "reducedMotion": false
+    },
+    {
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-fullscreen-inline-dark-narrow.png",
+      "width": 701,
+      "height": 602,
+      "dpr": 1.5,
+      "theme": "dark",
+      "reducedMotion": false
+    },
+    {
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-panel-dark-narrow.png",
+      "width": 701,
+      "height": 602,
+      "dpr": 1.5,
+      "theme": "dark",
+      "reducedMotion": false
+    },
+    {
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-fullscreen-panel-dark-narrow.png",
+      "width": 701,
+      "height": 602,
+      "dpr": 1.5,
+      "theme": "dark",
+      "reducedMotion": false
+    },
+    {
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-inline-light-wide.png",
+      "width": 1320,
+      "height": 820,
+      "dpr": 1.5,
+      "theme": "light",
+      "reducedMotion": false
+    },
+    {
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-fullscreen-inline-light-wide.png",
+      "width": 1320,
+      "height": 820,
+      "dpr": 1.5,
+      "theme": "light",
+      "reducedMotion": false
+    },
+    {
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-panel-light-wide.png",
+      "width": 1320,
+      "height": 820,
+      "dpr": 1.5,
+      "theme": "light",
+      "reducedMotion": false
+    },
+    {
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-fullscreen-panel-light-wide.png",
+      "width": 1320,
+      "height": 820,
+      "dpr": 1.5,
+      "theme": "light",
+      "reducedMotion": false
+    },
+    {
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-inline-light-narrow.png",
+      "width": 701,
+      "height": 602,
+      "dpr": 1.5,
+      "theme": "light",
+      "reducedMotion": false
+    },
+    {
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-focus-light-narrow.png",
+      "width": 701,
+      "height": 602,
+      "dpr": 1.5,
+      "theme": "light",
+      "reducedMotion": false
+    },
+    {
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-fullscreen-inline-light-narrow.png",
+      "width": 701,
+      "height": 602,
+      "dpr": 1.5,
+      "theme": "light",
+      "reducedMotion": false
+    },
+    {
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-panel-light-narrow.png",
+      "width": 701,
+      "height": 602,
+      "dpr": 1.5,
+      "theme": "light",
+      "reducedMotion": false
+    },
+    {
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-fullscreen-panel-light-narrow.png",
+      "width": 701,
+      "height": 602,
+      "dpr": 1.5,
+      "theme": "light",
+      "reducedMotion": false
+    },
+    {
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-reduced-motion.png",
+      "width": 701,
+      "height": 602,
+      "dpr": 1.5,
+      "theme": "light",
+      "reducedMotion": true
+    }
+  ],
+  "errors": [],
+  "runtime": {
+    "allowRunningInsecureContent": false,
+    "contextIsolation": true,
+    "disableDialogs": false,
+    "disablePopups": false,
+    "enableBlinkFeatures": "",
+    "experimentalFeatures": false,
+    "javascript": true,
+    "nodeIntegration": false,
+    "nodeIntegrationInSubFrames": false,
+    "nodeIntegrationInWorker": false,
+    "safeDialogs": false,
+    "safeDialogsMessage": "",
+    "sandbox": true,
+    "webSecurity": true,
+    "webviewTag": false
+  },
+  "ok": true,
+  "exit": 0,
+  "endedAt": "2026-12-22T19:21:05.264Z"
+}

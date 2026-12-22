@@ -1,0 +1,26 @@
+﻿[
+    {
+        "path":  "server/html-widget-store.js",
+        "sha256":  "F33794F8C9E4A4D32A34C49A623CCA2FC384D594D186EC136CF79D4D3E5FB0C1"
+    },
+    {
+        "path":  "server/html-widget-service.js",
+        "sha256":  "5D5509B8E601E72FB04261DFF41BC9F15D196CBD47EAAA7F060E343C339D53F8"
+    },
+    {
+        "path":  "server/html-widget-http.js",
+        "sha256":  "C7EE83E23C96C6CA0C9D8D7F242A5A243F5E8836AF587640DA160C8348FB112A"
+    },
+    {
+        "path":  "server/html-render-bridge.js",
+        "sha256":  "DC6C48DDBAE520B0CF69546F6962DB34487DC7A19E60B5F07818B2C651E04047"
+    },
+    {
+        "path":  "tests/html-widget-store.cjs",
+        "sha256":  "EB9FD1ABBDE554598B7150B8CC307B1C34FEAE3C9ED5A1BCA798BFAB78292413"
+    },
+    {
+        "path":  "tests/html-widget-service.cjs",
+        "sha256":  "89688E3D7EFFB7B5078DB2FFDC2EA6D323ADC3DE526F23DC53115907119B6050"
+    }
+]
