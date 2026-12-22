@@ -1,0 +1,75 @@
+{
+  "date": "2026-12-22T16:16:44.956Z",
+  "piVersion": "1.11.0",
+  "model": "deepseek-v4.1-flash",
+  "checks": [
+    {
+      "stage": "discover",
+      "withHeaders": true,
+      "ok": true,
+      "status": 200,
+      "code": null,
+      "models": 1,
+      "containsTarget": true
+    },
+    {
+      "stage": "model-test",
+      "withHeaders": true,
+      "ok": true,
+      "status": 200,
+      "code": null,
+      "inferenceVerified": true
+    },
+    {
+      "stage": "isolated-config",
+      "ok": true,
+      "secretNotOnDisk": true
+    },
+    {
+      "stage": "rpc-ready",
+      "ok": true,
+      "messageCount": 0,
+      "hasSessionFile": true
+    },
+    {
+      "stage": "empty-export",
+      "ok": true,
+      "status": 409
+    },
+    {
+      "stage": "real-chat",
+      "ok": true,
+      "stopReason": "stop",
+      "nonemptyText": true,
+      "matchesExpected": true,
+      "inputTokens": 115,
+      "outputTokens": 2,
+      "messageCount": 3,
+      "sessionFileInsideFixture": true,
+      "stderrBytes": 0,
+      "events": 31
+    },
+    {
+      "stage": "nonempty-export",
+      "ok": true,
+      "status": 200,
+      "bytes": 289946
+    }
+  ],
+  "scope": "Authorized real provider, production restricted transport/config store and installed Pi public RPC; isolated TEMP; Classic export handler uses a thin RPC correlator. Not packaged Electron or full Registry/native credential persistence.",
+  "provider": "https://ps.air-outer.com/v1",
+  "api": "openai-completions",
+  "headers": {
+    "User-Agent": "codex_cli_rs/0.1.0",
+    "Originator": "codex_cli_rs"
+  },
+  "sourceFiles": {
+    "server/provider-discovery-consent.js": "5a535f0091b3ed07ec104f240c9d18083e98e221b45933c3e76359ba3aa7bd7b",
+    "server/provider-network.js": "07c744747019f295ecf8811e29a99adaf54dbc4cabad2f3ba846fe018669fcea",
+    "server/provider-config-store.js": "17214715bd81800df4f5be60477eb52d7a8b3ccedf7e61b59134065becb6d3f5",
+    "server/provider-config-records.js": "5b080038db07b48e3c3df03f067bc8dda8dabbade434e4d7004cec9c8a2a6680",
+    "server/session-export.js": "da250725c70fe432e93208959f88dcbf9c8ebf3c37a5554597034dc9abeb3855",
+    "public/provider-management/contract.js": "5405547dbc1a5abb42a036810b56f0d4bcd94a852ad36172df5b8b9e05ac1318"
+  },
+  "driverSha256": "12ca3f3fc303f8b4e4f34e519d028f681a16311fb5b2e7c60f3e66050b98d0f9"
+}

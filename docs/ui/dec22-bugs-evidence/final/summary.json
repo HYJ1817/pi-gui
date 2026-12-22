@@ -1,0 +1,3450 @@
+{
+  "schemaVersion": 1,
+  "started": "2026-12-22T16:18:53.637Z",
+  "kind": "production-native-esm-css-api-doubles",
+  "head": "3f40997afa322f286d5469b56f2485c37f29a1a1",
+  "branch": "fix/dec22-provider-session-bugs",
+  "dirtyStatus": "M docs/README.md\n M docs/composer-ui.md\n M docs/provider-management-frontend-contract.md\n M docs/runtime-recovery.md\n M docs/security.md\n M docs/sessions.md\n M lib/models-api.js\n M public/app.js\n M public/provider-management/advanced.js\n M public/provider-management/contract.js\n M public/provider-management/dialog.js\n M public/provider-management/import-config.js\n M public/provider-management/state.js\n M public/providers.js\n M public/runtime-conversation.js\n M public/runtime-draft.js\n M public/runtime-queue.js\n M public/sessions.js\n M public/ui/inline-command-menu.js\n M server/provider-config-records.js\n M server/provider-discovery-consent.js\n M server/provider-management-discovery.js\n M server/provider-management.js\n M server/provider-network.js\n M server/providers.js\n M server/session-export.js\n M server/session-runtime.js\n M tests/hotfix.cjs\n M tests/models-api.cjs\n M tests/provider-management-contract.cjs\n M tests/provider-network-policy.cjs\n M tests/provider-overhaul-backend.cjs\n M tests/provider-overhaul-ui.cjs\n M tests/runtime-conversation.cjs\n M tests/runtime-draft.cjs\n M tests/session-actions.cjs\n M tests/ui3-inline-commands.cjs\n?? docs/dec22-bugfix-acceptance.md\n?? docs/ui/dec22-bugs-evidence/\n?? tests/dec22-bugs-electron.cjs",
+  "platform": "win32",
+  "versions": {
+    "node": "24.21.0",
+    "acorn": "8.18.0",
+    "ada": "4.0.0",
+    "amaro": "1.1.11",
+    "ares": "1.34.8",
+    "brotli": "1.2.0",
+    "cldr": "48.0",
+    "icu": "78.2",
+    "llhttp": "9.4.3",
+    "merve": "1.2.2",
+    "modules": "149",
+    "napi": "10",
+    "nbytes": "0.1.4",
+    "ncrypto": "0.0.1",
+    "nghttp2": "1.70.0",
+    "nghttp3": "",
+    "ngtcp2": "",
+    "openssl": "0.0.0",
+    "simdjson": "4.6.7",
+    "simdutf": "7.7.0",
+    "sqlite": "3.53.4",
+    "tz": "2025c",
+    "undici": "7.29.1",
+    "unicode": "17.0",
+    "uv": "1.52.1",
+    "uvwasi": "0.0.23",
+    "v8": "15.2.124.28-electron.0",
+    "zlib": "1.3.2.1-motley",
+    "zstd": "1.6.0",
+    "electron": "44.4.3",
+    "chrome": "152.0.7977.130"
+  },
+  "world": "C:\\Users\\21022\\AppData\\Local\\Temp\\dec22-bugs-ui-hv2VIb",
+  "checks": [
+    {
+      "name": "normal sandbox preferences",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark-chinese-mention: no horizontal overflow",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: 请看： @ mention Enter preserves punctuation and inserts plain path",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: mention acceptance never sends",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: 请看（ @ mention Tab preserves punctuation and inserts plain path",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: mention acceptance never sends",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: 请看， @ mention Enter preserves punctuation and inserts plain path",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: mention acceptance never sends",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: 请看、 @ mention Tab preserves punctuation and inserts plain path",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: mention acceptance never sends",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: unsent Classic hides export",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark-classic-unsent-more: no horizontal overflow",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark-classic-unsent-more: #modalCard overlay fits viewport",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: ownerless Runtime hides export",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark-runtime-unsent-more: no horizontal overflow",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark-runtime-unsent-more: #modalCard overlay fits viewport",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: live owner can request export eligibility",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: zero-message Runtime never calls session-export",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark-runtime-zero-message: no horizontal overflow",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: sent Runtime export carries captured owner",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark-recovery-menu: no horizontal overflow",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark-recovery-menu: #actionMenu overlay fits viewport",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: confirmation shows saved text safely",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: confirmation describes logical discard",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark-recovery-confirm: no horizontal overflow",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark-recovery-confirm: #confirmCard overlay fits viewport",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: cancel preserves recovery card",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: completed confirmation is visually hidden",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: logical discard preserves shared unsettled bytes and writes a separate marker",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: discard preserves composer draft",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark-recovery-discarded: no horizontal overflow",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: discarded entry disappears",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: discard sends no prompts",
+      "passed": true
+    },
+    {
+      "name": "sessions-dark: no uncaught app errors",
+      "passed": true,
+      "detail": []
+    },
+    {
+      "name": "sessions-dark: trusted app interactions observed",
+      "passed": true,
+      "detail": {
+        "pointer": 23,
+        "keyboard": 14,
+        "input": 6
+      }
+    },
+    {
+      "name": "sessions-light-chinese-mention: no horizontal overflow",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: 请看： @ mention Enter preserves punctuation and inserts plain path",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: mention acceptance never sends",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: 请看（ @ mention Tab preserves punctuation and inserts plain path",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: mention acceptance never sends",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: 请看， @ mention Enter preserves punctuation and inserts plain path",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: mention acceptance never sends",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: 请看、 @ mention Tab preserves punctuation and inserts plain path",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: mention acceptance never sends",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: unsent Classic hides export",
+      "passed": true
+    },
+    {
+      "name": "sessions-light-classic-unsent-more: no horizontal overflow",
+      "passed": true
+    },
+    {
+      "name": "sessions-light-classic-unsent-more: #modalCard overlay fits viewport",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: ownerless Runtime hides export",
+      "passed": true
+    },
+    {
+      "name": "sessions-light-runtime-unsent-more: no horizontal overflow",
+      "passed": true
+    },
+    {
+      "name": "sessions-light-runtime-unsent-more: #modalCard overlay fits viewport",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: live owner can request export eligibility",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: zero-message Runtime never calls session-export",
+      "passed": true
+    },
+    {
+      "name": "sessions-light-runtime-zero-message: no horizontal overflow",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: sent Runtime export carries captured owner",
+      "passed": true
+    },
+    {
+      "name": "sessions-light-recovery-menu: no horizontal overflow",
+      "passed": true
+    },
+    {
+      "name": "sessions-light-recovery-menu: #actionMenu overlay fits viewport",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: confirmation shows saved text safely",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: confirmation describes logical discard",
+      "passed": true
+    },
+    {
+      "name": "sessions-light-recovery-confirm: no horizontal overflow",
+      "passed": true
+    },
+    {
+      "name": "sessions-light-recovery-confirm: #confirmCard overlay fits viewport",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: cancel preserves recovery card",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: completed confirmation is visually hidden",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: logical discard preserves shared unsettled bytes and writes a separate marker",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: discard preserves composer draft",
+      "passed": true
+    },
+    {
+      "name": "sessions-light-recovery-discarded: no horizontal overflow",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: discarded entry disappears",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: discard sends no prompts",
+      "passed": true
+    },
+    {
+      "name": "sessions-light: no uncaught app errors",
+      "passed": true,
+      "detail": []
+    },
+    {
+      "name": "sessions-light: trusted app interactions observed",
+      "passed": true,
+      "detail": {
+        "pointer": 23,
+        "keyboard": 14,
+        "input": 6
+      }
+    },
+    {
+      "name": "no external network attempted",
+      "passed": true
+    }
+  ],
+  "captures": [
+    {
+      "id": "sessions-dark-chinese-mention",
+      "file": "sessions-dark-chinese-mention.png",
+      "sha256": "bb938493ac1daa8fb52103830be5fe2fc10a94f820c535e15c34d505c35922d1",
+      "method": "offscreen-paint-after-animation-frames",
+      "geometry": {
+        "viewport": {
+          "width": 1320,
+          "height": 821,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "fontScale": "1",
+        "card": null,
+        "cardOverflow": false,
+        "pageOverflow": false,
+        "save": null,
+        "fields": [],
+        "active": "",
+        "focusVisible": true,
+        "errors": [],
+        "stylesheets": [
+          "/tokens.css",
+          "/ui/surface-materials.css",
+          "/ui/primitives.css",
+          "/styles.css",
+          "/message-edit.css",
+          "/mcp.css",
+          "/skills/skills.css",
+          "/extensions/extensions.css",
+          "/thinking-dots.css",
+          "/thinking-float.css",
+          "/agent-execution.css",
+          "/app-shell.css",
+          "/sidebar-layout.css",
+          "/runtime-conversation.css",
+          "/browser-live-preview.css",
+          "/ui3-composer.css",
+          "/attachments.css",
+          "/ui3-model.css",
+          "/ui3-inline-commands.css",
+          "/process.css",
+          "/vendor/xterm/xterm.css",
+          "/ui4-pane.css",
+          "/specs.css",
+          "/ui4-approval.css",
+          "/ui4-feedback.css",
+          "/ui5-logs.css",
+          "/viz.css",
+          "/collab.css",
+          "/collab-panel.css",
+          "/collab-productivity.css",
+          "/provider-management.css",
+          "/provider-management/oauth-login.css",
+          "/environment-setup.css",
+          "/system-settings.css",
+          "/file-links.css",
+          "/html-artifact.css",
+          "/subagent-tasks.css"
+        ],
+        "overlays": []
+      },
+      "retained": true,
+      "temporaryPath": "C:\\Users\\21022\\AppData\\Local\\Temp\\dec22-bugs-ui-hv2VIb\\evidence\\sessions-dark-chinese-mention.png"
+    },
+    {
+      "id": "sessions-dark-classic-unsent-more",
+      "file": "sessions-dark-classic-unsent-more.png",
+      "sha256": "6702ceeabf53c2ff44c12216a6177e1481b0aafb42824a8c19d9d2e3a3e36ed2",
+      "method": "offscreen-paint-after-animation-frames",
+      "geometry": {
+        "viewport": {
+          "width": 1320,
+          "height": 821,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "fontScale": "1",
+        "card": null,
+        "cardOverflow": false,
+        "pageOverflow": false,
+        "save": null,
+        "fields": [],
+        "active": "modal-item",
+        "focusVisible": false,
+        "errors": [],
+        "stylesheets": [
+          "/tokens.css",
+          "/ui/surface-materials.css",
+          "/ui/primitives.css",
+          "/styles.css",
+          "/message-edit.css",
+          "/mcp.css",
+          "/skills/skills.css",
+          "/extensions/extensions.css",
+          "/thinking-dots.css",
+          "/thinking-float.css",
+          "/agent-execution.css",
+          "/app-shell.css",
+          "/sidebar-layout.css",
+          "/runtime-conversation.css",
+          "/browser-live-preview.css",
+          "/ui3-composer.css",
+          "/attachments.css",
+          "/ui3-model.css",
+          "/ui3-inline-commands.css",
+          "/process.css",
+          "/vendor/xterm/xterm.css",
+          "/ui4-pane.css",
+          "/specs.css",
+          "/ui4-approval.css",
+          "/ui4-feedback.css",
+          "/ui5-logs.css",
+          "/viz.css",
+          "/collab.css",
+          "/collab-panel.css",
+          "/collab-productivity.css",
+          "/provider-management.css",
+          "/provider-management/oauth-login.css",
+          "/environment-setup.css",
+          "/system-settings.css",
+          "/file-links.css",
+          "/html-artifact.css",
+          "/subagent-tasks.css"
+        ],
+        "overlays": [
+          {
+            "selector": "#modalCard",
+            "x": 440,
+            "y": 240,
+            "right": 880,
+            "bottom": 581,
+            "width": 440,
+            "height": 341,
+            "horizontalOverflow": false
+          }
+        ]
+      },
+      "retained": true,
+      "temporaryPath": "C:\\Users\\21022\\AppData\\Local\\Temp\\dec22-bugs-ui-hv2VIb\\evidence\\sessions-dark-classic-unsent-more.png"
+    },
+    {
+      "id": "sessions-dark-runtime-unsent-more",
+      "file": "sessions-dark-runtime-unsent-more.png",
+      "sha256": "e4578c9f934e7009fbf5113698bf549a2f97738e1095bb3b1b2e97080d35624a",
+      "method": "offscreen-paint-after-animation-frames",
+      "geometry": {
+        "viewport": {
+          "width": 1320,
+          "height": 821,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "fontScale": "1",
+        "card": null,
+        "cardOverflow": false,
+        "pageOverflow": false,
+        "save": null,
+        "fields": [],
+        "active": "modal-item",
+        "focusVisible": true,
+        "errors": [],
+        "stylesheets": [
+          "/tokens.css",
+          "/ui/surface-materials.css",
+          "/ui/primitives.css",
+          "/styles.css",
+          "/message-edit.css",
+          "/mcp.css",
+          "/skills/skills.css",
+          "/extensions/extensions.css",
+          "/thinking-dots.css",
+          "/thinking-float.css",
+          "/agent-execution.css",
+          "/app-shell.css",
+          "/sidebar-layout.css",
+          "/runtime-conversation.css",
+          "/browser-live-preview.css",
+          "/ui3-composer.css",
+          "/attachments.css",
+          "/ui3-model.css",
+          "/ui3-inline-commands.css",
+          "/process.css",
+          "/vendor/xterm/xterm.css",
+          "/ui4-pane.css",
+          "/specs.css",
+          "/ui4-approval.css",
+          "/ui4-feedback.css",
+          "/ui5-logs.css",
+          "/viz.css",
+          "/collab.css",
+          "/collab-panel.css",
+          "/collab-productivity.css",
+          "/provider-management.css",
+          "/provider-management/oauth-login.css",
+          "/environment-setup.css",
+          "/system-settings.css",
+          "/file-links.css",
+          "/html-artifact.css",
+          "/subagent-tasks.css"
+        ],
+        "overlays": [
+          {
+            "selector": "#modalCard",
+            "x": 440,
+            "y": 240,
+            "right": 880,
+            "bottom": 581,
+            "width": 440,
+            "height": 341,
+            "horizontalOverflow": false
+          }
+        ]
+      },
+      "retained": false,
+      "temporaryPath": "C:\\Users\\21022\\AppData\\Local\\Temp\\dec22-bugs-ui-hv2VIb\\evidence\\sessions-dark-runtime-unsent-more.png"
+    },
+    {
+      "id": "sessions-dark-runtime-zero-message",
+      "file": "sessions-dark-runtime-zero-message.png",
+      "sha256": "718d80e46f1bda49014ca01eadaa87ee7266db3d5ea6c7979126c9d1ca16b1fa",
+      "method": "offscreen-paint-after-animation-frames",
+      "geometry": {
+        "viewport": {
+          "width": 1320,
+          "height": 821,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "fontScale": "1",
+        "card": null,
+        "cardOverflow": false,
+        "pageOverflow": false,
+        "save": null,
+        "fields": [],
+        "active": "icon-btn",
+        "focusVisible": false,
+        "errors": [],
+        "stylesheets": [
+          "/tokens.css",
+          "/ui/surface-materials.css",
+          "/ui/primitives.css",
+          "/styles.css",
+          "/message-edit.css",
+          "/mcp.css",
+          "/skills/skills.css",
+          "/extensions/extensions.css",
+          "/thinking-dots.css",
+          "/thinking-float.css",
+          "/agent-execution.css",
+          "/app-shell.css",
+          "/sidebar-layout.css",
+          "/runtime-conversation.css",
+          "/browser-live-preview.css",
+          "/ui3-composer.css",
+          "/attachments.css",
+          "/ui3-model.css",
+          "/ui3-inline-commands.css",
+          "/process.css",
+          "/vendor/xterm/xterm.css",
+          "/ui4-pane.css",
+          "/specs.css",
+          "/ui4-approval.css",
+          "/ui4-feedback.css",
+          "/ui5-logs.css",
+          "/viz.css",
+          "/collab.css",
+          "/collab-panel.css",
+          "/collab-productivity.css",
+          "/provider-management.css",
+          "/provider-management/oauth-login.css",
+          "/environment-setup.css",
+          "/system-settings.css",
+          "/file-links.css",
+          "/html-artifact.css",
+          "/subagent-tasks.css"
+        ],
+        "overlays": []
+      },
+      "retained": true,
+      "temporaryPath": "C:\\Users\\21022\\AppData\\Local\\Temp\\dec22-bugs-ui-hv2VIb\\evidence\\sessions-dark-runtime-zero-message.png"
+    },
+    {
+      "id": "sessions-dark-recovery-menu",
+      "file": "sessions-dark-recovery-menu.png",
+      "sha256": "9620d7a77979023696706601efb37a7865f61e425d782cd7b95cccc2d03a5280",
+      "method": "offscreen-paint-after-animation-frames",
+      "geometry": {
+        "viewport": {
+          "width": 1320,
+          "height": 821,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "fontScale": "1",
+        "card": null,
+        "cardOverflow": false,
+        "pageOverflow": false,
+        "save": null,
+        "fields": [],
+        "active": "action-menu-item",
+        "focusVisible": false,
+        "errors": [],
+        "stylesheets": [
+          "/tokens.css",
+          "/ui/surface-materials.css",
+          "/ui/primitives.css",
+          "/styles.css",
+          "/message-edit.css",
+          "/mcp.css",
+          "/skills/skills.css",
+          "/extensions/extensions.css",
+          "/thinking-dots.css",
+          "/thinking-float.css",
+          "/agent-execution.css",
+          "/app-shell.css",
+          "/sidebar-layout.css",
+          "/runtime-conversation.css",
+          "/browser-live-preview.css",
+          "/ui3-composer.css",
+          "/attachments.css",
+          "/ui3-model.css",
+          "/ui3-inline-commands.css",
+          "/process.css",
+          "/vendor/xterm/xterm.css",
+          "/ui4-pane.css",
+          "/specs.css",
+          "/ui4-approval.css",
+          "/ui4-feedback.css",
+          "/ui5-logs.css",
+          "/viz.css",
+          "/collab.css",
+          "/collab-panel.css",
+          "/collab-productivity.css",
+          "/provider-management.css",
+          "/provider-management/oauth-login.css",
+          "/environment-setup.css",
+          "/system-settings.css",
+          "/file-links.css",
+          "/html-artifact.css",
+          "/subagent-tasks.css"
+        ],
+        "overlays": [
+          {
+            "selector": "#actionMenu",
+            "x": 8,
+            "y": 264,
+            "right": 288,
+            "bottom": 642,
+            "width": 280,
+            "height": 378,
+            "horizontalOverflow": false
+          }
+        ]
+      },
+      "retained": true,
+      "temporaryPath": "C:\\Users\\21022\\AppData\\Local\\Temp\\dec22-bugs-ui-hv2VIb\\evidence\\sessions-dark-recovery-menu.png"
+    },
+    {
+      "id": "sessions-dark-recovery-confirm",
+      "file": "sessions-dark-recovery-confirm.png",
+      "sha256": "3f463e3f5a702ed08e88a3740fc2661cde3b7e9da28fdc14fca9ee6aeb7a991c",
+      "method": "offscreen-paint-after-animation-frames",
+      "geometry": {
+        "viewport": {
+          "width": 1320,
+          "height": 821,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "fontScale": "1",
+        "card": null,
+        "cardOverflow": false,
+        "pageOverflow": false,
+        "save": null,
+        "fields": [],
+        "active": "btn",
+        "focusVisible": false,
+        "errors": [],
+        "stylesheets": [
+          "/tokens.css",
+          "/ui/surface-materials.css",
+          "/ui/primitives.css",
+          "/styles.css",
+          "/message-edit.css",
+          "/mcp.css",
+          "/skills/skills.css",
+          "/extensions/extensions.css",
+          "/thinking-dots.css",
+          "/thinking-float.css",
+          "/agent-execution.css",
+          "/app-shell.css",
+          "/sidebar-layout.css",
+          "/runtime-conversation.css",
+          "/browser-live-preview.css",
+          "/ui3-composer.css",
+          "/attachments.css",
+          "/ui3-model.css",
+          "/ui3-inline-commands.css",
+          "/process.css",
+          "/vendor/xterm/xterm.css",
+          "/ui4-pane.css",
+          "/specs.css",
+          "/ui4-approval.css",
+          "/ui4-feedback.css",
+          "/ui5-logs.css",
+          "/viz.css",
+          "/collab.css",
+          "/collab-panel.css",
+          "/collab-productivity.css",
+          "/provider-management.css",
+          "/provider-management/oauth-login.css",
+          "/environment-setup.css",
+          "/system-settings.css",
+          "/file-links.css",
+          "/html-artifact.css",
+          "/subagent-tasks.css"
+        ],
+        "overlays": [
+          {
+            "selector": "#confirmCard",
+            "x": 440,
+            "y": 324.875,
+            "right": 880,
+            "bottom": 496.125,
+            "width": 440,
+            "height": 171.25,
+            "horizontalOverflow": false
+          }
+        ]
+      },
+      "retained": false,
+      "temporaryPath": "C:\\Users\\21022\\AppData\\Local\\Temp\\dec22-bugs-ui-hv2VIb\\evidence\\sessions-dark-recovery-confirm.png"
+    },
+    {
+      "id": "sessions-dark-recovery-discarded",
+      "file": "sessions-dark-recovery-discarded.png",
+      "sha256": "187c794296a4287765756d1c4a2dbf246822dab0f44eab262149bdc7a82a4823",
+      "method": "offscreen-paint-after-animation-frames",
+      "geometry": {
+        "viewport": {
+          "width": 1320,
+          "height": 821,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "fontScale": "1",
+        "card": null,
+        "cardOverflow": false,
+        "pageOverflow": false,
+        "save": null,
+        "fields": [],
+        "active": "pj-sess-menu-trigger row-action-trigger",
+        "focusVisible": false,
+        "errors": [],
+        "stylesheets": [
+          "/tokens.css",
+          "/ui/surface-materials.css",
+          "/ui/primitives.css",
+          "/styles.css",
+          "/message-edit.css",
+          "/mcp.css",
+          "/skills/skills.css",
+          "/extensions/extensions.css",
+          "/thinking-dots.css",
+          "/thinking-float.css",
+          "/agent-execution.css",
+          "/app-shell.css",
+          "/sidebar-layout.css",
+          "/runtime-conversation.css",
+          "/browser-live-preview.css",
+          "/ui3-composer.css",
+          "/attachments.css",
+          "/ui3-model.css",
+          "/ui3-inline-commands.css",
+          "/process.css",
+          "/vendor/xterm/xterm.css",
+          "/ui4-pane.css",
+          "/specs.css",
+          "/ui4-approval.css",
+          "/ui4-feedback.css",
+          "/ui5-logs.css",
+          "/viz.css",
+          "/collab.css",
+          "/collab-panel.css",
+          "/collab-productivity.css",
+          "/provider-management.css",
+          "/provider-management/oauth-login.css",
+          "/environment-setup.css",
+          "/system-settings.css",
+          "/file-links.css",
+          "/html-artifact.css",
+          "/subagent-tasks.css"
+        ],
+        "overlays": []
+      },
+      "retained": false,
+      "temporaryPath": "C:\\Users\\21022\\AppData\\Local\\Temp\\dec22-bugs-ui-hv2VIb\\evidence\\sessions-dark-recovery-discarded.png"
+    },
+    {
+      "id": "sessions-light-chinese-mention",
+      "file": "sessions-light-chinese-mention.png",
+      "sha256": "7736813917af8b253302814e4ffa6a78f1768b58cf919c2ba84ee35d06619336",
+      "method": "offscreen-paint-after-animation-frames",
+      "geometry": {
+        "viewport": {
+          "width": 700,
+          "height": 601,
+          "dpr": 1
+        },
+        "theme": "light",
+        "fontScale": "1",
+        "card": null,
+        "cardOverflow": false,
+        "pageOverflow": false,
+        "save": null,
+        "fields": [],
+        "active": "",
+        "focusVisible": true,
+        "errors": [],
+        "stylesheets": [
+          "/tokens.css",
+          "/ui/surface-materials.css",
+          "/ui/primitives.css",
+          "/styles.css",
+          "/message-edit.css",
+          "/mcp.css",
+          "/skills/skills.css",
+          "/extensions/extensions.css",
+          "/thinking-dots.css",
+          "/thinking-float.css",
+          "/agent-execution.css",
+          "/app-shell.css",
+          "/sidebar-layout.css",
+          "/runtime-conversation.css",
+          "/browser-live-preview.css",
+          "/ui3-composer.css",
+          "/attachments.css",
+          "/ui3-model.css",
+          "/ui3-inline-commands.css",
+          "/process.css",
+          "/vendor/xterm/xterm.css",
+          "/ui4-pane.css",
+          "/specs.css",
+          "/ui4-approval.css",
+          "/ui4-feedback.css",
+          "/ui5-logs.css",
+          "/viz.css",
+          "/collab.css",
+          "/collab-panel.css",
+          "/collab-productivity.css",
+          "/provider-management.css",
+          "/provider-management/oauth-login.css",
+          "/environment-setup.css",
+          "/system-settings.css",
+          "/file-links.css",
+          "/html-artifact.css",
+          "/subagent-tasks.css"
+        ],
+        "overlays": []
+      },
+      "retained": false,
+      "temporaryPath": "C:\\Users\\21022\\AppData\\Local\\Temp\\dec22-bugs-ui-hv2VIb\\evidence\\sessions-light-chinese-mention.png"
+    },
+    {
+      "id": "sessions-light-classic-unsent-more",
+      "file": "sessions-light-classic-unsent-more.png",
+      "sha256": "56a85178476e2a53e8d1dc729ee46812e746933509fa29e7adfcbf037687c5e4",
+      "method": "offscreen-paint-after-animation-frames",
+      "geometry": {
+        "viewport": {
+          "width": 700,
+          "height": 601,
+          "dpr": 1
+        },
+        "theme": "light",
+        "fontScale": "1",
+        "card": null,
+        "cardOverflow": false,
+        "pageOverflow": false,
+        "save": null,
+        "fields": [],
+        "active": "modal-item",
+        "focusVisible": false,
+        "errors": [],
+        "stylesheets": [
+          "/tokens.css",
+          "/ui/surface-materials.css",
+          "/ui/primitives.css",
+          "/styles.css",
+          "/message-edit.css",
+          "/mcp.css",
+          "/skills/skills.css",
+          "/extensions/extensions.css",
+          "/thinking-dots.css",
+          "/thinking-float.css",
+          "/agent-execution.css",
+          "/app-shell.css",
+          "/sidebar-layout.css",
+          "/runtime-conversation.css",
+          "/browser-live-preview.css",
+          "/ui3-composer.css",
+          "/attachments.css",
+          "/ui3-model.css",
+          "/ui3-inline-commands.css",
+          "/process.css",
+          "/vendor/xterm/xterm.css",
+          "/ui4-pane.css",
+          "/specs.css",
+          "/ui4-approval.css",
+          "/ui4-feedback.css",
+          "/ui5-logs.css",
+          "/viz.css",
+          "/collab.css",
+          "/collab-panel.css",
+          "/collab-productivity.css",
+          "/provider-management.css",
+          "/provider-management/oauth-login.css",
+          "/environment-setup.css",
+          "/system-settings.css",
+          "/file-links.css",
+          "/html-artifact.css",
+          "/subagent-tasks.css"
+        ],
+        "overlays": [
+          {
+            "selector": "#modalCard",
+            "x": 130,
+            "y": 130,
+            "right": 570,
+            "bottom": 471,
+            "width": 440,
+            "height": 341,
+            "horizontalOverflow": false
+          }
+        ]
+      },
+      "retained": false,
+      "temporaryPath": "C:\\Users\\21022\\AppData\\Local\\Temp\\dec22-bugs-ui-hv2VIb\\evidence\\sessions-light-classic-unsent-more.png"
+    },
+    {
+      "id": "sessions-light-runtime-unsent-more",
+      "file": "sessions-light-runtime-unsent-more.png",
+      "sha256": "3f33508334291ee094b01650c80a2848b81758b14a56727168cadc487e6a6408",
+      "method": "offscreen-paint-after-animation-frames",
+      "geometry": {
+        "viewport": {
+          "width": 700,
+          "height": 601,
+          "dpr": 1
+        },
+        "theme": "light",
+        "fontScale": "1",
+        "card": null,
+        "cardOverflow": false,
+        "pageOverflow": false,
+        "save": null,
+        "fields": [],
+        "active": "modal-item",
+        "focusVisible": true,
+        "errors": [],
+        "stylesheets": [
+          "/tokens.css",
+          "/ui/surface-materials.css",
+          "/ui/primitives.css",
+          "/styles.css",
+          "/message-edit.css",
+          "/mcp.css",
+          "/skills/skills.css",
+          "/extensions/extensions.css",
+          "/thinking-dots.css",
+          "/thinking-float.css",
+          "/agent-execution.css",
+          "/app-shell.css",
+          "/sidebar-layout.css",
+          "/runtime-conversation.css",
+          "/browser-live-preview.css",
+          "/ui3-composer.css",
+          "/attachments.css",
+          "/ui3-model.css",
+          "/ui3-inline-commands.css",
+          "/process.css",
+          "/vendor/xterm/xterm.css",
+          "/ui4-pane.css",
+          "/specs.css",
+          "/ui4-approval.css",
+          "/ui4-feedback.css",
+          "/ui5-logs.css",
+          "/viz.css",
+          "/collab.css",
+          "/collab-panel.css",
+          "/collab-productivity.css",
+          "/provider-management.css",
+          "/provider-management/oauth-login.css",
+          "/environment-setup.css",
+          "/system-settings.css",
+          "/file-links.css",
+          "/html-artifact.css",
+          "/subagent-tasks.css"
+        ],
+        "overlays": [
+          {
+            "selector": "#modalCard",
+            "x": 130,
+            "y": 130,
+            "right": 570,
+            "bottom": 471,
+            "width": 440,
+            "height": 341,
+            "horizontalOverflow": false
+          }
+        ]
+      },
+      "retained": true,
+      "temporaryPath": "C:\\Users\\21022\\AppData\\Local\\Temp\\dec22-bugs-ui-hv2VIb\\evidence\\sessions-light-runtime-unsent-more.png"
+    },
+    {
+      "id": "sessions-light-runtime-zero-message",
+      "file": "sessions-light-runtime-zero-message.png",
+      "sha256": "447676d750544b37c29bbcf4476f428f28facb39bb1b8a58a5951cea123a67e1",
+      "method": "offscreen-paint-after-animation-frames",
+      "geometry": {
+        "viewport": {
+          "width": 700,
+          "height": 601,
+          "dpr": 1
+        },
+        "theme": "light",
+        "fontScale": "1",
+        "card": null,
+        "cardOverflow": false,
+        "pageOverflow": false,
+        "save": null,
+        "fields": [],
+        "active": "icon-btn",
+        "focusVisible": false,
+        "errors": [],
+        "stylesheets": [
+          "/tokens.css",
+          "/ui/surface-materials.css",
+          "/ui/primitives.css",
+          "/styles.css",
+          "/message-edit.css",
+          "/mcp.css",
+          "/skills/skills.css",
+          "/extensions/extensions.css",
+          "/thinking-dots.css",
+          "/thinking-float.css",
+          "/agent-execution.css",
+          "/app-shell.css",
+          "/sidebar-layout.css",
+          "/runtime-conversation.css",
+          "/browser-live-preview.css",
+          "/ui3-composer.css",
+          "/attachments.css",
+          "/ui3-model.css",
+          "/ui3-inline-commands.css",
+          "/process.css",
+          "/vendor/xterm/xterm.css",
+          "/ui4-pane.css",
+          "/specs.css",
+          "/ui4-approval.css",
+          "/ui4-feedback.css",
+          "/ui5-logs.css",
+          "/viz.css",
+          "/collab.css",
+          "/collab-panel.css",
+          "/collab-productivity.css",
+          "/provider-management.css",
+          "/provider-management/oauth-login.css",
+          "/environment-setup.css",
+          "/system-settings.css",
+          "/file-links.css",
+          "/html-artifact.css",
+          "/subagent-tasks.css"
+        ],
+        "overlays": []
+      },
+      "retained": false,
+      "temporaryPath": "C:\\Users\\21022\\AppData\\Local\\Temp\\dec22-bugs-ui-hv2VIb\\evidence\\sessions-light-runtime-zero-message.png"
+    },
+    {
+      "id": "sessions-light-recovery-menu",
+      "file": "sessions-light-recovery-menu.png",
+      "sha256": "90583a2626844d23d9c9e2b2ba9d510940615d6805326c0128e42cea02687d3b",
+      "method": "offscreen-paint-after-animation-frames",
+      "geometry": {
+        "viewport": {
+          "width": 700,
+          "height": 601,
+          "dpr": 1
+        },
+        "theme": "light",
+        "fontScale": "1",
+        "card": null,
+        "cardOverflow": false,
+        "pageOverflow": false,
+        "save": null,
+        "fields": [],
+        "active": "action-menu-item",
+        "focusVisible": false,
+        "errors": [],
+        "stylesheets": [
+          "/tokens.css",
+          "/ui/surface-materials.css",
+          "/ui/primitives.css",
+          "/styles.css",
+          "/message-edit.css",
+          "/mcp.css",
+          "/skills/skills.css",
+          "/extensions/extensions.css",
+          "/thinking-dots.css",
+          "/thinking-float.css",
+          "/agent-execution.css",
+          "/app-shell.css",
+          "/sidebar-layout.css",
+          "/runtime-conversation.css",
+          "/browser-live-preview.css",
+          "/ui3-composer.css",
+          "/attachments.css",
+          "/ui3-model.css",
+          "/ui3-inline-commands.css",
+          "/process.css",
+          "/vendor/xterm/xterm.css",
+          "/ui4-pane.css",
+          "/specs.css",
+          "/ui4-approval.css",
+          "/ui4-feedback.css",
+          "/ui5-logs.css",
+          "/viz.css",
+          "/collab.css",
+          "/collab-panel.css",
+          "/collab-productivity.css",
+          "/provider-management.css",
+          "/provider-management/oauth-login.css",
+          "/environment-setup.css",
+          "/system-settings.css",
+          "/file-links.css",
+          "/html-artifact.css",
+          "/subagent-tasks.css"
+        ],
+        "overlays": [
+          {
+            "selector": "#actionMenu",
+            "x": 8,
+            "y": 215,
+            "right": 288,
+            "bottom": 593,
+            "width": 280,
+            "height": 378,
+            "horizontalOverflow": false
+          }
+        ]
+      },
+      "retained": false,
+      "temporaryPath": "C:\\Users\\21022\\AppData\\Local\\Temp\\dec22-bugs-ui-hv2VIb\\evidence\\sessions-light-recovery-menu.png"
+    },
+    {
+      "id": "sessions-light-recovery-confirm",
+      "file": "sessions-light-recovery-confirm.png",
+      "sha256": "0b93be583e89ba1a3e4c823ca6344dadf25e3d5a47996251120ba55511ed1731",
+      "method": "offscreen-paint-after-animation-frames",
+      "geometry": {
+        "viewport": {
+          "width": 700,
+          "height": 601,
+          "dpr": 1
+        },
+        "theme": "light",
+        "fontScale": "1",
+        "card": null,
+        "cardOverflow": false,
+        "pageOverflow": false,
+        "save": null,
+        "fields": [],
+        "active": "btn",
+        "focusVisible": false,
+        "errors": [],
+        "stylesheets": [
+          "/tokens.css",
+          "/ui/surface-materials.css",
+          "/ui/primitives.css",
+          "/styles.css",
+          "/message-edit.css",
+          "/mcp.css",
+          "/skills/skills.css",
+          "/extensions/extensions.css",
+          "/thinking-dots.css",
+          "/thinking-float.css",
+          "/agent-execution.css",
+          "/app-shell.css",
+          "/sidebar-layout.css",
+          "/runtime-conversation.css",
+          "/browser-live-preview.css",
+          "/ui3-composer.css",
+          "/attachments.css",
+          "/ui3-model.css",
+          "/ui3-inline-commands.css",
+          "/process.css",
+          "/vendor/xterm/xterm.css",
+          "/ui4-pane.css",
+          "/specs.css",
+          "/ui4-approval.css",
+          "/ui4-feedback.css",
+          "/ui5-logs.css",
+          "/viz.css",
+          "/collab.css",
+          "/collab-panel.css",
+          "/collab-productivity.css",
+          "/provider-management.css",
+          "/provider-management/oauth-login.css",
+          "/environment-setup.css",
+          "/system-settings.css",
+          "/file-links.css",
+          "/html-artifact.css",
+          "/subagent-tasks.css"
+        ],
+        "overlays": [
+          {
+            "selector": "#confirmCard",
+            "x": 130,
+            "y": 214.875,
+            "right": 570,
+            "bottom": 386.125,
+            "width": 440,
+            "height": 171.25,
+            "horizontalOverflow": false
+          }
+        ]
+      },
+      "retained": true,
+      "temporaryPath": "C:\\Users\\21022\\AppData\\Local\\Temp\\dec22-bugs-ui-hv2VIb\\evidence\\sessions-light-recovery-confirm.png"
+    },
+    {
+      "id": "sessions-light-recovery-discarded",
+      "file": "sessions-light-recovery-discarded.png",
+      "sha256": "b32cbc9bf13750cb37ae6b06d2689acfb1b0b7913eba12de183d16ce44294c89",
+      "method": "offscreen-paint-after-animation-frames",
+      "geometry": {
+        "viewport": {
+          "width": 700,
+          "height": 601,
+          "dpr": 1
+        },
+        "theme": "light",
+        "fontScale": "1",
+        "card": null,
+        "cardOverflow": false,
+        "pageOverflow": false,
+        "save": null,
+        "fields": [],
+        "active": "pj-sess-menu-trigger row-action-trigger",
+        "focusVisible": false,
+        "errors": [],
+        "stylesheets": [
+          "/tokens.css",
+          "/ui/surface-materials.css",
+          "/ui/primitives.css",
+          "/styles.css",
+          "/message-edit.css",
+          "/mcp.css",
+          "/skills/skills.css",
+          "/extensions/extensions.css",
+          "/thinking-dots.css",
+          "/thinking-float.css",
+          "/agent-execution.css",
+          "/app-shell.css",
+          "/sidebar-layout.css",
+          "/runtime-conversation.css",
+          "/browser-live-preview.css",
+          "/ui3-composer.css",
+          "/attachments.css",
+          "/ui3-model.css",
+          "/ui3-inline-commands.css",
+          "/process.css",
+          "/vendor/xterm/xterm.css",
+          "/ui4-pane.css",
+          "/specs.css",
+          "/ui4-approval.css",
+          "/ui4-feedback.css",
+          "/ui5-logs.css",
+          "/viz.css",
+          "/collab.css",
+          "/collab-panel.css",
+          "/collab-productivity.css",
+          "/provider-management.css",
+          "/provider-management/oauth-login.css",
+          "/environment-setup.css",
+          "/system-settings.css",
+          "/file-links.css",
+          "/html-artifact.css",
+          "/subagent-tasks.css"
+        ],
+        "overlays": []
+      },
+      "retained": true,
+      "temporaryPath": "C:\\Users\\21022\\AppData\\Local\\Temp\\dec22-bugs-ui-hv2VIb\\evidence\\sessions-light-recovery-discarded.png"
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "sessions-dark",
+      "passed": true,
+      "checks": 34
+    },
+    {
+      "id": "sessions-light",
+      "passed": true,
+      "checks": 34
+    }
+  ],
+  "failures": [],
+  "doubles": [
+    "provider snapshot/cache/draft/commit APIs",
+    "fixture host replaces app.js bootstrap",
+    "production app.js linked with existing test bundler; fetch/EventSource offline doubles; downloads intercepted"
+  ],
+  "real": [
+    "Electron BrowserWindow",
+    "normal Chromium sandbox",
+    "production ESM/CSS",
+    "trusted keyboard/pointer input"
+  ],
+  "unverified": [
+    "real Pi/auth/user data",
+    "real supplier requests and transmitted headers",
+    "backend persistence",
+    "packaged executable/installer",
+    "native credential bridge/storage",
+    "full npm test/CI",
+    "OS DPI beyond recorded DPR"
+  ],
+  "fixture": {
+    "language": "Chinese UI and long English synthetic values",
+    "secrets": "none"
+  },
+  "productionDiffSha256": "1ca3b5192b9a54d35ce698bfdf34b219435ce6a8f839fa8f04a87c0619139198",
+  "command": "node tests/dec22-bugs-electron.cjs --sessions --retain-success",
+  "steps": [
+    "pointer opens provider advanced settings",
+    "trusted Tab checks focus-visible",
+    "type invalid headers and attempt save",
+    "correct via Ctrl+A/input",
+    "save and reopen via snapshot double",
+    "Classic Chinese punctuation @ candidates accepted with Enter/Tab",
+    "pointer opens More for unsent/live Runtime cases",
+    "pointer opens sidebar discard confirmation; Escape cancels; explicit danger button confirms"
+  ],
+  "sandbox": {
+    "sandbox": true,
+    "contextIsolation": true,
+    "nodeIntegration": false,
+    "noSandboxSwitch": false
+  },
+  "trustedInput": {
+    "pointer": 0,
+    "keyboard": 0,
+    "input": 0
+  },
+  "appBundle": {
+    "sha256": "2c51c31f5549b2e12fe3d74e739ce1329cce37d75a456fde9bb50ae96a816e19",
+    "modules": 293,
+    "transformer": "tests/esm-bundle.cjs"
+  },
+  "blockedNetwork": [],
+  "sources": [
+    {
+      "file": "public/index.html",
+      "sha256": "2e4cb08ff4305da3db3de19017f848651ececba7c94e3eb8a2230d6ccf78746d",
+      "bytes": 29716,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/theme-init.js",
+      "sha256": "381b923cffaec50547ab47558ec24d18871f41422be138d6aafabf37c5d8e537",
+      "bytes": 6892,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/tokens.css",
+      "sha256": "73780e20d75d2a4a484a0510019469559fe68412cc3c13179d6cebc6ca303856",
+      "bytes": 35033,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/surface-materials.css",
+      "sha256": "2f714a472728f35fabd82875fc0b6117a4d83ac4334efd83cd78cd464855211d",
+      "bytes": 3492,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/primitives.css",
+      "sha256": "c628f6b58ae6bc1d7649104279322146e5388595c81deca373b549f6acdf833d",
+      "bytes": 27691,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/styles.css",
+      "sha256": "e4713d125694b1af7e4feabf3f37c9e8c5f89a2d3152fda3f6698b81acc70ce6",
+      "bytes": 205960,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/message-edit.css",
+      "sha256": "a0109d7a573614dc7f527741d5c92f5a2421e8f73ee28219e37009e4a9ab1f71",
+      "bytes": 3961,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/mcp.css",
+      "sha256": "1084cf33189b7dae7d97946eb048acc0b3de0dd4bf527d005a066bee6f75fc29",
+      "bytes": 35381,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/extensions/extensions.css",
+      "sha256": "a12e96e515bbff31d576b1e23e37195fd7f8a0d2a6606cd8f1ac7e6d0a11fa60",
+      "bytes": 16846,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/thinking-dots.css",
+      "sha256": "29c72645a4a9f6cfc81f77dbd0f83682c017ba800b9cb0927c6279c8a15f722c",
+      "bytes": 23072,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/thinking-float.css",
+      "sha256": "4b0dc955102e84f9b5272f9b4427fd70d32bbae7d6783f79f829e4205abf8af8",
+      "bytes": 1215,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/skills/skills.css",
+      "sha256": "75ba3bb7c8f9c1ad2ea94969a87aa5ae6c98aa014e6877762d90a6741ea0ac2b",
+      "bytes": 31554,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/agent-execution.css",
+      "sha256": "26107a3576307dedddbd58f914bc89a297419846ef5d27b9eb6cf628fc228857",
+      "bytes": 30038,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/app-shell.css",
+      "sha256": "76a835509a90c7d1b5cc6b9360f918661a5c63aa32c57e196e42062e68969474",
+      "bytes": 21194,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/sidebar-layout.css",
+      "sha256": "4ec98f9475d349deea6f317c462b6c1c8fb21888d77fad59a01b4ec6d6a6b86d",
+      "bytes": 2202,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/browser-live-preview.css",
+      "sha256": "cf4ed4f4f513e3410ee43f0e485ab1b29685ed8b204c08051bbb0f457a4c6d08",
+      "bytes": 2451,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/runtime-conversation.css",
+      "sha256": "fe0e7a5e858f1c9e6713f05ee2966bccf523e18925b786c567f49c9367543907",
+      "bytes": 14109,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui3-composer.css",
+      "sha256": "3996a5236eba2f99004626dc372a004d2d2c976f980101e33a013d541d470f10",
+      "bytes": 4563,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/attachments.css",
+      "sha256": "d06d7342a26907b9ffb7568001e986051a1852580c51116a69de88873814da1e",
+      "bytes": 6887,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui3-inline-commands.css",
+      "sha256": "75b977cef7d6373e4ea5071be3a8c563a57fbd480b1fb367c6bcfb351038458c",
+      "bytes": 3680,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/process.css",
+      "sha256": "f5c78ea0fbcf0fc11ee7f606ccfb133f928e17ee56839467aa3500082025e517",
+      "bytes": 1421,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui3-model.css",
+      "sha256": "59dc67e1d669e2ce506927e36ab6ada18bbbab6ea308ade8c66c7f0353ae5ad4",
+      "bytes": 18782,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/vendor/xterm/xterm.css",
+      "sha256": "854a7c0fb70e8b1a083c16797ab827299fb18744f5ad34f227b48337e33293c6",
+      "bytes": 7112,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui4-pane.css",
+      "sha256": "2ab3174a5bd5610215659226de4933e69ea5f88db18f1918c95e384ab8de2fce",
+      "bytes": 44887,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/specs.css",
+      "sha256": "646a1460995f3040dd41fb8cc967332e346d0c5cdcab102a7ab04cdb719ac04d",
+      "bytes": 6243,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui4-feedback.css",
+      "sha256": "66be8a9334cee6aa191f5284d36e05fb72d254f071211222ac3c7e8271518058",
+      "bytes": 11486,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui4-approval.css",
+      "sha256": "82a9eac9a23181939a1925db1d06f546b40c0a1395d352bcff875cdd76f466f5",
+      "bytes": 12505,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui5-logs.css",
+      "sha256": "dedc7586afd09e71bc5b80212126fc4a5943e591ccac4b94a7f35efeb8ba8ef6",
+      "bytes": 7818,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/viz.css",
+      "sha256": "cb049b51fc37bf9ee7d4a711c7c965a1d0c459cd380ace59c4a92f1b56ed4b83",
+      "bytes": 5876,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/collab.css",
+      "sha256": "4b3dca2dd5912b0ba7e5a3ca4a3b9762ff77c357ac15850397693d18cc9f18aa",
+      "bytes": 6176,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/collab-panel.css",
+      "sha256": "d1f883823ffb1f43158c9132f6bacb7a03c4757e3f210becb4bf4476b6b244f7",
+      "bytes": 1588,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/collab-productivity.css",
+      "sha256": "2cc65b40294b8ac9d86e67550e95fccd37c61e79f23ee27d78103a2b55738b7a",
+      "bytes": 2858,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/oauth-login.css",
+      "sha256": "9467adae1a4b9be4c2513fe3d4f0f4195693a798787739b25442a01516c4205c",
+      "bytes": 2707,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/environment-setup.css",
+      "sha256": "ee79434ac809690fd778996d760ad6bc6aaedf1ce362bf612b56dd49d49dd703",
+      "bytes": 13342,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management.css",
+      "sha256": "0ead7ef8819847e92b95fa93b105f73327f1b408c66f54e99309c14541ce44d6",
+      "bytes": 34136,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/system-settings.css",
+      "sha256": "cd8a0a3d88235e155dcbd680412606590be1693061cb48bbfde80406042471c2",
+      "bytes": 2500,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/file-links.css",
+      "sha256": "c95de51941133283732eb37f53666b54dcdc60f38002687135d39bbd3083c299",
+      "bytes": 7798,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/html-artifact.css",
+      "sha256": "cf03b97fff6bf42e74bdb133703a5f0027f8cf60619acfb789b69baa8918ba49",
+      "bytes": 4172,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/subagent-tasks.css",
+      "sha256": "4eedfc9092c80c949d585aaf39045b4ee055d73f090e6718a809bf76027905ab",
+      "bytes": 4458,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/dialog.js",
+      "sha256": "e42503dca4bcd4d62e377f9352612cb84d7604d6d17fdf72943c0bc09e52b73c",
+      "bytes": 93710,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/fonts/allo/AlloVariable.woff2",
+      "sha256": "3274267ecffcca17450caeaa751280647e0509b2176001e96fb333f0ddbb3c34",
+      "bytes": 738492,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/api.js",
+      "sha256": "556fb77396f2d3609f7981dee35b09d6f70a563ee8772690834394c6ee6968ab",
+      "bytes": 72594,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/modal.js",
+      "sha256": "246be9af0ab9465d3795e6824dedc43339935bbf6044036e36b7ecb5d25a0d01",
+      "bytes": 22511,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/fonts/openmono/OpenMono-Regular.woff2",
+      "sha256": "ad22946d643f79cd1e25e2df49f69b129ea9f720bdb9fb8019c1fa6a42894aa1",
+      "bytes": 213268,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-auth-copy.js",
+      "sha256": "b4f68c200e4c6ce39ba910552b888d2cffea99112798702de07b997fb2090c03",
+      "bytes": 14116,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/toast.js",
+      "sha256": "0b45a20d9e92cd15c4958660d78626a0f8b4a3cca912695d26d08584e157b3f0",
+      "bytes": 12890,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/oauth-login.js",
+      "sha256": "44e2a3eced1304c0f9644f00860e5b42cb8512a42998d68f1a07f49f15a7c2ab",
+      "bytes": 16402,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/oauth-account-dialog.js",
+      "sha256": "4ed976da6dcf3e30eab169dc557117538e4d78552e76a193c8c18af0106ca605",
+      "bytes": 14507,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/catalog.js",
+      "sha256": "4b4b05e93f26f32150d0746212c3ef3b1ce2072b5292a3ccf39f5e5c725ffe9e",
+      "bytes": 11332,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/state.js",
+      "sha256": "a40fd22f39e8c9723f538a16ec81926feab47232b4821d912b366ae884fb1e33",
+      "bytes": 40199,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/service-chooser.js",
+      "sha256": "4fc605adb2bcbeecf09672ec2870c7e46ec6b5768faeb0a6ff34012e58f11a24",
+      "bytes": 9243,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/connection-fields.js",
+      "sha256": "9e884ac77506d43eb01efaba0921285a7f3e7bf0262297c26ec0f9769103a6a2",
+      "bytes": 14669,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/advanced.js",
+      "sha256": "ae5da13f06c53fb1691cc96a912dd6ad36c60dd39cce3b38998f5096f0bb8ff8",
+      "bytes": 3055,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/model-panes.js",
+      "sha256": "951ba8cd5fef8a10bc57d5995b16ba90578d4131a6cae9d6d17035c0862f0d4e",
+      "bytes": 35666,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/picker-visibility.js",
+      "sha256": "adf8413466a69f8cb3158beb139b714ca5d3ff756dd8422cc2e29833bc480d33",
+      "bytes": 2459,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/discovery.js",
+      "sha256": "a7fcf74c747b0f6b1b768f6faa8752de497d5b36a1bda2c10a890d54ea95cedd",
+      "bytes": 30871,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/credentials.js",
+      "sha256": "739239477d167ae0f4391aaef610736072409cddd7ffc293f479f5e7664846a8",
+      "bytes": 6443,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/dom.js",
+      "sha256": "e67cb6231c0d22b3329bee1b543a7a36999e9d48371d9a542af12f9c267187b4",
+      "bytes": 4173,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/recommend.js",
+      "sha256": "c0aace5768b45374a82a8e9d84726dba651dc8e1e369c3b5610d713c4e07796c",
+      "bytes": 2275,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/import-config.js",
+      "sha256": "48f9b62c5c8d325208fc79b0652880b7a49eb7b150370402c9b4fcb17b1edbab",
+      "bytes": 2973,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/state.js",
+      "sha256": "127a36e45850a5e5387bc2b1d8f13dbe96ee22295117c4c513719a47a0ccb134",
+      "bytes": 10268,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/popover.js",
+      "sha256": "85327213e45bb5549964c53afc1a4480a3d0c727dcb13978af9065565151b2f6",
+      "bytes": 18043,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/modal-motion.js",
+      "sha256": "402539e7ea0f122cbaa1cf43142a62fd0d4b3dadca779365bd4608aad9e8d9af",
+      "bytes": 10065,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/runtime-state.js",
+      "sha256": "8db7626e053fa99f2a5b14c90f19390a6b6eaf6e13f39b6a6b876a7a8f2a579b",
+      "bytes": 11262,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/message-image-model.js",
+      "sha256": "76d2e8a1a92f846f439c8383cd9d1a9dceac733e7e2597ad5ea5cda8148c3205",
+      "bytes": 2006,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/contract.js",
+      "sha256": "5405547dbc1a5abb42a036810b56f0d4bcd94a852ad36172df5b8b9e05ac1318",
+      "bytes": 20794,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/icons.js",
+      "sha256": "f9d9c820d0700d80592a2f8deb9e4931122eeebabf75955bf4fbec84be0fac6b",
+      "bytes": 11507,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-auth.js",
+      "sha256": "c8214ee4d47aca6ae40b0dcbae7a579dc476279e731a0fc8b46e2ca62dfde91f",
+      "bytes": 594,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/oauth-session.js",
+      "sha256": "5325dc116137d9f2bb01dc4c0f2c682858eacfc00d2e05a8b81b9eda034ee6a3",
+      "bytes": 13028,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/model-visibility.js",
+      "sha256": "8e645a4d59967b6ef79a0b2de8232dd8fb708cea19fb401496ae92da6ee960ae",
+      "bytes": 4352,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/brand-icon.js",
+      "sha256": "c8b62d74519f0279f87b2cb06016aa0bf029f61666ee10598752a4d8f5840d94",
+      "bytes": 1718,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/picker.js",
+      "sha256": "9fdc7c2f0d73be38f8d13543adf4a129f89dd5eb11cb145aa66ea0303b8e629d",
+      "bytes": 13235,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/surface-motion.js",
+      "sha256": "88647a48908547d263fc7d4d4b83b12db85f857ddfad2ea44b7b777ccc01b052",
+      "bytes": 6385,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/execution-timeline-state.js",
+      "sha256": "df16e22f3fdd205fe98a82d251be8d62ffa5e50fb8769cdcda91a4de9b2c8d68",
+      "bytes": 6819,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/runtime-store.js",
+      "sha256": "a4ad26706381ce4a293dfdd2501c8e2d104494ec33e8cafc6be779f8f8353e3d",
+      "bytes": 86866,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/anchored-menu.js",
+      "sha256": "3b95ca2cbb6aa39a867246c023af4de43edd03623468740c5ac945b10b228f15",
+      "bytes": 11259,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/fonts/misans/MiSans-Medium.woff2",
+      "sha256": "44e28ca6c2f0ca79829f192831ef87b5eec7c464f5cfb7a83467f57bb6e58114",
+      "bytes": 4942368,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/fonts/misans/MiSans-Semibold.woff2",
+      "sha256": "78227c6ec59566785c65ac0b5312328bfa2f879918f3d7403725785615a9a8f6",
+      "bytes": 5034212,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/execution-timeline-adapter.js",
+      "sha256": "29505fab458caa369d9e4d3fdc3ff660e6568d9af6694bd507d08d44b3ec4728",
+      "bytes": 31938,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/plan-model.js",
+      "sha256": "f3a224c43557416efc8af10558bd7e23972c0b20b80fd627932c999c204e2624",
+      "bytes": 5437,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/title-revision.js",
+      "sha256": "67177c56f57922fc578edaf4e9e9ed0ae43dfec60a37036dde3ea2a1d5e66dba",
+      "bytes": 3424,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/fonts/misans/MiSans-Regular.woff2",
+      "sha256": "d704c1a932c0bd7e8a071d276cd81c0ed0c9fecfa26ac234f4bed0559fe1cb2d",
+      "bytes": 4858624,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/runtime-timeline.js",
+      "sha256": "b3fe2f2fd6f6e02a560c0ddaa79278773e207b1d4cae870ac089b5357343110e",
+      "bytes": 21255,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/approval-model.js",
+      "sha256": "6a5d2dd23e40a09f4d287535989883210f44c9444376315c97e7bbe8815a4feb",
+      "bytes": 10812,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/html-artifact-model.js",
+      "sha256": "cc127a70a7f6ed2cc3c1eef0e9b29e2e784b2f08f2ba1d02dfdcbdf88303c4c7",
+      "bytes": 3156,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/model-fallback.js",
+      "sha256": "02837d97c1ea9b687cf114ab80db70859783abf5eb2d650987509cde395a6bf1",
+      "bytes": 8379,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/execution-call-index.js",
+      "sha256": "9969b722efc7bb98d4cc583818ea63a8376fe09e5d949ba25cad64f8b099361c",
+      "bytes": 1261,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/execution-timeline-model.js",
+      "sha256": "7e762d239b709ca93de881cdd91b1eda7fcd8a8d393d4e9038961d9e8c07f1e3",
+      "bytes": 42237,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/model-capabilities.js",
+      "sha256": "85950be4a4c699f0a6bde0a0733179dc4deb67aac3b6bb04478476a241b50486",
+      "bytes": 5406,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/prompt-suggestion-settings.js",
+      "sha256": "5ed62c89a76940c06f3be5b3fc48ba636b3c7c65ac5280849d2e4183164a3a58",
+      "bytes": 2798,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/workspace-surface.js",
+      "sha256": "84d4e01464395186aba9cac9b44ff9dd006110fb508a92b9728ea5baa0e79181",
+      "bytes": 4589,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui-language.js",
+      "sha256": "4bd6456f3ca06c8f4f132e0ebe80ef703f0b644cc3a0ae6c6a041007ed3e563b",
+      "bytes": 5755,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/settings-surface.js",
+      "sha256": "3695784a5c5905801987cc6eb573284b5324428f4dc4f161b3e388f669435eb6",
+      "bytes": 14182,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/file-link-model.js",
+      "sha256": "a4fa355a3360b422faa38353566dee5844dc06bab969057216f430cfc1d0b8b9",
+      "bytes": 21450,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/project-relative-path.js",
+      "sha256": "8dbaf279e67bdd0a97af9e9356c1b572c86848c28f397226ccd7676d43cbcac2",
+      "bytes": 1647,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/html-escape.js",
+      "sha256": "4754312ae99ecbbd62219f29f0a97d9f2e3efa8ef61f0dd7ee336c5f2b0ae403",
+      "bytes": 224,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/util.js",
+      "sha256": "e477bb475fb8e33227b372c4add760e2a2849c7cc4f154a81e57458d16ed8ffa",
+      "bytes": 5705,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/file-icons.js",
+      "sha256": "7fee534a2b29cadaea0d77598a88f11bd1010288f565d70b244318fe8e407ddc",
+      "bytes": 6294,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/action-menu.js",
+      "sha256": "19ef92d3580ef0c63f1e7da3e5dfa86316aa76cf33e00d90020d27723ee43883",
+      "bytes": 13780,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/file-actions.js",
+      "sha256": "b2416ad6854f7a41e6f7045c133aa7c4b849a77800b2c782325c4149c69b76c2",
+      "bytes": 11872,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/shortcuts.js",
+      "sha256": "59ad5941c9813658b4d29069f21852490c3277fc3614bd043c7682f0c82c11aa",
+      "bytes": 33336,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/work-panel-launcher.js",
+      "sha256": "8cbac97c56c4243e7c83ad99509012ebc8e2a13cdf983867f9251160c25e3182",
+      "bytes": 4958,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/selection-motion.js",
+      "sha256": "49e7ced4f8d1c17dda0ba1a8de3701f29f9e5dec2035680ea210c02e67991e82",
+      "bytes": 11369,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/layout-motion.js",
+      "sha256": "d90c0fd7987ed38f6ee0619179046bedb050b99a3f05d3371134607978712744",
+      "bytes": 12946,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/secondary-surface.js",
+      "sha256": "c76ff1bae6501ebc65bb3b310e1c4fd5d6eb53507cba707a36bf0cd0cba9b68a",
+      "bytes": 32989,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/file-preview/common.js",
+      "sha256": "bdc94b12236824c8000760854b245408cd7f91a5d9792045e2ed852b74a13e5d",
+      "bytes": 6316,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/file-preview/archive-policy.js",
+      "sha256": "dc0bb04539c7629799a143d4dd577b3573a3bef11a10847f85dd52cede9832ac",
+      "bytes": 942,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/file-preview/access.js",
+      "sha256": "1f6d30b594a0317e1fe37d2004486bc5ab6e7f41156a472584b47fe89dbf412a",
+      "bytes": 9403,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/file-preview/relative.js",
+      "sha256": "7fa789c3294359e3ba62253a3a580542958d7fcefeeb39f3364a003e24b668e1",
+      "bytes": 2448,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/file-preview/index.js",
+      "sha256": "0ee3d5dc3b74de839f943d6c343cbfc4141361d5fae5e73c2ae5b07fb17126eb",
+      "bytes": 11881,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/files-layout.js",
+      "sha256": "d3cd012bb00a23217a8653e7a73422ad774f45871c9fbb31fcdd84dcefaa532e",
+      "bytes": 7047,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/files-state.js",
+      "sha256": "7ecd27fbbde72992903fc34941dd12a9d6bc09f32ac434e44982c33e13050cd7",
+      "bytes": 10376,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/files-tabs.js",
+      "sha256": "39187c1045b5486d761a174906d9847d7e59a05a402382a028073f86215784bf",
+      "bytes": 7052,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/primitives.js",
+      "sha256": "dfcb8e949370e033a989596173cffbb82570bba0eed23df731b34df8e7cb6f02",
+      "bytes": 12584,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/files-tree.js",
+      "sha256": "8fd0572332eedaa3233730f78eebfbcc5d851b75934e3027072733c58ec4a9f9",
+      "bytes": 28437,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/files-panel.js",
+      "sha256": "d814a06f770556e87a892c25520184f2e2cc47f52582077c96a67ff4787fb72b",
+      "bytes": 46529,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/file-links-ui.js",
+      "sha256": "2edec56f185e09cd695f56bf32c6abdf212e6c9254916323e0172fd8db1e060e",
+      "bytes": 32110,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/sidebar-layout.js",
+      "sha256": "24f3d1207b4be7a45ec6cdb3ae2e0ac477c8685e3389712d19b3dffacd66d0a4",
+      "bytes": 15452,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/surface-preferences.js",
+      "sha256": "779ae077e3b09c0e373d118c8d1e5f9aa60eb48b2829fdf9d432a63e62230c10",
+      "bytes": 3921,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/thinking-availability.js",
+      "sha256": "aae4828dccb2f29f76e16f2ee7c0d6d2dbd1b5d605e96898fa8ca79c93dbb42d",
+      "bytes": 2619,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui3-model-picker.js",
+      "sha256": "32b99b93816ce110d9c5444888c1aef83b5f42c12fee1511cb5670d7f7d113bc",
+      "bytes": 56958,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/palette-model.js",
+      "sha256": "8a00ae889c497e8b9dab698fbc93507416e5c19b28b389e9a46f5a99c6be229b",
+      "bytes": 4152,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/inline-command-menu.js",
+      "sha256": "5b183a9a1eaf1fe8fed88898460675ddae9751364d520a7c0cb63ec0806a6c53",
+      "bytes": 34222,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/attachment-types.js",
+      "sha256": "af29c19a741c3efc7de73267f9d5a61cb3b49173d26107dccc23a745d03b752a",
+      "bytes": 8046,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/composer.js",
+      "sha256": "b02c9ab9a1d65c9b88df99c34d2d42e473e15c095150cff25de101b2e0cf1f1b",
+      "bytes": 10640,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/schema-drift.js",
+      "sha256": "341c5dc5e857c17667dfa167c1a20fc98a90fd13d44ce9f8ce102e8224d1c5c6",
+      "bytes": 3793,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/browser-activity.js",
+      "sha256": "0f131e2291e2b903b482820d85cb814a9fb187ae284a3c311449f604d8fda7db",
+      "bytes": 24649,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/gui-browser-activity.js",
+      "sha256": "0ca4ceffc80a3e601c5df9ab48f7f49d03ed741753f5b6c1f1975adfde289402",
+      "bytes": 4903,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/mcp-activity.js",
+      "sha256": "947f07ac5ccfdd5db31f88dcf6fc599dd5175bb4e8a17cc28b1284f71e6b4f7b",
+      "bytes": 6343,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/work-presentation.js",
+      "sha256": "1c1cc5f67946bb54583092e152d486c318a4663a80103b837bba1118781f8de3",
+      "bytes": 10496,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/text-selection.js",
+      "sha256": "f7f222b2d03ffe130dfc1daf362fb1da2bcae635b5ff089cb0e863a69d6c914b",
+      "bytes": 3097,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/thinking-float.js",
+      "sha256": "56b129ec0d24d5604f0bc128750a80ce5f045e6a743de62b0d297193ece8e05b",
+      "bytes": 3135,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/html-preview-model.js",
+      "sha256": "cc343f46cb38ebec69cfd32dd24616f71dfc8efddac8e410a49d4e7d99f12494",
+      "bytes": 1686,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/tool-model.js",
+      "sha256": "44fd0a019005d1bc6259206652ded13c31afbefdd46c4456a86bf9eb8c48aaa2",
+      "bytes": 22622,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/reading-position.js",
+      "sha256": "08d021a5d305525fd102c76d709d2c15da228eadb3f09625f61fe89b6f2fa8d7",
+      "bytes": 20650,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/disclosure-motion.js",
+      "sha256": "b594caf66e7419068536b0a6bba02ec3916da1381ea2cb1d2ea58f12c0740636",
+      "bytes": 14033,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/web-activity.js",
+      "sha256": "e99446ce9a1832f4e0925f87fd469770b164e916a42a85879f9d131af7963fd8",
+      "bytes": 4918,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/subagent-activity.js",
+      "sha256": "5960d411b1e654b6d30c9f5a47a2a7b82831d81934a27b8c1314f1a5f4bea2a8",
+      "bytes": 15334,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/subagent-model.js",
+      "sha256": "bfc4b68f3d1d44c78f78e69968c988f9c9dd37d5961ce8a90fc2e3a15adbd4e9",
+      "bytes": 15258,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/memory-activity.js",
+      "sha256": "b4e61d81a9d218f16d8c1eb4627198019c0d7f49915d46a8c8c69be9125bad49",
+      "bytes": 17294,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/process-activity.js",
+      "sha256": "ec6cc4afbcd730951019cf6d41418ea192ac4ec0cdd22f9b967c96b786a58fad",
+      "bytes": 776,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/html-artifact-activity.js",
+      "sha256": "e0d498ca7200e448d7e388e1d5c70464f9802d5be823e8ac94c9f894d0b48d47",
+      "bytes": 671,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/tool-view.js",
+      "sha256": "f080c355335d6607439bb9f0816349cec1bf992e20efeff02320fde3e681b9a4",
+      "bytes": 33093,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/turn-fold.js",
+      "sha256": "78f21a77ad0e9c1bec3d1a1aa77117b405ce3ec9765d093ac01313e28b0adb84",
+      "bytes": 9304,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/conversation-work-log.js",
+      "sha256": "6f037331a4b3a07045d7e1846b8502973b51d8291bcb6976eb34cdd835e70900",
+      "bytes": 25763,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/turn-outcome.js",
+      "sha256": "7913475c2aca32a37cacc8ce69a21ce5a293896720696e7bd4d19672fc1583d8",
+      "bytes": 6213,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/execution-timeline-view.js",
+      "sha256": "3264b87b2697d87c35bce4e49da6acf633cdcc8f598d774aa31bace560576ec6",
+      "bytes": 44321,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/execution-view-key.js",
+      "sha256": "72379ccb517d1c718d45a918a9d08a24d4673eee4655b5460ca1a9c2a003728b",
+      "bytes": 586,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/execution-view-preferences.js",
+      "sha256": "18c12995896acc5b35db2e639f4a48f99d4c701a6ea10093169b0e9558c7089e",
+      "bytes": 3897,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/classic-execution-view.js",
+      "sha256": "a733902969634f2bf99305ac6bcae898318d0949372bb3e57427cef7298f1210",
+      "bytes": 21752,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/fallback.js",
+      "sha256": "ac95b08881fb82fe3c376495143f21c92c40205fbfc0904da5985c9b8bb9c322",
+      "bytes": 8807,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/error-recovery.js",
+      "sha256": "c098cb6671b862a09cd404936a4f69e66935562fb7252837242d7f4ab46e1eca",
+      "bytes": 2110,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/log-client.js",
+      "sha256": "28f6eca8e6100949e571d022260f89f8ab4beb15e2d8cefb0d03282a1271336d",
+      "bytes": 12528,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/runtime-resources.js",
+      "sha256": "6c7b1bfc26d9ac32050b973bf188927347c242347d1dbe94caf3b7ce4584f2ff",
+      "bytes": 11499,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/draft.js",
+      "sha256": "d573b464fa86493730485a8740f02c2671ed418fb759abb894ee0266a615f5ae",
+      "bytes": 15260,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/runtime-draft.js",
+      "sha256": "1835270c81188fdc2f381d9038ea9c94aef451ba6befb3df51389b1ca847cb32",
+      "bytes": 30064,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/turn-receipt.js",
+      "sha256": "f72187bebc3a44859801ff557125348e2e5032661d5ea810774b5a81d453c8b4",
+      "bytes": 1051,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/approval-choice.js",
+      "sha256": "e26f19a632871de9cc58b09617c3e08c9687e4aefc3eaaee2995ac5dd6d2cb33",
+      "bytes": 3134,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/runtime-sessions.js",
+      "sha256": "d6f17fa54220b550d98ac403690384154c412be2fee29f6b14d4253ca8be1bc6",
+      "bytes": 32267,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/tool-observation.js",
+      "sha256": "65ca586893e53d8e1b059f84d47031bda415fda262cacff83f1cff844064f4a7",
+      "bytes": 4145,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/capability-model.js",
+      "sha256": "67446139da12e935fb8320f4548fea7c776072cc92106ad1909d433529f48fd8",
+      "bytes": 30182,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/web-capabilities.js",
+      "sha256": "cac47e333584ae281a1fdc227b110cafac65d46145d45e9d290795b56987daab",
+      "bytes": 3051,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/capability-setup.js",
+      "sha256": "17d15741bdf7deb7ad17acb7d889f505c61aa6b86bda5b71c81f3563dc207163",
+      "bytes": 16797,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/web-access.js",
+      "sha256": "f380b0cb7bea3e21c343db5e1347e477834911149457193f20edb7df945ecdb5",
+      "bytes": 1463,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/subagent-capabilities.js",
+      "sha256": "018c13bff695ecdcbe72a8efbd64bd351af4ad3bd8cf435af05a0a76c0bca16a",
+      "bytes": 3309,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/subagents.js",
+      "sha256": "bea4bf7dc13cc3535c35e734353424a9a0e11310feb3fb6356c2d1c7a739aadc",
+      "bytes": 1180,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/memory-capabilities.js",
+      "sha256": "e9d24582d9f7e414578fcde693782e5c03f773c4a36d71cceb74bece44493591",
+      "bytes": 4325,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/memory.js",
+      "sha256": "87d9a1304ee1931f63ce5f948ca2233bd57553459649c2cc3886b9c2860d9c9f",
+      "bytes": 1265,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/browser-capabilities.js",
+      "sha256": "ccb1b42fd0d0bba6e058ccc0649af847cf0715b7624b895b04c661ddeeb7af7f",
+      "bytes": 4725,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/browser.js",
+      "sha256": "d0634e5bc0043c5ddd26157aefbdc1a6c62683ac64a101853d8feae2067a341a",
+      "bytes": 1975,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/gui-browser-capabilities.js",
+      "sha256": "ac6d365fca6ee12182e339e3172a8fdcc2177bfb61770da7158a4540b039dae6",
+      "bytes": 4118,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/mcp-capabilities.js",
+      "sha256": "8507cf221a618c25181917de1f2b249fed65e3d7615bcc9d25baaf0d7c4d9162",
+      "bytes": 7431,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/mcp-observer.js",
+      "sha256": "9b3528ccbf35fa6779d90eb6841edc5e7de5d1b1d26df432b921f93205609733",
+      "bytes": 1094,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/application-notices.js",
+      "sha256": "08bbff26c15eeea7fb4cb7592229c0e21610fc5c3acf94a2d5587bcd4c569ec6",
+      "bytes": 987,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/status-copy.js",
+      "sha256": "f8aff3e230e551afa0f803bc3471e7c410535d0a2228763265082d9c16c02d28",
+      "bytes": 9427,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/shell.js",
+      "sha256": "89d173caa0037acd089a4252a0d176e59a9e51fa7f8c9334e23ff2fabf10699a",
+      "bytes": 10629,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/diagnostics.js",
+      "sha256": "e5e892a85bfa07d3b5725d51df04bcfd52b81d734a5e63e348659ef52e1f22cf",
+      "bytes": 22731,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/environment-setup-model.js",
+      "sha256": "2fd316f75d21b5d758f16a2d968b505d218a146702e6918b154530a19739d4dc",
+      "bytes": 7390,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/environment-setup.js",
+      "sha256": "e7fbb0c5926d3f234b650212ad26a55ae4d0bf588767a3d555785bd2f3cd3afa",
+      "bytes": 35925,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/approval.js",
+      "sha256": "d1f635321104da50959ab15d642d3e23518fc4a1863cd7469f44a80beac7cdab",
+      "bytes": 40433,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/message-edit.js",
+      "sha256": "21bbcd8c5240acb238be26766cc3d6e64c162eff794f0a2f469a6889ae2d0941",
+      "bytes": 41778,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/extension-notices.js",
+      "sha256": "fe37aaa0f30ef39a3ce8214de5eaf2b0492eba5b720f19672ed9389b61ac9e24",
+      "bytes": 3156,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/bridge-recovery.js",
+      "sha256": "5770bb4d16e1268d415b3cc07b642893a5c8d430dafc3e0aa1bcd92bb7f6ebb5",
+      "bytes": 1462,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/turn-throughput.js",
+      "sha256": "b3f0b87c6ad9a504e29f9917491a25127ab087f1ac090b9c1d68ada770da4faa",
+      "bytes": 7449,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/conversation-nav.js",
+      "sha256": "4e3cbd597453ac690db8d77a1808f09bcaf44a4d9cbfdbfcccbad55166004327",
+      "bytes": 24913,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/viz-schema.js",
+      "sha256": "5f57dab79b1c341ec2b98b9350f00304c466ffc583af4b0f803f9fe004110d1a",
+      "bytes": 7899,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/markdown.js",
+      "sha256": "003691bf2c638f9b9fca3ddf6fd5a78a94f7a4239b0179ac4615793365684f35",
+      "bytes": 24607,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/theme.js",
+      "sha256": "3e2f40b758656855fbf45b06287a0028d5fd384c1563af7a3f4d7cadd25b88c0",
+      "bytes": 1801,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/html-artifact-theme.js",
+      "sha256": "9685e11f7663c3d160267c4ce3699a31ef8adde388acc8f06ee1c94476135153",
+      "bytes": 2725,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/html-artifact-runtime.js",
+      "sha256": "f49f304d7b373d0e2355e1af8a40f948e49a31d8ef112d5bd950c2ba38451373",
+      "bytes": 4121,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/html-artifact-measure.js",
+      "sha256": "2e87422da354b04d0f3b2025ac2f7846c528ab9a728ecc5516c1bf9e622a365f",
+      "bytes": 5308,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/html-artifact-scroll.js",
+      "sha256": "02eb112321fd67f3d1f8f512f9c96f40ae21316f0f1788b6119c674ee6b5f05e",
+      "bytes": 3980,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/html-artifact-frame.js",
+      "sha256": "8d7c71139854386cabb600c5a98084382621d665458fc12d476de977e11f82c4",
+      "bytes": 12605,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/html-artifact-layout.js",
+      "sha256": "7ed6001a7c17ab77c37893888f2291b19219b1354b9e413a8d8389574dad27a8",
+      "bytes": 8782,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/html-artifact-controls.js",
+      "sha256": "aa7cd727fc0618f728548313d911e0f5f457ff1f74d0b6e702fece3d6c9f39d9",
+      "bytes": 1828,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/html-artifact-dialog.js",
+      "sha256": "69b42642f4279f4dd7f95516986ff12f76e4bf4d2c9a694587174bb5e06ecf0d",
+      "bytes": 10002,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/html-artifact-interactions.js",
+      "sha256": "1176141e97f068a70cd159322b4c46833f12ac6758c8dc314fbd298bc88c675d",
+      "bytes": 10029,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/html-artifact-viewer.js",
+      "sha256": "0208bbb4f7c5fbdfea785f6397c4cce87585b95acecc6ccc32f96d7c5b136257",
+      "bytes": 17773,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/session-stats.js",
+      "sha256": "da7d12baa2e220a8cbeacd1a930a212460a30955943d5b137dacc290f1ed9d86",
+      "bytes": 1865,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/attachment-preview.js",
+      "sha256": "b457a5d0ed7d486d3e1b9da38222a1cfab1195387061fcfe8a50ec4e3594cb1f",
+      "bytes": 9604,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/attachment-view.js",
+      "sha256": "6285a06caeb01c2657e97a95d5aa84c82c49208db65d93902adb42fab22a7499",
+      "bytes": 9214,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/attachments.js",
+      "sha256": "b99d6ca332c433d2197fc8abee8091ba9adc2a5d493ed2283a30650941c6be39",
+      "bytes": 16570,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/user-message-body.js",
+      "sha256": "b59435698fa735ff6902285e8cf0e2f3bc31d0215ab002bc1033e35e24836713",
+      "bytes": 5718,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/tool-history.js",
+      "sha256": "57d6042fc0410426a08e729b10d8b54226d26bfc0a323dc7b9beb56bc6b63987",
+      "bytes": 5147,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/plan-view.js",
+      "sha256": "a295c04e64a226a58364f2d7c2b056d4dbd0ddfe5e4dac4345c98dfd1c4e9d56",
+      "bytes": 6831,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/plan-live.js",
+      "sha256": "c138b764f0e7d097a2b012b2ca9421ad3e792cc2b4bc6926f2b3bec75ca0cfa5",
+      "bytes": 5341,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/message-meta.js",
+      "sha256": "ee292f9f84c1b66829cef88b89d58089b8dd041bc9c15f8f2f8ad03b07b4b649",
+      "bytes": 3135,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/tooltip.js",
+      "sha256": "40da2712490abc700680f7919fc494875f1c598da0651abffedd64d5f2063a2c",
+      "bytes": 4358,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/usage-popover.js",
+      "sha256": "9e361aab80e645256c3e251075188a0c6b35a4f128f99ece27d56639df221250",
+      "bytes": 12626,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/usage-action.js",
+      "sha256": "0636bbdd73f8ef11af5fab0e41d031f76f052a3f294213fe1e721a184a8d8848",
+      "bytes": 1966,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/message-actions.js",
+      "sha256": "4e4095f084ecda3baabed56bf342ae89c4e5fcdc3c9804980e198e5975fce061",
+      "bytes": 4885,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/messages.js",
+      "sha256": "3cb691691a4e5129366f6cb8861e7bbb4fbbaefaf0120a8ba20ad36844180a46",
+      "bytes": 91923,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/right-pane.js",
+      "sha256": "be1c9652ae2bb34ec4bcc34d9641a6de2b3e7b3724a8494137f6ff7e567c6f10",
+      "bytes": 20238,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/tree.js",
+      "sha256": "6ad0b253908a856c5fbc4f1a2ef4a713a23c6a4b87572a311b866a2a59828975",
+      "bytes": 17684,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/usage.js",
+      "sha256": "434d1bd5a2b9e7134583b13672a47af5e0adc205317bbcb07e7508a4a3a9fd65",
+      "bytes": 44016,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/changes.js",
+      "sha256": "14100196966d454e1fdc4a67361ed73759968b59a04e34443171dce58ecf0f19",
+      "bytes": 3010,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/diff.js",
+      "sha256": "55040a05a03390c6c63a8b025a78e354b7c5e0b4e773b0d430311d7556960802",
+      "bytes": 13564,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/review-comment-range.js",
+      "sha256": "ccc634b7fac41b4e4ae98afa6603c71e6250c2f13fc5672ed67bfcfaf8844bf4",
+      "bytes": 4273,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/review-comment-limits.js",
+      "sha256": "3bcdf3cb1eeadb9f6bdd5c1501c28f09b45b1644a74481d23a56be0007953575",
+      "bytes": 204,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/diff-comments.js",
+      "sha256": "64906c26c5ee143e13e2153ca744a53a7e8acc6ef8b8f80f036ecd0263138afc",
+      "bytes": 15912,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/review-comment-data.js",
+      "sha256": "88a52f5d581511da12fcbb21193cdfd1720ae576be4b179b2b068c4140199c59",
+      "bytes": 5071,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/review-comment-persistence.js",
+      "sha256": "4867ee04e1a5d2a9b761758eba88a4efa32ea296dda9977d7892d27be506364e",
+      "bytes": 8113,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/review-fill.js",
+      "sha256": "001ab3d97d23a6f2647e3fa772138f7725e8d305eba120f4cafb049c40a208a1",
+      "bytes": 3679,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/review-task.js",
+      "sha256": "07eb25f8580f6394539edd0c5cf1adb1b67e36937bef54c080fc634d08fcb87c",
+      "bytes": 5585,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/runtime-nav.js",
+      "sha256": "4e6bd84a7657e700bcaa21a3037845216b455344b580816c4551079caea7bd9c",
+      "bytes": 397,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/candidate-review.js",
+      "sha256": "9e4291f8f8ff24e73b527d8d541aa62250bd40bebe7a64652304d1aadfa756ae",
+      "bytes": 15035,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/review-task-preview.js",
+      "sha256": "efcccb0432e93d06fca3329163b4692795b1bdfe8c4c972c9bc73cb6800b6bc2",
+      "bytes": 10693,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/git.js",
+      "sha256": "4cfb9da7c39f5e29a94c22f352e7e90f80f7f7d67f648ec083b3efa88d10aec7",
+      "bytes": 90159,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/tools.js",
+      "sha256": "0723d118852035c493f5738174d1f6d1b822f0042b2e54f8886f020c4b17b85a",
+      "bytes": 9163,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/rpc.js",
+      "sha256": "47203848436ddfeb65de36eedf38caac63b9af38935a9a0162ebd390aaec48bc",
+      "bytes": 56977,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/session-selection.js",
+      "sha256": "6d3fc4077d03b5faccca106a3251779e51b6098bd3d1617adc1c416b46996da2",
+      "bytes": 7521,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/sidebar-expansion.js",
+      "sha256": "1a1ad34928b494d4fbc46aef7b9c4e1d319631ab12909ca4842162a36d5ec484",
+      "bytes": 914,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/fallback-settings.js",
+      "sha256": "1121650d7e0c6d78f0d513eb02e8590f0d664ec683bd3eae1cc7bba0ac1944a8",
+      "bytes": 5400,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/project-config.js",
+      "sha256": "e9cd54fd687761f7c117483312f9524ed363bc32bfa202b0617efc78c2c5103b",
+      "bytes": 25065,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/resource-dom.js",
+      "sha256": "9ae859973d2e8933fb026d4e0a4f368ede03c661a5e19685b19f9ef1390ab95e",
+      "bytes": 1299,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/session-title.js",
+      "sha256": "6ae26b717db4fcdb5060f32b2a0589e3e2607757362b0caa4f14efe6226d7af2",
+      "bytes": 2860,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/planner.js",
+      "sha256": "f24fcb9e41cf32f3bef0b4f1455cf3ce2ab1537f5734d40c31fcff0788df13b2",
+      "bytes": 130391,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/session-plans.js",
+      "sha256": "16f18dd27ced900aa93dd137aa4e7c9a9be1bad239c40ad66a103d2bb4c83c4c",
+      "bytes": 4978,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/worktrees.js",
+      "sha256": "2d330f05e2ce267c5d88de4e4d55341fcdcbd361ba48376fa7b20696fc5e9b57",
+      "bytes": 9817,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/projects.js",
+      "sha256": "1c1f1d10d40004106474c865aeb46e3c4139626c77c0ff61bf60736ed5bd8ef0",
+      "bytes": 29606,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/provider-management/sync.js",
+      "sha256": "ab9bd833fa9f185e5e701ebb25b74f17b6888ce98676790022b66d8633f66f36",
+      "bytes": 6877,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/providers.js",
+      "sha256": "a37f4cc86c43f8558056a9d1f48cd7373857286d1f93f7623ca9eba099e5f96a",
+      "bytes": 62719,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/extensions/model.js",
+      "sha256": "9ca81c07b8e3ee1758f50e359c63281dded2d976fe95d8dc67c78a2465869fc7",
+      "bytes": 15786,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/extensions/market-model.js",
+      "sha256": "28af86c26f4761037d006d79726b4029d3c44099f8abb7f50bee7fa769240cd9",
+      "bytes": 21217,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/extensions/parts.js",
+      "sha256": "05cd379e02b855f8a51958793b0e145bb9cc5a688c652020bd91846339236b4e",
+      "bytes": 7291,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/extensions/installed.js",
+      "sha256": "e1a2cadcc66b82bdeec23769ceffe67b2520eaf3d69d27285412da00908c30f3",
+      "bytes": 13217,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/extensions/package-detail.js",
+      "sha256": "fc67be6f4c322c60494bb4dad76508dde16e5063f370fc503ab8088266c5a873",
+      "bytes": 6828,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/extensions/market.js",
+      "sha256": "aba941ab5bbf4aedaa05bb1dc84d220777c0fb8349a7a480b6923a69f1b4f729",
+      "bytes": 15257,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/extensions/operations.js",
+      "sha256": "0f47df10fb0adfe9209c6ad38fdb3422fd25c00b6d2f404acd51243bef5fdc0b",
+      "bytes": 2032,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/extensions/page.js",
+      "sha256": "c444b4da1b1d04b81b9d39b8f31aa70dd45e2c9fcc68e435ca70aa3d8c9f2e36",
+      "bytes": 9686,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/project-picker.js",
+      "sha256": "ab186f9e9903e697e2da55b9b4bf59d5e607901982cab6979b27a82cadccd0f9",
+      "bytes": 637,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/skills/model.js",
+      "sha256": "d1e0949998202e2e61deb663a7a01c05497c9fa0a1219d4a2a0443fc4f828dc9",
+      "bytes": 12717,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/skills/detail.js",
+      "sha256": "43b026e5310674a556608fe20238cd156d8a8fa131554b98a2e81f64bad92003",
+      "bytes": 5780,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/skills/target-picker.js",
+      "sha256": "a5869a5dbda3824e0c6559ab0bf96f5098155074bc665d8fa511b675d9e251fc",
+      "bytes": 1619,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/skills/editor.js",
+      "sha256": "a667e9b2b605788f02d6934340d818fcc13917abcb1a7f20776659d7c0498870",
+      "bytes": 22813,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/skills/external.js",
+      "sha256": "9523c6bea4b194c889acc4ca00b7e974dcc230b123af251c5389d35a24b7059e",
+      "bytes": 14688,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/skills/import.js",
+      "sha256": "b40ce43baa3a516d02f7f3efcbd48aadb0e5398f55f11b1207f06a040382c5f6",
+      "bytes": 16767,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/skills/market.js",
+      "sha256": "3237dc8da1fa1fc1b51135ffc95b46327bca2ec3cc86e274f4a9b627a37d8e97",
+      "bytes": 35148,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/skills/page.js",
+      "sha256": "bdbe4986480b63c8f2bd8e2cf69ff54dcf7301e63e28dc9a8331a0969bef695d",
+      "bytes": 34215,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/mcp-shared.js",
+      "sha256": "841b5d70029ea061a937db4da0ce28709a0c6222be537dcf8d9cf273925f9cb8",
+      "bytes": 18467,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/mcp-market.js",
+      "sha256": "fa7221a71f5e41bc56b8e5458ec8c81ffa8fb7283973b3a9a18ee1a52856760b",
+      "bytes": 63858,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/mcp-settings.js",
+      "sha256": "4251938c0bc9f8a577775971423f7bc5e760cf392a4ac7174356cd5d02da745d",
+      "bytes": 118018,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/session-pull-request.js",
+      "sha256": "22d7ba8c3975658e9f3731e718a4a47ff828d1f4060a6b26bed4b7377038c43b",
+      "bytes": 1287,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/app-update.js",
+      "sha256": "7a940143fced0e9f3fe48b907eb761a30a4986df301059df7fe744905a256bf3",
+      "bytes": 17320,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/sidebar-update.js",
+      "sha256": "b2c7755ef95776938bb0480b5c8350376f33ecf7d3fc75c97d2a2378552be4d2",
+      "bytes": 4428,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/update.js",
+      "sha256": "1537ff52ca45d479c17eae3d9d4a942e8c4879c96ac1af83e01e537425d0bab3",
+      "bytes": 22667,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/runtime-attachment-draft.js",
+      "sha256": "7f2fb9c5a9ecd4d29f6deeb8f332214e148a6e0bcc46605c62d439f7c999a9c2",
+      "bytes": 8189,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/session-search.js",
+      "sha256": "ff3f97339316945a7290eae42a86c7db8b715d5511ae352f3db869bc1dd535f2",
+      "bytes": 26695,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/session-titles.js",
+      "sha256": "bce53bfbc206097a073ac1bfef873e9e14b2f7697ba2615e76b49ac9860458f9",
+      "bytes": 11540,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/session-orbit.js",
+      "sha256": "1f70d35d4b9082c6651ae806101595388e81d388f22d5bf5fa8362d9ec0cdf08",
+      "bytes": 3684,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/sessions.js",
+      "sha256": "fd6f5d89028a7fe3fc3be95040731ac1af7519cb00ad211e3dd9e4ed11044712",
+      "bytes": 75804,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/session-navigation.js",
+      "sha256": "a1753e01837be1eb70b97dfe731dce208fa0d05eeee504960e0d2447259d56ec",
+      "bytes": 10642,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/search-motion.js",
+      "sha256": "9b050e39fc915f0a747985ba47246410dd5114966622a8d3309371b4513fe584",
+      "bytes": 4470,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/sidebar-search.js",
+      "sha256": "b10b4c2a34a719f5ca0eed9649059b327c9f7fc020fd5ee3e8d450a912b6f66f",
+      "bytes": 5700,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/thinking-dots.js",
+      "sha256": "e38d9a69fce2db53bf8db22f9fa2d0b4c42a1c1331aeb72a7f5183263a837e03",
+      "bytes": 8461,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/scroll-button.js",
+      "sha256": "20e76e41280551d401844f69bb1864e109d054a08dc8af4871d10bb41c14ef52",
+      "bytes": 6879,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/log-report-text.js",
+      "sha256": "0bd852c752172b0726b54ae6ff9b487975870a723ed39f106ee1151e77c79d26",
+      "bytes": 3051,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/logs-export.js",
+      "sha256": "43d990e64eca1ac65263d0c8d75eee869abd15491aed6d4d9e0a09a1e97a0907",
+      "bytes": 10726,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/logs.js",
+      "sha256": "144bee1c3c12fab071b475115f5fa71483c1155175e9f5723dbdd4af33b5cbcb",
+      "bytes": 23014,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/background-task-notices.js",
+      "sha256": "fd6098b9b3be2b6898f96b15e1498c1902baed7b12554808b40feafab447562d",
+      "bytes": 7590,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/sidebar-notifications.js",
+      "sha256": "d9b759a67cda545946a8e6f04c09305ee596bb59b6f603f3f70c36b11b295efa",
+      "bytes": 3021,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/pi-update.js",
+      "sha256": "59061bcddcbead744dc93e4d196aa6a00b62e8ec8dba036c57e77ce38584eb55",
+      "bytes": 27873,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/subagent-history.js",
+      "sha256": "6077bb5ebcb8e40bd3ebb1108df50d9701651e75f48a209795eb0e90cf0bbab3",
+      "bytes": 7444,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/subagent-tasks.js",
+      "sha256": "49c9e053421326bafb2ca82dd52ab98d9b49fcb8a95ee07773920ea51d813d07",
+      "bytes": 14158,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/browser-live-preview.js",
+      "sha256": "e72833a0808b509d1b668636967ab3fb972a05a3cf2ea2cc6bcb14d6c36879b8",
+      "bytes": 23689,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/prompt-suggestion-model.js",
+      "sha256": "a9880b23b83097dafb455334aa82cc8ffb2a283653ca833500b4a70a69dce58c",
+      "bytes": 1073,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/runtime-prompt-suggestion.js",
+      "sha256": "380ad2609c25c989c82fc668182763c936849773e493debde789da6efb15c66b",
+      "bytes": 14248,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/runtime-display.js",
+      "sha256": "6b8cea0833c31679d7c3d42e60ef42d8d6bdfa597b1912caf54c40adfc82786c",
+      "bytes": 10093,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/file-preview/image.js",
+      "sha256": "8eb2f2197bff56cb4660d1195e3b0e7d15da51ed6dd4c1b3b34f1179c8cd659b",
+      "bytes": 20829,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/message-image-preview.js",
+      "sha256": "e48c15c584516c84ff0388aa8fcc5601632e268f65e350e5bbb33c1e11c8c8ca",
+      "bytes": 11646,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/runtime-picker.js",
+      "sha256": "22455d7266d6dfa49f4c80501067d36fa378cf29c9e6a15aca3b16307934ccb9",
+      "bytes": 4512,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/runtime-feedback.js",
+      "sha256": "3b6020b31e850da78a2f2bc6ecc05f439020dc7f92403bccba79b1532919305d",
+      "bytes": 18857,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/runtime-queue.js",
+      "sha256": "d223ad7cc703a26577c1eea171513eff28a0f112a773e45c00eaf2fddcb18dde",
+      "bytes": 6578,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/runtime-conversation.js",
+      "sha256": "04b6a05c56aebd1cfe6c7c7478601bf3cdd70a2602afeae7e2c9673af5d2e276",
+      "bytes": 262728,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/subagent-conversation.js",
+      "sha256": "a194a07aab1836f3df3538a6eb82a8d634541f49719f367ae2cb14830cb3dab3",
+      "bytes": 7934,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/browser-tabs-toolbar.js",
+      "sha256": "2bdf18a4d024c81f500af279e71f2c0a67fac883454658c418b076393942e36f",
+      "bytes": 7386,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/browser-pane.js",
+      "sha256": "2b058e4f78c24f2293436154d0fa1ba7dcbf8990497c54c858ef366e18bc16c0",
+      "bytes": 19035,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/process-panel.js",
+      "sha256": "b821af1c7d26d7613f710f6144b22780c44eb79a0a45ccb5756b152ea9b3003b",
+      "bytes": 8953,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/specs-tree.js",
+      "sha256": "9464d19c0015e674c5fb0016e52da6c711f54558d37f758f3b1fd969bced2cfb",
+      "bytes": 3179,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/specs-panel.js",
+      "sha256": "bc35991ac339c140b01e1e7e69b14aa05e8c6eeea518be20526de7f9aa8c6944",
+      "bytes": 17825,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/split-workbench.js",
+      "sha256": "0435557a4cfc31d63524c8b5ec70643af768d4600e6f9562ce836a77094f5953",
+      "bytes": 13144,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/runtime-secondary.js",
+      "sha256": "ba06474ea57830d8bb706bec06538c655d8f4c96ed1321b57d062f6f28e0a411",
+      "bytes": 16151,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/browser-settings.js",
+      "sha256": "8a6e846cd987fd1bc9f4fbb42f781b08ce3a3fd1e5f780d1ce40799cef7c5cea",
+      "bytes": 17955,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/runtime-models.js",
+      "sha256": "d8bf8cb4f473bdb1a959839cba00a964e3081b30325a643909994210245b2db0",
+      "bytes": 24732,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/runtime-fallback.js",
+      "sha256": "bdb643f97017207d103eae887bdf99defaae19fb755f1cae049bb513e1e9436e",
+      "bytes": 16577,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/runtime-recovery.js",
+      "sha256": "150c16b914cbc77605390caa3ad91dc938089835d24b2005b3bbd444d8b6fc0a",
+      "bytes": 11840,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/shortcut-help.js",
+      "sha256": "d788d4f6106ffb86bc4afee137edfb32e38876d293abfaf1a9ea53c7944ad885",
+      "bytes": 16326,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/notice.js",
+      "sha256": "1458293267323a8f5c66465ebc69bedcc5d656773f39935a96801cb5e809b3e5",
+      "bytes": 5217,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/collab-selection.js",
+      "sha256": "b648a5063769830e38f280227b0388eb715b866d3837bff6c3edd586fc2065b4",
+      "bytes": 4684,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/collab-canvas.js",
+      "sha256": "c94b85c8d40d661d280dadeb2b2b0fd2ffd4403296348d2947a4e359dc38f24e",
+      "bytes": 43970,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/collab-auto-layout.js",
+      "sha256": "d52691ac1c83d6943a5e1238eeb1c88bb7579330171a4fdd38e05b9aa054168b",
+      "bytes": 17123,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/collab-layout-preview.js",
+      "sha256": "95192a9b262fc389d3e56d9a6d98fb027d7988aab28e5de49ae445944fca2b2e",
+      "bytes": 6528,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/collab-export.js",
+      "sha256": "4ccf5eecafd3268ca0122f0d08aa34cd7b128d0b5b9f26921495913dc9d89a7c",
+      "bytes": 14276,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/collab-canvas-productivity.js",
+      "sha256": "48f0ba4fb332c97a8c67b331f9c7c392ede62ef60aaf845a11a243e455b92f99",
+      "bytes": 12146,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/collab-proposal.js",
+      "sha256": "4200b257144b141328893442830893d47d890a7066fe91ef4e007d4fb53ca368",
+      "bytes": 6840,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/collab-panel.js",
+      "sha256": "c626521d0dc1bd31e8e6ba0e1b6dd464bddcbdff6e918aaac887ecddac563c9e",
+      "bytes": 19824,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/terminal-session.js",
+      "sha256": "bbad9b760093de01a56cc4220154e0d929b75c17e5acb4e93ab3ed5c6f70f3ac",
+      "bytes": 16310,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/terminal-tabs.js",
+      "sha256": "04d10835008912f77b1d174540c64569fc1abfc6aa86e6d53774da781e695e3c",
+      "bytes": 7902,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/terminal-panel.js",
+      "sha256": "dc2451f7bab2208fa01fd9cb5b4246b604830b701dc65a827ac5d623f83ad314",
+      "bytes": 39961,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/session-revert-object-ui.js",
+      "sha256": "eb8764e364027e1902120149ea4a75ef4930ae9032733944ef5c87f8c1716324",
+      "bytes": 14627,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/session-revert-object-api.js",
+      "sha256": "dff09e708b73482c899ab205415950603fce3a2549b04f1fe0cfb74be8172ee6",
+      "bytes": 617,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/session-changes-panel.js",
+      "sha256": "39367b574057de5391212e7d200bce72db2f220ef18004c211e8ec9dee3205a1",
+      "bytes": 21308,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/about.js",
+      "sha256": "c2ed563c4456c0efb22b4f5b785701ccdcee80e6ccef4a09bb881fdf15cfbcc3",
+      "bytes": 10673,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/system-settings-network.js",
+      "sha256": "8ddf2df9c6119bcbb5bf4c0fd919c9f39f8c7677dfb9fbf1298fce396d2fd490",
+      "bytes": 8508,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/system-settings-storage.js",
+      "sha256": "b19b9d2877e9d82ea533ccce0e861fa0253c0f916e425c82283550e2f46bf2e6",
+      "bytes": 4493,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/system-settings.js",
+      "sha256": "4b0094e6d98d65414a3bb581666ce8deffe862dc0819c9a4e82fb671373580ef",
+      "bytes": 21090,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/theme-picker.js",
+      "sha256": "12cd65c8a8ea91cdb8211352b50a8c770e8c89cd715c952d80873cec0d8df039",
+      "bytes": 9004,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/font-list.js",
+      "sha256": "189371a27ec2d5ac911579178f8aaacd6cc005c51b50322f81b8724ab98f1603",
+      "bytes": 2350,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/fonts.js",
+      "sha256": "904a563c8a6d19e45a5950e2d140122d3d6a766491275290104540d3e9d13ade",
+      "bytes": 19364,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/ui/font-picker.js",
+      "sha256": "d86d56f2766e526af87713e19cb01196c1967214e24b20860e546bcd97185ef0",
+      "bytes": 14568,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/editor-settings.js",
+      "sha256": "eeec872d89acb704a3842c001cffc225db8431437a8be3e06a18db5399b546a9",
+      "bytes": 10736,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/tool-approval-settings.js",
+      "sha256": "bec0ede319262df5da694960bf3e7cf3811f32e936f7e5cd6bda80848130e7d7",
+      "bytes": 6375,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/appearance.js",
+      "sha256": "b42583237a8242c0b89aa15dd9725e7cbd7a5ec5b9277dcf68a46b7473bd4383",
+      "bytes": 28022,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/viz-chart.js",
+      "sha256": "3efb6a8757e792b9ae04aebce256c417fd65608a674fd0bcb218b7af0b87579b",
+      "bytes": 14936,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/viz-panel.js",
+      "sha256": "369dbafb3940fdaf22bd386b8224da48b47fb2257fccf79eea64cd2fb3398f76",
+      "bytes": 23091,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/viz-integration.js",
+      "sha256": "062530e5ea781172c9d6ad6defda2e5e4fcf1f9e534069e6ab459da88be0ffdf",
+      "bytes": 2517,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/app.js",
+      "sha256": "9bf77b0ae44fec981fd1744c3cff88c3a2cae2cfc46fa782a4f0196b72a20722",
+      "bytes": 117229,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "public/fonts/misans/MiSans-Light.woff2",
+      "sha256": "2d1502a1cf0e41917844b512fb64be547cfb737e593d0da782c6b6762ea71c33",
+      "bytes": 4810368,
+      "unchangedAtEnd": true
+    },
+    {
+      "file": "tests/dec22-bugs-electron.cjs",
+      "sha256": "dcf2633e4bb44c811dd52a35922c8de0e145bae2bff1df21094b65942b4687ba"
+    },
+    {
+      "file": "tests/esm-bundle.cjs",
+      "sha256": "82509b6f79bd4daae88e599e5e870f4be1c7a842ac62747d8b34209d829482f3"
+    }
+  ],
+  "sourceChangedDuringRun": [],
+  "ended": "2026-12-22T16:19:08.888Z",
+  "result": {
+    "passed": 70,
+    "failed": 0,
+    "errors": 0,
+    "scenarios": 2,
+    "captures": 14
+  }
+}
