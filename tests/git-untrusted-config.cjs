@@ -128,6 +128,38 @@ test('a submodule\'s own filter does not run while the parent repository refresh
   assert.deepEqual(ran(marker), [], 'the submodule\'s configuration must not run');
 });
 
+test('evidence tree comparisons do not run a submodule external diff', async () => {
+  const { worktreeTree, treeDiff, treeNumstat } = await lib();
+  const child = repository('tree-submodule-source');
+  fs.writeFileSync(path.join(child, 'inner.txt'), 'alpha\n');
+  commitAll(child, 'child');
+  const parent = repository('tree-submodule-parent');
+  git(parent, ['-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', '--', slash(child), 'sub']);
+  commitAll(parent, 'parent');
+  const inside = path.join(parent, 'sub');
+  git(inside, ['config', 'user.name', 'Fixture']);
+  git(inside, ['config', 'user.email', 'fixture@example.invalid']);
+  git(inside, ['config', 'commit.gpgsign', 'false']);
+  const before = await worktreeTree(parent);
+  assert.equal(before.ok, true, JSON.stringify(before));
+  fs.writeFileSync(path.join(inside, 'inner.txt'), 'beta\n');
+  commitAll(inside, 'changed child');
+  const marker = path.join(base, 'tree-submodule-marker.txt');
+  git(parent, ['config', 'diff.submodule', 'diff']);
+  git(inside, ['config', 'diff.external', command(marker, 'submodule-external')]);
+  const after = await worktreeTree(parent);
+  assert.equal(after.ok, true, JSON.stringify(after));
+  assert.notEqual(before.tree, after.tree);
+  const diff = await treeDiff(parent, before.tree, after.tree);
+  assert.equal(diff.ok, true, JSON.stringify(diff));
+  const stats = await treeNumstat(parent, before.tree, after.tree);
+  assert.equal(stats.ok, true, JSON.stringify(stats));
+  assert.deepEqual(ran(marker), [], 'tree comparison must not enter submodule diff');
+  assert.match(diff.text, /-Subproject commit [0-9a-f]+/);
+  assert.match(diff.text, /\+Subproject commit [0-9a-f]+/);
+  assert.deepEqual(stats.stats.get('sub'), { add: 1, del: 1 });
+});
+
 test('a filter name that a -c override cannot address fails closed', async () => {
   const { gitStatus, gitDiff } = await lib();
   const at = repository('equals');
