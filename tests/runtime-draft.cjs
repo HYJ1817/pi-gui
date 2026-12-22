@@ -444,6 +444,194 @@ const { JSDOM } = require('jsdom');
     assert.equal(restoreRuntimeDraft(native),'A new');
     ok('legacy promotion with two distinct drafts keeps both and isolates B',restoreRuntimeDraft(projectRuntimeDraftKey(b))==='B only');
   }
+  {
+    const { captureRecoveredInputs, discardRecoveredInputs, recoveredInputTexts } = await import('../public/runtime-draft.js');
+    const failures = [];
+    for (const branch of ['remove', 'set']) for (const race of ['append-row', 'same-writer']) {
+      const id = 'b1-' + branch + '-' + race;
+      const origin = { item: { ...validItem, kind: 'project', conversationId: id }, owner: { ...validOwner, conversationId: id } };
+      const record = { ...origin, owner: { ...origin.owner, backendInstance: 'b1-new' } };
+      const scope = runtimeDraftKey(extractStableLocator(origin.item, origin.owner)) + ':unsettled';
+      assert.ok(markPendingRun(origin, 'B1_OLD_INPUT', 'old'));
+      if (branch === 'set') assert.ok(markPendingRun(record, 'LIVE_PENDING_KEEP', 'live'));
+      const snapshot = captureRecoveredInputs(record, 'b1-new');
+      const methods = Object.fromEntries(['setItem', 'removeItem'].map(method => [method, dom.window.Storage.prototype[method]]));
+      let injected = false, journalWrites = 0, result;
+      const append = () => {
+        if (injected) return;
+        injected = true;
+        const rows = JSON.parse(localStorage.getItem(scope));
+        if (race === 'same-writer') rows[0].texts.push('CONCURRENT_INPUT_KEEP');
+        else rows.push({ backend: origin.owner.backendInstance, writer: 'concurrent-writer', texts: ['CONCURRENT_INPUT_KEEP'], interrupted: false });
+        methods.setItem.call(localStorage, scope, JSON.stringify(rows));
+      };
+      try {
+        dom.window.Storage.prototype.setItem = function(k, value) {
+          if (k === scope || k.startsWith(scope + ':discarded:')) append();
+          if (k === scope) journalWrites++;
+          return methods.setItem.call(this, k, value);
+        };
+        dom.window.Storage.prototype.removeItem = function(k) {
+          if (k === scope) { append(); journalWrites++; }
+          return methods.removeItem.call(this, k);
+        };
+        result = discardRecoveredInputs(record, 'b1-new', snapshot);
+      } finally { Object.assign(dom.window.Storage.prototype, methods); }
+      const stored = JSON.parse(localStorage.getItem(scope) || '[]').flatMap(row => row.texts);
+      const visible = recoveredInputTexts(record, 'b1-new');
+      const retained = injected && stored.includes('CONCURRENT_INPUT_KEEP') && visible.includes('CONCURRENT_INPUT_KEEP');
+      console.log(`B1 ${branch}/${race}: injected=${injected}; concurrentKept=${retained}; journalWrites=${journalWrites}`);
+      if (!retained || journalWrites || result !== 'discarded') failures.push(branch + '/' + race);
+      if (retained) assert.deepEqual(visible, race === 'same-writer' ? ['B1_OLD_INPUT', 'CONCURRENT_INPUT_KEEP'] : ['CONCURRENT_INPUT_KEEP']);
+      if (branch === 'set') assert.ok(stored.includes('LIVE_PENDING_KEEP'), 'new pending must survive discard');
+    }
+    assert.deepEqual(failures, [], 'B1: discard must never overwrite a concurrent input at either former journal mutation');
+    ok('B1 最后检查→写入的 remove/set 两分支与同 writer 追加均不覆盖输入', true);
+  }
+  {
+    const { captureRecoveredInputs, discardRecoveredInputs, recoveredInputTexts, interruptPendingRun } = await import('../public/runtime-draft.js');
+    ok('暂存输入提供独立的快照丢弃入口', typeof captureRecoveredInputs === 'function' && typeof discardRecoveredInputs === 'function');
+    const origin = { item: { ...validItem, kind: 'project', conversationId: 'discard', nativeSessionId: 'discard-native' },
+      owner: { ...validOwner, conversationId: 'discard', sessionId: 'discard-native' } };
+    const record = { ...origin, owner: { ...origin.owner, backendInstance: 'backend-new' } };
+    const other = { item: { ...origin.item, conversationId: 'discard-other' },
+      owner: { ...origin.owner, conversationId: 'discard-other' } };
+    const key = runtimeDraftKey(extractStableLocator(record.item, record.owner));
+    const scope = key + ':unsettled';
+    saveRuntimeDraft(key, 'composer draft');
+    assert.ok(markPendingRun(other, 'other session', 'other'));
+    for (const race of ['none', 'append', 'same-text-writer', 'same-writer', 'backend', 'scope', 'get', 'set', 'remove', 'interleaved']) {
+      localStorage.removeItem(scope);
+      const oldId = 'old-' + race;
+      assert.ok(markPendingRun(origin, '<saved input>', oldId));
+      assert.ok(markPendingRun(record, 'current pending', 'live'));
+      let snapshot = captureRecoveredInputs(record, 'backend-new');
+      assert.deepEqual(snapshot.texts, ['<saved input>']);
+      const baseline = localStorage.getItem(scope);
+      if (race === 'append') assert.ok(markPendingRun(origin, 'new row', 'added'));
+      if (race === 'same-text-writer') {
+        assert.ok(settlePendingRun(origin, oldId));
+        assert.ok(markPendingRun(origin, '<saved input>', 'replacement'));
+      }
+      if (race === 'same-writer') assert.ok(markPendingRun(origin, 'new text', oldId));
+      const expected = localStorage.getItem(scope);
+      const methods = Object.fromEntries(['getItem', 'setItem', 'removeItem'].map(method => [method, dom.window.Storage.prototype[method]]));
+      let result, reads = 0;
+      try {
+        if (race === 'get') dom.window.Storage.prototype.getItem = function(k) {
+          if (k === scope) throw new Error('unavailable');
+          return methods.getItem.call(this, k);
+        };
+        if (race === 'set' || race === 'remove') {
+          // Both old mutation branches now create a unique marker. Failure of
+          // that write (and its best-effort rollback) must preserve the journal.
+          if (race === 'remove') {
+            assert.ok(settlePendingRun(record, 'live'));
+            snapshot = captureRecoveredInputs(record, 'backend-new');
+          }
+          dom.window.Storage.prototype.setItem = function(k, v) {
+            if (k === scope || k.startsWith(scope + ':discarded:')) throw new Error('quota');
+            return methods.setItem.call(this, k, v);
+          };
+          dom.window.Storage.prototype.removeItem = function(k) {
+            if (k === scope || k.startsWith(scope + ':discarded:')) throw new Error('blocked');
+            return methods.removeItem.call(this, k);
+          };
+        }
+        if (race === 'interleaved') dom.window.Storage.prototype.getItem = function(k) {
+          const value = methods.getItem.call(this, k);
+          if (k === scope && ++reads === 1) {
+            const rows = JSON.parse(value);
+            rows.push({ backend: 'backend-new', writer: 'concurrent-writer', texts: ['concurrent input'] });
+            methods.setItem.call(this, k, JSON.stringify(rows));
+          }
+          return value;
+        };
+        const target = race === 'scope' ? other : record;
+        result = discardRecoveredInputs(target, race === 'backend' ? 'backend-newer' : 'backend-new', snapshot);
+      } finally { Object.assign(dom.window.Storage.prototype, methods); }
+      if (race === 'none') {
+        assert.equal(result, 'discarded');
+        assert.deepEqual(recoveredInputTexts(record, 'backend-new'), []);
+        assert.equal(localStorage.getItem(scope), baseline, 'logical discard never rewrites the raw journal');
+        assert.deepEqual(JSON.parse(localStorage.getItem(scope)).flatMap(row => row.texts), ['<saved input>', 'current pending']);
+        assert.equal(interruptedRuns(record, 'backend-new'), null);
+        assert.equal((await import('../public/runtime-draft.js')).savedRuntimeInputs(record, 'backend-new'), '');
+      } else {
+        assert.notEqual(result, 'discarded', race);
+        if (race === 'interleaved') assert.deepEqual(JSON.parse(localStorage.getItem(scope)).flatMap(row => row.texts),
+          ['<saved input>', 'current pending', 'concurrent input']);
+        else if (race === 'remove') assert.deepEqual(recoveredInputTexts(record, 'backend-new'), ['<saved input>']);
+        else assert.equal(localStorage.getItem(scope), expected, race);
+      }
+      assert.equal(restoreRuntimeDraft(key), 'composer draft');
+      assert.deepEqual(recoveredInputTexts(other, 'backend-new'), ['other session']);
+      ok('快照丢弃保护会话、草稿和并发输入: ' + race, Boolean(baseline));
+    }
+    localStorage.removeItem(scope);
+    assert.ok(markPendingRun(record, 'interrupted same backend', 'interrupted'));
+    interruptPendingRun(record, 'interrupted');
+    const stopped = captureRecoveredInputs(record, 'backend-new');
+    assert.equal(discardRecoveredInputs(record, 'backend-new', stopped), 'discarded');
+    assert.ok(localStorage.getItem(scope), 'the raw row is retained until a normal journal write');
+    assert.equal(captureRecoveredInputs(record, 'backend-new'), null);
+    ok('丢弃中断输入后重开不再恢复，未发送草稿仍在', restoreRuntimeDraft(key) === 'composer draft');
+
+    const markerKeys = () => Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+      .filter(name => name.startsWith(scope + ':discarded:'));
+    const original = localStorage.getItem(scope), names = markerKeys();
+    assert.equal(names.length, 2, 'each successful discard gets a different immutable key');
+    const markerName = names.find(name => JSON.parse(localStorage.getItem(name)).rows.some(row => row.includes('interrupted same backend')));
+    const markerValue = localStorage.getItem(markerName), marker = JSON.parse(markerValue);
+    assert.deepEqual(Object.keys(marker), ['v', 'key', 'id', 'rows']);
+    assert.equal(markerName, scope + ':discarded:' + marker.id);
+    assert.equal(marker.key, scope);
+    assert.deepEqual(marker.rows, JSON.parse(original).map(row => JSON.stringify(row)));
+    for (const field of ['backend', 'writer', 'texts', 'interrupted', 'hasSteer', 'extra']) {
+      const row = JSON.parse(original)[0];
+      if (field === 'texts') row.texts = ['changed text'];
+      else if (field === 'interrupted') row.interrupted = false;
+      else if (field === 'hasSteer') row.hasSteer = true;
+      else row[field] = 'changed';
+      localStorage.setItem(scope, JSON.stringify([row]));
+      assert.deepEqual(recoveredInputTexts(record, 'future-backend'), row.texts, field);
+      assert.deepEqual(interruptedRuns(record, 'future-backend').texts, row.texts, field);
+      assert.equal((await import('../public/runtime-draft.js')).savedRuntimeInputs(record, 'future-backend'), row.texts.join('\n\n'), field);
+      assert.deepEqual(captureRecoveredInputs(record, 'future-backend').texts, row.texts, field);
+    }
+    localStorage.setItem(scope, original);
+    ok('丢弃标记仅匹配完整 row 序列化值，任何字段变化均保留', true);
+    for (const fault of ['scope', 'id', 'version', 'row-shape', 'get', 'enumerate']) {
+      const changed = { ...marker };
+      if (fault === 'scope') changed.key += '-other';
+      if (fault === 'id') changed.id += '-other';
+      if (fault === 'version') changed.v = 2;
+      if (fault === 'row-shape') changed.rows = ['{}'];
+      localStorage.setItem(markerName, JSON.stringify(changed));
+      const get = dom.window.Storage.prototype.getItem, keyAt = dom.window.Storage.prototype.key;
+      try {
+        if (fault === 'get') dom.window.Storage.prototype.getItem = function(name) {
+          if (name === markerName) throw new Error('marker unreadable');
+          return get.call(this, name);
+        };
+        if (fault === 'enumerate') dom.window.Storage.prototype.key = function() { throw new Error('enumeration unavailable'); };
+        assert.equal(captureRecoveredInputs(record, 'future-backend'), undefined, fault);
+        assert.deepEqual(recoveredInputTexts(record, 'future-backend'), ['interrupted same backend'], fault);
+        assert.deepEqual(interruptedRuns(record, 'future-backend').texts, ['interrupted same backend'], fault);
+        assert.equal((await import('../public/runtime-draft.js')).savedRuntimeInputs(record, 'future-backend'), 'interrupted same backend', fault);
+      } finally {
+        dom.window.Storage.prototype.getItem = get; dom.window.Storage.prototype.key = keyAt;
+        localStorage.setItem(markerName, markerValue);
+      }
+    }
+    ok('损坏、不可读或无法枚举丢弃标记时所有读取路径保留输入', true);
+    assert.ok(markPendingRun(record, 'next live input', 'next-after-discard'));
+    assert.deepEqual(JSON.parse(localStorage.getItem(scope)).flatMap(row => row.texts), ['next live input']);
+    assert.deepEqual(markerKeys(), names, 'normal writes prune discarded rows but retain markers against paused writers');
+    localStorage.setItem(scope, original); // A stale writer can restore the old raw row.
+    assert.deepEqual(recoveredInputTexts(record, 'future-backend'), [], 'retained marker also hides a resurrected exact row');
+    ok('普通写者清理旧 journal 行，持久标记继续防止旧写者恢复同一行', true);
+  }
   console.log(`Runtime draft tests: ${checks}/${checks}`);
 })().catch(e => {
   console.error(e);

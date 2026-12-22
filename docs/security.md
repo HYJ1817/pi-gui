@@ -111,7 +111,8 @@ HTTP staging 检查的是后端实例已有的桌面握手、SDK 资格及草稿
 - `guardNativeCredentialTarget` 与 `stageInline` 允许 HTTPS，以及 hostname 精确为 `127.0.0.1/localhost/[::1]` 的本机 HTTP 原生 Key 暂存/保存；其他明文 HTTP 返回 `credential_transport_unsupported`。这不放宽 GUI 目录/测试的 `targetPolicy`：回环目标仍需显式授权且 `credentialAttached:false`，不能据“保存成功”向回环发送秘密；DNS、控制端口与已存凭据跨目标复制限制继续适用。
 - `provider-network` 将 RFC 2544 `198.18.0.0/15` 与 `2001:2::/48` 单列为 `benchmark`，公网 HTTPS 解析可包含 public/benchmark；其余私网、链路本地、元数据、保留地址或与这些地址混合仍拒绝。TUN 直连固定到已核验的合成 IP，TLS 仍校验原域名；Electron 系统代理及网络测试只有已证实的代理线路加显式 `relaxed` 才将原域名交上游解析，unknown 线路不因 fake-IP 获得放行。不把 benchmark 称作真实公网 IP，不跟随重定向。
 - `/discover` 与 `/test` 只发目录 GET；`/model-test` 才在用户显式操作后对单个 model ID 发一次原生协议推理 POST，输出上限 16 token，可能消耗供应商用量。permit 另绑定 `purpose/modelId`，不能互换目录/推理许可；不批量探测、不自动降协议或重试推理。响应只回阶段事实、耗时与固定错误，不返回正文；HTTP 200 还须通过对应协议结构校验。目录 200 不证明 Key 有效。
-- JSON 导入只接受无密钥字段白名单并创建本地草稿；未知字段整体拒绝，不提取 key/token/headers/command，不解析含凭据 curl/env 或 deep link。导入不联网、不自动保存，ID 冲突创建新身份；用户仍须检查并显式提交。远端目录中的模型元数据继续白名单化，不能因支持更多公开目录字段而透出原始 payload。
+- JSON 导入只接受无密钥字段白名单并创建本地草稿；客户端标识头仅允许下述安全字段，未知字段整体拒绝，不提取 key/token/command，不解析含凭据 curl/env 或 deep link。导入不联网、不自动保存，ID 冲突创建新身份；用户仍须检查并显式提交。远端目录中的模型元数据继续白名单化，不能因支持更多公开目录字段而透出原始 payload。
+- 客户端标识头仅支持 `User-Agent` 和 `Originator` 的有界 ASCII 字面量，禁止环境插值与命令前缀；认证及路由头不能通过此入口覆盖。既有不透明 headers 保留但不回读，也不授予改变凭据目标的资格。headers 变化撤销旧授权并隔离缓存；跨 origin 的 Models URL 不带这些头或推理 Key。字段合同见[客户端标识请求头](provider-management-frontend-contract.md#客户端标识请求头)。旧 `/api/providers/models` 同样拒绝全部重定向，避免 fetch 跨源转发 `x-api-key/x-goog-api-key`。
 - OpenAI 兼容目录新增 DeepSeek 形状的 `max_output_tokens`、`input_modalities/output_modalities`、`effort` 和 `api_capabilities` 归一化：只投影既有安全模型字段，effort 不产生 GUI 自造的 thinking 档位，协议 capability 对象校验后丢弃；未知字段或错误形状仍整条拒绝。供应商 HTTP 402/5xx 保留 `http_error/status`，与 DNS/传输失败分开；402 不证明 Key 无效，也不证明推理通过。
 
 当前实现记录保留本机普通 Windows 沙箱的 `0x80000003` 失败，以及此后使用

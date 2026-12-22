@@ -4729,7 +4729,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     dispose() {
       cancelPendingPaint();
       resetReadingIntent();
-      queue?.interrupt();
+      queue?.dispose();
       alive = false;
       inlineCommandMenu?.destroy();
       setThinkingFloatPaused(output, true);

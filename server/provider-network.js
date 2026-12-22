@@ -468,6 +468,15 @@ export function pickModelList(json, secrets = [], api) {
           }
         }
         if (Array.isArray(entry.supported_parameters) && entry.supported_parameters.includes('reasoning') && typeof entry.reasoning !== 'boolean') entry.reasoning = true;
+        // Some relays advertise routing protocols alongside standard /models
+        // metadata. Validate and discard this field; it does not prove model capabilities.
+        if (Object.hasOwn(entry, 'supported_endpoint_types')) {
+          const types = entry.supported_endpoint_types;
+          if (Array.isArray(types) && types.length > 0 && types.length <= 16 &&
+              types.every(value => typeof value === 'string' && /^[a-z][a-z0-9_-]{0,63}$/u.test(value))) {
+            delete entry.supported_endpoint_types;
+          }
+        }
         /* DeepSeek 等 OpenAI 兼容供应商在条目顶层返回更丰富的元数据。
          * 保持封闭白名单姿势：这里只按已核实的真实形状归一化或形状校验后丢弃，
          * 形状不符的条目仍然整条不可信（invalid++），不静默删键放行。 */
@@ -618,7 +627,8 @@ export function createDiscoveryTransport({ consentStore, timeoutMs = DEFAULT_TIM
       const policy = targetPolicy({ target: { ...target, protocol: target.protocol }, addressClass: resolved.addressClass,
         credentialAttached, loopbackAuthorized: consent.loopback === true, endpointAuthorized: Boolean(endpoint) });
       if (policy) return fail(policy);
-      const headers = consent.api === 'anthropic-messages' ? { 'anthropic-version': '2023-06-01' } : {};
+      const headers = { ...(consent.crossOrigin ? {} : consent.connection?.headers),
+        ...(consent.api === 'anthropic-messages' ? { 'anthropic-version': '2023-06-01' } : {}) };
       if (credentialAttached) {
         if (consent.api === 'anthropic-messages') { headers['anthropic-version'] = '2023-06-01'; headers['x-api-key'] = key; }
         else if (consent.api === 'google-generative-ai') headers['x-goog-api-key'] = key;

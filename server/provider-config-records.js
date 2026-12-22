@@ -1,10 +1,10 @@
-import { EDITABLE_MODEL_FIELDS, PROVIDER_API_TYPES, PROVIDER_CATALOG, isNativeOAuthMetadataDraft, isProviderId, isRecord, providerFailure, validateConnection, validateModelValues } from '../public/provider-management/contract.js';
+import { EDITABLE_MODEL_FIELDS, PROVIDER_API_TYPES, PROVIDER_CATALOG, isNativeOAuthMetadataDraft, isProviderId, isRecord, providerFailure, validateConnection, validateModelValues, validateProviderHeaders, projectProviderHeaders, PROVIDER_HEADER_NAMES } from '../public/provider-management/contract.js';
 
 export const own = (record, key) => record && Object.hasOwn(record, key) ? record[key] : undefined;
 const presetTargets = new Map(PROVIDER_CATALOG.filter(item => item.connection).map(item => [item.id, item.connection]));
 const fallbackNativeIds = new Set(['openai','anthropic','google','deepseek','openrouter']);
 export const isBuiltinProvider = (id, evidence) => evidence?.builtIn ?? fallbackNativeIds.has(id);
-const safeProviderFields = new Set(['name','baseUrl','api','models','modelOverrides']);
+const safeProviderFields = new Set(['name','baseUrl','api','models','modelOverrides','headers']);
 const targetNeutralProviderFields = new Set(['name','modelOverrides']);
 const safeModelFields = new Set(['id','name','api','reasoning','input','contextWindow','maxTokens','cost','capabilities','thinkingLevelMap']);
 const safeOverrideFields = new Set(EDITABLE_MODEL_FIELDS);
@@ -34,11 +34,32 @@ function safeModelWithoutAuthentication(model, allowed) {
   return onlyKnownFields(model, allowed) &&
     (!Object.hasOwn(model, 'capabilities') || onlyKnownFields(model.capabilities, unsupportedModelFlags));
 }
+function safeExistingHeaders(previous) {
+  if (!Object.hasOwn(previous ?? {}, 'headers')) return true;
+  try { validateProviderHeaders(previous.headers); return true; } catch { return false; }
+}
+
+// Only replace editable client metadata; opaque credential/extension headers
+// from an imported Pi configuration stay on their original target.
+function applyHeaders(next, headers) {
+  if (headers === undefined) return;
+  const existing = next.headers;
+  if (existing !== undefined && !isRecord(existing)) providerFailure('config_invalid');
+  const editable = projectProviderHeaders(existing);
+  const replacement = validateProviderHeaders(headers);
+  const opaque = Object.fromEntries(Object.entries(existing ?? {}).filter(([key]) => {
+    const name = PROVIDER_HEADER_NAMES.find(item => item.toLowerCase() === key.toLowerCase());
+    return !name || !Object.hasOwn(editable, name) && !Object.hasOwn(replacement, name);
+  }));
+  const merged = { ...opaque, ...replacement };
+  if (Object.keys(merged).length) next.headers = merged;
+  else delete next.headers;
+}
 
 export function guardExistingTarget(providerId, previous, next, credential) {
   if (previous?.api != null && !PROVIDER_API_TYPES.includes(previous.api)) providerFailure('unsupported');
   if (!targetChanged(previous, next)) return;
-  if (!onlyKnownFields(previous, safeProviderFields) || credential?.present !== false || credential?.builtIn !== false ||
+  if (!onlyKnownFields(previous, safeProviderFields) || !safeExistingHeaders(previous) || credential?.present !== false || credential?.builtIn !== false ||
     (Object.hasOwn(previous,'models') && (!Array.isArray(previous.models) || previous.models.some(model => !safeModelWithoutAuthentication(model, safeModelFields)))) ||
     (Object.hasOwn(previous,'modelOverrides') && (!isRecord(previous.modelOverrides) || Object.values(previous.modelOverrides).some(model => !safeModelWithoutAuthentication(model, safeOverrideFields))))) {
     providerFailure('credential_target_conflict');
@@ -63,7 +84,7 @@ export function guardNativeCredentialTarget({ config, metadata }, draft, credent
   })();
   if (!transportOk) providerFailure('credential_transport_unsupported');
   if (previous && (
-      !onlyKnownFields(previous, safeProviderFields) ||
+      !onlyKnownFields(previous, safeProviderFields) || !safeExistingHeaders(previous) ||
       (Object.hasOwn(previous, 'models') && (!Array.isArray(previous.models) || previous.models.some(model =>
         !safeModelWithoutAuthentication(model, safeModelFields) || (model.api && model.api !== draft.connection.api)))) ||
       (Object.hasOwn(previous, 'modelOverrides') && (!isRecord(previous.modelOverrides) ||
@@ -105,6 +126,10 @@ export function applyLegacyProvider(snapshot, providerId, next, credential) {
     return merged;
   });
   const merged = { ...previous, ...next, models };
+  if (Object.hasOwn(next, 'headers')) {
+    if (previous && Object.hasOwn(previous, 'headers')) merged.headers = previous.headers;
+    applyHeaders(merged, next.headers);
+  }
   if (previous && !targetChanged(previous, next)) preserveTarget(merged, previous);
   snapshot.config.providers[providerId] = merged;
   snapshot.metadata.syncRequired = true;
@@ -288,6 +313,12 @@ export function applyProviderCommit(snapshot, request, draft, credential) {
       }
       if (draft.modelPatches.length && (credential?.builtIn !== true || credential.inspectionOnly)) providerFailure('unsupported');
       applyBuiltin(config, service, draft);
+      if (draft.connection.headers !== undefined) {
+        const next = { ...config.providers[id] };
+        applyHeaders(next, draft.connection.headers);
+        if (Object.keys(next).length) config.providers[id] = next;
+        else delete config.providers[id];
+      }
     } else {
       if (!previous) checkNewId(credential);
       else {
@@ -313,6 +344,7 @@ export function applyProviderCommit(snapshot, request, draft, credential) {
       }
       if (models.size > 3000 || draft.selectedModelIds.some(modelId => !models.has(modelId))) providerFailure('invalid_request', 'selectedModelIds');
       const next = { ...previous, baseUrl: draft.connection.baseUrl, api: draft.connection.api, models: [...models.values()] };
+      applyHeaders(next, draft.connection.headers);
       if (previous && !targetChanged(previous, draft.connection)) preserveTarget(next, previous);
       if (action === 'env') next.apiKey = request.credentialAction.reference;
       if (action === 'none') delete next.apiKey;

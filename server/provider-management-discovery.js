@@ -129,10 +129,10 @@ export function createProviderManagementDiscovery({ draftLookup, draftFrozen = (
     for (const [key, entry] of targetCache) if (entry.keepUntil <= time) targetCache.delete(key);
   }
 
-  function targetKeyFor({ providerId, target, api, credentialSource, credentialRevision }) {
+  function targetKeyFor({ providerId, target, api, credentialSource, credentialRevision, connection }) {
     if (!target) return null;
     return JSON.stringify([providerId || '', target.protocol, target.host, target.port, target.basePath,
-      api || '', credentialSource || '', credentialRevision ?? null]);
+      api || '', credentialSource || '', credentialRevision ?? null, connection?.headers ?? {}]);
   }
 
   function cacheTarget(grant, models) {
@@ -173,6 +173,7 @@ export function createProviderManagementDiscovery({ draftLookup, draftFrozen = (
       const context = await credentialContext(draft);
       if (!target || !context) return null;
       const key = targetKeyFor({ providerId: draft.providerId, target, api: draft.connection.api,
+        connection: draft.connection,
         credentialSource: context.source, credentialRevision: context.revision });
       const entry = key ? targetCache.get(key) : null;
       if (!entry) return null;

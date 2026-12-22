@@ -30,6 +30,7 @@ async function exportRouteFixture({ A, B, pkg, pauseRuntime = false, resolveRunt
   const invalidate = (field = 'runtimeGeneration') => { currentOwner = { ...currentOwner, [field]: randomUUID() }; };
   const sessionExport = createSessionExport({ runtime: { getCurrentCwd: () => B }, resolvePackageDir: () => pkg,
     rpc: { getState: () => ({ bridgeRun: 7 }), request: async (command, options) => {
+      if (command.type === 'get_state') return { sessionId: classicOwner.sessionId, sessionFile: path.join(B, 'classic.jsonl'), messageCount: 2 };
       assert.equal(command.type, 'export_html'); assert.equal(command.__bridgeRun, 7);
       assert.equal(options.timeoutMs, 30_000);
       calls.classic.push(command.outputPath); fs.writeFileSync(command.outputPath, bytes.classic);
@@ -58,6 +59,65 @@ async function exportRouteFixture({ A, B, pkg, pauseRuntime = false, resolveRunt
     async hit(headers) { const response = res(); await route({ method: 'POST', url: '/api/session-export', headers }, response); return response; } };
 }
 
+async function realAdapterExportFixture() {
+  const { createSessionRuntime } = await import('../server/session-runtime.js');
+  const { createSessionExport } = await import('../server/session-export.js');
+  const { randomUUID } = require('node:crypto');
+  const { isDeepStrictEqual } = require('node:util');
+  const world = path.join(tmp, 'real-export-adapter'), cwd = path.join(world, 'workspace');
+  const pkg = path.join(world, 'node_modules/@earendil-works/pi-coding-agent');
+  fs.mkdirSync(cwd, { recursive: true }); fs.mkdirSync(path.join(pkg, 'dist/modes/rpc'), { recursive: true });
+  fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.0.4', bin: { pi: 'cli.cjs' } }));
+  fs.writeFileSync(path.join(pkg, 'dist/modes/rpc/rpc-types.d.ts'), 'type RpcCommand = { type: "export_html"; outputPath?: string; };');
+  const cli = path.join(pkg, 'cli.cjs'), modeFile = path.join(world, 'mode.json'), traceFile = path.join(world, 'exports.jsonl');
+  fs.writeFileSync(modeFile, '{}');
+  fs.writeFileSync(cli, [
+    "const fs = require('node:fs'), path = require('node:path');",
+    "const world = path.dirname(process.cwd());",
+    "const send = value => process.stdout.write(JSON.stringify(value) + '\\n');",
+    "require('node:readline').createInterface({ input: process.stdin }).on('line', line => {",
+    "  const command = JSON.parse(line), mode = JSON.parse(fs.readFileSync(path.join(world, 'mode.json'), 'utf8'));",
+    "  const response = { type: 'response', command: command.type, id: command.id };",
+    "  if (command.type === 'export_html') {",
+    "    fs.appendFileSync(path.join(world, 'exports.jsonl'), JSON.stringify({ outputPath: command.outputPath }) + '\\n');",
+    "    fs.writeFileSync(command.outputPath, '<!doctype html><p>real adapter fixture</p>');",
+    "    if (Object.hasOwn(mode, 'error')) return send({ ...response, success: false, error: mode.error });",
+    "    return send({ ...response, success: true, data: { path: command.outputPath } });",
+    "  }",
+    "  if (command.type === 'get_session_stats' && Object.hasOwn(mode, 'error')) return send({ ...response, success: false, error: mode.error });",
+    "  const data = command.type === 'get_state' ? { sessionId: 'native-fixture',",
+    "    sessionFile: path.join(process.cwd(), 'native.jsonl'), isStreaming: false, messageCount: 2 } : {};",
+    "  send({ ...response, success: true, data });",
+    "});",
+  ].join('\n'));
+  const owner = { backendInstance: randomUUID(), projectId: 'export-fixture', repoId: null, workspaceId: randomUUID(),
+    workspaceEpoch: randomUUID(), conversationId: randomUUID(), runtimeId: randomUUID(), runtimeGeneration: randomUUID(), sessionId: 'native-fixture' };
+  const failures = [], events = []; let current = true;
+  const adapter = await createSessionRuntime({ piBin: cli, dataDir: path.join(world, 'data'), browser: null,
+    env: { ...process.env, PI_NO_CONTINUE: '1', PI_CODING_AGENT_DIR: path.join(world, 'agent') },
+    context: { cwd, owner, getOwner: () => ({ ...owner }), isCurrent: () => current }, emit: event => events.push(event) });
+  const exporter = createSessionExport({ resolvePackageDir: () => pkg,
+    rpc: { getState() { throw Error('Classic fallback forbidden'); } }, runtime: { getCurrentCwd() { throw Error('Classic fallback forbidden'); } },
+    resolveConversation: async expected => {
+      if (!current || !isDeepStrictEqual(expected, owner)) return null;
+      return { cwd, current: () => current, request: async outputPath => {
+        try { return await adapter.request({ type: 'export_html', outputPath }); }
+        catch (error) { failures.push(error); throw error; }
+      } };
+    } });
+  try {
+    await adapter.start();
+    const deadline = Date.now() + 15000;
+    while (adapter.getState().state !== 'ready') { if (Date.now() > deadline) throw Error('export adapter readiness timeout'); await tick(); }
+    assert.equal((await adapter.request({ type: 'get_state' })).sessionId, owner.sessionId);
+    return { adapter, owner, failures, events, setMode: mode => fs.writeFileSync(modeFile, JSON.stringify(mode)),
+      outputs: () => fs.existsSync(traceFile) ? fs.readFileSync(traceFile, 'utf8').trim().split('\n').map(line => JSON.parse(line).outputPath) : [],
+      retire: () => { current = false; },
+      hit: async (expected = owner) => { const response = res(); await exporter.handle({ method: 'POST',
+        headers: { 'x-pi-gui-runtime-owner': JSON.stringify(expected) } }, response); return response; } };
+  } catch (error) { await adapter.dispose(); throw error; }
+}
+
 async function main() {
   const { createRuntime } = await import('../server/runtime.js');
   const { createRpcBridge } = await import('../server/rpc-bridge.js');
@@ -78,6 +138,19 @@ async function main() {
       assert.equal(events.filter(e => e.type === 'response').length, 0);
     });
     await check('H1 compatibility observes internal responses including readiness handshake', () => assert.equal(observed.filter(e => e.type === 'response').length, 4));
+    await check('H5 native export failure becomes a private string __error through the production bridge', async () => {
+      const saved = child.stdin.write, count = events.length;
+      child.stdin.write = line => {
+        const command = JSON.parse(line);
+        queueMicrotask(() => child.stdout.emit('data', JSON.stringify({ type: 'response', command: command.type,
+          id: command.id, success: false, error: 'No session to export' }) + '\n'));
+      };
+      try {
+        const result = await bridge.request({ type: 'export_html', outputPath: path.join(tmp, 'not-written.html') });
+        assert.equal(typeof result.__error, 'string'); assert.equal(result.__error, 'No session to export');
+        assert.equal(events.length, count);
+      } finally { child.stdin.write = saved; }
+    });
     await check('H1 renderer string response remains an event', async () => { bridge.send({ type: 'get_state', id: 'composer-state-1' }); await tick(); assert.equal(events.at(-1).id, 'composer-state-1'); });
     await check('H1 late internal responses remain private after timeout', async () => { const saved = child.stdin.write; let command; child.stdin.write = line => { command = JSON.parse(line); }; const waiting = bridge.request({ type: 'get_state' }, { timeoutMs: 5 }); await tick(); assert.equal(await waiting, null); const count = events.length; child.stdout.emit('data', JSON.stringify({ type: 'response', id: command.id, command: command.type, success: true, data: {} }) + '\n'); assert.equal(events.length, count); child.stdin.write = saved; });
     await check('H4 GUI token stripped, provider environment retained', () => { assert.equal(launches[0].env.PI_GUI_TOKEN, undefined); assert.equal(launches[0].env.OPENAI_API_KEY, 'provider-secret'); assert.ok(!JSON.stringify(events).includes('provider-secret')); });
@@ -123,12 +196,16 @@ async function main() {
     const types = path.join(pkg, 'dist', 'modes', 'rpc'); fs.mkdirSync(types, { recursive: true }); fs.writeFileSync(path.join(types, 'rpc-types.d.ts'), 'type RpcCommand = { type: "export_html"; outputPath?: string; };');
     execFileSync('git', ['init', '--quiet'], { cwd: B });
     const before = fs.readdirSync(B), status = execFileSync('git', ['status', '--porcelain'], { cwd: B }).toString(); let output;
-    const fx = createSessionExport({ runtime: { getCurrentCwd: () => B }, resolvePackageDir: () => pkg, rpc: { getState: () => ({ bridgeRun: 1 }), request: async cmd => { output = cmd.outputPath; assert.equal(path.relative(B, output).startsWith('..'), true); fs.writeFileSync(output, '<!doctype html><p>fixture</p>'); assert.deepEqual(fs.readdirSync(B), before); return { path: output }; } } });
+    const fx = createSessionExport({ runtime: { getCurrentCwd: () => B }, resolvePackageDir: () => pkg, rpc: { getState: () => ({ bridgeRun: 1 }), request: async cmd => {
+      if (cmd.type === 'get_state') return { sessionId: 'classic', sessionFile: path.join(B, 'classic.jsonl'), messageCount: 2 };
+      output = cmd.outputPath; assert.equal(path.relative(B, output).startsWith('..'), true); fs.writeFileSync(output, '<!doctype html><p>fixture</p>'); assert.deepEqual(fs.readdirSync(B), before); return { path: output }; } } });
     const response = res(); await fx.handle({ method: 'POST', headers: {} }, response); assert.equal(response.code, 200); assert.equal(response.headers['Content-Type'], 'text/html; charset=utf-8'); assert.ok(response.body.toString().includes('fixture')); assert.equal(fs.existsSync(path.dirname(output)), false); assert.deepEqual(fs.readdirSync(B), before); assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: B }).toString(), status); assert.ok(!JSON.stringify(response.headers).includes(tmp));
   });
   for (const mode of ['error', 'wrong-path', 'stale', 'symlink']) await check('H5 failure cleanup and path privacy: ' + mode, async () => {
     const { createSessionExport } = await import('../server/session-export.js'); let output, run = 1;
-    const fx = createSessionExport({ runtime: { getCurrentCwd: () => B }, resolvePackageDir: () => pkg, rpc: { getState: () => ({ bridgeRun: run }), request: async cmd => { output = cmd.outputPath;
+    const fx = createSessionExport({ runtime: { getCurrentCwd: () => B }, resolvePackageDir: () => pkg, rpc: { getState: () => ({ bridgeRun: run }), request: async cmd => {
+      if (cmd.type === 'get_state') return { sessionId: 'classic', sessionFile: path.join(B, 'classic.jsonl'), messageCount: 2 };
+      output = cmd.outputPath;
       if (mode === 'symlink') fs.symlinkSync(path.join(pkg, 'package.json'), output); else fs.writeFileSync(output, 'partial');
       if (mode === 'stale') run++;
       return mode === 'error' ? { __error: 'secret ' + output } : { path: mode === 'wrong-path' ? path.join(B, 'not-created.html') : output };
@@ -141,6 +218,7 @@ async function main() {
     const originalRm = promises.rm, originalWarn = console.warn;
     let output; const warnings = [];
     const fx = createSessionExport({ runtime: { getCurrentCwd: () => B }, resolvePackageDir: () => pkg, rpc: { getState: () => ({ bridgeRun: 1 }), request: async cmd => {
+      if (cmd.type === 'get_state') return { sessionId: 'classic', sessionFile: path.join(B, 'classic.jsonl'), messageCount: 2 };
       output = cmd.outputPath; fs.writeFileSync(output, 'fixture');
       return exportFails ? { __error: 'fixture-secret' } : { path: output };
     } } });
@@ -157,6 +235,64 @@ async function main() {
       if (output) await originalRm(path.dirname(output), { recursive: true, force: true });
     }
   });
+  await check('H5 unsent Classic native state rejects before export or TEMP allocation', async () => {
+    const { createSessionExport } = await import('../server/session-export.js');
+    const commands = [];
+    const fx = createSessionExport({ runtime: { getCurrentCwd: () => B }, resolvePackageDir: () => pkg,
+      rpc: { getState: () => ({ bridgeRun: 1 }), request: async command => {
+        commands.push(command.type);
+        return command.type === 'get_state' ? { sessionId: 'unsent', sessionFile: path.join(B, 'unsent.jsonl'), messageCount: 0 }
+          : { __error: 'No session to export' };
+      } } });
+    const response = res(); await fx.handle({ method: 'POST', headers: {} }, response);
+    assert.equal(response.code, 409); assert.match(JSON.parse(response.body).error, /先发送.*消息.*导出/);
+    assert.deepEqual(commands, ['get_state']); assert.doesNotMatch(response.body, /项目.*切换/);
+  });
+  for (const error of ['No session to export', 'Nothing to export yet - start a conversation first', 'Cannot export in-memory session to HTML']) {
+    await check('H5 native empty export is actionable and cleans TEMP: ' + error, async () => {
+      const { createSessionExport } = await import('../server/session-export.js'); let output;
+      const fx = createSessionExport({ runtime: { getCurrentCwd: () => B }, resolvePackageDir: () => pkg,
+        rpc: { getState: () => ({ bridgeRun: 1 }), request: async command => {
+          if (command.type === 'get_state') return { sessionId: 'classic', sessionFile: path.join(B, 'classic.jsonl'), messageCount: 2 };
+          output = command.outputPath; fs.writeFileSync(output, 'partial'); return { __error: error };
+        } } });
+      const response = res(); await fx.handle({ method: 'POST', headers: {} }, response);
+      assert.equal(fs.existsSync(path.dirname(output)), false);
+      assert.equal(response.code, 409); assert.match(JSON.parse(response.body).error, /先发送.*消息.*导出/);
+      assert.doesNotMatch(response.body, /项目.*切换/); assert.ok(!response.body.includes(tmp));
+    });
+  }
+  for (const field of ['sessionId', 'sessionFile']) await check('H5 Classic same-run session switch rejects foreign export: ' + field, async () => {
+    const { createSessionExport } = await import('../server/session-export.js'); let output;
+    const state = { sessionId: 'classic', sessionFile: path.join(B, 'classic.jsonl'), messageCount: 2 };
+    const fx = createSessionExport({ runtime: { getCurrentCwd: () => B }, resolvePackageDir: () => pkg,
+      rpc: { getState: () => ({ bridgeRun: 1 }), request: async command => {
+        if (command.type === 'get_state') return { ...state };
+        output = command.outputPath; fs.writeFileSync(output, 'foreign session');
+        state[field] = field === 'sessionFile' ? path.join(B, 'foreign.jsonl') : 'foreign';
+        return { path: output };
+      } } });
+    const response = res(); await fx.handle({ method: 'POST', headers: {} }, response);
+    assert.equal(fs.existsSync(path.dirname(output)), false); assert.equal(response.code, 502);
+    assert.match(JSON.parse(response.body).error, /会话已变化/);
+    assert.ok(!response.body.includes('foreign session'));
+  });
+  for (const [label, unreadable] of [['null', null], ['native error', { __error: 'state read failed: ' + path.join(tmp, 'private-native.jsonl') }]]) {
+    for (const failedRead of [2, 3, 4]) await check('F3 Classic unconfirmed state is not a session switch: ' + label + '/read-' + failedRead, async () => {
+      const { createSessionExport } = await import('../server/session-export.js'); let reads = 0, output;
+      const fx = createSessionExport({ runtime: { getCurrentCwd: () => B }, resolvePackageDir: () => pkg,
+        rpc: { getState: () => ({ bridgeRun: 1 }), request: async command => {
+          if (command.type === 'get_state') return ++reads === failedRead ? unreadable
+            : { sessionId: 'classic', sessionFile: path.join(B, 'classic.jsonl'), messageCount: 2 };
+          output = command.outputPath; fs.writeFileSync(output, 'fixture'); return { path: output };
+        } } });
+      const response = res(); await fx.handle({ method: 'POST', headers: {} }, response);
+      assert.equal(response.code, 502); assert.equal(reads, failedRead);
+      if (output) assert.equal(fs.existsSync(path.dirname(output)), false);
+      assert.equal(JSON.parse(response.body).error, '会话导出失败，请稍后重试。');
+      assert.doesNotMatch(response.body, /会话已变化|项目.*切换|private-native/); assert.ok(!response.body.includes(tmp));
+    });
+  }
   await check('H5 old Pi rejects before issuing export command', async () => { const { createSessionExport } = await import('../server/session-export.js'); let called = false; const fx = createSessionExport({ runtime: { getCurrentCwd: () => B }, resolvePackageDir: () => null, rpc: { getState: () => ({}), request: () => { called = true; } } }); const response = res(); await fx.handle({ method: 'POST', headers: {}, body: { outputPath: B } }, response); assert.equal(response.code, 409); assert.equal(called, false); });
   await check('H5 router rejects raw exports and reserved numeric client IDs', async () => {
     const { createRouter } = await import('../server/router.js'); const { Readable } = require('node:stream'); const sent = [];
@@ -164,6 +300,51 @@ async function main() {
     async function hit(command) { const request = Readable.from([Buffer.from(JSON.stringify(command))]); request.method = 'POST'; request.url = '/api/command'; request.headers = {}; const response = res(); route(request, response); await tick(); return response; }
     assert.equal((await hit({ type: 'export_html', outputPath: B })).code, 400); assert.equal((await hit({ type: 'get_state', id: 1 })).code, 400); assert.equal((await hit({ type: 'get_state', id: 'renderer-fixture' })).code, 200); assert.equal(sent.length, 1);
   });
+  const realExport = await realAdapterExportFixture();
+  try {
+    const emptyErrors = ['Cannot export in-memory session to HTML', 'Nothing to export yet - start a conversation first', 'No session to export'];
+    for (const error of emptyErrors) await check('I2 real Runtime adapter and RPC child classify empty export: ' + error, async () => {
+      realExport.setMode({ error }); const response = await realExport.hit();
+      const output = realExport.outputs().at(-1); assert.ok(output); assert.equal(fs.existsSync(path.dirname(output)), false);
+      assert.equal(response.code, 409); assert.match(JSON.parse(response.body).error, /先发送.*消息.*导出/);
+      const failure = realExport.failures.at(-1);
+      assert.equal(failure.code, 'empty_session'); assert.equal(failure.message, 'empty_session');
+      assert.deepEqual(Object.keys(failure), ['code']);
+      assert.ok(!response.body.includes(error)); assert.ok(!response.body.includes(tmp));
+      assert.ok(!JSON.stringify(realExport.events).includes(error), 'private RPC error does not enter public events');
+    });
+    for (const [label, error] of [
+      ['unknown text', 'Permission denied: ' + path.join(tmp, 'private-native.html')],
+      ['known prefix with private path', 'No session to export: ' + path.join(tmp, 'private-native.html')],
+      ['non-string error', true],
+    ]) await check('I2 real Runtime export leaves other failures generic: ' + label, async () => {
+      realExport.setMode({ error }); const response = await realExport.hit();
+      assert.equal(response.code, 502); assert.equal(JSON.parse(response.body).error, '会话导出失败，请稍后重试。');
+      assert.equal(realExport.failures.at(-1).code, 'pi_request_failed');
+      assert.ok(!response.body.includes(tmp)); assert.ok(!response.body.includes('private-native'));
+      assert.equal(fs.existsSync(path.dirname(realExport.outputs().at(-1))), false);
+    });
+    await check('I2 empty text on another private command remains pi_request_failed', async () => {
+      for (const error of emptyErrors) {
+        realExport.setMode({ error });
+        await assert.rejects(realExport.adapter.request({ type: 'get_session_stats' }), failure =>
+          failure.code === 'pi_request_failed' && failure.message === 'pi_request_failed');
+      }
+    });
+    await check('I2 real Runtime export still downloads successful bytes and cleans TEMP', async () => {
+      realExport.setMode({}); const response = await realExport.hit();
+      assert.equal(response.code, 200); assert.equal(response.body.toString(), '<!doctype html><p>real adapter fixture</p>');
+      assert.equal(fs.existsSync(path.dirname(realExport.outputs().at(-1))), false);
+    });
+    await check('I2 existing Runtime owner guard still rejects stale export owners', async () => {
+      const before = realExport.outputs().length;
+      const response = await realExport.hit({ ...realExport.owner, runtimeGeneration: 'stale' });
+      assert.equal(response.code, 409); assert.equal(realExport.outputs().length, before);
+      realExport.retire();
+      await assert.rejects(realExport.adapter.request({ type: 'export_html', outputPath: path.join(tmp, 'never-created.html') }), failure => failure.code === 'stale_runtime');
+      assert.equal(realExport.outputs().length, before);
+    });
+  } finally { await realExport.adapter.dispose(); }
   await check('H5 captured Runtime A exports its own bytes while Classic B exports concurrently', async () => {
     const f = await exportRouteFixture({ A, B, pkg, pauseRuntime: true });
     const beforeA = fs.readdirSync(A), beforeB = fs.readdirSync(B);

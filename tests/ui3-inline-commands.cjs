@@ -689,6 +689,39 @@ const section = (t) => console.log('\n--- ' + t + ' ---');
     assert.equal(parseFileMentionTrigger('@说明😀', 5), null, '文件词尾 emoji 不会被吞成文件名');
     assert.equal(parseFileMentionTrigger('😀 @说明', 6).query, '说明', '空格后的中文文件名可以触发');
   });
+  check('中文标点后的 @ 是独立文件标记，单词与光标中段仍不触发', () => {
+    for (const punctuation of ['：', '（', '，', '、']) {
+      const value = `请参考${punctuation}@说明`;
+      assert.deepEqual(parseFileMentionTrigger(value, value.length), {
+        kind: 'file', start: 4, end: value.length, query: '说明', caret: value.length,
+      }, punctuation);
+    }
+    assert.equal(parseFileMentionTrigger('name@hel', 8), null);
+    assert.equal(parseFileMentionTrigger('请参考：@hello', 7), null, '文件词中间不补全');
+    assert.deepEqual(parseFileMentionTrigger('正文\n请参考：@说明，后文', 10), {
+      kind: 'file', start: 7, end: 10, query: '说明', caret: 10,
+    });
+  });
+  await checkAsync('中文标点后的文件候选保持 Enter/Tab、IME 和纯路径插入', async () => {
+    for (const acceptKey of ['Enter', 'Tab']) {
+      setFileInput('请参考：@说明'); await settle();
+      assert.equal(fileMenu.isOpen(), true);
+      const selections = selectedFiles.length;
+      assert.equal(fileMenu.handleKeydown(new dom.window.KeyboardEvent('keydown', {
+        key: acceptKey, isComposing: true, bubbles: true, cancelable: true,
+      })), true, 'IME 确认不能继续进入发送分支');
+      assert.equal(fileInput.value, '请参考：@说明');
+      assert.equal(selectedFiles.length, selections, 'IME 确认不接受文件');
+      assert.equal(fileMenu.isOpen(), true);
+      const event = new dom.window.KeyboardEvent('keydown', { key: acceptKey, bubbles: true, cancelable: true });
+      assert.equal(fileMenu.handleKeydown(event), true);
+      assert.equal(event.defaultPrevented, true);
+      assert.equal(fileInput.value, '请参考：说明.md ');
+      assert.equal(fileInput.selectionStart, fileInput.value.length);
+      assert.equal(fileMenu.isOpen(), false);
+    }
+    selectedFiles.length = 0;
+  });
   await checkAsync('中文文件名候选可以选择并替换 @ token', async () => {
     setFileInput('@说明'); await settle();
     assert.deepEqual(fileQueries.at(-1).query, '说明');

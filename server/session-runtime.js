@@ -40,6 +40,8 @@ import { HTML_PREVIEW_TOOL } from '../public/html-preview-model.js';
 import { resolveExecutionProfile, createRestrictedExecutionPolicy } from './subagents/execution-profile.js';
 
 const fail = code => Object.assign(Error(code), { code });
+const EMPTY_EXPORT_ERRORS = new Set(['No session to export', 'Nothing to export yet - start a conversation first',
+  'Cannot export in-memory session to HTML']);
 const TASK_READ_COMMANDS = ['get_state', 'get_messages', 'get_entries', 'get_tree', 'get_session_stats',
   'get_available_models', 'get_available_thinking_levels', 'get_commands'];
 const TREE_DISPLAY_LIMIT = 4096;
@@ -1033,7 +1035,11 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       if (!result) throw fail('pi_request_unconfirmed');
       // Private RPC requests encode native failure as __error. Never turn that
       // object into a successful public model/state read or expose its text.
-      if (Object.hasOwn(result, '__error')) throw fail('pi_request_failed');
+      if (Object.hasOwn(result, '__error')) {
+        // Only this private export command may classify known empty sessions.
+        // Keep native error text and paths inside the RPC adapter.
+        throw fail(cmd.type === 'export_html' && EMPTY_EXPORT_ERRORS.has(result.__error) ? 'empty_session' : 'pi_request_failed');
+      }
       const data = projectRuntimeEvent(generation.observe(sanitizeModelEvent({ type: 'response', command: cmd.type, success: true, data: result },
         ['get_state', 'get_available_models'].includes(cmd.type) ? readModelsConfig() : null))).data;
       // Registry and review authority still compare the native locator on the server.

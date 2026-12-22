@@ -115,7 +115,7 @@ export function parseFileMentionTrigger(value, caret) {
   if (pos < 1 || pos > text.length) return null;
   const lineStart = text.lastIndexOf('\n', pos - 1) + 1;
   const before = text.slice(lineStart, pos);
-  const match = /(?:^|[\s(])@([\p{L}\p{M}\p{N}_./\\-]*)$/u.exec(before);
+  const match = /(?:^|[\s(（：，、])@([\p{L}\p{M}\p{N}_./\\-]*)$/u.exec(before);
   if (!match) return null;
   const next = text[pos];
   if (next && /[\p{L}\p{M}\p{N}_./\\-]/u.test(next)) return null;

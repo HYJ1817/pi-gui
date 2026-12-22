@@ -26,7 +26,25 @@ export function createSessionExport({ rpc, runtime, resolvePackageDir, resolveCo
       if (!context) return json(res, 409, { ok: false, error: '会话已变化，请重试。' });
     } else {
       const cwd = runtime.getCurrentCwd(), run = rpc.getState().bridgeRun;
-      context = { cwd, current: () => runtime.getCurrentCwd() === cwd && rpc.getState().bridgeRun === run,
+      const sameBridge = () => runtime.getCurrentCwd() === cwd && rpc.getState().bridgeRun === run;
+      const readState = () => rpc.request({ type: 'get_state', __bridgeRun: run }, { timeoutMs: 30_000 });
+      let session;
+      context = { cwd, prepare: async () => {
+        const state = await readState();
+        if (!sameBridge()) throw new Error('stale');
+        if (!state || state.__error) throw new Error('state-unconfirmed');
+        if (state.messageCount === 0 || !state.sessionFile) throw Object.assign(new Error('empty_session'), { code: 'empty_session' });
+        if (typeof state.sessionId !== 'string' || !state.sessionId || typeof state.sessionFile !== 'string') throw new Error('state-unconfirmed');
+        session = { id: state.sessionId, file: state.sessionFile };
+      }, current: async () => {
+        if (!sameBridge()) return false;
+        const state = await readState();
+        if (!sameBridge()) return false;
+        if (!state || Object.hasOwn(state, '__error') || typeof state.sessionId !== 'string' || typeof state.sessionFile !== 'string') {
+          throw new Error('state-unconfirmed');
+        }
+        return state.sessionId === session.id && state.sessionFile === session.file;
+      },
         request: outputPath => rpc.request({ type: 'export_html', outputPath, __bridgeRun: run }, { timeoutMs: 30_000 }) };
     }
     const { cwd } = context;
@@ -38,13 +56,17 @@ export function createSessionExport({ rpc, runtime, resolvePackageDir, resolveCo
     if (!await supportsOutputPath()) return json(res, 409, { ok: false, error: '当前 Pi 未确认支持项目外导出（outputPath），请使用支持此能力的 Pi。' });
     let dir;
     try {
+      await context.prepare?.();
       // Never accept an output path from the Web renderer.
       dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pi-gui-export-'));
       const outputPath = path.join(dir, 'session.html');
       if (!await context.current()) throw new Error('stale');
       const result = await context.request(outputPath);
-      if (!result || result.__error || typeof result.path !== 'string' || path.resolve(result.path) !== outputPath) throw new Error('export-failed');
       if (!await context.current()) throw new Error('stale');
+      if (['No session to export', 'Nothing to export yet - start a conversation first', 'Cannot export in-memory session to HTML'].includes(result?.__error)) {
+        throw Object.assign(new Error('empty_session'), { code: 'empty_session' });
+      }
+      if (!result || result.__error || typeof result.path !== 'string' || path.resolve(result.path) !== outputPath) throw new Error('export-failed');
       const stat = await fs.lstat(outputPath);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 32 * 1024 * 1024) throw new Error('invalid-file');
       const html = await fs.readFile(outputPath);
@@ -57,8 +79,10 @@ export function createSessionExport({ rpc, runtime, resolvePackageDir, resolveCo
         'Content-Length': html.length,
       });
       res.end(html);
-    } catch {
-      return json(res, 502, { ok: false, error: '会话导出失败或项目已切换；未在项目目录创建导出文件。' });
+    } catch (error) {
+      if (error?.code === 'empty_session') return json(res, 409, { ok: false, error: '请先发送一条消息，再导出会话。' });
+      return json(res, 502, { ok: false, error: error?.message === 'stale'
+        ? '会话已变化，请重新选择后再导出。' : '会话导出失败，请稍后重试。' });
     } finally {
       if (dir) {
         try { await fs.rm(dir, { recursive: true, force: true }); }

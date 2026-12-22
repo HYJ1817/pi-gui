@@ -4,7 +4,7 @@ import { draftFromCatalog, reduceDraft } from './state.js';
 import { suggestProviderId } from './catalog.js';
 
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const topFields = new Set(['displayName', 'name', 'providerId', 'baseUrl', 'api', 'modelsUrl', 'models']);
+const topFields = new Set(['displayName', 'name', 'providerId', 'baseUrl', 'api', 'modelsUrl', 'headers', 'models']);
 const modelFields = new Set(['id', 'name', 'contextWindow', 'maxTokens', 'reasoning', 'input']);
 const invalid = () => { throw new Error('配置包含不支持的字段或凭据；密钥请通过 API Key 入口配置。'); };
 function only(value, fields) {
@@ -21,8 +21,9 @@ export function importProviderDraft(text, snapshot) {
   if (!isProviderId(data.providerId)) throw new Error('供应商标识无效。');
   let connection;
   try { connection = validateConnection({ baseUrl: data.baseUrl, api: data.api,
+    ...(Object.hasOwn(data, 'headers') ? { headers: data.headers } : {}),
     ...(data.modelsUrl ? { modelsUrl: data.modelsUrl } : {}) }); }
-  catch { throw new Error('Base URL、Models URL 或 API 类型无效。'); }
+  catch { throw new Error('Base URL、Models URL、API 类型或客户端请求头无效。'); }
   if (!Array.isArray(data.models) || data.models.length > 3000) throw new Error('models 必须是最多 3000 项的模型列表。');
   const models = new Map();
   for (const entry of data.models) {

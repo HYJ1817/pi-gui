@@ -71,6 +71,8 @@ function startStub() {
         xApiKey: req.headers['x-api-key'] || '',
         googKey: req.headers['x-goog-api-key'] || '',
         anthropicVersion: req.headers['anthropic-version'] || '',
+        userAgent: req.headers['user-agent'] || '',
+        originator: req.headers.originator || '',
       };
 
       const send = (code, body) => {
@@ -196,6 +198,29 @@ async function waitReady(ms = 20000) {
 
   // ---------- 第 1 段：直接测模块 ----------
   console.log('— 模块层（lib/models-api.js）');
+
+  // Two real origins: no credential or custom header may reach a redirect target.
+  let redirectedRequests = 0;
+  const redirectTarget = http.createServer((_req, res) => {
+    redirectedRequests++;
+    res.end(JSON.stringify({ data: [{ id: 'redirected' }] }));
+  });
+  await new Promise(resolve => redirectTarget.listen(0, '127.0.0.1', resolve));
+  const redirectSource = http.createServer((_req, res) => {
+    res.writeHead(302, { location: `http://127.0.0.1:${redirectTarget.address().port}/models` });
+    res.end();
+  });
+  await new Promise(resolve => redirectSource.listen(0, '127.0.0.1', resolve));
+  try {
+    for (const api of ['anthropic-messages', 'google-generative-ai', 'openai-completions']) {
+      const result = await fetchModels({ baseUrl: `http://127.0.0.1:${redirectSource.address().port}`,
+        api, apiKey: 'redirect-fixture-nonsecret', headers: { 'User-Agent': 'fixture-agent', Originator: 'fixture' } });
+      check(`${api}: redirects rejected`, result.ok === false);
+      check(`${api}: redirect destination never contacted`, redirectedRequests === 0);
+    }
+  } finally {
+    await Promise.all([new Promise(resolve => redirectSource.close(resolve)), new Promise(resolve => redirectTarget.close(resolve))]);
+  }
 
   const plain = await fetchModels({ baseUrl: `${UP}/plain`, api: 'openai-completions' });
   check('OpenAI 极简形态能解析', () => plain.ok || plain.error);
@@ -382,12 +407,19 @@ export class ModelRuntime {
     check('HTTP 路径同样不泄露 key', () => !JSON.stringify(failCase.json).includes(FAKE_KEY) || '泄露了 key');
 
     // 字段透传：带能力参数 + 一个不该被接受的字段
+    const headerPull = await post('/api/providers/models', { baseUrl: `${UP}/plain/v1`,
+      headers: { 'User-Agent': 'codex_cli_rs/0.1.0', Originator: 'codex_cli_rs' } });
+    check('旧目录 HTTP 入口发送客户端请求头', headerPull.json.ok === true &&
+      seenHeaders['/plain/v1/models'].userAgent === 'codex_cli_rs/0.1.0' && seenHeaders['/plain/v1/models'].originator === 'codex_cli_rs');
+    const invalidHeaders = await post('/api/providers/models', { baseUrl: `${UP}/plain/v1`, headers: { Authorization: 'header-fixture' } });
+    check('旧目录 HTTP 入口拒绝认证头覆盖', invalidHeaders.status === 400 && invalidHeaders.json.code === 'invalid_request');
     const payload = {
       name: 'test-models-passthrough',
       config: {
         baseUrl: 'https://example.com/v1',
         api: 'openai-completions',
         apiKey: '$PI_GUI_AUTH_FIXTURE_KEY',
+        headers: { 'User-Agent': 'codex_cli_rs/0.1.0', Originator: 'codex_cli_rs' },
         models: [
           { id: 'a', name: 'A', contextWindow: 200000, maxTokens: 64000, reasoning: true, input: ['text', 'image'] },
           { id: 'b', contextWindow: -5, maxTokens: 'nope', bogus: 'should be dropped', apiKey: 'leak?' },
@@ -412,6 +444,12 @@ export class ModelRuntime {
     const listed = await (await fetch(BASE + '/api/providers')).json();
     const cfg = listed.providers?.['test-models-passthrough'];
     check('供应商写进了隔离的临时 models.json', () => Boolean(cfg) || JSON.stringify(Object.keys(listed.providers || {})));
+    check('旧保存入口写入并回读客户端请求头', cfg?.headers?.['User-Agent'] === 'codex_cli_rs/0.1.0' && cfg?.headers?.Originator === 'codex_cli_rs');
+    payload.config.headers = { 'User-Agent': 'edited-client/2' };
+    const edited = await post('/api/providers', payload);
+    const editedConfig = JSON.parse(fs.readFileSync(path.join(agent, 'models.json'), 'utf8')).providers[payload.name];
+    check('旧保存入口可编辑并清空请求头', edited.json.ok === true &&
+      editedConfig.headers?.['User-Agent'] === 'edited-client/2' && editedConfig.headers.Originator === undefined);
 
     const a = cfg?.models?.find((m) => m.id === 'a');
     check('contextWindow 被透传', () => a?.contextWindow === 200000 || JSON.stringify(a));

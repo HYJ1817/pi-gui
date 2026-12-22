@@ -1,0 +1,12 @@
+{
+  "started": "2026-12-22T15:58:59.124Z",
+  "ended": "2026-12-22T15:59:29.710Z",
+  "binary": "C:\\Users\\21022\\AppData\\Local\\Temp\\dec22-ui-runtime-74c9303a9e2d4622b3e6b0fcc2c94b01\\dist\\electron.exe",
+  "binarySha256": "bf0fe749904ca9f713ccfb2427c519fa39d0bbd0337ba411ba08785802e8d548",
+  "code": 0,
+  "signal": null,
+  "spawnError": null,
+  "world": "C:\\Users\\21022\\AppData\\Local\\Temp\\dec22-bugs-ui-Hv8XGc",
+  "sandboxFallback": false,
+  "driverSha256": "26027863140908153e32f3f8666699c06df410331f5d8edbb96aa40ae86c992b"
+}
