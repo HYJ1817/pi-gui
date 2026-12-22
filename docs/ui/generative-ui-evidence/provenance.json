@@ -42,22 +42,22 @@
     },
     {
       "name": "widget-ui-report.json",
-      "source": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-ui-report.json",
-      "sha256": "511a52c0ae1fa1c8c6a1aaedc7fb3ea85f582606cce04c9a6c78be85a09b7553",
-      "bytes": 45006
+      "source": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-ui-report.json",
+      "sha256": "490eaa5e63fd068debd55e7cc6ff506041919c98454a724acc9bfca4829fc7fd",
+      "bytes": 47391
     },
     {
       "name": "widget-panel-dark-wide.png",
-      "source": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-panel-dark-wide.png",
+      "source": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-panel-dark-wide.png",
       "sha256": "48b1c5e14d109c97fb27aa165369d3a0d3f07b4dc74dd619555c57dd4748f17c",
       "bytes": 733251
     },
     {
       "name": "widget-inline-light-narrow.png",
-      "source": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-inline-light-narrow.png",
+      "source": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-inline-light-narrow.png",
       "sha256": "5bd8244459173c8fa44e33bf30a94e3483ed2c0a86a75b56c186205d02f70b88",
       "bytes": 425606
     }
   ],
-  "updatedAt": "2026-12-22T19:28:32.578Z"
+  "updatedAt": "2026-12-22T20:15:14.773Z"
 }

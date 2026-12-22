@@ -89,5 +89,96 @@
       "logSha256": "3f79dd4196e53d26dbec02e276be8c4ec653ddf5b109821e4c65c384d7abd73b",
       "logCompletedAt": "2026-12-22T18:58:59.449Z"
     }
-  ]
+  ],
+  "increment": {
+    "baseHead": "0a7bdb5d126405779f0d92a539610f2ae6562a39",
+    "description": "Adopted I06 presentation queue fix, withdrawn I07 candidate, two Stop VM fixtures include optional Widget route binding",
+    "records": [
+      {
+        "command": "npm run test:html-artifacts",
+        "exitCode": 0,
+        "result": {
+          "widgetSuites": {
+            "passed": 125,
+            "failed": 0,
+            "skipped": 0
+          },
+          "legacyStoreSkipped": 3
+        },
+        "log": ".shots/generative-ui/I06-html-artifacts-final.log",
+        "logSha256": "6aa656bda4900fd54c8c136376c3a2c9f2eed36648e7093fb225442ca60c7179",
+        "logCompletedAt": "2026-12-22T19:52:17.382Z"
+      },
+      {
+        "command": "node --test tests/html-artifact-ui.cjs tests/html-artifact-frame.cjs tests/html-widget-frame.cjs",
+        "exitCode": 0,
+        "result": {
+          "passed": 73,
+          "failed": 0,
+          "skipped": 0
+        },
+        "log": ".shots/generative-ui/final-presentation-check.log",
+        "logSha256": "ba3aaa2980197ca7fcf5028d998611cac2a64c04b901aeed86f1d9cf8f79a996",
+        "logCompletedAt": "2026-12-22T20:14:42.818Z"
+      },
+      {
+        "command": "node tests/gui-browser-stop.cjs",
+        "exitCode": 0,
+        "result": {
+          "passed": 15,
+          "failed": 0
+        },
+        "log": ".shots/generative-ui/ci-gui-browser-stop-green.log",
+        "logSha256": "96dd1a61aa392b7709852f251866b5f838529d74a35979691aec34383f0c8cb2",
+        "logCompletedAt": "2026-12-22T20:24:13.277Z"
+      },
+      {
+        "command": "node tests/stop-barrier.cjs",
+        "exitCode": 0,
+        "result": {
+          "passed": 27,
+          "failed": 0
+        },
+        "log": ".shots/generative-ui/ci-stop-barrier-green.log",
+        "logSha256": "d1fe0caedf10175a30f9ef01b59185d2cc7ab11ba6cb832d1339187b7b8c51c9",
+        "logCompletedAt": "2026-12-22T20:24:13.511Z"
+      },
+      {
+        "command": "node tests/ordinary-session-runtime.cjs",
+        "exitCode": 0,
+        "result": {
+          "passed": 50,
+          "failed": 0,
+          "qualification": "CI failure at replaced pinned native identity is not locally reproduced; no fix or resolution claimed"
+        },
+        "log": ".shots/generative-ui/ci-ordinary-session-runtime-red.log",
+        "logSha256": "37d1d021f9cf7babc0507c9941e0794b577864c499e6d368e424d6b95cb926ff",
+        "logCompletedAt": "2026-12-22T20:22:47.919Z"
+      }
+    ],
+    "previousFailuresRetained": [
+      ".shots/generative-ui/I06-red.log",
+      ".shots/generative-ui/I07-red.log",
+      ".shots/generative-ui/ci-gui-browser-stop-red.log",
+      ".shots/generative-ui/ci-stop-barrier-red.log"
+    ],
+    "ci": {
+      "run": "https://github.com/HYJ1817/pi-gui/actions/runs/51150795612",
+      "prHead": "0a7bdb5d126405779f0d92a539610f2ae6562a39",
+      "mergeSha": "95ee9c35cb682c1a20cfd6889893a17816e46b34",
+      "passedChecks": 6,
+      "failedChecks": [
+        "Tests (core)",
+        "Tests (security)",
+        "Tests (integration)",
+        "CI gate"
+      ],
+      "failedLeaves": [
+        "node tests/gui-browser-stop.cjs",
+        "node tests/ordinary-session-runtime.cjs",
+        "node tests/stop-barrier.cjs"
+      ],
+      "finalHeadQualification": false
+    }
+  }
 }

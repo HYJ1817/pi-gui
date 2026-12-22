@@ -1,0 +1,54 @@
+{
+  "kind": "author-disposition-of-independent-reviews",
+  "date": "2026-12-23",
+  "baseHead": "0a7bdb5d126405779f0d92a539610f2ae6562a39",
+  "overallAcceptance": "not-passed",
+  "scope": "Presentation queue increment only; not a whole-change or native isolation approval",
+  "adoptedSourceSha256": {
+    "public/html-artifact-viewer.js": "438b8b6cc22803fb0f7512907a879e0f5327c3a953ff21b4c4b06395c19e0d04",
+    "public/html-artifact-dialog.js": "587c2e24776e015467c6d96dab0a0c4863c2aa13f0cc26484dc469a2e984b0de"
+  },
+  "findings": [
+    {
+      "id": "I06",
+      "severity": "Important",
+      "status": "fixed-and-independently-rechecked",
+      "trigger": "Open panel while fullscreen close still awaits its restore ACK",
+      "actualBeforeFix": "Next presentation cancels pending restore; fullscreen becomes unavailable",
+      "fix": "Serialize presentation requests across layers, register restore intent synchronously, validate frame/attempt/nonce before dispatch",
+      "regressionBeforeFix": { "passed": 0, "failed": 1, "requestsObserved": 4, "requestsExpected": 2 },
+      "independentRecheck": { "frameTestsPassed": 44, "additionalMemoryProbesPassed": 4, "newBlockers": 0, "newImportant": 0 },
+      "redLog": ".shots/generative-ui/I06-red.log"
+    },
+    {
+      "id": "I07",
+      "severity": "Important",
+      "status": "unresolved",
+      "relativeClassification": "Pre-existing against I06 increment, within this feature candidate",
+      "trigger": "Update v1 to v2 while fullscreen close still awaits its restore ACK",
+      "actual": "Old restore callback disables fullscreen after v2 is ready",
+      "candidateDisposition": "withdrawn",
+      "candidateRegression": "setFrame resets geometry while retained resize controller deduplicates an unchanged measurement: 600px -> 320px -> 320px",
+      "testDisposition": "Withdrawn candidate-specific default test with candidate patch; no pre-existing assertions removed; red probe and patch retained",
+      "redLog": ".shots/generative-ui/I07-red.log",
+      "withdrawnPatch": ".shots/generative-ui/I07-withdrawn-candidate.patch",
+      "independentResult": ".shots/generative-ui/I07-independent-review.json"
+    }
+  ],
+  "finalAcceptedSourceChecks": {
+    "affectedOfflineTests": { "passed": 73, "failed": 0, "skipped": 0, "log": ".shots/generative-ui/final-presentation-check.log" },
+    "productionClientUI": {
+      "passed": 86, "failed": 0, "screenshots": 19, "sourceDigestsMatched": 11,
+      "report": "widget-ui-report.json",
+      "scope": "Production Electron/viewer; read/state fixtures; overlap uses same-task synthetic click with ACK relay; ordinary matrix retains real pointer input"
+    },
+    "candidateOnlyResultsExcluded": ["I07 candidate 74/74", "I07 candidate UI 86/86"]
+  },
+  "reviewLoop": {
+    "rounds": 3,
+    "status": "stopped-with-unresolved-finding",
+    "rule": "REVIEW.md section 4 item 4",
+    "decision": "Keep independently rechecked I06 fix; withdraw I07 candidate; require user decision before continuing this repair/review loop"
+  },
+  "unchangedGaps": ["Native network isolation 24/25, exit 1", "Independent native security review incomplete", "Full production app/user/model E2E incomplete"]
+}

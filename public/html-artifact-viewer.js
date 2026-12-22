@@ -85,6 +85,7 @@ export function createHtmlArtifactViewer(reference, {
   let nonce = null, controller = null, attempt = 0, resizer = null;
   let visibility = null, visible = false, lastEscape = -Infinity;
   let presentationSequence = 0, pendingPresentation = null;
+  let presentationTask = null;
   let unsubscribeTheme = null, themeObserver = null, lastTheme = '';
   let latest = artifact, widgetInfo = null, widgetControls = null, panel = null, submissions = null;
   let historySelected = false, selection = 0, loadTask = null, scrollCapture = null;
@@ -199,18 +200,28 @@ export function createHtmlArtifactViewer(reference, {
     clearTimer('presentation'); pending.resolve(ok);
   }
   function requestPresentation(expanded, layer) {
-    settlePresentation(false);
-    if (!current() || !registered || !frame?.contentWindow || !nonce
-      || presentationSequence >= Number.MAX_SAFE_INTEGER) return Promise.resolve(false);
-    const sequence = ++presentationSequence;
-    return new Promise(resolve => {
-      pendingPresentation = { sequence, expanded, resolve, deadline: view.performance.now() + PRESENTATION_TIMEOUT_MS };
-      later('presentation', PRESENTATION_TIMEOUT_MS, () => settlePresentation(false));
-      try {
-        frame.contentWindow.postMessage({ schemaVersion: 1, type: 'presentation', id: artifact.id,
-          nonce, expanded, sequence, ...(layer ? { layer } : {}) }, '*');
-      } catch { settlePresentation(false); }
-    });
+    const candidate = frame, generation = attempt, token = nonce;
+    // A restore ACK follows two frame-local rAFs. A different presentation must
+    // wait for it before saving scroll or changing geometry, even across layers.
+    const prepare = () => {
+      if (!current() || generation !== attempt || candidate !== frame || token !== nonce
+        || !registered || !frame?.contentWindow || !nonce
+        || presentationSequence >= Number.MAX_SAFE_INTEGER) return false;
+      const sequence = ++presentationSequence;
+      return new Promise(resolve => {
+        pendingPresentation = { sequence, expanded, resolve, deadline: view.performance.now() + PRESENTATION_TIMEOUT_MS };
+        later('presentation', PRESENTATION_TIMEOUT_MS, () => settlePresentation(false));
+        try {
+          frame.contentWindow.postMessage({ schemaVersion: 1, type: 'presentation', id: artifact.id,
+            nonce, expanded, sequence, ...(layer ? { layer } : {}) }, '*');
+        } catch { settlePresentation(false); }
+      });
+    };
+    const task = presentationTask ? presentationTask.then(prepare, prepare) : Promise.resolve(prepare());
+    presentationTask = task;
+    const release = () => { if (presentationTask === task) presentationTask = null; };
+    void task.then(release, release);
+    return task;
   }
   function sendVisibility() {
     widget?.setVisible(!doc.hidden && (visible || dialog.isExpanded() || panel?.isOpen()));

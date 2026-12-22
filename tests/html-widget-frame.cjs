@@ -191,6 +191,16 @@ function surface(t, options = {}) {
   return { w, d, requests, refs, create, emit, settled };
 }
 
+function atomicMoveShim(w) {
+  // jsdom has no atomic move. Preserve the fixture message endpoint across its
+  // insertBefore reload; real realm/DOM continuity is verified in Chromium.
+  w.Element.prototype.moveBefore = function (node, before) {
+    const frames = [...node.querySelectorAll('iframe')].map(frame => [frame, frame.contentWindow.postMessage]);
+    this.insertBefore(node, before);
+    for (const [frame, post] of frames) frame.contentWindow.postMessage = post;
+  };
+}
+
 test('viewer hydrates before model HTML and CAS state changes retain identical iframe and srcdoc', async t => {
   const s = surface(t), viewer = s.create(); await s.settled();
   assert.equal(s.requests[0].body.action, 'read'); assert.equal(s.requests[1].url, '/api/html-artifacts/read');
@@ -297,7 +307,7 @@ test('panel borrows nodes, restores on pane close, and owner removal tears down 
   const s = surface(t), pane = s.w.initRightPane();
   // This shim proves host lifecycle only; native atomic move/realm persistence
   // is checked by PI_GUI_WIDGET_UI in real Chromium.
-  s.w.Element.prototype.moveBefore = function (node, before) { this.insertBefore(node, before); };
+  atomicMoveShim(s.w);
   s.w.configureSecondaryPane(pane, { getScope: () => 'fixture-A' });
   const viewer = s.create(); await s.settled(); s.emit(viewer, 'ready');
   const frame = viewer.node.querySelector('iframe');
@@ -325,6 +335,46 @@ test('panel borrows nodes, restores on pane close, and owner removal tears down 
   assert.equal(s.d.querySelector('.html-widget-panel iframe'), frame);
   viewer.node.remove(); viewer.dispose(); await s.settled(); assert.equal(s.d.querySelector('.html-widget-panel iframe'), null);
   s.w.configureSecondaryPane(null);
+});
+
+test('overlapping fullscreen and panel changes finish each restore before preparing the next view', async t => {
+  const s = surface(t), pane = s.w.initRightPane();
+  atomicMoveShim(s.w);
+  s.w.configureSecondaryPane(pane, { getScope: () => 'fixture-A' });
+  const viewer = s.create(); await s.settled(); s.emit(viewer, 'ready');
+  const frame = viewer.node.querySelector('iframe'), requests = [];
+  const connect = () => { frame.contentWindow.postMessage = value => {
+    if (value.type === 'presentation') requests.push(value);
+  }; };
+  const acknowledge = value => s.w.dispatchEvent(new s.w.MessageEvent('message', {
+    source: frame.contentWindow, origin: 'null', data: { schemaVersion: 1, type: 'presentation-ready',
+      id: viewer.node.dataset.artifactId, nonce: value.nonce, sequence: value.sequence, expanded: value.expanded },
+  }));
+  connect();
+  const expand = viewer.node.querySelector('.html-artifact-expand');
+  expand.click(); await s.settled(); acknowledge(requests[0]); await s.settled();
+  assert.equal(viewer.node.querySelector('.html-artifact-surface').open, true);
+  viewer.node.querySelector('[aria-label="关闭全屏"]').click();
+  viewer.node.querySelector('.html-widget-panel-toggle').click(); await s.settled();
+  assert.equal(requests.length, 2, 'panel preparation waits for the pending fullscreen restore ACK');
+  assert.equal(requests[1].expanded, false); assert.equal(requests[1].layer, undefined);
+  assert.equal(s.d.querySelector('.html-widget-panel iframe'), null);
+  acknowledge(requests[1]); await s.settled();
+  assert.equal(requests.length, 3); assert.equal(requests[2].layer, 'panel');
+  assert.equal(requests[2].expanded, true); acknowledge(requests[2]); await s.settled();
+  assert.equal(s.d.querySelector('.html-widget-panel iframe'), frame);
+  assert.equal(expand.disabled, false); assert.equal(expand.getAttribute('aria-busy'), 'false');
+  // Reverse direction: clicking fullscreen while panel restore is awaiting ACK
+  // must not cancel that restore or prepare fullscreen in the clamped layout.
+  s.d.querySelector('.html-widget-surface .rp-head [aria-label="返回消息中的组件"]').click();
+  connect(); expand.click(); await s.settled();
+  assert.equal(requests.length, 4); assert.equal(requests[3].layer, 'panel');
+  assert.equal(requests[3].expanded, false); acknowledge(requests[3]); await s.settled();
+  assert.equal(requests.length, 5); assert.equal(requests[4].expanded, true);
+  acknowledge(requests[4]); await s.settled();
+  assert.equal(viewer.node.querySelector('.html-artifact-surface').open, true);
+  assert.equal(expand.disabled, false); assert.equal(viewer.node.querySelector('.html-artifact-notice').hidden, true);
+  viewer.dispose(); s.w.configureSecondaryPane(null);
 });
 
 test('durable unknown and queued receipts show summaries, reveal data only on expansion, and allow a fresh request', async t => {
@@ -410,7 +460,7 @@ async function observeWidgetUI() {
     qualification: { executable: process.execPath, executableSha256: h.digest(process.execPath),
       overrideDistPath: process.env.ELECTRON_OVERRIDE_DIST_PATH || null, versions: process.versions,
       sourceRoot: h.ROOT, priorStartupFailure: path.join(require('node:os').tmpdir(), 'pi-visual-replies-QIqNJP/evidence/widget-ui-report.json'),
-      sourceDigests: Object.fromEntries(['html-artifact-viewer.js', 'html-artifact-frame.js', 'html-artifact-interactions.js', 'html-artifact.css',
+      sourceDigests: Object.fromEntries(['html-artifact-viewer.js', 'html-artifact-dialog.js', 'html-artifact-frame.js', 'html-artifact-interactions.js', 'html-artifact.css',
         'html-widget-contract.js', 'html-widget-controller.js', 'html-widget-controls.js', 'html-widget-panel.js', 'html-widget-runtime.js',
         'html-widget-submissions.js'].map(name => ['public/' + name, h.digest(path.join(h.ROOT, 'public', name))])) },
     startedAt: new Date().toISOString(),
@@ -471,6 +521,23 @@ async function observeWidgetUI() {
         title: '互动组件 / Long interactive widget title 版本与状态', sessionId: S.legacyOwner.sessionId, messageId: 'widget-ui', toolCallId: 'widget-ui-call',
         height: 320, createdAt: new Date().toISOString(), bytes: new TextEncoder().encode(html).length, digest: await digest(html) };
       let state = { state: { saved: 12 }, revision: 2 }; window.widgetRequests = []; window.widgetRefs = [reference];
+      // Register before the production viewer: Window message listeners run in
+      // registration order in this client, including capture listeners.
+      window.widgetHoldAck = event => {
+        if (!window.widgetOverlapArmed || event.source !== window.widgetOriginalFrame.contentWindow
+          || event.data?.type !== 'presentation-ready' || event.data.expanded !== false) return;
+        event.stopImmediatePropagation();
+        document.querySelector('.html-widget-panel-toggle').click();
+        window.widgetOverlapFacts = { inline: window.widgetViewer.node.contains(window.widgetOriginalFrame),
+          busy: document.querySelector('.html-artifact-expand').getAttribute('aria-busy'),
+          panel: Boolean(document.querySelector('.html-widget-panel iframe')), injection: 'pane-click-before-restore-ACK' };
+        window.removeEventListener('message', window.widgetHoldAck, true);
+        delete window.widgetHoldAck; delete window.widgetOverlapArmed;
+        queueMicrotask(() => window.dispatchEvent(new MessageEvent('message', {
+          source: event.source, origin: event.origin, data: event.data,
+        })));
+      };
+      window.addEventListener('message', window.widgetHoldAck, true);
       const viewer = createHtmlArtifactViewer(reference, { scope: { conversationId: 'classic-chat', owner: S.legacyOwner },
         fetcher: async id => ({ ok: true, artifact: window.widgetRefs.find(ref => ref.id === id), html }),
         widgetRequest: async body => {
@@ -502,6 +569,27 @@ async function observeWidgetUI() {
       const facts = await live(); check('fullscreen-preserves-' + name,
         facts.identity === identity && facts.input === 'kept DOM input' && facts.scroll === 120 && facts.state.choice === 7 && facts.sameFrame, facts);
     };
+    // Inject a pane action before delivering one real restore ACK. Keep this in
+    // the renderer task so CDP latency cannot turn the fault into a real timeout.
+    // The regular matrix below separately covers genuine pane pointer clicks.
+    await child('scrollTo({top:120,left:0,behavior:"instant"})');
+    await click('.html-artifact-expand');
+    await until(() => read(() => Boolean(document.querySelector('.html-artifact-surface[open]'))), 'overlap-fullscreen');
+    await read(() => {
+      window.widgetOverlapFacts = null;
+      window.widgetOverlapArmed = true;
+    });
+    await click('.html-artifact-surface[open] [aria-label="关闭全屏"]');
+    await until(() => read(() => Boolean(window.widgetOverlapFacts)), 'overlap-restore-ack');
+    const waiting = await read(() => window.widgetOverlapFacts);
+    check('overlap-pane-waits-for-restore', waiting.inline && waiting.busy === 'true' && !waiting.panel, waiting);
+    await until(() => read(() => Boolean(document.querySelector('.html-widget-panel iframe'))), 'overlap-panel-open');
+    await click('.html-widget-surface .rp-head [aria-label="返回消息中的组件"]');
+    await until(() => read(() => window.widgetViewer.node.contains(window.widgetOriginalFrame))
+      .then(async inline => inline && await child('scrollY===120')), 'overlap-return');
+    const overlap = { ...await live(), disabled: await read(() => document.querySelector('.html-artifact-expand').disabled) };
+    check('overlap-restores-live-inline', overlap.identity === identity && overlap.scroll === 120
+      && overlap.input === 'kept DOM input' && overlap.sameFrame && overlap.disabled === false, overlap);
     for (const theme of ['dark', 'light']) for (const [size, width, height] of [['wide', 1320, 820], ['narrow', 700, 600]]) {
       win.setContentSize(width, height); await read(async value => (await import('/theme.js')).setThemePreference(value), theme); await h.sleep(250);
       await read(() => window.widgetViewer.node.scrollIntoView({ block: 'start' }));

@@ -84,7 +84,11 @@ export function createArtifactDialog({ wrapper, title, document: doc, layout,
     restoring = true; updateExpand();
     // Do not let another true cancel the frame's double-native-rAF restoration.
     // A restore timeout leaves inline usable, but expansion closed until remount.
-    Promise.resolve().then(() => !disposed && generation === transition && present(false)).catch(() => false).then(ok => {
+    // Queue the restore intent before a following panel/open action can queue
+    // its save. The viewer serializes these across both presentation layers.
+    let pending;
+    try { pending = present(false); } catch { pending = false; }
+    Promise.resolve(pending).catch(() => false).then(ok => {
       if (disposed || generation !== transition) return;
       restoring = false; unavailable = !ok;
       if (!ok) {
@@ -134,7 +138,7 @@ export function createArtifactDialog({ wrapper, title, document: doc, layout,
   }
   function close(restore = true) {
     if (!opening && !expanded) return false;
-    ++transition; opening = false; cancelPresentation();
+    ++transition; opening = false;
     const action = () => {
       expanded = false;
       if (surface.open) surface.close();

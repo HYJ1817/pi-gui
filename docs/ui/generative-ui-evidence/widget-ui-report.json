@@ -38,9 +38,10 @@
       "chrome": "152.0.7977.130"
     },
     "sourceRoot": "C:\\Users\\21022\\.t3\\worktrees\\pi-GUI\\feat-generative-ui-widg-bff48fb92e4f7d44",
-    "priorStartupFailure": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\tmp\\pi-visual-replies-QIqNJP\\evidence\\widget-ui-report.json",
+    "priorStartupFailure": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\tmp\\pi-visual-replies-QIqNJP\\evidence\\widget-ui-report.json",
     "sourceDigests": {
-      "public/html-artifact-viewer.js": "2ee17332cd16c3748515cf7b59b4f1329bf53ec5ac2e32ca499233e2cc178f1e",
+      "public/html-artifact-viewer.js": "438b8b6cc22803fb0f7512907a879e0f5327c3a953ff21b4c4b06395c19e0d04",
+      "public/html-artifact-dialog.js": "587c2e24776e015467c6d96dab0a0c4863c2aa13f0cc26484dc469a2e984b0de",
       "public/html-artifact-frame.js": "db9cdf6877bfccbc2f7f0fa63c499153f990a2d08874bbe680d39313a39e6365",
       "public/html-artifact-interactions.js": "9b8b6c1d20546a895b548d5e7ef55383f05be024ded267e6107b4c6fbee93edf",
       "public/html-artifact.css": "64a15f7f45d6807016a02737979f2e2855167195b7e1e730b13789685ce85890",
@@ -52,11 +53,110 @@
       "public/html-widget-submissions.js": "099a98bfa1b6a9afcae36546a2ea5e2cf350ae2860acccda727b888628271ea1"
     }
   },
-  "startedAt": "2026-12-22T19:20:45.601Z",
+  "startedAt": "2026-12-22T20:00:58.353Z",
   "checks": [
     {
       "id": "normal-sandbox",
       "pass": true
+    },
+    {
+      "id": "pointer-target-.html-artifact-expand",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 1119.5,
+          "y": 95
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": true,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 1106.5,
+          "y": 82,
+          "width": 26,
+          "height": 26,
+          "top": 82,
+          "right": 1132.5,
+          "bottom": 108,
+          "left": 1106.5
+        }
+      }
+    },
+    {
+      "id": "pointer-target-.html-artifact-surface[open] [aria-label=\"关闭全屏\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 761.2291870117188,
+          "y": 844
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "hover": false,
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 748.2291870117188,
+          "y": 831,
+          "width": 26,
+          "height": 26,
+          "top": 831,
+          "right": 774.2291870117188,
+          "bottom": 857,
+          "left": 748.2291870117188
+        }
+      }
+    },
+    {
+      "id": "overlap-pane-waits-for-restore",
+      "pass": true,
+      "facts": {
+        "inline": true,
+        "busy": "true",
+        "panel": false,
+        "injection": "pane-click-before-restore-ACK"
+      }
+    },
+    {
+      "id": "pointer-target-.html-widget-surface .rp-head [aria-label=\"返回消息中的组件\"]",
+      "pass": true,
+      "facts": {
+        "pass": true,
+        "point": {
+          "x": 1284,
+          "y": 69
+        },
+        "target": "path.[object SVGAnimatedString]",
+        "opacity": "1",
+        "pointerEvents": "auto",
+        "rect": {
+          "x": 1270,
+          "y": 55,
+          "width": 28,
+          "height": 28,
+          "top": 55,
+          "right": 1298,
+          "bottom": 83,
+          "left": 1270
+        }
+      }
+    },
+    {
+      "id": "overlap-restores-live-inline",
+      "pass": true,
+      "facts": {
+        "identity": 0.7305272115112423,
+        "input": "kept DOM input",
+        "scroll": 120,
+        "state": {
+          "choice": 7,
+          "saved": 12
+        },
+        "sameFrame": true,
+        "disabled": false
+      }
     },
     {
       "id": "default-controls-dark-wide",
@@ -95,7 +195,7 @@
       "facts": {
         "pass": true,
         "point": {
-          "x": 1119.5,
+          "x": 865,
           "y": 95
         },
         "target": "path.[object SVGAnimatedString]",
@@ -103,14 +203,14 @@
         "opacity": "1",
         "pointerEvents": "auto",
         "rect": {
-          "x": 1106.5,
+          "x": 852,
           "y": 82,
           "width": 26,
           "height": 26,
           "top": 82,
-          "right": 1132.5,
+          "right": 878,
           "bottom": 108,
-          "left": 1106.5
+          "left": 852
         }
       }
     },
@@ -197,7 +297,7 @@
       "id": "fullscreen-preserves-inline-dark-wide",
       "pass": true,
       "facts": {
-        "identity": 0.21118889543985953,
+        "identity": 0.7305272115112423,
         "input": "kept DOM input",
         "scroll": 120,
         "state": {
@@ -213,7 +313,7 @@
       "facts": {
         "pass": true,
         "point": {
-          "x": 1127.5,
+          "x": 873,
           "y": 64
         },
         "target": "svg.[object SVGAnimatedString]",
@@ -221,14 +321,14 @@
         "opacity": "1",
         "pointerEvents": "auto",
         "rect": {
-          "x": 1114.5,
+          "x": 860,
           "y": 51,
           "width": 26,
           "height": 26,
           "top": 51,
-          "right": 1140.5,
+          "right": 886,
           "bottom": 77,
-          "left": 1114.5
+          "left": 860
         }
       }
     },
@@ -353,7 +453,7 @@
       "id": "fullscreen-preserves-panel-dark-wide",
       "pass": true,
       "facts": {
-        "identity": 0.21118889543985953,
+        "identity": 0.7305272115112423,
         "input": "kept DOM input",
         "scroll": 120,
         "state": {
@@ -391,7 +491,7 @@
       "id": "live-return-dark-wide",
       "pass": true,
       "facts": {
-        "identity": 0.21118889543985953,
+        "identity": 0.7305272115112423,
         "input": "kept DOM input",
         "scroll": 120,
         "state": {
@@ -564,7 +664,7 @@
       "id": "fullscreen-preserves-inline-dark-narrow",
       "pass": true,
       "facts": {
-        "identity": 0.21118889543985953,
+        "identity": 0.7305272115112423,
         "input": "kept DOM input",
         "scroll": 120,
         "state": {
@@ -720,7 +820,7 @@
       "id": "fullscreen-preserves-panel-dark-narrow",
       "pass": true,
       "facts": {
-        "identity": 0.21118889543985953,
+        "identity": 0.7305272115112423,
         "input": "kept DOM input",
         "scroll": 120,
         "state": {
@@ -758,7 +858,7 @@
       "id": "live-return-dark-narrow",
       "pass": true,
       "facts": {
-        "identity": 0.21118889543985953,
+        "identity": 0.7305272115112423,
         "input": "kept DOM input",
         "scroll": 120,
         "state": {
@@ -931,7 +1031,7 @@
       "id": "fullscreen-preserves-inline-light-wide",
       "pass": true,
       "facts": {
-        "identity": 0.21118889543985953,
+        "identity": 0.7305272115112423,
         "input": "kept DOM input",
         "scroll": 120,
         "state": {
@@ -1087,7 +1187,7 @@
       "id": "fullscreen-preserves-panel-light-wide",
       "pass": true,
       "facts": {
-        "identity": 0.21118889543985953,
+        "identity": 0.7305272115112423,
         "input": "kept DOM input",
         "scroll": 120,
         "state": {
@@ -1125,7 +1225,7 @@
       "id": "live-return-light-wide",
       "pass": true,
       "facts": {
-        "identity": 0.21118889543985953,
+        "identity": 0.7305272115112423,
         "input": "kept DOM input",
         "scroll": 120,
         "state": {
@@ -1298,7 +1398,7 @@
       "id": "fullscreen-preserves-inline-light-narrow",
       "pass": true,
       "facts": {
-        "identity": 0.21118889543985953,
+        "identity": 0.7305272115112423,
         "input": "kept DOM input",
         "scroll": 120,
         "state": {
@@ -1454,7 +1554,7 @@
       "id": "fullscreen-preserves-panel-light-narrow",
       "pass": true,
       "facts": {
-        "identity": 0.21118889543985953,
+        "identity": 0.7305272115112423,
         "input": "kept DOM input",
         "scroll": 120,
         "state": {
@@ -1492,7 +1592,7 @@
       "id": "live-return-light-narrow",
       "pass": true,
       "facts": {
-        "identity": 0.21118889543985953,
+        "identity": 0.7305272115112423,
         "input": "kept DOM input",
         "scroll": 120,
         "state": {
@@ -1566,7 +1666,7 @@
   ],
   "shots": [
     {
-      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-inline-dark-wide.png",
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-inline-dark-wide.png",
       "width": 1320,
       "height": 820,
       "dpr": 1.5,
@@ -1574,7 +1674,7 @@
       "reducedMotion": false
     },
     {
-      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-fullscreen-inline-dark-wide.png",
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-fullscreen-inline-dark-wide.png",
       "width": 1320,
       "height": 820,
       "dpr": 1.5,
@@ -1582,7 +1682,7 @@
       "reducedMotion": false
     },
     {
-      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-panel-dark-wide.png",
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-panel-dark-wide.png",
       "width": 1320,
       "height": 820,
       "dpr": 1.5,
@@ -1590,7 +1690,7 @@
       "reducedMotion": false
     },
     {
-      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-fullscreen-panel-dark-wide.png",
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-fullscreen-panel-dark-wide.png",
       "width": 1320,
       "height": 820,
       "dpr": 1.5,
@@ -1598,7 +1698,7 @@
       "reducedMotion": false
     },
     {
-      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-inline-dark-narrow.png",
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-inline-dark-narrow.png",
       "width": 701,
       "height": 602,
       "dpr": 1.5,
@@ -1606,7 +1706,7 @@
       "reducedMotion": false
     },
     {
-      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-focus-dark-narrow.png",
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-focus-dark-narrow.png",
       "width": 701,
       "height": 602,
       "dpr": 1.5,
@@ -1614,7 +1714,7 @@
       "reducedMotion": false
     },
     {
-      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-fullscreen-inline-dark-narrow.png",
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-fullscreen-inline-dark-narrow.png",
       "width": 701,
       "height": 602,
       "dpr": 1.5,
@@ -1622,7 +1722,7 @@
       "reducedMotion": false
     },
     {
-      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-panel-dark-narrow.png",
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-panel-dark-narrow.png",
       "width": 701,
       "height": 602,
       "dpr": 1.5,
@@ -1630,7 +1730,7 @@
       "reducedMotion": false
     },
     {
-      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-fullscreen-panel-dark-narrow.png",
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-fullscreen-panel-dark-narrow.png",
       "width": 701,
       "height": 602,
       "dpr": 1.5,
@@ -1638,7 +1738,7 @@
       "reducedMotion": false
     },
     {
-      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-inline-light-wide.png",
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-inline-light-wide.png",
       "width": 1320,
       "height": 820,
       "dpr": 1.5,
@@ -1646,7 +1746,7 @@
       "reducedMotion": false
     },
     {
-      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-fullscreen-inline-light-wide.png",
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-fullscreen-inline-light-wide.png",
       "width": 1320,
       "height": 820,
       "dpr": 1.5,
@@ -1654,7 +1754,7 @@
       "reducedMotion": false
     },
     {
-      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-panel-light-wide.png",
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-panel-light-wide.png",
       "width": 1320,
       "height": 820,
       "dpr": 1.5,
@@ -1662,7 +1762,7 @@
       "reducedMotion": false
     },
     {
-      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-fullscreen-panel-light-wide.png",
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-fullscreen-panel-light-wide.png",
       "width": 1320,
       "height": 820,
       "dpr": 1.5,
@@ -1670,7 +1770,7 @@
       "reducedMotion": false
     },
     {
-      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-inline-light-narrow.png",
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-inline-light-narrow.png",
       "width": 701,
       "height": 602,
       "dpr": 1.5,
@@ -1678,7 +1778,7 @@
       "reducedMotion": false
     },
     {
-      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-focus-light-narrow.png",
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-focus-light-narrow.png",
       "width": 701,
       "height": 602,
       "dpr": 1.5,
@@ -1686,7 +1786,7 @@
       "reducedMotion": false
     },
     {
-      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-fullscreen-inline-light-narrow.png",
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-fullscreen-inline-light-narrow.png",
       "width": 701,
       "height": 602,
       "dpr": 1.5,
@@ -1694,7 +1794,7 @@
       "reducedMotion": false
     },
     {
-      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-panel-light-narrow.png",
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-panel-light-narrow.png",
       "width": 701,
       "height": 602,
       "dpr": 1.5,
@@ -1702,7 +1802,7 @@
       "reducedMotion": false
     },
     {
-      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-fullscreen-panel-light-narrow.png",
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-fullscreen-panel-light-narrow.png",
       "width": 701,
       "height": 602,
       "dpr": 1.5,
@@ -1710,7 +1810,7 @@
       "reducedMotion": false
     },
     {
-      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-bjxuYC\\evidence\\widget-reduced-motion.png",
+      "file": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-reduced-motion.png",
       "width": 701,
       "height": 602,
       "dpr": 1.5,
@@ -1738,5 +1838,5 @@
   },
   "ok": true,
   "exit": 0,
-  "endedAt": "2026-12-22T19:21:05.264Z"
+  "endedAt": "2026-12-22T20:01:18.587Z"
 }
