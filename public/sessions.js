@@ -56,9 +56,9 @@ import { scrollToUserTurn } from './conversation-nav.js';
 import { clearSessionPlans, refreshSessionPlans } from './session-plans.js';
 import { projectExpanded, setProjectExpanded, paintProjectDisclosure } from './sidebar-expansion.js';
 import { showChat } from './ui/workspace-surface.js';
-import { runtimeSubmissionPending, runtimeStore, onRuntimeChange, observeRuntimeFrame } from './runtime-state.js';
+import { runtimeSubmissionPending, runtimeStore, onRuntimeChange, observeRuntimeFrame, refreshRuntimeViews } from './runtime-state.js';
 import { provisionalAttachmentKey, readAttachmentSnapshot } from './runtime-attachment-draft.js';
-import { clearRuntimeDraft, extractStableLocator, interruptedRuns, savedRuntimeInputs, finishProjectDraftSend, pendingProjectDraftSend, projectRuntimeDraftKey, restoreRuntimeDraft, runtimeDraftKey } from './runtime-draft.js';
+import { clearRuntimeDraft, extractStableLocator, interruptedRuns, savedRuntimeInputs, captureRecoveredInputs, discardRecoveredInputs, finishProjectDraftSend, pendingProjectDraftSend, projectRuntimeDraftKey, restoreRuntimeDraft, runtimeDraftKey } from './runtime-draft.js';
 import {
   generateAiTitle,
   isTitleGenerating,
@@ -94,6 +94,7 @@ let runtimeHistoryHandler = null;
 let sessionOpenHandler = null;
 export function setSessionOpenHandler(fn) { sessionOpenHandler = typeof fn === 'function' ? fn : null; }
 let selectedConversation = null;
+let selectionRevision = 0;
 const explicitListMotions = new Set();
 const sessionMotionAllowed = project => [...explicitListMotions].some(scope => samePath(scope.path, project));
 /** Bound a user-initiated registration, including its synchronous store paint.
@@ -107,6 +108,7 @@ export function withSidebarSessionMotion(project, action) {
   return Promise.resolve(result).finally(() => { explicitListMotions.delete(scope); });
 }
 export function setSelectedSession(id) {
+  if (selectedConversation !== id) selectionRevision++;
   selectedConversation = id;
   updateProjectedRows();
 }
@@ -405,6 +407,37 @@ function sessionMenuItems(s, row, titleEl, project, preview = false, refresh = n
     try { await navigator.clipboard.writeText(backup); }
     catch { toast('复制失败', 'warn'); }
   } });
+  const backend = runtimeStore.backendInstance(), snapshot = captureRecoveredInputs(record, backend);
+  if (snapshot) {
+    const selection = selectionRevision, generation = S.workspaceGeneration, epoch = runtimeStore.backendEpoch();
+    const owner = JSON.stringify(record.owner);
+    const current = () => selection === selectionRevision && ownsWorkspace(generation)
+      && runtimeStore.backendEpoch() === epoch && runtimeStore.get(s.conversationId) === record
+      && JSON.stringify(record.owner) === owner;
+    const changed = uiText('会话或暂存输入已变化，请取消后重新打开会话菜单。',
+      'The conversation or saved inputs changed. Cancel and reopen the session menu.');
+    lifecycle.push({ label: uiText('丢弃暂存输入', 'Discard saved inputs'), icon: MENU_ICONS.trash, danger: true, onClick: async () => {
+      if (!shellElements.confirmLayer.hidden) return;
+      if (!current()) return toast(changed, 'warn');
+      await confirmModal({
+        title: uiText('丢弃这些暂存输入？', 'Discard these saved inputs?'),
+        message: uiText('将下面列出的输入标记为已丢弃。原始本地记录可能继续保留；不会撤回已执行的任务，当前排队消息、其他会话和输入框草稿不受影响。',
+          'Mark the inputs below as discarded. Original local records may remain. Executed tasks cannot be undone. Current queued messages, other conversations and composer drafts are kept.'),
+        details: [{ text: snapshot.texts.join('\n\n') }],
+        okText: uiText('丢弃暂存输入', 'Discard saved inputs'), danger: true,
+        onDecide(answer) {
+          if (answer !== true) return true;
+          if (!current()) return { ok: false, error: changed };
+          const result = discardRecoveredInputs(record, backend, snapshot);
+          refreshRuntimeViews();
+          if (result === 'discarded') return true;
+          return { ok: false, error: result === 'changed' ? changed : uiText(
+            '未能丢弃暂存输入，请检查本地存储后重试。',
+            'Could not discard the saved inputs. Check local storage and retry.') };
+        },
+      });
+    } });
+  }
   const renameUnavailable = (!s.sessionId && !s.conversationId) || !project;
   const currentReason = '当前会话正在使用，请先切换到其它会话再归档或删除。';
   const previewReason = '请先打开这个项目的会话，再执行该操作。';

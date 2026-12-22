@@ -445,16 +445,55 @@ function runScope(record) {
 
 function runRows(key) {
   try {
-    const raw = key && localStorage.getItem(key);
-    // Only a missing key is an empty list. An unreadable list cannot
-    // authorize overwriting earlier inputs.
-    if (raw === null) return [];
-    if (!raw) return null;
-    const rows = JSON.parse(raw);
-    return Array.isArray(rows) && rows.every(row => isValidIdentity(row?.backend)
-      && isValidIdentity(row?.writer) && Array.isArray(row.texts)
-      && row.texts.every(text => typeof text === 'string' && text.length <= DRAFT_MAX_CHARS)) ? rows : null;
+    return readRunState(key)?.rows || null;
   } catch { return null; }
+}
+
+function parseRunRows(raw) {
+  // Only a missing key is empty. Unreadable data never authorizes a write.
+  if (raw === null) return [];
+  if (!raw) return null;
+  const rows = JSON.parse(raw);
+  return Array.isArray(rows) && rows.every(row => isValidIdentity(row?.backend)
+    && isValidIdentity(row?.writer) && Array.isArray(row.texts)
+    && row.texts.every(text => typeof text === 'string' && text.length <= DRAFT_MAX_CHARS)) ? rows : null;
+}
+
+function readDiscardedRows(key) {
+  try {
+    const prefix = key + ':discarded:', names = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const name = localStorage.key(i);
+      if (name?.startsWith(prefix)) names.push(name);
+    }
+    const discarded = new Set();
+    for (const name of names) {
+      const value = localStorage.getItem(name);
+      if (value === null) continue;
+      const marker = JSON.parse(value);
+      if (!marker || marker.v !== 1 || marker.key !== key || !isValidIdentity(marker.id)
+        || name !== prefix + marker.id || Object.keys(marker).length !== 4
+        || !Array.isArray(marker.rows) || !marker.rows.length) return null;
+      for (const serialized of marker.rows) {
+        if (typeof serialized !== 'string') return null;
+        const rows = parseRunRows('[' + serialized + ']');
+        if (rows?.length !== 1 || JSON.stringify(rows[0]) !== serialized) return null;
+        discarded.add(serialized);
+      }
+    }
+    return discarded;
+  } catch { return null; }
+}
+
+function readRunState(key) {
+  if (!key) return null;
+  const value = localStorage.getItem(key), rows = parseRunRows(value);
+  if (!rows) return null;
+  const discarded = readDiscardedRows(key);
+  // Failure to read a marker must reveal rather than discard input. Capture
+  // reports unknown so an already displayed card also survives the failure.
+  return { value, known: discarded !== null,
+    rows: discarded ? rows.filter(row => !discarded.has(JSON.stringify(row))) : rows };
 }
 
 let runRevision = 0;
@@ -594,6 +633,58 @@ export function recoveredInputTexts(record, backend) {
   const scope = runScope(record);
   return (scope && runRows(scope) || []).filter(row => row.backend !== backend || isInterrupted(scope, row))
     .flatMap(row => row.texts).filter(text => text.trim());
+}
+
+// Capture row identities, not just text: another writer may submit identical
+// words while a confirmation is open. Live pending rows are never offered.
+// null means empty/unbound; undefined means storage could not be read.
+export function captureRecoveredInputs(record, backend) {
+  if (!backend || !record || record.item.draftUnavailable) return null;
+  try {
+    const key = runScope(record);
+    if (!key) return null;
+    const state = readRunState(key);
+    if (!state?.known) return undefined;
+    const { value, rows } = state;
+    const saved = rows.filter(row => (row.backend !== backend || isInterrupted(key, row))
+      && row.texts.some(text => text.trim()));
+    const texts = saved.flatMap(row => row.texts).filter(text => text.trim());
+    return texts.length ? { key, backend, value, rows: saved.map(row => JSON.stringify(row)), texts } : null;
+  } catch { return undefined; }
+}
+
+export function discardRecoveredInputs(record, backend, snapshot) {
+  // Invalidate cached cards on refusal too: an external writer may have
+  // changed the journal without this window receiving its storage event yet.
+  runRevision++;
+  if (!snapshot || snapshot.backend !== backend || snapshot.key !== runScope(record)
+    || record?.item.draftUnavailable) return 'changed';
+  let markerKey = null;
+  try {
+    const value = localStorage.getItem(snapshot.key);
+    if (value !== snapshot.value) return 'changed';
+    const current = captureRecoveredInputs(record, backend);
+    if (current === undefined) return 'unavailable';
+    if (!current || current.value !== value || JSON.stringify(current.rows) !== JSON.stringify(snapshot.rows)) return 'changed';
+    // Never rewrite the shared journal here: its final read cannot fence an
+    // append in another window. Each immutable marker owns a new key and only
+    // hides the exact serialized rows confirmed above. A changed row survives.
+    const id = runtimePromptId(), name = snapshot.key + ':discarded:' + id;
+    if (localStorage.getItem(name) !== null) return 'unavailable';
+    markerKey = name;
+    const marker = JSON.stringify({ v: 1, key: snapshot.key, id, rows: snapshot.rows });
+    localStorage.setItem(name, marker);
+    if (localStorage.getItem(name) !== marker) throw new Error('discard-unconfirmed');
+    // Keep markers even after normal writers prune the old journal row: a
+    // paused writer can still put that exact row back. This is logical discard,
+    // not physical erasure; markers themselves retain the complete row text.
+    return 'discarded';
+  } catch {
+    // Only this attempt's unique key may be rolled back, never the journal or
+    // another successful discard. Native setItem failures do not partially write.
+    if (markerKey) { try { localStorage.removeItem(markerKey); } catch { /* Keep the original journal intact. */ } }
+    return 'unavailable';
+  }
 }
 
 export function interruptPendingRun(record, requestId) {

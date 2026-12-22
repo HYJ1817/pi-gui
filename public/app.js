@@ -1435,7 +1435,7 @@ function selectedRuntimeActionTarget() {
   if (workspaceView() !== 'runtime') return null;
   const id = sessionSelection.selected, record = runtimeStore.get(id);
   return { id, owner: record?.owner ? { ...record.owner } : null, title: record?.item?.title || '',
-    titleRevision: record?.item?.titleRevision || 0 };
+    titleRevision: record?.item?.titleRevision || 0, nativeSessionId: record?.item?.nativeSessionId || null };
 }
 
 function currentActionOwner(target) {
@@ -1482,8 +1482,21 @@ function dispatchSessionCommand(type, target = selectedRuntimeActionTarget()) {
   });
 }
 
-function exportSelectedSession(target = selectedRuntimeActionTarget()) {
+function canExportSession(target = selectedRuntimeActionTarget()) {
+  return target ? Boolean(target.owner?.sessionId)
+    : Boolean(S.hasProject && S.state?.sessionId && S.state?.messageCount !== 0);
+}
+
+async function exportSelectedSession(target = selectedRuntimeActionTarget()) {
+  if (!canExportSession(target)) return toast(target?.nativeSessionId
+    ? '请恢复这条会话后再导出。' : '请先发送一条消息，再导出会话。', 'warn');
   if (target && !currentActionOwner(target)) return toast('请恢复这条会话后再导出。', 'warn');
+  if (target) {
+    const result = await runtimeSessionAction({ action: 'read', owner: target.owner, command: { type: 'get_state' } });
+    if (!currentActionOwner(target)) return toast('会话已变化，请恢复后再导出。', 'warn');
+    if (!result?.ok || result.data?.sessionId !== target.owner.sessionId) return toast('会话状态未确认，请稍后重试导出。', 'warn');
+    if (result.data.messageCount === 0) return toast('请先发送一条消息，再导出会话。', 'warn');
+  }
   return exportHtml(target?.owner || null);
 }
 
@@ -1628,7 +1641,7 @@ function openMoreMenu() {
       ['本会话变更', () => openSessionChangesPanel()],
       ['开发进程', openProcessPanel],
       ['重命名会话', () => renameSession(target)],
-      ['导出会话 HTML', () => exportSelectedSession(target)],
+      ...(canExportSession(target) ? [['导出会话 HTML', () => exportSelectedSession(target)]] : []),
       ['压缩上下文', () => dispatchSessionCommand('compact', target)],
       ['会话统计', () => openStatsPanel(target)],
     ];
@@ -2157,7 +2170,7 @@ defineCommands([
   { id: 'session.search', title: '搜索会话', group: '会话', keywords: 'search session 查找 历史', run: openSessionSearch },
   { id: 'session.stats', title: '会话统计', group: '会话', keywords: 'stats 统计 token 成本', when: canUseLiveSession, run: () => openStatsPanel() },
   { id: 'session.rename', title: '重命名会话', group: '会话', keywords: 'rename 改名 标题', when: () => workspaceView() === 'runtime' || S.hasProject, run: () => renameSession() },
-  { id: 'session.export', title: '导出会话为 HTML', group: '会话', keywords: 'export share 导出 分享', when: canUseLiveSession, run: () => exportSelectedSession() },
+  { id: 'session.export', title: '导出会话为 HTML', group: '会话', keywords: 'export share 导出 分享', when: () => canUseLiveSession() && canExportSession(), run: () => exportSelectedSession() },
   { id: 'run.stop', title: '停止生成', group: '执行', keywords: 'stop abort 中断 取消',
     when: () => {
       if (!transportReady()) return false;

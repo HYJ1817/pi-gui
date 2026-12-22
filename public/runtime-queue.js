@@ -1,5 +1,5 @@
 import { uiText } from './ui-language.js';
-import { interruptPendingRun, markPendingRun, recoveredInputTexts, runtimePromptId,
+import { interruptPendingRun, markPendingRun, captureRecoveredInputs, recoveredInputTexts, runtimePromptId,
   pendingRunRevision, settlePendingRun, textDraftKey } from './runtime-draft.js';
 
 // Pi has no per-message removal. Hold plain text before handing it to Pi.
@@ -19,6 +19,15 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
   const list = node('div', 'rtc-queue-items');
   host.prepend(list);
   let revision = 0, rendered, scope, recovered;
+  const storageWindow = host.ownerDocument.defaultView;
+  const onStorage = event => {
+    if (event.storageArea && event.storageArea !== storageWindow.localStorage) return;
+    const journal = scope?.key + ':unsettled';
+    if (event.key !== null && event.key !== journal && !event.key.startsWith(journal + ':discarded:')) return;
+    if (scope) scope.runs = -1;
+    refresh();
+  };
+  storageWindow.addEventListener('storage', onStorage);
 
   function remove(row, retain) {
     if (!held.delete(row)) return;
@@ -117,7 +126,13 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
     const key = visible && record && !record.item.draftUnavailable && textDraftKey(record);
     const runs = pendingRunRevision();
     if (scope?.key !== key || scope?.backend !== backend || scope?.runs !== runs || scope?.language !== language) {
-      const next = key ? recoveredInputTexts(record, backend) : [];
+      const snapshot = key ? captureRecoveredInputs(record, backend) : null;
+      // Unknown is not empty. Keep this conversation's displayed copy while
+      // storage is unreadable, but never carry it across a session/backend.
+      if (snapshot === undefined && scope?.key === key && scope?.backend === backend) return recovered;
+      // A fresh view has no cached copy: marker failure still permits showing
+      // readable journal text, while capture continues to refuse a discard.
+      const next = snapshot === undefined ? recoveredInputTexts(record, backend) : snapshot?.texts || [];
       const unchanged = scope?.key === key && scope?.backend === backend && scope?.language === language
         && recovered.length === next.length && recovered.every((text, i) => text === next[i]);
       scope = { key, backend, runs, language };
@@ -127,5 +142,8 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
     return recovered;
   }
 
-  return { enqueue, interrupt, render, has: row => held.has(row) };
+  return { enqueue, interrupt, render, has: row => held.has(row), dispose() {
+    storageWindow.removeEventListener('storage', onStorage);
+    interrupt();
+  } };
 }
