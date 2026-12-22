@@ -29,6 +29,12 @@ Agent 执行 `write` / `edit` / `bash` 之后会**自动刷新**（防抖 450ms�
 
 ## 三、只看 Agent 改的
 
+### 仓库配置程序隔离
+
+文件变更查询、Diff、行数统计和任务证据快照不执行仓库配置的 filter、textconv、external diff、fsmonitor 或 hooks。Git 子进程移除 `PI_GUI_*` 与应用私有代理环境，关闭分页、交互提示、可选 index 刷新锁和缺失对象的 lazy fetch。无法安全覆盖的 filter 配置返回错误，不继续查询。
+
+子模块只显示 HEAD 的 gitlink 变化，不递归检查其工作区脏状态；证据快照沿用独立临时 index，保留 gitlink，树比较固定短格式。自定义 clean filter 被关闭时，状态和证据按未过滤内容计算，可能与用户直接运行 Git 的结果不同。缺对象的部分克隆查询可能失败，Git 2.44 之前对禁止 lazy fetch 的环境开关支持另行验证。实测与边界见 [隔离验收](roam-git-isolation-acceptance.md)。
+
 列表上方有「全部 / 仅本次会话」两个视角。「本次会话」是 `write` / `edit`
 这两个工具碰过的文件（**`bash` 改的东西推导不出来，所以不在内**），
 行上会带一个「本会话」小标记。
