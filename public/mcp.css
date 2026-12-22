@@ -678,7 +678,8 @@
 
 /* ---------- 详情 ---------- */
 
-.mcp-detail-status {
+.mcp-detail-status,
+.mcp-detail-diagnosis-head {
   display: flex;
   align-items: flex-start;
   gap: 9px;
@@ -688,7 +689,31 @@
   border-radius: 9px;
   background: var(--ds-bg-secondary);
 }
-.mcp-detail-status .mcp-status-dot { margin-top: 4px; }
+.mcp-detail-status .mcp-status-dot,
+.mcp-detail-diagnosis-head .mcp-status-dot { margin-top: 4px; }
+
+/* 详情里的诊断面：Pi 报告的错误与诊断启动结果，紧跟状态摘要。
+ * 输出块复用 .mcp-code-block 的等宽、换行与局部滚动。 */
+.mcp-detail-output,
+.mcp-detail-diagnosis { margin-bottom: 16px; }
+.mcp-detail-output[hidden],
+.mcp-detail-diagnosis[hidden] { display: none; }
+.mcp-detail-output > .mcp-detail-label,
+.mcp-detail-diagnosis > .mcp-detail-label { margin: 0 0 6px; font-weight: 600; }
+.mcp-detail-diagnosis-head { margin-bottom: 0; }
+.mcp-detail-diagnosis-status { margin: 0; font-size: 11.5px; color: var(--ds-text-muted); }
+.mcp-detail-output-label {
+  margin: 10px 0 4px;
+  font-family: var(--ui-font-mono);
+  font-size: 10.5px;
+  color: var(--ds-text-muted);
+}
+.mcp-code-block.mcp-detail-output-text { margin: 0; max-height: 220px; }
+.mcp-code-block.mcp-detail-output-text:focus-visible {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: -2px;
+}
+.mcp-detail-output-note { margin: 4px 0 0; font-size: 11px; color: var(--ds-text-muted); }
 .mcp-detail-status-copy { display: grid; gap: 2px; font-size: 11.5px; color: var(--ds-text-muted); }
 .mcp-detail-status-copy strong { font-size: 12px; color: var(--ds-text-primary); font-weight: 600; }
 .mcp-detail-grid {

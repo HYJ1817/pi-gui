@@ -25,6 +25,7 @@ import { createPicker } from './ui/picker.js';
 import {
   MCP_NAME_RE, badge, button, icon, node, relativeTime, runtimeLabel, runtimeServerFor,
   scopeLabel, serverStatus, statusDot, transportLabel, connectionTestStatus, runtimeFailureHint,
+  diagnosisView, errorDetailOf,
 } from './mcp-shared.js';
 import { openMcpMarket } from './mcp-market.js';
 
@@ -150,6 +151,50 @@ function serverFilenamePath(data, scope) {
 
 function statusToneClass(tone) {
   return `is-${tone || 'dim'}`;
+}
+
+/* 诊断启动的观察上限（server/mcp-diagnose.js 的 DIAGNOSE_WAIT_MS），只用于确认文案。 */
+const DIAGNOSE_WAIT_HINT_MS = 10000;
+
+/** 确认框里的命令：只用详情接口已给出的字段；含疑似凭据的参数整组不显示。 */
+function commandPreview(detail) {
+  const entry = detail.overrideOnly ? detail.entry.inherited : detail.entry;
+  if (!entry || typeof entry.command !== 'string' || !entry.command) return '';
+  const quote = (s) => (/^[\w@%+=:,./\\~-]+$/.test(s) ? s : JSON.stringify(s));
+  const cwd = entry.cwd ? `\n工作目录：${entry.cwd}` : '';
+  if (entry.argsProtected) return `${quote(entry.command)}（${entry.argsCount ?? '若干'} 个参数含疑似凭据，未显示）${cwd}`;
+  return [entry.command, ...(Array.isArray(entry.args) ? entry.args : [])].map(quote).join(' ') + cwd;
+}
+
+/** 后端已脱敏的输出：等宽、保留换行、局部滚动；滚动区可用键盘到达。 */
+function outputBlock(output, label) {
+  const wrap = node('div', 'mcp-detail-output-body');
+  const code = node('code', 'mcp-code-block mcp-detail-output-text', output.text);
+  code.tabIndex = 0;
+  code.setAttribute('role', 'region');
+  code.setAttribute('aria-label', label);
+  wrap.appendChild(code);
+  if (output.truncated) wrap.appendChild(node('p', 'mcp-detail-output-note', '只显示最后一部分。'));
+  return wrap;
+}
+
+function renderDiagnosis(box, server, view) {
+  box.hidden = false;
+  const head = node('div', 'mcp-detail-diagnosis-head');
+  head.appendChild(statusDot(view.tone));
+  const copy = node('div', 'mcp-detail-status-copy');
+  copy.appendChild(node('strong', '', view.label));
+  if (view.detail) copy.appendChild(node('span', '', view.detail));
+  head.appendChild(copy);
+  box.replaceChildren(node('h4', 'mcp-detail-label', '诊断启动'), head);
+  if (view.stderr) {
+    box.appendChild(node('div', 'mcp-detail-output-label', 'stderr'));
+    box.appendChild(outputBlock(view.stderr, `${server.name} 诊断启动的 stderr`));
+  }
+  if (view.stdout) {
+    box.appendChild(node('div', 'mcp-detail-output-label', 'stdout'));
+    box.appendChild(outputBlock(view.stdout, `${server.name} 诊断启动的 stdout`));
+  }
 }
 
 function errorText(result) {
@@ -1818,6 +1863,8 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     if (!attempt.pending || !isCurrentWorkspace(workspace) || state.tests.get(key) !== attempt) return;
     attempt.pending = false;
     attempt.status = connectionTestStatus(server, result, context());
+    // 详情里的错误输出只取同名、同范围的那一行（与状态推导同一判据）。
+    attempt.server = runtimeServerFor({ servers: [result?.server] }, server.name, server.scope);
     render({ preserveToolbar: true });
     syncDetail?.();
     // 此操作已运行过 list。只读取缓存摘要，不能自动再跑一次或让旧摘要盖住本轮结论。
@@ -2047,6 +2094,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     const workspace = getWorkspace();
     const trigger = document.activeElement;
     let disposedModal = false;
+    const confirmOwner = {};
     openModal((modal, close) => {
       modal.classList.add('mcp-detail-modal');
       modal.replaceChildren();
@@ -2175,6 +2223,26 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
             body.appendChild(rtBox);
           }
         }
+        // 最近一次连接错误：测试结果优先，其次是上次刷新的报告。文本已在后端脱敏。
+        // 状态 → Pi 报告的错误 → 诊断结果 → 配置明细：异常信息紧跟状态，不沉到页尾。
+        const errorBox = node('section', 'mcp-detail-output');
+        errorBox.hidden = true;
+        body.insertBefore(errorBox, grid);
+        const stdio = detail.overrideOnly ? detail.entry.inherited?.transport === 'stdio' : detail.entry.type === 'stdio';
+        const diagnoseBox = node('section', 'mcp-detail-diagnosis');
+        diagnoseBox.hidden = true;
+        diagnoseBox.setAttribute('aria-live', 'polite');
+        if (stdio) body.insertBefore(diagnoseBox, grid);
+        const renderErrorDetail = () => {
+          const attempt = state.tests.get(testKey(server));
+          const rt = attempt && !attempt.pending ? attempt.server : runtimeServerFor(state.data?.runtime, server.name, server.scope);
+          const detailText = attempt?.pending ? null : errorDetailOf(rt);
+          errorBox.replaceChildren();
+          errorBox.hidden = !detailText;
+          if (!detailText) return;
+          errorBox.appendChild(node('h4', 'mcp-detail-label', 'Pi 报告的错误'));
+          errorBox.appendChild(outputBlock(detailText, `${server.name} 的连接错误输出`));
+        };
 
         body.appendChild(node('p', 'mcp-form-hint',
           '详情接口只返回键名与 ${VAR} 引用；已有的明文凭据只显示“已设置”，不会进入渲染进程。连接结论来自独立的 pi mcp list；Agent 会话是否已加载仍需 /reload 或重启确认。'));
@@ -2198,17 +2266,57 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
           stop.hidden = !attempt?.pending;
           if (returnToTest) test.focus();
           const current = statusFor(server);
+          // 列表行的文案叫人“去详情”；这里已经在详情里，用指向下方的那句。
+          const copy = current.modalDetail || current.detail;
           test.setAttribute('aria-disabled', String(Boolean(attempt?.pending)));
           test.setAttribute('aria-busy', String(Boolean(attempt?.pending)));
           stCopy.replaceChildren(node('strong', '', current.label));
-          if (current.detail) stCopy.appendChild(node('span', '', current.detail));
+          if (copy) stCopy.appendChild(node('span', '', copy));
           summary.replaceChildren(statusDot(current.tone), stCopy);
           if (attempt) body.querySelector('.mcp-detail-runtime')?.remove();
-          status.textContent = attempt ? `${current.label}。${current.detail}` : '';
+          renderErrorDetail();
+          status.textContent = attempt ? `${current.label}。${copy}` : '';
           status.dataset.state = current.tone === 'err' ? 'error' : current.tone;
         };
         acts.insertBefore(test, closeBtn);
         acts.insertBefore(stop, closeBtn);
+        // 未信任项目的命令 Pi 本身也不会运行；不提供入口，后端同样拒绝。
+        if (stdio && (server.scope !== 'project' || trust() === true)) {
+          const diag = button('btn', '诊断启动');
+          diag.dataset.focusKey = `diagnose:${server.scope}:${server.name}`;
+          let diagnosing = false;
+          const setDiagBusy = (on) => {
+            diagnosing = on;
+            diag.setAttribute('aria-busy', String(on));
+            diag.setAttribute('aria-disabled', String(on));
+          };
+          diag.onclick = async () => {
+            if (diagnosing || disposedModal || !isCurrentWorkspace(workspace)) return;
+            const command = commandPreview(detail);
+            const go = await confirmModal({
+              title: `诊断启动 ${server.name}？`,
+              message: `Pi GUI 会按当前配置运行一次这条命令，最多等待 ${Math.round(DIAGNOSE_WAIT_HINT_MS / 1000)} 秒，记录退出码和输出，然后结束它和它启动的子进程。不发送 MCP 请求，不影响 Pi 会话。`,
+              details: command ? [{ label: '将运行', text: command, mono: true }] : [],
+              risk: '这会在本机执行该服务的启动命令。只诊断你信任的服务。',
+              okText: '运行诊断',
+              meta: { owner: confirmOwner },
+            });
+            if (go !== true || disposedModal || !isCurrentWorkspace(workspace) || !validDetail()) return;
+            setDiagBusy(true);
+            diagnoseBox.hidden = false;
+            diagnoseBox.replaceChildren(node('h4', 'mcp-detail-label', '诊断启动'),
+              node('p', 'mcp-detail-diagnosis-status', '正在运行…'));
+            const result = await mcpConfigAction({
+              action: 'diagnose', scope: server.scope, name: server.name,
+              expectedRevisions: { user: revisionFor('user') ?? '', project: revisionFor('project') ?? '' },
+            }, workspace);
+            if (disposedModal || !isCurrentWorkspace(workspace)) return;
+            setDiagBusy(false);
+            renderDiagnosis(diagnoseBox, server, diagnosisView(result));
+            if (document.activeElement === document.body) diag.focus();
+          };
+          acts.insertBefore(diag, closeBtn);
+        }
         if (server.transportType === 'http' || (detail.entry.type === 'http')) {
           const authBtn = button('btn', 'OAuth 登录 / 退出');
           authBtn.onclick = () => { close(); openAuth(server); };
@@ -2236,6 +2344,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     }, () => {
       disposedModal = true;
       syncDetail = null;
+      if (confirmSurfaceMeta()?.owner === confirmOwner) dismissConfirm();
       // 重读摘要后原触发器节点可能已被替换，交还焦点给同一工作区、同一服务的入口。
       if (isCurrentWorkspace(workspace) && trigger?.dataset?.focusKey && !trigger.isConnected) {
         (controlFor(trigger.dataset.focusKey) || controlFor('refresh'))?.focus();

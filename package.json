@@ -194,7 +194,7 @@
     "test:browser": "node tests/browser.cjs",
     "test:browser-live": "node tests/browser-live.cjs",
     "test:pi-version": "node tests/pi-version.cjs && node tests/pi-version-async.cjs",
-    "test:mcp": "node tests/mcp-config.cjs && node tests/mcp-manager.cjs && node tests/mcp-market.cjs && node tests/mcp-market-network.cjs && node tests/mcp-import.cjs && node tests/mcp-management-ui.cjs && node tests/mcp-native.cjs && node tests/mcp-scoped-runtime.cjs",
+    "test:mcp": "node tests/mcp-config.cjs && node tests/mcp-manager.cjs && node tests/mcp-market.cjs && node tests/mcp-market-network.cjs && node tests/mcp-import.cjs && node tests/mcp-management-ui.cjs && node tests/mcp-native.cjs && node tests/mcp-diagnose.cjs && node tests/mcp-scoped-runtime.cjs",
     "test:pi-update": "node tests/pi-update.cjs",
     "test:environment": "node tests/environment-download.cjs && node tests/environment-store.cjs && node tests/environment-setup.cjs && node tests/environment-install.cjs && node tests/environment-electron.cjs && node tests/environment-ui.cjs",
     "test:stop": "node tests/stop-barrier.cjs && node tests/gui-browser-stop.cjs && node tests/bug8-real-pi-fixture.cjs",
@@ -267,6 +267,7 @@
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
+    "cross-spawn": "7.1.2",
     "dompurify": "3.5.0",
     "exceljs": "4.4.0",
     "fflate": "0.8.3",

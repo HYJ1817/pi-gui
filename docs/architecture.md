@@ -472,7 +472,12 @@ Classic 的 start/end 接线，Runtime 则把计划放进 `runtime-store` 的每
      **派生结论（runtime 状态 / `replaced`）的缓存按 `(cwd, launch identity)`
      复合键存** —— 换项目或换 pi 实例后立即失效，不会把上一个 workspace 的
      结论带过去；`project` scope 的写操作另有 project trust 闸门（fail closed）；
-     add 接口在 HTTP 边界拒收一切凭据值。见 [mcp.md](mcp.md)
+     add 接口在 HTTP 边界拒收一切凭据值。失败行另给脱敏后的 `errorDetail`。见 [mcp.md](mcp.md)
+   - `mcp-output.js` — 叶子模块，无 I/O：MCP 错误与诊断输出的脱敏投影，以及 Pi 配置值模板
+     （`$VAR` / `${VAR}` / `$$` / `$!`）的复刻；不执行 `!命令`
+   - `mcp-diagnose.js` — stdio 条目的「诊断启动」：按页面确认时的 revision 从 mcp.json 重读条目，
+     信任与准入通过后用 `cross-spawn` 启动一次、不发 MCP 消息，最多观察 10 秒后结束进程树，
+     只回退出码等闭集字段与脱敏输出。`killTree` 与准入判断由 `server.js` 注入。见 [mcp.md](mcp.md#诊断启动)
   - `extension-registry.js` — 只读发现 Pi 的本地与 npm Extension 候选项；用
     `get_commands.sourceInfo.path` 关联可验证命令。已注册工具列表当前不在 Pi RPC 中，
     所以 capability registry 不猜工具归属。Pi 重启和项目切换清掉上一轮错误证据。

@@ -146,6 +146,7 @@ import { createMcpMarket } from './server/mcp-market.js';
 import { createParentMarketNetwork } from './server/market-network.js';
 import { createMcpImporter } from './server/mcp-import.js';
 import { createMcpManager } from './server/mcp-manager.js';
+import { createMcpDiagnose } from './server/mcp-diagnose.js';
 import { createProjectTrust, scopedProjectTrustIdentity } from './server/project-trust.js';
 import { createPiBuiltins } from './server/pi-builtins.js';
 import { createPiLaunch } from './server/pi-launch.js';
@@ -1257,8 +1258,29 @@ const mcpImporter = createMcpImporter({
   listServers: async () => (await mcpNative.summary()).servers,
   readTrust: mcpTrust,
 });
+/* MCP stdio 诊断启动：Pi 1.11.0 的 list 报告没有服务退出码，用户确认后由 GUI 按同一份
+ * mcp.json 再启动一次（cross-spawn，与 Pi 同语义），只回退出码与脱敏后的输出尾部。
+ * 准入与 `pi mcp list` 相同：子任务协调中、工作区已变化或会话回退占用时不启动。 */
+const mcpDiagnose = createMcpDiagnose({
+  runtime: mcpRuntime,
+  env: process.env,
+  readTrust: mcpTrust,
+  killTree,
+  admit() {
+    if (toolScheduler.coordinating()) return 'coordinating';
+    const scoped = mcpWorkspace.getStore();
+    if (scoped && !scoped.current()) return 'workspace-stale';
+    try {
+      if (mcpRuntime.getCurrentCwd()) mutationAdmission.assertAllowed(mcpRuntime.getCurrentCwd());
+    } catch {
+      return 'workspace-busy';
+    }
+    return null;
+  },
+});
 const mcpManager = createMcpManager({
   runtime: mcpRuntime,
+  diagnose: mcpDiagnose,
   // No persistent grant from an unauthenticated development server.
   projectTrust: auth.isDevMode ? null : createProjectTrust({
     runtime: mcpRuntime, agentDir: skills.agentDir, homeDir: skills.homeDir,
@@ -2558,6 +2580,7 @@ async function shutdown() {
   sse.closeAll();
   if (await classicCleanup === false) console.warn('Pi 进程树清理未获确认。');
   try { await managedProcesses.dispose(); } catch { /* Pipe EOF / Job close is also an exit cleanup boundary. */ }
+  try { await mcpDiagnose.dispose(); } catch { /* 诊断进程树收尾失败不挡住退出 */ }
   await closeNativeFiles();
   try { logging.dispose(); } catch { /* 日志收尾不能挡住退出 */ }
   server.close(() => process.exit(0));

@@ -612,7 +612,34 @@ function mkNative(over = {}) {
       assert.deepEqual(calls[1].args.slice(-args.length), args);
     });
   }
-  await checkAsync('stdio 启动退出：刷新与缓存只保留本行 stderr 类别，不能采信文本里的退出码', async () => {
+  await checkAsync('stdio 启动退出：errorDetail 显示脱敏后的 stderr，凭据与主目录被遮住，退出码不从文本推断', async () => {
+    /* 形状照 Pi 1.11.0 实测（临时 agent 目录 + 退出 3 的 node fixture）：
+     * list 退出 1，服务行 `error` = "MCP connection closed\n" + stderr 尾部，没有退出码字段。
+     * 凭据在运行时拼出，源码里没有完整的凭据字面量。 */
+    const fakeKey = ['sk', 'fixture', 'notreal', '0000'].join('-');
+    const envSecret = ['env', 'secret', 'value', '42'].join('-');
+    const home = path.join(TMP, 'home-user');
+    writeJson(path.join(AGENT, 'mcp.json'), { mcpServers: { leaky: { command: 'node', env: { TOKEN: '${PI_GUI_TEST_TOKEN}' } } } });
+    const leaky = { name: 'leaky', scope: 'global', transport: 'node x.js', state: 'failed',
+      error: `MCP connection closed\nError: Cannot find module '${home}${path.sep}demo${path.sep}x.js'\n`
+        + `API_KEY=${fakeKey}\nAuthorization: Bearer ${fakeKey}\nread token ${envSecret}\n`
+        + `see https://user:pw@example.invalid/cb?code=abcdef1234#frag` };
+    const { mod: leakMod } = withCreate({ cwd: PROJ, resolvePackageDir: () => mkPkg('stdio-leak'),
+      env: { HOME: home, PI_CODING_AGENT_DIR: AGENT, PI_GUI_TEST_TOKEN: envSecret },
+      runCli: async () => ({ ok: false, exitCode: 1, stdout: JSON.stringify({ servers: [leaky] }), stderr: '' }) });
+    const leakReport = await leakMod.refresh();
+    const detail = leakReport.servers[0].errorDetail;
+    assert.ok(detail && typeof detail.text === 'string', 'failed row carries errorDetail');
+    assert.match(detail.text, /Cannot find module '~[\\/]demo[\\/]x\.js'/, 'stderr text kept, home folded to ~');
+    assert.match(detail.text, /API_KEY=\[已隐藏\]/);
+    assert.match(detail.text, /Authorization: \[已隐藏\]/);
+    assert.match(detail.text, /read token \[已隐藏\]/, 'value resolved from the entry env is masked');
+    assert.match(detail.text, /https:\/\/\[已隐藏\]@example\.invalid\/cb\?\[已隐藏\]/);
+    for (const secret of [fakeKey, envSecret, 'user:pw', 'abcdef1234', home]) {
+      assert.ok(!JSON.stringify(leakReport).includes(secret), `report must not contain ${secret}`);
+    }
+    rmFile(path.join(AGENT, 'mcp.json'));
+
     // Pi 1.10.0：fixture 退出 3，list 退出 1，服务行没有退出码字段。
     const failed = { scope: 'global', transport: 'node PRIVATE_PATH', state: 'failed',
       error: 'MCP connection closed\nError: Cannot find module PRIVATE_PATH\nPRIVATE_TOKEN exit code 97' };
@@ -636,9 +663,36 @@ function mkNative(over = {}) {
       assert.equal(report.exitCode, 1);
       assert.deepEqual(report.servers.map(s => s.stdioHint),
         ['module-missing', 'stderr', 'permission', 'file-missing', 'address-in-use', 'closed', undefined, undefined, undefined]);
+      // 服务自己写的「exit code 97」只是文本：显示在 errorDetail 里，不变成任何退出码字段。
       assert.ok(report.servers.every(s => !Object.hasOwn(s, 'exitCode')));
-      assert.doesNotMatch(JSON.stringify(report), /PRIVATE_|exit code 97|Cannot find module/);
+      assert.match(report.servers[0].errorDetail.text, /Cannot find module PRIVATE_PATH\nPRIVATE_TOKEN exit code 97$/);
+      assert.equal(report.servers.find(s => s.name === 'up').errorDetail, undefined, 'connected rows carry no error text');
+      assert.equal(report.servers.find(s => s.name === 'unknown').stdioHint, undefined, 'self-reported stdioHint is ignored');
     }
+  });
+
+  await checkAsync('errorDetail 有上限：只保留尾部，Pi 截过头的 stderr 丢掉首行', async () => {
+    const fakeKey = ['sk', 'fixture', 'cut', '0123456789'].join('-');
+    // Pi 的 stderr 尾部恰好 2000 字符：首行可能是被截断的半截凭据（已没有 sk- 前缀），必须丢掉。
+    const partial = fakeKey.slice(6) + ' leaked';
+    const tail = partial + '\n' + 'y'.repeat(2000 - partial.length - 1);
+    const many = Array.from({ length: 120 }, (_, i) => `line ${i}`).join('\n');
+    const servers = [
+      { name: 'cut', scope: 'global', transport: 'node a.js', state: 'failed', error: `MCP connection closed\n${tail}` },
+      { name: 'long', scope: 'global', transport: 'node b.js', state: 'failed', error: `MCP connection closed\n${many}` },
+      { name: 'ctl', scope: 'global', transport: 'node c.js', state: 'failed', error: 'MCP connection closed\n\u001b[31mred\u001b[0m\u0007 done\r\nnext' },
+    ];
+    const { mod } = withCreate({ cwd: PROJ, resolvePackageDir: () => mkPkg('stdio-bounds'),
+      runCli: async () => ({ ok: false, exitCode: 1, stdout: JSON.stringify({ servers }), stderr: '' }) });
+    const r = await mod.refresh();
+    const [cut, long, ctl] = r.servers.map(s => s.errorDetail);
+    assert.equal(cut.truncated, true);
+    assert.ok(cut.text.startsWith('MCP connection closed\nyyy'), 'Pi message line kept, partial stderr line dropped');
+    assert.ok(!cut.text.includes(fakeKey.slice(6)));
+    assert.equal(long.truncated, true);
+    assert.equal(long.text.split('\n').length, 60);
+    assert.ok(long.text.endsWith('line 119'));
+    assert.equal(ctl.text, 'MCP connection closed\nred  done\nnext', 'ANSI / control chars removed, CRLF normalised');
   });
   await checkAsync('C12. mcp-auth.json 从不读取（含 token 的文件一个字节都不进报告）', async () => {
     const authFile = path.join(AGENT, 'mcp-auth.json');

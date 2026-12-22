@@ -80,6 +80,8 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
   let forceUrlProtected = false;
   let testResponse = null;
   let testGate = null;
+  let diagnoseResponse = null;
+  let diagnoseGate = null;
   const postBodies = (target) => calls.filter((c) => c.target === target && c.method === 'POST').map((c) => c.body);
   let customSources = [];
   let marketInstalls = [];
@@ -218,6 +220,12 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
         if (testGate) await testGate;
         return ok(response);
       }
+      if (action === 'diagnose') {
+        const response = diagnoseResponse || { ok: true, at: new Date().toISOString(), outcome: 'running', startError: null,
+          missingEnv: [], exitCode: null, signal: null, stopped: true, elapsedMs: 10012, waitMs: 10000, stderr: null, stdout: null };
+        if (diagnoseGate) await diagnoseGate;
+        return ok(response);
+      }
       if (action === 'set-enabled') {
         const server = summary.servers.find((s) => s.name === body.name);
         if (server) server.enabled = body.enabled;
@@ -242,6 +250,15 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
             urlPreview: 'https://example.com', urlProtected: forceUrlProtected,
             env: [], headers: [{ key: 'Authorization', value: null, reference: false, secret: true }],
             description: '远端服务', timeout: null, exposure: 'deferred', enabled: true, oauth: true, auth: false,
+          },
+        });
+      }
+      if (name === 'proj') {
+        return ok({
+          ok: true, scope: 'project', name: 'proj', revision: 'rev-project', trust: summary.trust, overrideOnly: false,
+          entry: {
+            type: 'stdio', command: 'node', url: null, args: ['tools/server.js'], cwd: 'tools',
+            env: [], headers: [], description: '项目工具', timeout: null, exposure: 'deferred', enabled: true,
           },
         });
       }
@@ -1420,11 +1437,18 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     }
   });
 
-  await check('stdio 列表、测试与详情区分列表退出码和未知服务退出码，只显示固定线索', async () => {
+  await check('stdio 列表、测试与详情区分列表退出码和服务退出码，服务退出码指向诊断启动，只显示固定线索', async () => {
     const old = summary.runtime;
-    const verify = el => {
+    // 列表行和页顶横幅叫人去详情；详情窗口里按钮就在下方，不能再说“在详情中”。
+    const verify = (el, where = 'row') => {
       assert.match(el.textContent, /pi mcp list 退出码 1\D/);
-      assert.match(el.textContent, /服务退出码未知/);
+      if (where === 'modal') {
+        assert.match(el.textContent, /服务退出码可点下方“诊断启动”查看/);
+        assert.doesNotMatch(el.textContent, /在详情中/);
+      } else {
+        assert.match(el.textContent, /服务退出码可在详情中“诊断启动”查看/);
+      }
+      assert.doesNotMatch(el.textContent, /服务退出码未知|原文已隐藏/);
       assert.match(el.textContent, /stderr.*模块/);
       assert.doesNotMatch(el.textContent, /SECRET-TEST|退出码 97/);
     };
@@ -1437,13 +1461,208 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
       verify(memoryRow());
       d.querySelector('[data-focus-key="detail:user:memory"]').click(); await tick();
       const modal = d.querySelector('.mcp-detail-modal');
-      verify(modal.querySelector('.mcp-detail-status'));
+      verify(modal.querySelector('.mcp-detail-status'), 'modal');
       clickText(modal.querySelector('.mcp-modal-foot-actions'), 'button', '测试连接'); await tick();
-      verify(modal.querySelector('.mcp-detail-status'));
+      verify(modal.querySelector('.mcp-detail-status'), 'modal');
       verify(memoryRow());
       verify(page().querySelector('.mcp-banner.is-err'));
     } finally {
       testResponse = null; summary.runtime = old;
+      const foot = d.querySelector('.mcp-detail-modal .mcp-modal-foot-actions');
+      if (foot) clickText(foot, 'button', '关闭');
+      $('navMcp').click(); await tick();
+    }
+  });
+
+  await check('详情显示后端给出的错误输出：紧跟状态、可键盘滚动、标出截断，测试中隐藏旧输出，形状不对不渲染', async () => {
+    const old = summary.runtime;
+    let release;
+    const modal = () => d.querySelector('.mcp-detail-modal');
+    const errorBox = () => modal()?.querySelector('.mcp-detail-output');
+    const openMemory = async () => { d.querySelector('[data-focus-key="detail:user:memory"]').click(); await tick(); };
+    const closeDetail = async () => { clickText(modal().querySelector('.mcp-modal-foot-actions'), 'button', '关闭'); await tick(); };
+    try {
+      summary.runtime = { ok: true, exitCode: 1, servers: [{
+        name: 'memory', scope: 'user', state: 'failed', transportType: 'stdio', stdioHint: 'stderr',
+        errorDetail: { text: 'MCP connection closed\nError: listen failed at ~\\demo\\server.js', truncated: true, raw: 'SECRET-TEST' },
+        stderr: 'SECRET-TEST',
+      }] };
+      $('navMcp').click(); await tick();
+      assert.match(memoryRow().textContent, /stderr 输出见详情/);
+      assert.doesNotMatch(memoryRow().textContent, /listen failed/, '行内只给线索，原文只在详情');
+      await openMemory();
+      const box = errorBox();
+      assert.ok(box && !box.hidden, '有 errorDetail 时显示错误输出');
+      assert.match(box.querySelector('h4').textContent, /Pi 报告的错误/);
+      const code = box.querySelector('code.mcp-detail-output-text');
+      assert.equal(code.textContent, 'MCP connection closed\nError: listen failed at ~\\demo\\server.js');
+      assert.equal(code.tabIndex, 0, '滚动区可用键盘到达');
+      assert.equal(code.getAttribute('role'), 'region');
+      assert.match(code.getAttribute('aria-label'), /memory/);
+      assert.match(box.textContent, /只显示最后一部分/);
+      const parts = [...modal().querySelector('.mcp-modal-body').children];
+      const at = sel => parts.indexOf(modal().querySelector(sel));
+      assert.ok(at('.mcp-detail-status') < at('.mcp-detail-output'), '错误输出排在状态之后');
+      assert.ok(at('.mcp-detail-output') < at('.mcp-detail-grid'), '错误输出排在配置明细之前');
+      assert.doesNotMatch(modal().textContent, /SECRET-TEST/);
+      const detailStatus = modal().querySelector('.mcp-detail-status').textContent;
+      assert.match(detailStatus, /stderr 输出见下方/, '详情里指向下方的输出，不再说“见详情”');
+      assert.doesNotMatch(detailStatus, /见详情|在详情中/);
+
+      testGate = new Promise(resolve => { release = resolve; });
+      testResponse = failure();
+      testResponse.server.errorDetail = { text: 'MCP connection closed\nfresh failure', truncated: false };
+      clickText(modal().querySelector('.mcp-modal-foot-actions'), 'button', '测试连接'); await tick();
+      assert.equal(errorBox().hidden, true, '测试进行中不显示上一轮的错误');
+      release(); testGate = null; await tick();
+      assert.equal(errorBox().querySelector('code').textContent, 'MCP connection closed\nfresh failure', '测试结果优先于上次刷新的报告');
+      assert.doesNotMatch(errorBox().textContent, /只显示最后一部分/);
+      testResponse = null;
+      clickText(modal().querySelector('.mcp-modal-foot-actions'), 'button', '测试连接'); await tick();
+      assert.equal(errorBox().hidden, true, '测试成功后不再显示错误输出');
+      await closeDetail();
+
+      for (const errorDetail of ['MCP connection closed SECRET-TEST', { text: 42 }, { text: '' }, ['SECRET-TEST'], null]) {
+        summary.runtime = { ok: true, servers: [{ name: 'memory', scope: 'user', state: 'failed', transportType: 'stdio', errorDetail }] };
+        $('navMcp').click(); await tick();
+        await openMemory();
+        assert.equal(errorBox().hidden, true, `形状不对不渲染：${JSON.stringify(errorDetail)}`);
+        assert.doesNotMatch(modal().textContent, /SECRET-TEST/);
+        await closeDetail();
+      }
+    } finally {
+      testGate = null; release?.(); testResponse = null; summary.runtime = old;
+      const foot = d.querySelector('.mcp-detail-modal .mcp-modal-foot-actions');
+      if (foot) clickText(foot, 'button', '关闭');
+      $('navMcp').click(); await tick();
+    }
+  });
+
+  await check('诊断启动先确认将运行的命令，单次请求带两份配置版本，结果只按闭集字段显示', async () => {
+    let release;
+    const diagnoseBodies = () => postBodies('/api/mcp/config').filter((b) => b.action === 'diagnose');
+    const modal = () => d.querySelector('.mcp-detail-modal');
+    const diagnoseButton = () => modal()?.querySelector('[data-focus-key="diagnose:user:memory"]');
+    const diagnosis = () => modal()?.querySelector('.mcp-detail-diagnosis');
+    const run = async (response) => {
+      diagnoseResponse = response;
+      diagnoseButton().click(); await tick();
+      confirmYes('运行诊断'); await tick();
+      return diagnosis().textContent;
+    };
+    try {
+      d.querySelector('[data-focus-key="detail:user:memory"]').click(); await tick();
+      assert.ok(diagnoseButton(), 'stdio 详情提供诊断启动');
+      assert.equal(diagnosis().hidden, true, '运行前不占位');
+      const before = diagnoseBodies().length;
+      diagnoseButton().click(); await tick();
+      const card = $('confirmCard').textContent;
+      assert.match(card, /诊断启动 memory？/);
+      assert.match(card, /npx -y @modelcontextprotocol\/server-memory/, '确认框列出将运行的命令');
+      assert.match(card, /最多等待 10 秒/);
+      assert.match(card, /只诊断你信任的服务/);
+      confirmYes('取消'); await tick();
+      assert.equal(diagnoseBodies().length, before, '取消不运行');
+      assert.equal(diagnosis().hidden, true);
+
+      diagnoseGate = new Promise(resolve => { release = resolve; });
+      diagnoseResponse = {
+        ok: true, outcome: 'exited', exitCode: 3, signal: null, elapsedMs: 412, waitMs: 10000,
+        stderr: { text: 'Error: Cannot find module ~\\demo\\missing.js\nAPI_KEY=[已隐藏]', truncated: false }, stdout: null,
+        command: 'SECRET-TEST', env: { TOKEN: 'SECRET-TEST' },
+      };
+      diagnoseButton().click(); await tick();
+      confirmYes('运行诊断'); await tick();
+      assert.equal(diagnoseButton().getAttribute('aria-busy'), 'true');
+      assert.match(diagnosis().textContent, /正在运行/);
+      diagnoseButton().click(); await tick();
+      assert.equal($('confirmCard').textContent.includes('诊断启动 memory'), false, '运行中再点不弹第二个确认');
+      assert.equal(diagnoseBodies().length, before + 1, '运行中不能启动第二次');
+      const body = diagnoseBodies().at(-1);
+      assert.deepEqual(body, {
+        action: 'diagnose', scope: 'user', name: 'memory',
+        expectedRevisions: { user: 'rev-user', project: 'rev-project' }, __expectedCwd: 'C:\\workspace',
+      }, '请求只带范围、名字和两份配置版本，命令由后端从 mcp.json 读取');
+      release(); diagnoseGate = null; await tick();
+      assert.match(diagnosis().textContent, /进程退出，退出码 3/);
+      assert.match(diagnosis().textContent, /启动后 0\.4 秒退出/);
+      assert.equal(diagnosis().querySelector('code.mcp-detail-output-text').textContent,
+        'Error: Cannot find module ~\\demo\\missing.js\nAPI_KEY=[已隐藏]');
+      assert.match(diagnosis().querySelector('code').getAttribute('aria-label'), /memory 诊断启动的 stderr/);
+      assert.equal(diagnoseButton().getAttribute('aria-busy'), 'false');
+      assert.doesNotMatch(modal().textContent, /SECRET-TEST/);
+
+      for (const [response, pattern] of [
+        [{ ok: true, outcome: 'running', stopped: true, exitCode: null, elapsedMs: 10010, waitMs: 10000, stderr: null, stdout: null }, /10 秒内没有退出.*诊断进程已结束/],
+        [{ ok: true, outcome: 'running', stopped: false, elapsedMs: 15010, waitMs: 10000 }, /未能确认诊断进程已结束/],
+        [{ ok: true, outcome: 'exited', exitCode: 0, elapsedMs: 120, waitMs: 10000 }, /退出码 0.*没有等待 Pi 的 MCP 握手/],
+        [{ ok: true, outcome: 'exited', exitCode: null, signal: 'SIGTERM', elapsedMs: 50, waitMs: 10000 }, /信号 SIGTERM/],
+        [{ ok: true, outcome: 'not-started', startError: 'not-found', stderr: null }, /找不到命令/],
+        [{ ok: true, outcome: 'not-started', startError: 'cwd-missing' }, /工作目录不存在/],
+        [{ ok: true, outcome: 'not-started', startError: 'env-missing', missingEnv: ['MEMORY_TOKEN', '<img src=x>'] }, /缺少环境变量.*MEMORY_TOKEN 没有设置/],
+        [{ ok: false, code: 'command-value', key: 'API_TOKEN', error: 'SECRET-TEST' }, /环境变量 API_TOKEN 使用 !命令 取值/],
+        [{ ok: false, code: 'command-value', key: '<b>SECRET-TEST</b>' }, /有环境变量使用 !命令 取值/],
+        [{ ok: false, code: 'stale-config', error: 'SECRET-TEST' }, /配置在打开详情后发生了变化/],
+        [{ ok: false, code: 'busy' }, /另一项诊断启动还在进行/],
+        [{ ok: false, code: 'SECRET-TEST', error: 'SECRET-TEST' }, /诊断启动未完成，请重试/],
+        [{ ok: false, network: true, error: 'SECRET-TEST' }, /诊断未完成.*本地请求/],
+        [{ ok: true, outcome: 'SECRET-TEST' }, /诊断结果无法识别/],
+      ]) {
+        const text = await run(response);
+        assert.match(text, pattern, JSON.stringify(response));
+        assert.doesNotMatch(modal().textContent, /SECRET-TEST|<img|<b>/);
+      }
+      assert.equal(diagnosis().querySelector('code'), null, '没有输出时不留空的输出框');
+
+      diagnoseGate = new Promise(resolve => { release = resolve; });
+      diagnoseResponse = { ok: true, outcome: 'exited', exitCode: 3, elapsedMs: 100, waitMs: 10000, stderr: { text: 'late diagnose output', truncated: false } };
+      diagnoseButton().click(); await tick();
+      confirmYes('运行诊断'); await tick();
+      clickText(modal().querySelector('.mcp-modal-foot-actions'), 'button', '关闭'); await tick();
+      release(); diagnoseGate = null; await tick();
+      assert.doesNotMatch(d.body.textContent, /late diagnose output/, '关闭详情后迟到的结果丢弃');
+      d.querySelector('[data-focus-key="detail:user:memory"]').click(); await tick();
+      assert.equal(diagnosis().hidden, true, '重开的详情不带旧结果');
+      assert.notEqual(diagnoseButton().getAttribute('aria-busy'), 'true');
+    } finally {
+      diagnoseGate = null; release?.(); diagnoseResponse = null; await tick();
+      if ($('confirmCard').textContent.includes('诊断启动')) confirmYes('取消');
+      const foot = d.querySelector('.mcp-detail-modal .mcp-modal-foot-actions');
+      if (foot) clickText(foot, 'button', '关闭');
+      $('navMcp').click(); await tick();
+    }
+  });
+
+  await check('诊断启动只给 stdio：HTTP 没有入口，项目条目仅在项目已信任时提供，确认框列出工作目录', async () => {
+    const trust = summary.trust;
+    const modal = () => d.querySelector('.mcp-detail-modal');
+    const closeDetail = async () => { clickText(modal().querySelector('.mcp-modal-foot-actions'), 'button', '关闭'); await tick(); };
+    try {
+      d.querySelector('[data-focus-key="detail:user:remote"]').click(); await tick();
+      assert.equal(modal().querySelector('[data-focus-key^="diagnose:"]'), null, 'HTTP 服务没有诊断启动');
+      assert.equal(modal().querySelector('.mcp-detail-diagnosis'), null);
+      await closeDetail();
+
+      summary.trust = { trusted: false, requiresTrust: true };
+      $('navMcp').click(); await tick();
+      d.querySelector('[data-focus-key="detail:project:proj"]').click(); await tick();
+      assert.match(modal().textContent, /tools\/server\.js/, '详情正常打开');
+      assert.equal(modal().querySelector('[data-focus-key="diagnose:project:proj"]'), null, '未信任项目不提供诊断启动');
+      await closeDetail();
+
+      summary.trust = { trusted: true, requiresTrust: true };
+      $('navMcp').click(); await tick();
+      d.querySelector('[data-focus-key="detail:project:proj"]').click(); await tick();
+      const diag = modal().querySelector('[data-focus-key="diagnose:project:proj"]');
+      assert.ok(diag, '已信任项目提供诊断启动');
+      diag.click(); await tick();
+      assert.match($('confirmCard').textContent, /node tools\/server\.js/);
+      assert.match($('confirmCard').textContent, /工作目录：tools/);
+      confirmYes('取消'); await tick();
+      await closeDetail();
+    } finally {
+      summary.trust = trust;
+      if ($('confirmCard').textContent.includes('诊断启动')) confirmYes('取消');
       const foot = d.querySelector('.mcp-detail-modal .mcp-modal-foot-actions');
       if (foot) clickText(foot, 'button', '关闭');
       $('navMcp').click(); await tick();
