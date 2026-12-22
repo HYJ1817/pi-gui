@@ -1,6 +1,20 @@
 'use strict';
 // Only --check-driver belongs to the offline suite. Each integration run owns
 // its profile, backend and Pi workspace. --layout reuses a completed fixture.
+function canReleaseFixture(active) {
+  if (!active || active.spawnFailed) return true;
+  const { child, familyGone } = active;
+  return familyGone === true && (child.exitCode != null || child.signalCode != null);
+}
+
+function phaseCounts(phase) {
+  // A crash may leave a checkpoint predating the observer's finally block.
+  const checks = phase.checks || [];
+  const passed = checks.filter(item => item.pass === true).length;
+  const failed = Math.max(checks.length - passed, phase.failed || 0, phase.completed && passed ? 0 : 1);
+  return { passed, failed };
+}
+
 async function run(piBin, options = {}) {
   const s = require('./fixtures/html-widget-full-client-support.cjs');
   const layout = options.layoutWorld !== undefined;
@@ -150,11 +164,12 @@ async function run(piBin, options = {}) {
         }
       );
       let exit;
-      active = { child, original: null };
+      active = { child, original: null, familyGone: false };
       child.once('exit', (code, signal) => {
         exit = { code, signal };
       });
       child.once('error', () => {
+        active.spawnFailed = child.pid == null;
         exit = { code: null, signal: 'spawn-error' };
       });
       const counters = { stdoutBytes: 0, stderrBytes: 0 };
@@ -203,13 +218,17 @@ async function run(piBin, options = {}) {
           residual: residual.length,
         },
       };
+      active.familyGone = result.processCleanup.confirmed;
       result.completed = Boolean(
         result.completed &&
+          !report.forcedCleanup &&
           exit?.code === 0 &&
           exit?.signal === null &&
           result.quitObserved &&
           result.processCleanup.confirmed
       );
+      Object.assign(result, phaseCounts(result));
+      if (result.failed) result.completed = false;
       report.phases.push(result);
       save();
       if (!result.completed) throw Error('full_client_phase_failed');
@@ -239,7 +258,11 @@ async function run(piBin, options = {}) {
       report.modelRequests = selected.requests;
       await selected.close();
     }
-    for (const file of ownsConfiguration ? credentialFiles : []) {
+    // Never permit a later --layout to reuse a profile if we could not verify
+    // exit of this instance and its observed family, even on setup failure.
+    const release = canReleaseFixture(active);
+    report.fixtureLockRetained = !release;
+    for (const file of ownsConfiguration && release ? credentialFiles : []) {
       if (!h.inside(world, file)) throw Error('credential_cleanup_scope');
       try {
         fs.unlinkSync(file);
@@ -256,7 +279,7 @@ async function run(piBin, options = {}) {
       credentialFilesRemoved: ownsConfiguration && credentialFiles.every(file => !fs.existsSync(file)),
     };
     for (const key of selected?.keys || []) delete selected.env[key];
-    fs.unlinkSync(lock);
+    if (release) fs.unlinkSync(lock);
     report.sourceEnd = { head: h.git(h.ROOT, 'rev-parse', 'HEAD'), hashes: s.hashes() };
     report.driverHashesEnd = Object.fromEntries(
       Object.keys(report.driverHashes || {}).map(name => [name, h.digest(path.join(h.ROOT, name))])
@@ -276,6 +299,7 @@ async function run(piBin, options = {}) {
       !report.failed &&
       report.sourceStable &&
       report.driverStable &&
+      !report.fixtureLockRetained &&
       report.privacy.credentialFilesRemoved &&
       !report.credentialCleanupFailed;
     for (const phase of report.phases)
@@ -315,6 +339,15 @@ if (require.main === module) {
       ),
     ];
     for (const file of files) new vm.Script(fs.readFileSync(file, 'utf8'), { filename: path.basename(file) });
+    const assert = require('node:assert/strict');
+    const checkpoint = { checks: [{ pass: true }, { pass: true }], completed: false, passed: 0 };
+    assert.deepEqual(phaseCounts(checkpoint), { passed: 2, failed: 1 });
+    assert.deepEqual(phaseCounts({ ...checkpoint, completed: true }), { passed: 2, failed: 0 });
+    const child = { exitCode: null, signalCode: null };
+    assert.equal(canReleaseFixture({ child, familyGone: false }), false);
+    child.exitCode = 0;
+    assert.equal(canReleaseFixture({ child, familyGone: false }), false);
+    assert.equal(canReleaseFixture({ child, familyGone: true }), true);
     const n = require('./fixtures/html-widget-full-client-electron.cjs').validate();
     console.log(
       'Full-client renderer syntax: ' +

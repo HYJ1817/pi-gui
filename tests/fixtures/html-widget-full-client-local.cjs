@@ -5,8 +5,40 @@ const fs = require('node:fs'),
   path = require('node:path'),
   http = require('node:http');
 const h = require('./visual-replies-support.cjs');
-const html =
-  '<main><p id="submission-status">LOCAL_WIDGET_INITIAL</p><label><input id="done" type="checkbox">Saved checklist</label><label>Note <input id="note"></label><button id="send">Send</button><output id="receipt"></output><svg id="chart" width="100" height="30"><rect width="70" height="20" fill="var(--chart-1)"></rect></svg><output id="chart-value">3</output></main><script>(async()=>{await pi.ready;const done=document.querySelector("#done"),note=document.querySelector("#note"),receipt=document.querySelector("#receipt");const draw=s=>{done.checked=!!s.done;note.value=s.note||""};draw(pi.state.get());pi.state.subscribe(draw);done.onchange=async()=>{await pi.state.update({done:done.checked})};document.querySelector("#send").onclick=async()=>{const marker=note.value;try{await pi.state.update({note:marker});receipt.textContent=(await pi.send({marker},{summary:"Local requirement "+marker})).status}catch{receipt.textContent="SEND_REJECTED"}};document.documentElement.dataset.fullClientReady="true"})();</script>';
+const html = `<main>
+  <p id="submission-status">LOCAL_WIDGET_INITIAL</p>
+  <label><input id="done" type="checkbox">Saved checklist</label>
+  <label>Note <input id="note"></label>
+  <button id="save">Save</button><button id="send">Send</button><output id="receipt"></output>
+  <svg id="chart" width="100" height="30"><rect width="70" height="20" fill="var(--chart-1)"></rect></svg>
+  <output id="chart-value">3</output>
+</main>
+<script>
+(async () => {
+  await pi.ready;
+  const done = document.querySelector('#done'), note = document.querySelector('#note');
+  const receipt = document.querySelector('#receipt');
+  const draw = state => { done.checked = !!state.done; note.value = state.note || ''; };
+  draw(pi.state.get());
+  pi.state.subscribe(draw);
+  done.onchange = () => pi.state.update({ done: done.checked });
+  document.querySelector('#save').onclick = async () => {
+    try {
+      await pi.state.update({ note: note.value });
+      receipt.textContent = 'NOTE_SAVED';
+    } catch { receipt.textContent = 'SAVE_REJECTED'; }
+  };
+  let attempts = 0;
+  document.querySelector('#send').onclick = async () => {
+    const marker = note.value;
+    const request = pi.send({ marker }, { summary: 'Local requirement ' + marker });
+    receipt.dataset.attempts = String(++attempts);
+    try { receipt.textContent = (await request).status; }
+    catch { receipt.textContent = 'SEND_REJECTED'; }
+  };
+  document.documentElement.dataset.fullClientReady = 'true';
+})();
+</script>`;
 async function prepare(world, piBin) {
   if (process.env.PI_GUI_WIDGET_FULL_CLIENT !== '1') throw Error('full_client_opt_in_required');
   if (!piBin || !path.isAbsolute(piBin) || !fs.statSync(piBin).isFile()) throw Error('absolute_pi_bin_required');

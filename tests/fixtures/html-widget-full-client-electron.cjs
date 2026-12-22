@@ -6,6 +6,7 @@ const f = {
     const { runtimeStore } = await import('/runtime-state.js');
     const root = document.querySelector('#runtimeView .runtime-conversation');
     const record = runtimeStore.get(root?.dataset.conversationId);
+    const assistant = root?.querySelectorAll('.rtc-output .rtc-assistant-text');
     return {
       conversationId: root?.dataset.conversationId,
       owner: record?.owner,
@@ -20,7 +21,34 @@ const f = {
           version: n.querySelector('.html-widget-bar button')?.textContent,
         })),
       text: root?.querySelector('.rtc-output')?.textContent?.slice(-4000),
+      assistant: assistant?.[assistant.length - 1]?.textContent.trim().slice(-256),
     };
+  },
+  historyPage() {
+    return [...document.querySelectorAll('#runtimeView .rtc-history-message')].map(row => ({
+      id: row.dataset.historyMessageId,
+      role: row.dataset.role,
+      marker: row.textContent.match(/LOCAL_(?:CREATE_WIDGET|HISTORY_(?:QUESTION|RESPONSE)_[0-9]+)/)?.[0],
+    }));
+  },
+  chartGeometry() {
+    const svg = document.querySelector('svg#chart');
+    if (!(svg instanceof SVGSVGElement)) return [];
+    return [...svg.querySelectorAll('rect,path,circle,line,polygon,polyline,ellipse')]
+      .filter(node => !node.closest('defs,clipPath,mask') && node.getClientRects().length)
+      .map(node => {
+        const { x, y, width, height } = node.getBBox();
+        return [
+          node.localName,
+          x,
+          y,
+          width,
+          height,
+          node.getAttribute('d'),
+          node.getAttribute('points'),
+          node.getAttribute('transform'),
+        ];
+      });
   },
   point(selector) {
     const node = document.querySelector(selector);
@@ -45,11 +73,12 @@ const f = {
       state: window.pi?.state?.get(),
       status: document.querySelector('#submission-status')?.textContent,
       receipt: document.querySelector('#receipt')?.textContent,
+      attempts: Number(document.querySelector('#receipt')?.dataset.attempts || 0),
       done: document.querySelector('#done')?.checked,
       parameter: document.querySelector('#parameter')?.value,
       chart: document.querySelector('#chart-value')?.textContent,
       repair: document.querySelector('#repair-status')?.textContent,
-      svg: !!document.querySelector('#chart'),
+      svg: document.querySelector('svg#chart') instanceof SVGSVGElement,
       legacy: document.querySelector('#legacy-result')?.textContent,
       width: innerWidth,
       height: innerHeight,
@@ -548,11 +577,14 @@ async function start() {
       const before = support.nativeSnapshot(world, owner.sessionId).userSubmissions;
       await frameClick('#note');
       await insert('LOCAL_RECONNECTED_OK');
+      await frameClick('#save');
+      await until(async () => (await frameState())?.receipt === 'SAVE_REJECTED', 'offline-save-rejected', 20000);
+      check('offline-state-write-failed-without-submission', (await frameState()).attempts === 0);
       await frameClick('#send');
       await until(async () => (await frameState())?.receipt === 'SEND_REJECTED', 'offline-submit-rejected', 20000);
       check(
         'offline-widget-submit-no-native-dispatch',
-        support.nativeSnapshot(world, owner.sessionId).userSubmissions === before
+        (await frameState()).attempts === 1 && support.nativeSnapshot(world, owner.sessionId).userSubmissions === before
       );
       await win.webContents.debugger.sendCommand('Network.emulateNetworkConditions', {
         offline: false,
@@ -564,6 +596,12 @@ async function start() {
       await until(async () => (await frameState())?.state.done === true, 'reconnect-retained-state');
       await frameClick('#note');
       await insert('LOCAL_RECONNECTED_OK');
+      await frameClick('#save');
+      await until(async () => (await frameState())?.state.note === 'LOCAL_RECONNECTED_OK', 'reconnect-save');
+      check(
+        'reconnect-does-not-automatically-submit',
+        support.nativeSnapshot(world, owner.sessionId).userSubmissions === before
+      );
       await frameClick('#send');
       await settle('local-reconnected-submit', (_s, w) => w?.status === 'LOCAL_RECONNECTED_OK' && w.version === 2);
       check(
@@ -618,27 +656,25 @@ async function start() {
         () => read(() => !!document.querySelector('#runtimeView [data-history-page="next"]')),
         'native-history-first-page'
       );
+      const first = await read(f.historyPage);
       check(
         'native-widget-history-page-rendered',
-        await read(() => document.querySelectorAll('#runtimeView .rtc-history-message').length === 20)
+        first.length === 20 && first.some(row => row.marker === 'LOCAL_CREATE_WIDGET')
       );
       await shot('history-first');
       await click('#runtimeView [data-history-page="next"]');
+      const next = await read(f.historyPage);
       check(
         'native-history-next-page',
-        await read(
-          () =>
-            document.querySelectorAll('#runtimeView .rtc-history-message').length === 20 &&
-            document.activeElement.dataset.historyPage === 'next'
-        )
+        next.length === 20 &&
+          next.every(row => row.marker?.startsWith('LOCAL_HISTORY_')) &&
+          next.every(
+            row => !first.some(previous => previous.marker === row.marker || (row.id && previous.id === row.id))
+          ) &&
+          (await read(() => document.activeElement.dataset.historyPage === 'next'))
       );
       await click('#runtimeView [data-history-page="prev"]');
-      check(
-        'native-history-previous-page',
-        await read(() =>
-          document.querySelector('#runtimeView .rtc-output')?.textContent.includes('LOCAL_CREATE_WIDGET')
-        )
-      );
+      check('native-history-previous-page', JSON.stringify(await read(f.historyPage)) === JSON.stringify(first));
       await click('#runtimeView [data-history-page="recent"]');
       await until(
         () =>
@@ -657,7 +693,7 @@ async function start() {
       await settle('long-history-widget-reopened', (_s, w) => w?.widgetId === saved.widgetId && w.state.done === true);
       check('long-history-widget-open-state-restored', (await frameState()).version === 2);
       await shot('long-history-widget');
-      const before = support.nativeSnapshot(world, (await read(f.state)).owner.sessionId).refs.length;
+      const before = support.nativeSnapshot(world, saved.sessionId).refs.at(-1);
       await click('#btnMore');
       await until(
         () => read(() => document.querySelector('.modal-list .modal-item:nth-child(6)')?.textContent === '压缩上下文'),
@@ -670,15 +706,31 @@ async function start() {
         30000
       );
       check('real-pi-compaction-native-entry', true);
+      const priorCount = support.nativeEntries(world, saved.sessionId).length;
       await submit('LOCAL_OPEN_WIDGET');
       await settle(
         'post-compaction-widget-restored',
-        (_s, w) => w?.widgetId === saved.widgetId && w.state.done === true
+        (_s, w) =>
+          w?.widgetId === saved.widgetId &&
+          w.state.done === true &&
+          support
+            .nativeEntries(world, saved.sessionId)
+            .slice(priorCount)
+            .some(
+              ({ message }) =>
+                message?.role === 'toolResult' &&
+                message.toolName === 'html_widget' &&
+                !message.isError &&
+                message.details?.ok === true &&
+                message.details.reopened === true &&
+                message.details.artifact?.id === before.id &&
+                message.details.artifact.widgetId === saved.widgetId &&
+                message.details.artifact.widgetVersion === 2
+            )
       );
       check(
         'compaction-preserves-widget-native-identity-state',
-        support.nativeSnapshot(world, (await read(f.state)).owner.sessionId).refs.length >= before &&
-          (await frameState()).version === 2
+        (await read(f.state)).owner.sessionId === saved.sessionId && (await frameState()).version === 2
       );
       await frameClick('#done');
       await until(async () => (await frameState())?.state.done === false, 'post-compaction-real-interaction');
@@ -762,13 +814,18 @@ async function start() {
       await shot('legacy-pointer');
       await frameClick('#done');
       await until(async () => (await frameState())?.state?.done === true, 'checklist-persisted');
-      const chartMarkup = () => frame().then(({ sub }) => evaluate(sub, 'document.querySelector("#chart").outerHTML'));
-      const chartBefore = await chartMarkup();
+      const chartGeometry = () => frame().then(({ sub }) => evaluate(sub, '(' + source(f.chartGeometry) + ')()'));
+      const chartBefore = await chartGeometry();
       await frameClick('#parameter');
       await insert('7');
       await key('Tab', 'Tab', 9);
       await until(async () => (await frameState())?.state?.parameter === 7, 'chart-persisted');
-      check('real-svg-redrawn-after-parameter-change', (await chartMarkup()) !== chartBefore);
+      const chartAfter = await chartGeometry();
+      check(
+        'real-svg-redrawn-after-parameter-change',
+        chartBefore.length > 0 && chartAfter.length > 0 && JSON.stringify(chartAfter) !== JSON.stringify(chartBefore),
+        { before: h.hashText(JSON.stringify(chartBefore)), after: h.hashText(JSON.stringify(chartAfter)) }
+      );
       check(
         'pointer-chart-and-checklist-real-state',
         (await frameState()).done === true && String((await frameState()).chart).includes('7')
@@ -893,8 +950,18 @@ async function start() {
       const secondId = (await read(f.state)).conversationId;
       check('session-b-no-leaked-widget', !(await frameState()));
       await submit('Answer only FULL_CLIENT_ORDINARY_CHAT_OK, without calling any tool.');
-      await settle('ordinary-chat-b', s => s.text?.includes('FULL_CLIENT_ORDINARY_CHAT_OK'));
-      check('ordinary-chat-stream-compatible', true);
+      await settle(
+        'ordinary-chat-b',
+        s => s.conversationId === secondId && s.assistant === 'FULL_CLIENT_ORDINARY_CHAT_OK'
+      );
+      const reply = support
+        .nativeEntries(world, (await read(f.state)).owner.sessionId)
+        .findLast(e => e.message?.role === 'assistant')?.message;
+      check(
+        'ordinary-chat-stream-compatible',
+        reply?.stopReason === 'stop' &&
+          reply.content.some(p => p.type === 'text' && p.text.trim() === 'FULL_CLIENT_ORDINARY_CHAT_OK')
+      );
       await shot('ordinary-chat');
       await submit(support.createPrompt);
       await settle('session-b-independent-widget', (_s, w) => w?.ready && w.version === 1);
