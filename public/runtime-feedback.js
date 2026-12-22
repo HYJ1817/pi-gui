@@ -11,6 +11,8 @@ export const historyTargetText = trimmed => trimmed
 // A first send can fail before a child or even a native session exists.
 // Keep the message beside this draft and point to Send, not a dead Restart action.
 const draftStartNotices = new Map([
+  ['maintenance', ['会话正在维护，消息未发送。草稿已保留，请稍后再试。',
+    'The session is under maintenance. Your message was not sent. Your draft was kept. Try again shortly.']],
   ['tool_guard_unavailable', ['工作区写入保护暂不可用。消息未发送，草稿已保留，请稍后再次发送。',
     'Workspace write protection is unavailable. Your draft was kept. Try sending again shortly.']],
   ['runtime_start_failed', ['会话启动失败，消息未发送。草稿已保留，请稍后再次发送。',

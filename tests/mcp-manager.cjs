@@ -236,6 +236,18 @@ function res() {
     assert.equal(weird.loaded, null);
     assert.equal(weird.code, 'state-starting-up');
   });
+  await checkAsync('B·测试只返回匹配范围的 stdio 固定线索，不透传未知类别或原文', async () => {
+    const row = { name: 'down', scope: 'global', transportType: 'stdio', state: 'failed', stderr: 'PRIVATE_STDERR' };
+    const manager = createMcpManager({ mcpNative: { refresh: async () => ({ ok: true, exitCode: 1,
+      servers: [{ ...row, scope: 'project', stdioHint: 'permission' }, row] }) } });
+    for (const hint of ['module-missing', 'PRIVATE_STDERR']) {
+      row.stdioHint = hint;
+      const r = await manager._internals.testConnection({ name: 'down', scope: 'user' });
+      assert.equal(r.server.stdioHint, hint === 'module-missing' ? hint : undefined);
+      assert.equal(r.listExitCode, 1);
+      assert.doesNotMatch(JSON.stringify(r), /PRIVATE_STDERR/);
+    }
+  });
   await checkAsync('B·列表命令失败只带可信整数退出码，不暴露 stderr 或伪造单服务失败', async () => {
     for (const exitCode of [2, 'PRIVATE', 3.5]) {
       const mgr = createMcpManager({ runtime: { getCurrentCwd: () => CWD }, configStore, market, importer,

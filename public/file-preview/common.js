@@ -2,6 +2,7 @@
  * enter textContent; trusted icons come from the repository's icon owner. */
 import { createIcon } from '../ui/icons.js';
 import { openActionMenu } from '../ui/action-menu.js';
+import { uiText } from '../ui-language.js';
 
 // These fixed action names share the app's existing outline icons. Unknown
 // labels remain text buttons; document text can never pick arbitrary markup.
@@ -115,11 +116,13 @@ function checked(text) {
   return text.replace(/^﻿/, '');
 }
 
+export const previewChanged = code => ['file_changed', 'stale_workspace', 'workspace_changed', 'external_file_changed'].includes(code);
+
 // Only positive invalidation evidence retires an already visible preview.
 // An aborted request or a transient network failure is not a deleted file.
 export function unavailableFileMessage(code) {
   if (code === 'file_missing' || code === 'not_a_file') return '文件不存在，可能已被移动或删除。';
-  if (['file_changed', 'stale_workspace', 'workspace_changed', 'external_file_changed'].includes(code)) return '文件或工作区已变化，请重新打开。';
+  if (previewChanged(code)) return uiText('文件或工作区已变化，请重新打开。', 'The file or workspace changed. Reopen the file.');
   if (code === 'unsafe_path' || code === 'sensitive_path') return '文件路径已不可用。';
   if (['grant_invalid', 'grant_required', 'grant_scope', 'grant_changed', 'unauthorized', 'access_denied'].includes(code)) return '文件访问权限已失效。';
   return '';

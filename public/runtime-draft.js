@@ -516,13 +516,14 @@ function runWriter(record, requestId) {
   return isValidIdentity(writer) ? writer : null;
 }
 
-export function markPendingRun(record, text = '', requestId = null) {
+export function markPendingRun(record, text = '', requestId = null, { steer = false } = {}) {
   const key = runScope(record), writer = runWriter(record, requestId);
   if (!key || !writer) return false;
   const rows = runRows(key);
   if (!rows) return false;
   let row = rows.find(entry => entry.writer === writer);
   if (!row) rows.push(row = { backend: record.owner.backendInstance, writer, texts: [], interrupted: false });
+  if (steer) row.hasSteer = true;
   if (text.trim()) row.texts.push(text);
   return writeRuns(key, rows);
 }
@@ -575,10 +576,11 @@ export function watchSubmittedPrompt(record, text, lease, onFailure) {
   };
 }
 
-export function settlePendingRun(record, requestId = null) {
+export function settlePendingRun(record, requestId = null, { promptOnly = false } = {}) {
   const key = runScope(record), writer = runWriter(record, requestId);
   if (!key || !writer) return false;
   const rows = runRows(key);
+  if (promptOnly && rows?.some(row => row.writer === writer && (row.hasSteer || row.texts.length > 1))) return false;
   const settled = Boolean(rows && (!rows.some(row => row.writer === writer)
     || writeRuns(key, rows.filter(row => row.writer !== writer))));
   if (settled) interruptedWriters.delete(interruptionKey(key, writer));

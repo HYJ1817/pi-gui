@@ -612,6 +612,34 @@ function mkNative(over = {}) {
       assert.deepEqual(calls[1].args.slice(-args.length), args);
     });
   }
+  await checkAsync('stdio 启动退出：刷新与缓存只保留本行 stderr 类别，不能采信文本里的退出码', async () => {
+    // Pi 1.10.0：fixture 退出 3，list 退出 1，服务行没有退出码字段。
+    const failed = { scope: 'global', transport: 'node PRIVATE_PATH', state: 'failed',
+      error: 'MCP connection closed\nError: Cannot find module PRIVATE_PATH\nPRIVATE_TOKEN exit code 97' };
+    const servers = [
+      { ...failed, name: 'missing' },
+      { ...failed, name: 'other', error: 'MCP connection closed\nPRIVATE_TOKEN exit 97' },
+      { ...failed, name: 'denied', error: 'MCP connection closed\nEACCES PRIVATE_PATH' },
+      { ...failed, name: 'file', error: 'MCP connection closed\nENOENT PRIVATE_PATH' },
+      { ...failed, name: 'port', error: 'MCP connection closed\nEADDRINUSE PRIVATE_PATH' },
+      { ...failed, name: 'silent', error: 'MCP connection closed' },
+      { ...failed, name: 'http', transport: 'https://example.invalid' },
+      { ...failed, name: 'up', state: 'connected' },
+      { ...failed, name: 'unknown', error: 'PRIVATE_TOKEN\nEACCES', stdioHint: 'PRIVATE_TOKEN' },
+    ];
+    const { mod, calls } = withCreate({ cwd: PROJ, resolvePackageDir: () => mkPkg('stdio-fail'),
+      runCli: async () => ({ ok: false, exitCode: 1, stdout: JSON.stringify({ servers }), stderr: 'EACCES PRIVATE_CLI' }) });
+    const r = await mod.refresh();
+    const cached = (await callServers(mod)).runtime;
+    assert.equal(calls.length, 1);
+    for (const report of [r, cached]) {
+      assert.equal(report.exitCode, 1);
+      assert.deepEqual(report.servers.map(s => s.stdioHint),
+        ['module-missing', 'stderr', 'permission', 'file-missing', 'address-in-use', 'closed', undefined, undefined, undefined]);
+      assert.ok(report.servers.every(s => !Object.hasOwn(s, 'exitCode')));
+      assert.doesNotMatch(JSON.stringify(report), /PRIVATE_|exit code 97|Cannot find module/);
+    }
+  });
   await checkAsync('C12. mcp-auth.json 从不读取（含 token 的文件一个字节都不进报告）', async () => {
     const authFile = path.join(AGENT, 'mcp-auth.json');
     writeJson(authFile, { tokens: { docs: { access_token: 'AUTH-FILE-SECRET-1', refresh_token: 'AUTH-FILE-SECRET-2' } } });

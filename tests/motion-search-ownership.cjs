@@ -62,6 +62,49 @@ function world() {
   return { w, dom, results, input, pending, animations, picks, settle, flush, type, respond, ready, row, keyActivate };
 }
 
+for (const query of ['不存在的词', '[.*+?(']) {
+  test(`partial history reports a scoped empty result for literal ${query}`, async t => {
+    const x = world(); t.after(() => x.dom.window.close());
+    x.type(query); await x.flush();
+    const request = x.pending.at(-1);
+    assert.equal(new URL(request.url, 'http://fixture').searchParams.get('q'), query);
+    request.resolve({ status: 200, json: async () => ({
+      ok: true, results: [], nativeHistoryIssue: 'secure_files_unsupported',
+    }) });
+    await x.settle();
+    assert.match(x.results.textContent, /可搜索的会话中未找到匹配/);
+    assert.match(x.results.textContent, /当前平台.*原生历史/);
+    assert.doesNotMatch(x.results.textContent, /没有找到相关会话/);
+    x.type(query + 'a');
+    assert.match(x.results.textContent, /正在搜索/);
+    assert.doesNotMatch(x.results.textContent, /未找到|原生历史/);
+    await x.flush(); await x.respond([], undefined, false);
+    assert.match(x.results.textContent, /搜索失败/);
+    assert.doesNotMatch(x.results.textContent, /未找到|原生历史/);
+    await x.ready([]);
+    assert.equal(x.results.textContent, '没有找到相关会话');
+  });
+}
+
+test('partial scans keep hits and distinguish incomplete or invalid responses from confirmed zero', async t => {
+  const x = world(); t.after(() => x.dom.window.close());
+  async function search(query, body) {
+    x.type(query); await x.flush();
+    x.pending.at(-1).resolve({ status: 200, json: async () => ({ ok: true, ...body }) });
+    await x.settle();
+  }
+  await search('中文', { results: [item('a')], nativeHistoryIssue: 'secure_files_unsupported' });
+  assert.ok(x.row('a'));
+  assert.match(x.results.textContent, /原生历史/);
+  assert.doesNotMatch(x.results.textContent, /未找到/);
+  await search('前缀', { results: [], scanned: { skipped: 1, truncated: true } });
+  assert.match(x.results.textContent, /可搜索的会话中未找到匹配/);
+  assert.match(x.results.textContent, /部分.*未.*搜索/);
+  await search('无响应数据', {});
+  assert.match(x.results.textContent, /搜索失败/);
+  assert.doesNotMatch(x.results.textContent, /未找到|没有找到/);
+});
+
 test('a locator targets history without declaring the conversation read-only or stopped', async t => {
   const x = world(); t.after(() => x.dom.window.close());
   const locator = { projectId: 'p', workspaceId: 'w', workspaceEpoch: 'one', conversationId: 'a', nativeSessionId: 'native-a' };

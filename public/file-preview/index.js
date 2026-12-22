@@ -2,7 +2,7 @@
 import * as Api from '../api.js';
 import { createAccess, previewTypeFor } from './access.js';
 import { relativeRequest } from './relative.js';
-import { node, button, loadStyle, shortError, unavailableFileMessage, formatBytes } from './common.js';
+import { node, button, loadStyle, shortError, unavailableFileMessage, previewChanged, formatBytes } from './common.js';
 import { openActionMenu, closeActionMenu } from '../ui/action-menu.js';
 import { copyRelativePath, copyAbsolutePath, openInSystemProgram, openInExternalEditor, revealInFileManager } from '../file-actions.js';
 import { registerUiAttribute, registerUiText, uiText } from '../ui-language.js';
@@ -48,8 +48,9 @@ export function mountFilePreview(host, source, options = {}) {
     for (const dispose of run.owned) quietly(dispose);
     run.owned.clear(); for (const url of run.urls) URL.revokeObjectURL(url); run.urls.clear();
   }
-  function invalidateFile(message) {
+  function invalidateFile(message, afterClose) {
     if (!editor?.invalidate?.(message)) return false;
+    editor.afterClose = afterClose;
     release({ keepEditor: true });
     host.replaceChildren(); toolbar.replaceChildren();
     return true;
@@ -89,7 +90,11 @@ export function mountFilePreview(host, source, options = {}) {
         return module.openFileEditor({
           request,
           error: reportEditorError,
-          onFileChange: fn => { if (editorCurrent()) owner.invalidate = fn; },
+          onFileChange: fn => {
+            if (!editorCurrent()) return;
+            owner.invalidate = fn;
+            if (!fn) owner.afterClose?.();
+          },
           onSaved: file => { if (editorCurrent()) options.onSaved?.(file); },
           resources: {
             isCurrent: editorCurrent,
@@ -112,6 +117,10 @@ export function mountFilePreview(host, source, options = {}) {
   }
   function fallback(message, code) {
     if (disposed) return;
+    if (previewChanged(code) && options.onChanged) {
+      options.onChanged(code);
+      return;
+    }
     const allowActions = metadata && code !== 'image_unsafe';
     release(); toolbar.replaceChildren();
     if (allowActions) appendFileMenu();
@@ -163,7 +172,7 @@ export function mountFilePreview(host, source, options = {}) {
       // that error before format plugins turn it into a generic decode error.
       const readFailed = error => {
         const message = unavailableFileMessage(error?.code);
-        if (current() && message) { metadata = null; fallback(message); }
+        if (current() && message) { metadata = null; fallback(message, error.code); }
         throw error;
       };
       const ctx = {
@@ -200,7 +209,7 @@ export function mountFilePreview(host, source, options = {}) {
     } catch (error) {
       if (current()) {
         if (error?.metadata) { metadata = error.metadata; options.onMetadata?.(metadata); }
-        fallback(shortError(error?.code));
+        fallback(shortError(error?.code), error?.code);
       }
     }
   }

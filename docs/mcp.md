@@ -24,7 +24,18 @@ unknown，不猜。
 
 `pi mcp list` 的裸人类输出与 `/mcp` TUI 文本**绝不解析** —— 文案不是 API。
 
-显式测试失败可附 `listExitCode`（安全整数），只代表本次 `pi mcp list` 进程，不代表任一服务进程。界面不给出原始 stderr、命令参数或环境变量。命令来源切换为自定义时聚焦可执行文件输入框；切回预设保留尚未提交的自定义值，保存仅写当前选项。
+刷新报告的 `exitCode` 和显式测试的 `listExitCode`（安全整数）只代表本次 `pi mcp list` 进程。
+用 Pi 1.10.0 和临时 stdio 服务实测，服务退出 3 时列表命令退出 1，服务行只有
+`failed` 和附带 stderr 尾部的 `error`，没有服务退出码。刷新、测试和详情将服务退出码标为未知，
+不从文本猜数字，也不另起服务探测。
+
+仅在失败的 stdio 行识别已核对的 `MCP connection closed` 格式。后端把紧随换行的
+最多 2000 个字符归为模块缺失、权限不足、文件缺失、地址占用或有未分类输出。
+这些只是排查线索。没有尾部时仅提示连接关闭，格式不符时保留通用指引。
+列表进程的 stderr 不归给单台服务。原始错误、路径、参数和环境值不进入状态响应或诊断日志。
+
+命令来源切换为自定义时聚焦可执行文件输入框；切回预设保留尚未提交的自定义值，保存仅写当前选项。
+
 RPC 命令面在 0.99.1 与 0.99.2 上**逐字节相同**（`dist/modes/rpc/rpc-types.d.ts`
 两版 diff 为空），仍然没有任何 MCP 管理/状态接口，所以也没有 RPC 路可走。
 
@@ -98,6 +109,7 @@ session/runtime 里，出现在 `/mcp` 管理器中，**不出现在 shell 输�
 | `toolExposure` | 键也是 raw tool name（单行化 + 限长），值必须是 exposure 枚举 |
 | `resources` / `resourceTemplates` | 只接受非负整数，否则 `null` |
 | `error` / `errors` / `note` | 固定提示，保留错误存在性与有界数量；保留 `exitCode` 和各服务状态 |
+| `stdioHint`（后端派生） | 仅 `closed` / `stderr` / `module-missing` / `permission` / `file-missing` / `address-in-use`，不透传上游同名字段 |
 | `source` / `command` / `url` / `headers` / `env` / 其它未知键 | **一律不取** |
 
 界面上不认识的 `state` 显示为「无法识别」，而不是打印上游原文。

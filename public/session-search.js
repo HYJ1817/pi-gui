@@ -439,17 +439,19 @@ function run(delayMs) {
         if (myId !== requestId) return; // abc / abcd：旧的那次回来晚了
         if (target !== project || !ownsWorkspace(gen)) return; // 已经切走了项目或工作区
         if (flight.controller.signal.aborted || res?.aborted) return;
-        if (res && res.ok === true) {
+        if (res?.ok === true && Array.isArray(res.results) && res.hasProject !== false) {
           status = 'ready';
-          results = Array.isArray(res.results) ? res.results : [];
+          results = res.results;
           resultsQuery = q;
           resultsOwner = { query: q, scope: requestedScope, project: target, generation: gen, requestId: myId,
-            nativeUnavailable: res.nativeHistoryIssue === 'secure_files_unsupported' };
+            nativeUnavailable: res.nativeHistoryIssue === 'secure_files_unsupported',
+            incomplete: res.scanned?.skipped > 0 || res.scanned?.truncated === true || res.flagsUnavailable === true };
           invalidatedIds.clear();
           errorText = '';
         } else {
           status = 'error';
-          errorText = (res && res.error) || '搜索失败';
+          errorText = res?.hasProject === false ? uiText('请先打开项目', 'Open a project first')
+            : res?.error || uiText('暂时无法读取会话，请重试', 'Cannot read sessions. Try again.');
           results = [];
           resultsOwner = null;
           invalidatedIds.clear();
@@ -611,22 +613,27 @@ function paintSearchResults(container, onPick) {
     // Retain the last completed result nodes during the existing debounce and
     // request. Overlapping queries move the survivors instead of replaying an
     // exit/entrance for the entire list on each character.
-    render([statusLine('正在搜索…', 'pj-sr-loading'), ...container.querySelectorAll(':scope > .pj-sr')]);
+    render([statusLine(uiText('正在搜索…', 'Searching…'), 'pj-sr-loading'), ...container.querySelectorAll(':scope > .pj-sr')]);
     return;
   }
   if (status === 'error') {
-    render([statusLine('搜索失败：' + (errorText || '未知原因'), 'pj-sr-error')]);
+    render([statusLine(uiText('搜索失败：', 'Search failed: ') + errorText, 'pj-sr-error')]);
     return;
   }
+  const notices = [];
+  if (resultsOwner?.nativeUnavailable) notices.push(statusLine(nativeHistoryWarning()));
+  if (resultsOwner?.incomplete) notices.push(statusLine(uiText('部分会话未能完整搜索。', 'Some sessions could not be fully searched.')));
   if (!results.length) {
-    render([statusLine(resultsOwner?.nativeUnavailable ? nativeHistoryWarning() : '没有找到相关会话')]);
+    const empty = notices.length
+      ? uiText('在可搜索的会话中未找到匹配', 'No matches in searchable sessions')
+      : uiText('没有找到相关会话', 'No matching sessions');
+    render([statusLine(empty), ...notices]);
     return;
   }
 
   const existing = new Map([...container.querySelectorAll(':scope > .pj-sr')].map(box => [box.dataset.rowKey, box]));
   const n = results.reduce((a, r) => a + ((r.matches || []).length || 0), 0);
-  const rows = [node('div', 'pj-sess-hint', `找到 ${results.length} 个会话、${n} 处命中`)];
-  if (resultsOwner?.nativeUnavailable) rows.push(statusLine(nativeHistoryWarning()));
+  const rows = [statusLine(`找到 ${results.length} 个会话、${n} 处命中`), ...notices];
   for (const r of results) {
     const key = r.locator?.conversationId || r.id;
     rows.push(updateResult(existing.get(key) || node('div', 'pj-sr'), r, onPick));

@@ -19,7 +19,8 @@ const { JSDOM } = require('jsdom');
   const ownedViews = new Set();
   const { stopThinkingDotsCycle } = await import('../public/thinking-dots.js');
   try {
-  const { runtimeStore, observeRuntimeFrame, seedRuntimeSnapshot, onRuntimeChange, refreshRuntimeViews, setRuntimeTransport } = await import('../public/runtime-state.js');
+  const { runtimeStore, observeRuntimeFrame, seedRuntimeSnapshot, onRuntimeChange, refreshRuntimeViews,
+    setRuntimeTransport, runtimeSubmissionPending } = await import('../public/runtime-state.js');
   const { createRuntimeStore } = await import('../public/runtime-store.js');
   const { createRuntimeRecovery } = await import('../public/runtime-recovery.js');
   const { createRuntimeConversation: createView } = await import('../public/runtime-conversation.js');
@@ -1407,8 +1408,8 @@ const { JSDOM } = require('jsdom');
             assert.doesNotMatch(host.querySelector('.rtc-queue-items').textContent, /follow-up/);
             emit({ type: 'agent_settled' });
             assert.doesNotMatch(host.querySelector('.rtc-state').textContent, /追加指令已排队/);
-            assert.deepEqual(interruptedRuns(runtimeStore.get(target), 'restarted')?.texts, [text, 'follow-up'],
-              'steering can revoke attribution; keep the original inputs for review');
+            assert.equal(interruptedRuns(runtimeStore.get(target), 'restarted'), null,
+              'paired stop and queue clearance retire this run even when steering revokes terminal attribution');
             emit({ type: 'agent_settled', generationRequestId: id }); // No UI failure detail required.
           }
         }
@@ -1429,6 +1430,79 @@ const { JSDOM } = require('jsdom');
         'early-done': null, done: null, failed: ['next-failed'] });
       ok('D4-1 同 owner 旧终态不消费新提交或核对副本，只有本轮终态清理，换代不自动重发',
         Object.values(outcomes).filter(Boolean).length === 4);
+    } finally { global.fetch = previous; }
+  }
+
+  {
+    const { markPendingRun, recoveredInputTexts, interruptPendingRun } = await import('../public/runtime-draft.js');
+    const previous = global.fetch;
+    try {
+      for (const mode of ['button', 'escape', 'queued', 'reset', 'gap', 'other', 'unknown-queue', 'in-flight', 'worktree',
+        'direct-cleared', 'direct-unknown', 'steer-only', 'late-start', 'other-start', 'worktree-unknown',
+        'worktree-anonymous-unknown', 'worktree-anonymous-cleared']) {
+        const target = 'stop-recovery-' + mode, who = owner(target);
+        const item = { owner: who, kind: mode.startsWith('worktree') ? 'worktree' : 'project', conversationId: target, workspace: workspace(target),
+          nativeSessionId: who.sessionId, lifecycle: 'ready', activity: 'running', revision: 1 };
+        runtimeStore.seed({ backendInstance: who.backendInstance, items: [item] });
+        const record = runtimeStore.get(target), commands = [];
+        const steer = Promise.withResolvers();
+        global.fetch = async (_, options) => {
+          const command = options?.body && JSON.parse(options.body).command;
+          if (command) commands.push(command);
+          if ((mode === 'in-flight' || mode.startsWith('direct-')) && command?.type === 'steer') await steer.promise;
+          return { json: async () => ({ ok: true }) };
+        };
+        const current = createRuntimeConversation({ host });
+        current.show(target);
+        let seq = 0;
+        const emit = event => assert.ok(observeRuntimeFrame({
+          type: 'runtime_event', owner: who, eventSequence: ++seq, event,
+        }));
+        emit({ type: 'agent_start', generationRequestId: 'run' });
+        emit({ type: 'message_start', message: { role: 'user', content: 'original' }, generationRequestId: 'run' });
+        assert.ok(markPendingRun(record, 'earlier failure', 'old'));
+        interruptPendingRun(record, 'old');
+        if (mode !== 'steer-only') assert.ok(markPendingRun(record, 'original', 'run'));
+        const press = key => input().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        const adding = mode === 'in-flight' || mode.startsWith('worktree');
+        const direct = mode.startsWith('direct-') || mode === 'steer-only';
+        if (direct) {
+          input().value = 'direct'; input().dispatchEvent(new dom.window.Event('input'));
+          btn('发送').click(); await tick();
+        }
+        if (mode === 'queued' || adding) {
+          input().value = 'locally queued'; input().dispatchEvent(new dom.window.Event('input')); press('Enter');
+          assert.ok(host.querySelector('.rtc-queue-cancel'));
+          if (adding) { host.querySelector('.rtc-queue-now').click(); await tick(); }
+        }
+        if (mode === 'unknown-queue') assert.ok(markPendingRun(record, 'steered', 'run'));
+        if (mode === 'button') host.querySelector('.rtc-stop').click();
+        else { input().focus(); press('Escape'); }
+        assert.deepEqual(commands.map(c => c.type), adding || direct ? ['steer', 'abort'] : ['abort']);
+        emit({ type: 'stop_state', state: 'stopping', pending: true });
+        if (mode === 'gap') seq++;
+        if (mode === 'other') emit({ type: 'execution_submission', command: 'prompt', id: 'newer' });
+        if (mode.endsWith('-start')) emit({ type: 'agent_start', generationRequestId: mode === 'late-start' ? 'run' : 'different' });
+        if (mode.startsWith('worktree-anonymous')) emit({ type: 'agent_start' });
+        const aborted = { type: 'agent_settled', aborted: true,
+          ...(['worktree-unknown', 'worktree-anonymous-unknown'].includes(mode) ? {} : { generationRequestId: 'run' }) };
+        const lateAbort = mode === 'escape' || mode === 'direct-cleared';
+        if (!lateAbort) emit(aborted);
+        emit({ type: 'stop_state', state: mode === 'reset' ? 'reset' : 'stopped', pending: false,
+          queue: ['unknown-queue', 'in-flight', 'direct-unknown', 'steer-only', 'worktree-unknown', 'worktree-anonymous-unknown'].includes(mode) ? 'unknown' : 'cleared' });
+        steer.resolve();
+        if (lateAbort) emit(aborted);
+        await tick();
+        const expected = ['button', 'escape', 'queued', 'worktree', 'direct-cleared', 'late-start', 'worktree-anonymous-cleared'].includes(mode) ? ['earlier failure']
+          : ['worktree-unknown', 'worktree-anonymous-unknown'].includes(mode) ? ['earlier failure', 'original', 'locally queued']
+          : direct ? ['earlier failure', 'direct']
+          : mode === 'in-flight' ? ['earlier failure', 'locally queued']
+          : mode === 'unknown-queue' ? ['earlier failure', 'original', 'steered'] : ['earlier failure', 'original'];
+        assert.deepEqual(recoveredInputTexts(record, 'after-restart'), expected, mode);
+        assert.deepEqual([...host.querySelectorAll('.rtc-recovery-record-text')].map(n => n.textContent), expected);
+        current.dispose();
+        ok('停止仅清理已确认的当前请求及排队副本 ' + mode, true);
+      }
     } finally { global.fetch = previous; }
   }
 
@@ -3381,6 +3455,58 @@ const { JSDOM } = require('jsdom');
     } finally {
       global.fetch = prevFetch;
     }
+  }
+
+  // Rejection before launch and an accepted launch awaiting its first native
+  // snapshot are separate cases. Neither permits resending a prompt.
+  for (const mode of ['temporary', 'persistent', 'edited', 'network', 'bound-first', 'different-native']) {
+    const target = global.crypto.randomUUID(), bound = owner(target), reserved = { ...bound, sessionId: null };
+    let item = { conversationId: target, kind: 'project', projectDraft: true, provisional: true,
+      workspace: workspace(target), hasHistory: false, activity: 'idle', revision: 1,
+      lifecycle: 'dormant', owner: null, nativeSessionId: null };
+    const text = '请核对首条消息内容和发送次数。\n'.repeat(1400).trim(), requests = [], prior = global.fetch;
+    let launches = 0;
+    const snapshot = () => ({ ok: true, backendInstance: 'backend', items: [item] });
+    global.fetch = async (_, options = {}) => ({ json: async () => {
+      if (!options.body) return snapshot();
+      const body = JSON.parse(options.body);
+      if (body.action === 'resume') {
+        launches++;
+        if (mode === 'network') return { ok: false, network: true };
+        if (mode === 'persistent' || launches === 1 && ['temporary', 'edited'].includes(mode)) {
+          return { ok: false, code: 'maintenance' };
+        }
+        const live = mode === 'temporary' ? bound : reserved;
+        item = { ...item, owner: live, lifecycle: 'ready', revision: 2, nativeSessionId: live.sessionId };
+        return { ok: true, owner: bound };
+      }
+      if (body.command?.type === 'prompt') { requests.push(body); acceptPrompt(body); }
+      return { ok: true };
+    } });
+    seedRuntimeSnapshot(snapshot());
+    const view = createRuntimeConversation({ host });
+    try {
+      view.show(target);
+      input().value = text; input().dispatchEvent(new dom.window.Event('input'));
+      input().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
+      await tick();
+      if (mode === 'edited') { input().value = 'new draft'; input().dispatchEvent(new dom.window.Event('input')); }
+      if (mode === 'bound-first' || mode === 'different-native') {
+        const live = mode === 'bound-first' ? bound : { ...bound, sessionId: 'different' };
+        item = { ...item, owner: live, nativeSessionId: live.sessionId, revision: 3 };
+        observeRuntimeFrame({ type: 'runtime_state', owner: live, item });
+      }
+      const deadline = Date.now() + 5000;
+      while (runtimeSubmissionPending(target) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+      assert.equal(runtimeSubmissionPending(target), false, mode);
+      await tick();
+      const sent = mode === 'temporary' || mode === 'bound-first';
+      assert.equal(launches, ['temporary', 'persistent'].includes(mode) ? 2 : 1, mode);
+      assert.deepEqual(requests.map(body => body.command.message), sent ? [text] : [], mode);
+      assert.equal(input().value, sent ? '' : mode === 'edited' ? 'new draft' : text);
+      if (mode === 'persistent' || mode === 'network') assert.match(host.querySelector('.rtc-notice').textContent, /草稿已保留/);
+      ok('长首条只按一次 Enter，启动结果可见且不重发 ' + mode, true);
+    } finally { view.dispose(); global.fetch = prior; }
   }
 
   // A project draft may already be starting when its composer receives Enter.

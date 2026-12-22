@@ -750,7 +750,7 @@ test('reconnect settles only the captured idle generation, cursor and branch', a
   }
 });
 
-async function sessionSurfaces(t, suffix, { sleeping = false, receipt = 'started', kind, onChooseProject } = {}) {
+async function sessionSurfaces(t, suffix, { sleeping = false, receipt = 'started', kind, onChooseProject, hydrate } = {}) {
   const { observeRuntimeFrame } = await import('../public/runtime-state.js');
   const w = new JSDOM(fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8'), {
     url: 'http://fixture.invalid/', pretendToBeVisual: true,
@@ -788,7 +788,7 @@ async function sessionSurfaces(t, suffix, { sleeping = false, receipt = 'started
       return result;
     } };
   };
-  const view = createRuntimeConversation({ host, onChooseProject });
+  const view = createRuntimeConversation({ host, onChooseProject, hydrate });
   configureRuntimeSessions({ focusView: id => view.show(id) });
   t.after(() => { closeModal(); configureRuntimeSessions({}); view.dispose(); setRuntimeTransport({ online: true }); w.close(); });
   const { el } = await import('../public/state.js');
@@ -801,6 +801,80 @@ async function sessionSurfaces(t, suffix, { sleeping = false, receipt = 'started
   const type = (input, text) => { input.value = text; input.dispatchEvent(new w.Event('input')); };
   return { a, b, c, view, w, host, modal, open, pick, closeModal, type, calls, reads, held, tick, runtimeStore, setRuntimeTransport, snapshot, seedRuntimeSnapshot };
 }
+
+for (const tool of ['bash', 'write']) test('cold resume discovers first-turn history at binding: ' + tool, async t => {
+  const { createRuntimeRecovery } = await import('../public/runtime-recovery.js');
+  const { observeRuntimeFrame, refreshRuntimeViews } = await import('../public/runtime-state.js');
+  const bound = owner(crypto.randomUUID()), reserved = { ...bound, sessionId: null };
+  const id = bound.conversationId, queries = [], reads = [], actions = [];
+  let recovery;
+  const { view, host, tick, runtimeStore, seedRuntimeSnapshot } = await sessionSurfaces(t, 'cold-' + tool,
+    { hydrate: (...args) => recovery.one(...args) });
+  const { markPendingRun } = await import('../public/runtime-draft.js');
+  let item = { ...dormant(bound), kind: 'project', hasHistory: false, provisional: false };
+  const snapshot = () => ({ ok: true, backendInstance: bound.backendInstance, items: [item] });
+  assert.ok(markPendingRun({ item, owner: { ...bound, backendInstance: 'old' } }, 'original input', 'prior'));
+  seedRuntimeSnapshot(snapshot());
+  t.mock.method(global, 'fetch', async (url, options = {}) => {
+    const body = options.body && JSON.parse(options.body);
+    let result;
+    if (body?.parent) {
+      queries.push(item.hasHistory);
+      result = item.hasHistory ? { ok: true, version: 1, tasks: [] } : { ok: false, code: 'stale_parent_scope' };
+    } else if (body) {
+      actions.push(body.action);
+      item = { ...item, revision: 2, lifecycle: 'starting', owner: reserved };
+      result = { ok: true, conversationId: id, owner: reserved };
+    } else if (url.includes('conversationId=')) {
+      reads.push('dormant-history');
+      result = { ok: false, code: 'history_unavailable' };
+    } else result = snapshot();
+    return { ok: result.ok, json: async () => result };
+  });
+  recovery = createRuntimeRecovery({ store: runtimeStore, observe: observeRuntimeFrame, changed: refreshRuntimeViews,
+    read: async ({ action, command }) => {
+      reads.push(command?.type || action);
+      if (action === 'events') return { ok: true, owner: bound, cursor: 1, item, approvals: [], events: [] };
+      if (action === 'execution-history') return { ok: false, code: 'history_unavailable' };
+      return { ok: true, data: { messages: [
+        { role: 'user', content: [{ type: 'text', text: 'original input' }] },
+        { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'thinking', thinking: 'prior reasoning' },
+          { type: 'toolCall', id: 'call', name: tool, arguments: tool === 'bash' ? { command: 'ls' } : { path: 'note', content: 'text' } }] },
+      ] } };
+    } });
+  view.show(id);
+  await tick();
+  // No gap in the new owner's event ring. Only binding proves the old file exists.
+  assert.ok(observeRuntimeFrame(frame(reserved, 1, { type: 'bridge_status', state: 'ready' })));
+  item = { ...item, lifecycle: 'ready', eventSequence: 1, revision: 3 };
+  seedRuntimeSnapshot(snapshot());
+  item = { ...item, owner: bound, hasHistory: true, revision: 4,
+    execution: { ...item.execution, sessionBound: true, previousSessionId: null, sessionBoundAtSequence: 1 } };
+  assert.ok(observeRuntimeFrame({ type: 'runtime_state', owner: bound, item }));
+  await tick();
+  refreshRuntimeViews();
+  await tick();
+  assert.deepEqual(actions, ['resume']);
+  assert.deepEqual(reads, ['events', 'execution-history', 'get_messages', 'events']);
+  assert.deepEqual(queries, [true]);
+  assert.equal(host.querySelector('.native-subagent-tasks,.rtc-approval'), null);
+  assert.equal(host.querySelectorAll('.rtc-recovery-record').length, 1);
+  assert.equal(host.querySelector('.rtc-history-user-text')?.textContent, 'original input');
+  const blocks = runtimeStore.get(id).timeline;
+  assert.deepEqual(blocks.map(b => b.kind), ['user', 'thinking', 'tools']);
+  assert.equal(blocks[1].text, 'prior reasoning');
+  assert.equal(blocks[2].tools[0].name, tool);
+  assert.equal(blocks[2].tools[0].state, 'incomplete');
+});
+
+test('first live settlement does not rehydrate the running generation on locator confirmation', async () => {
+  const { createRuntimeStore } = await import('../public/runtime-store.js');
+  const store = createRuntimeStore(), current = owner('already-bound');
+  for (const hasHistory of [false, true]) {
+    store.seed({ backendInstance: current.backendInstance, items: [{ ...liveItem(current), hasHistory }] });
+    assert.equal(store.get(current.conversationId).needsNativeHistory, false);
+  }
+});
 
 async function assertUploadBlocked(host, tick) {
   const win = host.ownerDocument.defaultView, original = global.fetch;

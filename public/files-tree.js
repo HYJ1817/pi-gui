@@ -460,7 +460,7 @@ export function createFilesTree(sidebar, { transport, getIdentity, isCurrent, st
       }
     }
   }
-  function loadRoot() {
+  function loadRoot({ reopening = false } = {}) {
     cancelRecheck();
     const pendingExpansion = [...new Set([...expandedState(), ...(Array.isArray(state.expanded) ? state.expanded : [])])].slice(0, 96);
     refreshingExpanded = pendingExpansion;
@@ -490,7 +490,7 @@ export function createFilesTree(sidebar, { transport, getIdentity, isCurrent, st
         if (status === 'error') setMessage('无法读取项目文件，请刷新后重试。', true);
         else if (result?.truncated) setMessage(DIRECTORY_LIMIT_NOTICE);
         render();
-        onRoot({ status, workspace, previous });
+        onRoot({ status, workspace, previous, reopening });
         if (!current(run)) return null;
         for (const path of pendingExpansion.sort((a, b) => a.split('/').length - b.split('/').length)) {
           await expandPath(path, { targetIsDirectory: true, run, skipCollapsed: true });

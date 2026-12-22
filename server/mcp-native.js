@@ -107,6 +107,23 @@ const DEFAULT_EXPOSURE = 'codemode';
  * 加上 `list()` 给 `enabled:false` 条目合成的 `disabled`）。上游若加新值，
  * 这里**不跟着放行** —— 折成 `unknown` 并让界面说「无法识别」。 */
 const RUNTIME_STATES = new Set(['connecting', 'connected', 'needs-auth', 'disconnected', 'disabled', 'failed', 'closed']);
+
+// Pi 1.10.0 将 stdio 的 stderr 尾部拼在连接关闭错误之后。只分类已知格式，
+// 不解析退出码，不采信服务自报的字段，也不把 list 进程的 stderr 分配给任何服务。
+function stdioFailureHint(error) {
+  if (typeof error !== 'string') return null;
+  if (error === 'MCP connection closed') return 'closed';
+  const prefix = /^MCP connection closed\r?\n/.exec(error);
+  if (!prefix) return null;
+  const tail = error.slice(prefix[0].length, prefix[0].length + 2000).trim();
+  if (!tail) return 'closed';
+  if (/\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|Cannot find (?:module|package)|No module named)\b/i.test(tail)) return 'module-missing';
+  if (/\b(?:EACCES|EPERM|permission denied|access denied)\b/i.test(tail)) return 'permission';
+  if (/\b(?:ENOENT|no such file or directory)\b/i.test(tail)) return 'file-missing';
+  if (/\b(?:EADDRINUSE|address already in use)\b/i.test(tail)) return 'address-in-use';
+  return 'stderr';
+}
+
 /** `list --json` 的 `scope` 闭集（`config.d.ts` 的 `McpServerEntry.scope`）。
  *
  * ⚠️ 这是**类型**上的三值，不是 CLI 实际会产出的三值：`scope:"extension"` 由
@@ -979,6 +996,10 @@ export function createMcpNative({
         /* 同上 */
       }
     }
+    // transport 原文含命令路径/URL，只留类型面。
+    const transportType = typeof s.transport === 'string' && /^https?:\/\//i.test(s.transport) ? 'http'
+      : typeof s.transport === 'string' && s.transport ? 'stdio' : null;
+    const stdioHint = transportType === 'stdio' && rawState === 'failed' && stdioFailureHint(s.error);
     return {
       name: s.name,
       scope: typeof s.scope === 'string' && RUNTIME_SCOPES.has(s.scope)
@@ -986,9 +1007,8 @@ export function createMcpNative({
         : null,
       enabled: typeof s.enabled === 'boolean' ? s.enabled : null,
       exposure,
-      // transport 原文含命令路径/URL，只留类型面。
-      transportType: typeof s.transport === 'string' && /^https?:\/\//.test(s.transport) ? 'http'
-        : typeof s.transport === 'string' && s.transport ? 'stdio' : null,
+      transportType,
+      ...(stdioHint ? { stdioHint } : {}),
       state: stateKnown ? rawState : 'unknown',
       // 数量说事实（上游合法字符串项），列表说有界的安全展示面。
       toolCount: stringTools ? stringTools.length : null,

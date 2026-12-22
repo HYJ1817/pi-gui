@@ -1420,6 +1420,36 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     }
   });
 
+  await check('stdio 列表、测试与详情区分列表退出码和未知服务退出码，只显示固定线索', async () => {
+    const old = summary.runtime;
+    const verify = el => {
+      assert.match(el.textContent, /pi mcp list 退出码 1\D/);
+      assert.match(el.textContent, /服务退出码未知/);
+      assert.match(el.textContent, /stderr.*模块/);
+      assert.doesNotMatch(el.textContent, /SECRET-TEST|退出码 97/);
+    };
+    try {
+      testResponse = failure();
+      testResponse.listExitCode = 1;
+      Object.assign(testResponse.server, { stdioHint: 'module-missing', stderr: 'SECRET-TEST 退出码 97' });
+      summary.runtime = { ok: true, exitCode: 1, servers: [{ ...testResponse.server, transportType: 'stdio' }] };
+      $('navMcp').click(); await tick();
+      verify(memoryRow());
+      d.querySelector('[data-focus-key="detail:user:memory"]').click(); await tick();
+      const modal = d.querySelector('.mcp-detail-modal');
+      verify(modal.querySelector('.mcp-detail-status'));
+      clickText(modal.querySelector('.mcp-modal-foot-actions'), 'button', '测试连接'); await tick();
+      verify(modal.querySelector('.mcp-detail-status'));
+      verify(memoryRow());
+      verify(page().querySelector('.mcp-banner.is-err'));
+    } finally {
+      testResponse = null; summary.runtime = old;
+      const foot = d.querySelector('.mcp-detail-modal .mcp-modal-foot-actions');
+      if (foot) clickText(foot, 'button', '关闭');
+      $('navMcp').click(); await tick();
+    }
+  });
+
   await check('测试和报告都不借用另一范围同名服务，附注不推断项目信任', async () => {
     const old = summary.runtime;
     try {

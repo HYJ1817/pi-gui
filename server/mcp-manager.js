@@ -35,6 +35,8 @@ function countOf(value) {
   return Array.isArray(value) ? value.length : 0;
 }
 
+const STDIO_HINTS = new Set(['closed', 'stderr', 'module-missing', 'permission', 'file-missing', 'address-in-use']);
+
 function sanitizeRuntimeServer(s) {
   if (!s || typeof s !== 'object') return null;
   /* mcpNative 的运行时投影字段是 transportType；`transport` 是旧夹具
@@ -47,6 +49,8 @@ function sanitizeRuntimeServer(s) {
     scope: typeof s.scope === 'string' ? s.scope : '',
     enabled: s.enabled !== false,
     transport,
+    ...(transport === 'stdio' && s.state === 'failed' && STDIO_HINTS.has(s.stdioHint)
+      ? { stdioHint: s.stdioHint } : {}),
     state: typeof s.state === 'string' ? s.state : 'unknown',
     error: typeof s.error === 'string' ? s.error.slice(0, 300) : '',
     // tools 是截断后的展示列表。优先用完整计数；未报告工具不等于零。

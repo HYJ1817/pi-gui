@@ -131,15 +131,26 @@ export function runtimeFailureHint(result) {
   }
 }
 
-function listDiagnostic(result) {
-  return Number.isSafeInteger(result?.listExitCode)
-    ? `pi mcp list 退出码 ${result.listExitCode}（不是单个服务的退出码）。` : '';
+function listDiagnostic(exitCode) {
+  return Number.isSafeInteger(exitCode)
+    ? `pi mcp list 退出码 ${exitCode}（不是单个服务的退出码）。` : '';
 }
 
-function connectionHint(server) {
-  if (server.transportType === 'http') return '请在“编辑”中核对服务地址和访问配置后重试。';
-  if (server.transportType === 'stdio') return '请在“编辑”中核对启动命令、参数和本地依赖后重试。';
-  return '请核对该服务的配置后重试。';
+function connectionHint(server, entry, listExitCode) {
+  const list = listDiagnostic(listExitCode);
+  if (server.transportType === 'http') return list + '请在“编辑”中核对服务地址和访问配置后重试。';
+  if (server.transportType !== 'stdio') return list + '请核对该服务的配置后重试。';
+  const codes = Number.isSafeInteger(listExitCode)
+    ? `pi mcp list 退出码 ${listExitCode}，服务退出码未知。` : '服务退出码未知。';
+  switch (entry.stdioHint) {
+    case 'module-missing': return 'stderr 提示找不到模块，请检查启动路径和依赖。' + codes;
+    case 'permission': return 'stderr 提示权限不足，请检查执行和文件访问权限。' + codes;
+    case 'file-missing': return 'stderr 提示找不到文件或目录，请检查启动路径。' + codes;
+    case 'address-in-use': return 'stderr 提示地址已占用，请检查端口配置。' + codes;
+    case 'stderr': return '连接已关闭，stderr 有输出（原文已隐藏）。请检查启动命令和参数。' + codes;
+    case 'closed': return '连接已关闭，请检查启动命令和参数。' + codes;
+    default: return list + '请在“编辑”中核对启动命令、参数和本地依赖后重试。';
+  }
 }
 
 /** 独立测试只回答所点的那行；不把未查询到、查询失败或会话加载当成连接失败。 */
@@ -149,7 +160,7 @@ export function connectionTestStatus(server, result, context) {
   if (config.state !== 'untested') return config;
   const entry = runtimeServerFor({ servers: [result?.server] }, server.name, server.scope);
   if (!entry) return unknown(result?.server ? '测试结果与所选服务或范围不符，请刷新后重试。'
-    : runtimeFailureHint(result) + listDiagnostic(result));
+    : runtimeFailureHint(result) + listDiagnostic(result?.listExitCode));
   const state = entry.state;
   if (result.state && result.state !== state) return unknown('测试结果不一致，请重新测试。');
   if (result.connected === true && result.ok === true && state === 'connected') {
@@ -157,7 +168,7 @@ export function connectionTestStatus(server, result, context) {
     return { tone: 'ok', label: '已连接', detail: count + '连接来自独立的 pi mcp list，不代表会话已加载。', state };
   }
   if (result.connected === false && (state === 'failed' || state === 'error')) {
-    return { tone: 'err', label: '连接失败', detail: listDiagnostic(result) + connectionHint(server), state: 'failed' };
+    return { tone: 'err', label: '连接失败', detail: connectionHint(server, entry, result.listExitCode), state: 'failed' };
   }
   if ((result.connected === false && ['needs-auth', 'disabled', 'disconnected'].includes(state))
       || (result.connected == null && ['closed', 'connecting'].includes(state))) {
@@ -241,7 +252,7 @@ export function serverStatus(server, runtime, { trust, nativeState = null } = {}
     return { tone: 'warn', label: '需要授权', detail: '需要完成 OAuth 登录后才会连接', state, entry };
   }
   if (state === 'failed') {
-    return { tone: 'err', label: '连接失败', detail: connectionHint(server), state, entry };
+    return { tone: 'err', label: '连接失败', detail: connectionHint(server, entry, runtime.exitCode), state, entry };
   }
   if (state === 'disabled') {
     return { tone: 'dim', label: '已停用', detail: '运行时没有启动它', state, entry };

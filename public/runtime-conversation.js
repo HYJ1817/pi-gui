@@ -546,6 +546,48 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       speakSendStatus(uiText('正在处理…', 'Working…'));
     }
   }
+  // An abort may lose generation attribution after steering. Bind the
+  // bridge handshake before agent_settled clears the store's active input.
+  const stoppingInputs = new WeakMap();
+  function trackStop(record, frame) {
+    const { event, eventSequence } = frame;
+    const prior = stoppingInputs.get(record);
+    if (!prior && event.type !== 'stop_state') return;
+    const matches = prior && prior.branch === record.branchEpoch && prior.sequence + 1 === eventSequence
+      && same(prior.owner, record.owner) && same(record.owner, prior.owner);
+    if (event.type === 'stop_state' && event.state === 'stopping' && event.pending === true) {
+      const ids = queue.interrupt(record.item.conversationId, record);
+      if (matches && prior.turn === record.activeTurnInput) ids.push(...prior.ids);
+      stoppingInputs.set(record, { owner: record.owner, branch: record.branchEpoch, sequence: eventSequence,
+        request: record.activePromptId, turn: record.activeTurnInput, ids, started: true });
+      return;
+    }
+    if (!prior) return;
+    if (!matches || ['execution_branch', 'bridge_status'].includes(event.type)
+      // The stop barrier rejects every new prompt/steer. An anonymous
+      // agent_start during that barrier can therefore only be the same run
+      // continuing after Pi dropped generation attribution.
+      || event.type === 'agent_start' && event.generationRequestId
+        && event.generationRequestId !== prior.request
+      || event.type === 'execution_submission' && event.command === 'prompt') {
+      stoppingInputs.delete(record);
+      return;
+    }
+    prior.sequence = eventSequence;
+    if (event.type !== 'stop_state') return;
+    stoppingInputs.delete(record);
+    if (!prior.started || event.state !== 'stopped' || event.pending !== false) return;
+    const cleared = event.queue === 'cleared';
+    for (const row of prior.ids) {
+      if (!row.sending || cleared) settlePendingRun(record, row.id);
+    }
+    if (!prior.request) return;
+    // Prompt and accepted steers share one journal entry. Keep that entry
+    // if Pi could not confirm clearance of its own queue.
+    const settled = settlePendingRun(record, prior.request, { promptOnly: !cleared });
+    if (!settled) interruptPendingRun(record, prior.request);
+    settleRuntimeSubmission(record.item.conversationId, prior.request, !settled, { promptOnly: !cleared });
+  }
   function trackSubmittedRun(record, event) {
     if (!['execution_submission', 'agent_start', 'agent_settled'].includes(event.type)) return;
     const run = submittedRun(record);
@@ -582,7 +624,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const unsubscribe = onRuntimeChange(frame => {
     if (!alive) return;
     promptSuggestion?.listen(frame);
-    if (!channel && frame?.type === 'runtime_event' && ['stop_state', 'execution_branch',
+    if (!channel && frame?.type === 'runtime_event' && ['execution_branch',
       'execution_stop', 'bridge_status'].includes(frame.event?.type)) {
       queue.interrupt(frame.owner.conversationId);
     }
@@ -605,6 +647,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           const view = views.get(source.item.conversationId);
           if (view) view.exitAttempted = false;
         }
+        trackStop(source, frame);
         trackSubmittedRun(source, frame.event);
         const view = views.get(source.item.conversationId);
         const queued = view?.queuedInput;
@@ -1596,7 +1639,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         seen = true;
         // Startup receipts can precede native identity binding; every other
         // owner field must match the reserved runtime throughout that transition.
-        const reserved = expected.sessionId == null ? { ...now, sessionId: expected.sessionId } : now;
+        // The launch response can already carry the native ID while the
+        // renderer still has the reservation. Wait for that exact binding.
+        if (expected.sessionId && record.item.nativeSessionId && expected.sessionId !== record.item.nativeSessionId) return finish(null);
+        const reserved = expected.sessionId == null || now.sessionId === null ? { ...now, sessionId: expected.sessionId } : now;
         if (!same(reserved, expected) || !same(expected, reserved)) return finish(null);
         if (record.item.lifecycle === 'error' || record.item.lifecycle === 'disposing') return finish(null);
         if (record.item.lifecycle === 'ready' && now.sessionId && currentLocator) finish({ ...now });
@@ -1878,13 +1924,27 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
               ? { ...dormant.owner }
               : await waitForReadyOwner(target, dormant.owner, workspace, locator, view);
           } else if (dormant.item.lifecycle === 'dormant' && !inFlightRestore) {
-            const result = await runRuntimeLifecycleAction(target, () => ownsBackend()
-              ? launchRuntimeSession({ action: 'resume', conversationId: target })
-              : { ok: false });
+            const resume = () => launchRuntimeSession({ action: 'resume', conversationId: target });
+            let result = await runRuntimeLifecycleAction(target, () => ownsBackend() ? resume() : { ok: false });
+            // Retry only a rejected startup, never a network-ambiguous launch
+            // or a prompt. Revalidate the untouched draft after the wait.
+            if (firstProjectSend && result?.ok === false && result.code === 'maintenance' && !result.network) {
+              const unchanged = () => ownsBackend() && id === target && active && selection === focusEpoch
+                && getRuntimeTransport().epoch === transportAtStart.epoch && store.get(target) === dormant
+                && !dormant.owner && dormant.item.lifecycle === 'dormant' && dormant.item.provisional
+                && !dormant.item.draftUnavailable && !dormant.item.hasHistory && !dormant.item.nativeSessionId
+                && !dormant.item.error && sameTurn(dormant) && attached() && textDraftKey(dormant) === firstProjectSend
+                && dormant.draftRevision === revision && dormant.draft === draft;
+              if (unchanged()) await new Promise(resolve => setTimeout(resolve, 600));
+              if (unchanged() && !runtimeLifecyclePending(target)) {
+                result = await runRuntimeLifecycleAction(target, () => unchanged() ? resume() : result);
+              }
+            }
             if (!ownsBackend()) return;
             if (!result?.ok) {
               if (needsProject(result?.code)) view.resumeFailure = result.code;
-              else if (dormant.item.provisional) view.notice = draftStartNotice(store.get(target), result?.code) || runtimeActionNotice(result);
+              else if (dormant.item.provisional) view.notice = draftStartNotice(store.get(target), result?.code)
+                || runtimeActionNotice(result) || '会话尚未就绪或运行身份已变化，草稿已保留。';
               else view.resumeFailure = 'runtime_unavailable';
               return;
             }
@@ -1992,7 +2052,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         if (!command.id) command = { ...command, id: runtimePromptId() };
         lease.promptId = command.id;
         if (!attachments.length) lease.suggestionRevision = revision;
-      } else if (steer && currentRecord.item.kind === 'project') {
+      } else if (['project', 'worktree'].includes(currentRecord.item.kind)) {
         const run = submittedRun(currentRecord);
         lease.promptId = run?.started ? run.id : currentRecord.generationInputId;
       }
@@ -2051,7 +2111,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           view.queuedInput = { input: steer, sentFrom, texts: [...texts, draft || uiText('附件', 'Attachment')].slice(-12) };
         }
         const saveSteer = steer && !lease.settled && ['project', 'worktree'].includes(currentRecord.item.kind);
-        const saved = !saveSteer || markPendingRun(currentRecord, draft, lease.promptId);
+        const saved = !saveSteer || markPendingRun(currentRecord, draft, lease.promptId, { steer: true });
         if (finishBackup?.(disposition) === false || !saved) {
           view.notice = uiText('已发送，原文未保存。', 'Sent. Original input not saved.');
         }
@@ -2090,7 +2150,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       if (!held && steer && !accepted && ownsBackend() && view.dispatching && record.draft !== draft
         && draft && lease.promptId && !lease.settled && ['project', 'worktree'].includes(record.item.kind)) {
-        if (markPendingRun(record, draft, lease.promptId)) interruptPendingRun(record, lease.promptId);
+        if (markPendingRun(record, draft, lease.promptId, { steer: true })) interruptPendingRun(record, lease.promptId);
       }
       const owned = finishSubmission(view, lease);
       promptSuggestion?.confirm(lease, owned && suggestionReceipt);
@@ -2137,7 +2197,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const approval = payload.command?.type === 'extension_ui_response';
     if (channel || !alive || !transport.online || transport.recovering || (view.pending && !stopping && !approval) || (stopping && stoppingRun(store.get(target), view))) return null;
     const pendingKey = approval ? null : stopping ? 'pendingStop' : 'pending';
-    if (stopping) queue?.interrupt(target);
+    if (stopping) {
+      const record = store.get(target);
+      const ids = queue.interrupt(target, record);
+      if (ids.length) stoppingInputs.set(record, { owner: record.owner, branch: record.branchEpoch,
+        sequence: record.cursor, turn: record.activeTurnInput, ids });
+    }
     const backendEpoch = store.backendEpoch();
     if (pendingKey) view[pendingKey] = true;
     if (id === target) draw();
@@ -2205,7 +2270,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       view.autoHistory = loadHistory(locator, null, { ordinary: true });
       return;
     }
-    if (record.item.lifecycle !== 'dormant' || view.pendingHistory || view.autoHistoryRecord === record
+    if (record.item.lifecycle !== 'dormant' || record.item.hasHistory === false
+      || view.pendingHistory || view.autoHistoryRecord === record
       || (view.autoHistoryAttemptRecord === record && view.autoHistoryAttemptEpoch === focusEpoch)) return;
     const locator = extractStableLocator(record.item, null);
     if (!locator) return;
@@ -4302,10 +4368,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
 
     if (subagentTasks) subagentTasks.setParent(r?.item?.provisional ? null : { kind: 'runtime', conversationId: id }, {
       readOnly: Boolean(view.history) || !r?.owner,
-      // Settlement precedes the asynchronous native locator proof. A request
-      // crossing that change loses its parent identity and returns 409.
-      deferInventory: Boolean(r?.owner && (r.item.hasHistory === false
-        || r.item.lifecycle !== 'ready' || !r.owner.sessionId)),
+      // After an interrupted first turn even a dormant session can lack a
+      // verified file. Wait for binding before querying its native branch.
+      deferInventory: r?.item.hasHistory === false
+        || Boolean(r?.owner && (r.item.lifecycle !== 'ready' || !r.owner.sessionId)),
     });
     if (active && attachmentPageActive) messageImages.mount(output);
     else messageImages.prune(output);
