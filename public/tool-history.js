@@ -47,6 +47,7 @@ export function planHistory(messages, { withPosition = false } = {}) {
   const interrupted = interruptedToolResults(list);
   const out = [];
   const artifactIds = new Set();
+  const widgetArtifacts = new Map();
   const append = (item, sourceIndex) => out.push(withPosition ? { ...item, sourceIndex } : item);
 
   /* 先收一遍「哪些 toolCallId 有对应的 toolCall」。
@@ -81,7 +82,13 @@ export function planHistory(messages, { withPosition = false } = {}) {
       const artifact = htmlArtifactFromToolResult(m);
       if (artifact && artifact.toolCallId === m.toolCallId && !artifactIds.has(artifact.id)) {
         artifactIds.add(artifact.id);
-        append({ kind: 'html_artifact', artifact }, sourceIndex);
+        if (artifact.widgetId && widgetArtifacts.has(artifact.widgetId)) {
+          widgetArtifacts.get(artifact.widgetId).artifact = artifact;
+        } else {
+          const item = { kind: 'html_artifact', artifact };
+          append(item, sourceIndex);
+          if (artifact.widgetId) widgetArtifacts.set(artifact.widgetId, out.at(-1));
+        }
       }
       /* 正常路径下它已经被上面的 assistant 分支消费掉了；走到这里说明是孤儿。
        * 造一条只有 result 的 entry：名字用 toolResult.toolName，参数是空的。

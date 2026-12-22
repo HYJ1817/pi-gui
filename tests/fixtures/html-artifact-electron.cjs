@@ -180,7 +180,10 @@ async function run() {
     } });
     security.attachWebContents(win.webContents);
     const evaluate = (fn, ...args) => win.webContents.executeJavaScript(expression(fn, ...args));
-    const frameById = id => win.webContents.mainFrame.framesInSubtree.find(frame => frame.frameTreeNodeId === id);
+    const liveFrames = () => win.webContents.mainFrame.framesInSubtree.filter(frame => {
+      try { return !frame.detached; } catch { return false; }
+    });
+    const frameById = id => liveFrames().find(frame => frame.frameTreeNodeId === id);
     await win.loadURL(origin);
     stage('host-positive-controls');
     const prefs = win.webContents.getLastWebPreferences();
@@ -205,17 +208,18 @@ async function run() {
     await evaluate(() => document.getElementById('office').remove());
 
     const mount = async (id, html) => {
-      const previous = new Set(win.webContents.mainFrame.framesInSubtree.map(f => f.frameTreeNodeId));
+      const previous = new Set(liveFrames().map(f => f.frameTreeNodeId));
       const result = await evaluate(async id => {
         const f = document.createElement('iframe'); f.id = id; f.name = 'pi-gui-html-artifact'; f.setAttribute('sandbox', ''); document.body.append(f);
         return piGuiDesktop.htmlArtifacts.registerFrame({ name: 'pi-gui-html-artifact' });
       }, id);
       check('register-' + id, result?.ok === true && result?.javascriptEnabled === true, result);
-      const frame = win.webContents.mainFrame.framesInSubtree.find(f => !previous.has(f.frameTreeNodeId) && f.name === FRAME_NAME);
+      const frame = liveFrames().find(f => !previous.has(f.frameTreeNodeId) && f.name === FRAME_NAME);
       if (!frame) throw Error('missing_frame');
+      const frameId = frame.frameTreeNodeId;
       await evaluate((id, html) => { const frame = document.getElementById(id); frame.sandbox = 'allow-scripts'; frame.srcdoc = html; }, id, html);
-      await until(() => frameById(frame.frameTreeNodeId)?.url === 'about:srcdoc');
-      return frame.frameTreeNodeId;
+      await until(() => frameById(frameId)?.url === 'about:srcdoc');
+      return frameId;
     };
     stage('native-frame-attacks-without-csp');
     await session.defaultSession.netLog.startLogging(networkLogPath);
@@ -259,7 +263,11 @@ async function run() {
     });
     const prefixId = await mount('prefix', wrapped);
     await until(() => frameById(prefixId).executeJavaScript('!!window.attackResult'));
+    // The descendant reports after 1200ms; the outer result is available at
+    // 900ms. Observe the actual descendant before claiming no network activity.
+    await pause(1400);
     const prefix = await frameById(prefixId).executeJavaScript('window.attackResult');
+    report.prefixObservation = prefix;
     check('real-prefix-all-constructor-locks-nonconfigurable', prefix.executed === true && prefix.locked === true);
     check('stun-turn-construction-rejected-after-real-attempts', prefix.rtcAttempted && prefix.udp === 'rejected' && prefix.tcp === 'rejected');
     check('stun-udp-and-turn-tcp-zero-arrivals', udpArrivals === 0 && tcpArrivals === 0, { udpArrivals, tcpArrivals });

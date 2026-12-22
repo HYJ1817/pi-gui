@@ -1,5 +1,9 @@
 # 架构
 
+## Generative UI
+
+html_widget 复用 HTML Artifact 的不可变源码与原生结果归属，新增独立于源码的有界业务状态 CAS；新 writer 经 lib/secure-files。生成页面只通过所属 viewer 的窄消息桥读写状态与提交结构化输入；发送仍走现有 Runtime/Classic 的原生 prompt/followUp 队列。右栏借用同一 iframe 和现有 Surface 所有者，不另建会话、消息或面板系统。详细所有权、版本/schema、错误调试与失败恢复见 [Generative UI](generative-ui.md)。
+
 ## 模型目录预览与会话确认
 
 草稿的 `GET /api/project-config/model-options` 复用 `createProjectConfigScope` 的 captured conversation/workspace/epoch/owner 校验，并在异步读取结束后再次验证。`draft-model-options.js` 仅提供本地 Pi 公共 SDK 的可用目录和默认偏好，缓存绑定 launch identity 与配置/认证/设置文件指纹；不启动 Pi、不创建原生会话、不持有当前模型或可用思考等级事实。目录由既有 `provider-auth-sdk` 私有 worker 白名单投影，凭据与原始 SDK 对象不跨 worker 边界。

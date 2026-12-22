@@ -146,3 +146,55 @@
 @media (prefers-reduced-motion: reduce) {
   .html-artifact-expand { transition: none; }
 }
+
+/* Widget-only chrome uses existing button/icon/menu primitives and tokens. */
+.html-widget-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ui-space-2);
+  min-width: 0;
+  padding-block: var(--ui-space-1);
+  font-size: var(--text-sm);
+}
+.html-widget-title {
+  flex: 1 1 8em;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ds-text-secondary);
+}
+.html-widget-bar[data-historical="true"] .html-widget-title { color: var(--ds-text-primary); }
+.html-widget-panel-toggle {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-duration-fast) var(--motion-ease-standard);
+}
+.html-artifact:hover .html-widget-panel-toggle,
+.html-artifact:focus-within .html-widget-panel-toggle { opacity: 1; pointer-events: auto; }
+.html-artifact:not([data-state="ready"]) .html-widget-panel-toggle { visibility: hidden; }
+.html-artifact[data-widget-id] > .html-artifact-expand { inset-block-start: calc(var(--ui-space-2) + 28px); }
+.html-artifact[data-panel="true"] { min-height: 40px; }
+.html-widget-return { max-width: 100%; white-space: normal; height: auto; min-height: 28px; }
+.html-widget-return[hidden] { display: none; }
+.html-widget-surface { overflow: auto; min-width: 0; }
+.html-widget-surface .rp-head .html-widget-bar { flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; padding-block: 0; }
+.html-widget-surface .rp-head-grow { display: none; }
+.html-widget-panel { margin: 0; padding: var(--ui-space-3); }
+.html-widget-surface .html-widget-panel-toggle { display: none; }
+.html-widget-panel .html-artifact-viewport { overflow: auto; }
+.html-widget-submissions { font-size: var(--text-sm); color: var(--ds-text-secondary); }
+.html-widget-submissions > p { margin-block: var(--ui-space-2); }
+.html-widget-submissions summary { cursor: pointer; padding-block: var(--ui-space-1); overflow-wrap: anywhere; }
+.html-widget-submission-status { margin-inline-start: var(--ui-space-2); color: var(--ds-text-muted); }
+.html-widget-submissions pre { max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.html-widget-submission details { margin-block-start: var(--ui-space-2); color: var(--ds-text-secondary); font-size: var(--text-sm); }
+.html-widget-submission summary { cursor: pointer; }
+.html-widget-submission pre { max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (pointer: coarse), (hover: none) {
+  .html-widget-panel-toggle { opacity: 1; pointer-events: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .html-widget-panel-toggle { transition: none; }
+}

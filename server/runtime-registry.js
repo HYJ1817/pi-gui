@@ -1367,7 +1367,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (failure) throw fail(failure.code || 'branch_unconfirmed');
     return openProjectSession(native);
   }
-  async function command(expected, cmd, { requestConnected = () => true, steerCursor } = {}) {
+  async function command(expected, cmd, { requestConnected = () => true, steerCursor, queueIfBusy = false } = {}) {
     let live = resolve(expected);
     if (!cmd || !COMMANDS.has(cmd.type) || typeof cmd.id === 'number' || Object.hasOwn(cmd, 'sessionPath') || Object.hasOwn(cmd, '__owner')) throw fail('invalid_command');
     if (!live.adapter) throw fail('runtime_not_ready');
@@ -1477,7 +1477,10 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       cmd = { ...cmd, id: compact.id };
       changed(live);
     }
-    if (cmd.type === 'prompt' && (live.agentActive || live.pendingTurns.size)) throw fail('runtime_busy');
+    if (cmd.type === 'prompt' && (live.agentActive || live.pendingTurns.size) && !queueIfBusy) throw fail('runtime_busy');
+    // Public Pi prompt streamingBehavior atomically starts when idle and uses
+    // the native follow-up queue when busy, including the end-of-turn race.
+    if (queueIfBusy && cmd.type === 'prompt') cmd = { ...cmd, streamingBehavior: 'followUp' };
     requireActiveTurn();
     if (TURNS.has(cmd.type) && !isLocalCommand(cmd)) {
       live.stopAttempt = null;

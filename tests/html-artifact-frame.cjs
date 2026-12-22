@@ -272,6 +272,24 @@ test('presentation saves before ACK and restores only local XY after two native 
   assert.equal(s.w.scrollY, 7904); assert.equal(s.d.querySelector('input').value, 'kept');
 });
 
+test('nested fullscreen restores its panel position without discarding the inline bookmark', async t => {
+  const s = await bootstrap(t, '<p>local</p>', {}, w => {
+    w.scrollX = 0; w.scrollY = 120;
+    w.scrollTo = value => { w.scrollX = value.left; w.scrollY = value.top; };
+  });
+  s.send({ type: 'presentation', expanded: true, sequence: 1, layer: 'panel' });
+  s.w.scrollY = 240;
+  s.send({ type: 'presentation', expanded: true, sequence: 2 });
+  s.w.scrollY = 0;
+  s.send({ type: 'presentation', expanded: false, sequence: 3 });
+  s.time.advance(32);
+  assert.equal(s.w.scrollY, 240);
+  s.w.scrollY = 0;
+  s.send({ type: 'presentation', expanded: false, sequence: 4, layer: 'panel' });
+  s.time.advance(32);
+  assert.equal(s.w.scrollY, 120);
+});
+
 test('presentation rejects extra fields, stale sequence and wrong identities and cancels restore on disposal', async t => {
   const moves = [];
   const s = await bootstrap(t, '<p>local</p>', {}, w => { w.scrollTo = options => moves.push(options); });

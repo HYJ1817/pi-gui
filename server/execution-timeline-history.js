@@ -7,7 +7,7 @@ import { projectRuntimeMessageImages } from './message-image-references.js';
 import { sessionMessageBody } from './pi-compat.js';
 import { matchExecutionTimelineRecords } from './execution-timeline-store.js';
 import { createExecutionToolProjection } from './execution-timeline.js';
-import { boundText, contentText, interruptedToolResults, MAX_BLOCK_TEXT, MAX_CONTENT_SEGMENTS, MAX_USER_TEXT,
+import { boundText, boundUserText, contentText, interruptedToolResults, MAX_BLOCK_TEXT, MAX_CONTENT_SEGMENTS,
   safeToolName, timelineFromMessages, usageProjection } from '../public/runtime-timeline.js';
 import { PLAN_TOOL_NAME } from '../lib/execution-timeline-contract.js';
 
@@ -208,7 +208,8 @@ export function projectExecutionHistory(entries, records, { sessionId, leafId, c
   for (let index = rows.length - 1; index >= 0; index--) {
     const { body, id, userIndex, timestamp } = rows[index];
     if (body.role === 'toolResult') continue;
-    const text = boundText(contentText(body.content), body.role === 'user' ? MAX_USER_TEXT : MAX_BLOCK_TEXT);
+    const text = body.role === 'user' ? boundUserText(contentText(body.content))
+      : boundText(contentText(body.content), MAX_BLOCK_TEXT);
     if (!text.text && !raw[index]?.imageRefs?.length) continue;
     bytes += Buffer.byteLength(text.text);
     if (shown.length >= MAX_MESSAGES || bytes > MAX_BODY_BYTES) { truncated = true; break; }

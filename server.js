@@ -34,6 +34,9 @@
  */
 
 import http from 'node:http';
+import { createHtmlWidgetStore } from './server/html-widget-store.js';
+import { createHtmlWidgetService } from './server/html-widget-service.js';
+import { createHtmlWidgetHttp } from './server/html-widget-http.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -498,6 +501,8 @@ const previewHtml = (input, options) => htmlPreviewClient.preview(input, options
 // Both temporary inspection and immutable publication embed the same explicitly
 // declared public resources; generated pages never acquire a network capability.
 const prepareHtml = createHtmlResourcePreparer().prepare;
+const htmlWidgetStore = createHtmlWidgetStore({ dataDir: DATA_DIR });
+const htmlWidgets = createHtmlWidgetService({ artifacts: htmlArtifactStore, stateStore: htmlWidgetStore, prepareHtml });
 // A dead v2 owner can be recovered only under the shared kernel gate. A live,
 // legacy/torn, or unknown owner stays unavailable; startup never steals it.
 void htmlArtifactStore.recoverLock().catch(error => {
@@ -642,6 +647,7 @@ const primaryToolLaunch = primaryToolGuard;
 const processAdmission = () => !toolScheduler.coordinating()
   && [...processManagers].reduce((n, manager) => n + manager.snapshot().activeCount, 0) <= 8;
 const htmlRenderBridge = createHtmlRenderBridge({ store: htmlArtifactStore, publication: htmlPublication,
+  widgets: htmlWidgets,
   preview: previewHtml, prepareHtml,
   launch: piLaunch, getCwd: () => runtime.getCurrentCwd(),
   readState: () => rpc.request({ type: 'get_state' }, { strict: true, timeoutMs: 1500 }),
@@ -1862,7 +1868,7 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
           || nativeWorkspaceRef.toolOptions(context.executionProfile.taskId) : ({root})=>resolveToolCommonDir(root),
       createSubagentParent: options => nativeSubagentsRef.createParent({...options,
         readPersisted:()=>{const target=runtimeRegistryRef.historyTarget(context.owner.conversationId);return readSubagentNativeHistory(target?.sessionLocator,target);}}),
-      captureProviderLaunch, usesPromptAgentProfile: usesGuiAgentProfile, readPromptCredentialGeneration, htmlArtifactStore, htmlPublication, previewHtml, prepareHtml,
+      captureProviderLaunch, usesPromptAgentProfile: usesGuiAgentProfile, readPromptCredentialGeneration, htmlArtifactStore, htmlPublication, previewHtml, prepareHtml, htmlWidgets,
       logEvent: (source, event, details) => logging.log(source, event, details),
       candidateAudit: context.workspace.branch?.startsWith('pi-gui/t4b/') ? event => candidateRunsRef?.audit(context.getOwner(),event) : null,
       createChanges: ({ launch, context, requestState }) => createSessionChangeBridge({ store: getEvidenceStore, launch,
@@ -1916,10 +1922,34 @@ const runtimeRoutes = createRuntimeRoutes({ registry: runtimeRegistry,
     executionTimelineStore.list(runtimeExecutionIdentity(target.locator))) || readSessionMessages(locator, {
       expected: target, nativeBranch: true, maxBytes: 24 * 1024 * 1024,
     }) });
-const htmlArtifacts = createHtmlArtifactHttp({ store: htmlArtifactStore, resolveScope: createHtmlArtifactAuthority({
+const htmlArtifactAuthority = createHtmlArtifactAuthority({
   registry: runtimeRegistry, sessions, getClassicOwner: primaryOwner,
   getClassicCwd: () => runtime.getCurrentCwd(), readClassicBranch: classicExecutionBranch,
-}), logEvent: (event, details) => logging.log('runtime', event, details) });
+});
+const htmlArtifacts = createHtmlArtifactHttp({ store: htmlArtifactStore, resolveScope: htmlArtifactAuthority,
+  logEvent: (event, details) => logging.log('runtime', event, details) });
+const htmlWidgetHttp = createHtmlWidgetHttp({ widgets: htmlWidgets, stateStore: htmlWidgetStore, resolveScope: htmlArtifactAuthority,
+  async submit(scope, command) {
+    if (scope?.conversationId && scope.conversationId !== 'classic-chat') {
+      if (!scope.owner) throw Object.assign(Error('runtime_not_ready'), { code: 'runtime_not_ready' });
+      const item = runtimeRegistry.snapshot().items.find(item => item.conversationId === scope.conversationId);
+      const queued = item?.activity === 'running';
+      await runtimeRegistry.command(scope.owner, command, { queueIfBusy: true });
+      return { status: queued ? 'queued' : 'accepted' };
+    }
+    const expected = JSON.stringify(scope?.owner), current = () => JSON.stringify(primaryOwner()) === expected;
+    if (!scope?.owner || !current()) throw Object.assign(Error('stale_runtime'), { code: 'stale_runtime' });
+    const guard = rpc.captureCommandGuard?.(command);
+    await worktrees.validateCurrent();
+    if (candidateRunsRef?.busy()) throw Object.assign(Error('runtime_busy'), { code: 'runtime_busy' });
+    await sessionChanges.assertReady();
+    guard?.();
+    if (!current()) throw Object.assign(Error('stale_runtime'), { code: 'stale_runtime' });
+    const queued = piActivity.busy();
+    await classicCommandRpc.send(command);
+    return { status: queued ? 'queued' : 'accepted' };
+  },
+});
 const htmlArtifactRoots = () => {
   const snapshot = runtimeRegistry.snapshot();
   if (!snapshot.ok) throw Error('registry_unavailable');
@@ -2237,6 +2267,43 @@ const messageEditRoutes = createMessageEditRoutes({
   },
   isolateForRecovery: isolateClassicEdit,
 });
+const classicCommandRpc = {
+    ...rpc,
+    getState: () => ({ ...rpc.getState(), legacyOwner: primaryOwner(), classicRunActive: piActivity.state().runActive,
+      cloneRevision: classicBranch.revision() }),
+    recoverClone: classicBranch.recover,
+    send: (cmd) => {
+      if (['new_session', 'switch_session', 'fork', 'clone'].includes(cmd.type) && (piActivity.busy() || rpc.stopState()?.pending || cmd.type==='switch_session'&&runtimeRegistry.liveCount())) throw new Error('session_running');
+      /* 编辑事务在飞时不允许任何会改变目标历史、owner 或 bridge 代次的命令。
+       * 事务自己的导航 / prompt 走 `rpc.request`，不经过这里。读取、Stop 与
+       * 审批应答显式放行；前端 disabled 之外的这层保护同样重要：双击、旧标签页、
+       * 手工 HTTP 都不能在导航和重发之间插进一条消息或切换会话。 */
+      if (messageEditService.blocksCommand(primaryNativeSession, cmd.type, { bridgeRun: rpc.getState().bridgeRun })) {
+        throw Object.assign(Error('消息编辑事务进行中，请稍候。'), { code: 'edit_in_progress' });
+      }
+      if (['prompt', 'steer', 'follow_up'].includes(cmd.type) && runtime.getCurrentCwd()) mutationAdmission.assertAllowed(runtime.getCurrentCwd());
+      modelGeneration.guardCommand(cmd);
+      const { __fallbackOwner, ...wire } = cmd;
+      const result = wire.type === 'abort' ? primaryNativeParent.stop(()=>rpc.abortAndWait(wire)).then(report=>{
+        if(report.parent.status==='rejected')throw report.parent.reason;return report.parent.value;
+      }) : classicBranch.send(wire);
+      modelGeneration.noteCommandAccepted(cmd);
+      piActivity.noteCommandAccepted(cmd);
+      observeClassicSubmission(cmd);
+      if (['prompt','steer','follow_up'].includes(cmd.type)) primaryToolGuard.resume();
+      return result;
+    },
+    abortAndWait: (cmd) => {
+      modelGeneration.guardCommand(cmd);
+      const { __fallbackOwner, ...wire } = cmd;
+      modelGeneration.noteCommandAccepted(cmd);
+      piActivity.noteCommandAccepted(cmd);
+      return primaryNativeParent.stop(()=>rpc.abortAndWait(wire)).then(report=>{
+        if(report.parent.status==='rejected')throw report.parent.reason;return report.parent.value;
+      });
+    },
+  };
+
 const route = createRouter({
   toolApprovalSettings, promptSuggestionSettings,
   systemStorage: createSystemStorage({ dataDir: DATA_DIR, piAgentDir: path.dirname(MODELS_JSON), env: process.env,
@@ -2294,6 +2361,7 @@ const route = createRouter({
   subagents: nativeSubagentRoutes,
   classicExecutionHistory: serveClassicExecutionHistory,
   htmlArtifacts,
+  htmlWidgets: htmlWidgetHttp,
   messageEdit: messageEditRoutes,
   legacyScope: primaryOwner,
   requireLegacyScope: () => runtimeRegistry.liveCount() > 0,
@@ -2309,42 +2377,7 @@ const route = createRouter({
    * `abortAndWait` 走同一套前置检查与记账（它不会写进 pi 的 stdin 之外的地方，
    * 但同样是「用户下的一条命令」）—— 这里显式列出来，别让 `...rpc` 把它
    * 悄悄漏过守卫。 */
-  rpc: {
-    ...rpc,
-    getState: () => ({ ...rpc.getState(), legacyOwner: primaryOwner(), classicRunActive: piActivity.state().runActive,
-      cloneRevision: classicBranch.revision() }),
-    recoverClone: classicBranch.recover,
-    send: (cmd) => {
-      if (['new_session', 'switch_session', 'fork', 'clone'].includes(cmd.type) && (piActivity.busy() || rpc.stopState()?.pending || cmd.type==='switch_session'&&runtimeRegistry.liveCount())) throw new Error('session_running');
-      /* 编辑事务在飞时不允许任何会改变目标历史、owner 或 bridge 代次的命令。
-       * 事务自己的导航 / prompt 走 `rpc.request`，不经过这里。读取、Stop 与
-       * 审批应答显式放行；前端 disabled 之外的这层保护同样重要：双击、旧标签页、
-       * 手工 HTTP 都不能在导航和重发之间插进一条消息或切换会话。 */
-      if (messageEditService.blocksCommand(primaryNativeSession, cmd.type, { bridgeRun: rpc.getState().bridgeRun })) {
-        throw Object.assign(Error('消息编辑事务进行中，请稍候。'), { code: 'edit_in_progress' });
-      }
-      if (['prompt', 'steer', 'follow_up'].includes(cmd.type) && runtime.getCurrentCwd()) mutationAdmission.assertAllowed(runtime.getCurrentCwd());
-      modelGeneration.guardCommand(cmd);
-      const { __fallbackOwner, ...wire } = cmd;
-      const result = wire.type === 'abort' ? primaryNativeParent.stop(()=>rpc.abortAndWait(wire)).then(report=>{
-        if(report.parent.status==='rejected')throw report.parent.reason;return report.parent.value;
-      }) : classicBranch.send(wire);
-      modelGeneration.noteCommandAccepted(cmd);
-      piActivity.noteCommandAccepted(cmd);
-      observeClassicSubmission(cmd);
-      if (['prompt','steer','follow_up'].includes(cmd.type)) primaryToolGuard.resume();
-      return result;
-    },
-    abortAndWait: (cmd) => {
-      modelGeneration.guardCommand(cmd);
-      const { __fallbackOwner, ...wire } = cmd;
-      modelGeneration.noteCommandAccepted(cmd);
-      piActivity.noteCommandAccepted(cmd);
-      return primaryNativeParent.stop(()=>rpc.abortAndWait(wire)).then(report=>{
-        if(report.parent.status==='rejected')throw report.parent.reason;return report.parent.value;
-      });
-    },
-  },
+  rpc: classicCommandRpc,
   providers,
   providerAuth,
   providerManagement,

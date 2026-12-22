@@ -17,7 +17,7 @@ export const HTML_ARTIFACT_STORE_LIMITS = Object.freeze({
 const META_BYTES = 16 * 1024;
 const TEMP = /^\.tmp-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const FILES = ['document.html', 'reference.json', '.pending'];
-const INPUT_KEYS = ['sessionId', 'messageId', 'toolCallId', 'title', 'html', 'height'];
+const INPUT_KEYS = ['sessionId', 'messageId', 'toolCallId', 'title', 'html', 'height', 'widgetId', 'widgetVersion', 'stateSchema'];
 const CODES = new Set(['html_artifact_invalid', 'html_artifact_not_found', 'html_artifact_conflict',
   'html_artifact_storage_unsafe', 'html_artifact_storage_corrupt', 'html_artifact_storage_busy',
   'html_artifact_storage_failed', 'html_artifact_storage_release_failed', 'html_artifact_quota']);
@@ -308,6 +308,7 @@ export function createHtmlArtifactStore({ dataDir, limits = {}, io = fs, checkpo
       sessionId: input.sessionId, messageId: input.messageId, toolCallId: input.toolCallId,
       title: input.title, height: normalizeHtmlArtifactHeight(input.height),
       bytes: bytes.length, digest: sha256(bytes), createdAt: new Date().toISOString(),
+      ...(input.widgetId !== undefined ? { widgetId: input.widgetId, widgetVersion: input.widgetVersion, stateSchema: input.stateSchema } : {}),
     });
     if (!artifact || /[\x80-\x9f]/.test(artifact.title)) fail('html_artifact_invalid');
     artifact.id = artifactId(artifact); artifact.contentRef = artifact.id;
@@ -350,7 +351,9 @@ export function createHtmlArtifactStore({ dataDir, limits = {}, io = fs, checkpo
         if (statMaybe(target)) {
           const item = disk(artifact.id), current = item.artifact;
           if (current.digest !== artifact.digest || current.bytes !== artifact.bytes
-            || current.title !== artifact.title || current.height !== artifact.height) fail('html_artifact_conflict');
+            || current.title !== artifact.title || current.height !== artifact.height
+            || current.widgetId !== artifact.widgetId || current.widgetVersion !== artifact.widgetVersion
+            || current.stateSchema !== artifact.stateSchema) fail('html_artifact_conflict');
           // A retry is a new publication intent even when the immutable tuple is
           // unchanged. Protect the native append/ack gap again, including after
           // restart, without rewriting HTML, reference bytes or stable IDs.

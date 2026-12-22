@@ -1,4 +1,5 @@
 import { iconMarkup } from './ui/icons.js';
+import { parseWidgetSubmission, widgetSubmissionText } from './html-widget-send.js';
 /* 对话渲染。
  *
  * 这里处理 pi 事件流里最麻烦的两条约定（见 pi docs/rpc.md）：
@@ -343,9 +344,12 @@ export function scrollBottom(force) {
 
 /* ---------- 独立 HTML Artifact：线程本身持有引用/资源 ---------- */
 const classicArtifacts = new Map();
-function classicArtifactNode(reference) {
+function classicArtifactNode(reference, reopened = false) {
   const artifact = projectHtmlArtifactReference(reference);
-  if (!artifact || classicArtifacts.has(artifact.id)) return null;
+  if (!artifact) return null;
+  const key = artifact.widgetId || artifact.id;
+  const existing = classicArtifacts.get(key);
+  if (existing) { if (artifact.widgetId) void existing.update?.(artifact); if (reopened) existing.reopen?.(); return null; }
   const generation = threadGeneration;
   const owner = S.legacyOwner && { ...S.legacyOwner };
   const ownerKey = JSON.stringify(owner);
@@ -364,15 +368,16 @@ function classicArtifactNode(reference) {
   });
   if (!viewer) return null;
   viewer.node.dataset.anchorId = 'artifact-' + artifact.id;
-  classicArtifacts.set(artifact.id, viewer);
+  classicArtifacts.set(key, viewer);
   return viewer.node;
 }
 
 export function appendClassicHtmlArtifact(event) {
   if (event?.isError === true || event?._replay || S.switching) return null;
   const artifact = htmlArtifactFromToolResult(event?.result);
-  if (!artifact || artifact.toolCallId !== event.toolCallId || artifact.sessionId !== S.legacyOwner?.sessionId) return null;
-  const node = classicArtifactNode(artifact);
+  const reopened = artifact?.widgetId && event.result?.details?.reopened === true;
+  if (!artifact || !reopened && artifact.toolCallId !== event.toolCallId || !reopened && artifact.sessionId !== S.legacyOwner?.sessionId) return null;
+  const node = classicArtifactNode(artifact, reopened);
   if (!node) return null;
   ensureThread().append(node);
   // A following tool cannot be appended into a pre-artifact work fold.
@@ -1067,7 +1072,9 @@ function refreshClassicEdits() {
 }
 
 function classicUserActions(article, msg, userIndex) {
-  return messageActions(textOf(msg), {
+  const text = textOf(msg);
+  if (parseWidgetSubmission(text)) return messageActions(widgetSubmissionText(text));
+  return messageActions(text, {
     editDisabled: !classicEditIdle(),
     onEdit: () => openClassicEditor(article, msg, userIndex),
   });

@@ -7,9 +7,9 @@ const closed = (value, keys) => value && typeof value === 'object' && !Array.isA
 const equal = (a, b) => Boolean(a && b && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => Object.hasOwn(b, key) && a[key] === b[key]));
 const fail = code => { throw Object.assign(Error('HTML visualization unavailable.'), { code }); };
 const identityOf = value => JSON.stringify([value?.sessionId, value?.sessionLocator, value?.sessionIdentity, value?.cwd, value?.locator]);
-const cut = (entries, branchEpoch, leafId) => ({ entries, branchEpoch, leafId, key: JSON.stringify([branchEpoch, leafId]) });
+const cut = (entries, branchEpoch, leafId, sessionId) => ({ entries, branchEpoch, leafId, sessionId, key: JSON.stringify([branchEpoch, leafId]) });
 
-function sameBranchAdvance(first, last) {
+export function sameBranchAdvance(first, last) {
   if (!first || !last) return false;
   if (first.key === last.key) return true;
   /* 同一分支（branchEpoch 未变）上的严格前向追加（例如模型调用 html_render 后
@@ -35,7 +35,7 @@ export function createHtmlArtifactAuthority({ registry, sessions, getClassicOwne
       const branch = await readClassicBranch(owner, entries => { path = entries; });
       if (!equal(owner, getClassicOwner())) fail('stale_runtime');
       if (!branch || !path) fail('reference_pending');
-      return cut(path, branch.branchEpoch, branch.leafId);
+      return cut(path, branch.branchEpoch, branch.leafId, owner.sessionId);
     };
   }
   return async scope => {
@@ -56,7 +56,7 @@ export function createHtmlArtifactAuthority({ registry, sessions, getClassicOwne
           const branch = await registry.executionBranch(owner, null, entries => { path = entries; });
           if (!equal(owner, registry.getOwner(scope.conversationId))) fail('stale_runtime');
           if (!branch || !path) fail('reference_pending');
-          return cut(path, branch.branchEpoch, branch.leafId);
+          return cut(path, branch.branchEpoch, branch.leafId, owner.sessionId);
         };
       }
       if (scope.owner !== undefined) fail('stale_runtime');
@@ -71,7 +71,7 @@ export function createHtmlArtifactAuthority({ registry, sessions, getClassicOwne
         const native = readHtmlArtifactSession(target.sessionLocator, target);
         if (!current()) fail('stale_runtime');
         if (!native) fail('reference_pending');
-        return cut(native.branch, identity, native.leafId);
+        return cut(native.branch, identity, native.leafId, target.sessionId);
       };
     }
     const owner = getClassicOwner();
@@ -89,7 +89,7 @@ export function createHtmlArtifactAuthority({ registry, sessions, getClassicOwne
       if (registry.ownsNativeSession(target.sessionId)) fail('reference_pending');
       const native = readHtmlArtifactSession(target.file, { cwd: target.cwd, sessionId: target.sessionId, sessionIdentity });
       if (!native) fail('reference_pending');
-      return cut(native.branch, JSON.stringify(sessionIdentity), native.leafId);
+      return cut(native.branch, JSON.stringify(sessionIdentity), native.leafId, target.sessionId);
     };
   };
 }

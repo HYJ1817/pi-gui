@@ -946,7 +946,14 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
   };
 
   check('共享给 server 的 runtime-timeline 保持纯投影（无 DOM/IO，只依赖纯模型合同）', () => {
-    return inspectPureModule(SHARED_RUNTIME_TIMELINE, ['./plan-model.js', './html-artifact-model.js', './message-image-model.js']);
+    return inspectPureModule(SHARED_RUNTIME_TIMELINE, ['./plan-model.js', './html-artifact-model.js', './message-image-model.js', './html-widget-send-model.js']);
+  });
+
+  check('组件提交共享合同保持无 DOM/IO，lib 入口仅转发纯模型', () => {
+    const libCheck = inspectPureModule(path.resolve(path.join(ROOT, 'lib', 'html-widget-send-model.js')),
+      ['../public/html-widget-send-model.js'], { forwardOnly: true });
+    if (libCheck !== true) return 'lib=' + libCheck;
+    return inspectPureModule(path.resolve(path.join(ROOT, 'public', 'html-widget-send-model.js')));
   });
 
   check('共享给 server 的 html-preview-model 保持无依赖纯投影（无 DOM/IO）', () => {

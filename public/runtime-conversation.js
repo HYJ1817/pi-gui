@@ -63,6 +63,7 @@ import { closeUsagePopover } from './ui/usage-popover.js';
 import { popVisible } from './ui/popover.js';
 import { preserveTextSelection } from './ui/text-selection.js';
 import { userBody } from './ui/user-message-body.js';
+import { parseWidgetSubmission, widgetSubmissionText } from './html-widget-send.js';
 import { createMessageImagePreviews } from './ui/message-image-preview.js';
 import { messageImageReferences, messageImageText } from './message-image-model.js';
 import { openMessageEditor, closeMessageEditor, messageEditErrorText, messageEditRequestId, messageEditorBusy, resolveEditAcceptance, rememberPendingMessageEdit, retainMessageEditDraft, clearPendingMessageEdit, readPendingMessageEdit, resumePendingMessageEdit, isEditInProgress, offerCleanupRetry } from './ui/message-edit.js';
@@ -77,7 +78,7 @@ import { approvalResponseCommand } from './approval-model.js';
 import { approvalChoice, appendChoiceDetails } from './ui/approval-choice.js';
 import { setThinkingFloatPaused, updateThinkingFloatText } from './thinking-float.js';
 import { normalizePlan } from './plan-model.js';
-import { boundText, contentText, MAX_BLOCK_TEXT, MAX_USER_TEXT, usageProjection } from './runtime-timeline.js';
+import { boundText, boundUserText, contentText, MAX_BLOCK_TEXT, MAX_USER_TEXT, usageProjection } from './runtime-timeline.js';
 import { projectHtmlArtifactReference } from './html-artifact-model.js';
 import { createHtmlArtifactViewer, mountHtmlArtifacts } from './html-artifact-viewer.js';
 import { renderPlan, setPlanStalled, updatePlan } from './plan-view.js';
@@ -2954,13 +2955,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       row.dataset.roleLabel = block.kind === 'user' ? uiText('你', 'You') : 'Pi';
       if (block.kind === 'user') {
         const textBody = el('div', 'rtc-history-user-text', block.text);
+        if (parseWidgetSubmission(block.text)) textBody.replaceChildren(...userBody({ content: block.text }).childNodes);
         const missingAttachment = el('div', 'msg-att-chips', uiText('附件暂不可恢复', 'Attachment cannot be restored'));
         missingAttachment.hidden = true;
         row.append(textBody, missingAttachment);
-        const editAction = channel || history || options.readOnly || !Number.isInteger(block.userIndex)
+        const editAction = channel || history || options.readOnly || parseWidgetSubmission(block.text) || !Number.isInteger(block.userIndex)
           ? null
           : () => openRuntimeUserEdit(row, block, record, options.notify);
-        const actionBar = messageActions(block.text, editAction ? { onEdit: editAction } : {});
+        const actionBar = messageActions(widgetSubmissionText(block.text), editAction ? { onEdit: editAction } : {});
         const editButton = editAction ? actionBar.querySelector('button.message-edit') : null;
         // A Pi user-message echo is stronger evidence than HTTP dispatch or
         // queue acceptance. Do not infer a receipt for historic/provisional rows.
@@ -2992,6 +2994,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           return { ...shown, available: Boolean(imageRow) };
         }
         const updateActions = value => {
+          value = widgetSubmissionText(value);
           if (actionText === value) return;
           actionText = value;
           actionBar.updateText(value);
@@ -3116,7 +3119,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           if (reading) restoreReadingPosition(output, output, reading);
         },
       });
-      return viewer && { node: viewer.node, artifactScopeKey: binding.key, update() {}, dispose: viewer.dispose };
+      let reopenSequence = block.reopenSequence || 0;
+      return viewer && { node: viewer.node, artifactScopeKey: binding.key,
+        update(next) {
+          if (next?.artifact?.widgetId) void viewer.update?.(next.artifact);
+          if ((next?.reopenSequence || 0) > reopenSequence) viewer.reopen?.();
+          reopenSequence = next?.reopenSequence || 0;
+        }, dispose: viewer.dispose };
     }
     if (block.kind === 'thinking') {
       /* 只有带真实历史 usage 的 Thinking 才包一层，用来在折叠区外显示用量；
@@ -3911,6 +3920,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     for (const block of blocks) {
       if (!block || typeof block.id !== 'string') continue;
       let info = view.timeline.nodes.get(block.id);
+      const sameWidget = info && block.kind === 'html_artifact' && block.artifact?.widgetId
+        && info.block?.artifact?.widgetId === block.artifact.widgetId && info.artifactScopeKey === artifactScopeKey;
+      if (sameWidget && info.block !== block) info.block = block;
       if (info && (info.block !== block || (block.kind === 'html_artifact' && info.artifactScopeKey !== artifactScopeKey))) {
         info.dispose?.();
         info.node.remove();
@@ -4283,7 +4295,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           if (i < messages.length) {
             const source = messages[i];
             const limit = source.role === 'user' ? MAX_USER_TEXT : MAX_BLOCK_TEXT;
-            const message = page && source.text?.length > limit ? { ...source, text: source.text.slice(0, limit) + '…' } : source;
+            const message = source.role === 'user' ? { ...source, text: boundUserText(source.text).text }
+              : page && source.text?.length > limit ? { ...source, text: source.text.slice(0, limit) + '…' } : source;
             const row = el('div', 'rtc-history-message');
             row.dataset.role = message.role;
             row.setAttribute('aria-label', message.role === 'user' ? uiText('你', 'You') : uiText('助手', 'Assistant'));
@@ -4308,7 +4321,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
               row.append(body);
               if (visibleImages) row.append(messageImages.row(refs, { scope: binding, messageId: message.messageId, names: shown.names,
                 isCurrent: () => messageImageCurrent(r, view, true, binding) }));
-              if (message.role === 'user') row.append(messageActions(message.text));
+              if (message.role === 'user') row.append(messageActions(widgetSubmissionText(message.text)));
             }
             output.append(row);
           }

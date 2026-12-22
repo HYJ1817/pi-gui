@@ -1,19 +1,24 @@
-import { HTML_RENDER_TOOL, htmlArtifactFromToolResult, htmlArtifactToolDetails } from '../public/html-artifact-model.js';
+import { HTML_RENDER_TOOL, HTML_WIDGET_TOOL, htmlArtifactFromToolResult, htmlArtifactToolDetails } from '../public/html-artifact-model.js';
 import { HTML_PREVIEW_TOOL, projectHtmlPreviewResult } from '../public/html-preview-model.js';
 
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
-const htmlName = name => name === HTML_RENDER_TOOL || name === HTML_PREVIEW_TOOL;
+const htmlName = name => [HTML_RENDER_TOOL, HTML_PREVIEW_TOOL, HTML_WIDGET_TOOL].includes(name);
 const isPreview = value => value?.name === HTML_PREVIEW_TOOL || value?.toolName === HTML_PREVIEW_TOOL
   || value?.details?.kind === 'html_preview';
 const isHtml = value => htmlName(value?.name) || htmlName(value?.toolName)
-  || value?.details?.kind === 'html_artifact' || isPreview(value);
+  || ['html_artifact', 'html_widget'].includes(value?.details?.kind) || isPreview(value);
 const safeText = artifact => artifact ? `HTML: ${artifact.title} (${artifact.id})` : 'HTML visualization unavailable.';
 
 export function projectHtmlToolResult(result, toolName = null) {
   if (toolName === HTML_PREVIEW_TOOL || isPreview(result)) return projectHtmlPreviewResult(result);
   const artifact = htmlArtifactFromToolResult(result);
+  if (!artifact && (toolName === HTML_WIDGET_TOOL || result?.toolName === HTML_WIDGET_TOOL || result?.details?.kind === 'html_widget')) {
+    return { content: [{ type: 'text', text: result?.isError === true ? 'Widget action failed.' : 'Widget action completed.' }],
+      ...(result?.isError === true ? { isError: true } : {}) };
+  }
   return { content: [{ type: 'text', text: safeText(artifact) }],
-    ...(artifact ? { details: htmlArtifactToolDetails(artifact) } : { isError: true }) };
+    ...(artifact ? { details: { ...htmlArtifactToolDetails(artifact),
+      ...(result?.details?.reopened === true && artifact.widgetId ? { reopened: true } : {}) } } : { isError: true }) };
 }
 
 // Last outbound boundary, before SSE/backlog or public history. A provider's
@@ -26,11 +31,11 @@ export function projectHtmlArtifacts(value, toolName = null) {
     if (Array.isArray(node)) return node.map(item => visit(item, depth + 1));
     if (!object(node)) return node;
     if (isHtml(node) && node.type === 'toolCall') {
-      return { type: 'toolCall', id: node.id, name: isPreview(node) ? HTML_PREVIEW_TOOL : HTML_RENDER_TOOL, arguments: {} };
+      return { type: 'toolCall', id: node.id, name: node.name, arguments: {} };
     }
     if (isHtml(node) && node.role === 'toolResult') {
-      return { role: 'toolResult', toolName: isPreview(node) ? HTML_PREVIEW_TOOL : HTML_RENDER_TOOL, toolCallId: node.toolCallId,
-        ...(typeof node.timestamp === 'number' ? { timestamp: node.timestamp } : {}), ...projectHtmlToolResult(node) };
+      return { role: 'toolResult', toolName: node.toolName, toolCallId: node.toolCallId,
+        ...(typeof node.timestamp === 'number' ? { timestamp: node.timestamp } : {}), ...projectHtmlToolResult(node, node.toolName) };
     }
     // Real Pi wire events can carry non-string type payloads in nested nodes
     // (for example object-valued content parts); fail closed as non-execution.
@@ -84,7 +89,7 @@ export function htmlReferencesInPath(entries) {
       for (const call of Array.isArray(message.content) ? message.content : []) {
         if (call?.type !== 'toolCall') continue;
         if (declarations.has(call.id)) declarations.set(call.id, null);
-        else declarations.set(call.id, call.name === HTML_RENDER_TOOL ? { messageId: entry.id, seen: false, artifact: null } : null);
+        else declarations.set(call.id, [HTML_RENDER_TOOL, HTML_WIDGET_TOOL].includes(call.name) ? { messageId: entry.id, tool: call.name, seen: false, artifact: null } : null);
       }
     } else if (message?.role === 'user') {
       flush(); declarations.clear();
@@ -93,7 +98,7 @@ export function htmlReferencesInPath(entries) {
       if (!declaration) continue;
       if (declaration.seen) { declaration.artifact = null; continue; }
       declaration.seen = true;
-      if (message.toolName !== HTML_RENDER_TOOL) continue;
+      if (message.toolName !== declaration.tool) continue;
       const artifact = htmlArtifactFromToolResult(message);
       if (artifact && artifact.messageId === declaration.messageId && artifact.toolCallId === message.toolCallId) declaration.artifact = artifact;
     }

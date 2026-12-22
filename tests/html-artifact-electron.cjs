@@ -31,6 +31,7 @@ async function run() {
   const timeout = setTimeout(() => child.kill(), 90000);
   const result = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', (code, signal) => resolve({ code, signal })); });
   clearTimeout(timeout);
+  fs.writeFileSync(path.join(root, 'electron.log'), output);
   const file = path.join(root, 'report.json');
   if (!fs.existsSync(file)) throw Error(`Electron produced no report (exit ${result.code}, signal ${result.signal}); ${output}`);
   const report = JSON.parse(fs.readFileSync(file, 'utf8'));

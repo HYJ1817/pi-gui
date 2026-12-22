@@ -708,6 +708,26 @@ Electron 与普通应用渲染进程之间的桥为 `electron/preload.cjs`，
 `electron/external-files.cjs` 的可信来源与原生确认）。`tests/electron-guard.cjs`
 钉住了桥的形状；文件链接动作另有后端身份与授权测试。
 
+### HTML Artifact 与 Widget 子框架
+
+主窗口保持 `sandbox:true`、`contextIsolation:true`、`nodeIntegration:false`，
+`nodeIntegrationInSubFrames:false`、`nodeIntegrationInWorker:false`。子文档不运行宿主
+preload；主框架桥仍由真实主框架身份保护。Widget 的调试能力只在所属 iframe 主世界执行，
+没有获得 Node、Electron、令牌、文件或任意宿主 RPC。
+
+初始空白 iframe 没有不可信源码，也不允许脚本。native registration 仍以真实 DOM、
+frameTreeNodeId、主框架身份和 webPreferences 判断资格。实际 srcdoc 的可信引导代码
+在解析模型字节前安装 CSP 和当前 realm 的网络构造器限制。**这不能证明所有后代文档
+均无网络能力。**本次正常沙箱专项复现了基线嵌套 srcdoc 的 TURN TCP 外发：原测试在
+后代回报前提前判定。已修正观察时序并保留失败，当前没有完整网络隔离资格。实验性
+子 preload、Connection-Allowlist 和 Session proxy 未进入交付；不能将局部成功当作修复。
+详见[本次验证与未解决项](generative-ui-acceptance.md)。
+
+组件只能经绑定当前会话/快照/实例的窄状态与提交桥参与任务；不会取得任意 Pi 工具或
+其他会话权限。状态与版本、故障和真实原生验证边界见 [Generative UI](generative-ui.md)
+及其[验收记录](generative-ui-acceptance.md)。独立的 html_preview 继续使用自己的
+qualification 与静态降级路径，不能从内嵌组件测试推断其资格。
+
 ### 外链白名单
 
 「交给系统浏览器打开」有以下路径：

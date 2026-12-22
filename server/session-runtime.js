@@ -35,7 +35,7 @@ import { normalizeSelectOptions } from '../lib/approval-model.js';
 import { classifyGenerationError, safeFallbackFailure } from '../lib/model-fallback.js';
 import { createHtmlRenderBridge } from './html-render-bridge.js';
 import { projectHtmlArtifacts, projectHtmlToolResult } from './html-artifact-projection.js';
-import { htmlArtifactFromToolResult } from '../public/html-artifact-model.js';
+import { htmlArtifactFromToolResult, HTML_WIDGET_TOOL } from '../public/html-artifact-model.js';
 import { HTML_PREVIEW_TOOL } from '../public/html-preview-model.js';
 import { resolveExecutionProfile, createRestrictedExecutionPolicy } from './subagents/execution-profile.js';
 
@@ -300,7 +300,7 @@ function projectedMessage(msg) {
   if (msg.role === 'toolResult') {
     return { role: msg.role, toolCallId: validWireId(msg.toolCallId) ? msg.toolCallId : undefined,
       toolName: safeToolName(msg.toolName), isError: msg.isError === true, content: [],
-      ...(['html_render', HTML_PREVIEW_TOOL].includes(msg.toolName) ? projectHtmlToolResult(msg, msg.toolName) : {}) };
+      ...(['html_render', HTML_WIDGET_TOOL, HTML_PREVIEW_TOOL].includes(msg.toolName) ? projectHtmlToolResult(msg, msg.toolName) : {}) };
   }
   const out = { role: msg.role };
   if (msg.role !== 'assistant' && msg.role !== 'user') return out;
@@ -486,7 +486,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   piBin = 'pi', piLaunch = null, env = process.env, dataDir,
   guiPort = () => null, browser = null, processAdmission = () => true, readModelsConfig = () => null,
   sessionDir = null, extraArgs = [], supervisorFactory = createPiSupervisor, createChanges = null, mutationAdmission = null, toolScheduler = null, candidateAudit = null,
-  captureProviderLaunch = null, usesPromptAgentProfile = null, readPromptCredentialGeneration = null, htmlArtifactStore = null, htmlPublication = null, previewHtml = null, prepareHtml = null, logEvent = null,
+  captureProviderLaunch = null, usesPromptAgentProfile = null, readPromptCredentialGeneration = null, htmlArtifactStore = null, htmlPublication = null, previewHtml = null, prepareHtml = null, htmlWidgets = null, logEvent = null,
   requireToolApproval = () => false, approvalRevision } = {}) {
   const profile = resolveExecutionProfile(context, executionProfile);
   const restricted = profile !== null;
@@ -594,6 +594,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     resume: (...args) => toolGuard?.resume(...args),
   } : toolGuard;
   const htmlBridge = !restricted && htmlArtifactStore ? createHtmlRenderBridge({ store: htmlArtifactStore, publication: htmlPublication,
+    widgets: htmlWidgets,
     preview: previewHtml, prepareHtml,
     launch, getCwd: () => context.cwd, capture: captureGuard, isCurrent: guardCurrent,
     scopeForWitness: witness => ({ kind: 'runtime', owner: { ...witness.owner, sessionId: witness.sessionId } }),

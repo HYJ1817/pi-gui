@@ -1,5 +1,6 @@
 /* Authorized message presentation shared by Classic and Runtime. */
 import { createIcon } from './icons.js';
+import { widgetSubmissionBody } from '../html-widget-send.js';
 import { md } from '../markdown.js';
 import { icon, iconFor } from '../util.js';
 import { FILE_BLOCK_RE } from '../attachments.js';
@@ -108,6 +109,8 @@ export function userBody(msg) {
   body.className = 'msg-body';
 
   const raw = textOf(msg) || '(空消息)';
+  const submission = widgetSubmissionBody(raw);
+  if (submission) { body.append(submission); return body; }
 
   const imgs = Array.isArray(msg?.content) ? msg.content.filter((c) => c?.type === 'image' && c.data) : [];
   if (imgs.length) body.appendChild(attChips(imgs));

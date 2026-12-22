@@ -8,6 +8,10 @@ import { htmlArtifactDocument, HTML_ARTIFACT_FRAME_NAME, HTML_ARTIFACT_PERMISSIO
 import { createHtmlArtifactResizeController, createHtmlArtifactVisibilityController } from './html-artifact-layout.js';
 import { createArtifactDialog } from './html-artifact-dialog.js';
 import { createArtifactInteractions, validArtifactMessage } from './html-artifact-interactions.js';
+import { createHtmlWidgetController } from './html-widget-controller.js';
+import { createHtmlWidgetControls } from './html-widget-controls.js';
+import { createHtmlWidgetPanel } from './html-widget-panel.js';
+import { createHtmlWidgetSubmissions } from './html-widget-submissions.js';
 
 const viewers = new WeakMap(); // DOM resource ownership, never an HTML/message cache.
 const REGISTER_TIMEOUT_MS = 3000;
@@ -55,9 +59,9 @@ const sameReference = (left, right) => right && Object.keys(left).every(key => l
 
 export function createHtmlArtifactViewer(reference, {
   scope, deferred = false, unavailableCode = null, isCurrent = () => true, document: doc = globalThis.document,
-  fetcher = readHtmlArtifact, preserveLayout = null,
+  fetcher = readHtmlArtifact, widgetRequest, preserveLayout = null,
 } = {}) {
-  const artifact = projectHtmlArtifactReference(reference);
+  let artifact = projectHtmlArtifactReference(reference);
   const capturedScope = captureScope(scope);
   if (!artifact || !doc?.defaultView) return null;
   const view = doc.defaultView;
@@ -82,6 +86,9 @@ export function createHtmlArtifactViewer(reference, {
   let visibility = null, visible = false, lastEscape = -Infinity;
   let presentationSequence = 0, pendingPresentation = null;
   let unsubscribeTheme = null, themeObserver = null, lastTheme = '';
+  let latest = artifact, widgetInfo = null, widgetControls = null, panel = null, submissions = null;
+  let historySelected = false, selection = 0, loadTask = null, scrollCapture = null;
+  let retainedScroll = null;
   const timers = new Map();
   const current = () => !disposed && wrapper.isConnected && isCurrent();
   const clearTimer = key => {
@@ -120,12 +127,78 @@ export function createHtmlArtifactViewer(reference, {
   wrapper.append(notice);
   const interactions = createArtifactInteractions({ document: doc, isCurrent: current, getFrame: () => frame,
     closeExpanded: () => dialog.close(), report });
+  const postWidget = value => {
+    if (!current() || !registered || !nonce || !frame) return;
+    frame.contentWindow?.postMessage({ schemaVersion: 1, type: 'widget', id: artifact.id, nonce, ...value }, '*');
+  };
+  const widget = artifact.widgetId ? createHtmlWidgetController({ reference: artifact, scope: capturedScope,
+    document: doc, isCurrent: current, ...(widgetRequest ? { request: widgetRequest } : {}), post: postWidget, report,
+    onRetry: value => widgetControls?.setRetry(value),
+    onPendingSubmissions: values => submissions?.update(values),
+    onWidget: info => {
+      latest = info.latest; widgetInfo = info; widgetControls?.update(artifact, info);
+      // Metadata from a heartbeat may discover a new version. Let the current
+      // hydration settle first; history is never interrupted by this update.
+      if (!historySelected && latest.id !== artifact.id) queueMicrotask(() => {
+        if (current() && latest.id !== artifact.id && !historySelected) void selectReference(latest, false);
+      });
+    },
+  }) : null;
+  if (widget) {
+    wrapper.dataset.widgetId = artifact.widgetId;
+    widgetControls = createHtmlWidgetControls({ document: doc, reference: artifact,
+      onSelect: (next, historical) => { void selectReference(next, historical); },
+      onPanel: () => { dialog.close(); void panel?.open(); }, onRetry: () => widget.retry() });
+    wrapper.prepend(widgetControls.node);
+    submissions = createHtmlWidgetSubmissions(doc); wrapper.append(submissions.node);
+    panel = createHtmlWidgetPanel({ wrapper, nodes: [...wrapper.children], document: doc,
+      id: artifact.widgetId, title: artifact.title, isCurrent: current,
+      present: expanded => requestPresentation(expanded, 'panel'), report,
+      onChange: () => { sendVisibility(); visibility?.refresh(); } });
+  }
+  function captureWidgetScroll() {
+    if (!widget || wrapper.dataset.state !== 'ready' || !frame) return Promise.resolve(retainedScroll);
+    if (scrollCapture) { scrollCapture.resolve(null); scrollCapture = null; }
+    return new Promise(resolve => {
+      const requestId = randomNonce(view); scrollCapture = { requestId, resolve };
+      later('widget-scroll', 250, () => { scrollCapture = null; resolve(retainedScroll); });
+      postWidget({ action: 'capture-scroll', requestId });
+    });
+  }
+  async function selectReference(next, historical = false) {
+    if (!widget || !current() || next.widgetId !== artifact.widgetId) return false;
+    historySelected = historical;
+    if (artifact.id === next.id) { widgetControls.update(artifact, widgetInfo); return true; }
+    const selected = ++selection;
+    const scroll = await captureWidgetScroll();
+    if (loadTask) await loadTask;
+    if (!current() || selected !== selection) return false;
+    dialog.close();
+    retainedScroll = scroll; artifact = next; wrapper.dataset.artifactId = next.id;
+    if (frame) frame.title = artifact.title;
+    dialog.surface.setAttribute('aria-label', artifact.title);
+    widgetControls.update(artifact, widgetInfo); panel?.sync();
+    return load();
+  }
+  async function update(reference) {
+    const next = projectHtmlArtifactReference(reference);
+    if (!next || disposed) return false;
+    if (!widget) return next.id === artifact.id && sameReference(artifact, next);
+    if (next.widgetId !== artifact.widgetId) return false;
+    if (next.widgetVersion >= latest.widgetVersion) latest = next;
+    widget.setLatest(latest);
+    if (widgetInfo) widgetInfo = { ...widgetInfo, latest, versions: [...new Map(
+      [...widgetInfo.versions, next].map(item => [item.id, item])).values()].slice(-128) };
+    widgetControls.update(artifact, widgetInfo || { latest, versions: [artifact, next], title: latest.title });
+    if (historySelected || artifact.id === latest.id || !started || !current()) return true;
+    return selectReference(latest, false);
+  }
   function settlePresentation(ok) {
     if (!pendingPresentation) return;
     const pending = pendingPresentation; pendingPresentation = null;
     clearTimer('presentation'); pending.resolve(ok);
   }
-  function requestPresentation(expanded) {
+  function requestPresentation(expanded, layer) {
     settlePresentation(false);
     if (!current() || !registered || !frame?.contentWindow || !nonce
       || presentationSequence >= Number.MAX_SAFE_INTEGER) return Promise.resolve(false);
@@ -135,20 +208,23 @@ export function createHtmlArtifactViewer(reference, {
       later('presentation', PRESENTATION_TIMEOUT_MS, () => settlePresentation(false));
       try {
         frame.contentWindow.postMessage({ schemaVersion: 1, type: 'presentation', id: artifact.id,
-          nonce, expanded, sequence }, '*');
+          nonce, expanded, sequence, ...(layer ? { layer } : {}) }, '*');
       } catch { settlePresentation(false); }
     });
   }
   function sendVisibility() {
+    widget?.setVisible(!doc.hidden && (visible || dialog.isExpanded() || panel?.isOpen()));
+    panel?.sync();
     if (!current() || !registered || !frame || !nonce) return;
     frame.contentWindow?.postMessage({ schemaVersion: 1, type: 'visibility', id: artifact.id, nonce,
-      visible: !doc.hidden && (visible || dialog.isExpanded()) }, '*');
+      visible: !doc.hidden && (visible || dialog.isExpanded() || panel?.isOpen()) }, '*');
   }
   const releaseRegistration = () => {
     try { Promise.resolve(bridge?.releaseFrame?.({ name: HTML_ARTIFACT_FRAME_NAME })).catch(() => {}); }
     catch { /* best-effort cleanup; native guards never unprotect a live frame */ }
   };
   const removeFrame = () => {
+    widget?.setReady(false);
     settlePresentation(false);
     resizer?.dispose(); resizer = null;
     interactions.closeImage(); dialog.close();
@@ -166,6 +242,7 @@ export function createHtmlArtifactViewer(reference, {
       removeFrame(); wrapper.dataset.state = 'error'; wrapper.setAttribute('aria-busy', 'false');
       status.hidden = false; caption.textContent = text; retry.hidden = !retryable; retry.disabled = !retryable;
     });
+    panel?.sync();
   };
   const sendTheme = (force = false) => {
     if (!current() || !registered || !nonce || !frame) return;
@@ -186,17 +263,23 @@ export function createHtmlArtifactViewer(reference, {
       clearTimer('ready');
       layout(() => { wrapper.dataset.state = 'ready'; wrapper.setAttribute('aria-busy', 'false'); status.hidden = true; });
       sendTheme(true); sendVisibility();
+      widget?.setReady(true);
     } else if (value.type === 'resize') {
       resizer?.accept(value);
     } else if (value.type === 'presentation-ready') {
       const pending = pendingPresentation;
       if (!pending || value.sequence !== pending.sequence || value.expanded !== pending.expanded) return;
       settlePresentation(view.performance.now() < pending.deadline);
+    } else if (value.type === 'widget' && widget && wrapper.dataset.state === 'ready') {
+      if (value.action === 'scroll' && scrollCapture?.requestId === value.requestId) {
+        const pending = scrollCapture; scrollCapture = null; clearTimer('widget-scroll');
+        retainedScroll = { ...value.scroll }; pending.resolve(retainedScroll);
+      } else widget.handle(value);
     } else if (wrapper.dataset.state === 'ready') {
       if (value.type === 'escape' && view.performance.now() - lastEscape >= 250) {
         lastEscape = view.performance.now();
         if (interactions.hasImage()) interactions.closeImage();
-        else dialog.close(); // Also cancels an expansion still waiting for ACK.
+        else if (!dialog.close()) panel?.close();
       } else if (value.type === 'link') void interactions.link(value.href);
       else if (value.type === 'image') interactions.image(value.src, value.alt);
     }
@@ -246,7 +329,12 @@ export function createHtmlArtifactViewer(reference, {
     }
     return null;
   }
-  async function load() {
+  function load() {
+    if (loadTask) return loadTask;
+    loadTask = loadCurrent().finally(() => { loadTask = null; });
+    return loadTask;
+  }
+  async function loadCurrent() {
     if (!current() || inFlight || deferred) return false;
     if (!capturedScope && unavailableCode) {
       fail(artifactFailureText({ code: unavailableCode }), { phase: 'scope', code: unavailableCode, retryable: true });
@@ -256,13 +344,18 @@ export function createHtmlArtifactViewer(reference, {
     const generation = ++attempt;
     try {
       layout(() => {
-        removeFrame(); appendEmptyFrame(); wrapper.dataset.state = 'loading'; wrapper.setAttribute('aria-busy', 'true');
+        if (!widget || !frame) { removeFrame(); appendEmptyFrame(); }
+        else { widget.setReady(false); settlePresentation(false); clearTimer('ready'); }
+        wrapper.dataset.state = 'loading'; wrapper.setAttribute('aria-busy', 'true'); panel?.sync();
         status.hidden = false; caption.textContent = '正在加载可视化…'; retry.hidden = true; retry.disabled = true;
       });
-      registered = await register(generation);
+      if (!registered) registered = await register(generation);
       if (!current() || generation !== attempt) return false;
       if (!registered) { fail('可视化安全环境不可用。', { phase: 'register', code: 'security_unavailable' }); return false; }
       controller = new AbortController();
+      const hydrated = widget ? await bounded('widget-hydrate', widget.hydrate(artifact), READ_TIMEOUT_MS) : null;
+      if (!current() || generation !== attempt) return false;
+      if (widget && !hydrated) { fail('组件状态读取失败，请重试。', { phase: 'read', code: 'html_store_unavailable' }); return false; }
       const fetched = await bounded('read', read(controller.signal), READ_TIMEOUT_MS);
       if (!current() || generation !== attempt || controller.signal.aborted) return false;
       if (!fetched || !fetched.result) { fail('可视化加载超时，请重试。', { phase: 'read', code: 'read_timeout' }); return false; }
@@ -289,7 +382,8 @@ export function createHtmlArtifactViewer(reference, {
       // The fetched HTML remains only in this call and the isolated srcdoc;
       // ordinary state, tool details, diagnostics and caches never own it.
       frame.srcdoc = htmlArtifactDocument(result.html, { id: artifact.id, nonce,
-        hostOrigin: view.location.origin, theme: readHtmlArtifactTheme(doc) });
+        hostOrigin: view.location.origin, theme: readHtmlArtifactTheme(doc),
+        ...(hydrated ? { widget: { ...hydrated, ...(retainedScroll ? { scroll: retainedScroll } : {}) } } : {}) });
       later('ready', READY_TIMEOUT_MS, () => fail('可视化未能显示，请重试。', { phase: 'handshake', code: 'ready_timeout' }));
       return true;
     } catch { if (current()) fail('可视化暂时无法加载。', { phase: 'load', code: 'unexpected_error' }); return false; }
@@ -316,16 +410,26 @@ export function createHtmlArtifactViewer(reference, {
     if (disposed) return;
     disposed = true; ++attempt; settlePresentation(false);
     controller?.abort(); controller = null;
+    ++selection;
+    if (scrollCapture) { scrollCapture.resolve(null); scrollCapture = null; }
     for (const key of [...timers.keys()]) clearTimer(key);
     unsubscribeTheme?.(); themeObserver?.disconnect(); visibility?.dispose();
     view.removeEventListener('message', onMessage); view.removeEventListener('pagehide', dispose);
     retry.onclick = null;
+    panel?.dispose(); widgetControls?.dispose(); submissions?.dispose(); widget?.dispose();
     interactions.dispose(); dialog.dispose();
     removeFrame();
     viewers.delete(wrapper);
   }
   retry.onclick = () => { void load(); };
-  const viewer = { node: wrapper, mount, dispose };
+  function reopen({ panel: inPanel = false } = {}) {
+    if (!current()) return false;
+    if (inPanel && panel) { void panel.open(); return true; }
+    if (panel?.isOpen()) { void panel.open(); return true; }
+    wrapper.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
+    return true;
+  }
+  const viewer = { node: wrapper, mount, update, reopen, dispose };
   viewers.set(wrapper, viewer);
   return viewer;
 }

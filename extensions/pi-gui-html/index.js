@@ -1,9 +1,10 @@
 import http from 'node:http';
+import { installHtmlWidget, HTML_WIDGET_ERROR_CODES, HTML_THEME_GUIDE } from './widget.js';
 
 const fail = code => Object.assign(Error('HTML visualization unavailable.'), { code });
 const CODES = new Set(['invalid_request', 'stale_runtime', 'html_bridge_unavailable', 'html_cancelled',
   'html_immutable_conflict', 'html_storage_full', 'html_too_large', 'html_store_unavailable',
-  'html_preview_unavailable', 'html_preview_timeout', 'html_preview_busy', 'html_preview_failed',
+  'html_preview_unavailable', 'html_preview_timeout', 'html_preview_busy', 'html_preview_failed', ...HTML_WIDGET_ERROR_CODES,
   ...['invalid', 'url', 'blocked', 'offline', 'proxy', 'unsupported', 'reference', 'dns', 'network', 'timeout',
     'cancelled', 'redirect', 'response', 'encoding', 'type', 'too_large', 'busy'].map(code => 'html_resource_' + code)]);
 const htmlParameter = { type: 'string', minLength: 1, maxLength: 2097152,
@@ -34,7 +35,8 @@ export function htmlTransport(connection, action, body, { signal, timeoutMs = 80
       'content-type': 'application/json', 'content-length': payload.length, 'x-pi-gui-html-token': connection.token,
     } }, res => {
       const chunks = []; let size = 0;
-      const limit = action === 'preview' ? 4 * 1024 * 1024 + 16384 : 4096;
+      const limit = action === 'preview' ? 4 * 1024 * 1024 + 16384
+        : action === 'widget' ? 2 * 1024 * 1024 + 128 * 1024 : 4096;
       res.on('data', chunk => { size += chunk.length; if (size > limit) { finish(fail('html_bridge_unavailable')); req.destroy(); } else chunks.push(chunk); });
       res.on('error', () => finish(fail('html_bridge_unavailable')));
       res.on('aborted', () => finish(fail('html_bridge_unavailable')));
@@ -48,7 +50,10 @@ export function htmlTransport(connection, action, body, { signal, timeoutMs = 80
     });
     req.on('error', () => finish(fail('html_bridge_unavailable')));
     signal?.addEventListener('abort', abort, { once: true });
-    timer = setTimeout(() => { finish(fail('html_bridge_unavailable')); req.destroy(); }, timeoutMs);
+    timer = setTimeout(() => {
+      finish(fail(action === 'widget' && body.action === 'run' ? 'widget_run_timeout' : 'html_bridge_unavailable'));
+      req.destroy();
+    }, timeoutMs);
     req.end(payload);
   });
 }
@@ -99,6 +104,8 @@ export function installHtmlRender(pi, connection) {
       return image ? { ...message, content: [...message.content, image] } : message;
     }) };
   });
+  installHtmlWidget(pi, { session: ctx => state || start(ctx), hello, current, ownerMessage, post,
+    errorCodes: CODES, htmlParameter, resourceParameter });
   pi.registerTool({
     name: 'html_preview', label: 'Preview visual reply',
     description: 'Inspect a temporary rendering before publishing. Returns size, layout, console and resource diagnostics. Vision models receive a screenshot. Static preview checks layout only because page JavaScript is disabled.',
@@ -151,12 +158,12 @@ export function installHtmlRender(pi, connection) {
   });
   pi.registerTool({
     name: 'html_render', label: 'Visual reply',
-    description: 'Publish a self-contained HTML visualization in the conversation. Returns an immutable snapshot reference, not a URL.',
-    promptSnippet: 'Use html_render when a chart, comparison, process, architecture, timeline, table, or interactive UI would materially improve the answer, even when the user did not request a visual.',
+    description: 'Publish a self-contained HTML visualization with local-only interactions. Returns an immutable snapshot reference, not a URL. Use html_widget for saved business state or agent input.',
+    promptSnippet: 'Use html_render when a chart, comparison, process, architecture, timeline, table, or local-only interactive UI would materially improve the answer, even when the user did not request a visual. For saved state or agent input, read html_widget help.',
     promptGuidelines: [
       'Choose visuals when they clarify real data, relationships or interactions. Keep simple questions, routine edits and translations in text. Publish simple visuals directly. For complex visuals, inspect an html_preview, correct material issues, and repeat only when needed. Continue the normal answer after publishing.',
       'Use inline CSS, SVG and JavaScript. Keep interactions local and use DOM methods such as createElement, textContent and replaceChildren. Declare optional public HTTPS images in resources; remote scripts, styles, fonts and page network access are unavailable.',
-      'Use theme CSS variables: --background, --foreground, --muted, --muted-foreground, --border, --primary, --accent, --destructive, --warning, --success, --info, --chart-1 through --chart-6, --radius, --font-sans, --font-mono. Supply CSS fallbacks. Use --foreground or --muted-foreground for text, not chart colors. Pair every colored series with visible labels or a data table; light-theme --chart-3, --chart-4 and --chart-5 do not provide 3:1 contrast on the background. Do not add an outer card or a meaningless repeated title. Avoid 100vh and unbounded height; fit content to the provided initial height.',
+      HTML_THEME_GUIDE,
     ],
     parameters: { type: 'object', properties: {
       title: { type: 'string', minLength: 1, maxLength: 160, description: 'Short accessible visualization title.' },

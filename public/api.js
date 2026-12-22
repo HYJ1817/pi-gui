@@ -198,6 +198,8 @@ export async function fetchRuntimeMessageImage(scope, image, { signal } = {}) {
  * complete captured scope together so a late response cannot be retargeted. */
 export const readHtmlArtifact = (id, scope, { signal } = {}) =>
   sendJSON('/api/html-artifacts/read', { body: { id, scope }, applicationScoped: true, signal });
+export const htmlWidgetAction = (body, { signal } = {}) =>
+  sendJSON('/api/html-widgets', { body, applicationScoped: true, signal });
 
 export const getClassicExecutionHistory = ({ owner, branchEpoch }, { signal } = {}) =>
   sendJSON('/api/execution-history', { body: { owner, branchEpoch }, applicationScoped: true, signal });

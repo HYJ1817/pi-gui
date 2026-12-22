@@ -4,8 +4,10 @@ const h = require('./visual-replies-support.cjs');
 function prepareNormalPi(world) {
   const shim = h.prepareFakePi(world), pkg = path.join(world, 'node_modules/@earendil-works/pi-coding-agent');
   fs.copyFileSync(path.join(__dirname, 'visual-replies-normal-pi.cjs'), path.join(pkg, 'cli.cjs'));
-  fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.6.0', bin: { pi: 'cli.cjs' } }));
-  // Excerpts from installed Pi 1.6 public declarations, not a pretend extra RPC.
+  fs.copyFileSync(path.join(__dirname, 'visual-replies-normal-sdk.mjs'), path.join(pkg, 'sdk.mjs'));
+  fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.11.0',
+    bin: { pi: 'cli.cjs' }, exports: { '.': './sdk.mjs' } }));
+  // Excerpts from installed Pi 1.11 public declarations, not an extra RPC.
   fs.writeFileSync(path.join(pkg, 'dist/core/extensions/types.d.ts'), `
 export interface ExtensionAPI {
  on(event: "session_start", handler: ExtensionHandler<SessionStartEvent>): () => void;
@@ -154,6 +156,36 @@ async function checkDriver() {
   const child = new (require('node:events').EventEmitter)(); child.exitCode = null; child.signalCode = null;
   assert.equal(await waitForExit(child, 1), false); assert.equal(child.listenerCount('exit'), 0);
   passed++; console.log('PASS bounded-exit-wait-removes-listener');
+  // Qualify the same public SDK + RPC surfaces that the actual draft composer
+  // reads. A successful legacy handshake does not make a draft sendable.
+  const normalWorld = h.createWorld(), normalEnv = prepareNormalPi(normalWorld);
+  const packageDir = path.join(normalWorld, 'node_modules/@earendil-works/pi-coding-agent');
+  const { createAuthSdk, resolveAuthSdk } = await import('../../server/provider-auth-sdk.js');
+  check('offline-package-declares-public-sdk-entry', () => assert.ok(resolveAuthSdk(packageDir)));
+  const sdk = createAuthSdk({ resolvePackageDir: () => packageDir, env: h.childEnvironment(normalWorld),
+    authPath: path.join(normalWorld, 'agent/auth.json'), modelsPath: path.join(normalWorld, 'agent/models.json') });
+  try {
+    const catalog = await sdk.catalog();
+    check('offline-sdk-catalog-confirms-default-without-model-call', () => {
+      assert.equal(catalog.ok, true); assert.equal(catalog.models.length, 1);
+      assert.deepEqual(catalog.implicitDefaultModel, { provider: 'fixture', id: 'no-model' });
+      assert.equal(catalog.thinkingLevel, 'off');
+      assert.deepEqual(catalog.models[0].previewThinkingLevels, []);
+    });
+  } finally { sdk.dispose(); }
+  const commands = ['get_state', 'get_available_models', 'get_available_thinking_levels'].map((type, index) => ({ type, id: String(index) }));
+  const rpc = require('node:child_process').spawnSync(process.execPath, [path.join(packageDir, 'cli.cjs'), '--mode', 'rpc'], {
+    cwd: path.join(normalWorld, 'project-a'), env: { ...h.childEnvironment(normalWorld), ...normalEnv },
+    input: commands.map(command => JSON.stringify(command)).join('\n') + '\n', encoding: 'utf8', timeout: 10000, windowsHide: true });
+  check('offline-rpc-answers-current-composer-reads', () => {
+    assert.equal(rpc.status, 0); assert.equal(rpc.stderr, '');
+    const responses = rpc.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+    assert.equal(responses.length, commands.length); assert.ok(responses.every(response => response.success));
+    const data = type => responses.find(response => response.command === type).data;
+    assert.equal(data('get_state').model.id, 'no-model'); assert.equal(data('get_state').thinkingLevel, 'off');
+    assert.equal(data('get_available_models').models[0].id, 'no-model');
+    assert.deepEqual(data('get_available_thinking_levels').levels, []);
+  });
   h.saveJson(path.join(world, 'evidence/functional-driver-checks.json'), { passed, failed: 0,
     realPi: false, modelCalls: 0, userConfigRead: false, authRead: false, electronSpawned: false });
   console.log(`Visual Replies functional driver: ${passed}/${passed}; evidence=${path.join(world, 'evidence')}`);

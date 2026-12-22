@@ -7,7 +7,7 @@ import { json, readRawBody, parseJsonObject, sendRequestError } from './http-uti
 import { readExecutionBranch } from './execution-timeline.js';
 import { HTML_RESOURCE_ERROR_CODES } from './html-resource-policy.js';
 import { HTML_PREVIEW_TOOL } from '../public/html-preview-model.js';
-import { HTML_ARTIFACT_MAX_BYTES, HTML_RENDER_TOOL, htmlArtifactToolDetails,
+import { HTML_ARTIFACT_MAX_BYTES, HTML_RENDER_TOOL, HTML_WIDGET_TOOL, htmlArtifactToolDetails,
   normalizeHtmlArtifactHeight, projectHtmlArtifactReference } from '../public/html-artifact-model.js';
 
 const fail = code => { throw Object.assign(Error('HTML visualization unavailable.'), { code }); };
@@ -27,6 +27,7 @@ function directory(file) {
   if (!stat.isDirectory()) throw Error();
   return JSON.stringify([canonical(file), stat.dev, stat.ino, stat.birthtimeMs]);
 }
+const extensionStamp = file => stamp(file) + ':' + stamp(path.join(path.dirname(file), 'widget.js'));
 function contract(launch) {
   try {
     const root = launch.packageDir();
@@ -47,18 +48,21 @@ function contract(launch) {
 const CODES = new Set(['invalid_request', 'stale_runtime', 'html_bridge_unavailable', 'html_cancelled',
   'html_immutable_conflict', 'html_storage_full', 'html_too_large', 'html_store_unavailable',
   'html_preview_unavailable', 'html_preview_timeout', 'html_preview_busy', 'html_preview_failed',
+  'widget_state_conflict', 'widget_state_invalid', 'widget_state_quota', 'widget_version_conflict', 'widget_state_exists',
+  'widget_version_limit', 'widget_edit_mismatch', 'widget_no_active_frame', 'widget_run_busy', 'widget_run_timeout',
+  'widget_instance_limit', 'widget_run_expired', 'widget_historical_readonly', 'reference_pending',
   ...HTML_RESOURCE_ERROR_CODES]);
 
 // One private capability per child launch, never shared with the tool guard or
 // renderer. Native IDs are assertions to verify, not authority supplied by HTTP.
 export function createHtmlRenderBridge({ store, launch, getCwd, readState, readEntries, capture,
   isCurrent, scopeForWitness, canRevalidate = () => false, supported, readTimeoutMs = 1500, publication = null,
-  preview = null, prepareHtml = null } = {}) {
+  preview = null, prepareHtml = null, widgets = null } = {}) {
   let server = null, binding = null, disposed = false, preparing = null;
   const source = () => launch.identityKey?.() ?? launch.packageDir?.();
   function valid(b) {
     try { return !disposed && b === binding && !b.revoked && b.source === source()
-      && b.cwd === directory(getCwd()) && b.extensionStamp === stamp(b.extension); }
+      && b.cwd === directory(getCwd()) && b.extensionStamp === extensionStamp(b.extension); }
     catch { return false; }
   }
   function check(b, witness, epoch) {
@@ -86,9 +90,11 @@ export function createHtmlRenderBridge({ store, launch, getCwd, readState, readE
     if (!state || state.__error || state.sessionId !== native) fail('html_bridge_unavailable');
   }
   async function declaration(b, body, witness, epoch, tool) {
+    let entries = null;
     const branch = await readExecutionBranch({ scope: scopeForWitness(witness), branchEpoch: epoch,
       readState: () => bounded(b, readState), readEntries: () => bounded(b, readEntries),
       isCurrent: () => { check(b, witness, epoch); return true; },
+      onVerifiedPath: path => { entries = path; },
     });
     check(b, witness, epoch);
     if (!branch) fail('html_bridge_unavailable');
@@ -97,6 +103,7 @@ export function createHtmlRenderBridge({ store, launch, getCwd, readState, readE
     // The most recent assistant owns this execution, not an older reused call ID.
     if (branch.entries.slice(index + 1).some(row => ['assistant', 'user'].includes(row.role)
       || row.role === 'toolResult' && row.toolCallId === body.toolCallId)) fail('stale_runtime');
+    return entries;
   }
   async function route(req, res) {
     const b = binding;
@@ -118,6 +125,19 @@ export function createHtmlRenderBridge({ store, launch, getCwd, readState, readE
         await verify(b, body.sessionId, witness, epoch);
         b.native = body.sessionId; b.witness = witness;
         return json(res, 200, { ok: true });
+      }
+      if (req.url === '/widget') {
+        if (!widgets || b.native !== body.sessionId || !identifier(body.messageId) || !identifier(body.toolCallId)) fail('invalid_request');
+        const entries = await declaration(b, body, witness, epoch, HTML_WIDGET_TOOL);
+        const finish = publication?.begin?.();
+        try {
+        const value = await widgets.execute(body, { entries, signal: controller.signal, check: () => {
+          check(b, witness, epoch); if (controller.signal.aborted) fail('html_cancelled');
+        } });
+        await declaration(b, body, witness, epoch, HTML_WIDGET_TOOL);
+        check(b, witness, epoch); b.witness = witness;
+        return json(res, 200, { ok: true, ...value });
+        } finally { finish?.(); }
       }
       const isPreview = req.url === '/preview';
       const keys = ['sessionId', 'messageId', 'toolCallId', 'html', 'height', 'resources'];
@@ -177,7 +197,7 @@ export function createHtmlRenderBridge({ store, launch, getCwd, readState, readE
         if (disposed || !(supported !== undefined ? supported : contract(launch))) return null;
         const extension = path.join(materializeDir('extensions/pi-gui-html'), 'index.js');
         const b = { token: randomBytes(32).toString('hex'), source: source(), cwd: directory(getCwd()), extension,
-          extensionStamp: stamp(extension), native: null, witness: null, epoch: 0, paused: false, revoked: false, waits: new Set() };
+          extensionStamp: extensionStamp(extension), native: null, witness: null, epoch: 0, paused: false, revoked: false, waits: new Set() };
         binding = b;
         if (!server) {
           server = http.createServer((req, res) => { void route(req, res); });
