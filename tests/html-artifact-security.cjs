@@ -6,7 +6,7 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { createHtmlArtifactSecurity, safeEnvironment, FRAME_NAME, CHANNELS } = require('../electron/html-artifact-security.cjs');
+const { createHtmlArtifactSecurity, configureHtmlArtifactBlink, safeEnvironment, FRAME_NAME, CHANNELS } = require('../electron/html-artifact-security.cjs');
 const ORIGIN = 'http://127.0.0.1:18000';
 const TOKEN_HEADER = 'X-Pi-Gui-Token';
 const TOKEN = 'synthetic-test-only';
@@ -20,8 +20,24 @@ function world(options = {}) {
     [name, (_filter, handler) => { assert.equal(hooks[name], undefined, 'only one listener per event'); hooks[name] = handler; }]));
   session.setPermissionCheckHandler = handler => { hooks.permissionCheck = handler; };
   session.setPermissionRequestHandler = handler => { hooks.permissionRequest = handler; };
+  session.setProxy = async config => {
+    if (options.proxyFailure) throw Error('synthetic');
+    if (options.listenerErrorDuringPreparation) deny.emit('error', Error('synthetic'));
+    session.proxy = config;
+  };
+  session.closeAllConnections = async () => { if (options.connectionsFailure) throw Error('synthetic'); hooks.connectionsClosed = true; };
+  const deny = new EventEmitter();
+  Object.assign(deny, { listening: false,
+    listen(_port, address, callback) {
+      assert.equal(address, '127.0.0.1');
+      if (options.bindFailure) { this.emit('error', Error('synthetic_bind_failure')); return; }
+      this.listening = true; callback();
+    },
+    address: () => ({ port: 19000 }), unref() {},
+    close() { this.listening = false; this.emit('close'); } });
   const wc = new EventEmitter();
   Object.assign(wc, { id: 7, session, isDestroyed: () => false,
+    destroy() { hooks.contentsDestroyed = true; wc.emit('destroyed'); },
     getLastWebPreferences: () => ({ ...preferences, ...options.prefs }),
     setWebRTCIPHandlingPolicy: policy => { wc.rtc = policy; }, getWebRTCIPHandlingPolicy: () => wc.rtc,
     setWindowOpenHandler: handler => { hooks.popup = handler; } });
@@ -30,8 +46,12 @@ function world(options = {}) {
   main.framesInSubtree = [main];
   main.executeJavaScript = async () => ({ count: main.framesInSubtree.filter(f => f.name === FRAME_NAME).length, valid: true });
   const security = createHtmlArtifactSecurity({ getWindow: () => ({ webContents: wc }), origin: ORIGIN,
-    argv: [], execArgv: [], env: {}, registrationTimeoutMs: 40, pollIntervalMs: 1, ...options });
+    argv: [], execArgv: [], env: {}, registrationTimeoutMs: 40, pollIntervalMs: 1,
+    getSwitchValue: () => 'dnsPrefetchingEnabled=false',
+    onNetworkFailure: () => { hooks.networkFailure = true; },
+    createDenyServer: handler => { hooks.denySocket = handler; return deny; }, ...options });
   security.installSessionGuards(session);
+  if (options.installNetwork !== false) void security.prepareSessionNetwork(session).catch(() => {});
   security.attachWebContents(wc);
   security.installIpc({ handle: (channel, fn) => handlers.set(channel, fn), removeHandler: channel => handlers.delete(channel) });
   if (options.installRequests !== false) security.installRequestGuards(session, {
@@ -46,9 +66,72 @@ function world(options = {}) {
     url: ORIGIN + '/api/status', resourceType: 'xhr', method: 'GET', initiatorOrigin: frame.origin,
     requestHeaders: { 'x-pi-gui-token': 'spoof', [TOKEN_HEADER]: 'spoof2', Accept: 'application/json' }, ...extra });
   const hook = (name, details) => { let calls = 0, result; hooks[name](details, value => { calls++; result = value; }); assert.equal(calls, 1); return result; };
-  return { security, wc, main, event, add, request, hook, hooks, session, handlers };
+  return { security, wc, main, event, add, request, hook, hooks, session, handlers, deny };
 }
 const register = w => w.security.registerFrame(w.event, { name: FRAME_NAME });
+
+test('native DNS setting is installed before ready, preserves unrelated values and overrides conflicts', () => {
+  let value = 'imagesEnabled=false,dnsPrefetchingEnabled=true';
+  const app = { isReady: () => false, commandLine: { getSwitchValue: () => value,
+    appendSwitch(name, next) { assert.equal(name, 'blink-settings'); value = next; } } };
+  configureHtmlArtifactBlink(app);
+  assert.equal(value, 'imagesEnabled=false,dnsPrefetchingEnabled=false');
+  configureHtmlArtifactBlink(app);
+  assert.equal(value, 'imagesEnabled=false,dnsPrefetchingEnabled=false');
+  assert.throws(() => configureHtmlArtifactBlink({ ...app, isReady: () => true }), /artifact_network_startup_late/);
+});
+
+test('registration requires confirmed native DNS and proxy preparation', async () => {
+  for (const options of [{ installNetwork: false }, { proxyFailure: true },
+    { getSwitchValue: () => '' }, { getSwitchValue: () => 'dnsPrefetchingEnabled=true' },
+    { getSwitchValue: () => 'dnsPrefetchingEnabled=false,dnsPrefetchingEnabled=true' }]) {
+    const w = world(options); w.add();
+    assert.equal((await register(w)).code, 'unsafe_environment');
+  }
+});
+
+test('rejecting proxy has only an exact HTTP backend bypass and stays bound until frame destruction', async () => {
+  const w = world(); w.add(); assert.equal((await register(w)).ok, true);
+  assert.deepEqual(w.session.proxy, { mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:19000',
+    proxyBypassRules: '<-loopback>;' + ORIGIN });
+  let destroyed = false; w.hooks.denySocket({ destroy() { destroyed = true; } });
+  assert.equal(destroyed, true); assert.equal(w.deny.maxConnections, 64);
+  assert.equal(w.hooks.connectionsClosed, true);
+  w.security.dispose(); assert.equal(w.deny.listening, true);
+  w.wc.emit('destroyed'); assert.equal(w.deny.listening, false);
+  assert.equal(w.hooks.networkFailure, undefined, 'normal final disposal must not trigger fatal shutdown');
+});
+
+test('bind, proxy and connection-pool failures remain unqualified and close their own listener', async () => {
+  for (const options of [{ bindFailure: true }, { proxyFailure: true }, { connectionsFailure: true },
+    { listenerErrorDuringPreparation: true }]) {
+    const w = world(options); w.add();
+    await assert.rejects(w.security.prepareSessionNetwork(w.session));
+    assert.equal((await register(w)).code, 'unsafe_environment');
+    assert.equal(w.deny.listening, false);
+    assert.equal(w.hooks.networkFailure, undefined, 'no running content was qualified');
+  }
+});
+
+test('network preparation is bound to one Session and cannot restart after disposal', async () => {
+  const w = world({ installNetwork: false });
+  await assert.rejects(w.security.prepareSessionNetwork({}), /artifact_session_unavailable/);
+  await w.security.prepareSessionNetwork(w.session);
+  const proxy = w.session.proxy;
+  await w.security.prepareSessionNetwork(w.session);
+  assert.equal(w.session.proxy, proxy);
+  w.security.dispose();
+  await assert.rejects(w.security.prepareSessionNetwork(w.session), /artifact_session_unavailable/);
+});
+
+test('losing a qualified proxy listener destroys live guarded contents instead of only rejecting new registration', async () => {
+  for (const event of ['close', 'error']) {
+    const w = world(); w.add(); assert.equal((await register(w)).ok, true);
+    w.deny.emit(event, event === 'error' ? Error('synthetic') : undefined);
+    assert.equal(w.hooks.contentsDestroyed, true, event);
+    assert.equal(w.hooks.networkFailure, true, event);
+  }
+});
 
 test('only the actual trusted main frame authenticates and reaches guarded IPC', () => {
   const w = world(), child = w.add(), guard = w.security.guardHandler(() => 'allowed');
@@ -331,4 +414,10 @@ test('production wiring retains one composed request policy and explicit host pr
   assert.match(main, /if \(isBrowserWebContents\(wc\)\) return/);
   assert.doesNotMatch(main, /CREDENTIAL_SHEET_PARTITION|credentialSheet|registerCredentialScheme/);
   assert.match(main, /createProviderCredentialDesktop\(\{/);
+  const networkSessions = main.slice(main.indexOf('getSessions: () =>'), main.indexOf('testConnection: createSystemConnectionTest'));
+  assert.match(networkSessions, /session\.fromPartition\(BROWSER_PARTITION\)/);
+  assert.doesNotMatch(networkSessions, /defaultSession/);
+  assert.match(main, /onNetworkFailure: \(\) => app\.exit\(1\)/);
+  assert.ok(main.indexOf('configureHtmlArtifactBlink(app)') < main.indexOf('app.whenReady().then'));
+  assert.ok(main.indexOf('await htmlArtifactSecurity.prepareSessionNetwork') < main.lastIndexOf('createWindow('));
 });

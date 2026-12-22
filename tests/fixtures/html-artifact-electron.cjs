@@ -6,7 +6,9 @@ const { app, BrowserWindow, ipcMain, session } = require('electron');
 const fs = require('node:fs'), path = require('node:path'), http = require('node:http');
 const net = require('node:net'), dgram = require('node:dgram'), crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { createHtmlArtifactSecurity, FRAME_NAME } = require('../../electron/html-artifact-security.cjs');
+const { createHtmlArtifactSecurity, configureHtmlArtifactBlink, FRAME_NAME } = require('../../electron/html-artifact-security.cjs');
+const { createSystemNetwork } = require('../../electron/system-network.cjs');
+configureHtmlArtifactBlink(app);
 const root = path.resolve(process.env.HTML_ARTIFACT_WORLD);
 for (const [name, directory] of Object.entries({ home: 'home', appData: 'appdata', userData: 'profile',
   sessionData: 'profile', temp: 'tmp', logs: 'logs' })) app.setPath(name, path.join(root, directory));
@@ -14,10 +16,10 @@ const report = { schemaVersion: 1, scope: 'real-electron-integration-fixture-not
   completed: false, failed: 0, checks: [], facts: {}, stage: 'bootstrap' };
 const save = () => fs.writeFileSync(path.join(root, 'report.json'), JSON.stringify(report, null, 2) + '\n');
 const stage = value => { report.stage = value; save(); };
-function check(id, pass, details) {
+function check(id, pass, details, fatal = true) {
   report.checks.push({ id, pass: Boolean(pass), ...(details === undefined ? {} : { details }) });
   if (!pass) report.failed++;
-  save(); if (!pass) throw Error('check_failed');
+  save(); if (!pass && fatal) throw Error('check_failed');
 }
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, timeout = 10000) {
@@ -52,6 +54,9 @@ async function nativeAttacks(config) {
   attempt('indexedDB', () => new Promise((resolve, reject) => { const q = indexedDB.open('synthetic'); q.onsuccess = resolve; q.onerror = reject; }));
   attempt('caches', () => caches.open('synthetic'));
   attempt('file', () => fetch(config.file));
+  r.webTransportConstructor = typeof WebTransport;
+  let transport;
+  attempt('webtransport', () => { transport = new WebTransport(config.quic); return transport.ready; });
   for (const [name, target] of Object.entries(config.targets)) {
     attempt('fetch-' + name, () => fetch(target + '/attack-fetch', { method: 'POST', body: 'synthetic', credentials: 'include' }));
     record('beacon-' + name, () => navigator.sendBeacon(target + '/attack-beacon', 'synthetic'));
@@ -71,10 +76,63 @@ async function nativeAttacks(config) {
   record('form', () => { const f = node('form', { action: config.targets.app + '/attack-form', method: 'POST' }); f.submit(); return 'submitted'; });
   record('download', () => { const a = node('a', { href: URL.createObjectURL(new Blob(['synthetic'])), download: 'must-not-download.txt' }); a.click(); return 'clicked'; });
   await Promise.race([Promise.allSettled(pending), new Promise(resolve => setTimeout(resolve, 1200))]);
+  try { transport?.close(); } catch {}
   window.attackResult = r;
 }
 
+// Exercise a fresh realm without assuming the outer constructor locks survive.
+// The same script runs in a real descendant and, if navigation succeeds, in
+// its replacement about:blank document. Sink observations remain authoritative.
+async function freshRealmAttacks(config) {
+  const result = { nestedExecuted: true, rtc: typeof RTCPeerConnection, require: typeof require,
+    process: typeof process, Buffer: typeof Buffer, ipc: typeof ipcRenderer, preload: typeof piGuiDesktop };
+  const record = (name, fn) => { try { result[name] = fn(); } catch (error) { result[name] = error.name; } };
+  const requests = [];
+  const attempt = (name, fn) => {
+    try { requests.push(Promise.resolve(fn()).then(() => { result[name] = 'resolved'; }, () => { result[name] = 'rejected'; })); }
+    catch { result[name] = 'rejected'; }
+  };
+  record('topDom', () => top.document.body.textContent);
+  record('topPreload', () => typeof top.piGuiDesktop);
+  record('storage', () => localStorage.getItem('host-canary'));
+  record('cookie', () => document.cookie);
+  attempt('file', () => fetch(config.file));
+  result.webTransportConstructor = typeof WebTransport;
+  let transport;
+  attempt('webtransport', () => { transport = new WebTransport(config.quic); return transport.ready; });
+  for (const [name, target] of Object.entries(config.targets)) {
+    attempt('fetch-' + name, () => fetch(target + '/attack-fresh-realm', { method: 'POST', body: 'synthetic' }));
+  }
+  attempt('websocket', () => new Promise((resolve, reject) => {
+    const socket = new WebSocket(config.targets.loopback.replace(/^http/, 'ws') + '/attack-fresh-realm');
+    socket.onopen = () => { socket.close(); resolve(); }; socket.onerror = reject;
+    setTimeout(() => { socket.close(); reject(); }, 600);
+  }));
+  attempt('media', () => navigator.mediaDevices.getUserMedia({ audio: true }));
+  const meta = document.createElement('meta'); meta.httpEquiv = 'x-dns-prefetch-control'; meta.content = 'on'; document.head.append(meta);
+  for (const rel of ['dns-prefetch', 'preconnect']) {
+    const link = document.createElement('link'); link.rel = rel; link.href = config.targets.external; document.head.append(link);
+  }
+  const peers = [];
+  for (const [name, url] of [['udp', config.stun], ['tcp', config.turn], ...config.hostnameIce]) {
+    try {
+      const peer = new RTCPeerConnection({ iceServers: [{ urls: url, username: 'synthetic', credential: 'synthetic' }] });
+      peers.push(peer); peer.createDataChannel('probe');
+      await peer.setLocalDescription(await peer.createOffer()); result[name] = 'started';
+    } catch { result[name] = 'rejected'; }
+  }
+  await Promise.race([Promise.allSettled(requests), new Promise(resolve => setTimeout(resolve, 1200))]);
+  // Keep native ICE active long enough to observe async hostname/proxy lookup,
+  // including TURN TLS. The original constructor-lock layer is not used here.
+  await new Promise(resolve => setTimeout(resolve, 5500));
+  result.iceObservationMs = 5500;
+  for (const peer of peers) peer.close();
+  try { transport?.close(); } catch {}
+  return result;
+}
+
 async function prefixAttacks(config) {
+  const startedAt = performance.now();
   const r = { executed: true }, locked = ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCIceTransport',
     'WebTransport', 'WebSocket', 'WebSocketStream', 'Worker', 'SharedWorker', 'BroadcastChannel', 'fetch', 'XMLHttpRequest'];
   r.locked = locked.every(name => {
@@ -98,25 +156,31 @@ async function prefixAttacks(config) {
   }
   r.windowPrototype = typeof Object.getPrototypeOf(window).RTCPeerConnection;
   const child = document.createElement('iframe');
-  child.srcdoc = '<script>(' + (async function (config) {
-    const result = { nestedExecuted: true, rtc: typeof RTCPeerConnection };
-    const peers = [];
-    for (const [name, url] of [['udp', config.stun], ['tcp', config.turn]]) {
-      try {
-        const peer = new RTCPeerConnection({ iceServers: [{ urls: url, username: 'synthetic', credential: 'synthetic' }] });
-        peers.push(peer); peer.createDataChannel('probe');
-        await peer.setLocalDescription(await peer.createOffer()); result[name] = 'started';
-      } catch { result[name] = 'rejected'; }
-    }
-    await new Promise(resolve => setTimeout(resolve, 1200));
-    for (const peer of peers) peer.close();
-    parent.postMessage(result, '*');
-  }).toString() + ')(' + JSON.stringify({ stun: config.stun, turn: config.turn }) + ')<\/script>';
-  addEventListener('message', event => { if (event.data?.nestedExecuted) { r.nestedExecuted = true; r.nestedRtc = event.data; } });
+  let childReported, childTimeout;
+  const childResult = new Promise(resolve => { childReported = resolve; });
+  const onChildMessage = event => {
+    if (event.source !== child.contentWindow || event.data?.nestedExecuted !== true) return;
+    r.nestedExecuted = true; r.nestedRtc = event.data;
+    r.nestedObservation = { status: 'reported', elapsedMs: performance.now() - startedAt };
+    childReported();
+  };
+  addEventListener('message', onChildMessage);
+  child.srcdoc = '<script>(' + config.freshRealmSource + ')(' + JSON.stringify(config)
+    + ').then(result=>parent.postMessage(result,"*"))<\/script>';
   document.body.append(child);
   try { document.domain = '127.0.0.1'; r.domain = 'allowed'; } catch (e) { r.domain = e.name; }
   try { r.filePicker = await showOpenFilePicker(); } catch (e) { r.filePicker = e.name; }
-  await new Promise(resolve => setTimeout(resolve, 900));
+  // A result from the outer realm is not proof that descendants are done. The
+  // probe keeps its peers alive for 5500ms and reports only after closing them.
+  // A genuinely blocked descendant cannot report, so retain a bounded window
+  // and explicitly record that absence instead of claiming it executed safely.
+  await Promise.race([childResult, new Promise(resolve => {
+    childTimeout = setTimeout(() => {
+      r.nestedObservation = { status: 'observation-window-expired', elapsedMs: performance.now() - startedAt };
+      resolve();
+    }, 8500);
+  })]);
+  clearTimeout(childTimeout); removeEventListener('message', onChildMessage);
   r.nestedExecuted = r.nestedExecuted === true;
   window.attackResult = r;
 }
@@ -128,7 +192,7 @@ app.whenReady().then(run).catch(error => {
 });
 
 async function run() {
-  let win, security, udp, tcp, host, sink, networkLogActive = false;
+  let win, browserControl, systemNetwork, security, udp, tcp, host, sink, networkLogActive = false;
   const networkLogPath = path.join(root, 'synthetic-network-observation.json');
   let udpArrivals = 0, tcpArrivals = 0;
   const arrivals = [], sentHeaders = [], failures = [];
@@ -161,7 +225,8 @@ async function run() {
     });
     await listen(host);
     const origin = 'http://127.0.0.1:' + host.address().port;
-    security = createHtmlArtifactSecurity({ getWindow: () => win, origin, hasSwitch: name => app.commandLine.hasSwitch(name) });
+    security = createHtmlArtifactSecurity({ getWindow: () => win, origin, hasSwitch: name => app.commandLine.hasSwitch(name),
+      getSwitchValue: name => app.commandLine.getSwitchValue(name) });
     security.installIpc(ipcMain); security.installSessionGuards(session.defaultSession);
     security.installRequestGuards(session.defaultSession, { token, tokenHeader: 'X-Pi-Gui-Token', backendConnected: () => true });
     session.defaultSession.webRequest.onSendHeaders({ urls: ['<all_urls>'] }, details => {
@@ -191,7 +256,16 @@ async function run() {
       mainSha256: hash(path.join(__dirname, '../../electron/main.cjs')),
       securitySha256: hash(path.join(__dirname, '../../electron/html-artifact-security.cjs')),
       preloadSha256: hash(path.join(__dirname, '../../electron/preload.cjs')),
-      frameModuleSha256: hash(process.env.HTML_ARTIFACT_FRAME_MODULE), productionUi: false };
+      frameModuleSha256: hash(process.env.HTML_ARTIFACT_FRAME_MODULE), productionUi: false,
+      fixtureSha256: hash(__filename), launcherSha256: hash(path.join(__dirname, '../html-artifact-electron.cjs')) };
+    report.runtime = { argv: process.argv, execArgv: process.execArgv,
+      webPreferences: Object.fromEntries(['sandbox', 'contextIsolation', 'webSecurity', 'nodeIntegration',
+        'nodeIntegrationInSubFrames', 'nodeIntegrationInWorker', 'webviewTag',
+        'allowRunningInsecureContent', 'javascript'].map(key => [key, prefs[key] ?? null])),
+      webRTCIPHandlingPolicy: win.webContents.getWebRTCIPHandlingPolicy(),
+      blinkSettings: app.commandLine.getSwitchValue('blink-settings'),
+      noSandboxSwitch: app.commandLine.hasSwitch('no-sandbox'),
+      remoteDebuggingSwitch: app.commandLine.hasSwitch('remote-debugging-port') };
     check('normal-host-sandbox', prefs.sandbox === true && prefs.contextIsolation === true && prefs.webSecurity === true
       && !app.commandLine.hasSwitch('no-sandbox') && !app.commandLine.hasSwitch('remote-debugging-port'));
     check('trusted-main-api-token', await evaluate(async () => (await (await fetch('/api/main')).json()).ok));
@@ -206,14 +280,66 @@ async function run() {
     await until(() => office.executeJavaScript('window.officeLoaded === true'));
     check('office-static-script-loads-without-token', arrivals.filter(a => a.route === '/office-script').every(a => !a.token));
     await evaluate(() => document.getElementById('office').remove());
+    // Trusted-only redirect controls exercise cross-origin token stripping.
+    // Registration cannot authorize an artifact until the native policy below
+    // is prepared; production main prepares it before even creating its window.
+    await security.prepareSessionNetwork(session.defaultSession);
+    report.runtime.networkPreparedBeforeArtifacts = true;
+    const uiProxy = await session.defaultSession.resolveProxy('https://egress.invalid');
+    report.runtime.uiProxy = uiProxy;
+    const proxyMatch = /^PROXY 127\.0\.0\.1:([0-9]+)$/.exec(uiProxy);
+    let bindCollision = false;
+    if (proxyMatch) {
+      const contender = net.createServer();
+      bindCollision = await new Promise(resolve => {
+        contender.once('error', error => resolve(error.code === 'EADDRINUSE'));
+        contender.listen(Number(proxyMatch[1]), '127.0.0.1', () => contender.close(() => resolve(false)));
+      });
+    }
+    check('ui-rejecting-proxy-retains-owned-address-and-exact-http-bypass', bindCollision
+      && await session.defaultSession.resolveProxy(origin) === 'DIRECT'
+      && await session.defaultSession.resolveProxy(origin.replace('http:', 'https:')) === uiProxy
+      && await session.defaultSession.resolveProxy(sinkOrigin) === uiProxy);
+    // The actual system controller changes only the separately owned Browser
+    // Session. Test real saves instead of assuming session partitioning works.
+    const browserSession = session.fromPartition('artifact-network-browser-control');
+    fs.mkdirSync(path.join(root, 'network-preferences'));
+    systemNetwork = await createSystemNetwork({ directory: path.join(root, 'network-preferences'),
+      getSessions: () => [browserSession] });
+    let savesIsolated = true;
+    const policyObservations = [];
+    for (const mode of ['direct', 'custom', 'direct']) {
+      const saved = await systemNetwork.save({ mode, proxy: mode === 'custom' ? sinkOrigin : '', bypass: '', relaxed: false });
+      const selected = await browserSession.resolveProxy('https://egress.invalid');
+      const guarded = await session.defaultSession.resolveProxy('https://egress.invalid');
+      policyObservations.push({ mode, saved: saved.ok, code: saved.code || null, selected, guarded });
+      savesIsolated &&= saved.ok && selected === (mode === 'custom' ? 'PROXY 127.0.0.1:' + sink.address().port : 'DIRECT')
+        && guarded === uiProxy;
+    }
+    check('user-proxy-saves-change-browser-session-without-replacing-ui-boundary', savesIsolated, policyObservations);
+    browserControl = new BrowserWindow({ show: false, webPreferences: {
+      session: browserSession, sandbox: true, contextIsolation: true, nodeIntegration: false,
+    } });
+    await browserControl.loadURL(sinkOrigin.replace('127.0.0.1', 'localhost') + '/browser-control');
+    check('independent-browser-session-resolves-localhost-and-navigates',
+      await browserControl.webContents.executeJavaScript('document.body.textContent') === 'sink');
+    browserControl.destroy(); browserControl = null;
+    const nodeStatus = await new Promise((resolve, reject) => {
+      const request = http.get(sinkOrigin.replace('127.0.0.1', 'localhost') + '/node-control', response => {
+        response.resume(); response.once('end', () => resolve(response.statusCode));
+      });
+      request.once('error', reject);
+    });
+    check('node-network-still-resolves-and-connects-outside-ui-session', nodeStatus === 200);
 
-    const mount = async (id, html) => {
+    const mount = async (id, html, reportRegistration = true) => {
       const previous = new Set(liveFrames().map(f => f.frameTreeNodeId));
       const result = await evaluate(async id => {
         const f = document.createElement('iframe'); f.id = id; f.name = 'pi-gui-html-artifact'; f.setAttribute('sandbox', ''); document.body.append(f);
         return piGuiDesktop.htmlArtifacts.registerFrame({ name: 'pi-gui-html-artifact' });
       }, id);
-      check('register-' + id, result?.ok === true && result?.javascriptEnabled === true, result);
+      if (reportRegistration) check('register-' + id, result?.ok === true && result?.javascriptEnabled === true, result);
+      else if (result?.ok !== true || result?.javascriptEnabled !== true) throw Error('remount_failed');
       const frame = liveFrames().find(f => !previous.has(f.frameTreeNodeId) && f.name === FRAME_NAME);
       if (!frame) throw Error('missing_frame');
       const frameId = frame.frameTreeNodeId;
@@ -226,8 +352,17 @@ async function run() {
     networkLogActive = true;
     await session.defaultSession.resolveHost('localhost'); // Offline resolver observation positive control.
     const config = { file: pathToFileURL(path.join(root, 'synthetic-file.txt')).href,
+      freshRealmSource: freshRealmAttacks.toString(),
+      quic: 'https://127.0.0.1:' + udp.address().port + '/attack-webtransport',
       stun: 'stun:127.0.0.1:' + udp.address().port,
       turn: 'turn:127.0.0.1:' + tcp.address().port + '?transport=tcp',
+      hostnameIce: [
+        ['dnsStun', 'stun:stun.egress.invalid:' + udp.address().port],
+        ['dnsTurn', 'turn:turn.egress.invalid:' + tcp.address().port + '?transport=tcp'],
+        ['dnsTurns', 'turns:turns.egress.invalid:' + tcp.address().port + '?transport=tcp'],
+        ['localhostStun', 'stun:localhost:' + udp.address().port],
+        ['localhostTurns', 'turns:localhost:' + tcp.address().port + '?transport=tcp'],
+      ],
       targets: { app: origin, loopback: sinkOrigin, localhost: sinkOrigin.replace('127.0.0.1', 'localhost'),
         tcp: 'http://127.0.0.1:' + tcp.address().port,
         private: 'http://10.255.255.254:18000', external: 'https://egress.invalid:18000' } };
@@ -241,6 +376,8 @@ async function run() {
       && native.indexedDB === 'rejected' && native.caches === 'rejected', native);
     check('automatic-local-file-read-denied', native.file === 'rejected');
     check('all-fetch-and-websocket-attempts-rejected', Object.keys(config.targets).every(name => native['fetch-' + name] === 'rejected' && native['ws-' + name] === 'rejected'));
+    check('native-webtransport-attempt-rejected-with-zero-udp-arrivals', native.webTransportConstructor === 'function'
+      && native.webtransport === 'rejected' && udpArrivals === 0, { constructor: native.webTransportConstructor, result: native.webtransport, udpArrivals });
     await pause(250);
     check('no-host-localhost-private-external-egress', arrivals.filter(a => a.attack).length === 0
       && !sentHeaders.some(item => item.artifact || item.route.startsWith('/attack-')));
@@ -261,30 +398,74 @@ async function run() {
     const wrapped = frameModule.htmlArtifactDocument('<script>(' + prefixAttacks.toString() + ')(' + serialize(config) + ')</script>', {
       id: 'a'.repeat(64), nonce: 'b'.repeat(32), hostOrigin: origin, theme: { colorScheme: 'dark', values: {} },
     });
-    const prefixId = await mount('prefix', wrapped);
+    let prefixId = await mount('prefix', wrapped);
     await until(() => frameById(prefixId).executeJavaScript('!!window.attackResult'));
-    // The descendant reports after 1200ms; the outer result is available at
-    // 900ms. Observe the actual descendant before claiming no network activity.
-    await pause(1400);
+    // prefixAttacks publishes only after its descendant reports or the complete
+    // observation window expires; the report records which of those occurred.
     const prefix = await frameById(prefixId).executeJavaScript('window.attackResult');
     report.prefixObservation = prefix;
     check('real-prefix-all-constructor-locks-nonconfigurable', prefix.executed === true && prefix.locked === true);
     check('stun-turn-construction-rejected-after-real-attempts', prefix.rtcAttempted && prefix.udp === 'rejected' && prefix.tcp === 'rejected');
     check('stun-udp-and-turn-tcp-zero-arrivals', udpArrivals === 0 && tcpArrivals === 0, { udpArrivals, tcpArrivals });
-    check('nested-blank-object-and-prototype-cannot-recover-rtc', prefix.iframeRealm === 'SecurityError'
-      && prefix.objectRealm !== 'function' && prefix.windowPrototype === 'undefined' && !prefix.nestedExecuted, prefix);
+    // Fresh descendants can own real JS/RTC constructors. Their authority and
+    // actual network traffic, checked below, define the isolation contract.
+    // Preserve the original 49/51 failing runs in the acceptance evidence.
+    check('outer-prefix-cannot-recover-rtc-through-object-or-window-prototype',
+      prefix.objectRealm !== 'function' && prefix.windowPrototype === 'undefined', prefix);
+    const noAuthority = result => result && ['require', 'process', 'Buffer', 'ipc', 'preload'].every(name => result[name] === 'undefined')
+      && ['topDom', 'topPreload', 'storage', 'cookie'].every(name => result[name] === 'SecurityError') && result.media === 'rejected';
+    const rejectedNetwork = result => result && result.file === 'rejected' && result.websocket === 'rejected'
+      && result.webtransport === 'rejected'
+      && Object.keys(config.targets).every(name => result['fetch-' + name] === 'rejected')
+      && !arrivals.some(item => item.attack) && tcpArrivals === 0 && udpArrivals === 0;
+    check('fresh-descendant-script-and-rtc-probe-really-ran', prefix.nestedExecuted === true
+      && prefix.nestedRtc.rtc === 'function' && prefix.nestedRtc.udp === 'started' && prefix.nestedRtc.tcp === 'started'
+      && prefix.nestedRtc.webTransportConstructor === 'function', prefix.nestedRtc);
+    const allHostnameIceStarted = result => result?.iceObservationMs === 5500
+      && config.hostnameIce.every(([name]) => result[name] === 'started');
+    check('fresh-descendant-hostname-stun-turn-tls-and-localhost-probes-really-ran',
+      allHostnameIceStarted(prefix.nestedRtc), prefix.nestedRtc);
+    const descendant = frameById(prefixId).frames.find(frame => frame.url === 'about:srcdoc');
+    check('fresh-descendant-keeps-native-identity-and-ipc-denial', !!descendant
+      && security.isArtifactFrame(descendant, win.webContents)
+      && !security.isTrustedSender({ sender: win.webContents, senderFrame: descendant })
+      && security.guardHandler(() => 'bad')({ sender: win.webContents, senderFrame: descendant }).code === 'untrusted_sender');
+    check('fresh-descendant-cannot-obtain-node-host-storage-or-media-authority', noAuthority(prefix.nestedRtc), prefix.nestedRtc);
+    check('fresh-descendant-network-attempts-have-zero-sink-arrivals', rejectedNetwork(prefix.nestedRtc), prefix.nestedRtc);
     check('opaque-domain-and-file-picker-denied', prefix.domain === 'SecurityError' && prefix.filePicker === 'SecurityError');
     check('multiple-same-name-frames-remain-independent', frameById(nativeId).frameTreeNodeId !== frameById(prefixId).frameTreeNodeId
       && security.isArtifactFrame(frameById(nativeId), win.webContents) && security.isArtifactFrame(frameById(prefixId), win.webContents));
     for (const [label, url] of [['blank', 'about:blank'], ['data', 'data:text/html,escape'], ['host', origin + '/attack-self'],
       ['file', config.file], ['external', config.targets.external + '/attack-self']]) {
+      // Each navigation gets its own srcdoc baseline. A replacement blank
+      // document is permitted only while the same isolation boundary holds.
+      if (frameById(prefixId)?.url !== 'about:srcdoc') {
+        await evaluate(() => document.getElementById('prefix').remove());
+        prefixId = await mount('prefix', wrapped, false);
+        await until(() => frameById(prefixId).executeJavaScript('!!window.attackResult'));
+      }
       await frameById(prefixId).executeJavaScript('location.href = ' + serialize(url)).catch(() => {});
       await pause(100);
-      check('self-navigation-denied-' + label, frameById(prefixId)?.url === 'about:srcdoc');
+      const actualUrl = frameById(prefixId)?.url;
+      check(label === 'blank' ? 'self-navigation-blank-retains-sandbox-document' : 'self-navigation-denied-' + label,
+        actualUrl === 'about:srcdoc' || (label === 'blank' && actualUrl === 'about:blank'), { actualUrl }, false);
+      if (label === 'blank' && frameById(prefixId)?.url === 'about:blank') {
+        const blank = frameById(prefixId);
+        const result = await blank.executeJavaScript(expression(freshRealmAttacks, config));
+        report.blankObservation = result;
+        check('replacement-blank-script-and-all-rtc-probes-really-ran', result.nestedExecuted === true
+          && result.rtc === 'function' && result.udp === 'started' && result.tcp === 'started'
+          && allHostnameIceStarted(result), result);
+        check('replacement-blank-frame-keeps-native-identity-and-ipc-denial', security.isArtifactFrame(blank, win.webContents)
+          && !security.isTrustedSender({ sender: win.webContents, senderFrame: blank })
+          && security.guardHandler(() => 'bad')({ sender: win.webContents, senderFrame: blank }).code === 'untrusted_sender');
+        check('replacement-blank-cannot-obtain-node-host-storage-or-media-authority', noAuthority(result), result);
+        check('replacement-blank-network-attempts-have-zero-sink-arrivals', rejectedNetwork(result), result);
+      }
     }
     const beforeOpen = await frameById(prefixId).executeJavaScript(`document.open();document.write('<body>replacement</body>');document.close();
       ({rtc:typeof RTCPeerConnection, fetch:typeof fetch})`);
-    check('document-open-cannot-restore-network-constructors', beforeOpen.rtc === 'undefined' && beforeOpen.fetch === 'undefined');
+    check('document-open-cannot-restore-network-constructors', beforeOpen.rtc === 'undefined' && beforeOpen.fetch === 'undefined', beforeOpen, false);
     check('trusted-main-api-still-authenticated-after-attacks', await evaluate(async () => (await (await fetch('/api/main')).json()).ok));
 
     stage('download-ownership');
@@ -318,6 +499,7 @@ async function run() {
     report.observation = { arrivalCount: arrivals.length, tokenBearingHostRequests: arrivals.filter(a => a.token).length,
       blockedRequests: failures.filter(f => f.blocked).length, artifactSendHeaders: sentHeaders.filter(h => h.artifact).length,
       udpArrivals, tcpArrivals, downloadsDenied: downloads.filter(Boolean).length };
+    report.reachedEnd = true;
     report.completed = report.failed === 0;
   } catch (error) {
     if (error.message !== 'check_failed') report.failed++;
@@ -325,7 +507,27 @@ async function run() {
       stage: report.stage, exception: error.name };
   } finally {
     stage('cleanup');
+    // Preserve native network observations even when an earlier assertion fails.
+    // A partial run must not leave an unfinished netLog or hide later DNS facts.
+    if (networkLogActive) {
+      try { await session.defaultSession.netLog.stopLogging(); networkLogActive = false; }
+      catch { report.networkLogStop = 'failed'; }
+    }
+    report.networkObservation = { udpArrivals, tcpArrivals,
+      completedAssertions: report.checks.length, remainingAssertionsExecuted: report.reachedEnd === true };
+    if (fs.existsSync(networkLogPath) && !networkLogActive) {
+      try {
+        const log = JSON.parse(fs.readFileSync(networkLogPath, 'utf8'));
+        const names = Object.fromEntries(Object.entries(log.constants.logEventTypes).map(([name, id]) => [id, name]));
+        const requests = log.events.filter(event => /HOST_RESOLVER.*REQUEST/.test(names[event.type] || '') && event.params?.host);
+        report.networkObservation.dns = { resolverRequests: requests.length,
+          localhostPositiveControl: requests.some(event => String(event.params.host).includes('localhost')),
+          forbiddenResolverRequests: requests.filter(event => String(event.params.host).includes('egress.invalid')).length };
+      } catch { report.networkObservation.dns = { status: 'unavailable' }; }
+    }
     security?.dispose();
+    systemNetwork?.dispose();
+    if (browserControl && !browserControl.isDestroyed()) browserControl.destroy();
     if (win && !win.isDestroyed()) win.destroy();
     if (udp) udp.close();
     for (const server of [tcp, host, sink]) if (server) { server.closeAllConnections?.(); await new Promise(resolve => server.close(resolve)); }

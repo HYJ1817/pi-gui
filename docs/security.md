@@ -718,11 +718,24 @@ preload；主框架桥仍由真实主框架身份保护。Widget 的调试能力
 
 初始空白 iframe 没有不可信源码，也不允许脚本。native registration 仍以真实 DOM、
 frameTreeNodeId、主框架身份和 webPreferences 判断资格。实际 srcdoc 的可信引导代码
-在解析模型字节前安装 CSP 和当前 realm 的网络构造器限制。**这不能证明所有后代文档
-均无网络能力。**本次正常沙箱专项复现了基线嵌套 srcdoc 的 TURN TCP 外发：原测试在
-后代回报前提前判定。已修正观察时序并保留失败，当前没有完整网络隔离资格。实验性
-子 preload、Connection-Allowlist 和 Session proxy 未进入交付；不能将局部成功当作修复。
-详见[本次验证与未解决项](generative-ui-acceptance.md)。
+在解析模型字节前安装 CSP 和当前 realm 的网络构造器限制。它们是附加防线，不能单独
+证明后代文档无外发。本次复现了基线后代 TURN TCP 外发，修正提前结束的观察时序并
+保留失败；最终在原生 UI Session 层增加持续绑定的拒绝代理，仅精确 HTTP backend
+origin 直连，移除通用 loopback bypass，并禁用非代理 RTC UDP。该 Session 不参与
+用户代理设置；Browser Session 和 Node 网络继续由原所有者管理。
+
+启动前通过公开 Chromium blink-settings 关闭 app 的推测 DNS，meta 无法重新启用；
+普通 Browser 导航和 Node DNS 不因此关闭。代理准备失败时不创建窗口；活跃 listener
+异常丢失时请求销毁受管 WebContents 并立即以 exit 1 终止应用，不宣称 destroy() 同步
+完成。正常清理保持 listener 绑定，直到受管 WebContents 全部销毁。已知代价是全 app
+关闭 DNS 预解析，不能保证预解析性能等价。
+
+fresh descendant 或 replacement about:blank 可以执行 JS 并拥有原生 RTC 构造器，
+仍必须受 opaque sandbox、真实 frame 身份、宿主 IPC 拒绝和 Session 网络边界约束。
+最终正常沙箱测试实际执行这些文档，尝试 STUN、TURN TCP/TLS、主机名/localhost、
+HTTP/WebSocket/WebTransport，核对接收端零到达和禁止目标零 DNS 解析，并保留普通
+网络及接收端正控。旧 49/51 失败记录与断言转换依据保留；资格只覆盖报告中的 Windows
+及 Electron/Chromium 版本，详见[本次验证与限制](generative-ui-acceptance.md)。
 
 组件只能经绑定当前会话/快照/实例的窄状态与提交桥参与任务；不会取得任意 Pi 工具或
 其他会话权限。状态与版本、故障和真实原生验证边界见 [Generative UI](generative-ui.md)

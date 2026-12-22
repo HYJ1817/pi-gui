@@ -84,6 +84,8 @@ async function childMain() {
   const { app, BrowserWindow, session, ipcMain } = require('electron');
   const { createServer } = require('node:http');
   const repo = process.env.WIDGET_FRAME_REPO;
+  const { createHtmlArtifactSecurity, configureHtmlArtifactBlink } = require(path.join(repo, 'electron/html-artifact-security.cjs'));
+  configureHtmlArtifactBlink(app);
   app.enableSandbox(); let win, security, host;
   app.setPath('userData', path.join(process.cwd(), 'widget-frame-profile'));
   app.setPath('crashDumps', path.join(process.cwd(), 'widget-frame-crash'));
@@ -100,9 +102,10 @@ async function childMain() {
     res.end('<!doctype html><meta charset="utf-8"><body><script>(' + script.toString() + ')()</script></body>'); });
   await new Promise(resolve => host.listen(0, '127.0.0.1', resolve));
   const origin = 'http://127.0.0.1:' + host.address().port;
-  security = require(path.join(repo, 'electron/html-artifact-security.cjs')).createHtmlArtifactSecurity({ getWindow: () => win,
-    origin, hasSwitch: name => app.commandLine.hasSwitch(name) });
+  security = createHtmlArtifactSecurity({ getWindow: () => win,
+    origin, hasSwitch: name => app.commandLine.hasSwitch(name), getSwitchValue: name => app.commandLine.getSwitchValue(name) });
   security.installIpc(ipcMain); security.installSessionGuards(session.defaultSession);
+  await security.prepareSessionNetwork(session.defaultSession);
   security.installRequestGuards(session.defaultSession, { token: 'synthetic-frame-token', tokenHeader: 'x-widget-frame-token', backendConnected: () => true });
   win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true,
     nodeIntegrationInSubFrames: false, nodeIntegrationInWorker: false, webviewTag: false, allowRunningInsecureContent: false,
