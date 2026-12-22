@@ -140,6 +140,45 @@ offline('baseVersion is required and stale writes, edits and restores cannot pub
   assert.equal(current.widget.versions.length, 2);assert.equal(current.baseVersion, latest.baseVersion);
 });
 
+offline('reopened widgets survive long history recovery without duplicating retained cards', async t => {
+  const f = await fixture(t), made = await f.publish();
+  const opened = await f.execute({ action: 'open', id: made.id });
+  const { timelineFromMessages } = await import('../public/runtime-timeline.js');
+  const { projectRuntimeEvent } = await import('../server/session-runtime.js');
+  const { planHistory } = await import('../public/tool-history.js');
+  const original = f.a.entries.filter(entry => entry.type === 'message').map(entry => entry.message);
+  const reopen = id => [
+    { role: 'assistant', content: [{ type: 'toolCall', id, name: 'html_widget', arguments: { action: 'open', id: made.id } }] },
+    { role: 'toolResult', toolName: 'html_widget', toolCallId: id, content: [], details: opened.details },
+  ];
+  assert.equal(opened.details.artifact.toolCallId, made.details.artifact.toolCallId);
+  for (const filler of [[],
+    Array.from({ length: 245 }, (_, i) => ({ role: 'user', content: 'history ' + i })),
+    Array.from({ length: 30 }, () => ({ role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(48000) }] })),
+  ]) {
+    const input = [...original, ...filler, ...reopen('open-call|fc-open'), ...reopen('open-again')];
+    const wire = projectRuntimeEvent({ type: 'response', command: 'get_messages', success: true, data: { messages: input } });
+    for (const [blocks, baseline] of [
+      [timelineFromMessages(input).blocks, timelineFromMessages(original).blocks],
+      [timelineFromMessages(input, { nativePath: true }).blocks, timelineFromMessages(original, { nativePath: true }).blocks],
+      [timelineFromMessages(wire.data.messages).blocks, timelineFromMessages(original).blocks],
+      [planHistory(input), planHistory(original)],
+    ]) {
+      const cards = blocks.filter(block => block.kind === 'html_artifact');
+      assert.equal(cards.length, 1, 'recovery retains exactly one recent widget');
+      assert.equal(cards[0].artifact.id, made.baseVersion);
+      if (!filler.length) assert.equal(blocks.indexOf(cards[0]), baseline.findIndex(block => block.kind === 'html_artifact'),
+        'retained card stays at its original position');
+    }
+  }
+  // A mismatched ordinary publication must not gain the reopen exception.
+  for (const details of [{ ...opened.details, reopened: false }, opened.details]) {
+    const toolName = details.reopened ? 'html_render' : 'html_widget';
+    const result = { role: 'toolResult', toolName, toolCallId: 'unrelated-call', content: [], details };
+    assert.equal(timelineFromMessages([result]).blocks.filter(block => block.kind === 'html_artifact').length, 0);
+  }
+});
+
 offline('identical HTML metadata is a no-op and sequential edits require one exact match', async t => {
   const f = await fixture(t), made = await f.publish();
   const unchanged = await f.publish('write', { id: made.id, baseVersion: made.baseVersion, html: HTML });

@@ -299,7 +299,11 @@ export function timelineFromMessages(messages, { messageMeta = null, onBlock = n
        * toolResult position. Never put the reference in a tool detail payload
        * and never inspect ordinary result text for HTML. */
       const artifact = htmlArtifactFromToolResult(message);
-      if (artifact && artifact.toolCallId === message.toolCallId && !artifactIds.has(artifact.id)) {
+      // open returns the original immutable snapshot, including its original
+      // publishing call identity. A confirmed reopen is recent activity even
+      // when that snapshot was already seen outside the retained timeline.
+      const reopened = artifact?.widgetId && message.toolName === 'html_widget' && message.details?.reopened === true;
+      if (artifact && (reopened || artifact.toolCallId === message.toolCallId && !artifactIds.has(artifact.id))) {
         artifactIds.add(artifact.id);
         if (artifact.widgetId && widgetBlocks.has(artifact.widgetId)) {
           const previous = widgetBlocks.get(artifact.widgetId);
