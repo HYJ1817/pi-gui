@@ -1,7 +1,7 @@
 ﻿/* Inline credential desktop status and native storage repair controller.
  * Input values belong to the form; this module carries only capabilities and IDs. */
 export const CREDENTIAL_REASON = Object.freeze({
-  sdk_unqualified: '无法确认当前 Pi 支持安全保存 API Key。请在环境设置确认 Pi 安装，再点重试。',
+  sdk_unqualified: '当前 Pi 的凭据接口不可用，暂时无法保存或使用 API Key。可继续编辑输入；请在环境设置确认 Pi 安装后重试。',
   storage_unqualified: '凭据存储权限需要修复。修复前会显示影响范围，并由你确认。',
   storage_repair_failed: '权限修复未完成，请重试。',
   web: 'API Key 输入仅在桌面版可用；网页版可在高级设置配置环境变量引用。',
@@ -28,7 +28,7 @@ export function desktopCredentialBridge(scope = globalThis) {
 
 export function createCredentialController({ bridge = desktopCredentialBridge() } = {}) {
   let state = { bridge: Boolean(bridge), available: Boolean(bridge), phase: 'idle', reason: '', lastError: '',
-    stagingEnabled: false, sdkQualified: false, keyStaging: false, nativePersistence: false, epoch: null,
+    keyInput: false, stagingEnabled: false, sdkQualified: false, keyStaging: false, nativePersistence: false, epoch: null,
     reasonCode: null, storageRepairAvailable: false, storageRepairError: '' };
   let disposed = false;
   let probing = null;
@@ -41,7 +41,7 @@ export function createCredentialController({ bridge = desktopCredentialBridge() 
     }
     return state;
   };
-  const unavailable = reasonCode => notify({ available: false, stagingEnabled: false, sdkQualified: false,
+  const unavailable = reasonCode => notify({ available: false, keyInput: false, stagingEnabled: false, sdkQualified: false,
     keyStaging: false, nativePersistence: false, epoch: null, phase: 'unsupported', reasonCode,
     storageRepairAvailable: false, reason: CREDENTIAL_REASON[reasonCode] || CREDENTIAL_REASON.unsupported });
 
@@ -57,9 +57,10 @@ export function createCredentialController({ bridge = desktopCredentialBridge() 
         const stagingEnabled = status.stagingEnabled === true;
         const sdkQualified = status.sdkQualified === true;
         const keyStaging = status.keyStaging === true && stagingEnabled && sdkQualified;
+        const keyInput = (status.keyInput ?? status.keyStaging) === true && stagingEnabled;
         const nativePersistence = status.nativePersistence === true;
         const reasonCode = status.reason || (keyStaging ? null : 'unsupported');
-        return notify({ available: typeof status.epoch === 'string', phase: 'idle', stagingEnabled, sdkQualified,
+        return notify({ available: typeof status.epoch === 'string', phase: 'idle', keyInput, stagingEnabled, sdkQualified,
           keyStaging, nativePersistence, epoch: typeof status.epoch === 'string' ? status.epoch : null,
           reasonCode, storageRepairAvailable: !nativePersistence && status.storageRepairAvailable === true &&
             typeof bridge.repairStorage === 'function',

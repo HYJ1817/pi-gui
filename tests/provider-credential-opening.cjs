@@ -72,7 +72,9 @@ test('concurrent status requests share one handshake and a bounded cache', async
 test('negative capability cache expires and recovers on the same backend', async t => {
   const f = fixture(t), first = f.invoke('status');
   f.backend.calls[0].reply(capability({ sdkQualified: false, nativePersistence: false }));
-  assert.equal((await first).reason, 'sdk_unqualified');
+  const status = await first;
+  assert.equal(status.reason, 'sdk_unqualified');
+  assert.equal(status.keyInput, true, 'SDK availability cannot disable local typing');
   assert.equal((await f.invoke('status')).keyStaging, false);
   assert.equal(f.backend.calls.length, 1);
   f.advance(1_001);

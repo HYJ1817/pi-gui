@@ -10,6 +10,7 @@ const { spawn, execFileSync } = require('node:child_process');
 const ROOT = path.resolve(__dirname, '..');
 const before = process.argv.includes('--before');
 const credentialRepair = process.argv.includes('--credential-repair');
+const credentialSdkUnavailable = process.argv.includes('--credential-sdk-unavailable');
 const pub = process.env.PROVIDER_OVERHAUL_PUBLIC || path.join(ROOT, 'public');
 const out = path.join(process.env.PROVIDER_OVERHAUL_EVIDENCE || path.join(ROOT, '.shots/provider-overhaul'), before ? 'before' : 'after');
 const tick = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -122,6 +123,57 @@ async function main() {
       }
       captures.push({ id, file, geometry });
     };
+    if (credentialSdkUnavailable) {
+      await evaluate(`window.piGuiDesktop={providerCredentials:{
+        status:async()=>({ok:true,epoch:'fixture-desktop-epoch',keyInput:true,stagingEnabled:true,
+          sdkQualified:false,keyStaging:false,nativePersistence:false,reason:'sdk_unqualified'}),
+        closeDraft:async()=>({ok:true})}};
+        window.__fixture.capabilities.privateDesktopBridge=true;
+        window.__fixture.capabilities.keyStaging=false;
+        window.__fixture.capabilities.nativeCredentialPersistence=false;`);
+      for (const theme of ['dark', 'light']) for (const narrow of [false, true]) {
+        win.setContentSize(narrow ? 700 : 1320, narrow ? 600 : 820);
+        await evaluate(`document.documentElement.dataset.theme=${JSON.stringify(theme)}`);
+        await open();
+        const id = `sdk-unavailable-${narrow ? 'narrow' : 'wide'}-${theme}`;
+        assert.equal(await evaluate(`!document.querySelector('[data-provider-api-key]').disabled &&
+          document.querySelector('.pm-credential-problem').textContent.includes('无法保存或使用')`), true); checks++;
+        await evaluate(`document.querySelector('[data-provider-api-key]').focus()`);
+        await win.webContents.insertText('synthetic-editable-key');
+        assert.equal(await evaluate(`document.querySelector('[data-provider-api-key]').value==='synthetic-editable-key' &&
+          document.querySelector('[data-provider-api-key]').type==='password'`), true); checks++;
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' });
+        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' });
+        await tick(30);
+        assert.equal(await evaluate(`document.activeElement===document.querySelector('[data-toggle-api-key-visibility]')`), true); checks++;
+        await evaluate(`document.querySelector('[data-toggle-api-key-visibility]').click()`);
+        assert.equal(await evaluate(`document.querySelector('[data-provider-api-key]').type==='text'`), true); checks++;
+        await capture(id + '-editable');
+        await evaluate(`document.querySelector('[data-test-connection]').click()`);
+        await tick(120);
+        assert.equal(await evaluate(`document.querySelector('[data-provider-api-key]').value==='synthetic-editable-key' &&
+          !document.querySelector('[data-provider-api-key]').disabled && window.__calls.length===0 &&
+          document.querySelector('.pm-dialog-body').textContent.includes('凭据接口不可用')`), true); checks++;
+        await capture(id + '-operation-error');
+        await evaluate(`document.querySelector('.pm-cancel-key-input').click()`);
+        assert.equal(await evaluate(`document.querySelector('[data-provider-api-key]').value==='' &&
+          document.querySelector('[data-provider-api-key]').type==='password' &&
+          document.activeElement===document.querySelector('[data-provider-api-key]')`), true); checks++;
+        await evaluate(`window.closeModal()`);
+      }
+      const crypto = require('node:crypto');
+      fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify({
+        head: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim(),
+        kind: 'sdk-unavailable-production-renderer-with-api-and-status-doubles',
+        provesNativeDesktopInput: false, provesDefaultCredentialStorage: false,
+        sandboxSwitchDisabled: app.commandLine.hasSwitch('no-sandbox'), checks, captures,
+        sources: ['public/provider-management/connection-fields.js','public/provider-management/credentials.js',
+          'public/provider-management/dialog.js','tests/provider-overhaul-electron.cjs'].map(file=>({file,
+            sha256:crypto.createHash('sha256').update(fs.readFileSync(path.join(ROOT,file))).digest('hex')})),
+      }, null, 2));
+      console.log(JSON.stringify({checks,captures:captures.length,evidence:out}));
+      return;
+    }
     if (credentialRepair) {
       await evaluate(`window.__credentialReady=false; window.__finishRepair=null;
         window.piGuiDesktop={providerCredentials:{

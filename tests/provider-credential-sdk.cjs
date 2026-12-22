@@ -5,6 +5,8 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { Readable } = require('node:stream');
 const { Worker } = require('node:worker_threads');
+const { execFileSync } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
 
 const fakeSdk = String.raw`
 import fs from 'node:fs';
@@ -69,8 +71,11 @@ const binding = { draftId: 'draft-a', providerId: 'fixture', connectionRevision:
 // Default tests use offline fixture SDKs. Set this only for a separately installed
 // genuine SDK; the same worker and isolation assertions then run against it.
 const realPi110 = process.env.PI_GUI_TEST_PI_110_PACKAGE;
+const realPiPackage = process.env.PI_GUI_TEST_PI_PACKAGE;
+const installedPiVariants = realPiPackage ? [{ label: 'installed Pi public SDK',
+  version: JSON.parse(fs.readFileSync(path.join(realPiPackage, 'package.json'), 'utf8')).version, realPackage: realPiPackage }] : [];
 const pi110Variants = [{ label: 'fixture Pi 1.10.0', version: '1.10.0' },
-  ...(realPi110 ? [{ label: 'real Pi 1.10.0', version: '1.10.0', realPackage: realPi110 }] : [])];
+  ...(realPi110 ? [{ label: 'real Pi 1.10.0', version: '1.10.0', realPackage: realPi110 }] : []), ...installedPiVariants];
 
 async function setup(t, { version = '1.5.0', sdkSource = fakeSdk, realPackage, ...overrides } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-provider-sdk-'));
@@ -130,8 +135,8 @@ test('Pi 1.6 private public contract qualifies and round-trips literal input wit
   assert.deepEqual(JSON.parse(fs.readFileSync(authPath)), { other });
 });
 
-for (const version of ['1.8.0', '1.10.0']) test(`reviewed Pi ${version} credential contract supports staging, persistence and clear without exposing the key`, async t => {
-  const { sdk, authPath } = await setup(t, { version });
+for (const variant of [...['1.8.0', '1.10.0', '1.11.0', '1.11.1', '2.0.0', '2.0.0-beta.1'].map(version => ({ version })), ...installedPiVariants]) test(`compatible Pi ${variant.label || variant.version} credential contract supports staging, persistence and clear without exposing the key`, async t => {
+  const { sdk, authPath } = await setup(t, variant);
   assert.equal(await sdk.qualified(), true);
   assert.equal(fs.existsSync(authPath), false, 'qualification remains offline and does not create storage');
   const sentinel = 'sk-provider-overhaul-fixture-key';
@@ -151,9 +156,9 @@ for (const version of ['1.8.0', '1.10.0']) test(`reviewed Pi ${version} credenti
   assert.deepEqual(JSON.parse(fs.readFileSync(authPath)), {});
 });
 
-test('Pi 1.10.0 checks custom IDs offline and keeps built-in model overrides separately guarded', async t => {
+for (const version of ['1.10.0', '1.11.0', '2.0.0']) test(`Pi ${version} checks custom IDs offline and keeps built-in model overrides separately guarded`, async t => {
   const authorizeStorage = t.mock.fn(() => true);
-  const { sdk, authPath } = await setup(t, { version: '1.10.0', authorizeStorage });
+  const { sdk, authPath } = await setup(t, { version, authorizeStorage });
   const { createProviderConfigStore } = await import('../server/provider-config-store.js');
   const { createProviderManagement } = await import('../server/provider-management.js');
   const folder = path.dirname(authPath);
@@ -237,17 +242,158 @@ test('fresh storage preparation may replace an unchanged auth file before native
   assert.deepEqual(JSON.parse(fs.readFileSync(authPath)), { other, fixture: { type: 'api_key', key: 'fixture-after-private-copy' } });
 });
 
+for (const exports of [{ './listed': './sdk.mjs' }, { '.': null }, { '.': { require: './sdk.mjs' } },
+  { '.': { import: null, default: './sdk.mjs' } }, null, { '.': './sdk.mjs', import: './sdk.mjs' },
+  { '.': { 0: './sdk.mjs', import: './sdk.mjs' } },
+  { '.': { import: 17, default: './sdk.mjs' } },
+  { '.': { import: [], default: './sdk.mjs' } },
+  { '.': { import: '../invalid.mjs', default: './sdk.mjs' } },
+  { '.': [null, { browser: './sdk.mjs' }] },
+  { '.': [17, { browser: './sdk.mjs' }] },
+  { '.': [{ 0: './sdk.mjs' }, './sdk.mjs'] },
+  { '.': { 4294967294: './sdk.mjs', default: './sdk.mjs' } },
+  { '.': { '1.5': './sdk.mjs', default: './sdk.mjs' } },
+  { '.': { import: [null, { browser: './sdk.mjs' }], default: './sdk.mjs' } }]) {
+  test('credentials reject a non-public root instead of falling back to main: ' + JSON.stringify(exports), async t => {
+    let workers = 0;
+    const { sdk, authPath } = await setup(t, { version: '2.0.0', workerFactory(entry, options) { workers++; return new Worker(entry, options); } });
+    const manifest = path.join(path.dirname(authPath), 'pi/package.json');
+    fs.writeFileSync(manifest, JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '2.0.0', exports, main: './sdk.mjs' }));
+    assert.equal(nativePublicRoot(path.dirname(manifest)), null, 'Node also rejects this root import');
+    assert.equal(await sdk.qualified(), false);
+    assert.equal(workers, 0, 'an unexported main cannot receive credentials');
+    assert.equal(fs.existsSync(authPath), false);
+  });
+}
+for (const exports of ['./sdk.mjs', { '.': { types: './sdk.d.ts', import: './sdk.mjs' } },
+  { import: { node: './sdk.mjs' } }, { '.': { browser: './absent.mjs', default: './sdk.mjs' } }, ['./sdk.mjs'],
+  { '.': [null, './sdk.mjs'] },
+  { '.': { import: [{ browser: './absent.mjs' }], default: './sdk.mjs' } },
+  { '.': ['../invalid.mjs', './sdk.mjs'] },
+  { '.': [[null], './sdk.mjs'] },
+  { '.': [17, './sdk.mjs'] },
+  { '.': [{ import: '../invalid.mjs' }, './sdk.mjs'] },
+  { '.': ['./nested/../sdk.mjs', './sdk.mjs'] },
+  { '.': ['./node_modules/sdk.mjs', './sdk.mjs'] },
+  { '.': ['./%2e%2e/sdk.mjs', './sdk.mjs'] },
+  { '.': { 4294967295: './preferred.mjs', default: './sdk.mjs' } },
+  { '.': [{ 4294967295: './preferred.mjs' }, './sdk.mjs'] },
+  { '.': { 4294967296: './preferred.mjs', default: './sdk.mjs' } }]) {
+  test('credentials use a matching public import condition: ' + JSON.stringify(exports), async t => {
+    const { sdk, authPath } = await setup(t, { version: '2.0.0' });
+    fs.writeFileSync(path.join(path.dirname(authPath), 'pi/package.json'), JSON.stringify({
+      name: '@earendil-works/pi-coding-agent', version: '2.0.0', exports, main: './absent.mjs' }));
+    assert.equal(nativePublicRoot(path.join(path.dirname(authPath), 'pi')),
+      pathToFileURL(path.join(path.dirname(authPath), 'pi/sdk.mjs')).href, 'Node selects the same public file');
+    assert.equal(await sdk.qualified(), true);
+    assert.equal(fs.existsSync(authPath), false);
+  });
+}
+function nativePublicRoot(packageDir) {
+  // Resolve without importing/executing the fixture SDK. Never use Node internals
+  // as the oracle; this exercises the public import resolver in its own process.
+  const source = 'try { process.stdout.write(import.meta.resolve("@earendil-works/pi-coding-agent")); } catch { process.stdout.write("null"); }';
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', source], {
+    cwd: packageDir, encoding: 'utf8', windowsHide: true, timeout: 10_000,
+    env: { SystemRoot: process.env.SystemRoot || '', WINDIR: process.env.WINDIR || '' },
+  });
+  return output === 'null' ? null : output;
+}
+for (const target of ['./%73dk.mjs', './sdk.mjs#private.mjs',
+  ...(process.features.require_module ? [{ 'module-sync': './sdk.mjs', import: null },
+    { 'module-sync': null, import: './sdk.mjs' }] : []), './folder%2fsdk.mjs']) {
+  test('credentials preserve public import URL and active conditions: ' + JSON.stringify(target), async t => {
+    let workers = 0;
+    const { sdk, authPath } = await setup(t, { version: '2.0.0',
+      workerFactory(entry, options) { workers++; return new Worker(entry, options); } });
+    const packageDir = path.join(path.dirname(authPath), 'pi');
+    for (const literal of ['sdk.mjs#private.mjs', 'folder%2fsdk.mjs']) {
+      fs.writeFileSync(path.join(packageDir, literal), fakeSdk);
+    }
+    fs.writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify({
+      name: '@earendil-works/pi-coding-agent', version: '2.0.0', exports: { '.': target }, main: './sdk.mjs' }));
+    const expected = nativePublicRoot(packageDir);
+    const { resolveAuthSdk } = await import('../server/provider-auth-sdk.js');
+    assert.equal(resolveAuthSdk(packageDir)?.entry ?? null, expected, 'preserve the actual import URL, never a similarly named literal file');
+    assert.equal(await sdk.qualified(), expected !== null);
+    assert.equal(workers, expected === null ? 0 : 1);
+    assert.equal(fs.existsSync(authPath), false);
+  });
+}
+for (const [flags, nodeOptions, conditions, config] of [
+  [['--no-addons'], '', { 'node-addons': './sdk.mjs', import: null }],
+  [['--conditions=review-deny'], '', { 'review-deny': null, import: './sdk.mjs' }],
+  [['--conditions', 'review-deny'], '', { 'review-deny': null, import: './sdk.mjs' }],
+  [['-C', 'review-deny'], '', { 'review-deny': null, import: './sdk.mjs' }],
+  [['--no_addons'], '', { 'node-addons': './sdk.mjs', import: null }],
+  [['--no-addons=false'], '', { 'node-addons': './sdk.mjs', import: null }],
+  [[], '--no-addons', { 'node-addons': './sdk.mjs', import: null }],
+  [[], '"--no_addons"', { 'node-addons': './sdk.mjs', import: null }],
+  [[], '"--conditions=review-deny"', { 'review-deny': null, import: './sdk.mjs' }],
+  [[], '--conditions review-deny', { 'review-deny': null, import: './sdk.mjs' }],
+  [[], '-C review-deny', { 'review-deny': null, import: './sdk.mjs' }],
+  [['--experimental-config-file=node.config.json'], '', { 'review-deny': null, import: './sdk.mjs' }, { conditions: ['review-deny'] }],
+  [['--experimental-default-config-file'], '', { 'review-deny': null, import: './sdk.mjs' }, { conditions: ['review-deny'] }],
+  [['--experimental-config-file=node.config.json'], '', { 'node-addons': './sdk.mjs', import: null }, { addons: false }],
+  [['--experimental-default-config-file'], '', { 'node-addons': './sdk.mjs', import: null }, { addons: false }],
+  [['--experimental_config_file=node.config.json'], '', { 'review-deny': null, import: './sdk.mjs' }, { conditions: ['review-deny'] }],
+]) {
+  test('credentials refuse unqualified runtime resolution conditions: ' + JSON.stringify([flags, nodeOptions, config]), async t => {
+    const { authPath } = await setup(t, { version: '2.0.0' });
+    const root = path.dirname(authPath), packageDir = path.join(root, 'pi');
+    fs.writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify({
+      name: '@earendil-works/pi-coding-agent', version: '2.0.0', exports: { '.': conditions } }));
+    if (config) fs.writeFileSync(path.join(root, 'node.config.json'), JSON.stringify({ nodeOptions: config }));
+    const probe = path.join(root, 'runtime-probe.mjs');
+    fs.writeFileSync(probe, `
+      import assert from 'node:assert/strict';
+      import fs from 'node:fs';
+      import { createAuthSdk, resolveAuthSdk } from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, '../server/provider-auth-sdk.js')).href)};
+      import { createProviderCredentialSdk } from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, '../server/provider-credential-sdk.js')).href)};
+      const packageDir = process.argv[2], authPath = process.argv[3];
+      let workers = 0;
+      const opts = { resolvePackageDir: () => packageDir, identityKey: () => 'fixture', authPath,
+        enabled: true, workerFactory() { workers++; throw Error('unexpected worker'); } };
+      const credential = createProviderCredentialSdk(opts), auth = createAuthSdk(opts);
+      try {
+        assert.equal(resolveAuthSdk(packageDir), null);
+        assert.equal(await credential.qualified(), false);
+        assert.equal((await auth.list()).capability.sdkAvailable, false);
+        assert.equal(workers, 0); assert.equal(fs.existsSync(authPath), false);
+        process.stdout.write('runtime-resolution-denied');
+      } finally { await credential.dispose(); auth.dispose(); }
+    `);
+    const output = execFileSync(process.execPath, [...flags, probe, packageDir, authPath], { cwd: root,
+      env: { SystemRoot: process.env.SystemRoot || '', WINDIR: process.env.WINDIR || '', NODE_OPTIONS: nodeOptions },
+      windowsHide: true, encoding: 'utf8', timeout: 10_000 });
+    assert.equal(output, 'runtime-resolution-denied', 'the probe must execute all assertions');
+  });
+}
+test('runtime resolution conditions ignore eval source text', async t => {
+  const { authPath } = await setup(t, { version: '2.0.0' });
+  const packageDir = path.join(path.dirname(authPath), 'pi');
+  const source = `const flagText = '--conditions=review-deny --no-addons -C review-deny';
+    const { resolveAuthSdk } = await import(${JSON.stringify(pathToFileURL(path.resolve(__dirname, '../server/provider-auth-sdk.js')).href)});
+    if (!resolveAuthSdk(${JSON.stringify(packageDir)})) throw Error('eval source was treated as a runtime flag');`;
+  execFileSync(process.execPath, ['--input-type=module', '--eval', source], {
+    cwd: packageDir, encoding: 'utf8', windowsHide: true, timeout: 10_000,
+    env: { SystemRoot: process.env.SystemRoot || '', WINDIR: process.env.WINDIR || '' },
+  });
+  assert.equal(fs.existsSync(authPath), false);
+});
 for (const version of ['1.4.9', '1.6.1', '1.6.0-beta.1', '1.10.0-beta.1', '1.10.1', '2.0.0']) {
-  test('unreviewed credential SDK version cannot start a private worker: ' + version, async t => {
+  test('version alone does not block compatible credentials or grant built-in model overrides: ' + version, async t => {
     let workers = 0;
     const { sdk, authPath } = await setup(t, { version, workerFactory(entry, options) { workers++; return new Worker(entry, options); } });
     fs.writeFileSync(authPath, JSON.stringify({ fixture: { type: 'api_key', key: 'qualification-fixture' } }));
     const before = fs.readFileSync(authPath);
-    assert.equal(await sdk.qualified(), false);
-    assert.equal((await sdk.inspect('fixture')).present, null);
+    assert.equal(await sdk.qualified(), true);
+    const inspection = await sdk.inspect('fixture');
+    assert.equal(inspection.present, true);
+    assert.equal(inspection.inspectionOnly, true);
     assert.equal((await sdk.stageNativeLogin(binding, 'must-not-write', { expectedCredentialRevision: 'a'.repeat(64) })).ok, false);
     assert.equal((await sdk.persistNative(binding)).credentialSaved, false);
-    assert.equal(workers, 0); assert.deepEqual(fs.readFileSync(authPath), before);
+    assert.equal(workers, 1); assert.deepEqual(fs.readFileSync(authPath), before);
   });
 }
 for (const [label, source] of [

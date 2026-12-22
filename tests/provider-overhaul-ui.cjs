@@ -9,7 +9,7 @@ const pub = path.resolve(__dirname, '../public');
 const load = async file => import(require('node:url').pathToFileURL(path.join(pub, 'provider-management', file)));
 const snapshot = { revision: 'r1', services: [], capabilities: { discoveryModes: ['none'] } };
 const desktopStatus = (nativePersistence = true, extra = {}) => ({ ok: true, epoch: 'desktop-fixture',
-  stagingEnabled: true, sdkQualified: true, keyStaging: true, nativePersistence, nativeCredentialPersistence: nativePersistence, ...extra });
+  keyInput: true, stagingEnabled: true, sdkQualified: true, keyStaging: true, nativePersistence, nativeCredentialPersistence: nativePersistence, ...extra });
 function page(file) {
   const dom = new JSDOM(fs.readFileSync(path.join(pub, 'index.html'), 'utf8'), { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://127.0.0.1:7788/' });
   dom.window.eval(bundle(path.join(pub, 'provider-management', file)).code);
@@ -520,9 +520,10 @@ test('retrying credential capability in an open draft recovers without replacing
   const name = dom.window.document.querySelector('[aria-label="服务名称"]');
   name.value = 'Keep my draft'; name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
   const keyInput = dom.window.document.querySelector('[data-provider-api-key]');
-  assert.equal(keyInput.disabled, true);
-  assert.match(keyInput.placeholder, /确认当前 Pi 支持安全保存 API Key/);
-  assert.doesNotMatch(keyInput.placeholder, /更新 Pi/);
+  assert.equal(keyInput.disabled, false, 'SDK unavailability must not prevent local typing');
+  assert.equal(keyInput.placeholder, '输入 API Key');
+  keyInput.value = 'synthetic-key-while-sdk-unavailable';
+  keyInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
   assert.equal(dom.window.document.querySelector('.pm-refresh-models').disabled, false);
   ready = true;
   const retry = dom.window.document.querySelector('.pm-credential-retry');
@@ -531,6 +532,7 @@ test('retrying credential capability in an open draft recovers without replacing
   await new Promise(resolve => setTimeout(resolve, 15));
   assert.equal(reads, 0);
   assert.equal(dom.window.document.querySelector('[data-provider-api-key]').disabled, false);
+  assert.equal(dom.window.document.querySelector('[data-provider-api-key]').value, 'synthetic-key-while-sdk-unavailable');
   assert.equal(dom.window.document.querySelector('[aria-label="服务名称"]').value, 'Keep my draft');
   assert.equal(name.isConnected, true, 'capability refresh preserves the existing name/IME node');
   assert.equal(dom.window.document.activeElement, name);

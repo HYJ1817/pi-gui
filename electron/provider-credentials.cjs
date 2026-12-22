@@ -105,7 +105,7 @@ function createProviderCredentialDesktop({ ipcMain, dialog, getMainWindow, getBa
     const stagingEnabled = ready && current.stagingEnabled === true;
     const sdkQualified = ready && current.sdkQualified === true;
     const nativePersistence = ready && current.nativePersistence === true;
-    return { ok: true, stagingEnabled, sdkQualified, keyStaging: stagingEnabled && sdkQualified,
+    return { ok: true, keyInput: stagingEnabled, stagingEnabled, sdkQualified, keyStaging: stagingEnabled && sdkQualified,
       nativePersistence, nativeCredentialPersistence: nativePersistence, epoch: ready ? current.epoch : null,
       storageRepairAvailable: ready && current.storageRepairAvailable === true && typeof dialog?.showMessageBox === 'function',
       reason: verdict !== true ? typeof verdict === 'string' && verdict ? verdict : 'desktop_unqualified'
