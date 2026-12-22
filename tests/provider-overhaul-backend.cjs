@@ -19,6 +19,167 @@ const bodyFor = api => api === 'openai-completions' ? { choices: [{ message: { c
   api === 'anthropic-messages' ? { type: 'message', content: [{ type: 'text', text: 'OK' }], stop_reason: 'end_turn' } :
   { candidates: [{ content: { parts: [{ text: 'OK' }] }, finishReason: 'STOP' }] };
 
+test('client metadata headers reach both authorized directory and inference requests', async t => {
+  const { net, consents } = await modules();
+  const received = [];
+  const server = http.createServer((req, res) => {
+    received.push({ method: req.method, headers: req.headers });
+    req.resume();
+    res.end(JSON.stringify(req.method === 'POST' ? bodyFor('openai-completions') : { data: [{ id: 'fixture' }] }));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => server.close());
+  const permits = consents.createDiscoveryConsentStore({ strict: true });
+  t.after(() => permits.dispose());
+  const headers = { 'User-Agent': 'codex_cli_rs/0.1.0', Originator: 'codex_cli_rs' };
+  const local = { baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: 'openai-completions', headers };
+  const transport = net.createDiscoveryTransport({ consentStore: permits });
+  for (const purpose of ['discover', 'model-test']) {
+    const permit = permits.issue({ draftId: 'headers-draft', draftRevision: 1, connectionRevision: 1, providerId: 'fixture',
+      connection: local, api: local.api, credentialSource: 'none', loopback: true, purpose, modelId: 'fixture' });
+    assert.equal(permit.ok, true);
+    const grant = permits.get(permit.consentId);
+    const result = await transport({ consentId: permit.consentId, url: grant.candidatePaths[0], kind: purpose, modelId: 'fixture' });
+    assert.equal(result.ok, true, JSON.stringify(result));
+  }
+  assert.deepEqual(received.map(item => [item.method, item.headers['user-agent'], item.headers.originator, item.headers.authorization]),
+    [['GET', headers['User-Agent'], headers.Originator, undefined], ['POST', headers['User-Agent'], headers.Originator, undefined]]);
+});
+
+test('managed config saves, projects, clears and safely preserves opaque existing headers', async () => {
+  const { applyProviderCommit, guardExistingTarget, guardNativeCredentialTarget } = await import('../server/provider-config-records.js');
+  const { createProviderManagement } = await import('../server/provider-management.js');
+  const headers = { 'User-Agent': 'codex_cli_rs/0.1.0', Originator: 'codex_cli_rs' };
+  const snapshot = { revision: 'r1', config: { providers: {} }, metadata: { services: {} } };
+  const draft = { providerId: 'header-relay', authMode: 'none', displayName: 'Headers', connection: { ...connection, headers },
+    modelPatches: [], selectedModelIds: [], modelOrder: [], enabled: true };
+  const empty = { present: false, builtIn: false };
+  applyProviderCommit(snapshot, { action: 'create' }, draft, empty);
+  assert.deepEqual(snapshot.config.providers['header-relay'].headers, headers);
+  const api = createProviderManagement({ store: { read: () => snapshot }, enabled: true });
+  const projected = (await managementRequest(api.handle, 'GET', '')).body.services[0];
+  assert.deepEqual(projected.connection.headers, headers);
+  assert.doesNotThrow(() => guardNativeCredentialTarget(snapshot, draft, empty, 'apply-staged'));
+  assert.doesNotThrow(() => guardExistingTarget(draft.providerId, snapshot.config.providers[draft.providerId], { ...connection, baseUrl: 'https://other.invalid' }, empty));
+  snapshot.config.providers[draft.providerId].headers.Authorization = 'OPAQUE_HEADER_SENTINEL';
+  assert.throws(() => guardExistingTarget(draft.providerId, snapshot.config.providers[draft.providerId], { ...connection, baseUrl: 'https://other.invalid' }, empty), { code: 'credential_target_conflict' });
+  assert.ok(!JSON.stringify((await managementRequest(api.handle, 'GET', '')).body).includes('OPAQUE_HEADER_SENTINEL'));
+  applyProviderCommit(snapshot, { action: 'update', serviceId: draft.providerId }, { ...draft, connection: { ...connection, headers: {} } }, empty);
+  assert.deepEqual(snapshot.config.providers[draft.providerId].headers, { Authorization: 'OPAQUE_HEADER_SENTINEL' });
+  snapshot.config.providers[draft.providerId].headers['user-agent'] = '$PRIVATE_CLIENT';
+  applyProviderCommit(snapshot, { action: 'update', serviceId: draft.providerId },
+    { ...draft, connection: { ...connection, headers: { Originator: 'edited-client' } } }, empty);
+  assert.deepEqual(snapshot.config.providers[draft.providerId].headers, { Authorization: 'OPAQUE_HEADER_SENTINEL',
+    'user-agent': '$PRIVATE_CLIENT', Originator: 'edited-client' });
+});
+
+test('clearing a builtin header-only override persists after reopen and preserves opaque fields', async t => {
+  const { createProviderConfigStore } = await import('../server/provider-config-store.js');
+  const { applyProviderCommit } = await import('../server/provider-config-records.js');
+  const { PROVIDER_CATALOG } = await import('../public/provider-management/contract.js');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-builtin-headers-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const options = { modelsJson: path.join(directory, 'models.json'), metadataPath: path.join(directory, 'provider-management.json') };
+  const preset = PROVIDER_CATALOG.find(item => item.id === 'deepseek');
+  const draft = { providerId: preset.id, displayName: 'Header clearing', enabled: true, authMode: 'none',
+    connection: { ...preset.connection, headers: {} }, modelPatches: [], selectedModelIds: [], modelOrder: [] };
+  for (const opaque of [false, true]) {
+    fs.writeFileSync(options.modelsJson, JSON.stringify({ providers: { deepseek: {
+      headers: { 'User-Agent': 'original-client', ...(opaque ? { Authorization: 'opaque-fixture' } : {}) },
+    } } }));
+    const store = createProviderConfigStore(options);
+    await store.transact({ apply(snapshot) { return applyProviderCommit(snapshot,
+      { action: 'update', serviceId: preset.id, credentialAction: { type: 'keep' } }, draft, { present: false, builtIn: true }); } });
+    const saved = createProviderConfigStore(options).read().config.providers.deepseek;
+    assert.equal(saved?.headers?.['User-Agent'], undefined, 'last editable header must be removed');
+    assert.equal(saved?.headers?.Authorization, opaque ? 'opaque-fixture' : undefined);
+    if (!opaque) assert.equal(saved, undefined, 'an empty builtin override inherits its native definition');
+  }
+});
+
+test('inherited builtin endpoints reopen header overrides without inventing custom or OAuth connections', async t => {
+  const { createProviderConfigStore } = await import('../server/provider-config-store.js');
+  const { createProviderManagement } = await import('../server/provider-management.js');
+  const { applyProviderCommit } = await import('../server/provider-config-records.js');
+  const { PROVIDER_CATALOG } = await import('../public/provider-management/contract.js');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-inherited-headers-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const options = { modelsJson: path.join(directory, 'models.json'), metadataPath: path.join(directory, 'metadata.json') };
+  const readService = async (id, store, auth) => {
+    const management = createProviderManagement({ store, enabled: true, readAuth: () => auth });
+    return (await managementRequest(management.handle, 'GET', '')).body.services.find(service => service.providerId === id);
+  };
+  for (const id of ['deepseek', 'anthropic']) {
+    fs.writeFileSync(options.modelsJson, JSON.stringify({ providers: { [id]: { headers: { 'User-Agent': 'original-client' } } } }));
+    const store = createProviderConfigStore(options);
+    const preset = PROVIDER_CATALOG.find(item => item.id === id).connection;
+    const service = await readService(id, store);
+    assert.deepEqual(service.connection, { ...preset, headers: { 'User-Agent': 'original-client' } });
+    const draft = { providerId: id, displayName: 'Inherited header', enabled: true, authMode: 'none',
+      connection: { ...service.connection, headers: { Originator: 'edited-client' } },
+      modelPatches: [], selectedModelIds: [], modelOrder: [] };
+    await store.transact({ apply(snapshot) { return applyProviderCommit(snapshot,
+      { action: 'update', serviceId: id }, draft, { present: false, builtIn: true }); } });
+    const reopened = createProviderConfigStore(options);
+    assert.deepEqual((await readService(id, reopened)).connection, draft.connection);
+    assert.equal(Object.hasOwn(reopened.read().config.providers[id], 'baseUrl'), false, 'projection never persists an invented override');
+    await reopened.transact({ apply(snapshot) { return applyProviderCommit(snapshot,
+      { action: 'update', serviceId: id }, { ...draft, connection: { ...preset, headers: {} } }, { present: false, builtIn: true }); } });
+    assert.equal(reopened.read().config.providers[id], undefined);
+    assert.deepEqual((await readService(id, createProviderConfigStore(options))).connection, preset, 'cleared service stays editable');
+  }
+  for (const [id, config] of [
+    ['custom-relay', { headers: { Originator: 'client' } }],
+    ['deepseek', { baseUrl: 'not-a-url', headers: { Originator: 'client' } }],
+    ['deepseek', { api: 'anthropic-messages', headers: { Originator: 'client' } }],
+  ]) {
+    const snapshot = { revision: 'fixture', config: { providers: { [id]: config } }, metadata: { services: {} } };
+    assert.equal((await readService(id, { read: () => snapshot })).connection, null);
+  }
+  const empty = { revision: 'fixture', config: { providers: {} }, metadata: { services: {} } };
+  const oauth = { readbackFresh: true, providers: [{ providerId: 'anthropic', authType: 'oauth',
+    credentialStored: true, source: 'native-oauth' }] };
+  const native = await readService('anthropic', { read: () => empty }, oauth);
+  assert.equal(native.connection, null);
+  assert.equal(native.authMode, 'oauth');
+  const oauthOverride = { ...empty, config: { providers: { anthropic: { headers: { Originator: 'client' } } } } };
+  assert.equal((await readService('anthropic', { read: () => oauthOverride }, oauth)).connection, null);
+});
+
+test('header edits revoke old permits and isolate reopened directory caches without making requests', async () => {
+  const { discovery } = await modules();
+  const requests = [];
+  let draft = { draftId: 'header-cache-draft', draftRevision: 1, connectionRevision: 1, providerId: 'header-cache', authMode: 'none',
+    connection: { ...connection, headers: { 'User-Agent': 'first-client' } }, expires: Date.now() + 60_000, revision: 'r1' };
+  const service = discovery.createProviderManagementDiscovery({ draftLookup: () => draft, io: controlledIo({ data: [{ id: 'one' }] }, requests) });
+  const request = { requestId: 'header-first-pull', draftId: draft.draftId, draftRevision: 1, dialogGeneration: 1, requestSeq: 1, force: true, confirm: true };
+  const accepted = await service.post('discover', null, request);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await service.get(accepted.operationId)).state, 'success');
+  assert.equal((await service.cachedForDraft(draft)).models[0].modelId, 'one');
+  draft = { ...draft, draftRevision: 2, connectionRevision: 2, connection: { ...connection, headers: { 'User-Agent': 'second-client' } } };
+  assert.equal(await service.cachedForDraft(draft), null);
+  assert.equal((await service.get(accepted.operationId)).error.code, 'invalid_target');
+  assert.equal(requests.length, 1);
+});
+
+test('cross-origin catalogs never receive inference client headers', async () => {
+  const { net, consents } = await modules();
+  const permits = consents.createDiscoveryConsentStore({ strict: true });
+  try {
+    const requests = [];
+    const value = { ...connection, headers: { 'User-Agent': 'private-client', Originator: 'private-originator' }, modelsUrl: 'https://catalog.fixture.invalid/models' };
+    const issued = permits.issue({ draftId: 'header-cross', draftRevision: 1, connectionRevision: 1, providerId: 'fixture',
+      connection: value, api: value.api, credentialSource: 'none' });
+    assert.equal(issued.ok, true);
+    const result = await net.createDiscoveryTransport({ consentStore: permits, io: controlledIo({ data: [{ id: 'one' }] }, requests) })({
+      consentId: issued.consentId, url: value.modelsUrl });
+    assert.equal(result.ok, true);
+    assert.equal(requests[0].headers['User-Agent'], undefined);
+    assert.equal(requests[0].headers.Originator, undefined);
+  } finally { permits.dispose(); }
+});
+
 test('snapshot native discovery modes require every wired transport hook and do not depend on the desktop handshake', async () => {
   const { createProviderManagement } = await import('../server/provider-management.js');
   const hooks = ['authorizeNative', 'executeNative', 'nativeCurrent', 'verifyNative'];
@@ -549,7 +710,8 @@ test('Models URL and no-key local configuration persist without changing Pi infe
   const metadataPath = path.join(directory, 'provider-management.json');
   const store = createProviderConfigStore({ modelsJson, metadataPath });
   const draft = { providerId: 'local-persist', displayName: 'Local', authMode: 'none', enabled: true,
-    connection: { baseUrl: 'http://127.0.0.1:11434/v1', api: 'openai-completions', modelsUrl: 'https://catalog.fixture.invalid/list' },
+    connection: { baseUrl: 'http://127.0.0.1:11434/v1', api: 'openai-completions', modelsUrl: 'https://catalog.fixture.invalid/list',
+      headers: { 'User-Agent': 'codex_cli_rs/0.1.0', Originator: 'codex_cli_rs' } },
     selectedModelIds: ['one'], modelOrder: ['one'], modelPatches: [{ modelId: 'one', operation: 'upsert' }] };
   (await store.transact({ apply(snapshot) { return applyProviderCommit(snapshot, { action: 'create' }, draft, { present: false, builtIn: false }); } }));
   const reopened = createProviderConfigStore({ modelsJson, metadataPath }).read();
@@ -558,4 +720,5 @@ test('Models URL and no-key local configuration persist without changing Pi infe
   assert.equal(reopened.config.providers[draft.providerId].baseUrl, draft.connection.baseUrl);
   assert.equal(reopened.config.providers[draft.providerId].modelsUrl, undefined);
   assert.equal(reopened.config.providers[draft.providerId].apiKey, LOCAL_NO_AUTH_KEY);
+  assert.deepEqual(reopened.config.providers[draft.providerId].headers, draft.connection.headers);
 });

@@ -80,7 +80,8 @@ export function createDiscoveryConsentStore({ ttlMs = DEFAULT_TTL_MS, now = Date
       api: request.api, target: Object.freeze(target), candidatePaths: Object.freeze(candidatePaths), credentialSource, credentialAttached, loopback,
       credentialRevision: request.credentialRevision ?? null, expires, rememberTarget: request.rememberTarget === true,
       workerEpoch: request.workerEpoch ?? null,
-      purpose, modelId: purpose === 'model-test' ? request.modelId : null, connection: Object.freeze(connection), crossOrigin,
+      purpose, modelId: purpose === 'model-test' ? request.modelId : null,
+      connection: Object.freeze({ ...connection, ...(connection.headers ? { headers: Object.freeze(connection.headers) } : {}) }), crossOrigin,
       launchIdentity: identityKey(),
       scoped: strict, localEndpoint, endpointGeneration: localEndpoint ? policy?.generation ?? 0 : null, controlPorts,
     };
@@ -93,6 +94,7 @@ export function createDiscoveryConsentStore({ ttlMs = DEFAULT_TTL_MS, now = Date
       remembered.set(rememberKey(request.providerId, target), {
         consentId, providerId: request.providerId, api: request.api, target, credentialSource,
         credentialRevision: record.credentialRevision, createdAt: now(),
+        headers: connection.headers ?? {},
         localEndpoint, endpointGeneration: record.endpointGeneration,
       });
     }
@@ -167,6 +169,7 @@ export function createDiscoveryConsentStore({ ttlMs = DEFAULT_TTL_MS, now = Date
     if (!target) return null;
     const record = remembered.get(rememberKey(providerId, target));
     if (!record || record.api !== api || record.credentialSource !== credentialSource ||
+        JSON.stringify(record.headers ?? {}) !== JSON.stringify(connection.headers ?? {}) ||
         (record.credentialRevision ?? null) !== (credentialRevision ?? null)) return null;
     const policy = networkPolicy();
     if (record.localEndpoint && (policy?.relaxed !== true || record.endpointGeneration !== (policy?.generation ?? 0))) {

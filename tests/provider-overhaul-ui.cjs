@@ -10,6 +10,59 @@ const load = async file => import(require('node:url').pathToFileURL(path.join(pu
 const snapshot = { revision: 'r1', services: [], capabilities: { discoveryModes: ['none'] } };
 const desktopStatus = (nativePersistence = true, extra = {}) => ({ ok: true, epoch: 'desktop-fixture',
   keyInput: true, stagingEnabled: true, sdkQualified: true, keyStaging: true, nativePersistence, nativeCredentialPersistence: nativePersistence, ...extra });
+
+test('client metadata headers survive service edit, advanced controls and payload serialization', async () => {
+  const s = await load('state.js');
+  const headers = { 'User-Agent': 'codex_cli_rs/0.1.0', Originator: 'codex_cli_rs' };
+  let draft = s.draftFromService({ providerId: 'relay', serviceId: 'relay', displayName: 'Relay',
+    connection: { baseUrl: 'https://relay.example/v1', api: 'openai-completions', headers }, models: [] }, snapshot);
+  assert.deepEqual(s.toDraftPayload(draft).connection.headers, headers);
+  const { importProviderDraft } = await load('import-config.js');
+  const imported = importProviderDraft(JSON.stringify({ name: 'Headers', providerId: 'header-import',
+    baseUrl: 'https://relay.example/v1', api: 'openai-completions', headers, models: [] }), snapshot).draft;
+  assert.deepEqual(s.toDraftPayload(imported).connection.headers, headers);
+  const dom = page('advanced.js');
+  try {
+    const node = dom.window.renderAdvanced({ draft, onDispatch: action => { draft = s.reduceDraft(draft, action); } });
+    const userAgent = node.querySelector('[data-advanced-field="userAgent"]');
+    assert.equal(userAgent.value, headers['User-Agent']);
+    userAgent.value = 'changed-client/2'; userAgent.dispatchEvent(new dom.window.Event('input'));
+    assert.deepEqual(s.toDraftPayload(draft).connection.headers, { ...headers, 'User-Agent': 'changed-client/2' });
+    userAgent.value = '!command'; userAgent.dispatchEvent(new dom.window.Event('input'));
+    assert.ok(s.validateDraftFields(draft).headers);
+  } finally { dom.window.close(); }
+});
+test('legacy provider adapter preserves editable headers through create edit clear and reopen', async () => {
+  const dom = new JSDOM(fs.readFileSync(path.join(pub, 'index.html'), 'utf8'), { runScripts: 'outside-only', url: 'http://127.0.0.1:7788/' });
+  try {
+    dom.window.eval(bundle(path.join(pub, 'providers.js')).code);
+    const inPage = value => dom.window.JSON.parse(JSON.stringify(value));
+    const data = inPage({ ok: true, providers: { relay: { baseUrl: 'https://relay.example/v1', api: 'openai-completions', models: [],
+      headers: { 'User-Agent': 'old-client', Authorization: 'opaque-secret-fixture' } } } });
+    const projected = dom.window.legacySnapshot(data);
+    assert.deepEqual(JSON.parse(JSON.stringify(projected.services[0].connection.headers)), { 'User-Agent': 'old-client' });
+    const writes = [];
+    const api = dom.window.createLegacyProviderApi({ read: async () => data,
+      probe: async () => ({ ok: false, code: 'unsupported', status: 422 }),
+      write: async (name, config) => { writes.push(config); data.providers[name] = config; return { ok: true }; } });
+    for (const [name, action, headers] of [['new-relay', 'create', { Originator: 'new-client' }],
+      ['relay', 'update', { 'User-Agent': 'edited-client' }], ['relay', 'update', {}]]) {
+      const staged = await api.saveProviderDraft(inPage({ draft: { providerId: name, authMode: 'none', modelPatches: [],
+        connection: { baseUrl: 'https://relay.example/v1', api: 'openai-completions', headers } } }));
+      assert.equal(staged.ok, true);
+      assert.equal((await api.commitProviderDraft({ draftId: staged.draftId, serviceId: name, action })).saved, true);
+      assert.deepEqual(JSON.parse(JSON.stringify(writes.at(-1).headers)), headers);
+      const reopened = (await api.fetchProviderManagement()).services.find(service => service.serviceId === name);
+      assert.deepEqual(JSON.parse(JSON.stringify(reopened.connection.headers ?? {})), headers);
+    }
+    const invalid = await api.saveProviderDraft(inPage({ draft: { providerId: 'relay', authMode: 'none', modelPatches: [],
+      connection: { baseUrl: 'https://relay.example/v1', api: 'openai-completions', headers: { Authorization: 'forbidden-fixture' } } } }));
+    const before = writes.length;
+    assert.equal((await api.commitProviderDraft({ draftId: invalid.draftId, serviceId: 'relay', action: 'update' })).code, 'invalid_request');
+    assert.equal(writes.length, before, 'invalid metadata must not be forwarded to the legacy API');
+  } finally { dom.window.close(); }
+});
+
 function page(file) {
   const dom = new JSDOM(fs.readFileSync(path.join(pub, 'index.html'), 'utf8'), { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://127.0.0.1:7788/' });
   dom.window.eval(bundle(path.join(pub, 'provider-management', file)).code);

@@ -127,13 +127,42 @@ function fields(value, required, optional, field) {
 function uniqueList(value, check, max, field) {
   need(Array.isArray(value) && value.length <= max && value.every(check) && new Set(value).size === value.length, field);
 }
+export const PROVIDER_HEADER_NAMES = Object.freeze(['User-Agent', 'Originator']);
+const headerName = key => PROVIDER_HEADER_NAMES.find(name => name.toLowerCase() === key.toLowerCase());
+const headerValue = value => safeText(value, 256) && /^[\x20-\x7e]+$/u.test(value) && !/^!|\$/u.test(value);
+
+// Client identification only. Authentication and HTTP routing remain owned by
+// the credential/transport layers. Pi resolves !commands and env values, so
+// these fields deliberately accept literal values only.
+export function validateProviderHeaders(value) {
+  need(isRecord(value) && Object.keys(value).length <= PROVIDER_HEADER_NAMES.length, 'headers');
+  const entries = Object.entries(value).map(([key, item]) => {
+    const name = headerName(key);
+    need(Boolean(name) && headerValue(item), 'headers');
+    return [name, item];
+  });
+  need(new Set(entries.map(([name]) => name)).size === entries.length, 'headers');
+  return Object.fromEntries(entries.sort(([a], [b]) => a.localeCompare(b)));
+}
+
+export function projectProviderHeaders(value) {
+  if (!isRecord(value)) return {};
+  const result = {};
+  for (const name of PROVIDER_HEADER_NAMES) {
+    const matches = Object.entries(value).filter(([key]) => key.toLowerCase() === name.toLowerCase());
+    if (matches.length === 1 && headerValue(matches[0][1])) result[name] = matches[0][1];
+  }
+  return result;
+}
+
 export function validateConnection(value) {
-  fields(value, ['baseUrl','api'], ['modelsUrl'], 'connection');
+  fields(value, ['baseUrl','api'], ['modelsUrl','headers'], 'connection');
   need(safeText(value.baseUrl, 2048) && !/[\\?#]/u.test(value.baseUrl) && PROVIDER_API_TYPES.includes(value.api), 'connection');
   let url;
   try { url = new URL(value.baseUrl); } catch { providerFailure('invalid_request', 'connection'); }
   need(/^https?:\/\//iu.test(value.baseUrl) && !url.username && !url.password, 'connection');
   const result = { baseUrl: url.pathname === '/' ? url.origin : url.href, api: value.api };
+  if (has(value, 'headers')) result.headers = validateProviderHeaders(value.headers);
   if (has(value, 'modelsUrl')) {
     need(safeText(value.modelsUrl, 2048) && !/[\\?#]/u.test(value.modelsUrl), 'modelsUrl');
     let models;

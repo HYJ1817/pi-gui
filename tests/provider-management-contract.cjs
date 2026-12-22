@@ -7,6 +7,19 @@ const draft = { providerId: 'fixture', authMode: 'none', displayName: 'Fixture',
   selectedModelIds: ['m'], modelOrder: ['m'], enabled: true };
 const req = { requestId: 'request-1', expectedRevision: 'revision-1', draft };
 
+test('client metadata headers are bounded literals with canonical names, never credential or transport overrides', async () => {
+  const { validateConnection } = await import('../public/provider-management/contract.js');
+  assert.deepEqual(validateConnection({ ...connection, headers: { 'user-agent': 'codex_cli_rs/0.1.0', ORIGINATOR: 'codex_cli_rs' } }).headers,
+    { 'User-Agent': 'codex_cli_rs/0.1.0', Originator: 'codex_cli_rs' });
+  for (const headers of [null, [], { Authorization: 'HEADER_SENTINEL' }, { Cookie: 'HEADER_SENTINEL' },
+    { Host: 'fixture.invalid' }, { 'x-api-key': 'HEADER_SENTINEL' }, { Origin: 'https://fixture.invalid' },
+    { 'User-Agent': 'a', 'user-agent': 'b' }, { Originator: 'x\r\nAuthorization: HEADER_SENTINEL' },
+    { Originator: '!command' }, { Originator: '$SECRET' }, { Originator: 'client/${SECRET}' }, { Originator: 'x'.repeat(257) }, { Originator: '' }]) {
+    assert.throws(() => validateConnection({ ...connection, headers }), error =>
+      error.code === 'invalid_request' && Boolean(error.fieldErrors?.headers) && !JSON.stringify(error).includes('HEADER_SENTINEL'));
+  }
+});
+
 test('strict drafts preserve safe model fields and reject secret or invalid data without reflection', async () => {
   const { validateProviderRequest } = await import('../public/provider-management/contract.js');
   assert.deepEqual(validateProviderRequest('drafts', req), req);

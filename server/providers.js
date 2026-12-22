@@ -15,7 +15,7 @@ import { normalizeModelCapability } from '../lib/model-capabilities.js';
 import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { createProviderConfigStore } from './provider-config-store.js';
 import { applyLegacyProvider, own, removeProviderRecord, targetChanged } from './provider-config-records.js';
-import { isModelId, isProviderId, isRecord, providerContractError, providerErrorStatus, providerFailure, validateConnection } from '../public/provider-management/contract.js';
+import { isModelId, isProviderId, isRecord, providerContractError, providerErrorStatus, providerFailure, validateConnection, validateProviderHeaders, projectProviderHeaders } from '../public/provider-management/contract.js';
 
 const API_TYPES = new Set([
   'openai-completions',
@@ -77,6 +77,7 @@ export function publicProviderConfig(config, providerId = null) {
   return {
     baseUrl,
     api: API_TYPES.has(config?.api) ? config.api : 'openai-completions',
+    ...(Object.keys(projectProviderHeaders(config?.headers)).length ? { headers: projectProviderHeaders(config.headers) } : {}),
     models: Array.isArray(config?.models) ? config.models.map(cleanModelEntry).filter(Boolean).map(model => ({ ...model,
       providerId, modelId: model.id, capability: normalizeModelCapability({ ...model, providerId }, 'user-config'),
     })) : [],
@@ -180,7 +181,8 @@ export function createProviders({ modelsJson, metadataPath = path.join(path.dirn
       const config = payload?.config;
       if (!isProviderId(name) || !isRecord(config) || !Array.isArray(config.models) || config.models.length > 3000) providerFailure('invalid_request');
       if (config.apiKey && !isEnvKeyReference(config.apiKey)) return json(res, 400, { ok: false, error: 'GUI 只接受环境变量引用；API Key 原文请通过 Pi 的 /login 配置' });
-      const connection = validateConnection({ baseUrl: typeof config.baseUrl === 'string' ? config.baseUrl.trim() : null, api: config.api || 'openai-completions' });
+      const connection = validateConnection({ baseUrl: typeof config.baseUrl === 'string' ? config.baseUrl.trim() : null, api: config.api || 'openai-completions',
+        ...(Object.hasOwn(config, 'headers') ? { headers: config.headers } : {}) });
       if (config.models.some(model => !isModelId(typeof model?.id === 'string' ? model.id.trim() : null))) providerFailure('invalid_request');
       const models = config.models.map(cleanModelEntry);
       if (new Set(models.map(model => model.id)).size !== models.length) providerFailure('invalid_request');
@@ -226,12 +228,15 @@ export function createProviders({ modelsJson, metadataPath = path.join(path.dirn
         }
 
         const api = API_TYPES.has(payload.api) ? payload.api : 'openai-completions';
+        let headers = {};
+        try { if (Object.hasOwn(payload, 'headers')) headers = validateProviderHeaders(payload.headers); }
+        catch { return json(res, 400, { ok: false, code: 'invalid_request' }); }
 
         const out = await fetchModels({
           baseUrl,
           api,
           apiKey: payload.apiKey,
-          headers: {},
+          headers,
         });
 
         // An upstream response body may contain credentials other than the key

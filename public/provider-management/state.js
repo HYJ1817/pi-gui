@@ -29,7 +29,8 @@ import {
 const plainRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const copyConnection = connection => (plainRecord(connection)
   ? { baseUrl: String(connection.baseUrl || ''), api: String(connection.api || 'openai-completions'),
-    ...(connection.modelsUrl ? { modelsUrl: String(connection.modelsUrl) } : {}) }
+    ...(connection.modelsUrl ? { modelsUrl: String(connection.modelsUrl) } : {}),
+    ...(plainRecord(connection.headers) ? { headers: { ...connection.headers } } : {}) }
   : null);
 
 const tri = value => (typeof value === 'boolean' ? value : null);
@@ -441,6 +442,7 @@ export function toDraftPayload(draft) {
     baseUrl: String(draft.connection?.baseUrl || '').trim(),
     api: draft.connection?.api || 'openai-completions',
     ...(String(draft.connection?.modelsUrl || '').trim() ? { modelsUrl: draft.connection.modelsUrl.trim() } : {}),
+    ...(draft.connection?.headers ? { headers: draft.connection.headers } : {}),
   });
   const payload = {
     providerId: String(draft.providerId || '').trim(),
@@ -477,9 +479,11 @@ export function validateDraftFields(draft) {
         baseUrl: String(draft.connection?.baseUrl || '').trim(),
         api: draft.connection?.api || 'openai-completions',
         ...(String(draft.connection?.modelsUrl || '').trim() ? { modelsUrl: draft.connection.modelsUrl.trim() } : {}),
+        ...(draft.connection?.headers ? { headers: draft.connection.headers } : {}),
       });
     } catch (error) {
       if (error.fieldErrors?.modelsUrl) errors.modelsUrl = 'Models URL 必须是 http(s) 地址，且不能包含凭据、查询参数或片段';
+      else if (error.fieldErrors?.headers) errors.headers = '请求头只支持 User-Agent 和 Originator，须为 1–256 位可见英文字符，不能以 ! 开头或包含 $';
       else errors.connection = 'Base URL 必须是 http(s) 地址，且不能包含凭据、查询参数或片段';
     }
     if (!PROVIDER_API_TYPES.includes(draft.connection?.api)) errors.connectionApi = '请选择受支持的 API 类型';
@@ -710,6 +714,13 @@ function reduce(draft, action) {
       });
     }
     case 'env-reference': return setEnvReference(draft, action.value);
+    case 'connection-header': {
+      if (!['User-Agent', 'Originator'].includes(action.name)) return draft;
+      const headers = { ...draft.connection?.headers };
+      if (action.value) headers[action.name] = action.value;
+      else delete headers[action.name];
+      return finish({ ...withoutNativeStage(draft), connection: { ...(draft.connection || { baseUrl: '', api: 'openai-completions' }), headers }, requestIds: {} });
+    }
     case 'clear-credential': return clearCredential(draft);
     case 'auth-mode': {
       if (!['environment', 'none', 'pi-credential'].includes(action.authMode)) return draft;
