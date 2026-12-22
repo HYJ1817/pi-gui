@@ -331,9 +331,95 @@ test('panel borrows nodes, restores on pane close, and owner removal tears down 
   acknowledge(); pane.close(); await s.settled();
   assert.equal(viewer.node.querySelector('iframe'), frame); assert.equal(viewer.node.dataset.panel, undefined);
   assert.deepEqual([...viewer.node.children], inlineNodes);
+  assert.equal(pane.isOpen(), false, 'hiding the pane must not reopen the launcher');
+  const toggle = viewer.node.querySelector('.html-widget-panel-toggle');
+  const open = async () => { acknowledge(); toggle.click(); await s.settled(); assert.ok(s.d.querySelector('.html-widget-panel iframe')); };
+  await open();
+  s.d.querySelector('.html-widget-surface [aria-label="返回消息中的组件"]').click(); await s.settled();
+  assert.equal(pane.isOpen(), false); assert.equal(s.d.activeElement, toggle);
+  const previous = s.w.openSecondarySurface('previous', () => {});
+  const other = s.w.openSecondarySurface('other', () => {});
+  previous.activate(); await open(); pane.setMaximized(true);
+  viewer.node.querySelector('.html-widget-return').click(); await s.settled();
+  assert.ok(previous.isVisible(), 'return restores the exact prior tool, not its neighbor');
+  assert.equal(pane.isMaximized(), false);
+  await open(); other.activate(); await s.settled();
+  assert.ok(other.isVisible(), 'switching tools while borrowing must not steal selection');
+  assert.equal(viewer.node.querySelector('iframe'), frame);
+  pane.close(); await open();
+  viewer.node.querySelector('.html-widget-return').click(); await s.settled();
+  assert.equal(pane.isOpen(), false); assert.ok(other.isCurrent());
+  s.w.showSecondaryPane(); assert.ok(other.isVisible());
+  const launcher = s.w.newSecondaryLauncher({ focus: false });
+  await open(); viewer.node.querySelector('.html-widget-return').click(); await s.settled();
+  assert.ok(launcher.isVisible(), 'a temporary presentation never consumes an explicit Launcher tab');
+  pane.close();
   acknowledge(); viewer.node.querySelector('.html-widget-panel-toggle').click(); await s.settled();
   assert.equal(s.d.querySelector('.html-widget-panel iframe'), frame);
   viewer.node.remove(); viewer.dispose(); await s.settled(); assert.equal(s.d.querySelector('.html-widget-panel iframe'), null);
+  assert.equal(pane.isOpen(), false);
+  s.w.configureSecondaryPane(null);
+});
+
+test('only the latest requested widget borrows the workspace, including out-of-order frame acknowledgements', async t => {
+  const s = surface(t), pane = s.w.initRightPane();
+  atomicMoveShim(s.w);
+  let scope = 'A';
+  s.w.configureSecondaryPane(pane, { getScope: () => scope });
+  const create = id => {
+    const wrapper = s.d.createElement('div'), node = s.d.createElement('div');
+    wrapper.dataset.state = 'ready'; wrapper.append(node); s.d.body.append(wrapper);
+    let ready;
+    const panel = s.w.createHtmlWidgetPanel({ document: s.d, id, title: id, wrapper, nodes: [node],
+      isCurrent: () => true, present: expanded => !expanded || new Promise(done => { ready = done; }),
+      report: text => assert.fail(text) });
+    t.after(() => panel.dispose());
+    return { panel, wrapper, node, ack: () => ready(true) };
+  };
+  const a = create('a'), b = create('b');
+  const first = a.panel.open(), last = b.panel.open();
+  b.ack(); assert.equal(await last, true); a.ack(); assert.equal(await first, false);
+  await s.settled(); assert.ok(a.wrapper.contains(a.node)); assert.ok(b.panel.isOpen());
+  scope = 'B'; s.w.syncSecondaryScope({ type: 'pi-gui:session-switch' }); await s.settled();
+  assert.ok(b.wrapper.contains(b.node)); assert.equal(pane.isOpen(), false);
+  assert.equal(s.w.secondaryTabs().length, 0);
+  s.w.configureSecondaryPane(null);
+});
+
+test('a pending panel cannot follow a retained Classic frame into another workspace or undo a newer pane action', async t => {
+  const s = surface(t), pane = s.w.initRightPane();
+  atomicMoveShim(s.w);
+  let scope = 'classic-A', identity = 'owner-A';
+  s.w.configureSecondaryPane(pane, { getScope: () => scope, getIdentity: () => identity });
+  const viewer = s.create(); await s.settled(); s.emit(viewer, 'ready');
+  const frame = viewer.node.querySelector('iframe'), requests = [];
+  const respond = msg => s.w.dispatchEvent(new s.w.MessageEvent('message', {
+    source: frame.contentWindow, origin: 'null', data: { schemaVersion: 1, type: 'presentation-ready',
+      id: viewer.node.dataset.artifactId, nonce: msg.nonce, sequence: msg.sequence, expanded: msg.expanded },
+  }));
+  frame.contentWindow.postMessage = msg => {
+    if (msg.type !== 'presentation') return;
+    requests.push(msg); if (!msg.expanded) respond(msg);
+  };
+  async function interrupt(action, expected) {
+    const count = requests.length;
+    viewer.node.querySelector('.html-widget-panel-toggle').click(); await s.settled();
+    const prepare = requests[count]; assert.equal(prepare.expanded, true);
+    action(); respond(prepare); await s.settled();
+    assert.equal(viewer.node.querySelector('iframe'), frame, 'the retained inline owner still has its original frame');
+    assert.equal(s.d.querySelector('.html-widget-surface'), null);
+    assert.equal(requests.length, count + 2); assert.equal(requests[count + 1].expanded, false);
+    assert.equal(pane.isOpen() ? pane.surface() : null, expected);
+  }
+  const selectTool = () => s.w.openSecondarySurface('specs', () => {});
+  await interrupt(selectTool, 'specs');
+  await interrupt(() => pane.close(), null);
+  await interrupt(() => { scope = 'runtime-B'; s.w.syncSecondaryScope({ type: 'pi-gui:session-switch' }); }, null);
+  await interrupt(() => { scope = 'runtime-C'; s.w.syncSecondaryScope({ type: 'pi-gui:session-switch' }); selectTool(); }, 'specs');
+  pane.close();
+  await interrupt(() => { identity = 'new-owner-before-event'; }, null);
+  await interrupt(() => { s.d.dispatchEvent(new s.w.CustomEvent('pi-gui:workspace-view', { detail: { view: 'settings' } })); }, null);
+  await interrupt(() => { selectTool(); pane.close(); }, null);
   s.w.configureSecondaryPane(null);
 });
 
@@ -515,7 +601,7 @@ async function observeWidgetUI() {
       sourceRoot: h.ROOT, priorStartupFailure: path.join(require('node:os').tmpdir(), 'pi-visual-replies-QIqNJP/evidence/widget-ui-report.json'),
       sourceDigests: Object.fromEntries(['html-artifact-viewer.js', 'html-artifact-dialog.js', 'html-artifact-frame.js', 'html-artifact-interactions.js', 'html-artifact.css',
         'html-widget-contract.js', 'html-widget-controller.js', 'html-widget-controls.js', 'html-widget-panel.js', 'html-widget-runtime.js',
-        'html-widget-submissions.js'].map(name => ['public/' + name, h.digest(path.join(h.ROOT, 'public', name))])) },
+        'html-widget-submissions.js', 'ui/secondary-surface.js', 'right-pane.js'].map(name => ['public/' + name, h.digest(path.join(h.ROOT, 'public', name))])) },
     startedAt: new Date().toISOString(),
     checks: [], shots: [], errors: [] };
   const save = () => h.saveJson(path.join(world, 'evidence/widget-ui-report.json'), report);
@@ -559,7 +645,7 @@ async function observeWidgetUI() {
       // The production startup selects the Runtime draft. Present this isolated
       // Classic fixture through the workspace owner before pointer/pixel checks.
       (await import('/ui/workspace-surface.js')).showChat();
-      const html = '<style>section{padding:20px;min-height:7000px}h2{font-size:20px}p{margin:12px 0}.author-control{height:44px;background:rebeccapurple;color:white}</style><section><h2>交互组件 · Interactive widget</h2>'
+      const html = '<style>body{margin:16px}section{padding:20px;min-height:7000px}h2{font-size:20px}p{margin:12px 0}.author-control{height:44px;background:rebeccapurple;color:white}</style><section><h2>交互组件 · Interactive widget</h2>'
         + '<p>Persisted business state / local DOM stays live</p><p><label>备注 / Draft <input id="draft" value="保留输入"></label></p>'
         + '<p><label>类型 / Type <select id="kind"><option>默认选项 / Default</option><option>第二项</option></select></label></p>'
         + '<p><label>说明 / Notes <textarea id="notes" rows="2" placeholder="输入补充说明 / Notes"></textarea></label></p>'
@@ -684,17 +770,16 @@ async function observeWidgetUI() {
       await until(() => read(() => !document.querySelector('.html-widget-panel iframe') && Boolean(window.widgetViewer.node.querySelector('iframe'))), 'inline-return'); await h.sleep(100);
       const returned = await live();
       check('live-return-' + theme + '-' + size, returned.identity === identity && returned.scroll === 120, returned);
-      // Shared Surface intentionally retains its tabless Launcher after the last
-      // tab closes. Hide it through its real UI before interacting with inline.
-      await click('#workPanelClose');
-      await until(() => read(() => document.querySelector('#rightPane').hidden), 'hide-launcher');
+      check('back-to-conversation-' + theme + '-' + size, await read(() => document.querySelector('#rightPane').hidden
+        && document.activeElement === window.widgetViewer.node.querySelector('.html-widget-panel-toggle')));
     }
     await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     await click('.html-widget-panel-toggle'); await until(() => read(() => Boolean(document.querySelector('.html-widget-panel iframe'))), 'reduced-panel');
     await shot('widget-reduced-motion');
-    await read(async () => { const { secondarySurfaceInstance } = await import('/ui/secondary-surface.js'); secondarySurfaceInstance('html-widget-' + window.widgetRefs[0].widgetId).close(); });
+    await click('#workPanelTabs .work-surface-tab-close');
     await until(() => read(() => Boolean(window.widgetViewer.node.querySelector('iframe'))), 'tab-close-return');
-    check('tab-close-restores-inline', await child('window.identity') === identity);
+    check('tab-close-restores-inline', await child('window.identity') === identity && await read(() =>
+      !document.querySelector('#rightPane').hidden && Boolean(document.querySelector('.work-tools-surface:not([hidden])'))));
     await read(() => window.widgetViewer.dispose());
     check('dispose-removes-owned-dom', await read(() => !window.widgetViewer.node.querySelector('iframe') && !document.querySelector('.html-widget-panel iframe')));
     await until(() => !frame(), 'native-frame-detached'); check('dispose-clears-native-frame', !frame());

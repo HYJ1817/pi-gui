@@ -1,4 +1,4 @@
-import { openSecondarySurface } from './ui/secondary-surface.js';
+import { captureSecondaryPresentation, openSecondarySurface } from './ui/secondary-surface.js';
 import { createPaneHeader } from './right-pane.js';
 import { artifactIconButton } from './html-artifact-controls.js';
 
@@ -22,6 +22,7 @@ export function createHtmlWidgetPanel({ wrapper, nodes, document: doc, id, title
     root.setAttribute('aria-busy', wrapper.getAttribute('aria-busy') || 'false');
   }
   function restore() {
+    if (active.get(doc) === api) active.delete(doc);
     if (!root) return;
     for (let index = 0; index < nodes.length; index++) {
       const marker = markers[index];
@@ -31,27 +32,37 @@ export function createHtmlWidgetPanel({ wrapper, nodes, document: doc, id, title
       } else marker.parentNode.insertBefore(nodes[index], marker.nextSibling); // teardown after owner removal
     }
     placeholder.hidden = true; delete wrapper.dataset.panel;
-    root = null; active.delete(doc);
+    root = null;
     if (!disposed && isCurrent()) void present(false);
     onChange(false);
   }
   function close() {
+    const preparing = opening && !root;
     ++sequence; opening = false;
     const previous = surface; surface = null;
     restore(); previous?.close();
+    if (preparing && !disposed && isCurrent()) void present(false);
+  }
+  function returnToMessage() {
+    close();
+    wrapper.querySelector('.html-widget-panel-toggle')?.focus({ preventScroll: true });
   }
   async function open() {
     if (disposed || !isCurrent() || opening || wrapper.dataset.state !== 'ready') return false;
     if (surface?.isCurrent()) { surface.activate(); return true; }
     if (typeof wrapper.moveBefore !== 'function') { report('当前浏览器无法保留页面交互状态，请使用全屏查看。'); return false; }
-    active.get(doc)?.close();
-    const captured = ++sequence; opening = true;
-    if (!await present(true) || disposed || !isCurrent() || captured !== sequence) {
-      opening = false; if (!disposed && isCurrent()) void present(false); return false;
-    }
+    // Reserve the pane before requesting the frame's scroll bookmark. If two
+    // documents reply out of order only the latest user intent may mount.
+    active.get(doc)?.close(); active.set(doc, api);
+    const captured = ++sequence, sameWorkspace = captureSecondaryPresentation(); opening = true;
     try {
+      const prepared = await present(true);
+      if (captured !== sequence) return false;
+      if (!prepared || disposed || !isCurrent() || !sameWorkspace() || wrapper.closest('[hidden]')) {
+        close(); return false;
+      }
       surface = openSecondarySurface('html-widget-' + id, (host, instance) => {
-        const back = artifactIconButton(doc, 'close', '返回消息中的组件'); back.onclick = close;
+        const back = artifactIconButton(doc, 'close', '返回消息中的组件'); back.onclick = returnToMessage;
         const head = createPaneHeader({ title, actions: [back] });
         root = doc.createElement('div'); root.className = 'html-artifact html-widget-panel';
         host.classList.add('html-widget-surface'); host.append(head.el, root);
@@ -62,20 +73,21 @@ export function createHtmlWidgetPanel({ wrapper, nodes, document: doc, id, title
           head.title.remove();
         }
         for (const node of nodes) if (node !== bar) root.moveBefore(node, null);
-        placeholder.hidden = false; wrapper.dataset.panel = 'true'; active.set(doc, api);
+        placeholder.hidden = false; wrapper.dataset.panel = 'true';
         instance.onDispose(() => { surface = null; back.onclick = null; restore(); });
         instance.onVisibility(visible => {
           onChange(visible);
-          if (!visible) queueMicrotask(() => { if (surface === instance) close(); });
+          if (!visible) queueMicrotask(() => { if (surface === instance && !instance.isVisible()) close(); });
         });
-      }, { label: title });
-      if (!surface) { restore(); void present(false); report('右侧面板已满，请关闭一个标签后重试。'); return false; }
+      }, { label: title, temporary: true });
+      if (!surface) { close(); report('右侧面板已满，请关闭一个标签后重试。'); return false; }
       onChange(true); return true;
     } catch {
-      close(); void present(false); report('右侧面板暂时不可用，已保留消息中的组件。'); return false;
-    } finally { opening = false; }
+      if (captured !== sequence) return false;
+      close(); report('右侧面板暂时不可用，已保留消息中的组件。'); return false;
+    } finally { if (captured === sequence) opening = false; }
   }
-  placeholder.onclick = () => { close(); wrapper.querySelector('.html-widget-panel-toggle')?.focus({ preventScroll: true }); };
+  placeholder.onclick = returnToMessage;
   const api = { open, close, sync, isOpen: () => Boolean(root),
     dispose() { if (disposed) return; disposed = true; close(); placeholder.onclick = null; placeholder.remove(); for (const marker of markers) marker.remove(); },
   };

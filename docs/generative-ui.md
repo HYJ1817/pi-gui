@@ -16,7 +16,7 @@
 | viewer / frame / interactions / runtime | 延迟挂载、真实隔离文档、尺寸与滚动测量、暂停、重试、主题同步 | 增加受验证的 Widget 消息与状态控制器；普通 HTML 不注入 pi API |
 | dialog / layout / controls / theme | 原 iframe 放大、布局保持、公共图标与设计变量 | 保留放大路径；版本与右侧工作区仅增加组件专用薄层 |
 | messages / tool-history / runtime timeline/store/conversation | 原生位置的 Artifact 卡片、历史恢复、会话作用域销毁 | Widget 按稳定身份合并更新；普通 HTML 仍是独立快照 |
-| Electron `html-artifact-security.cjs` | iframe 资格登记、沙箱、导航/权限/网络约束 | 保留原生实现；发现嵌套文档的基线 TURN 外发，未合格的加固实验已撤回，保留专项失败与阻断项 |
+| Electron `html-artifact-security.cjs` | iframe 资格登记、沙箱、导航/权限/网络约束 | 修复基线后代文档 TURN 外发：原生 UI Session 拒绝代理、精确 backend bypass、启动前关闭推测 DNS；保留历史失败与最终行为探针 |
 
 原实现能够运行普通 HTML 内部交互，但没有持久业务状态、结构化发送、连续源码版本和 Agent 调试闭环。`html_preview` 是独立的原生渲染检查能力，不是状态存储或交互会话。没有删除这些已存在的职责，也没有把它们复制成新的 Artifact 引擎。
 
@@ -87,7 +87,11 @@ accepted / queued 仅证明接收或入队，不代表模型已完成。停止�
 
 同一 Widget 在 Runtime 与 Classic 时间线保留卡片的稳定身份，后续源码更新替换引用。原卡片仍在有界时间线中时保留位置；长会话裁剪已移除旧位置时，在当前原生结果位置保留唯一的新卡片。正在查看最新版本时跟随更新；主动选择历史版本后保持固定，提供“返回最新”。Agent restore 产生新版本，状态是否兼容由 schema 选择决定。
 
-内嵌、放大和右栏借用同一个已挂载节点与 iframe。右栏由 `secondary-surface.js` 和 `right-pane.js` 持有，不维护另一份宽度/标签/会话体系。面板关闭后内容回原位，所属会话销毁时释放。切换主题、业务状态、面板位置和放大方式不应重建 iframe。切会话、刷新、重启和源码版本变化允许重新挂载，再从持久状态恢复；不承诺临时闭包或未保存输入跨这些边界存活。
+内嵌、放大和右栏借用同一个已挂载节点与 iframe。右栏由 `secondary-surface.js` 和 `right-pane.js` 持有。用“返回消息”归还内容时，恢复打开前的面板开闭、最大化及选中标签，焦点回到消息中的按钮。用户主动隐藏面板或选中其他工具后尊重最新选择。标签栏的关闭按钮继续沿用普通工作区规则。临时组件不会顶替原来可恢复的工具记录。
+
+面板请求在等待 iframe 保存滚动位置之前就记录会话、工作区和当前选择。收到回执时重新核对，已切换工具、隐藏面板、打开设置或转到另一会话的请求直接归还滚动书签。快速连续打开两个组件也只接受最后一次操作。组件内放大与右栏各自保存滚动位置，退出内层展示时不会提前消耗外层书签。
+
+主题、业务状态、面板与放大变化保持 iframe。切会话、刷新、重启和更换源码允许重新挂载，再从持久状态恢复。未保存的表单输入和 JS 闭包只在原文档存活期间保留。组件页面采用自动块宽，让作者设置的 body 外边距计入可用空间。作者仍需为窄视口设置可换行的控件和流式图表。
 
 已有主题桥只下发已解析设计变量，生成页面不能读取宿主样式树。Widget 默认字体、颜色、滚动条与基础控件使用共享变量，源码可以用低优先级默认样式扩展；普通 HTML 的既有外观和能力保留。版本和面板操作复用公共图标按钮/动作菜单，低频操作在 hover 和键盘 focus 时出现，不另铺常驻诊断栏。
 
@@ -95,7 +99,7 @@ accepted / queued 仅证明接收或入队，不代表模型已完成。停止�
 
 捕捉 JavaScript error、unhandledrejection、资源失败和初始化异常。有界错误按内容去重，每版本最多 20 项，包含次数；frames 用 15 秒 heartbeat 识别活跃实例。Agent 按需 errors/frames/run 排查并更新原组件，不把大量技术信息推给用户或永久注入上下文。
 
-run 只在精确 session/artifact/instance/request 绑定的 iframe 中执行最多 8192 UTF-8 字节的 async 函数体，返回最多 16 KiB JSON。普通 HTML 不具备此桥。页面没有宿主 token、Node、Electron、文件或任意 Pi 工具；既有 CSP、opaque origin、导航/RTC/权限约束保留。网络隔离存在本次复现的基线后代文档缺口，不能声称所有 realm 均无外发，见[验收记录](generative-ui-acceptance.md)。
+run 只在精确 session/artifact/instance/request 绑定的 iframe 中执行最多 8192 UTF-8 字节的 async 函数体，返回最多 16 KiB JSON。普通 HTML 不具备此桥。页面没有宿主 token、Node、Electron、文件或任意 Pi 工具；既有 CSP、opaque origin、导航/RTC/权限约束保留。UI Session 另有持续绑定的原生拒绝代理，仅精确 HTTP backend origin 可直连；RTC 禁用非代理 UDP。启动前关闭 app 的推测 DNS，普通 Browser 导航和 Node 网络仍使用独立所有者。新文档能够执行 JavaScript 或拥有 RTC 构造器不代表越权；后代与 replacement realm 仍须满足宿主/存储/IPC/媒体/网络边界。最终正常沙箱实测和范围见[验收记录](generative-ui-acceptance.md)。
 
 **超时只停止等待，不能抢占同步 JavaScript 或回滚副作用。**run 不是 CPU 隔离器；模型必须避免无限循环，超时后查状态而非自动重试。运行观察和活跃实例在重启后不保留；源码版本和已确认业务状态保留。
 

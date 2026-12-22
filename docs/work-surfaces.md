@@ -11,6 +11,8 @@
 - 顶部只列实际打开的工具 Surface，`+` 新建独立空 Launcher，选择尚未打开的工具将该空标签转换；单例工具已存在时激活原实例，不创建第二个业务 owner。支持切换、关闭、中键关闭、左右键/Home/End、Delete、Alt+Shift+方向键与拖动重排；右键/Shift+F10 菜单支持关闭当前/其它/右侧/全部。上限16标签、8个导航scope；只保存有界描述符，不保存内容、grant、Blob/native/PTY id。
 - **两层标签有意保留**：外层是工具，Files 内层仍是文件标签，工作簿内层仍是 sheets。Files 内部24 tabs、6 scope、192KiB持久化合同不变，不将文件再复制到外层 store。
 - **隐藏不等于关闭**：切换/隐藏保留各业务 owner，投影 `onVisibility(false)`；Files 保存有界阅读状态并 dispose 重预览，返回后重新校验权限与对象身份；Browser detach native view，返回先更新 bounds 再 attach 同一实例；Terminal 保留 controller/PTY并降频，不重建进程、不自动夺焦。显式关闭 Surface 才执行其 dispose；Terminal 外层关闭仍只释放前端，结束后端PTY须走内层 stop/close。
+- [持续交互组件](generative-ui.md)的业务实例归消息所有。临时标签只借用现有 iframe，不替换 Launcher，也不把临时 ID 写入恢复记录。通过组件返回消息时归还节点、恢复原工具与面板布局。用户切换标签或隐藏面板时归还节点并保留新选择。标签栏关闭最后一个标签仍显示 Launcher。
+- 需要等待异步准备的临时展示在开始时通过 `captureSecondaryPresentation()` 记录工作区、会话身份与导航代次。准备完成后再次核对，切换会话、进入设置、选择工具或隐藏右栏都会使旧请求失效。即使原会话的 DOM 仍连接，也不能把原节点挂到另一个工作区。
 - 导航scope与瞬时owner identity分开。backend/epoch/runtime身份变化令旧实例和异步结果失效；恢复描述符不等于恢复授权。Browser/Terminal描述符不得隐式导航或创建PTY，空后端必须等用户显式动作。
 - 同一窗口刷新时，等原会话与工作区恢复后再读取右栏开闭状态。上次展开且选中 Changes、Specs 或 Files 时，自动打开对应工具并按其阅读记录恢复。主动隐藏的右栏保持隐藏。Runtime 重启时，只有后端实例、工作区代际、目录、会话和原生会话身份一致，才按新运行实例重新加载已展开的这些工具。切换后端或工作区后，标签保留导航信息，等待用户选择再加载。
 - Changes/Specs/Browser split 只借用既有 singleton host，不重复 mount；首次进入也经完整业务open动作准备头部和权限。退出/关闭split归还仍活着的子工具。

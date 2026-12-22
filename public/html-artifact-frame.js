@@ -210,7 +210,10 @@ function frameBootstrap(configuration, installRuntime, installMeasurement, insta
       + ':where(input,textarea,select,button):where(:disabled){opacity:.5;cursor:not-allowed}'
       + ':where(input,textarea,select,button):where(:focus-visible){outline:2px solid var(--ring);outline-offset:2px}'
     : '';
-  write('<style>html,body{margin:0;padding:0;width:100%;min-width:0;min-height:0;height:auto;'
+  // Widget authors often set body margins. Automatic block sizing accounts for
+  // both margins without clipping authored overflow or changing legacy replies.
+  write('<style>html,body{margin:0;padding:0;' + (configuration.widget ? '' : 'width:100%;')
+    + 'min-width:0;min-height:0;height:auto;'
     + 'background:var(--background);color:var(--foreground);'
     + 'font-family:var(--font-sans);font-size:var(--font-size,14px);line-height:1.45;box-sizing:border-box}'
     + 'html{overflow:auto;overscroll-behavior:auto}*,*::before,*::after{box-sizing:inherit}'
