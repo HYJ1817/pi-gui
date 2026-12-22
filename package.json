@@ -118,7 +118,7 @@
     "test:server": "node tests/dev-server.cjs && node tests/standalone-datadir.cjs",
     "test:sea-datadir": "node tests/sea-datadir-live.cjs",
     "test:models": "node tests/models-api.cjs",
-    "test:git": "node tests/git.cjs",
+    "test:git": "node tests/git.cjs && node --test tests/git-untrusted-config.cjs",
     "test:modules": "node tests/modules.cjs",
     "test:config": "node tests/project-config.cjs",
     "test:skills": "node tests/skills.cjs && node tests/skills-document.cjs && node tests/skills-files.cjs && node tests/skills-manage.cjs && node tests/skills-manage-edit.cjs && node tests/skills-import.cjs && node tests/skills-market.cjs && node tests/skills-ui.cjs",
