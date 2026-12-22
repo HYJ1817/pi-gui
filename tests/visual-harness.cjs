@@ -1627,10 +1627,27 @@ const server = http.createServer(async (req, res) => {
     configInvalid: [],
     configError: { user: '', project: '' },
     runtime: {
-      at: '2026-10-01T06:00:00.000Z', cached: false, ok: true, code: '', error: '', errors: [], exitCode: 0,
+      /* Pi 1.11.0 实测：有服务连接失败时 pi mcp list 退出 1，列表仍完整。 */
+      at: '2026-10-01T06:00:00.000Z', cached: false, ok: true, code: '', error: '', errors: [], exitCode: 1,
       servers: [
         { name: 'filesystem', scope: 'user', enabled: true, exposure: 'direct', transportType: 'stdio', state: 'connected', toolCount: 12, tools: [], error: '', hasSecrets: false, toolExposure: null, configured: true },
-        { name: 'github', scope: 'user', enabled: true, exposure: 'codemode', transportType: 'stdio', state: 'failed', toolCount: 0, tools: [], error: 'connection closed during initialize', hasSecrets: true, toolExposure: null, configured: true },
+        /* 形状照 Pi 1.11.0 的失败行经 mcp-native 投影后的样子：固定 error、stdioHint 与已脱敏的 errorDetail。 */
+        { name: 'github', scope: 'user', enabled: true, exposure: 'codemode', transportType: 'stdio', state: 'failed', toolCount: 0, tools: [], error: 'Pi 报告此 MCP 服务出现错误。', stdioHint: 'module-missing', hasSecrets: true, toolExposure: null, configured: true,
+          errorDetail: { truncated: false, text: [
+            'MCP connection closed',
+            'node:internal/modules/cjs/loader:1228',
+            '  throw err;',
+            '  ^',
+            '',
+            "Error: Cannot find module '~\\AppData\\Local\\npm-cache\\_npx\\3f2a\\node_modules\\@modelcontextprotocol\\server-github\\dist\\index.js'",
+            '    at Module._resolveFilename (node:internal/modules/cjs/loader:1225:15)',
+            '    at Module._load (node:internal/modules/cjs/loader:1051:27)',
+            "  code: 'MODULE_NOT_FOUND',",
+            '  requireStack: []',
+            '}',
+            '',
+            'Node.js v22.12.0',
+          ].join('\n') } },
         { name: 'sentry', scope: 'project', enabled: true, exposure: 'codemode', transportType: 'http', state: 'needs-auth', toolCount: 0, tools: [], error: '', hasSecrets: false, toolExposure: { search_issues: 'direct' }, configured: true },
       ],
     },
@@ -1648,6 +1665,25 @@ const server = http.createServer(async (req, res) => {
     const entry = MCP_CONFIG_DETAILS[name];
     if (!entry) return json(res, 200, { ok: false, code: 'not-found', error: `mcp.json 里没有 “${name}”`, revisions });
     return json(res, 200, { ok: true, scope, name, revision: revisions[scope] || revisions.user, trust: { trusted: true, requiresTrust: true }, overrideOnly: false, entry, revisions });
+  }
+  /* 诊断启动夹具：只回闭集字段与已脱敏输出，不启动任何命令。 */
+  if (p === '/api/mcp/config' && req.method === 'POST') {
+    let body = {};
+    try { body = JSON.parse((await readBody(req)).toString('utf8') || '{}'); } catch { body = {}; }
+    const revisions = { user: 'sha256-visual-user', project: 'sha256-visual-project' };
+    if (body.action !== 'diagnose') return json(res, 200, { ok: false, code: 'unsupported-action', error: '视觉夹具只模拟诊断启动', revisions });
+    await new Promise((resolve) => setTimeout(resolve, Number(process.env.VISUAL_MCP_DIAGNOSE_DELAY_MS || 0)));
+    return json(res, 200, {
+      ok: true, at: '2026-10-01T06:01:00.000Z', outcome: 'exited', startError: null, missingEnv: [],
+      exitCode: 3, signal: null, stopped: null, elapsedMs: 1840, waitMs: 10000,
+      stderr: { truncated: false, text: [
+        "npm warn exec The following package was not found and will be installed: @modelcontextprotocol/server-github@2025.4.8",
+        'GitHub MCP Server: GITHUB_PERSONAL_ACCESS_TOKEN=[已隐藏] rejected (401 Bad credentials)',
+        'Fatal: cannot authenticate to https://api.github.com/user',
+      ].join('\n') },
+      stdout: null,
+      revisions,
+    });
   }
   if (p === '/api/mcp/market' && req.method === 'GET') {
     const fixture = await mcpMarketFixture();

@@ -170,6 +170,9 @@ async function main() {
     await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 960, deviceScaleFactor: 1, mobile: false });
 
     await evalJs(`document.querySelector('#modalCard .mcp-modal-head .mcp-icon-btn')?.click()`);
+    /* 表单已填写：关闭会先确认放弃修改。 */
+    await waitFor(`document.getElementById('modal').hidden || !document.getElementById('confirmLayer').hidden`, '关闭表单或放弃确认');
+    await evalJs(`[...document.querySelectorAll('#confirmCard button')].find((b) => b.textContent.trim() === '放弃修改')?.click() ?? true`);
     await waitFor(`document.getElementById('modal').hidden`, '关闭表单');
     await click('.mcp-page-actions button[data-focus-key="market"]');
     await waitFor(`!!document.querySelector('.mcp-market-page .mcp-market-card:not(.is-skeleton)')`, 'MCP 市场');
@@ -414,6 +417,90 @@ async function main() {
         }
       }
       fs.writeFileSync(path.join(OUT, 'matrix.json'), JSON.stringify(metrics, null, 2) + '\n');
+    }
+
+    /* 连接失败的详情：Pi 报告的错误（已脱敏）与诊断启动结果。夹具不启动任何命令。 */
+    if (process.env.MCP_DIAGNOSE === '1') {
+      const diagMetrics = [];
+      const closeOverlays = async () => {
+        await evalJs(`(() => {
+          if (!document.getElementById('confirmLayer')?.hidden) {
+            [...document.querySelectorAll('#confirmCard button')].find((b) => b.textContent.trim() === '取消')?.click();
+          }
+          if (!document.getElementById('modal').hidden) document.querySelector('#modalCard .mcp-modal-head .mcp-icon-btn')?.click();
+          return true;
+        })()`);
+        await waitFor(`document.getElementById('modal').hidden`, '关闭详情');
+      };
+      await closeOverlays();
+      for (const [width, height] of [[1320, 820], [700, 600]]) {
+        for (const theme of ['dark', 'light']) {
+          const prefix = `07-diagnose-${width}-${theme}`;
+          await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+          await evalJs(`document.documentElement.dataset.theme = '${theme}'`);
+          await click('#navMcp');
+          await waitFor(`!!document.querySelector('[data-focus-key="detail:user:github"]')`, 'github 行');
+          const rowText = await evalJs(`document.querySelector('[data-focus-key="detail:user:github"]').closest('article').textContent`);
+          if (!rowText.includes('诊断启动') || rowText.includes('服务退出码未知') || rowText.includes('原文已隐藏')) {
+            throw new Error('行内提示不是新文案：' + rowText);
+          }
+          if (width === 1320 && theme === 'dark') await shot('07-diagnose-row');
+          await click('[data-focus-key="detail:user:github"]');
+          await waitFor(`!!document.querySelector('.mcp-detail-modal .mcp-detail-output:not([hidden]) code')`, '详情错误输出');
+          await shot(prefix + '-error');
+          await click('.mcp-detail-modal [data-focus-key="diagnose:user:github"]');
+          await waitFor(`!document.getElementById('confirmLayer').hidden && document.getElementById('confirmCard').textContent.includes('诊断启动 github')`, '诊断确认框');
+          const confirmText = await evalJs(`document.getElementById('confirmCard').textContent`);
+          if (!confirmText.includes('npx -y @modelcontextprotocol/server-github')) throw new Error('确认框没有列出将运行的命令：' + confirmText);
+          await shot(prefix + '-confirm');
+          await evalJs(`[...document.querySelectorAll('#confirmCard button')].find((b) => b.textContent.trim() === '运行诊断').click()`);
+          await waitFor(`(document.querySelector('.mcp-detail-modal .mcp-detail-diagnosis')?.textContent || '').includes('退出码 3')`, '诊断结果');
+          const layout = await evalJs(`(() => {
+            const modal = document.querySelector('#modalCard');
+            const body = modal.querySelector('.mcp-modal-body');
+            const blocks = [...modal.querySelectorAll('.mcp-detail-output-text')];
+            const rect = (el) => { const r = el.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width) }; };
+            return {
+              viewport: [innerWidth, innerHeight],
+              theme: document.documentElement.dataset.theme,
+              modal: rect(modal),
+              bodyOverflowX: body.scrollWidth - body.clientWidth,
+              blocks: blocks.map((b) => ({ ...rect(b), overflowX: b.scrollWidth - b.clientWidth, scrollable: b.scrollHeight > b.clientHeight,
+                maxHeight: getComputedStyle(b).maxHeight, whiteSpace: getComputedStyle(b).whiteSpace,
+                color: getComputedStyle(b).color, background: getComputedStyle(b).backgroundColor })),
+              order: [...body.children].map((c) => c.className.split(' ')[0]).slice(0, 4),
+              footWrap: (() => { const f = modal.querySelector('.mcp-modal-foot-actions'); return f.scrollWidth - f.clientWidth; })(),
+            };
+          })()`);
+          if (layout.bodyOverflowX > 1 || layout.footWrap > 1 || layout.blocks.some((b) => b.overflowX > 1)) {
+            throw new Error('诊断详情出现横向溢出：' + JSON.stringify(layout));
+          }
+          if (layout.blocks.length !== 2) throw new Error('应有错误输出与诊断 stderr 两个输出块：' + JSON.stringify(layout));
+          if (layout.order[0] !== 'mcp-detail-status' || layout.order[1] !== 'mcp-detail-output' || layout.order[2] !== 'mcp-detail-diagnosis') {
+            throw new Error('诊断面没有紧跟状态：' + JSON.stringify(layout.order));
+          }
+          diagMetrics.push(layout);
+          await evalJs(`(() => { const d = document.querySelector('.mcp-detail-modal .mcp-detail-diagnosis'); d.scrollIntoView({ block: 'nearest' }); return true; })()`);
+          await shot(prefix + '-result');
+          if (width === 1320) {
+            /* 键盘：Tab 进入输出滚动区时有可见焦点环。 */
+            await evalJs(`document.querySelector('#modalCard .mcp-modal-head .mcp-icon-btn').focus()`);
+            for (let i = 0; i < 6; i++) {
+              if (await evalJs(`document.activeElement?.classList.contains('mcp-detail-output-text') === true`)) break;
+              await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+              await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+            }
+            if (!(await evalJs(`document.activeElement?.classList.contains('mcp-detail-output-text') === true`))) {
+              throw new Error('Tab 到不了输出滚动区：' + await evalJs(`document.activeElement?.outerHTML.slice(0, 120)`));
+            }
+            const ring = await evalJs(`(() => { const s = getComputedStyle(document.activeElement); return { role: document.activeElement.getAttribute('role'), outline: s.outlineStyle + ' ' + s.outlineWidth, focusVisible: document.activeElement.matches(':focus-visible') }; })()`);
+            diagMetrics.push({ theme, focus: ring });
+            await shot(prefix + '-focus');
+          }
+          await closeOverlays();
+        }
+      }
+      fs.writeFileSync(path.join(OUT, 'diagnose-matrix.json'), JSON.stringify(diagMetrics, null, 2) + '\n');
     }
 
     if (pageErrors.length) throw new Error('页面运行期异常：' + pageErrors.join(' | '));
