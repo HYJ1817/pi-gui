@@ -307,9 +307,9 @@ export function createMcpDiagnose({ runtime, env = process.env, readTrust = null
     }
   }
 
-  function project(output, secrets) {
+  function project(output, secrets, paths = []) {
     return redactMcpOutput(output.text.trim().slice(-OUTPUT_TAIL_CHARS), {
-      secrets, homeDir, headTruncated: output.dropped || output.text.trim().length > OUTPUT_TAIL_CHARS,
+      secrets, homeDir, paths, headTruncated: output.dropped || output.text.trim().length > OUTPUT_TAIL_CHARS,
     });
   }
 
@@ -387,8 +387,10 @@ export function createMcpDiagnose({ runtime, env = process.env, readTrust = null
         elapsedMs: Number.isFinite(r.elapsedMs) ? Math.max(0, Math.round(r.elapsedMs)) : null,
         waitMs,
         /* 未能启动时的输出属于启动器（例如 cmd.exe 的「不是内部或外部命令」），不是服务本身的。 */
-        stderr: r.stderr && !r.startError ? project(r.stderr, prepared.secrets) : null,
-        stdout: r.stdout && !r.startError ? project(r.stdout, prepared.secrets) : null,
+        stderr: r.stderr && !r.startError ? project(r.stderr, prepared.secrets,
+          [runtime?.getCurrentCwd?.(), prepared.launch.cwd, agentDir]) : null,
+        stdout: r.stdout && !r.startError ? project(r.stdout, prepared.secrets,
+          [runtime?.getCurrentCwd?.(), prepared.launch.cwd, agentDir]) : null,
       };
     } finally {
       if (active === startedRun) active = null;

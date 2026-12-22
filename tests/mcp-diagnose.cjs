@@ -124,6 +124,13 @@ async function heartbeatStops(file, { within = 6000 } = {}) {
     assert.deepEqual(resolveMcpConfigValue('$a', env, 'win32'), { value: 'x' }, 'Windows 不区分大小写');
   });
 
+  await checkAsync('分离的敏感参数会收集并遮住已解析的环境值', () => {
+    const value = 'custom-secret-123';
+    const secrets = mcpEntrySecretValues({ args: ['--token', '${CUSTOM_SECRET}'] }, { CUSTOM_SECRET: value });
+    assert.ok(secrets.includes(value));
+    assert.equal(redactMcpOutput(`token=${value}`, { secrets }).text, 'token=[已隐藏]');
+  });
+
   await checkAsync('子进程环境先去掉 GUI 私有键（任意大小写），引用私有键视为缺失；!命令 只报告不执行', () => {
     const built = diag.buildLaunchEnv({ USE: '${PI_GUI_TEST_TOKEN}', LIT: 'v' }, { Pi_Gui_Token: GUI_TOKEN, PI_GUI_TEST_TOKEN: FAKE_TOKEN, PATH: 'p' }, 'win32');
     assert.equal(built.env.USE, FAKE_TOKEN);
@@ -277,10 +284,11 @@ async function heartbeatStops(file, { within = 6000 } = {}) {
     assert.ok(r.elapsedMs >= 0 && r.elapsedMs < 10000);
     const text = r.stderr.text;
     assert.match(text, /Cannot find module ~[\\/]demo[\\/]missing\.js/, '主目录折成 ~');
+    assert.ok(!text.includes(WORK), '诊断输出不能回显项目绝对路径');
     assert.match(text, /API_KEY=\[已隐藏\] leaked/);
     assert.match(text, /https:\/\/\[已隐藏\]@example\.com\/x\?\[已隐藏\]/);
     assert.match(text, /gui token present: false/);
-    assert.match(text, /cwd=~[\\/]?.*tools|cwd=.*tools/);
+    assert.match(text, /cwd=\[路径\]/, '工作目录只显示为固定占位符');
     assert.equal(text.includes(FAKE_KEY), false);
     assert.equal(text.includes(GUI_TOKEN), false);
     assert.equal(r.stdout.text, 'stdout line');

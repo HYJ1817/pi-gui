@@ -623,6 +623,7 @@ function mkNative(over = {}) {
     const leaky = { name: 'leaky', scope: 'global', transport: 'node x.js', state: 'failed',
       error: `MCP connection closed\nError: Cannot find module '${home}${path.sep}demo${path.sep}x.js'\n`
         + `API_KEY=${fakeKey}\nAuthorization: Bearer ${fakeKey}\nread token ${envSecret}\n`
+        + `workspace=${PROJ}${path.sep}.secrets\n`
         + `see https://user:pw@example.invalid/cb?code=abcdef1234#frag` };
     const { mod: leakMod } = withCreate({ cwd: PROJ, resolvePackageDir: () => mkPkg('stdio-leak'),
       env: { HOME: home, PI_CODING_AGENT_DIR: AGENT, PI_GUI_TEST_TOKEN: envSecret },
@@ -635,6 +636,7 @@ function mkNative(over = {}) {
     assert.match(detail.text, /Authorization: \[已隐藏\]/);
     assert.match(detail.text, /read token \[已隐藏\]/, 'value resolved from the entry env is masked');
     assert.match(detail.text, /https:\/\/\[已隐藏\]@example\.invalid\/cb\?\[已隐藏\]/);
+    assert.ok(!detail.text.includes(PROJ), 'MCP 错误详情不能回显项目绝对路径');
     for (const secret of [fakeKey, envSecret, 'user:pw', 'abcdef1234', home]) {
       assert.ok(!JSON.stringify(leakReport).includes(secret), `report must not contain ${secret}`);
     }

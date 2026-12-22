@@ -97,6 +97,18 @@ function foldHome(text, homeDir) {
   return out;
 }
 
+function maskPaths(text, paths) {
+  const values = [...new Set((paths || []).filter((value) => typeof value === 'string' && value.length >= 3))]
+    .flatMap((value) => [value, value.replace(/\\/g, '/'), value.replace(/\//g, '\\')])
+    .sort((a, b) => b.length - a.length);
+  let out = text;
+  for (const value of values) {
+    const re = new RegExp(`${escapeRegExp(value)}(?=$|[\\\\/"'\\s:;,)\\]])`, 'gi');
+    out = out.replace(re, '[路径]');
+  }
+  return out;
+}
+
 /**
  * 把一段外部文本变成可以显示的诊断输出。
  * @param text          原文
@@ -105,7 +117,7 @@ function foldHome(text, homeDir) {
  * @param headTruncated 原文头部被截过时丢掉首行（可能是半截凭据）
  * @returns {{text: string, truncated: boolean} | null} 没有可显示内容时为 null
  */
-export function redactMcpOutput(text, { secrets = [], homeDir = '', headTruncated = false } = {}) {
+export function redactMcpOutput(text, { secrets = [], homeDir = '', paths = [], headTruncated = false } = {}) {
   if (typeof text !== 'string' || !text.trim()) return null;
   let body = normalize(text);
   let truncated = false;
@@ -116,7 +128,7 @@ export function redactMcpOutput(text, { secrets = [], homeDir = '', headTruncate
   }
   body = maskKnown(body, secrets);
   let lines = body.split('\n').map(maskLine).map((l) => l.replace(/\s+$/, ''));
-  lines = foldHome(lines.join('\n'), homeDir).split('\n');
+  lines = maskPaths(foldHome(lines.join('\n'), homeDir), paths).split('\n');
   while (lines.length && !lines[0].trim()) lines.shift();
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
   if (lines.length > MCP_OUTPUT_MAX_LINES) {
@@ -227,11 +239,25 @@ export function mcpEntrySecretValues(raw, env, platform = process.platform) {
   };
   collect(raw.env, false);
   collect(raw.headers, true);
+  let sensitiveFlag = false;
   for (const arg of Array.isArray(raw.args) ? raw.args : []) {
     if (typeof arg !== 'string') continue;
     const pair = /^-{0,2}([A-Za-z_][A-Za-z0-9_.-]*)=(.+)$/.exec(arg);
-    if (pair && looksSensitiveKey(pair[1])) out.push(pair[2]);
-    else if (looksSecretValue(arg)) out.push(arg);
+    if (pair && looksSensitiveKey(pair[1])) {
+      out.push(pair[2]);
+      sensitiveFlag = false;
+    } else if (sensitiveFlag) {
+      const resolved = arg.includes('$') && !arg.startsWith('!') ? resolveMcpConfigValue(arg, env, platform) : null;
+      if (resolved && typeof resolved.value === 'string') out.push(resolved.value);
+      else out.push(arg);
+      sensitiveFlag = false;
+    } else if (looksSecretValue(arg)) {
+      out.push(arg);
+      sensitiveFlag = false;
+    } else {
+      const flag = /^[-–—]{1,2}([A-Za-z][A-Za-z0-9_.-]*)$/.exec(arg);
+      sensitiveFlag = Boolean(flag && looksSensitiveKey(flag[1]));
+    }
   }
   return out;
 }

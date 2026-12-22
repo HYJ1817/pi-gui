@@ -376,8 +376,8 @@ async function main() {
               button: button.getBoundingClientRect().height,
             };
           })()`);
-          /* MCP 页面保持 main 上的样子：标题沿用设置页的 .settings-page-title（30px / 700）。 */
-          if (layout.overflow > 1 || layout.title !== '30px' || layout.titleWeight !== '700' || layout.button !== 32) {
+          /* MCP 页面保持 main 上的样子：标题沿用设置页的 .settings-page-title（30px / 600）。 */
+          if (layout.overflow > 1 || layout.title !== '30px' || layout.titleWeight !== '600' || layout.button !== 32) {
             throw new Error('MCP 布局不符合基线：' + JSON.stringify(layout));
           }
           metrics.push(layout);

@@ -113,7 +113,7 @@ const RUNTIME_STATES = new Set(['connecting', 'connected', 'needs-auth', 'discon
  * `${错误消息}\n${sliceTail(stderr.trim(), 2000)}`（`McpServerConnection.connectFailed`）。
  * `errorDetail` 是这段文本的脱敏显示面（`mcp-output.js`），只给界面看。尾部达到
  * 2000 字符说明头部被截过，那一行可能是半截凭据，先丢掉。退出码不从文本里猜。 */
-function piErrorDetail(error, { secrets, homeDir }) {
+function piErrorDetail(error, { secrets, homeDir, paths }) {
   if (typeof error !== 'string' || !error.trim()) return null;
   const nl = error.indexOf('\n');
   let text = error;
@@ -122,7 +122,7 @@ function piErrorDetail(error, { secrets, homeDir }) {
     const cut = rest.indexOf('\n');
     text = error.slice(0, nl + 1) + (cut < 0 ? '' : rest.slice(cut + 1));
   }
-  const out = redactMcpOutput(text, { secrets, homeDir });
+  const out = redactMcpOutput(text, { secrets, homeDir, paths });
   return out && { text: out.text, truncated: out.truncated || text !== error };
 }
 
@@ -1021,6 +1021,7 @@ export function createMcpNative({
       ? piErrorDetail(s.error, {
         secrets: typeof context?.secretsFor === 'function' ? context.secretsFor(s) : [],
         homeDir: context?.homeDir || homeDir,
+        paths: context?.paths || [],
       })
       : null;
     return {
@@ -1056,6 +1057,7 @@ export function createMcpNative({
     const project = tableOf(f.project);
     return {
       homeDir,
+      paths: [f.cwd, f.user, f.project, agentDir],
       secretsFor(row) {
         if (!row || typeof row.name !== 'string' || !isServerName(row.name)) return [];
         const base = Object.hasOwn(user, row.name) ? user[row.name] : null;
