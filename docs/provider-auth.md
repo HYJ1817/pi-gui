@@ -20,9 +20,10 @@ Pi 1.0.0 作为当前版本事实。聊天 RPC 没有 login/logout 命令；GUI 
 `pi` 的 `/login <provider>`、`/logout` 说明；普通 renderer 和 HTTP 不读取 `auth.json` 原文。
 方法存在不代表所有版本的凭据写入、存储资格或 Runtime 同步均已合格；这些门控分别核验。
 
-2026-12-07 供应商专项把凭据适配和管理页 modelOverrides 的固定版本资格扩展至
-Pi 1.8.0（保留 1.5.0、1.6.0），不按方法存在或 semver 范围放行任意版本。
-Pi 1.10.0 已通过公开 SDK 的 API Key 暂存、保存、回读和清除验证；支持按既有端点授权测试连接和发现模型。固定版本资格不放宽到任意更新版本，也不授权内置模型覆盖或 OAuth 操作。隔离 worker 使用 `ModelRuntime.create` 的离线模式，
+API Key 凭据不再以固定 Pi 版本名单判断可用性：隔离 worker 对实际安装包的公开 SDK 检查
+方法、离线内存 Runtime 和返回形状；暂存、保存、回读及清除继续各自核对实际结果。兼容更新
+不需逐版登记。管理页内置 modelOverrides 仍单独限制于 Pi 1.5.0、1.6.0、1.8.0，
+其他版本的凭据检查标记为 inspection-only，不授予内置模型覆盖资格。隔离 worker 使用 `ModelRuntime.create` 的离线模式，
 通过 `getProviders` 确认内置身份，并在凭据文件存在时交叉核对 `listCredentials` 与
 `readStoredCredential`。新自定义标识必须确认不属于内置供应商且凭据槽为空才能保存。
 OAuth SDK 是否可用、凭据适配是否合格、Windows 存储权限、桌面隔离和 Runtime 同步仍各自门控。
@@ -136,8 +137,9 @@ stdout/stderr 丢弃，不向 HTTP 响应、SSE、DOM、诊断、日志或草稿
 丢弃本次暂存；清除须明确确认，遇同槽 OAuth 替换/清除还须确认该影响。取消输入不删除
 已存 Key，关闭/换草稿撤销内存暂存与发现授权。
 
-输入及内存暂存要求 Electron 主窗资格、直属后端私有 IPC handshake、正常沙箱、无调试入口
-及 Pi SDK 资格，独立于原生存储 ACL 资格。`storage_unqualified` 时可输入、暂存并按网络许可
+本地输入要求 Electron 主窗资格、直属后端私有 IPC handshake、正常沙箱、无调试入口及
+启用输入功能，不依赖 Pi 版本或 SDK 可用性。SDK 不可用时仍可编辑新 Key，操作时报错并保留输入；
+内存暂存另检查公开 SDK 契约，原生存储 ACL 资格独立判断。`storage_unqualified` 时可输入、暂存并按网络许可
 测试本次新 Key，但 `nativeCredentialPersistence:false` 仍表示当前不能证明可保存；暂存不写
 `auth.json`，也不触发目录权限修复。只有主保存才 fresh prepare 存储并由私有 worker 调用
 Pi 原生 login/logout；存储不合格时拒绝凭据写入。Web、远程/复用后端、无私有桥或调试/无沙箱

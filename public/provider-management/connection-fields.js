@@ -22,7 +22,7 @@ export const API_OPTIONS = Object.freeze([
   { value: 'google-generative-ai', label: 'Google Gemini' },
 ]);
 
-/* 暂存只依赖桌面桥与 Pi SDK；写入本机凭据另由保存时的存储检查保护。 */
+/* 本地输入独立于 Pi SDK；暂存与保存分别检查 SDK 和本机存储。 */
 function credentialCapability(snapshot, { legacy = false, credentialStatus = null } = {}) {
   if (legacy) {
     return { available: false, reason: '兼容模式不支持 API Key 输入；可在高级设置配置环境变量。' };
@@ -32,8 +32,11 @@ function credentialCapability(snapshot, { legacy = false, credentialStatus = nul
   if (!bridge || typeof bridge.status !== 'function') {
     return { available: false, reason: CREDENTIAL_REASON.web };
   }
-  if (capabilities.privateDesktopBridge !== true || capabilities.keyStaging !== true || (credentialStatus &&
-        (credentialStatus.available !== true || credentialStatus.keyStaging !== true))) {
+  const stagingAvailable = capabilities.privateDesktopBridge === true && capabilities.keyStaging === true &&
+    (!credentialStatus || credentialStatus.available === true && credentialStatus.keyStaging === true);
+  const inputAvailable = credentialStatus ? credentialStatus.available === true &&
+    (credentialStatus.keyInput ?? credentialStatus.keyStaging) === true : stagingAvailable;
+  if (!inputAvailable) {
     return {
       available: false,
       nativePersistence: false,
@@ -41,6 +44,8 @@ function credentialCapability(snapshot, { legacy = false, credentialStatus = nul
     };
   }
   return { available: true,
+    keyStaging: stagingAvailable,
+    operationReason: !stagingAvailable ? credentialStatus?.reason || CREDENTIAL_REASON.sdk_unqualified : '',
     nativePersistence: capabilities.nativeCredentialPersistence === true && credentialStatus?.nativePersistence === true,
     storageReason: credentialStatus?.reason || '' };
 }
@@ -68,8 +73,8 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, keyI
   // 清除按钮只暂存用户意图；实际保存仍复核私有存储，不能提前显示已清除。
   const persistenceReady = capability.available && capability.nativePersistence === true;
   const clear = credentialClearSupport(draft, {
-    native: capability.available && source === 'pi-credential',
-    unavailableReason: source === 'pi-credential' && !capability.available ? capability.reason : '',
+    native: capability.keyStaging === true && source === 'pi-credential',
+    unavailableReason: source === 'pi-credential' && !capability.keyStaging ? capability.reason || capability.operationReason : '',
   });
   const hasCredential = draft.credentialState
     && draft.credentialState.state !== 'none'
@@ -98,7 +103,7 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, keyI
   const inputDisabled = Boolean(inputBlockedReason) || draft.readOnly === true || keyInputState?.busy === true || committing;
   const repairAvailable = !legacy && !persistenceReady && credentialStatus?.storageRepairAvailable === true;
   const problemText = credentialStatus?.storageRepairError || (credentialStatus?.reasonCode === 'storage_unqualified'
-    ? '凭据存储权限需要修复' : 'API Key 输入暂不可用');
+    ? '凭据存储权限需要修复' : capability.available ? 'API Key 暂时无法保存或使用' : 'API Key 输入暂不可用');
   const key = keyInputState || { value: '', revealed: false };
   const placeholder = hasCredential ? '输入新的 API Key' : '输入 API Key';
   const keyInput = h('input', {
@@ -183,7 +188,7 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, keyI
       : null,
     committing
       ? h('span', { id: 'pmCredentialNote', class: 'pm-field-hint', role: 'status', text: waitingNote })
-      : capability.available && !repairAvailable
+      : capability.available && !repairAvailable && !capability.operationReason
         ? hint
       : [h('div', { class: 'pm-credential-recovery' },
         h('span', { class: 'pm-credential-problem', role: 'status', text: problemText }),
@@ -191,7 +196,7 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, keyI
       h('details', { class: `pm-credential-note${hasCredential && !canClear ? ' pm-clear-note' : ''}`, id: 'pmCredentialNote' },
         h('summary', { text: '查看详情' }),
         h('div', { class: 'pm-credential-detail' },
-          h('span', { text: capability.reason }),
+          h('span', { text: capability.reason || capability.operationReason }),
           !legacy && globalThis.window?.piGuiDesktop?.providerCredentials
             ? button('重试', 'pm-btn-ghost pm-btn-small pm-credential-retry', () => onRetryCredentials?.()) : null))],
   );

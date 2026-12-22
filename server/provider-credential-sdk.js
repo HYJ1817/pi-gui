@@ -12,8 +12,9 @@ export const providerKeyInputEnabled = false;
 const fail = (code, credentialSaved = false) => ({ ok: false, code, credentialSaved,
   credentialState: credentialSaved === null ? 'credential-unconfirmed' : code === 'expired' ? 'expired' : 'none' });
 const unknown = () => ({ ok: false, present: null, type: null, builtIn: null, credentialRevision: null });
-// Fixed, reviewed public contracts only; no semver range or method-only grant.
-const CREDENTIAL_SDK_VERSIONS = new Set(['1.5.0', '1.6.0', '1.8.0', '1.10.0']);
+// Built-in model overrides have a separate, narrower compatibility contract.
+// Credential operations use the public SDK contract rather than a version list.
+const MODEL_OVERRIDE_VERSIONS = new Set(['1.5.0', '1.6.0', '1.8.0']);
 
 function authPathAbsent(authPath) {
   const chain = [];
@@ -64,13 +65,13 @@ export function createProviderCredentialSdk({ resolvePackageDir, identityKey, au
     try {
       const identity = identityKey();
       if (!identity) return false;
-      if (worker && identity === workerIdentity) return CREDENTIAL_SDK_VERSIONS.has(workerVersion);
+      if (worker && identity === workerIdentity) return true;
       void dispose();
       const directory = resolvePackageDir();
       const resolved = resolveAuthSdk(directory);
-      // The public literal/storage contract is qualified independently from
-      // OAuth/RPC support; the worker still proves methods and return shapes.
-      if (!CREDENTIAL_SDK_VERSIONS.has(resolved?.version)) return false;
+      // Resolve only this installation's public entry. The worker checks the
+      // actual contract; a Pi update alone must not disable credentials.
+      if (!resolved) return false;
       const entry = fileURLToPath(resolved.entry);
       const relative = path.relative(fs.realpathSync(directory), fs.realpathSync(entry));
       if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return false;
@@ -150,7 +151,7 @@ export function createProviderCredentialSdk({ resolvePackageDir, identityKey, au
     const pendingInspection = call('inspect', { providerId });
     // Built-in model overrides qualify separately from credential writes. Bind
     // that evidence to the dispatched SDK, not a replacement during await.
-    const inspectionOnly = workerVersion === '1.10.0';
+    const inspectionOnly = !MODEL_OVERRIDE_VERSIONS.has(workerVersion);
     const result = await pendingInspection;
     if (typeof result?.ok === 'boolean' && [true,false,null].includes(result.present)) {
       return inspectionOnly ? { ...result, inspectionOnly: true } : result;
@@ -235,7 +236,7 @@ export function createProviderCredentialSdk({ resolvePackageDir, identityKey, au
     discardStage: (draftId, stagedRevision) => isOpaqueId(draftId) && isOpaqueId(stagedRevision) && worker ?
       call('discard-stage', { draftId, stagedRevision }) : Promise.resolve({ ok: true }),
     disposeDraft: draftId => isOpaqueId(draftId) && worker ? call('dispose-draft', { draftId }) : Promise.resolve({ ok: true }),
-    /* Private capability probe for the explicitly reviewed SDK versions.
+    /* Private capability probe for the installed SDK's public contract.
      * The worker proves the offline memory-runtime and list shapes; it never
      * resolves credentials or writes disk. Storage authorization stays separate. */
     qualified: () => {

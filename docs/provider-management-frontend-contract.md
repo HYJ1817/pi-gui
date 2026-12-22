@@ -31,7 +31,7 @@ Runtime 自动取得 `applied`；没有相应同步证据时保持 `pending`。
 | `services[]` | `{serviceId,providerId,catalogId,displayName,enabled,connection,credentialState,authentication,source,envReference,authMode,models,selectedModelIds,modelOrder,readOnly,compatibility}`。稳定身份为 `serviceId=providerId`，配置与 native 按 ID 单行投影；有真实 configuration 时 configuration 优先于 native。`source` 为 `configuration/native-oauth`，是投影来源，不是另一份认证事实源；`authentication` 为 `{credentialStored:boolean\|null,configured:boolean\|null,remoteVerified:null}`。native-only 行的 `connection:null`、`models:[]` 合法，均不等于认证失败。`catalogId/connection` 可为 null；`selectedModelIds:null` 表示继承现有列表，空数组表示没有选择；`modelOrder` 是 GUI 次序。兼容 `credentialState:{state,source}` 的 source 为 `env/literal/command/pi-credential/unknown/none`；`saved` 只说明本地配置或凭据证据，不证明远端有效。未知认证须读三值 `authentication`，不能把旧 `credentialState.state:'none'` 当成确定无凭据。`envReference` 只回传 `$NAME`/`${NAME}` 引用；字面量、`!command` 等恒为 null。编辑引用提交 `{type:'env',reference}`，不把引用名当密钥。 |
 | `models[]` | `{modelId,providerId,configSource,effectiveValues,editableOverrides}`。`configSource` 为 `configured/builtin-override/native-oauth`。`effectiveValues` 包含可用字段与只读三值 `toolCalling/streaming`；缺少字段表示未知或继承，不补造模型参数。native 模型来自认证状态与聊天模型的安全投影；没有模型不撤销已保存登录的本地事实。 |
 | `auth` | `{sdkAvailable,readbackFresh,piVersion,providers,flow:null}`。`readbackFresh` 为显式 boolean，且须与管理快照顶层 freshness 一致；`piVersion` 为版本字符串或 null。每个供应商含 `{providerId,displayName,status,authType,authenticated,credentialStored,authConfigured,remoteVerified,canLogin,canLogout,methods,models}`。`status` 为 `connected/disconnected/unknown/unsupported`，`authType` 为 `oauth/api-key/environment/null`。`credentialStored` 表示 Pi 本机槽是否有凭据；API Key 常见组合为 `true` + `status:'unknown'`。`authConfigured` 表示 Pi 的本地认证配置证据，不是远端探测结果。两者均保留三值，不能只看 `connected` 或把 null 压成 false；`connected/authenticated:true` 对 OAuth 只说明 Pi 本地 OAuth 检查成立。`remoteVerified` 恒为 null。方法为 `{type,canLogin,isSubscription}`，type 为 `oauth/api-key/environment`；`isSubscription` 缺失保持 null，仅用于分组，不作为 OAuth method 或登录资格。活跃 flow 仍从 `/api/provider-auth` 读取。 |
-| `capabilities` | `{rawKeyInput,keyStaging,nativeCredentialPersistence,privateDesktopBridge,oauthLogin,discoveryModes,modelOverrides,syncMode,reasons}`。输入/内存暂存要求私有桥完成握手及 SDK 资格；原生存储 ACL 单独决定 `nativeCredentialPersistence`，不关闭已合格桌面的 `rawKeyInput/keyStaging`。保存仍需 fresh prepare，不能凭暂存能力或缓存批准原生写入。`discoveryModes` 只允许 `none/environment/pi-credential`，由后端真实 transport 接线给出；只有 `authorizeNative/executeNative/nativeCurrent/verifyNative` 四个 hook 都为函数才声明 `pi-credential`，不依赖首次桌面握手或存储资格，前端不自行添加模式。模式声明不替代每次请求的私有授权。`syncMode:'deferred'` 表示 P3-C 已提供只读同步核验。`oauthLogin` 在认证 SDK 可用时为 true，否则为 null；每个 OAuth 入口还须用**同一快照**的精确 provider descriptor，确认它公开了 OAuth method 且 `canLogin:true`。全目录 `readbackFresh:false` 可能来自无关 runtime-only provider 的凭据 unknown，不单独否决一个方法已明确的目标登录入口；但该情形下所有本地凭据事实仍是 unknown，登录/退出成功及账户状态必须遵循 auth/management 的严格 fresh-readback 合同。SDK 能力或目标 method 未知/不可用时，入口继续禁用。`modelOverrides` 按其独立版本资格为 true 或 null，不从 OAuth 可用性推导。以快照能力和 `reasons` 渲染对应禁用说明，不得由前端自行放宽。 |
+| `capabilities` | `{rawKeyInput,keyStaging,nativeCredentialPersistence,privateDesktopBridge,oauthLogin,discoveryModes,modelOverrides,syncMode,reasons}`。本地输入取私有 status 的 keyInput，不要求 SDK 资格；内存暂存要求私有桥完成握手及实际 SDK 契约。原生存储 ACL 单独决定 `nativeCredentialPersistence`，不关闭已合格桌面的 `rawKeyInput/keyStaging`。保存仍需 fresh prepare，不能凭暂存能力或缓存批准原生写入。`discoveryModes` 只允许 `none/environment/pi-credential`，由后端真实 transport 接线给出；只有 `authorizeNative/executeNative/nativeCurrent/verifyNative` 四个 hook 都为函数才声明 `pi-credential`，不依赖首次桌面握手或存储资格，前端不自行添加模式。模式声明不替代每次请求的私有授权。`syncMode:'deferred'` 表示 P3-C 已提供只读同步核验。`oauthLogin` 在认证 SDK 可用时为 true，否则为 null；每个 OAuth 入口还须用**同一快照**的精确 provider descriptor，确认它公开了 OAuth method 且 `canLogin:true`。全目录 `readbackFresh:false` 可能来自无关 runtime-only provider 的凭据 unknown，不单独否决一个方法已明确的目标登录入口；但该情形下所有本地凭据事实仍是 unknown，登录/退出成功及账户状态必须遵循 auth/management 的严格 fresh-readback 合同。SDK 能力或目标 method 未知/不可用时，入口继续禁用。`modelOverrides` 按其独立版本资格为 true 或 null，不从 OAuth 可用性推导。以快照能力和 `reasons` 渲染对应禁用说明，不得由前端自行放宽。 |
 
 管理 GET 的合格桌面能力投影不执行存储 ACL 检查，`nativeCredentialPersistence:null` 表示此快照没有存储资格结论；没有可用桌面能力时为 `false`。后台私有 status 等待真实只读资格结果后再叠加 boolean；`null` 不代表持久化失败，也不授权写入。
 
@@ -104,13 +104,15 @@ OpenAI 兼容目录将 `max_output_tokens` 归一化为 maxTokens；`input_modal
 普通 preload 的 `providerCredentials` 只公开 `status()`、`closeDraft({draftId})` 与无参数
 `repairStorage()`，分别负责桌面资格、撤销和权限修复。入口先校验当前主窗身份及正常沙箱/
 无调试资格，再经直属后端 IPC handshake。`status` 包含
-`{ok,epoch,stagingEnabled,sdkQualified,keyStaging,nativePersistence,reason,storageRepairAvailable}`
-状态；`keyStaging` 来自功能开关及 SDK 资格，不取决于 `nativePersistence`。后者单独描述
+`{ok,epoch,keyInput,stagingEnabled,sdkQualified,keyStaging,nativePersistence,reason,storageRepairAvailable}`
+状态；`keyInput` 由合格桌面、当前私有握手及功能开关决定，不依赖 Pi 版本或 SDK 可用性。
+`keyStaging` 另要求实际 SDK 契约，不取决于 `nativePersistence`。后者单独描述
 当前存储见证；为 false 时显示原因与可用修复动作，仍允许合格的内联输入/内存暂存。
-Web、远程/复用后端、无桥或 SDK/沙箱资格不足时禁用。独立 CredentialSheet、其页面/
+SDK 不可用时仍可编辑新 Key，显示保存/使用错误及重试，保留输入；Web、远程/复用后端、
+无桥或沙箱资格不足时禁用。独立 CredentialSheet、其页面/
 preload、`open/cancel` 以及 flow/prompt/nonce 凭据协议已移除，没有旧粘贴窗兼容入口。
 
-已有管理快照立即用于首屏，后台单飞 status 只叠加私有桥、暂存与持久化三项能力，变更时
+已有管理快照立即用于首屏，后台单飞 status 叠加私有桥、本地输入、暂存与持久化能力，变更时
 局部更新凭据区域，不重建整份编辑表单，也不为取得能力额外 GET 管理快照。管理 GET 自身
 复用同一在飞请求；窗口重新获焦不自动重读快照或探测状态，显式重试和修复完成后可重新
 探测。`discoveryModes` 保留后端快照值，不能由 status 反向推造。
@@ -131,7 +133,7 @@ preload、`open/cancel` 以及 flow/prompt/nonce 凭据协议已移除，没有�
 | `capability` | 无 |
 | `close-draft` | `draftId` |
 
-私有 SDK 适配可在测试中验证暂存、保存和清除；凭据与 modelOverrides 的明确版本门控现包含 1.5.0、1.6.0、1.8.0，不采用任意 semver 范围。SDK 方法资格、存储权限资格和桌面资格分别判定。桌面 status 短时缓存及单飞绑定当前直属后端，负资格不永久缓存；乱序响应及已关闭弹窗不接收旧结果。可返回 `sdk_unqualified/storage_unqualified/bridge_unavailable/key_input_disabled` 等原因。`providerKeyInputEnabled` 自 P6 起默认开启；管理员显式设为 `0` 时关闭输入和暂存，存储资格不足则只阻止原生写入。存储仓储的异步只读正向资格按文件/目录见证缓存至多 5 秒，并合并同见证的在飞检查；见证变化、写事务、修复和保存准备使缓存失效，主保存始终 fresh prepare。成功保存区分 `saved` 和 `credentialSaved`，后者允许 `true/false/null`。配置已保存但凭据失败时保持草稿与右栏，显示 `saved-credential-error`。凭据结果不确定时显示 `credential-unconfirmed`：回读只描述 Pi 的当前状态，不能证明本次写入或清除成功，只有提交回执的 `credentialSaved/credentialState` 才是本轮结果的依据；GUI 不自动重发；凭据已保存但待同步时展示 `saved-pending-sync`。[当前安全边界与绑定规则](provider-management-rebuild-plan.md#13-2026-12-08-内联-key-与网络兼容调整)
+私有 SDK 适配验证实际公开契约及暂存、保存和清除结果；凭据不设固定版本名单。内置 modelOverrides 保持独立的 1.5.0、1.6.0、1.8.0 版本资格。SDK 契约、存储权限和桌面资格分别判定；SDK 不可用不禁用本地输入。桌面 status 短时缓存及单飞绑定当前直属后端，负资格不永久缓存；乱序响应及已关闭弹窗不接收旧结果。可返回 `sdk_unqualified/storage_unqualified/bridge_unavailable/key_input_disabled` 等原因。`providerKeyInputEnabled` 自 P6 起默认开启；管理员显式设为 `0` 时关闭输入和暂存，存储资格不足则只阻止原生写入。存储仓储的异步只读正向资格按文件/目录见证缓存至多 5 秒，并合并同见证的在飞检查；见证变化、写事务、修复和保存准备使缓存失效，主保存始终 fresh prepare。成功保存区分 `saved` 和 `credentialSaved`，后者允许 `true/false/null`。配置已保存但凭据失败时保持草稿与右栏，显示 `saved-credential-error`。凭据结果不确定时显示 `credential-unconfirmed`：回读只描述 Pi 的当前状态，不能证明本次写入或清除成功，只有提交回执的 `credentialSaved/credentialState` 才是本轮结果的依据；GUI 不自动重发；凭据已保存但待同步时展示 `saved-pending-sync`。[当前安全边界与绑定规则](provider-management-rebuild-plan.md#13-2026-12-08-内联-key-与网络兼容调整)
 
 异步存储准备期间若保存超时、SDK signal 已 abort，SDK 等准备或失败清理结束后报告停止，并在派发前
 复查 abort，不能继续调用 worker 原生保存。提交保持原 `credential-unconfirmed` 回执；只有

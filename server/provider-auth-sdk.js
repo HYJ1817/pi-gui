@@ -2,7 +2,7 @@
  * Credentials stay inside a worker; no SDK error, stdout or token is forwarded. */
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { nativeQuotaWorkerSource } from './quota.js';
 import { mergeModelCapabilities } from '../lib/model-capabilities.js';
@@ -88,18 +88,93 @@ export function publicNativeQuota(result, providerId) {
 }
 
 /* No arbitrary module paths from HTTP. Resolve only the root public export. */
+const INVALID_EXPORT_TARGET = Symbol('invalid-export-target');
+const INVALID_EXPORT_CONFIG = Symbol('invalid-export-config');
+function unsupportedResolutionConditions() {
+  const changesConditions = value => {
+    const normalized = value.replace(/_/g, '-');
+    return normalized === '--no-addons' || normalized.startsWith('--no-addons=') ||
+      normalized === '--conditions' || normalized.startsWith('--conditions=') || normalized.startsWith('-C') ||
+      normalized === '--experimental-config-file' || normalized.startsWith('--experimental-config-file=') ||
+      normalized === '--experimental-default-config-file' || normalized.startsWith('--experimental-default-config-file=');
+  };
+  for (let index = 0; index < process.execArgv.length; index++) {
+    const argument = process.execArgv[index];
+    // Eval/print source is data, even when the whole source looks like a flag.
+    if (['-e', '--eval', '-p', '--print'].includes(argument)) { index++; continue; }
+    if (changesConditions(argument)) return true;
+  }
+  // NODE_OPTIONS is not represented in execArgv. Conservatively recognize
+  // quoted condition flags without exposing or logging the environment text.
+  return (process.env.NODE_OPTIONS || '').replace(/"/g, '').split(/\s+/).some(changesConditions);
+}
+function importTarget(target) {
+  if (typeof target === 'string') {
+    // Classify invalid package targets before an array selects its fallback.
+    // Decode only the ASCII characters used by forbidden path segments.
+    const segments = target.slice(2).replace(/%([0-9a-f]{2})/gi, (encoded, hex) => {
+      const character = String.fromCharCode(parseInt(hex, 16));
+      return /[._a-z]/i.test(character) ? character : encoded;
+    }).split(/[\\/]/);
+    return !target.startsWith('./') || segments.some(segment =>
+      segment === '.' || segment === '..' || segment.toLowerCase() === 'node_modules')
+      ? INVALID_EXPORT_TARGET : target;
+  }
+  if (target === null) return null;
+  if (Array.isArray(target)) {
+    if (target.length === 0) return null;
+    let last;
+    for (const value of target) {
+      const selected = importTarget(value);
+      if (selected === undefined) continue;
+      if (selected === null || selected === INVALID_EXPORT_TARGET) { last = selected; continue; }
+      return selected;
+    }
+    return last;
+  }
+  if (!target || typeof target !== 'object') return INVALID_EXPORT_TARGET;
+  if (Object.keys(target).some(key => {
+    const numeric = Number(key);
+    return String(numeric) === key && numeric >= 0 && numeric < 0xFFFFFFFF;
+  })) return INVALID_EXPORT_CONFIG;
+  // Match import conditions in declaration order. An explicit null blocks the
+  // export; an unmatched condition may continue to the next public fallback.
+  for (const [condition, value] of Object.entries(target)) {
+    if (!['node', 'import', 'default', 'node-addons'].includes(condition) &&
+        !(condition === 'module-sync' && process.features.require_module === true)) continue;
+    const selected = importTarget(value);
+    if (selected !== undefined) return selected;
+  }
+  return undefined;
+}
+
 export function resolveAuthSdk(packageDir) {
   try {
+    // The bounded resolver below qualifies default Node import conditions only.
+    // Do not load a different entry when runtime flags or a Node startup config
+    // override that contract. Config contents are deliberately never loaded.
+    if (unsupportedResolutionConditions()) return null;
     if (typeof packageDir !== 'string' || !packageDir) return null;
     const pkg = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
     if (pkg.name !== '@earendil-works/pi-coding-agent') return null;
-    const root = pkg.exports?.['.'];
-    const relative = typeof root === 'string' ? root : root?.import || pkg.main;
+    const declared = Object.hasOwn(pkg, 'exports');
+    const exports = pkg.exports;
+    const subpaths = exports && !Array.isArray(exports) && typeof exports === 'object' && Object.keys(exports).some(key => key.startsWith('.'));
+    if (subpaths && Object.keys(exports).some(key => !key.startsWith('.'))) return null;
+    const relative = declared ? importTarget(subpaths ? exports['.'] : exports) : pkg.main;
+    if (declared && (typeof relative !== 'string' || !relative.startsWith('./'))) return null;
     if (typeof relative !== 'string' || path.isAbsolute(relative)) return null;
-    const entry = path.resolve(packageDir, relative);
-    const rel = path.relative(packageDir, entry);
-    if (rel.startsWith('..') || path.isAbsolute(rel) || !fs.statSync(entry).isFile()) return null;
-    return { entry: pathToFileURL(entry).href, version: /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(pkg.version) ? pkg.version : null };
+    // Exports are URL targets. Keep query/fragment semantics and reject encoded
+    // separators instead of loading similarly named literal files.
+    const entryUrl = declared ? new URL(relative, pathToFileURL(path.join(packageDir, 'package.json')))
+      : pathToFileURL(path.resolve(packageDir, relative));
+    const entry = fileURLToPath(entryUrl);
+    const realEntry = fs.realpathSync(entry);
+    const rel = path.relative(fs.realpathSync(packageDir), realEntry);
+    if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel) || !fs.statSync(realEntry).isFile()) return null;
+    const canonical = pathToFileURL(realEntry);
+    canonical.search = entryUrl.search; canonical.hash = entryUrl.hash;
+    return { entry: canonical.href, version: /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(pkg.version) ? pkg.version : null };
   } catch { return null; }
 }
 
