@@ -580,7 +580,8 @@ export function createInlineCommandMenu(options = {}) {
         close();
         return false;
       }
-      const value = `@${picked.path} `;
+      const pickedPath = String(picked.path || '');
+      const value = /\s/u.test(pickedPath) ? `\`${pickedPath}\` ` : `${pickedPath} `;
       replaceToken(current, value);
       close({ restoreFocus: true });
       try { onFileSelect?.(picked, context); } catch (err) { onError(err); }
