@@ -307,8 +307,14 @@ export function createHtmlArtifactViewer(reference, {
     // tree before registration can acknowledge this specific child identity.
     dialog.stage.append(frame);
     dialog.setFrame(frame, artifact.height);
-    resizer = createHtmlArtifactResizeController({ view, isCurrent: current,
-      apply: value => { if (frame) dialog.resize(value); } });
+    resetResizer();
+  }
+  function resetResizer() {
+    resizer?.dispose();
+    const candidate = frame, generation = attempt;
+    resizer = createHtmlArtifactResizeController({ view,
+      isCurrent: () => current() && frame === candidate && attempt === generation,
+      apply: value => dialog.resize(value) });
   }
   async function register(generation) {
     if (!capturedScope || typeof bridge?.registerFrame !== 'function') return false;
@@ -356,7 +362,9 @@ export function createHtmlArtifactViewer(reference, {
     try {
       layout(() => {
         if (!widget || !frame) { removeFrame(); appendEmptyFrame(); }
-        else { widget.setReady(false); settlePresentation(false); clearTimer('ready'); }
+        else {
+          widget.setReady(false); dialog.resetPresentation(); resetResizer(); clearTimer('ready');
+        }
         wrapper.dataset.state = 'loading'; wrapper.setAttribute('aria-busy', 'true'); panel?.sync();
         status.hidden = false; caption.textContent = '正在加载可视化…'; retry.hidden = true; retry.disabled = true;
       });

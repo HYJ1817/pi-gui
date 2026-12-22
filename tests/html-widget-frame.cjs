@@ -377,6 +377,59 @@ test('overlapping fullscreen and panel changes finish each restore before prepar
   viewer.dispose(); s.w.configureSecondaryPane(null);
 });
 
+test('source replacement invalidates old fullscreen restore without resetting retained geometry', async t => {
+  const s = surface(t), time = clock(); time.attach(s.w);
+  const viewer = s.create(); await s.settled(); s.emit(viewer, 'ready');
+  const frame = viewer.node.querySelector('iframe'), sent = [];
+  const dispatch = (request, type, fields) => s.w.dispatchEvent(new s.w.MessageEvent('message', {
+    source: frame.contentWindow, origin: 'null', data: { schemaVersion: 1, type, id: request.id, nonce: request.nonce, ...fields },
+  }));
+  const endpoint = () => { frame.contentWindow.postMessage = value => {
+    if (value.type === 'presentation') sent.push(value);
+    if (value.action === 'capture-scroll') s.emit(viewer, 'scroll', { requestId: value.requestId, scroll: { top: 120, left: 0 } });
+  }; };
+  const nonce = () => frame.srcdoc.match(/"nonce":"([a-f0-9]+)"/)[1];
+  const initial = { id: reference().id, nonce: nonce() }; endpoint();
+  dispatch(initial, 'resize', { height: 600, naturalHeight: 600, naturalWidth: 728, capped: false, feedback: false });
+  time.advance(20); assert.equal(frame.style.height, '600px');
+  const expand = viewer.node.querySelector('.html-artifact-expand');
+  expand.click(); await s.settled();
+  dispatch(sent[0], 'presentation-ready', { expanded: true, sequence: sent[0].sequence }); await s.settled();
+  assert.equal(viewer.node.querySelector('.html-artifact-surface').open, true);
+  viewer.node.querySelector('[aria-label="关闭全屏"]').click();
+  const oldRestore = sent.at(-1); assert.equal(oldRestore.expanded, false);
+  s.refs.push(reference(2)); await viewer.update(reference(2)); await s.settled(); endpoint(); s.emit(viewer, 'ready');
+  assert.equal(viewer.node.querySelector('iframe'), frame); assert.notEqual(nonce(), initial.nonce);
+  assert.equal(frame.style.height, '600px', 'document replacement keeps the last accepted geometry');
+  assert.equal(expand.disabled, false, 'old restore failure cannot disable the ready new document');
+  dispatch(oldRestore, 'presentation-ready', { expanded: false, sequence: oldRestore.sequence }); await s.settled();
+  assert.equal(expand.disabled, false);
+  expand.click(); await s.settled(); const current = sent.at(-1);
+  assert.equal(current.id, reference(2).id); assert.equal(current.expanded, true);
+  dispatch(current, 'presentation-ready', { expanded: true, sequence: current.sequence }); await s.settled();
+  assert.equal(viewer.node.querySelector('.html-artifact-surface').open, true);
+});
+
+test('source replacement cancels old scheduled resize and accepts the same dimensions in the new document', async t => {
+  const s = surface(t), time = clock(); time.attach(s.w);
+  const viewer = s.create(); await s.settled(); s.emit(viewer, 'ready');
+  const frame = viewer.node.querySelector('iframe');
+  const resize = height => s.w.dispatchEvent(new s.w.MessageEvent('message', { source: frame.contentWindow, origin: 'null',
+    data: { schemaVersion: 1, type: 'resize', id: viewer.node.dataset.artifactId,
+      nonce: frame.srcdoc.match(/"nonce":"([a-f0-9]+)"/)[1], height, naturalHeight: height, naturalWidth: 728, capped: false, feedback: false },
+  }));
+  frame.contentWindow.postMessage = value => {
+    if (value.action === 'capture-scroll') s.emit(viewer, 'scroll', { requestId: value.requestId, scroll: { top: 0, left: 0 } });
+  };
+  resize(600); time.advance(20); assert.equal(frame.style.height, '600px');
+  resize(700);
+  s.refs.push(reference(2)); await viewer.update(reference(2)); await s.settled(); s.emit(viewer, 'ready');
+  assert.equal(frame.style.height, '600px', 'no initial-height flash on an existing iframe');
+  time.advance(150); assert.equal(frame.style.height, '600px', 'old document cannot commit its queued measurement');
+  resize(600); time.advance(150); assert.equal(frame.style.height, '600px');
+  resize(480); time.advance(150); assert.equal(frame.style.height, '480px');
+});
+
 test('durable unknown and queued receipts show summaries, reveal data only on expansion, and allow a fresh request', async t => {
   const pending = [
     { requestId: 'prior-unknown', artifactId: reference().id, summary: '之前的未知提交', status: 'unknown', data: { preserved: 'unknown-data' } },

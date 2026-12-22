@@ -79,6 +79,12 @@ export function createArtifactDialog({ wrapper, title, document: doc, layout,
     expand.setAttribute('aria-disabled', String(opening || restoring || unavailable));
     expand.setAttribute('aria-busy', String(opening || restoring));
   }
+  function resetPresentation() {
+    ++transition; cancelPresentation();
+    opening = false; restoring = false; unavailable = false;
+    if (supported) expand.title = '全屏查看可视化';
+    updateExpand();
+  }
   function restorePresentation() {
     const generation = ++transition;
     restoring = true; updateExpand();
@@ -183,12 +189,11 @@ export function createArtifactDialog({ wrapper, title, document: doc, layout,
   const api = {
     surface, stage, viewport, expand, open, close,
     isExpanded: () => expanded && activeDialogs.get(doc) === api,
+    resetPresentation,
     setFrame(next, initialHeight = 320) {
-      ++transition; cancelPresentation();
-      opening = false; restoring = false; unavailable = false;
+      resetPresentation();
       frame = next; metrics = { height: initialHeight }; expandedHeight = initialHeight;
-      if (supported) expand.title = '全屏查看可视化';
-      updateExpand(); geometry();
+      geometry();
     },
     resize(value) {
       metrics = value;
