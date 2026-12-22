@@ -105,6 +105,110 @@ test('active deletion retires the rendered file and actions; a missing tab or a 
     await f.open('race.txt'); await until(() => preview.querySelector('.fp-fallback')); missing();
   } finally { f.dispose(); }
 });
+for (const phase of ['watch', 'resume', 'metadata', 'content']) {
+  test(`changed file during ${phase} requires explicit reopen and a fresh identity before reading`, async t => {
+    const { mountFilePreview } = await import('../public/file-preview/index.js');
+    let version = 'old';
+    const reads = [], requests = [];
+    const f = await fixture({ previewMount: mountFilePreview, transport: {
+      async metadata(path, conversation, options) {
+        requests.push(options);
+        if (phase === 'metadata' && requests.length === 2) version = 'new';
+        return { ok: true, file: { name: path, fileId: version, bytes: 3 } };
+      },
+      async content(path, conversation, options) {
+        reads.push(options.fileId);
+        if (phase === 'content' && version === 'old') {
+          version = 'new'; return { ok: false, code: 'file_changed' };
+        }
+        return { ok: true, bytes: new TextEncoder().encode(version) };
+      },
+    } });
+    t.after(() => f.dispose());
+    const preview = f.host.querySelector('.files-preview');
+    await f.open();
+    if (phase === 'watch' || phase === 'resume') {
+      await until(() => preview.textContent.includes('old'));
+      if (phase === 'resume') f.view.show(false);
+      version = 'new';
+      if (phase === 'resume') f.view.show(true);
+      else window.dispatchEvent(new window.Event('focus'));
+    }
+    await until(() => preview.textContent.includes('已变化'));
+    assert.deepEqual(reads, phase === 'metadata' ? [] : ['old']);
+    assert.equal(f.host.querySelector('.fp-file-menu,.fp-file-edit,.files-preview-open'), null);
+    const reopen = preview.querySelector('button');
+    assert.equal(reopen?.textContent, '重新打开');
+    const before = requests.length;
+    reopen.click(); reopen.click();
+    await until(() => preview.textContent.includes('new'));
+    assert.equal(requests[before].fileId, undefined);
+    assert.equal(requests[before].root, f.identity().cwd);
+    assert.deepEqual(requests[before].workspace, requests[0].workspace);
+    assert.equal(requests[before + 1].fileId, 'new');
+    assert.equal(reads.filter(id => id === 'new').length, 1);
+    assert.equal(f.panel.getState().tabs.length, 1);
+    reopen.click(); await tick();
+    assert.equal(requests.length, before + 2);
+  });
+}
+
+for (const mode of ['generation', 'root', 'file-then-generation']) test('reopen only follows the same workspace: ' + mode, async t => {
+  const changeRoot = mode === 'root';
+  let generation = '1';
+  const f = await fixture({ transport: {
+    async list() {
+      return { ok: true, workspace: { id: changeRoot && generation === '2' ? 'other' : 'same', generation }, entries: [] };
+    },
+    async metadata(path, _, options) {
+      if (generation === 'changed') return { ok: false, code: 'file_changed' };
+      if (options.generation !== generation) return { ok: false, code: 'stale_workspace' };
+      return { ok: true, file: { name: path, fileId: 'file-' + generation } };
+    },
+  } });
+  t.after(() => f.dispose());
+  await f.open();
+  generation = mode === 'file-then-generation' ? 'changed' : '2';
+  window.dispatchEvent(new window.Event('focus')); await tick();
+  const beforeReopen = f.calls.list.length;
+  generation = '2';
+  f.host.querySelector('.files-preview button').click(); await tick();
+  assert.equal(f.calls.list.length, beforeReopen + 1);
+  if (changeRoot) {
+    assert.equal(f.panel.getState().tabs.length, 0);
+    assert.equal(f.calls.preview.length, 1);
+  } else {
+    assert.equal(f.calls.preview.length, 2);
+    assert.equal(f.calls.preview[1].request.fileId, 'file-2');
+    assert.equal(f.calls.preview[1].request.generation, '2');
+  }
+});
+
+test('external reopen retains the grant, requires identity and cannot outlive revocation', async t => {
+  const gate = deferred(), grants = [];
+  let stage = 'old';
+  const f = await fixture({ transport: { async externalMetadata(path, grantId) {
+    grants.push(grantId);
+    if (stage === 'pending') return gate.promise;
+    return { ok: true, file: { name: 'external.txt', fileId: stage } };
+  } } });
+  t.after(() => f.dispose());
+  await f.panel.open({ path: 'C:/outside/external.txt', external: true, grantId: 'grant-A' });
+  stage = 'new';
+  window.dispatchEvent(new window.Event('focus')); await tick();
+  const reopen = f.host.querySelector('.files-preview button');
+  assert.equal(reopen?.textContent, '重新打开');
+  stage = ''; reopen.click(); await tick();
+  assert.equal(f.calls.preview.length, 1);
+  stage = 'pending'; reopen.click();
+  assert.deepEqual(grants, Array(4).fill('grant-A'));
+  document.dispatchEvent(new CustomEvent('pi-gui:external-grants', { detail: { revoked: 'grant-A' } }));
+  gate.resolve({ ok: true, file: { name: 'external.txt', fileId: 'new' } }); await tick();
+  assert.equal(f.panel.getState().tabs.length, 0);
+  assert.equal(f.calls.preview.length, 1);
+  assert.equal(f.calls.metadata.length, 0);
+});
+
 test('active metadata checks coalesce, ignore transient failures, abort on tab switch and reject replacement', async () => {
   const waiting = deferred();
   let mode = 'stable', checks = 0, signal;

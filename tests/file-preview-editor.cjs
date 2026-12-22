@@ -304,11 +304,29 @@ const button = (root, text) => [...root.querySelectorAll('button')].find(node =>
     await until(() => calls.save.length === priorSaves + 1);
     disk = { content: calls.save.at(-1).content, revision: 'saved', fileId: 'new-object' };
     await probe();
+    assert.equal(button(host.querySelector('.files-preview'), '重新打开').disabled, true, 'reopen waits for a pending save');
     acknowledge({ ok: true, file: file() });
     await until(() => host.querySelector('.files-preview').textContent.includes(disk.content));
     assert.equal(document.getElementById('modal').hidden, true);
     window.dispatchEvent(new window.Event('focus')); await tick();
     assert.equal(probes.at(-1), disk.fileId, 'the replacement preview watches the acknowledged object');
+
+    const dirty = await edit('keep this draft');
+    disk = { content: 'edited outside', revision: 'outside', fileId: 'outside-object' };
+    await probe();
+    const reopen = button(host.querySelector('.files-preview'), '重新打开');
+    assert.equal(reopen.disabled, true);
+    reopen.dispatchEvent(new window.MouseEvent('click', { bubbles: true })); await tick();
+    assert.equal(document.getElementById('fileEditorContent'), dirty);
+    assert.equal(dirty.value, 'keep this draft');
+    assert.equal(dirty.readOnly, true);
+    modalButton('关闭').click(); await tick(); confirmButton('继续编辑').click(); await tick();
+    assert.equal(reopen.disabled, true);
+    modalButton('关闭').click(); await tick(); confirmButton('放弃更改').click(); await tick();
+    assert.equal(reopen.disabled, false);
+    reopen.click();
+    await until(() => host.querySelector('.files-preview').textContent.includes(disk.content));
+    assert.equal(calls.save.length, priorSaves + 1);
 
     const pending = await edit('copy this unsaved text');
     modalButton('保存').click(); await tick();

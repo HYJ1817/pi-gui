@@ -493,7 +493,16 @@ MCP server 是**用户自己配置的可执行命令与远端 URL**（stdio 跑�
 - **凭据值一个字节都不进 Pi GUI**：`env` / `headers` / `oauth` / `auth` 的值
   只记「有没有」；transport 原文（命令路径 / URL）与配置文件绝对路径不进
   renderer；`mcp-auth.json` 的 token **绝不读**。CLI 输出由后端解析，
-  对外只给结构化状态、数值退出码和固定错误提示。
+  对外只给结构化状态、数值退出码和固定错误提示。唯一例外是失败行的 `errorDetail` 与诊断启动的
+  stderr / stdout：只交给已鉴权的本地界面详情，先经 `server/mcp-output.js` 遮住条目解析出的凭据值、
+  敏感键与请求头、Bearer / token 形态、URL 用户信息与查询串，主目录折成 `~`，并限制行数与长度；
+  不写日志、不进诊断包。脱敏不保证穷尽，所以不扩大到别的出口
+- **诊断启动只运行用户确认过的那一版配置**（`server/mcp-diagnose.js`）：请求只带 scope / name /
+  两份 revision，命令、参数、env、cwd 从磁盘重读，revision 不符即拒绝；项目条目要求
+  `trusted === true`；Pi 会拒绝的条目和 HTTP 条目不运行。env 中 `!` 开头的命令取值**不执行**，
+  整条拒绝；子进程环境先去掉 Pi GUI 私有键。启动后不发 MCP 消息，最多观察 10 秒，
+  用 `killTree` 结束整棵进程树并以管道关闭为判据；同一时间只运行一项，子任务协调中、工作区已切换或
+  正在回退时拒绝，退出时结束仍在观察的进程。界面在确认框里列出将运行的命令（含疑似凭据的参数只显示数量）
 - **MCP 凭据判定共享。** Legacy add、配置写入、导入和市场预览复用同一规则。
   URL userinfo、明文凭据查询参数及其编码形式、Authorization/Bearer 字面值和
   敏感参数值均拒绝。Legacy add 在调用 `runCli` 前拒绝，返回固定错误码和字段名。

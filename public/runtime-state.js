@@ -42,9 +42,10 @@ export function runtimeSubmissionPending(id) {
 }
 // A short generation may settle while either composer still awaits HTTP.
 // Never resurrect that run when the late transport acknowledgement arrives.
-export function settleRuntimeSubmission(id, requestId, interrupted) {
+export function settleRuntimeSubmission(id, requestId, interrupted, { promptOnly = false } = {}) {
   const lease = submissions.get(id);
-  if (!requestId || lease?.promptId !== requestId || !lease.current()) return;
+  if (!requestId || lease?.promptId !== requestId || !lease.current() || lease.settled) return;
+  if (promptOnly && lease.steerIndex != null) interrupted = true;
   lease.settled = !interrupted;
   lease.interrupted = Boolean(interrupted);
 }

@@ -131,15 +131,113 @@ export function runtimeFailureHint(result) {
   }
 }
 
-function listDiagnostic(result) {
-  return Number.isSafeInteger(result?.listExitCode)
-    ? `pi mcp list 退出码 ${result.listExitCode}（不是单个服务的退出码）。` : '';
+function listDiagnostic(exitCode) {
+  return Number.isSafeInteger(exitCode)
+    ? `pi mcp list 退出码 ${exitCode}（不是单个服务的退出码）。` : '';
 }
 
-function connectionHint(server) {
-  if (server.transportType === 'http') return '请在“编辑”中核对服务地址和访问配置后重试。';
-  if (server.transportType === 'stdio') return '请在“编辑”中核对启动命令、参数和本地依赖后重试。';
-  return '请核对该服务的配置后重试。';
+const STDIO_HINTS = {
+  'module-missing': 'stderr 提示找不到模块，请检查启动路径和依赖。',
+  permission: 'stderr 提示权限不足，请检查执行和文件访问权限。',
+  'file-missing': 'stderr 提示找不到文件或目录，请检查启动路径。',
+  'address-in-use': 'stderr 提示地址已占用，请检查端口配置。',
+  stderr: '连接已关闭，stderr 输出见详情。',
+  closed: '连接已关闭，服务没有 stderr 输出。',
+};
+
+/* Pi 的 list 报告没有服务退出码：行内只说明列表进程的退出码，并指向能取得
+ * 服务退出码的「诊断启动」。stderr 原文（已脱敏）在详情里显示。
+ * 返回 { text, modal }：详情窗口里 stderr 输出和「诊断启动」按钮都在状态下方，
+ * 那里用 modal 这句，不再叫人“去详情”。 */
+function connectionHint(server, entry, listExitCode) {
+  const list = listDiagnostic(listExitCode);
+  const same = text => ({ text, modal: text });
+  if (server.transportType === 'http') return same(list + '请在“编辑”中核对服务地址和访问配置后重试。');
+  if (server.transportType !== 'stdio') return same(list + '请核对该服务的配置后重试。');
+  const hint = entry.stdioHint;
+  if (!Object.hasOwn(STDIO_HINTS, hint)) return same(list + '请在“编辑”中核对启动命令、参数和本地依赖后重试。');
+  const exit = Number.isSafeInteger(listExitCode) ? `pi mcp list 退出码 ${listExitCode}。` : '';
+  return {
+    text: STDIO_HINTS[hint] + exit + '服务退出码可在详情中“诊断启动”查看。',
+    modal: (hint === 'stderr' ? '连接已关闭，stderr 输出见下方。' : STDIO_HINTS[hint])
+      + exit + '服务退出码可点下方“诊断启动”查看。',
+  };
+}
+
+/** 后端已脱敏的错误显示面；形状不对就当没有。 */
+export function errorDetailOf(entry) {
+  const d = entry && entry.errorDetail;
+  return d && typeof d === 'object' && typeof d.text === 'string' && d.text
+    ? { text: d.text, truncated: d.truncated === true } : null;
+}
+
+const DIAGNOSE_REFUSALS = {
+  busy: '另一项诊断启动还在进行，请稍后重试。',
+  'stale-config': '配置在打开详情后发生了变化，请关闭详情、刷新后重试。',
+  'missing-revision': '配置版本未知，请关闭详情、刷新后重试。',
+  'project-untrusted': '项目未信任，不能启动项目配置中的命令。',
+  'no-project': '当前没有打开项目。',
+  'not-stdio': '只有本地命令（stdio）服务可以诊断启动。',
+  'not-found': '当前范围的配置里没有这台服务，请刷新列表。',
+  'invalid-config': 'Pi 不会加载这条配置，请先修正配置。',
+  'config-unreadable': '读不到 mcp.json，请检查文件后重试。',
+  coordinating: '子任务仍在使用工作区，请先停止并确认清理。',
+  'workspace-stale': '工作区已切换，请在当前项目重新诊断。',
+  'workspace-busy': '工作区正在回退，请稍后重试。',
+  'not-available': 'Pi GUI 正在退出。',
+};
+
+/**
+ * 诊断启动结果 → 展示文字。只按后端的闭集字段推导，不显示后端没给的东西。
+ * @returns {{tone: string, label: string, detail: string, stderr: object|null, stdout: object|null}}
+ */
+export function diagnosisView(result) {
+  const out = (tone, label, detail = '') => ({
+    tone, label, detail,
+    stderr: errorDetailOf({ errorDetail: result?.stderr }),
+    stdout: errorDetailOf({ errorDetail: result?.stdout }),
+  });
+  if (!result || result.network) return out('warn', '诊断未完成', '本地请求未完成，请确认 Pi GUI 后端可用后重试。');
+  if (result.ok !== true) {
+    if (result.code === 'command-value') {
+      const key = typeof result.key === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(result.key) ? `环境变量 ${result.key} ` : '有环境变量';
+      return out('warn', '未运行诊断', `${key}使用 !命令 取值，诊断启动不会执行这类命令。请在终端运行 pi，用 /mcp 查看完整错误。`);
+    }
+    return out('warn', '未运行诊断', Object.hasOwn(DIAGNOSE_REFUSALS, result.code) ? DIAGNOSE_REFUSALS[result.code] : '诊断启动未完成，请重试。');
+  }
+  const secs = Number.isFinite(result.elapsedMs) ? `${(result.elapsedMs / 1000).toFixed(1)} 秒` : '';
+  const waitSecs = Number.isFinite(result.waitMs) ? `${Math.round(result.waitMs / 1000)} 秒` : '观察时间';
+  if (result.outcome === 'exited') {
+    if (result.signal) return out('err', `进程被信号 ${result.signal} 结束`, secs ? `启动后 ${secs}结束。` : '');
+    if (result.exitCode === 0) {
+      return out('warn', '进程退出，退出码 0', `${secs ? `启动后 ${secs}` : ''}正常退出，没有等待 Pi 的 MCP 握手，所以 Pi 无法连接。`);
+    }
+    if (Number.isSafeInteger(result.exitCode)) {
+      return out('err', `进程退出，退出码 ${result.exitCode}`, secs ? `启动后 ${secs}退出。` : '');
+    }
+    return out('err', '进程已退出', '没有拿到退出码。');
+  }
+  if (result.outcome === 'running') {
+    return result.stopped
+      ? out('ok', `${waitSecs}内没有退出`, '启动阶段没有出错，诊断进程已结束。连接失败可能发生在 MCP 握手阶段，请对照上面 Pi 报告的错误。')
+      : out('warn', '未能确认诊断进程已结束', '请在任务管理器中检查这条命令启动的进程。');
+  }
+  if (result.outcome === 'not-started') {
+    switch (result.startError) {
+      case 'not-found': return out('err', '未能启动：找不到命令', '请确认命令已安装并在 PATH 中，或在“编辑”中填写完整路径。');
+      case 'permission': return out('err', '未能启动：没有执行权限', '请检查命令文件的执行权限。');
+      case 'cwd-missing': return out('err', '未能启动：工作目录不存在', '请在“编辑”中检查 cwd。');
+      case 'invalid-args': return out('err', '未能启动：参数含有换行', '经 cmd.exe 启动时参数不能包含换行，请在“编辑”中修改参数。');
+      case 'env-missing': {
+        const names = Array.isArray(result.missingEnv)
+          ? result.missingEnv.filter((n) => typeof n === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(n)).slice(0, 10) : [];
+        return out('err', '未能启动：缺少环境变量',
+          `${names.length ? names.join('、') : '配置引用的环境变量'} 没有设置。Pi 启动这台服务时同样会失败。`);
+      }
+      default: return out('err', '未能启动', '请检查启动命令后重试。');
+    }
+  }
+  return out('warn', '诊断结果无法识别', '请重试。');
 }
 
 /** 独立测试只回答所点的那行；不把未查询到、查询失败或会话加载当成连接失败。 */
@@ -149,7 +247,7 @@ export function connectionTestStatus(server, result, context) {
   if (config.state !== 'untested') return config;
   const entry = runtimeServerFor({ servers: [result?.server] }, server.name, server.scope);
   if (!entry) return unknown(result?.server ? '测试结果与所选服务或范围不符，请刷新后重试。'
-    : runtimeFailureHint(result) + listDiagnostic(result));
+    : runtimeFailureHint(result) + listDiagnostic(result?.listExitCode));
   const state = entry.state;
   if (result.state && result.state !== state) return unknown('测试结果不一致，请重新测试。');
   if (result.connected === true && result.ok === true && state === 'connected') {
@@ -157,7 +255,8 @@ export function connectionTestStatus(server, result, context) {
     return { tone: 'ok', label: '已连接', detail: count + '连接来自独立的 pi mcp list，不代表会话已加载。', state };
   }
   if (result.connected === false && (state === 'failed' || state === 'error')) {
-    return { tone: 'err', label: '连接失败', detail: listDiagnostic(result) + connectionHint(server), state: 'failed' };
+    const hint = connectionHint(server, entry, result.listExitCode);
+    return { tone: 'err', label: '连接失败', detail: hint.text, modalDetail: hint.modal, state: 'failed' };
   }
   if ((result.connected === false && ['needs-auth', 'disabled', 'disconnected'].includes(state))
       || (result.connected == null && ['closed', 'connecting'].includes(state))) {
@@ -241,7 +340,8 @@ export function serverStatus(server, runtime, { trust, nativeState = null } = {}
     return { tone: 'warn', label: '需要授权', detail: '需要完成 OAuth 登录后才会连接', state, entry };
   }
   if (state === 'failed') {
-    return { tone: 'err', label: '连接失败', detail: connectionHint(server), state, entry };
+    const hint = connectionHint(server, entry, runtime.exitCode);
+    return { tone: 'err', label: '连接失败', detail: hint.text, modalDetail: hint.modal, state, entry };
   }
   if (state === 'disabled') {
     return { tone: 'dim', label: '已停用', detail: '运行时没有启动它', state, entry };

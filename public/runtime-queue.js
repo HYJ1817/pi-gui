@@ -54,10 +54,20 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
     }
   }
 
-  function interrupt(target) {
+  function interrupt(target, stopping = null) {
+    const cancelled = [];
     for (const row of held) {
-      if (!target || row.target === target) remove(row, true);
+      if (target && row.target !== target) continue;
+      // Keep the durable copy through an unconfirmed Stop. Only a matching
+      // bridge confirmation may retire these exact local queue entries.
+      if (stopping && row.record === stopping && row.turn === stopping.activeTurnInput
+        && row.branch === stopping.branchEpoch && row.key === textDraftKey(stopping)
+        && Object.keys(row.owner).every(key => row.owner[key] === stopping.owner?.[key])) {
+        cancelled.push({ id: row.id, sending: row.sending === true });
+      }
+      remove(row, true);
     }
+    return cancelled;
   }
 
   function enqueue(binding, text) {

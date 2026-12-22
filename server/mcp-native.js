@@ -92,6 +92,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { argsContainSecret, unsupportedMcpCredential, urlLooksSensitive } from './mcp-secrets.js';
+import { mcpEntrySecretValues, PI_STDERR_TAIL_CHARS, redactMcpOutput } from './mcp-output.js';
 
 /* server 名的判定有**两套**，别混（见 `isServerName` / `isActionName`）：
  *   - 配置解析用上游规则（`/^[A-Za-z0-9_-]+$/`，不限长度）—— 决定「Pi 会不会加载它」；
@@ -107,6 +108,39 @@ const DEFAULT_EXPOSURE = 'codemode';
  * 加上 `list()` 给 `enabled:false` 条目合成的 `disabled`）。上游若加新值，
  * 这里**不跟着放行** —— 折成 `unknown` 并让界面说「无法识别」。 */
 const RUNTIME_STATES = new Set(['connecting', 'connected', 'needs-auth', 'disconnected', 'disabled', 'failed', 'closed']);
+
+/* Pi 1.10.0 / 1.11.0 把 stdio 的 stderr 尾部拼在连接错误之后：
+ * `${错误消息}\n${sliceTail(stderr.trim(), 2000)}`（`McpServerConnection.connectFailed`）。
+ * `errorDetail` 是这段文本的脱敏显示面（`mcp-output.js`），只给界面看。尾部达到
+ * 2000 字符说明头部被截过，那一行可能是半截凭据，先丢掉。退出码不从文本里猜。 */
+function piErrorDetail(error, { secrets, homeDir, paths }) {
+  if (typeof error !== 'string' || !error.trim()) return null;
+  const nl = error.indexOf('\n');
+  let text = error;
+  if (nl >= 0 && error.length - nl - 1 >= PI_STDERR_TAIL_CHARS) {
+    const rest = error.slice(nl + 1);
+    const cut = rest.indexOf('\n');
+    text = error.slice(0, nl + 1) + (cut < 0 ? '' : rest.slice(cut + 1));
+  }
+  const out = redactMcpOutput(text, { secrets, homeDir, paths });
+  return out && { text: out.text, truncated: out.truncated || text !== error };
+}
+
+// 只分类已知格式，不解析退出码，不采信服务自报的字段，也不把 list 进程的 stderr 分配给任何服务。
+function stdioFailureHint(error) {
+  if (typeof error !== 'string') return null;
+  if (error === 'MCP connection closed') return 'closed';
+  const prefix = /^MCP connection closed\r?\n/.exec(error);
+  if (!prefix) return null;
+  const tail = error.slice(prefix[0].length, prefix[0].length + 2000).trim();
+  if (!tail) return 'closed';
+  if (/\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|Cannot find (?:module|package)|No module named)\b/i.test(tail)) return 'module-missing';
+  if (/\b(?:EACCES|EPERM|permission denied|access denied)\b/i.test(tail)) return 'permission';
+  if (/\b(?:ENOENT|no such file or directory)\b/i.test(tail)) return 'file-missing';
+  if (/\b(?:EADDRINUSE|address already in use)\b/i.test(tail)) return 'address-in-use';
+  return 'stderr';
+}
+
 /** `list --json` 的 `scope` 闭集（`config.d.ts` 的 `McpServerEntry.scope`）。
  *
  * ⚠️ 这是**类型**上的三值，不是 CLI 实际会产出的三值：`scope:"extension"` 由
@@ -929,7 +963,7 @@ export function createMcpNative({
    *   - `error`：保留错误存在性与固定提示
    *   - `source`（绝对路径）/ `command` / `url` / `headers` / `env`：**一律不取**
    */
-  function projectRuntimeServer(s) {
+  function projectRuntimeServer(s, context = null) {
     if (!s || typeof s !== 'object') return null;
     // 运行时报告里的 server 名同样按上游规则判定（不限长度；payload 已被 stdout 上限约束）。
     if (!isServerName(s.name)) return null;
@@ -979,6 +1013,17 @@ export function createMcpNative({
         /* 同上 */
       }
     }
+    // transport 原文含命令路径/URL，只留类型面。
+    const transportType = typeof s.transport === 'string' && /^https?:\/\//i.test(s.transport) ? 'http'
+      : typeof s.transport === 'string' && s.transport ? 'stdio' : null;
+    const stdioHint = transportType === 'stdio' && rawState === 'failed' && stdioFailureHint(s.error);
+    const errorDetail = rawState !== 'connected' && typeof s.error === 'string'
+      ? piErrorDetail(s.error, {
+        secrets: typeof context?.secretsFor === 'function' ? context.secretsFor(s) : [],
+        homeDir: context?.homeDir || homeDir,
+        paths: context?.paths || [],
+      })
+      : null;
     return {
       name: s.name,
       scope: typeof s.scope === 'string' && RUNTIME_SCOPES.has(s.scope)
@@ -986,9 +1031,8 @@ export function createMcpNative({
         : null,
       enabled: typeof s.enabled === 'boolean' ? s.enabled : null,
       exposure,
-      // transport 原文含命令路径/URL，只留类型面。
-      transportType: typeof s.transport === 'string' && /^https?:\/\//.test(s.transport) ? 'http'
-        : typeof s.transport === 'string' && s.transport ? 'stdio' : null,
+      transportType,
+      ...(stdioHint ? { stdioHint } : {}),
       state: stateKnown ? rawState : 'unknown',
       // 数量说事实（上游合法字符串项），列表说有界的安全展示面。
       toolCount: stringTools ? stringTools.length : null,
@@ -997,6 +1041,30 @@ export function createMcpNative({
       resources: count(s.resources),
       resourceTemplates: count(s.resourceTemplates),
       error: typeof s.error === 'string' && s.error ? 'Pi 报告此 MCP 服务出现错误。' : '',
+      ...(errorDetail ? { errorDetail } : {}),
+    };
+  }
+
+  /* 列表报告里的错误文本可能带出服务读到的凭据。按行所属的配置条目，把 Pi 同样会解析的
+   * env / headers 值收集起来逐字遮住；项目文件只读不执行，信任与否都可以拿来做遮挡。 */
+  function runtimeSecretContext() {
+    const f = files();
+    const tableOf = (file) => {
+      const r = file ? readJsonSafe(file) : null;
+      return r && r.data && isRecord(r.data.mcpServers) ? r.data.mcpServers : {};
+    };
+    const user = tableOf(f.user);
+    const project = tableOf(f.project);
+    return {
+      homeDir,
+      paths: [f.cwd, f.user, f.project, agentDir],
+      secretsFor(row) {
+        if (!row || typeof row.name !== 'string' || !isServerName(row.name)) return [];
+        const base = Object.hasOwn(user, row.name) ? user[row.name] : null;
+        const own = row.scope === 'project' && Object.hasOwn(project, row.name) ? project[row.name] : null;
+        const raw = own ? { ...(isRecord(base) ? base : {}), ...own } : base;
+        return isRecord(raw) ? mcpEntrySecretValues(raw, env) : [];
+      },
     };
   }
 
@@ -1027,7 +1095,8 @@ export function createMcpNative({
     }
     // Pi returns a nonzero exit status if a server is disconnected. The
     // structured report still carries usable per-server connection states.
-    const servers = parsed.servers.map(projectRuntimeServer).filter(Boolean);
+    const context = runtimeSecretContext();
+    const servers = parsed.servers.map((s) => projectRuntimeServer(s, context)).filter(Boolean);
     const errors = Array.isArray(parsed.errors)
       ? parsed.errors.filter((x) => typeof x === 'string').slice(0, 20).map(() => 'Pi 报告一条 MCP 配置错误。')
       : [];

@@ -35,6 +35,14 @@ function countOf(value) {
   return Array.isArray(value) ? value.length : 0;
 }
 
+const STDIO_HINTS = new Set(['closed', 'stderr', 'module-missing', 'permission', 'file-missing', 'address-in-use']);
+
+/* mcp-native 已脱敏的错误显示面。这里只认形状并再限一次长度，不接受别的字段。 */
+function errorDetailOf(value) {
+  if (!value || typeof value !== 'object' || typeof value.text !== 'string' || !value.text) return null;
+  return { text: value.text.slice(0, 8000), truncated: value.truncated === true };
+}
+
 function sanitizeRuntimeServer(s) {
   if (!s || typeof s !== 'object') return null;
   /* mcpNative 的运行时投影字段是 transportType；`transport` 是旧夹具
@@ -47,6 +55,9 @@ function sanitizeRuntimeServer(s) {
     scope: typeof s.scope === 'string' ? s.scope : '',
     enabled: s.enabled !== false,
     transport,
+    ...(transport === 'stdio' && s.state === 'failed' && STDIO_HINTS.has(s.stdioHint)
+      ? { stdioHint: s.stdioHint } : {}),
+    ...(s.state !== 'connected' && errorDetailOf(s.errorDetail) ? { errorDetail: errorDetailOf(s.errorDetail) } : {}),
     state: typeof s.state === 'string' ? s.state : 'unknown',
     error: typeof s.error === 'string' ? s.error.slice(0, 300) : '',
     // tools 是截断后的展示列表。优先用完整计数；未报告工具不等于零。
@@ -57,7 +68,7 @@ function sanitizeRuntimeServer(s) {
   };
 }
 
-export function createMcpManager({ runtime, mcpNative, configStore, market, importer, projectTrust } = {}) {
+export function createMcpManager({ runtime, mcpNative, configStore, market, importer, projectTrust, diagnose = null } = {}) {
   async function configDetail(url) {
     if (!configStore) return { code: 503, body: { ok: false, code: 'not-wired', error: 'MCP 配置模块未装配' } };
     const scope = url.searchParams.get('scope') || 'user';
@@ -275,11 +286,16 @@ export function createMcpManager({ runtime, mcpNative, configStore, market, impo
       mcpNative?.reset?.();
     } else if (action === 'test') {
       result = await testConnection(body);
+    } else if (action === 'diagnose') {
+      /* 诊断启动只运行页面确认过的那一版配置：revision 由页面带来，服务端在
+       * 启动前重新读文件核对；项目条目另有信任闸门（见 mcp-diagnose.js）。 */
+      if (!diagnose) return json(res, 503, { ok: false, code: 'not-wired', error: 'MCP 诊断模块未装配' });
+      result = await diagnose.run({ scope: body.scope, name: body.name, expectedRevisions: body.expectedRevisions });
     } else {
       return json(res, 400, {
         ok: false,
         code: 'unsupported-action',
-        error: '只支持 save / delete / set-enabled / set-project-trust / test；OAuth 登录仍走 pi mcp login',
+        error: '只支持 save / delete / set-enabled / set-project-trust / test / diagnose；OAuth 登录仍走 pi mcp login',
       });
     }
     let revisions;

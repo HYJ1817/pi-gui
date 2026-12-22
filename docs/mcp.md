@@ -24,7 +24,53 @@ unknown，不猜。
 
 `pi mcp list` 的裸人类输出与 `/mcp` TUI 文本**绝不解析** —— 文案不是 API。
 
-显式测试失败可附 `listExitCode`（安全整数），只代表本次 `pi mcp list` 进程，不代表任一服务进程。界面不给出原始 stderr、命令参数或环境变量。命令来源切换为自定义时聚焦可执行文件输入框；切回预设保留尚未提交的自定义值，保存仅写当前选项。
+刷新报告的 `exitCode` 和显式测试的 `listExitCode`（安全整数）只代表本次 `pi mcp list` 进程。
+用 Pi 1.10.0 / 1.11.0 和临时 stdio 服务实测，服务退出 3 时列表命令退出 1，服务行只有
+`failed` 和 `error:"MCP connection closed\n<stderr 尾部>"`，没有服务退出码
+（pi-mcp 的 `StdioTransport` 在 `close` 事件里不保留退出码）。刷新和测试不从文本猜数字；
+行内提示指向详情里的「诊断启动」，由它取得真实退出码（见下文「诊断启动」）。
+详情窗口里同一条状态改说“见下方”“点下方诊断启动”，因为输出和按钮就在状态下面。
+
+仅在失败的 stdio 行识别已核对的 `MCP connection closed` 格式。后端把紧随换行的
+最多 2000 个字符归为模块缺失、权限不足、文件缺失、地址占用或有未分类输出，作为行内线索。
+没有尾部时提示连接关闭且没有 stderr，格式不符时保留通用指引。
+列表进程的 stderr 不归给单台服务。
+
+失败行另带 `errorDetail: {text, truncated}`：Pi 报告的 `error` 原文经 `server/mcp-output.js`
+脱敏后的显示面，只在详情里用 `textContent` 渲染。脱敏依次去掉 ANSI 与控制字符；遮住该条目
+env / headers 解析出的值和敏感键的字面值、敏感请求头、敏感键赋值、Bearer / Basic、常见 token
+形态与 JWT、URL 中的用户信息和查询串；把主目录折成 `~`；只留最后 60 行、4000 字符。
+Pi 已把 stderr 截到 2000 字符时首行可能是半截，整行丢掉。这只降低泄露面，不保证穷尽，
+所以 `errorDetail` 不写日志、不进诊断包，已连接的行不带它。
+
+### 诊断启动
+
+详情里的「诊断启动」只对 stdio 条目出现，项目条目还要求项目已信任（与 Pi 是否运行项目命令同一判据）。
+确认框列出将运行的命令、参数和工作目录；参数含疑似凭据时只显示数量。确认后后端
+（`server/mcp-diagnose.js`）：
+
+1. 只接收 `scope` / `name` / `expectedRevisions`（两份 mcp.json 的 revision）。命令、参数、
+   env、cwd 一律从磁盘上的 mcp.json 重新读取，revision 与页面不一致就拒绝（`stale-config`），
+   用户确认的命令就是将运行的命令；
+2. 按 `parseMcpServers` 确认 Pi 会接受该条目，项目覆盖条目合并全局 base；
+3. 按 Pi `createDefaultTransport` 得出启动参数：`~` 按 `os.homedir()` 展开，cwd 相对工作区解析，
+   env 按 Pi 模板规则解析（`$VAR` / `${VAR}` / `$$` / `$!`，缺失或空串算缺失）。子进程环境先用
+   `scrubInternalEnv` 去掉 Pi GUI 私有键，引用私有键视同缺失。env 值以 `!` 开头时 Pi 会执行
+   shell 命令取值，诊断启动**不执行**，直接拒绝（`command-value`）；
+4. 用与 Pi 相同的 `cross-spawn` 启动（stdio 全管道、Windows 隐藏窗口、POSIX 独立进程组），
+   **不发送任何 MCP 消息**。最多观察 10 秒：进程自己退出就记录退出码或信号；否则用
+   `killTree` 结束整棵进程树，结束判据是管道关闭，不看 PID；8 秒内没确认就如实报告「未能确认」；
+5. 只返回闭集字段：`outcome`（`exited` / `running` / `not-started`）、`exitCode`、`signal`、
+   `startError`（`not-found` / `permission` / `cwd-missing` / `env-missing` / `invalid-args` /
+   `spawn-failed`）、`missingEnv`、`stopped`、`elapsedMs`，以及按上面规则脱敏的 stderr / stdout 尾部。
+   未能启动时的输出来自启动器（例如 cmd.exe），不返回。
+
+同一时间只运行一项诊断（`busy`）；子任务协调中、工作区已切换或正在回退时拒绝；Pi GUI 退出时
+结束仍在观察的进程树。Windows 上 GBK 等 ANSI 代码页的输出在 UTF-8 解码出替换字符时按系统代码页解码。
+已知限制：服务自己退出后留下的孙进程不清理；首次 `npx` 下载超过 10 秒时会被当作仍在运行并结束。
+
+命令来源切换为自定义时聚焦可执行文件输入框；切回预设保留尚未提交的自定义值，保存仅写当前选项。
+
 RPC 命令面在 0.99.1 与 0.99.2 上**逐字节相同**（`dist/modes/rpc/rpc-types.d.ts`
 两版 diff 为空），仍然没有任何 MCP 管理/状态接口，所以也没有 RPC 路可走。
 
@@ -98,6 +144,8 @@ session/runtime 里，出现在 `/mcp` 管理器中，**不出现在 shell 输�
 | `toolExposure` | 键也是 raw tool name（单行化 + 限长），值必须是 exposure 枚举 |
 | `resources` / `resourceTemplates` | 只接受非负整数，否则 `null` |
 | `error` / `errors` / `note` | 固定提示，保留错误存在性与有界数量；保留 `exitCode` 和各服务状态 |
+| `stdioHint`（后端派生） | 仅 `closed` / `stderr` / `module-missing` / `permission` / `file-missing` / `address-in-use`，不透传上游同名字段 |
+| `errorDetail`（后端派生） | 仅未连接的行：`error` 原文脱敏后的 `{text, truncated}`（规则见上文），只给详情显示，不写日志 |
 | `source` / `command` / `url` / `headers` / `env` / 其它未知键 | **一律不取** |
 
 界面上不认识的 `state` 显示为「无法识别」，而不是打印上游原文。
@@ -322,7 +370,8 @@ GUI 侧的判定因此不用「原始 JSON key 是否存在」，而用 `parseMc
 - transport 原文（命令路径 / URL）与配置绝对路径**不进摘要**；详情接口只在
   用户打开单条配置时返回脱敏后的 URL / 命令；
 - `mcp-auth.json` 的 token **绝不读**；CLI stdout/stderr 由后端消费，
-  操作失败、连接报告及解析异常使用固定提示。Pi 退出非零时，合法结构化列表仍可用于判断各服务连接状态；
+  操作失败、连接报告及解析异常使用固定提示。Pi 退出非零时，合法结构化列表仍可用于判断各服务连接状态。
+  例外是失败行的 `errorDetail` 和诊断启动的输出：脱敏后只交给详情显示，不写日志；
 - 新增 / 编辑配置时，**非敏感 env / header 字面值可以直接填写**；
   敏感键名或敏感形态的值必须写成 `${VAR}` 引用（`Authorization` 可写
   `Bearer ${TOKEN}`）。URL 中的用户名、密码、凭据查询参数及片段均拒绝，
@@ -530,13 +579,14 @@ CLI 实际只产两个」）。
 
 ```bash
 npm run test:mcp
-# tests/mcp-config.cjs     44 条（配置读写 / 原子写 / 备份 / trust / override / 保留上游键 / args 凭据 / cwd / 父链接 / revision / 保留键 / auth 覆盖 / keepUrl）
-# tests/mcp-manager.cjs    24 条（stale 守卫 / 测试连接三态 / configured 来源 / scope 隔离 / 路由装配 / transportType / 超大请求体）
+# tests/mcp-config.cjs     54 条（配置读写 / 原子写 / 备份 / trust / override / 保留上游键 / args 凭据 / cwd / 父链接 / revision / 保留键 / auth 覆盖 / keepUrl）
+# tests/mcp-manager.cjs    29 条（stale 守卫 / 测试连接三态 / configured 来源 / scope 隔离 / 路由装配 / transportType / 超大请求体 / errorDetail 形状 / diagnose 路由只转交范围、名字与 revision）
 # tests/mcp-market.cjs     72 条（内置目录 / Registry 完整目录与游标分页 / cursor 特殊字符、4096 上限与空白 cursor 语义 / 去重与 latest / 搜索分类本地筛选 / 内存与磁盘缓存 / 过期后台刷新与退避 / 启动预取 / 边加载边显示（partial 快照与失败重试）/ 加载进度 / 页码与每页大小边界 / 页数 / 条数 / 总时限守卫 / Registry schema 适配 / 第三方源 / 安装 / SSRF / DNS 固定 / 直连与代理线路 / unknown 失败关闭 / 环境变量代理冲突 / fake-IP / NO_PROXY / 重定向 / 非法状态码 / 覆盖安装凭据）
 # tests/mcp-market-network.cjs 19 条（代理线路分类 / 地址分类 / 主进程代理桥 / 后端 IPC 客户端 / 凭据脱敏）
 # tests/mcp-import.cjs     14 条（只读扫描 / 脱敏 / 冲突结构差异 / 导入）
-# tests/mcp-management-ui.cjs 49 条（范围隔离 / 连接测试定位、脱敏与过期回执 / 管理页 / 表单 / exposure / 详情 / keepUrl / 市场分页与筛选重置 / 页码窗口边界（1/2/7/8/9/20 页）/ 完整目录加载进度 / 后台刷新状态行 / 刷新完成自动更新 / 刷新失败保留旧列表 / 本地请求失败不误报 Registry / 缩页后焦点回退 / 翻页与切源竞态 / 销毁清理轮询 / 搜索竞态 / 市场 scope / 已配置状态 / 连续安装 revision / 命令预览 / Escape 焦点 / 导入 / 项目信任 / 连接未知态 / 摘要读取失败时的页尾能力报告）
-# tests/mcp-native.cjs     207 条（Pi 契约 / 运行时投影 / 状态机 / 缓存）
+# tests/mcp-management-ui.cjs 65 条（范围隔离 / 连接测试定位、脱敏与过期回执 / 管理页 / 表单 / exposure / 详情 / keepUrl / 市场分页与筛选重置 / 页码窗口边界（1/2/7/8/9/20 页）/ 完整目录加载进度 / 后台刷新状态行 / 刷新完成自动更新 / 刷新失败保留旧列表 / 本地请求失败不误报 Registry / 缩页后焦点回退 / 翻页与切源竞态 / 销毁清理轮询 / 搜索竞态 / 市场 scope / 已配置状态 / 连续安装 revision / 命令预览 / Escape 焦点 / 导入 / 项目信任 / 连接未知态 / 摘要读取失败时的页尾能力报告 / 详情错误输出 / 诊断启动的确认、单次运行、结果闭集与迟到结果丢弃）
+# tests/mcp-native.cjs     210 条（Pi 契约 / 运行时投影 / 状态机 / 缓存 / errorDetail 脱敏与截断）
+# tests/mcp-diagnose.cjs   15 条（Pi 配置值模板 / 私有环境键 / !命令 不执行 / 条目解析与覆盖合并 / 启动前拒绝 / 真实启动退出码 / Windows .cmd / 找不到命令 / 进程树结束（含孙进程）/ 单次运行与 dispose / 输出脱敏与截断 / ANSI 代码页）
 ```
 
 覆盖：**上游 validateMcpServerConfig 逐条对拍**（接受集合 ⊆ Pi 接受集合）、

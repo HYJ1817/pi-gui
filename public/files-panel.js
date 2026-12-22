@@ -3,7 +3,8 @@
 import * as Api from './api.js';
 import { openSecondarySurface } from './ui/secondary-surface.js';
 import { mountFilePreview } from './file-preview/index.js';
-import { unavailableFileMessage } from './file-preview/common.js';
+import { unavailableFileMessage, previewChanged } from './file-preview/common.js';
+import { uiText } from './ui-language.js';
 import { createFilesLayout } from './files-layout.js';
 import { createFilesTabs } from './files-tabs.js';
 import { createFilesTree } from './files-tree.js';
@@ -266,13 +267,34 @@ export function mountFilesPanel(host, view, options = {}) {
     }
     preview.append(section);
   }
-  function failure(tab, text, { fileChanged = false } = {}) {
+  function failure(tab, text, code) {
     if (activeTab() !== tab) return;
-    if (fileChanged && controllerTab === tab && controller?.invalidateFile?.(text)) {
+    // Only an object change within the same scope can retain a draft.
+    const fileChanged = ['file_missing', 'not_a_file', 'file_changed'].includes(code);
+    const reopen = node('button', 'btn', uiText('重新打开', 'Reopen'));
+    reopen.type = 'button';
+    if (fileChanged && controllerTab === tab && controller?.invalidateFile?.(text, () => { reopen.disabled = false; })) {
+      reopen.disabled = true;
       stopFileCheck?.(); stopFileCheck = null;
     } else disposePreview({ save: false });
-    preview.replaceChildren(node('p', 'files-preview-note', text));
-    preview.firstChild.setAttribute('role', 'alert');
+    const note = node('p', 'files-preview-note', text);
+    note.setAttribute('role', 'alert');
+    preview.replaceChildren(note);
+    if (!previewChanged(code) || localSource(tab.request)) return;
+    tab.needsValidation = true;
+    const run = scopeEpoch, sequence = previewSequence;
+    const current = () => isVisible() && scopeCurrent(run) && previewSequence === sequence
+      && activeTab() === tab && preview.contains(reopen);
+    reopen.onclick = async () => {
+      if (!current() || reopen.disabled) return;
+      reopen.disabled = true;
+      // Only explicit intent may replace the object token. Preserve scope and grant.
+      try { await openFromReference({ ...tab.request, fileId: '' }, current); }
+      finally { if (current()) reopen.disabled = false; }
+    };
+    const actions = node('div', 'files-empty');
+    actions.append(reopen);
+    preview.append(actions);
   }
   function cancelMetadata() {
     for (const request of metadataRequests) request.abort();
@@ -317,10 +339,7 @@ export function mountFilesPanel(host, view, options = {}) {
       const message = unavailableFileMessage(result?.code);
       if (!message) return;
       tab.needsValidation = true;
-      // Only an object change within the same scope can retain a draft
-      // onscreen. Losing workspace or access authority retires all UI.
-      const fileChanged = ['file_missing', 'not_a_file', 'file_changed'].includes(result?.code);
-      failure(tab, message, { fileChanged });
+      failure(tab, message, result.code);
     }
     const timer = window.setInterval(check, 3000);
     window.addEventListener('focus', check);
@@ -348,6 +367,9 @@ export function mountFilesPanel(host, view, options = {}) {
         generation: tab.request.external || localSource(tab.request) ? undefined : tree.workspace?.generation,
       }, {
         toolbar, state: tab.state || {}, transport,
+        onChanged(code) {
+          if (current()) failure(tab, unavailableFileMessage(code), code);
+        },
         onMetadata(file) {
           if (!current() || !file) return;
           if (typeof file.fileId === 'string' && !tab.request.fileId) tab.request.fileId = file.fileId;
@@ -407,7 +429,7 @@ export function mountFilesPanel(host, view, options = {}) {
       }
       const result = target?.source === 'attachment' ? { ok: true } : await metadata(target, { restore: true });
       if (!isVisible() || !scopeCurrent(run) || previewSequence !== sequence || openSequence !== intent || activeTab() !== tab) return;
-      if (!result?.ok) { failure(tab, unavailableFileMessage(result?.code) || '文件不存在、已变化或暂不可用，请从文件树重新打开。'); return; }
+      if (!result?.ok) { failure(tab, unavailableFileMessage(result?.code) || '文件不存在、已变化或暂不可用，请从文件树重新打开。', result?.code); return; }
       if (result.request && tab.request.source !== 'archive') tab.request = result.request;
       tab.needsValidation = false;
     }
@@ -474,7 +496,7 @@ export function mountFilesPanel(host, view, options = {}) {
     }
     void activate(key, { validate: false });
   }
-  async function openFromReference(source) {
+  async function openFromReference(source, reopenCurrent) {
     if (!isCurrent() || !source || (!source.path && !(source.source === 'attachment' && source.file) && !(source.source === 'archive' && source.bytes))) return;
     if (!sameScope(identity, effectiveIdentity())) reset();
     const run = scopeEpoch;
@@ -529,9 +551,19 @@ export function mountFilesPanel(host, view, options = {}) {
      * the token check joins at preview time — so a workspace that changed its
      * backing under the same path fails at preview, never reads wrong bytes. */
     request = { ...request, cwd: request.external ? '' : request.cwd || identity.cwd, conversationId: wanted, name: String(request.name || request.path.split(/[\\/]/).pop()).slice(0, 512) };
-    const result = await metadata(request);
-    if (!scopeCurrent(run) || sequence !== openSequence) return;
-    if (!result?.ok || (source.type === 'symlink' && !result.request.link)) {
+    const current = () => scopeCurrent(run) && sequence === openSequence && (!reopenCurrent || reopenCurrent());
+    let result = await metadata(request);
+    if (!current()) return;
+    // The workspace can change between the original warning and the click.
+    // Refresh its token once, without allowing a new root to inherit this tab.
+    if (reopenCurrent && !request.external && ['workspace_changed', 'stale_workspace'].includes(result?.code)) {
+      const previous = tree.workspace;
+      const fresh = await tree.loadRoot({ reopening: true });
+      if (!current() || !previous?.id || fresh?.id !== previous.id || fresh.generation == null || tree.workspace !== fresh) return;
+      result = await metadata(request);
+      if (!current()) return;
+    }
+    if (!result?.ok || (reopenCurrent && !result.request.fileId) || (source.type === 'symlink' && !result.request.link)) {
       toast('文件不存在、已变化或当前无法读取。', 'warn'); return;
     }
     openTab(result.request);
@@ -595,7 +627,7 @@ export function mountFilesPanel(host, view, options = {}) {
       transport, getIdentity: () => identity, isCurrent, state: treeState,
       onChange: persistSoon,
       onOpen: (entry) => void openFromReference({ ...entry, cwd: identity.cwd, conversationId: identity.conversationId }),
-      onRoot({ status, workspace, previous }) {
+      onRoot({ status, workspace, previous, reopening }) {
         if (!isCurrent()) return;
         if (status === 'error' || status === 'no-project') {
           // The project tree does not authorize original File bytes or an
@@ -609,7 +641,7 @@ export function mountFilesPanel(host, view, options = {}) {
           openSequence++; cancelMetadata(); disposePreview(); tabs = []; activeKey = null; renderTabs(); empty('工作区已切换', '');
         } else if (restored) {
           const value = restored; restored = null; restoreTabs(value);
-        } else if (activeTab() && !controller) {
+        } else if (!reopening && activeTab() && !controller) {
           activeTab().needsValidation = true; void activate(activeKey);
         }
       },

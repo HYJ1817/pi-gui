@@ -903,6 +903,14 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
       const startedCompaction = item.compacting && (!priorRecord.compactionId || coversStart)
         && (!isRuntimeCompacting(priorRecord) || item.compactionId !== runtimeCompactionId(priorRecord));
       const startedRun = item.activity === 'running' && priorRecord.item.activity === 'idle';
+      // A crash before the first settlement can leave only the session ID in
+      // the registry. Binding the resumed owner proves the file for the first
+      // time, even when all startup events arrived without a gap.
+      if (sameRuntime && sameIdentity && !priorRecord.owner.sessionId && item.owner.sessionId
+        && priorRecord.item.nativeSessionId === item.owner.sessionId
+        && priorRecord.item.hasHistory === false && item.hasHistory === true) {
+        priorRecord.needsNativeHistory = true;
+      }
       priorRecord.owner = item.owner;
       priorRecord.item = item;
       // Only a snapshot covering the observed start may retire its local flag.

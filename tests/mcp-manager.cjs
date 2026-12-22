@@ -236,6 +236,37 @@ function res() {
     assert.equal(weird.loaded, null);
     assert.equal(weird.code, 'state-starting-up');
   });
+  await checkAsync('B·测试只返回匹配范围的 stdio 固定线索，不透传未知类别或原文', async () => {
+    const row = { name: 'down', scope: 'global', transportType: 'stdio', state: 'failed', stderr: 'PRIVATE_STDERR' };
+    const manager = createMcpManager({ mcpNative: { refresh: async () => ({ ok: true, exitCode: 1,
+      servers: [{ ...row, scope: 'project', stdioHint: 'permission' }, row] }) } });
+    for (const hint of ['module-missing', 'PRIVATE_STDERR']) {
+      row.stdioHint = hint;
+      const r = await manager._internals.testConnection({ name: 'down', scope: 'user' });
+      assert.equal(r.server.stdioHint, hint === 'module-missing' ? hint : undefined);
+      assert.equal(r.listExitCode, 1);
+      assert.doesNotMatch(JSON.stringify(r), /PRIVATE_STDERR/);
+    }
+  });
+  check('B·errorDetail 只认 {text, truncated} 形状、限长，已连接的行不带', () => {
+    const detail = { text: 'MCP connection closed\nboom', truncated: true, raw: 'PRIVATE_RAW' };
+    assert.deepEqual(sanitizeRuntimeServer({ name: 'x', state: 'failed', errorDetail: detail }).errorDetail,
+      { text: 'MCP connection closed\nboom', truncated: true });
+    assert.equal(sanitizeRuntimeServer({ name: 'x', state: 'failed', errorDetail: { text: 'a', truncated: 'yes' } }).errorDetail.truncated, false);
+    assert.equal(sanitizeRuntimeServer({ name: 'x', state: 'failed', errorDetail: { text: 'y'.repeat(9000) } }).errorDetail.text.length, 8000);
+    for (const bad of ['PRIVATE_RAW', { text: '' }, { text: 7 }, null, ['PRIVATE_RAW']]) {
+      assert.equal(Object.hasOwn(sanitizeRuntimeServer({ name: 'x', state: 'failed', errorDetail: bad }), 'errorDetail'), false);
+    }
+    assert.equal(Object.hasOwn(sanitizeRuntimeServer({ name: 'x', state: 'connected', errorDetail: detail }), 'errorDetail'), false);
+    assert.doesNotMatch(JSON.stringify(sanitizeRuntimeServer({ name: 'x', state: 'failed', errorDetail: detail })), /PRIVATE_RAW/);
+  });
+  await checkAsync('B·测试结果带回同范围那一行的 errorDetail', async () => {
+    const row = { name: 'down', scope: 'global', transportType: 'stdio', state: 'failed', errorDetail: { text: 'user row', truncated: false } };
+    const mgr = createMcpManager({ mcpNative: { refresh: async () => ({ ok: true, exitCode: 1,
+      servers: [{ ...row, scope: 'project', errorDetail: { text: 'project row', truncated: false } }, row] }) } });
+    const r = await mgr._internals.testConnection({ name: 'down', scope: 'user' });
+    assert.deepEqual(r.server.errorDetail, { text: 'user row', truncated: false });
+  });
   await checkAsync('B·列表命令失败只带可信整数退出码，不暴露 stderr 或伪造单服务失败', async () => {
     for (const exitCode of [2, 'PRIVATE', 3.5]) {
       const mgr = createMcpManager({ runtime: { getCurrentCwd: () => CWD }, configStore, market, importer,
@@ -318,6 +349,30 @@ function res() {
     assert.equal(r.body.connected, true);
     assert.equal(r.body.loaded, null);
     assert.equal(calls.save.length, before);
+  });
+  await checkAsync('C·POST diagnose：未装配 503；需要工作区守卫；只转交范围、名字和两份配置版本', async () => {
+    const r1 = res();
+    await manager.handle(req('POST', { action: 'diagnose', __expectedCwd: CWD, scope: 'user', name: 'memory' }), r1, new URL('http://x/api/mcp/config'));
+    assert.equal(r1.code, 503);
+    assert.equal(r1.body.code, 'not-wired');
+    const runs = [];
+    const diagnose = { run: async (input) => { runs.push(input); return { ok: true, outcome: 'exited', exitCode: 3 }; } };
+    const wired = createMcpManager({ runtime: { getCurrentCwd: () => CWD }, mcpNative: native, configStore, market, importer, diagnose });
+    const r2 = res();
+    await wired.handle(req('POST', { action: 'diagnose', scope: 'user', name: 'memory', expectedRevisions: { user: 'rev-u' } }), r2, new URL('http://x/api/mcp/config'));
+    assert.equal(r2.code, 409, '没有 __expectedCwd 不启动');
+    assert.equal(runs.length, 0);
+    const r3 = res();
+    await wired.handle(req('POST', {
+      action: 'diagnose', __expectedCwd: CWD, scope: 'project', name: 'proj',
+      expectedRevisions: { user: 'rev-u', project: 'rev-p' },
+      command: 'calc.exe', args: ['/c', 'whoami'], env: { X: '1' }, cwd: 'C:\\',
+    }), r3, new URL('http://x/api/mcp/config'));
+    assert.equal(r3.code, 200);
+    assert.deepEqual(runs, [{ scope: 'project', name: 'proj', expectedRevisions: { user: 'rev-u', project: 'rev-p' } }],
+      '命令、参数、环境、cwd 只能来自 mcp.json，请求体里的同名字段被忽略');
+    assert.equal(r3.body.exitCode, 3);
+    assert.deepEqual(r3.body.revisions, { user: 'rev-u', project: 'rev-p' });
   });
   await checkAsync('C·未知配置动作 400', async () => {
     const r = res();
