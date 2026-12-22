@@ -275,6 +275,10 @@ const REPORTED_TEXT_PARTS = new Set(['text', 'thinking']);
 const MESSAGE_ROLES = new Set(['assistant', 'user', 'toolResult', 'system', 'custom', 'bashExecution', 'compactionSummary', 'branchSummary']);
 const ID = /^[A-Za-z0-9_.:/#-]{1,160}$/;
 const validWireId = value => typeof value === 'string' && ID.test(value);
+// Pi provider call identities (e.g. openai-responses call_id|item_id) are
+// opaque structural keys. Keep host request/session IDs on the stricter rule.
+const TOOL_CALL_ID = /^[A-Za-z0-9_.:/#|-]{1,160}$/;
+const validToolCallId = value => typeof value === 'string' && TOOL_CALL_ID.test(value);
 function projectedGenerationResult(result) {
   if (!validWireId(result?.requestId) || !['success', 'failed', 'unknown'].includes(result.outcome)) return null;
   return { requestId: result.requestId, outcome: result.outcome,
@@ -300,7 +304,7 @@ function compactionFailure(event) {
 function projectedMessage(msg) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg) || !MESSAGE_ROLES.has(msg.role)) return null;
   if (msg.role === 'toolResult') {
-    return { role: msg.role, toolCallId: validWireId(msg.toolCallId) ? msg.toolCallId : undefined,
+    return { role: msg.role, toolCallId: validToolCallId(msg.toolCallId) ? msg.toolCallId : undefined,
       toolName: safeToolName(msg.toolName), isError: msg.isError === true, content: [],
       ...(['html_render', HTML_WIDGET_TOOL, HTML_PREVIEW_TOOL].includes(msg.toolName) ? projectHtmlToolResult(msg, msg.toolName) : {}) };
   }
@@ -309,7 +313,7 @@ function projectedMessage(msg) {
   if (typeof msg.content === 'string') out.content = msg.content;
   if (Array.isArray(msg.content)) out.content = msg.content.map(part => {
     const type = part?.type;
-    if (type === 'toolCall' && validWireId(part.id)) return { type, id: part.id, name: safeToolName(part.name) };
+    if (type === 'toolCall' && validToolCallId(part.id)) return { type, id: part.id, name: safeToolName(part.name) };
     if (REPORTED_TEXT_PARTS.has(type) && typeof part[type] === 'string') return { type, [type]: part[type] };
     if (type === 'image' && typeof part.data === 'string' && /^image\/[a-z0-9.+-]{1,40}$/i.test(part.mimeType)) {
       return { type, data: part.data, mimeType: part.mimeType };
@@ -392,7 +396,7 @@ export function projectRuntimeEvent(event, activity = null) {
       ? event.approvalDeadline : null, bridgeRun: event.bridgeRun };
   }
   if (event?.type?.startsWith('tool_execution_')) {
-    const out = { type: event.type, toolCallId: validWireId(event.toolCallId) ? event.toolCallId : undefined,
+    const out = { type: event.type, toolCallId: validToolCallId(event.toolCallId) ? event.toolCallId : undefined,
       toolName: typeof event.toolName === 'string' ? safeToolName(event.toolName) : undefined,
       isError: event.isError === true, bridgeRun: event.bridgeRun };
     if (event.type === 'tool_execution_end' && Number.isFinite(event.durationMs) && event.durationMs >= 0) {
@@ -415,7 +419,7 @@ export function projectRuntimeEvent(event, activity = null) {
   if (['agent_start', 'agent_end', 'agent_settled', 'turn_start', 'turn_end', 'message_start', 'message_update', 'message_end'].includes(event?.type)) {
     const out = { type: event.type, bridgeRun: event.bridgeRun };
     if (validWireId(event.generationRequestId)) out.generationRequestId = event.generationRequestId;
-    if (validWireId(event.parentToolCallId)) out.parentToolCallId = event.parentToolCallId;
+    if (validToolCallId(event.parentToolCallId)) out.parentToolCallId = event.parentToolCallId;
     if (event.type === 'agent_settled') {
       if (typeof event.aborted === 'boolean') out.aborted = event.aborted;
       const result = projectedGenerationResult(event.generationResult);
@@ -431,7 +435,7 @@ export function projectRuntimeEvent(event, activity = null) {
         const update = { type: next.type };
         if (Number.isSafeInteger(next.contentIndex) && next.contentIndex >= 0) update.contentIndex = next.contentIndex;
         if (next.type.startsWith('toolcall_')) {
-          if (validWireId(next.id)) update.id = next.id;
+          if (validToolCallId(next.id)) update.id = next.id;
           if (typeof next.toolName === 'string') update.toolName = safeToolName(next.toolName);
         } else {
           if (typeof next.delta === 'string') update.delta = next.delta;

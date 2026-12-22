@@ -63,6 +63,54 @@ test('get_messages recovery keeps a typed widget through the Runtime wire projec
   assert.equal(cards.length, 1); assert.equal(cards[0].artifact.widgetId, reference().widgetId);
 });
 
+test('provider compound call IDs preserve live cards, updates and native history', async () => {
+  const [{ timelineFromMessages }, { createRuntimeStore }, { htmlArtifactToolDetails }] = await modules;
+  const { projectRuntimeEvent } = await import('../server/session-runtime.js');
+  // Pi openai-responses emits call_id|item_id, not a host request/path ID.
+  const callId = 'call_fixture_42|fc_fixture_42';
+  const owner = { backendInstance: 'backend', conversationId: 'A', runtimeId: 'A', runtimeGeneration: 'one', sessionId: 'native-A' };
+  for (const toolName of ['html_widget', 'html_render']) {
+    const ref = { ...reference(), toolCallId: callId };
+    if (toolName === 'html_render') { delete ref.widgetId; delete ref.widgetVersion; delete ref.stateSchema; }
+    const result = { details: htmlArtifactToolDetails(ref), content: [] };
+    const native = [
+      { role: 'assistant', content: [{ type: 'toolCall', id: callId, name: toolName, arguments: { private: true } }] },
+      { role: 'toolResult', toolName, toolCallId: callId, ...result },
+    ];
+    const live = createRuntimeStore();
+    live.seed({ backendInstance: 'backend', items: [{ conversationId: 'A', owner }] });
+    let seq = 0;
+    for (const input of [
+      { type: 'message_start', message: native[0] },
+      { type: 'message_update', assistantMessageEvent: { type: 'toolcall_start', contentIndex: 0, id: callId, toolName } },
+      { type: 'message_update', message: native[0], assistantMessageEvent: { type: 'toolcall_delta', contentIndex: 0,
+        delta: 'PRIVATE_ARGUMENT_FRAGMENT', partial: native[0] } },
+      { type: 'tool_execution_start', toolCallId: callId, toolName },
+      { type: 'tool_execution_end', toolCallId: callId, toolName, result },
+    ]) {
+      const projected = projectRuntimeEvent(input);
+      if (input.toolCallId) assert.equal(projected.toolCallId, callId);
+      if (input.message) assert.equal(projected.message.content[0].id, callId);
+      if (input.assistantMessageEvent?.id) assert.equal(projected.assistantMessageEvent.id, callId);
+      assert.doesNotMatch(JSON.stringify(projected), /PRIVATE_ARGUMENT_FRAGMENT|"private"/);
+      assert.equal(live.apply({ type: 'runtime_event', owner, eventSequence: ++seq, event: projected }), true);
+    }
+    const cards = live.get('A').timeline.filter(block => block.kind === 'html_artifact');
+    assert.equal(cards.length, 1); assert.equal(cards[0].artifact.toolCallId, callId);
+    const history = projectRuntimeEvent({ type: 'response', command: 'get_messages', success: true, data: { messages: native } });
+    assert.equal(history.data.messages[1].toolCallId, callId);
+    const recovered = timelineFromMessages(history.data.messages).blocks.filter(block => block.kind === 'html_artifact');
+    assert.equal(recovered.length, 1); assert.equal(recovered[0].artifact.id, cards[0].artifact.id);
+    live.dispose?.();
+  }
+  assert.equal(projectRuntimeEvent({ type: 'agent_start', parentToolCallId: callId }).parentToolCallId, callId);
+  for (const invalid of ['call\nitem', 'x'.repeat(161)]) {
+    assert.equal(projectRuntimeEvent({ type: 'tool_execution_start', toolCallId: invalid }).toolCallId, undefined);
+  }
+  // Expanding a provider's structural call syntax must not expand host request IDs.
+  assert.equal(projectRuntimeEvent({ type: 'extension_ui_request', id: callId, method: 'input' }).id, undefined);
+});
+
 test('recent widget updates survive the block and character history windows', async () => {
   const [{ timelineFromMessages }, , { htmlArtifactToolDetails }] = await modules;
   for (const filler of [
