@@ -13,6 +13,7 @@ const f = {
       provisional: record?.item.provisional === true,
       streaming: record?.item.activity === 'running' || record?.settled === false,
       connected: document.querySelector('#connText')?.textContent.includes('已连接') === true,
+      uncertainSubmission: !!root?.querySelector('.html-widget-submissions:not([hidden]) > p:not([hidden])'),
       widgets: [...document.querySelectorAll('.html-artifact:has(.html-widget-bar)')]
         .filter(n => !n.classList.contains('html-widget-panel'))
         .map(n => ({
@@ -873,6 +874,7 @@ async function start() {
       await frameClick('#send');
       await until(async () => (await frameState())?.receipt === 'queued', 'real-busy-receipt', 10000);
       check('busy-pointer-submit-queued', true);
+      check('queued-receipt-without-uncertain-notice', (await read(f.state)).uncertainSubmission === false);
       await shot('busy-queued');
       await settle('busy-followup-same-widget', (_s, w) => w?.status === 'BUSY_POINTER_OK' && w.version >= 4);
       const busy = support.nativeSnapshot(world, (await read(f.state)).owner.sessionId);

@@ -19,7 +19,7 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
   let writes = Promise.resolve(), pending = 0, lastTelemetry = -Infinity;
   const requests = new Set(), commandIds = new Set(), commands = new Map();
   const failedSubmissions = new Map();
-  let durablePending = [];
+  let durablePending = [], submitting = false, receiptRevision = 0;
   const alive = () => !disposed && isCurrent();
   const readOnly = () => artifact.id !== latest.id;
   function retryCandidate() {
@@ -110,12 +110,14 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
   }
   async function sync() {
     if (!alive() || !visible || !state || syncing) return;
-    syncing = true; const captured = generation;
+    syncing = true; const captured = generation, receiptsAtStart = receiptRevision;
     try {
       const result = await call('sync', {}, captured);
       if (captured !== generation || !alive()) return;
       if (result?.ok === true && validWidgetState(result.state)) {
-        pendingSubmissions(result.pendingSubmissions);
+        // While Pi admits a submit, the durable marker has no final status.
+        // An overlapping sync can return it as unknown, even after the ACK.
+        if (!submitting && receiptsAtStart === receiptRevision) pendingSubmissions(result.pendingSubmissions);
         adopt(result.state);
         if (widgetInfo(result.widget)) collectCommands(result.commands);
       }
@@ -133,7 +135,10 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
     if (durablePending.some(item => item.requestId === fields.requestId && item.status === 'unknown')) {
       return failure('widget_submission_unknown');
     }
-    const result = await call('submit', fields, captured);
+    submitting = true;
+    let result;
+    try { result = await call('submit', fields, captured); }
+    finally { submitting = false; receiptRevision++; }
     if (captured !== generation || !alive()) return failure('widget_disposed');
     const receipt = result?.receipt;
     if (result?.code === 'widget_submission_unknown') {

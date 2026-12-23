@@ -548,6 +548,37 @@ test('unknown submit response disables endless retries and keeps its captured pa
   assert.equal(s.requests.filter(row => row.body.action === 'submit').length, 1);
 });
 
+test('a sync overlapping submit cannot show a provisional unknown before or after a queued receipt', async t => {
+  const s = surface(t), notices = [], replies = [];
+  const wire = value => s.w.JSON.parse(JSON.stringify(value));
+  const row = { requestId: 'busy-submission-01', summary: '选择计划', data: { choice: 3 }, artifactId: reference().id };
+  let finishSubmit, finishSync, holdSync = false, status = null, revision = 0;
+  const controller = s.w.createHtmlWidgetController({ reference: reference(), scope: { conversationId: 'busy' },
+    document: s.d, isCurrent: () => true, post: value => replies.push(value),
+    onPendingSubmissions: values => notices.push(values.map(item => item.status).join()),
+    request: async body => {
+      if (body.action === 'submit') return new Promise(resolve => { finishSubmit = resolve; });
+      const result = wire({ ok: true, state: { state: {}, revision }, commands: [],
+        widget: { id: reference().widgetId, latest: reference(), versions: [reference()] },
+        pendingSubmissions: status ? [{ ...row, status }] : [] });
+      if (holdSync) await new Promise(resolve => { finishSync = resolve; });
+      return result;
+    },
+  });
+  t.after(() => controller.dispose()); await controller.hydrate(reference());
+  controller.setReady(true); controller.setVisible(true); await s.settled();
+  controller.handle(wire({ schemaVersion: 1, type: 'widget', id: row.artifactId, nonce: 'abc', action: 'submit',
+    requestId: row.requestId, summary: row.summary, data: row.data }));
+  await s.settled(); status = 'unknown'; revision++; await controller.sync();
+  assert.equal(replies.at(-1).state.revision, 1, 'state sync remains live during submission');
+  holdSync = true; const late = controller.sync();
+  finishSubmit({ ok: true, receipt: { status: 'queued', requestId: row.requestId } }); await s.settled();
+  assert.equal(replies.at(-1).receipt.status, 'queued');
+  finishSync(); await late; assert.equal(notices.includes('unknown'), false);
+  holdSync = false; status = 'queued'; await controller.sync(); assert.equal(notices.at(-1), 'queued');
+  status = 'unknown'; await controller.sync(); assert.equal(notices.at(-1), 'unknown', 'fresh recovery still authoritative');
+});
+
 test('sync removes receipt details after native echo clears the backend pending list', async t => {
   const s = surface(t), notifications = []; let pending = true;
   const controller = s.w.createHtmlWidgetController({ reference: reference(), scope: { conversationId: 'receipt-fixture' },
