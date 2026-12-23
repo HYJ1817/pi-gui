@@ -15,6 +15,27 @@ function phaseCounts(phase) {
   return { passed, failed };
 }
 
+// The parent can fail while witnessing or checking the process family, even
+// after the observer has persisted its checks. Count those once, never as a
+// completed phase or as evidence that the process family has gone away.
+function recordInterruptedPhase(report, active) {
+  if (!active?.pending) return;
+  let checkpoint;
+  try {
+    checkpoint = active.readCheckpoint();
+  } catch {
+    checkpoint = { failure: { code: 'observer_unreadable' } };
+  }
+  const result = {
+    ...checkpoint,
+    phase: active.pending,
+    completed: false,
+    processCleanup: { confirmed: false, observed: active.observed.length, residual: null },
+  };
+  report.phases.push(Object.assign(result, phaseCounts(result)));
+  active.pending = null;
+}
+
 async function run(piBin, options = {}) {
   const s = require('./fixtures/html-widget-full-client-support.cjs');
   const layout = options.layoutWorld !== undefined;
@@ -164,7 +185,17 @@ async function run(piBin, options = {}) {
         }
       );
       let exit;
-      active = { child, original: null, familyGone: false };
+      const file = path.join(world, 'evidence/full-client-' + phase + '.json');
+      active = {
+        child,
+        original: null,
+        familyGone: false,
+        pending: phase,
+        observed: [],
+        readCheckpoint: () => fs.existsSync(file)
+          ? JSON.parse(fs.readFileSync(file, 'utf8'))
+          : { phase, completed: false, failed: 1, failure: { code: 'observer_missing' } },
+      };
       child.once('exit', (code, signal) => {
         exit = { code, signal };
       });
@@ -182,14 +213,13 @@ async function run(piBin, options = {}) {
         counters.stderrBytes += data.length;
       });
       active.original = h.processTable(world).find(p => p.pid === child.pid && p.marker);
-      let witnessed = false,
-        observed = [];
+      let witnessed = false;
       const end = Date.now() + 18 * 60 * 1000;
       while (!exit && Date.now() < end) {
         if (!witnessed && fs.existsSync(path.join(world, 'full-client-ready-' + phase))) {
-          observed = active.original ? h.processFamily(h.processTable(world), active.original) : [];
+          active.observed = active.original ? h.processFamily(h.processTable(world), active.original) : [];
           witnessed = true;
-          fs.writeFileSync(path.join(world, 'full-client-witness-' + phase), String(observed.length), { flag: 'wx' });
+          fs.writeFileSync(path.join(world, 'full-client-witness-' + phase), String(active.observed.length), { flag: 'wx' });
         }
         await h.sleep(150);
       }
@@ -197,10 +227,8 @@ async function run(piBin, options = {}) {
         report.forcedCleanup = h.terminateOwned(child, active.original, world);
         await helper.waitForExit(child, 5000);
       }
-      const file = path.join(world, 'evidence/full-client-' + phase + '.json');
-      const value = fs.existsSync(file)
-        ? JSON.parse(fs.readFileSync(file, 'utf8'))
-        : { completed: false, failed: 1, failure: { code: 'observer_missing' } };
+      const { observed } = active;
+      const value = active.readCheckpoint();
       let residual = observed;
       for (let i = 0; i < 6; i++) {
         const current = h.processTable(world);
@@ -230,6 +258,7 @@ async function run(piBin, options = {}) {
       Object.assign(result, phaseCounts(result));
       if (result.failed) result.completed = false;
       report.phases.push(result);
+      active.pending = null;
       save();
       if (!result.completed) throw Error('full_client_phase_failed');
       if (phase === 'local-exercise')
@@ -254,6 +283,7 @@ async function run(piBin, options = {}) {
       } catch {}
       report.completed = false;
     }
+    recordInterruptedPhase(report, active);
     if (selected?.close) {
       report.modelRequests = selected.requests;
       await selected.close();
@@ -343,6 +373,18 @@ if (require.main === module) {
     const checkpoint = { checks: [{ pass: true }, { pass: true }], completed: false, passed: 0 };
     assert.deepEqual(phaseCounts(checkpoint), { passed: 2, failed: 1 });
     assert.deepEqual(phaseCounts({ ...checkpoint, completed: true }), { passed: 2, failed: 0 });
+    for (const prior of [[], [{ passed: 2, failed: 0 }]]) {
+      const report = { phases: [...prior] };
+      const active = { pending: 'next', observed: [], readCheckpoint: () => ({ ...checkpoint, completed: true }) };
+      recordInterruptedPhase(report, active);
+      recordInterruptedPhase(report, active);
+      assert.equal(report.phases.length, prior.length + 1);
+      const interrupted = report.phases.at(-1);
+      assert.equal(interrupted.passed, 2);
+      assert.equal(interrupted.failed, 1);
+      assert.equal(interrupted.completed, false);
+      assert.equal(interrupted.processCleanup.confirmed, false);
+    }
     const child = { exitCode: null, signalCode: null };
     assert.equal(canReleaseFixture({ child, familyGone: false }), false);
     child.exitCode = 0;
