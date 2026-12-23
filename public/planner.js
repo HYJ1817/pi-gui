@@ -74,6 +74,11 @@ const PLAN_STATE = {
 
 const dotClass = (meta) => 'ext-dot ' + (meta && meta.dot ? meta.dot : 'dim');
 
+function planBadge(plan) {
+  if (plan.persistenceIssue?.pending) return { dot: 'warn', label: '保存未确认' };
+  return PLAN_STATE[plan.status] || { label: plan.status };
+}
+
 /**
  * Plan 顶部的「下一步」—— 从**后端已有的视图字段**推出现在最该做的一件事（P13）。
  *
@@ -99,6 +104,7 @@ function reviewWarning(text) {
 
 export function derivePlanAttention(plan) {
   if (!plan || !Array.isArray(plan.tasks)) return null;
+  if (plan.persistenceIssue) return { kind: 'persistence', text: plan.persistenceIssue.message, action: null };
   const tasks = plan.tasks;
   const n = (status) => tasks.filter((t) => t.status === status).length;
 
@@ -783,12 +789,13 @@ export function openPlanner(focus = null) {
          * 文字进去会被挤成一个 7px 宽的文字列，渲染成竖排单字（overflow 可见，
          * 所以还叠在标题上）。拆成「圆点 + 文字」两个 span 才读得出来。
          * 这也是 §五十二 的要求：状态不能只靠颜色，必须有文字。 */
-        top.append(el('span', dotClass(PLAN_STATE[p.status]), ''));
-        top.append(el('span', 'ext-item-state', (PLAN_STATE[p.status] || {}).label || p.status));
+        const badge = planBadge(p);
+        top.append(el('span', dotClass(badge), ''));
+        top.append(el('span', 'ext-item-state', badge.label));
         top.append(el('span', 'ext-name', p.title));
         item.append(top);
         const c = p.counts || {};
-        item.append(el('div', 'ext-item-desc', `${c.total || 0} 个任务 · 成功 ${c.success || 0} · 失败 ${c.failed || 0}${c.cancelled ? ' · 取消 ' + c.cancelled : ''}`));
+        item.append(el('div', 'ext-item-desc', p.persistenceIssue?.pending ? '请核对执行记录' : `${c.total || 0} 个任务 · 成功 ${c.success || 0} · 失败 ${c.failed || 0}${c.cancelled ? ' · 取消 ' + c.cancelled : ''}`));
         if ((p.recoveryNotes || []).length) {
           item.append(el('div', 'ext-item-note', p.recoveryNotes.join('；')));
         }
@@ -815,20 +822,23 @@ export function openPlanner(focus = null) {
       }
       const plan = current;
       const running = current.status === 'running';
+      const pendingSave = Boolean(plan.persistenceIssue?.pending);
+      const locked = running || pendingSave;
       const c = countsOf(current);
 
       /* 头部：标题 + 状态 + 操作 */
       const head = el('div', 'planner-head');
       const title = el('input', 'planner-title');
       title.value = current.title;
-      title.disabled = running;
+      title.disabled = locked;
       title.oninput = () => {
         current.title = title.value;
         markDirty(null, 'title');
       };
       head.append(title);
-      head.append(el('span', dotClass(PLAN_STATE[current.status]), ''));
-      head.append(el('span', 'planner-head-state', (PLAN_STATE[current.status] || {}).label || current.status));
+      const badge = planBadge(plan);
+      head.append(el('span', dotClass(badge), ''));
+      head.append(el('span', 'planner-head-state', badge.label));
       detailWrap.append(head);
 
       if (current.goal) detailWrap.append(el('div', 'planner-goal-view', current.goal));
@@ -847,9 +857,9 @@ export function openPlanner(focus = null) {
       };
 
       const acts = el('div', 'ext-acts');
-      if (running) {
+      if (running && (!pendingSave || plan.executionActive)) {
         acts.append(btn('停止计划', 'danger planner-stop', () => doStop(plan)));
-      } else {
+      } else if (!locked) {
         const start = lockBtn(btn('开始执行', 'primary', () => submitPlan(plan, true)));
         if (!vActive && !edits.size && plan.workflowReason === 'waiting-review' && !plan.tasks.some(t => t.status === 'ready')) {
           start.disabled = true;
@@ -858,7 +868,7 @@ export function openPlanner(focus = null) {
         }
         acts.append(start);
       }
-      if (!running) {
+      if (!locked) {
         acts.append(lockBtn(btn('保存修改', edits.size ? 'primary' : '', () => submitPlan(plan, false))));
         acts.append(lockBtn(btn('删除计划', 'danger', () => doDelete(plan))));
       }
@@ -867,8 +877,8 @@ export function openPlanner(focus = null) {
 
       /* 进度（规格 §23：状态清晰即可，不画节点连线图） */
       const prog = el('div', 'planner-progress');
-      prog.append(el('span', null, `进度 ${c.success + c.failed + c.cancelled + c.skipped}/${c.total}`));
-      if (current.status === 'paused') {
+      prog.append(el('span', null, pendingSave ? '以下仅统计已保存的记录' : `进度 ${c.success + c.failed + c.cancelled + c.skipped}/${c.total}`));
+      if (current.status === 'paused' && !plan.persistenceIssue) {
         // 暂停不等于失败：门控、依赖阻塞和旧版本缺少原因都不能猜成失败。
         const why = current.workflowReason;
         const message = why === 'waiting-review' ? '已暂停：等待人工验收'
@@ -895,7 +905,8 @@ export function openPlanner(focus = null) {
       const attention = derivePlanAttention(current);
       if (attention && attention.text) {
         const next = el('div', 'planner-next');
-        next.append(el('span', 'planner-next-lbl', '下一步'));
+        if (plan.persistenceIssue) next.setAttribute('role', pendingSave ? 'alert' : 'status');
+        next.append(el('span', 'planner-next-lbl', plan.persistenceIssue ? '保存状态' : '下一步'));
         next.append(el('span', 'planner-next-text ' + attention.kind, attention.text));
         if (attention.sub) next.append(el('span', 'planner-next-sub', attention.sub));
         if (attention.action === 'start') {
@@ -925,13 +936,13 @@ export function openPlanner(focus = null) {
       const sum = reviewSummary(current);
       const sumBox = el('div', 'planner-revsum');
       const row1 = el('div', 'planner-revsum-row');
-      row1.append(el('span', 'planner-revsum-k', '执行结果'));
+      row1.append(el('span', 'planner-revsum-k', pendingSave ? '已保存结果' : '执行结果'));
       const parts = [`成功 ${sum.exec.success}`, `失败 ${sum.exec.failed}`];
       if (sum.exec.cancelled) parts.push(`取消 ${sum.exec.cancelled}`);
       /* 「中断」单列 —— **不并进「失败」**。应用被关掉不是跑失败，
        * 重启后还能重试；并进去会让计划顶部说一件明细里没发生的事（§四）。 */
       if (sum.exec.interrupted) parts.push(`中断 ${sum.exec.interrupted}`);
-      if (sum.exec.none) parts.push(`尚无结果 ${sum.exec.none}`);
+      if (sum.exec.none) parts.push((pendingSave ? '无已存记录 ' : '尚无结果 ') + sum.exec.none);
       row1.append(el('span', 'planner-revsum-v', parts.join(' · ')));
       sumBox.append(row1);
       /* 审阅汇总只在**确实有成功结果**时才出现 —— 否则是一行全零，纯噪声。
@@ -1003,10 +1014,10 @@ export function openPlanner(focus = null) {
 
       /* 任务列表 */
       const tl = el('div', 'planner-tasks');
-      for (const t of current.tasks) tl.append(renderTask(t, running));
+      for (const t of current.tasks) tl.append(renderTask(t, locked));
       detailWrap.append(tl);
 
-      if (!running) {
+      if (!locked) {
         const add = btn('+ 添加任务', 'ghost', () => {
           const n = current.tasks.length + 1;
           let id = 'task-' + n;
@@ -1246,6 +1257,7 @@ export function openPlanner(focus = null) {
         if (saved.reviewedAt) line.append(el('span', 'planner-rv-time', fmtTime(saved.reviewedAt)));
         wrap.append(line);
         if (saved.note) wrap.append(el('div', 'planner-rv-note', saved.note));
+        if (current.persistenceIssue?.pending) return wrap;
 
         const acts = el('div', 'planner-rv-acts');
         if (clearingReview.has(key)) {
@@ -1298,7 +1310,7 @@ export function openPlanner(focus = null) {
       const acts = el('div', 'planner-rv-acts');
       const saveLabel = draft.saving ? '正在保存…' : draft.error ? '重试' : '保存';
       const save = miniBtn(saveLabel, 'primary', () => submitReview(planId, task.id, a.attempt, draft.status, draft.note));
-      save.disabled = Boolean(draft.saving);
+      save.disabled = Boolean(draft.saving || current.persistenceIssue?.pending);
       acts.append(save);
       if (!draft.saving) {
         /* 冲突时不提供「取消」这个逃生口之外的静默路径 —— 用户要么重新加载，
@@ -1455,7 +1467,7 @@ export function openPlanner(focus = null) {
       /* 按钮只看两件事：**有没有可跑的命令**、**跑没跑完**。
        * `running` 但本进程没在跑（磁盘上留着的陈旧记录 —— 正常只出现在崩溃后，
        * 下次启动会被恢复成「已中断」）→ 不给「停止验证」，因为没有东西可停。 */
-      if (hasVerificationCommand(a)) {
+      if (hasVerificationCommand(a) && (!current.persistenceIssue?.pending || live)) {
         if (vr && vr.status === 'running') {
           if (live) row.append(miniBtn('停止验证', '', () => doStopVerification(planId, task.id, a.attempt)));
         } else {
@@ -1986,7 +1998,13 @@ export function openPlanner(focus = null) {
       // P7：从会话头部的「查看任务」跳进来时要能定位到这一条
       wrap.dataset.taskId = t.id;
       if (focus && focus.taskId === t.id) wrap.classList.add('focus');
-      const meta = TASK_STATE[t.status] || { dot: 'dim', label: t.status };
+      const issue = current.persistenceIssue;
+      const pending = Boolean(issue?.pending);
+      const observed = issue?.outcomes?.find(o => o.taskId === t.id && o.attempt === t.attempt);
+      const uncertain = pending && t.status === 'running' && (observed || !current.executionActive);
+      const meta = uncertain ? { dot: 'warn', label: observed
+        ? '执行' + TASK_STATE[observed.outcomeStatus].label + ' · 保存未确认' : '执行结果未确认' }
+        : TASK_STATE[t.status] || { dot: 'dim', label: t.status };
       const top = el('div', 'planner-task-top');
       top.append(el('span', dotClass(meta), ''));
       top.append(el('span', 'planner-task-state', meta.label));
@@ -2027,16 +2045,16 @@ export function openPlanner(focus = null) {
       const gateWaiting = Boolean(
         t.reviewGate && t.gateState && t.gateState.required !== false && !t.gateState.satisfied && t.status === 'success'
       );
-      if (gateWaiting) {
+      if (gateWaiting && !pending) {
         tacts.append(btn('验收结果', 'primary', () => acceptLatestAttempt(t)));
       }
-      if (['failed', 'interrupted', 'cancelled', 'skipped'].includes(t.status)) {
+      if (!pending && ['failed', 'interrupted', 'cancelled', 'skipped'].includes(t.status)) {
         tacts.append(lockTaskBtn(btn('重试', 'primary', () => doTaskAction('retry', t))));
       }
-      if (['failed', 'interrupted', 'blocked', 'pending', 'ready'].includes(t.status)) {
+      if (!pending && ['failed', 'interrupted', 'blocked', 'pending', 'ready'].includes(t.status)) {
         tacts.append(btn('跳过', 'ghost', () => doTaskAction('skip', t)));
       }
-      if (!settled && t.status !== 'blocked' && t.status !== 'pending') {
+      if (!settled && t.status !== 'blocked' && t.status !== 'pending' && (!pending || (t.status === 'running' && !uncertain))) {
         tacts.append(btn('取消这个任务', 'danger', () => doTaskAction('cancel', t)));
       }
       if (tacts.childElementCount) wrap.append(tacts);
@@ -2144,9 +2162,9 @@ export function openPlanner(focus = null) {
         hist.append(el('div', 'ext-sec-head', t.attempts.length > 1 ? '尝试历史' : '本次执行'));
         for (const a of t.attempts) hist.append(renderAttempt(current.id, t, a));
         /* P8-C：正在跑的那一次也占一行（它在历史里还不存在，见 renderRunningAttempt）。 */
-        if (t.status === 'running') hist.append(renderRunningAttempt(current.id, t));
+        if (t.status === 'running' && !uncertain) hist.append(renderRunningAttempt(current.id, t));
         wrap.append(hist);
-      } else if (t.status === 'running') {
+      } else if (t.status === 'running' && !uncertain) {
         const hist = el('div', 'planner-attempts');
         hist.append(el('div', 'ext-sec-head', '本次执行'));
         hist.append(renderRunningAttempt(current.id, t));
@@ -2218,7 +2236,7 @@ export function openPlanner(focus = null) {
     // 两个启动入口与「保存修改」共用一次提交。确认、PUT、列表刷新之间
     // 都可能发生切换或再次编辑；绝不在 await 后从 current 重新取操作目标。
     async function submitPlan(plan, start) {
-      if (!plannerAlive() || current !== plan || pendingPlans.has(plan.id)) return;
+      if (!plannerAlive() || current !== plan || pendingPlans.has(plan.id) || plan.persistenceIssue?.pending) return;
       const { id } = plan;
       const nav = navigation, version = editVersion;
       const run = runGeneration;
@@ -2269,6 +2287,7 @@ export function openPlanner(focus = null) {
           } else {
             toast(r.error || '启动失败', 'error');
           }
+          if (r.code === 'persistence-failed') await refreshCurrent();
           return;
         }
         toast('已开始执行（默认串行）', 'ok');
@@ -2354,7 +2373,7 @@ export function openPlanner(focus = null) {
         if (!ownsTask()) return;
         if (!r.ok) {
           toast(r.error || '操作失败', 'warn');
-          if (r.code === 'stale_task') await refreshCurrent();
+          if (r.code === 'stale_task' || r.code === 'persistence-failed') await refreshCurrent();
           return;
         }
         if (action === 'skip' && r.blockedDependents && r.blockedDependents.length) {
@@ -2635,9 +2654,12 @@ export function openPlanner(focus = null) {
         clearTimeout(settleTimer);
         current.status = 'running';
         current.executionActive = true;
+        current.persistenceIssue = null;
         if (evt.data?.runId || Object.hasOwn(current, 'executionRunId')) {
           current.executionRunId = evt.data?.runId ?? null;
         }
+      } else if (evt.kind === 'plan_error' && evt.data?.code === 'persistence-failed') {
+        if (evt.data.pending !== undefined) current.persistenceIssue = evt.data;
       } else if (evt.kind === 'plan_paused') {
         current.status = 'paused';
         current.workflowReason = evt.data?.reason || '';

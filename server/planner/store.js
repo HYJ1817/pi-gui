@@ -29,7 +29,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ATTEMPT_OUTCOME, PLAN_STATUS, TASK_STATUS, TERMINAL_PLAN_STATUS, TERMINAL_TASK_STATUS, VERIFICATION_STATUS, normalizeAttempt, normalizeReview, planStatusFromTasks, summarizePlan } from './model.js';
+import { ATTEMPT_OUTCOME, PLAN_STATUS, TASK_STATUS, TERMINAL_PLAN_STATUS, VERIFICATION_STATUS, isPlanSettled, normalizeAttempt, normalizeReview, planStatusFromTasks, summarizePlan } from './model.js';
 
 /** plan 文件的格式版本。格式一变就把旧文件当不认识的，避免半读半猜。
  *
@@ -128,7 +128,7 @@ export function createPlanStore({ dataDir, maxPlans = 500 } = {}) {
         if (t.status === TASK_STATUS.RUNNING) {
           t.status = TASK_STATUS.INTERRUPTED;
           t.endedAt = t.endedAt || Date.now();
-          t.error = t.error || '上一次运行被中断（应用已重启，原进程不存在了）';
+          t.error = '上次执行记录被中断，任务可能已产生实际变更。重试前请核对工作区和外部操作。';
           /* ---------- P8-B：补一条 attempt 记录 ----------
            *
            * 不补的话会出现一种说不通的状态：任务显示「被中断」，但历史里
@@ -150,7 +150,7 @@ export function createPlanStore({ dataDir, maxPlans = 500 } = {}) {
               startedAt: Number.isFinite(t.startedAt) ? t.startedAt : null,
               endedAt: t.endedAt,
               success: false,
-              error: '上一次运行被中断',
+              error: t.error,
               summary: '',
               exitCode: null,
               sessionId: null,
@@ -199,14 +199,14 @@ export function createPlanStore({ dataDir, maxPlans = 500 } = {}) {
       }
       if (verifRecovered) notes.push('有一次独立验证被中断（应用重启，原进程不存在了）');
       if (plan.status === PLAN_STATUS.RUNNING) {
-        // 还有活可干 → 暂停等用户决定；全跑完了 → 直接落终态
-        const settled = plan.tasks.every((t) => TERMINAL_TASK_STATUS.includes(t.status));
-        plan.status = settled ? statusFromTasks(plan) : PLAN_STATUS.PAUSED;
+        // 最后一项已成功但仍待人工验收时，重启也不能绕过门控。
+        plan.status = isPlanSettled(plan) ? statusFromTasks(plan) : PLAN_STATUS.PAUSED;
         recovered = true;
       }
       if (recovered) {
-        const s = summarizePlan(plan);
-        notes.push(`上次运行被中断：${s.failed} 个任务需要重试`);
+        notes.push(plan.tasks.some(t => t.status === TASK_STATUS.INTERRUPTED)
+          ? '上次执行记录被中断，任务可能已执行。请核对结果后再决定是否重试。'
+          : '上次计划收尾中断，已按保存的任务记录恢复。');
       }
     }
     /* 保留已经持久化的恢复说明。
