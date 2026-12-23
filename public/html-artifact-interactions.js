@@ -1,6 +1,7 @@
 import { safeWebUrl } from './web-activity.js';
 import { confirmModal, confirmSurfaceMeta, dismissConfirm } from './ui/modal.js';
 import { createArtifactControls } from './html-artifact-controls.js';
+import { validWidgetMessage } from './html-widget-contract.js';
 
 const BASE_FIELDS = ['schemaVersion', 'type', 'id', 'nonce'];
 const MESSAGE_FIELDS = Object.freeze({
@@ -16,6 +17,7 @@ const lastRequests = new WeakMap();
  * This is an instance envelope, NOT an authentication proof for page scripts.
  */
 export function validArtifactMessage(value) {
+  if (value?.type === 'widget') return validWidgetMessage(value);
   if (!value || typeof value !== 'object' || Array.isArray(value) || value.schemaVersion !== 1
       || !Object.hasOwn(MESSAGE_FIELDS, value.type)) return false;
   const allowed = BASE_FIELDS.concat(MESSAGE_FIELDS[value.type]);

@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "createdAt": "2026-12-22T19:10:10.937Z",
+  "note": "Selected unchanged screenshots and reports. Legacy summary omits screenshot matrix and redundant observations. Original cohorts remain under .shots.",
+  "files": [
+    {
+      "name": "real-pi.json",
+      "source": "C:\\Users\\21022\\.t3\\worktrees\\pi-GUI\\feat-generative-ui-widg-bff48fb92e4f7d44\\.shots\\generative-ui\\real-pi-sidecar-20261223\\widget-real-pi.json",
+      "sha256": "f05bd6c725fb3626db64e733652a4521b47c7cb7d7d705004e0a05c19b4663cf",
+      "bytes": 8192
+    },
+    {
+      "name": "real-pi-frame-v4.png",
+      "source": "C:\\Users\\21022\\.t3\\worktrees\\pi-GUI\\feat-generative-ui-widg-bff48fb92e4f7d44\\.shots\\generative-ui\\real-pi-sidecar-20261223\\widget-frame-v4.png",
+      "sha256": "8359b05404f12fe33f351acc61f28516c42b3c4982bcad8d3fed2163328b4a95",
+      "bytes": 13433
+    },
+    {
+      "name": "legacy-chart-dark.png",
+      "source": "C:\\Users\\21022\\.t3\\worktrees\\pi-GUI\\feat-generative-ui-widg-bff48fb92e4f7d44\\.shots\\generative-ui\\legacy-client-sidecar-20261223\\integrated-final-pass\\generate-charts-dark-1320-inline.png",
+      "sha256": "180ab29e4ed1a4727cb813f837e7b4810d0d423b4ef4e88894db0d89def9c531",
+      "bytes": 715444
+    },
+    {
+      "name": "legacy-restored-light-narrow.png",
+      "source": "C:\\Users\\21022\\.t3\\worktrees\\pi-GUI\\feat-generative-ui-widg-bff48fb92e4f7d44\\.shots\\generative-ui\\legacy-client-sidecar-20261223\\integrated-final-pass\\restore-filter-panel-light-700-inline.png",
+      "sha256": "5807a0fad4c41b633653b5267584aa7cd716df3ff14350ec10a2124505f1b4d9",
+      "bytes": 433043
+    },
+    {
+      "name": "native-security-failed.json",
+      "source": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-html-artifact-security-K3voU9\\report.json",
+      "sha256": "7dc30ec55b4686c5532f87f66d59eab181b8b001e8025a0c526b4bce4461419c",
+      "bytes": 5375
+    },
+    {
+      "name": "legacy-client-summary.json",
+      "source": "C:\\Users\\21022\\.t3\\worktrees\\pi-GUI\\feat-generative-ui-widg-bff48fb92e4f7d44\\.shots\\generative-ui\\legacy-client-sidecar-20261223\\integrated-final-pass\\functional-results.json",
+      "sourceSha256": "4a6c14c8497013f1c19fc01df5fcca8ade67e606461e106bdee905d70aa5e131",
+      "sha256": "6b7aba57b3360566714c5a18aa3e0fabcdef972ad9f4d7a406f91b58a40f29e3",
+      "bytes": 18606
+    },
+    {
+      "name": "widget-ui-report.json",
+      "source": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-ui-report.json",
+      "sha256": "490eaa5e63fd068debd55e7cc6ff506041919c98454a724acc9bfca4829fc7fd",
+      "bytes": 47391
+    },
+    {
+      "name": "widget-panel-dark-wide.png",
+      "source": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-panel-dark-wide.png",
+      "sha256": "48b1c5e14d109c97fb27aa165369d3a0d3f07b4dc74dd619555c57dd4748f17c",
+      "bytes": 733251
+    },
+    {
+      "name": "widget-inline-light-narrow.png",
+      "source": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-l9dfuT\\evidence\\widget-inline-light-narrow.png",
+      "sha256": "5bd8244459173c8fa44e33bf30a94e3483ed2c0a86a75b56c186205d02f70b88",
+      "bytes": 425606
+    }
+  ],
+  "updatedAt": "2026-12-22T20:15:14.773Z"
+}

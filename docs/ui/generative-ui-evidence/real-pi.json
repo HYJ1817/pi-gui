@@ -1,0 +1,362 @@
+{
+  "schemaVersion": 1,
+  "qualification": "authorized-real-pi-model-widget-backend-contract",
+  "completed": true,
+  "provider": "magpie",
+  "model": "xingchiapi/gpt-6.1-sol",
+  "checks": [
+    {
+      "id": "installed-official-node-entry",
+      "pass": true
+    },
+    {
+      "id": "production-bridge-public-contract",
+      "pass": true
+    },
+    {
+      "id": "selected-exact-authorized-model",
+      "pass": true
+    },
+    {
+      "id": "native-session-in-temp",
+      "pass": true
+    },
+    {
+      "id": "public-api-enables-exact-html-tools",
+      "pass": true
+    },
+    {
+      "id": "initial-prompt-started",
+      "pass": true
+    },
+    {
+      "id": "model-help-list-make-native-results",
+      "pass": true
+    },
+    {
+      "id": "native-widget-v1",
+      "pass": true
+    },
+    {
+      "id": "stored-chart-form-pi-state-and-send",
+      "pass": true
+    },
+    {
+      "id": "initial-business-state-persisted",
+      "pass": true
+    },
+    {
+      "id": "ordinary-html-render-real-model-compatible",
+      "pass": true
+    },
+    {
+      "id": "scoped-idle-submit-accepted",
+      "pass": true
+    },
+    {
+      "id": "same-widget-native-version-advanced",
+      "pass": true
+    },
+    {
+      "id": "model-applied-synthetic-submission",
+      "pass": true
+    },
+    {
+      "id": "native-user-submission-echo",
+      "pass": true
+    },
+    {
+      "id": "historical-submit-rejected-without-dispatch",
+      "pass": true
+    },
+    {
+      "id": "synthetic-error-telemetry-admitted",
+      "pass": true
+    },
+    {
+      "id": "normal-sandbox-production-widget-frame-ready",
+      "pass": true
+    },
+    {
+      "id": "repair-prompt-started",
+      "pass": true
+    },
+    {
+      "id": "scoped-busy-submit-queued",
+      "pass": true
+    },
+    {
+      "id": "errors-tool-and-self-repair-persisted",
+      "pass": true
+    },
+    {
+      "id": "single-widget-through-all-updates",
+      "pass": true
+    },
+    {
+      "id": "real-model-run-executed-in-sandbox-frame",
+      "pass": true
+    },
+    {
+      "id": "idle-and-busy-followup-dispositions",
+      "pass": true
+    },
+    {
+      "id": "real-scoped-business-state-write",
+      "pass": true
+    },
+    {
+      "id": "temp-store-and-service-rebuild-restores-state",
+      "pass": true
+    },
+    {
+      "id": "own-real-pi-graceful-exit",
+      "pass": true
+    }
+  ],
+  "failed": 0,
+  "turns": [
+    {
+      "id": "initial-create",
+      "actions": [
+        {
+          "action": "help",
+          "persisted": true,
+          "ok": true
+        },
+        {
+          "action": "list",
+          "persisted": true,
+          "ok": true
+        },
+        {
+          "action": "make",
+          "persisted": true,
+          "ok": true
+        }
+      ],
+      "versions": [
+        1
+      ]
+    },
+    {
+      "id": "idle-submission",
+      "actions": [
+        {
+          "action": "help",
+          "persisted": true,
+          "ok": true
+        },
+        {
+          "action": "list",
+          "persisted": true,
+          "ok": true
+        },
+        {
+          "action": "make",
+          "persisted": true,
+          "ok": true
+        },
+        {
+          "action": "read",
+          "persisted": true,
+          "ok": true
+        },
+        {
+          "action": "edit",
+          "persisted": true,
+          "ok": true
+        }
+      ],
+      "versions": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": "repair-and-busy-submission",
+      "actions": [
+        {
+          "action": "help",
+          "persisted": true,
+          "ok": true
+        },
+        {
+          "action": "list",
+          "persisted": true,
+          "ok": true
+        },
+        {
+          "action": "make",
+          "persisted": true,
+          "ok": true
+        },
+        {
+          "action": "read",
+          "persisted": true,
+          "ok": true
+        },
+        {
+          "action": "edit",
+          "persisted": true,
+          "ok": true
+        },
+        {
+          "action": "errors",
+          "persisted": true,
+          "ok": true
+        },
+        {
+          "action": "frames",
+          "persisted": true,
+          "ok": true
+        },
+        {
+          "action": "run",
+          "persisted": true,
+          "ok": true
+        },
+        {
+          "action": "read",
+          "persisted": true,
+          "ok": true
+        },
+        {
+          "action": "edit",
+          "persisted": true,
+          "ok": true
+        },
+        {
+          "action": "read",
+          "persisted": true,
+          "ok": true
+        },
+        {
+          "action": "edit",
+          "persisted": true,
+          "ok": true
+        }
+      ],
+      "versions": [
+        1,
+        2,
+        3,
+        4
+      ]
+    }
+  ],
+  "submissions": [
+    {
+      "wasStreaming": false,
+      "disposition": "started",
+      "status": "accepted",
+      "streamingBehavior": "followUp"
+    },
+    {
+      "wasStreaming": true,
+      "disposition": "queued",
+      "status": "queued",
+      "streamingBehavior": "followUp"
+    }
+  ],
+  "unverified": [
+    "production-conversation-viewer",
+    "rendered-layout",
+    "iframe-pi-send-click",
+    "packaged-app"
+  ],
+  "privacy": {
+    "rawRpcSaved": false,
+    "rawStderrSaved": false,
+    "realSessionsRead": false,
+    "userProjectRead": false,
+    "sourceConfigurationModified": false,
+    "selectedProviderOnly": true,
+    "tempCredentialsRemoved": true
+  },
+  "api": "openai-responses",
+  "pi": {
+    "version": "1.11.0",
+    "entrySha256": "e79626f2dd6f94aa45d30f3fa63cd84319a6eefcd150b353cfaf274366926774"
+  },
+  "source": {
+    "head": "3f40997afa322f286d5469b56f2485c37f29a1a1",
+    "dirty": true,
+    "hashes": {
+      "server/html-render-bridge.js": "dc6c48ddbae520b0cf69546f6962db34487dc7a19e60b5f07818b2c651e04047",
+      "server/html-widget-service.js": "a90b89f42a0e3ce6faf23e5d3c51970c346d23f977433360835f19e5f7b551f0",
+      "server/html-widget-http.js": "9b61293d40da5a4c3124154d821a668eadf336df00d7cdaa3ca13f96c2fbe98c",
+      "server/html-widget-store.js": "f33794f8c9e4a4d32a34c49a623cca2fc384d594d186ec136cf79d4d3e5fb0c1",
+      "extensions/pi-gui-html/index.js": "d0bc73fd57827f229125bbdb0e037050fe7c256b5577e5fdc9eb4ea2975003cf",
+      "extensions/pi-gui-html/widget.js": "a9cf18e3d6cc501672c8df648c050a902eab543f6c999e9c32ecedf1b75c657e"
+    }
+  },
+  "run": {
+    "nativeResultVerified": true,
+    "markerCorrect": true,
+    "hasSvg": true,
+    "phaseInitial": true
+  },
+  "frame": {
+    "renderer": "production-htmlArtifactDocument-in-normal-sandbox",
+    "exit": {
+      "code": 0,
+      "signal": null
+    },
+    "stderrBytes": 0,
+    "sourceSha256": "bf0fe749904ca9f713ccfb2427c519fa39d0bbd0337ba411ba08785802e8d548",
+    "executableSha256": "bf0fe749904ca9f713ccfb2427c519fa39d0bbd0337ba411ba08785802e8d548",
+    "runResults": 1,
+    "telemetry": 0,
+    "qualification": {
+      "origin": "http://127.0.0.1:3078",
+      "electron": "44.4.3",
+      "sandbox": true,
+      "contextIsolation": true,
+      "nodeIntegration": false,
+      "webSecurity": true,
+      "noSandbox": false
+    }
+  },
+  "widget": {
+    "id": "7e4e85b1d683232f259707c819679fba0c73c7973e713bdd452f9b2b62804242",
+    "versions": [
+      {
+        "version": 1,
+        "artifactId": "c0bba6f206d062a72ca97d98ecf1b33197f8bf2a7fe0602b481a1ed01e39e98f",
+        "bytes": 3307
+      },
+      {
+        "version": 2,
+        "artifactId": "4a4cf64dffb0f026c081875e1d2d755c4fd0577b47690571b9035fdb7ba90d26",
+        "bytes": 3321
+      },
+      {
+        "version": 3,
+        "artifactId": "4bba2fe36064ec17389e307dc69ab60d7a707624e7f363c88aab23bf0c423e99",
+        "bytes": 3389
+      },
+      {
+        "version": 4,
+        "artifactId": "4c73763f9a3b2eec6d606c7b3011f68d982fb3ec032422c658dca41199d53f4a",
+        "bytes": 3389
+      }
+    ],
+    "finalHtmlSha256": "f3f1c54cdddd626f23b2c67eec83930b38634f7dd6f4e9c1eb8ffc94c1c11e3b",
+    "syntheticTelemetry": true
+  },
+  "exit": {
+    "code": 0,
+    "signal": null
+  },
+  "counts": {
+    "stderrBytes": 0,
+    "nonJsonLines": 0,
+    "agentStarts": 3,
+    "agentEnds": 3,
+    "extensionErrors": 0
+  },
+  "dispatchedModelPrompts": 4,
+  "passed": 27,
+  "elapsedMs": 222539
+}

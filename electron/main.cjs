@@ -99,8 +99,9 @@ const { desktopQualification } = require('./desktop-qualification.cjs');
  * SOCKS5 / TUN 只有 Chromium 网络栈知道怎么判定与连接，所以后端经私有 IPC
  * 把「这条 URL 走哪条线路」和「代理线路上的 GET」交给这里。 */
 const { createMarketNetworkBridge } = require('./market-network.cjs');
-const { createHtmlArtifactSecurity } = require('./html-artifact-security.cjs');
+const { createHtmlArtifactSecurity, configureHtmlArtifactBlink } = require('./html-artifact-security.cjs');
 const { createHtmlPreviewService } = require('./html-preview-service.cjs');
+configureHtmlArtifactBlink(app);
 
 
 const PORT = Number(process.env.PORT || 7788);
@@ -1076,7 +1077,9 @@ if (!app.requestSingleInstanceLock()) {
     try {
       fs.mkdirSync(app.getPath('userData'), { recursive: true });
       systemNetwork = await createSystemNetwork({ directory: app.getPath('userData'),
-        getSessions: () => [session.defaultSession, session.fromPartition(BROWSER_PARTITION),
+        // The UI Session owns its rejecting Artifact proxy. User proxy saves
+        // apply to Browser/Node routes and must never replace that boundary.
+        getSessions: () => [session.fromPartition(BROWSER_PARTITION),
           ...(runtimeBrowserHost?.partitions() || []).map(partition => session.fromPartition(partition))],
         testConnection: createSystemConnectionTest({ createSession: partition => session.fromPartition(partition) }),
         onEndpointPolicy: relaxed => updateEndpointPolicy(server, relaxed) });
@@ -1113,9 +1116,16 @@ if (!app.requestSingleInstanceLock()) {
     desktopFonts = createSystemFontIpc({ ipcMain, getWindow: () => win, origin: ORIGIN });
     desktopFonts.register();
     htmlArtifactSecurity = createHtmlArtifactSecurity({ getWindow: () => win, origin: ORIGIN,
-      hasSwitch: name => app.commandLine.hasSwitch(name) });
+      hasSwitch: name => app.commandLine.hasSwitch(name),
+      getSwitchValue: name => app.commandLine.getSwitchValue(name),
+      onNetworkFailure: () => app.exit(1) });
     htmlArtifactSecurity.installIpc(ipcMain);
     htmlArtifactSecurity.installSessionGuards(session.defaultSession);
+    try { await htmlArtifactSecurity.prepareSessionNetwork(session.defaultSession); }
+    catch {
+      dialog.showErrorBox('Pi GUI 启动失败', '无法建立 HTML 内容的原生网络隔离，未启动窗口。请关闭应用后重试。');
+      app.exit(1); return;
+    }
     // 令牌头的注入必须赶在窗口发第一个请求之前装好
     installTokenHeader();
     // 「用系统默认程序打开文件」与「用系统浏览器打开链接」两个 IPC ——

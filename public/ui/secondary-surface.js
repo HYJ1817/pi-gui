@@ -24,6 +24,7 @@ let rebindKeyReader = null;
 let scope = null;
 let identity = null;
 let serial = 0;
+let presentationGeneration = 0;
 let selected = null;
 let draggedId = null;
 let tabs = [];
@@ -65,6 +66,13 @@ function writeMap(key, values) {
 }
 function scopeNow(event) { return String(scopeReader(event) ?? ''); }
 function identityNow(event) { return identityReader ? String(identityReader(event) ?? '') : scopeNow(event); }
+// A delayed mount has no Surface instance to guard it yet. Recheck the live
+// owner as well as navigation, including a change away and back to the same tab.
+function invalidatePresentation() { ++presentationGeneration; }
+export function captureSecondaryPresentation() {
+  const generation = presentationGeneration, origin = scopeNow(), owner = identityNow();
+  return () => generation === presentationGeneration && scopeNow() === origin && identityNow() === owner;
+}
 function available(tool) { return tool && (typeof tool.available !== 'function' || tool.available()); }
 function toolFor(view) { return [...tools.values()].find(tool => tool.id === view || tool.views?.includes(view)); }
 function recordFor(id) {
@@ -95,7 +103,11 @@ function rememberTabs() {
   const descriptors = tabs.map(tab => ({ id: tab.id, view: toolFor(tab.view)?.id || tab.view }))
     .filter(tab => tab.view === 'work-tools' || tools.has(tab.view)).slice(0, TAB_LIMIT);
   values.delete(scope);
-  values.set(scope, { tabs: descriptors, active: selected?.id || null, open: pane.isOpen() });
+  // A borrowed view has no restorable tab of its own. Keep the workspace's
+  // original selection across reloads without persisting a temporary id.
+  const previous = selected?.returnTo;
+  values.set(scope, { tabs: descriptors, active: (previous ? previous.id : selected?.id) || null,
+    open: pane.isOpen() && previous?.open !== false });
   writeMap(TABS_KEY, values);
 }
 
@@ -186,6 +198,8 @@ function retire(tab, reason = 'close') {
 function ensureScope(event, force = false) {
   const next = scopeNow(event), nextIdentity = identityNow(event);
   if (!force && scope === next && identity === nextIdentity) return;
+  invalidatePresentation();
+  restorePaneGeometry(selected?.returnTo);
   rememberTabs();
   // Retire before changing scope: onDispose state snapshots still belong to
   // their captured old scope, never to the newly focused conversation.
@@ -321,8 +335,15 @@ export function moveSecondarySurface(id, beforeId = null) {
   tabs.splice(before ? tabs.indexOf(before) : tabs.length, 0, tab);
   renderTabs({ animate: true }); rememberTabs(); return true;
 }
+function restorePaneGeometry(previous) {
+  if (!previous || !pane.isOpen()) return;
+  if (!previous.open) pane.close();
+  else if (previous.maximized !== pane.isMaximized?.()) pane.setMaximized?.(previous.maximized);
+}
 export function closeSecondarySurface(id = selected?.id) {
-  const tab = recordFor(id);
+  return closeRecord(recordFor(id));
+}
+function closeRecord(tab, returnTo = null) {
   if (!tab) return false;
   // Layout dependencies outlive the current presentation: a child may have
   // returned to its standalone tab, or moved to another split in the meantime.
@@ -331,14 +352,21 @@ export function closeSecondarySurface(id = selected?.id) {
   const index = tabs.indexOf(tab), hadFocus = tab.host.contains(document.activeElement) || tab.el.contains(document.activeElement);
   const wasSelected = selected === tab;
   tabs.splice(index, 1);
-  if (wasSelected) selected = tabs[Math.min(index, tabs.length - 1)] || null;
+  if (wasSelected) selected = (returnTo && tabs.find(item => item.id === returnTo.id))
+    || tabs[Math.min(index, tabs.length - 1)] || null;
   retire(tab);
-  if (!tabs.length) {
+  // A temporary presentation can return to its origin without reopening a
+  // hidden pane or replacing a subsequently selected tool. The tab strip's X
+  // still performs an ordinary tab close, including its empty-state Launcher.
+  if (wasSelected) restorePaneGeometry(returnTo);
+  if (wasSelected && returnTo && !pane.isOpen()) {
+    syncVisibility();
+  } else if (!tabs.length) {
     /* Closing the last tool is not hiding the panel. The pane falls back to a
      * tabless empty-state Launcher (the T3 empty state): no phantom tab is
      * created, so closing it cannot recurse, and only the explicit hide
      * control collapses the whole region. */
-    presentEmptyState({ focus: hadFocus && pane.isOpen() });
+    presentEmptyState({ focus: !returnTo && hadFocus && pane.isOpen() });
   } else if (wasSelected) activateRecord(selected, { lazy: !selected.instance });
   else syncVisibility();
   if (hadFocus && selected && pane.isOpen()) focusRecord(selected);
@@ -447,8 +475,9 @@ function createRecord(view, label) {
   tabs.push(tab); pane.root.querySelector('.rp-body').append(host); renderTabs();
   return tab;
 }
-function attachInstance(tab, mount) {
+function attachInstance(tab, mount, returnTo = null) {
   const capturedScope = scope, capturedIdentity = identity;
+  tab.returnTo = returnTo;
   tab.rebindKey = rebindKeyReader?.();
   tab.host.replaceChildren();
   const instance = {
@@ -466,7 +495,7 @@ function attachInstance(tab, mount) {
       tab.disposers.add(fn); return () => tab.disposers.delete(fn);
     },
     activate: () => instance.isCurrent() ? activateRecord(tab) : null,
-    close: () => { if (instance.isCurrent()) closeSecondarySurface(tab.id); },
+    close: () => { if (instance.isCurrent()) closeRecord(tab, returnTo); },
     dispose: () => { if (!instance.disposed) closeSecondarySurface(tab.id); },
   };
   tab.instance = instance;
@@ -478,13 +507,14 @@ function attachInstance(tab, mount) {
     syncVisibility(); pane.open(tab.view); syncVisibility();
   }
   try { mount(tab.host, instance); }
-  catch (error) { closeSecondarySurface(tab.id); throw error; }
+  catch (error) { closeRecord(tab, returnTo); throw error; }
   return instance;
 }
 
-export function openSecondarySurface(view, mount, { label = '文件变更', replace = false } = {}) {
+export function openSecondarySurface(view, mount, { label = '文件变更', replace = false, temporary = false } = {}) {
   if (!pane) throw new Error('Right pane not configured');
   ensureScope();
+  const returnTo = temporary ? { id: selected?.id, open: pane.isOpen(), maximized: pane.isMaximized?.() } : null;
   let tab = recordFor(view);
   const focused = document.activeElement;
   // Only a trigger whose own Launcher/replaced host will disappear needs a
@@ -507,7 +537,7 @@ export function openSecondarySurface(view, mount, { label = '文件变更', repl
     if (!replacement) return null;
     tabs.splice(tabs.indexOf(replacement), 1); tabs.splice(position, 0, replacement); tab = replacement;
   }
-  if (!tab && !backgroundMount && selected?.view === 'work-tools' && view !== 'work-tools') {
+  if (!tab && !temporary && !backgroundMount && selected?.view === 'work-tools' && view !== 'work-tools') {
     tab = selected;
     // Convert only this empty Launcher; no already-open Surface is overwritten.
     const position = tabs.indexOf(tab);
@@ -518,7 +548,7 @@ export function openSecondarySurface(view, mount, { label = '文件变更', repl
   if (!tab) tab = createRecord(view, label);
   if (!tab) return null;
   titleTab(tab, view, label);
-  const instance = attachInstance(tab, mount);
+  const instance = attachInstance(tab, mount, returnTo);
   renderTabs();
   if (handoff && instance?.isVisible()) focusRecord(tab);
   rememberTabs(); return instance;
@@ -625,6 +655,7 @@ export function restoreSecondaryTabs({ reveal = false } = {}) {
 }
 
 export function configureSecondaryPane(nextPane, { getScope, getIdentity, getRebindKey } = {}) {
+  invalidatePresentation();
   for (const tab of [...tabs]) retire(tab, 'scope');
   tabs = []; selected = null; tabSelectionMotion?.dispose(); tabSelectionMotion = null;
   resumeTabLayout?.(); resumeTabLayout = null;
@@ -646,6 +677,7 @@ export function configureSecondaryPane(nextPane, { getScope, getIdentity, getReb
     kind: 'surface',
   });
   const onPane = () => {
+    invalidatePresentation();
     clearRestoredSurface(); syncVisibility();
     if (tabs.length) rememberTabs();
     const maximize = pane.root.querySelector('#workPanelMaximize');
@@ -658,11 +690,13 @@ export function configureSecondaryPane(nextPane, { getScope, getIdentity, getReb
     }
   };
   document.addEventListener('pi-gui:right-pane', onPane);
+  document.addEventListener('pi-gui:workspace-view', invalidatePresentation, true);
   const onScope = event => syncSecondaryScope(event);
   const events = ['pi-gui:workspace-generation', 'pi-gui:session-switch', 'pi-gui:git-scope', 'pi-gui:session-evidence-context'];
   for (const event of events) document.addEventListener(event, onScope, true);
   unsubPane = () => {
     document.removeEventListener('pi-gui:right-pane', onPane);
+    document.removeEventListener('pi-gui:workspace-view', invalidatePresentation, true);
     for (const event of events) document.removeEventListener(event, onScope, true);
   };
   const add = pane.root.querySelector('#workPanelNew');

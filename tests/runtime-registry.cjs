@@ -49,6 +49,30 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   }
   try {
     await check('列举不 spawn', () => { assert.equal(registry.snapshot().items.length, 0); assert.equal(spawnCount, 0); });
+    await check('组件内部提交复用原生 prompt followUp，保留普通忙碌拒绝与 Stop/owner 闸门', async () => {
+      const f = controlled('widget-follow-up');
+      try {
+        await f.instance.start({}); await tick();
+        const owner = f.instance.snapshot().items[0].owner, child = f.children[0], sent = [];
+        child.send = (cmd, { beforeSend }) => { beforeSend(); sent.push(cmd); };
+        const submit = message => f.instance.command(owner, { type: 'prompt', message }, { queueIfBusy: true });
+        await submit('idle widget input');
+        assert.equal(sent[0].type, 'prompt'); assert.equal(sent[0].streamingBehavior, 'followUp');
+        child.emit({ type: 'agent_start' });
+        await reject(() => f.instance.command(owner, { type: 'prompt', message: 'ordinary input' }), 'runtime_busy');
+        await submit('busy widget input');
+        assert.equal(sent[1].streamingBehavior, 'followUp'); assert.equal(sent.length, 2);
+        await reject(() => f.instance.command({ ...owner, runtimeGeneration: 'retired' },
+          { type: 'prompt', message: 'stale' }, { queueIfBusy: true }), 'stale_runtime');
+        let stopped;
+        child.abortAndWait = () => new Promise(resolve => { stopped = resolve; });
+        const stopping = f.instance.command(owner, { type: 'abort' });
+        await tick();
+        await reject(() => submit('during stop'), 'stop_in_progress'); assert.equal(sent.length, 2);
+        stopped({ ok: true, evidence: 'fixture-stop' }); await stopping;
+        await submit('after stop'); assert.equal(sent.length, 3);
+      } finally { await f.instance.dispose(); }
+    });
     await check('手动压缩独占当前会话，匹配应答释放，失败不污染生成状态', async () => {
       const f = controlled('manual-compact');
       try {

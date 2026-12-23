@@ -1,0 +1,538 @@
+{
+  "sourceReportSha256": "4a6c14c8497013f1c19fc01df5fcca8ade67e606461e106bdee905d70aa5e131",
+  "completed": true,
+  "passed": 36,
+  "failed": 0,
+  "skipped": 0,
+  "elapsedMs": 49798,
+  "realModelVerified": false,
+  "qualification": "offline-fake-pi-production-electron-only",
+  "identity": {
+    "head": "3f40997afa322f286d5469b56f2485c37f29a1a1",
+    "dirty": true,
+    "node": "v24.22.1",
+    "platform": "win32",
+    "arch": "x64",
+    "osRelease": "10.0.26300",
+    "electronVersion": "44.4.3",
+    "runtime": {
+      "executable": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-visual-replies-V0Fv6u\\electron-runtime\\electron.exe",
+      "sourceSha256": "bf0fe749904ca9f713ccfb2427c519fa39d0bbd0337ba411ba08785802e8d548",
+      "copiedSha256": "bf0fe749904ca9f713ccfb2427c519fa39d0bbd0337ba411ba08785802e8d548",
+      "strategy": "complete-existing-offline-dist-copy-to-new-os.tmpdir"
+    },
+    "sourceDigests": {
+      "electron/main.cjs": "db7ee0107f80048151eb6b69905470fc6a3e4e6d616b09079b14dcd0fd6573b9",
+      "electron/preload.cjs": "ce014975d1030755be75ea55fd01afb22fc49e4bf536cc0808eb617d8cfeb22f",
+      "server.js": "e226ac0b5fbe0d175fa10b503155fb11cc6850051d8c73342f98c11778a858c4",
+      "public/html-artifact-viewer.js": "5d827e944e7d6e3576423107d9a908733c3bbc8404fdd0f18a8c097c8c78eaa3",
+      "public/html-artifact-frame.js": "30bdaa6d7ba45bedbc4f5291259bed9eea0a3960c4332cb392541f9078e59ae2",
+      "extensions/pi-gui-html/index.js": "d0bc73fd57827f229125bbdb0e037050fe7c256b5577e5fdc9eb4ea2975003cf"
+    },
+    "driverDigests": {
+      "tests\\visual-replies-functional.cjs": "332679388925ffb1165e28c350a16d13f467e060f3854f5e8e24777e9243e73b",
+      "tests\\fixtures\\visual-replies-functional-electron.cjs": "68cf3b98431a42672e5632a041183dd615eb1526ef051efea419c3bbd6f64248",
+      "tests\\fixtures\\visual-replies-functional-support.cjs": "b640252a37c061ce31981e20e03eee0cb5c7df359f868bf33ab6804528509322",
+      "tests\\fixtures\\visual-replies-live.cjs": "01e8192f629cac0c49ae23d3042dfe833b438d897dc11f33f8b12d53cb76cc1f",
+      "tests\\fixtures\\visual-replies-normal-samples.cjs": "09346c16a27ca50276d5273de01b5687beaffa44ab9200ac88d84d2e6b2f2161",
+      "tests\\fixtures\\visual-replies-normal-pi.cjs": "31087dd430fee2c2b2c9c52938b18fa67988094a032effb33e6e2cccf92a641e",
+      "tests\\fixtures\\visual-replies-normal-sdk.mjs": "7fc57dfa312692ac72093ad425537b3a17081bebe819e41bb4418e9b8333fdd0"
+    },
+    "model": {
+      "called": false,
+      "fakePi": true
+    }
+  },
+  "phases": [
+    {
+      "phase": "generate",
+      "completed": true,
+      "checks": [
+        {
+          "id": "normal-sandbox",
+          "pass": true
+        },
+        {
+          "id": "production-preload",
+          "pass": true
+        },
+        {
+          "id": "tool-then-streamed-text-repository-report",
+          "pass": true,
+          "details": {
+            "toolStarts": 1,
+            "htmlStarts": 1,
+            "htmlSuccesses": 1,
+            "textDeltasAfterHtml": 2,
+            "settled": true
+          }
+        },
+        {
+          "id": "actual-js-interaction-repository-report",
+          "pass": true
+        },
+        {
+          "id": "tool-then-streamed-text-charts",
+          "pass": true,
+          "details": {
+            "toolStarts": 1,
+            "htmlStarts": 1,
+            "htmlSuccesses": 1,
+            "textDeltasAfterHtml": 2,
+            "settled": true
+          }
+        },
+        {
+          "id": "actual-js-interaction-charts",
+          "pass": true
+        },
+        {
+          "id": "tool-then-streamed-text-architecture",
+          "pass": true,
+          "details": {
+            "toolStarts": 1,
+            "htmlStarts": 1,
+            "htmlSuccesses": 1,
+            "textDeltasAfterHtml": 2,
+            "settled": true
+          }
+        },
+        {
+          "id": "actual-js-interaction-architecture",
+          "pass": true
+        },
+        {
+          "id": "tool-then-streamed-text-filter-panel",
+          "pass": true,
+          "details": {
+            "toolStarts": 1,
+            "htmlStarts": 1,
+            "htmlSuccesses": 1,
+            "textDeltasAfterHtml": 2,
+            "settled": true
+          }
+        },
+        {
+          "id": "actual-js-interaction-filter-panel",
+          "pass": true
+        },
+        {
+          "id": "tool-then-streamed-text-long-table",
+          "pass": true,
+          "details": {
+            "toolStarts": 1,
+            "htmlStarts": 1,
+            "htmlSuccesses": 1,
+            "textDeltasAfterHtml": 2,
+            "settled": true
+          }
+        },
+        {
+          "id": "actual-js-interaction-long-table",
+          "pass": true
+        },
+        {
+          "id": "tool-then-streamed-text-raster-image",
+          "pass": true,
+          "details": {
+            "toolStarts": 1,
+            "htmlStarts": 1,
+            "htmlSuccesses": 1,
+            "textDeltasAfterHtml": 2,
+            "settled": true
+          }
+        },
+        {
+          "id": "actual-js-interaction-raster-image",
+          "pass": true
+        },
+        {
+          "id": "data-raster-decoded",
+          "pass": true
+        },
+        {
+          "id": "multiple-artifacts-and-followup",
+          "pass": true
+        },
+        {
+          "id": "session-switch-clears-old-artifacts",
+          "pass": true
+        },
+        {
+          "id": "session-return-native-artifacts",
+          "pass": true
+        },
+        {
+          "id": "inline-matrix-dark-700",
+          "pass": true
+        },
+        {
+          "id": "inline-matrix-dark-1320",
+          "pass": true
+        },
+        {
+          "id": "inline-matrix-light-700",
+          "pass": true
+        },
+        {
+          "id": "inline-matrix-light-1320",
+          "pass": true
+        }
+      ],
+      "passed": 22,
+      "failed": 0,
+      "runtime": {
+        "electron": "44.4.3",
+        "sandbox": true,
+        "webSecurity": true,
+        "contextIsolation": true,
+        "nodeIntegration": false,
+        "entry": "source-observer-requires-unmodified-production-main"
+      },
+      "exit": {
+        "code": 0,
+        "signal": null
+      },
+      "cleanup": {
+        "confirmed": true,
+        "closed": 1
+      },
+      "processCleanup": {
+        "confirmed": true,
+        "observed": 15,
+        "residual": 0,
+        "identities": [
+          {
+            "pid": 29804,
+            "parent": 69248,
+            "birth": "639335595632934580",
+            "exeSha256": "5a6a76a7ac41fb50ed1f2dc69a365896b3b63becc1009ba5940cdce8560291d8",
+            "commandSha256": "d3e80765c8db0a7d6843a2d74799fde3a69a2a3cef6a1bbd212262511d094a84",
+            "marker": true
+          },
+          {
+            "pid": 51412,
+            "parent": 29804,
+            "birth": "639335595635589520",
+            "exeSha256": "5a6a76a7ac41fb50ed1f2dc69a365896b3b63becc1009ba5940cdce8560291d8",
+            "commandSha256": "3039cc27ac999964dff5c2d7d6b2a91758ffacd71c3651b2c61d82970cbd02c6",
+            "marker": true
+          },
+          {
+            "pid": 79900,
+            "parent": 29804,
+            "birth": "639335595636233840",
+            "exeSha256": "5a6a76a7ac41fb50ed1f2dc69a365896b3b63becc1009ba5940cdce8560291d8",
+            "commandSha256": "36afa377dfc74d27e3673f6bf8b5984b8d7f29ef1a57493bb0253bd2b8f60912",
+            "marker": true
+          },
+          {
+            "pid": 78204,
+            "parent": 29804,
+            "birth": "639335595636808790",
+            "exeSha256": "5a6a76a7ac41fb50ed1f2dc69a365896b3b63becc1009ba5940cdce8560291d8",
+            "commandSha256": "b698711ba17417b7797d0d314b85d41ed11a7afc7ee296cdde32df01724fd775",
+            "marker": true
+          },
+          {
+            "pid": 80496,
+            "parent": 78204,
+            "birth": "639335595641691340",
+            "exeSha256": "c515e8e7d219f83538d2b67a22458dcf00e518f53376ac1706c83df3948be2ed",
+            "commandSha256": "bd1ca8affc52bba5bf40aee5df4dd2a220882b11f36de8f799f0ca19f3558ed8",
+            "marker": false
+          },
+          {
+            "pid": 50936,
+            "parent": 78204,
+            "birth": "639335595641831520",
+            "exeSha256": "c515e8e7d219f83538d2b67a22458dcf00e518f53376ac1706c83df3948be2ed",
+            "commandSha256": "bd1ca8affc52bba5bf40aee5df4dd2a220882b11f36de8f799f0ca19f3558ed8",
+            "marker": false
+          },
+          {
+            "pid": 28536,
+            "parent": 80496,
+            "birth": "639335595641951580",
+            "exeSha256": "25193318e83d0508392efa098b6d93e382601c47bc929caf9e99a02278d20e34",
+            "commandSha256": "417222c4a0ecb4d60a457ebe8e26fddf3d5406bffb16a5c59af8eeb241beca51",
+            "marker": false
+          },
+          {
+            "pid": 71976,
+            "parent": 50936,
+            "birth": "639335595641984840",
+            "exeSha256": "25193318e83d0508392efa098b6d93e382601c47bc929caf9e99a02278d20e34",
+            "commandSha256": "417222c4a0ecb4d60a457ebe8e26fddf3d5406bffb16a5c59af8eeb241beca51",
+            "marker": false
+          },
+          {
+            "pid": 79628,
+            "parent": 29804,
+            "birth": "639335595642770180",
+            "exeSha256": "5a6a76a7ac41fb50ed1f2dc69a365896b3b63becc1009ba5940cdce8560291d8",
+            "commandSha256": "b570c80096fd03b870abb7ddd0a17188d4fe3393505ce24047787d56f8f2dc40",
+            "marker": true
+          },
+          {
+            "pid": 69388,
+            "parent": 78204,
+            "birth": "639335595663090790",
+            "exeSha256": "5a6a76a7ac41fb50ed1f2dc69a365896b3b63becc1009ba5940cdce8560291d8",
+            "commandSha256": "7b8d3ec5f7ed5d86d9a1976522252b52765b09220978904f8aed765c46b01a9b",
+            "marker": true
+          },
+          {
+            "pid": 73620,
+            "parent": 29804,
+            "birth": "639335595706018200",
+            "exeSha256": "5a6a76a7ac41fb50ed1f2dc69a365896b3b63becc1009ba5940cdce8560291d8",
+            "commandSha256": "3f2f55e91878095ff0ec157789b012d618956223067d2ad9bde4607120616205",
+            "marker": true
+          },
+          {
+            "pid": 75036,
+            "parent": 29804,
+            "birth": "639335595865666060",
+            "exeSha256": "5a6a76a7ac41fb50ed1f2dc69a365896b3b63becc1009ba5940cdce8560291d8",
+            "commandSha256": "8c33d2a6766a3610c817f1afbecc2377cd79cd46815246b18b2342f53d19f4df",
+            "marker": true
+          },
+          {
+            "pid": 66404,
+            "parent": 29804,
+            "birth": "639335595912760920",
+            "exeSha256": "5a6a76a7ac41fb50ed1f2dc69a365896b3b63becc1009ba5940cdce8560291d8",
+            "commandSha256": "b559aa889599d5277b64f350f893bb7e14be11dc514f2899e899e020dada299a",
+            "marker": true
+          },
+          {
+            "pid": 72852,
+            "parent": 78204,
+            "birth": "639335595917629280",
+            "exeSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "commandSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "marker": false
+          },
+          {
+            "pid": 80876,
+            "parent": 72852,
+            "birth": "639335595917718860",
+            "exeSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "commandSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "marker": false
+          }
+        ]
+      },
+      "quitObserved": true
+    },
+    {
+      "phase": "restore",
+      "completed": true,
+      "checks": [
+        {
+          "id": "normal-sandbox",
+          "pass": true
+        },
+        {
+          "id": "production-preload",
+          "pass": true
+        },
+        {
+          "id": "restart-native-ref-identities",
+          "pass": true
+        },
+        {
+          "id": "restart-followup-text",
+          "pass": true
+        },
+        {
+          "id": "restart-js-interaction-repository-report",
+          "pass": true
+        },
+        {
+          "id": "restart-js-interaction-charts",
+          "pass": true
+        },
+        {
+          "id": "restart-js-interaction-architecture",
+          "pass": true
+        },
+        {
+          "id": "restart-js-interaction-filter-panel",
+          "pass": true
+        },
+        {
+          "id": "restart-js-interaction-long-table",
+          "pass": true
+        },
+        {
+          "id": "restart-js-interaction-raster-image",
+          "pass": true
+        },
+        {
+          "id": "inline-matrix-dark-700",
+          "pass": true
+        },
+        {
+          "id": "inline-matrix-dark-1320",
+          "pass": true
+        },
+        {
+          "id": "inline-matrix-light-700",
+          "pass": true
+        },
+        {
+          "id": "inline-matrix-light-1320",
+          "pass": true
+        }
+      ],
+      "passed": 14,
+      "failed": 0,
+      "runtime": {
+        "electron": "44.4.3",
+        "sandbox": true,
+        "webSecurity": true,
+        "contextIsolation": true,
+        "nodeIntegration": false,
+        "entry": "source-observer-requires-unmodified-production-main"
+      },
+      "exit": {
+        "code": 0,
+        "signal": null
+      },
+      "cleanup": {
+        "confirmed": true,
+        "closed": 1
+      },
+      "processCleanup": {
+        "confirmed": true,
+        "observed": 15,
+        "residual": 0,
+        "identities": [
+          {
+            "pid": 61472,
+            "parent": 69248,
+            "birth": "639335595940452360",
+            "exeSha256": "5a6a76a7ac41fb50ed1f2dc69a365896b3b63becc1009ba5940cdce8560291d8",
+            "commandSha256": "d3e80765c8db0a7d6843a2d74799fde3a69a2a3cef6a1bbd212262511d094a84",
+            "marker": true
+          },
+          {
+            "pid": 76544,
+            "parent": 61472,
+            "birth": "639335595942893960",
+            "exeSha256": "5a6a76a7ac41fb50ed1f2dc69a365896b3b63becc1009ba5940cdce8560291d8",
+            "commandSha256": "1284ff922acaf13713bdd5c50c41da0c087cedc0d6a4f72e65b3807707e50365",
+            "marker": true
+          },
+          {
+            "pid": 76364,
+            "parent": 61472,
+            "birth": "639335595943492030",
+            "exeSha256": "5a6a76a7ac41fb50ed1f2dc69a365896b3b63becc1009ba5940cdce8560291d8",
+            "commandSha256": "3df19789c94f5aa268d858c2441587e7a4adc26e029e2df6193c4034640956da",
+            "marker": true
+          },
+          {
+            "pid": 22280,
+            "parent": 61472,
+            "birth": "639335595944006220",
+            "exeSha256": "5a6a76a7ac41fb50ed1f2dc69a365896b3b63becc1009ba5940cdce8560291d8",
+            "commandSha256": "b698711ba17417b7797d0d314b85d41ed11a7afc7ee296cdde32df01724fd775",
+            "marker": true
+          },
+          {
+            "pid": 63560,
+            "parent": 22280,
+            "birth": "639335595948549380",
+            "exeSha256": "c515e8e7d219f83538d2b67a22458dcf00e518f53376ac1706c83df3948be2ed",
+            "commandSha256": "bd1ca8affc52bba5bf40aee5df4dd2a220882b11f36de8f799f0ca19f3558ed8",
+            "marker": false
+          },
+          {
+            "pid": 76388,
+            "parent": 22280,
+            "birth": "639335595948681900",
+            "exeSha256": "c515e8e7d219f83538d2b67a22458dcf00e518f53376ac1706c83df3948be2ed",
+            "commandSha256": "bd1ca8affc52bba5bf40aee5df4dd2a220882b11f36de8f799f0ca19f3558ed8",
+            "marker": false
+          },
+          {
+            "pid": 76276,
+            "parent": 63560,
+            "birth": "639335595948698000",
+            "exeSha256": "25193318e83d0508392efa098b6d93e382601c47bc929caf9e99a02278d20e34",
+            "commandSha256": "417222c4a0ecb4d60a457ebe8e26fddf3d5406bffb16a5c59af8eeb241beca51",
+            "marker": false
+          },
+          {
+            "pid": 77928,
+            "parent": 76388,
+            "birth": "639335595948813370",
+            "exeSha256": "25193318e83d0508392efa098b6d93e382601c47bc929caf9e99a02278d20e34",
+            "commandSha256": "417222c4a0ecb4d60a457ebe8e26fddf3d5406bffb16a5c59af8eeb241beca51",
+            "marker": false
+          },
+          {
+            "pid": 76536,
+            "parent": 61472,
+            "birth": "639335595949965250",
+            "exeSha256": "5a6a76a7ac41fb50ed1f2dc69a365896b3b63becc1009ba5940cdce8560291d8",
+            "commandSha256": "175bde5f26adc1f0af1656d1132a4ea906c0bfae246bfb466223a9e6d6e678dd",
+            "marker": true
+          },
+          {
+            "pid": 13680,
+            "parent": 22280,
+            "birth": "639335595963309530",
+            "exeSha256": "5a6a76a7ac41fb50ed1f2dc69a365896b3b63becc1009ba5940cdce8560291d8",
+            "commandSha256": "7b8d3ec5f7ed5d86d9a1976522252b52765b09220978904f8aed765c46b01a9b",
+            "marker": true
+          },
+          {
+            "pid": 76972,
+            "parent": 61472,
+            "birth": "639335595991636790",
+            "exeSha256": "5a6a76a7ac41fb50ed1f2dc69a365896b3b63becc1009ba5940cdce8560291d8",
+            "commandSha256": "c3ed32247b003b25ad83e17776357205e6ff9781f0b083a0f3b35df923b32ff7",
+            "marker": true
+          },
+          {
+            "pid": 79900,
+            "parent": 61472,
+            "birth": "639335596081645950",
+            "exeSha256": "5a6a76a7ac41fb50ed1f2dc69a365896b3b63becc1009ba5940cdce8560291d8",
+            "commandSha256": "0f6c06dd61d89955d8244419013fad581e86a79a9c6b2116a5b8799fb3220144",
+            "marker": true
+          },
+          {
+            "pid": 61324,
+            "parent": 22280,
+            "birth": "639335596086817230",
+            "exeSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "commandSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "marker": false
+          },
+          {
+            "pid": 65248,
+            "parent": 61324,
+            "birth": "639335596086895270",
+            "exeSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "commandSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "marker": false
+          },
+          {
+            "pid": 75940,
+            "parent": 61324,
+            "birth": "639335596087127130",
+            "exeSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "commandSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "marker": false
+          }
+        ]
+      },
+      "quitObserved": true
+    }
+  ]
+}

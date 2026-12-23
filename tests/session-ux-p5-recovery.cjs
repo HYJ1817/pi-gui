@@ -50,6 +50,20 @@ test('returns one bounded native history turn with safe metadata, exact block an
   assert.doesNotMatch(JSON.stringify(history), /RAW_ARGS_SENTINEL|RAW_RESULT_SENTINEL/);
 });
 
+test('large widget submissions are compacted before P5 message bounds', async () => {
+  const { projectExecutionHistory } = await import('../server/execution-timeline-history.js');
+  const { encodeWidgetSubmission, parseWidgetSubmission } = await import('../public/html-widget-send-model.js');
+  const value = { kind: 'widget_submission', widgetId: 'a'.repeat(64), artifactId: 'b'.repeat(64), version: 1,
+    requestId: 'request-id-12345678', title: '需求表单', summary: '已提交需求', data: { notes: 'x'.repeat(20000) } };
+  const raw = encodeWidgetSubmission(value);
+  const native = [message('u1', null, 'user', [text(raw)]), ...entries.slice(1)];
+  const history = projectExecutionHistory(native, [checkpoint], { sessionId: 'native', leafId: 'a2' });
+  const shown = parseWidgetSubmission(history.messages[0].text);
+  assert.equal(shown.summary, value.summary); assert.equal(shown.dataOmitted, true);
+  assert.equal(history.messages[0].text, history.execution.timeline.find(block => block.kind === 'user').text);
+  assert.equal(parseWidgetSubmission(native[0].message.content[0].text).data.notes.length, 20000);
+});
+
 test('an interrupted tool batch stays interrupted on reload without masking a real error', async () => {
   const { projectExecutionHistory } = await import('../server/execution-timeline-history.js');
   const stopped = message('a2', 'r1', 'assistant', [], { stopReason: 'aborted' });

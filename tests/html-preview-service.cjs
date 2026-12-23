@@ -440,7 +440,7 @@ test('flattened packaged asset root loads actual shared modules without source-t
   fs.mkdirSync(path.join(root, 'public'));
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'fixture-packaged-layout', main: 'main.cjs' }));
   for (const name of ['html-artifact-frame.js', 'html-artifact-theme.js', 'html-artifact-runtime.js',
-    'html-artifact-measure.js', 'html-artifact-scroll.js', 'tokens.css']) {
+    'html-artifact-measure.js', 'html-artifact-scroll.js', 'html-widget-runtime.js', 'html-widget-contract.js', 'tokens.css']) {
     fs.copyFileSync(path.resolve(__dirname, '../public', name), path.join(root, 'public', name));
   }
   const fixture = nativeRuntimeFixture(0);

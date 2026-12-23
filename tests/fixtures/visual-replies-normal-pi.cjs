@@ -4,10 +4,12 @@
 const fs = require('node:fs'), path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
+if (process.argv.includes('--version')) { console.log('1.11.0'); process.exit(0); }
+if (!process.argv.includes('--mode')) process.exit(0);
 const arg = name => { const i = process.argv.indexOf(name); return i < 0 ? null : process.argv[i + 1]; };
 const cwd = process.cwd(), dir = arg('--session-dir') || path.join(process.env.PI_CODING_AGENT_DIR, 'sessions', '--' + path.resolve(cwd).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-') + '--');
 fs.mkdirSync(dir, { recursive: true });
-let native, file, entries, leafId, streaming = false;
+let native, file, entries, leafId, model, streaming = false;
 const hooks = new Map(), tools = new Map();
 function open(resume) {
   native = resume ? JSON.parse(fs.readFileSync(resume, 'utf8').split('\n')[0]).id : randomUUID();
@@ -31,6 +33,8 @@ const api = {
 };
 const notify = async (type, event = {}) => { for (const fn of hooks.get(type) || []) await fn(event, ctx); };
 const ready = (async () => {
+  ({ MODEL: model } = await import(pathToFileURL(path.join(__dirname, 'sdk.mjs')).href));
+  ctx.model = model;
   for (let i = 0; i < process.argv.length - 1; i++) {
     if (process.argv[i] !== '--extension' || !/pi-gui-(html|tool-guard)[\\/]/.test(process.argv[i + 1])) continue;
     (await import(pathToFileURL(process.argv[++i]).href)).default(api);
@@ -97,12 +101,18 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   await ready; const c = JSON.parse(line);
   if (c.type === 'prompt') { void run(c).catch(() => process.exit(31)); return; }
   if (c.type === 'get_state') return response(c, { sessionId: native, sessionFile: file, isStreaming: streaming, isCompacting: false,
-    pendingMessageCount: 0, messageCount: entries.length, model: { provider: 'fixture', id: 'no-model' } });
+    pendingMessageCount: 0, messageCount: entries.length, model, thinkingLevel: 'off' });
   if (c.type === 'get_entries') return response(c, { entries, leafId });
   if (c.type === 'get_messages') return response(c, { messages: entries.filter(row => row.type === 'message').map(row => row.message) });
   if (c.type === 'get_tree') return response(c, { tree: [], leafId });
   if (c.type === 'get_commands') return response(c, { commands: [] });
-  if (c.type === 'get_available_models') return response(c, { models: [] });
+  if (c.type === 'get_available_models') return response(c, { models: [model] });
+  if (c.type === 'get_available_thinking_levels') return response(c, { levels: [] });
+  if ((c.type === 'set_model' && (c.provider !== model.provider || c.modelId !== model.id))
+    || (c.type === 'set_thinking_level' && c.level !== 'off'))
+    return send({ type: 'response', id: c.id, command: c.type, success: false, error: 'fixture_selection_unavailable' });
+  if (c.type === 'set_model') return response(c, model);
+  if (c.type === 'set_thinking_level') return response(c, { level: 'off' });
   if (c.type === 'new_session' || c.type === 'switch_session') {
     await notify('session_shutdown'); open(c.type === 'switch_session' ? c.sessionPath : null); await notify('session_start'); return response(c, { cancelled: false });
   }

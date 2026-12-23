@@ -403,7 +403,7 @@ export function projectRuntimeEntry(entry) {
       out.message.toolName = safeToolName(message.toolName);
       out.message.isError = message.isError === true;
       out.message.content = [];
-      if (['html_render', 'html_preview'].includes(message.toolName)) Object.assign(out.message, projectHtmlToolResult(message, message.toolName));
+      if (['html_render', 'html_preview', 'html_widget'].includes(message.toolName)) Object.assign(out.message, projectHtmlToolResult(message, message.toolName));
     }
   }
   return out;

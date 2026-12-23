@@ -33,7 +33,8 @@ async function run(mode) {
         'public/html-artifact-frame.js', 'extensions/pi-gui-html/index.js'].map(p => [p, h.digest(path.join(h.ROOT, p))])),
       driverDigests: Object.fromEntries([__filename, path.join(__dirname, 'fixtures/visual-replies-functional-electron.cjs'),
         path.join(__dirname, 'fixtures/visual-replies-functional-support.cjs'), path.join(__dirname, 'fixtures/visual-replies-live.cjs'),
-        path.join(__dirname, 'fixtures/visual-replies-normal-samples.cjs'), path.join(__dirname, 'fixtures/visual-replies-normal-pi.cjs')]
+        path.join(__dirname, 'fixtures/visual-replies-normal-samples.cjs'), path.join(__dirname, 'fixtures/visual-replies-normal-pi.cjs'),
+        path.join(__dirname, 'fixtures/visual-replies-normal-sdk.mjs')]
         .map(p => [path.relative(h.ROOT, p), h.digest(p)])), model: selected?.identity || { called: false, fakePi: true } };
     save();
     for (const phase of ['generate', 'restore']) {

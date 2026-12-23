@@ -17,6 +17,7 @@
 import { planFromToolEntry, PLAN_TOOL_NAME } from './plan-model.js';
 import { htmlArtifactFromToolResult } from './html-artifact-model.js';
 import { messageImageReferences } from './message-image-model.js';
+import { compactWidgetSubmission } from './html-widget-send-model.js';
 
 export const MAX_BLOCKS = 240;
 export const MAX_TIMELINE_CHARS = 1024 * 1024;
@@ -149,6 +150,11 @@ export function boundText(value, limit) {
   };
 }
 
+export function boundUserText(value) {
+  const compact = compactWidgetSubmission(value);
+  return compact === null ? boundText(value, MAX_USER_TEXT) : { text: compact, truncated: false };
+}
+
 export function blockChars(block) {
   if (!block) return 0;
   /* Plan 可能携带多条消息 usage；兼容旧响应的单条 `usage`。 */
@@ -242,6 +248,7 @@ export function timelineFromMessages(messages, { messageMeta = null, onBlock = n
 
   const blocks = [];
   const artifactIds = new Set();
+  const widgetBlocks = new Map();
   let id = 0;
   let index = 0;
   let userSequence = 0;
@@ -268,7 +275,7 @@ export function timelineFromMessages(messages, { messageMeta = null, onBlock = n
     if (message.role === 'user') {
       const userIndex = Number.isInteger(meta.userIndex) ? meta.userIndex : userSequence;
       userSequence += 1;
-      const bounded = boundText(contentText(message.content), MAX_USER_TEXT);
+      const bounded = boundUserText(contentText(message.content));
       const parts = Array.isArray(message.content) ? message.content : [];
       const imageRefs = messageImageReferences(message.imageRefs ?? (meta.messageId
         ? parts.slice(0, MAX_CONTENT_SEGMENTS).flatMap((part, index) => part?.type === 'image' ? [{ index, mimeType: part.mimeType }] : []) : []));
@@ -292,9 +299,26 @@ export function timelineFromMessages(messages, { messageMeta = null, onBlock = n
        * toolResult position. Never put the reference in a tool detail payload
        * and never inspect ordinary result text for HTML. */
       const artifact = htmlArtifactFromToolResult(message);
-      if (artifact && artifact.toolCallId === message.toolCallId && !artifactIds.has(artifact.id)) {
+      // open returns the original immutable snapshot, including its original
+      // publishing call identity. A confirmed reopen is recent activity even
+      // when that snapshot was already seen outside the retained timeline.
+      const reopened = artifact?.widgetId && message.toolName === 'html_widget' && message.details?.reopened === true;
+      if (artifact && (reopened || artifact.toolCallId === message.toolCallId && !artifactIds.has(artifact.id))) {
         artifactIds.add(artifact.id);
-        add({ kind: 'html_artifact', artifact });
+        if (artifact.widgetId && widgetBlocks.has(artifact.widgetId)) {
+          const previous = widgetBlocks.get(artifact.widgetId);
+          if (boundTimeline(blocks).blocks.includes(previous)) previous.artifact = artifact;
+          else {
+            // An update is recent activity even when the first card has left
+            // the retained history range. Match the live store: publish one
+            // card at this native result instead of updating an evicted row.
+            blocks.splice(blocks.indexOf(previous), 1);
+            widgetBlocks.set(artifact.widgetId, add({ kind: 'html_artifact', artifact }));
+          }
+        } else {
+          const block = add({ kind: 'html_artifact', artifact });
+          if (artifact.widgetId) widgetBlocks.set(artifact.widgetId, block);
+        }
       }
       continue;
     }

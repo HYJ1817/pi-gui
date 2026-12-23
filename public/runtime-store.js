@@ -9,6 +9,7 @@ import {
   MAX_USER_TEXT,
   blockChars,
   boundText,
+  boundUserText,
   contentText,
   contentSegments,
   nextRetryState,
@@ -283,7 +284,7 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
 
   function setTimelineText(r, block, text, max) {
     const before = blockChars(block);
-    const bounded = boundText(text, max);
+    const bounded = block.kind === 'user' ? boundUserText(text) : boundText(text, max);
     block.text = bounded.text;
     block.at = Date.now();
     block.truncated = block.truncated || bounded.truncated;
@@ -578,7 +579,7 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
 
   function applyUserEditInternal(r, pending, text, entryId, hasImages = pending?.target?.hasImages === true) {
     if (!pending?.target || !r.timeline.includes(pending.target)) return false;
-    const bounded = boundText(String(text ?? ''), MAX_USER_TEXT);
+    const bounded = boundUserText(String(text ?? ''));
     if (!bounded.text && !hasImages) return false;
     if (!pending.eventApplied) executionWitnesses.delete(pending.target);
     pending.target.text = bounded.text;
@@ -1102,7 +1103,7 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
        * 编辑请求未结算时可能先到达另一条输入。比较完整正文，不能仅凭截断后的
        * 相同尾部把无关输入覆盖到原消息。 */
       const incomingText = contentText(e.message.content);
-      const bounded = boundText(incomingText, MAX_USER_TEXT);
+      const bounded = boundUserText(incomingText);
       r.executionLive.echo = null;
       r.executionLive.responseSequence = null;
       const imageRefs = messageImageReferences(e.message.imageRefs);
@@ -1252,9 +1253,16 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
       /* html_render is a typed sibling block, not a detail row. It is appended
        * at the result event's real position and contains only the reference. */
       const artifact = e.isError === true ? null : htmlArtifactFromToolResult(e.result);
-      if (artifact && artifact.toolCallId === e.toolCallId && artifact.sessionId === r.owner?.sessionId
+      const reopened = artifact?.widgetId && e.result?.details?.reopened === true;
+      if (reopened) {
+        r.timeline = r.timeline.map(block => block.kind === 'html_artifact' && block.artifact?.widgetId === artifact.widgetId
+          ? { ...block, reopenSequence: (block.reopenSequence || 0) + 1 } : block);
+      }
+      if (artifact && (reopened || artifact.toolCallId === e.toolCallId && artifact.sessionId === r.owner?.sessionId)
           && !r.timeline.some(block => block.kind === 'html_artifact' && block.artifact?.id === artifact.id)) {
-        const block = appendBlock(r, { kind: 'html_artifact', artifact });
+        const previous = artifact.widgetId && r.timeline.find(block => block.kind === 'html_artifact' && block.artifact?.widgetId === artifact.widgetId);
+        const block = previous ? { ...previous, artifact } : appendBlock(r, { kind: 'html_artifact', artifact });
+        if (previous) r.timeline = r.timeline.map(item => item === previous ? block : item);
         const assistant = ensureAssistant(r);
         assistant.tools = null;
         assistant.tail = block;
@@ -1327,7 +1335,8 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
      * plan 再走一次 normalizePlan，任务也只保留 plan-model 白名单字段。 */
     let copy;
     if (block.kind === 'user') {
-      copy = { kind: 'user', text: typeof block.text === 'string' ? block.text : '', truncated: block.truncated === true };
+      const bounded = boundUserText(typeof block.text === 'string' ? block.text : '');
+      copy = { kind: 'user', text: bounded.text, truncated: block.truncated === true || bounded.truncated };
       if (block.hasImages === true) copy.hasImages = true;
       const imageRefs = messageImageReferences(block.imageRefs);
       if (imageRefs.length) copy.imageRefs = imageRefs;

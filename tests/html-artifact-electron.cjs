@@ -25,16 +25,19 @@ async function run() {
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.NODE_OPTIONS;
   delete env.PI_GUI_TOKEN;
-  const child = spawn(executable, [path.join(__dirname, 'fixtures/html-artifact-electron.cjs')], { env, cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+  const args = [path.join(__dirname, 'fixtures/html-artifact-electron.cjs')];
+  const child = spawn(executable, args, { env, cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output = (output + chunk).slice(-8000); });
   const timeout = setTimeout(() => child.kill(), 90000);
   const result = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', (code, signal) => resolve({ code, signal })); });
   clearTimeout(timeout);
+  fs.writeFileSync(path.join(root, 'electron.log'), output);
   const file = path.join(root, 'report.json');
   if (!fs.existsSync(file)) throw Error(`Electron produced no report (exit ${result.code}, signal ${result.signal}); ${output}`);
   const report = JSON.parse(fs.readFileSync(file, 'utf8'));
-  report.launch = { ...result, executableSha256: crypto.createHash('sha256').update(fs.readFileSync(executable)).digest('hex'),
+  report.launch = { ...result, executable, arguments: args, cwd: root,
+    executableSha256: crypto.createHash('sha256').update(fs.readFileSync(executable)).digest('hex'),
     privateRuntimeOverride: Boolean(process.env.ELECTRON_OVERRIDE_DIST_PATH) };
   fs.writeFileSync(file, JSON.stringify(report, null, 2) + '\n');
   for (const check of report.checks) console.log(`${check.pass ? 'PASS' : 'FAIL'} ${check.id}`);

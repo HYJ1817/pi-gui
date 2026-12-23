@@ -2,11 +2,14 @@
 // Benign observation bootstrap: production main owns window/preload/backend.
 const functions = {
   async state() {
-    const { S } = await import('/state.js');
-    return { owner: S.legacyOwner, cwd: S.cwd, streaming: S.streaming,
+    const { runtimeStore } = await import('/runtime-state.js');
+    const root = document.querySelector('#runtimeView .runtime-conversation');
+    const conversationId = root?.dataset.conversationId, record = runtimeStore.get(conversationId);
+    return { conversationId, owner: record?.owner, cwd: record?.item.workspace?.cwd, provisional: record?.item.provisional === true,
+      streaming: record?.item.activity === 'running' || record?.settled === false,
       connected: document.querySelector('#connText')?.textContent.includes('已连接') === true,
-      artifacts: [...document.querySelectorAll('.html-artifact')].map(n => ({ id: n.dataset.artifactId, state: n.dataset.state })),
-      followup: [...document.querySelectorAll('.assistant-text')].some(n => /OFFLINE_FIXTURE_FOLLOWUP|VR_LIVE_FOLLOWUP/.test(n.textContent)) };
+      artifacts: [...root?.querySelectorAll('.html-artifact') || []].map(n => ({ id: n.dataset.artifactId, state: n.dataset.state })),
+      followup: [...root?.querySelectorAll('.rtc-assistant-text') || []].some(n => /OFFLINE_FIXTURE_FOLLOWUP|VR_LIVE_FOLLOWUP/.test(n.textContent)) };
   },
   visitPendingArtifact() {
     // Like a user browsing the timeline: distant references stay lazy until
@@ -24,8 +27,8 @@ const functions = {
     const e = [...document.querySelectorAll('iframe.html-artifact-frame')].find(n => n.title === title);
     if (!e) return null;
     e.scrollIntoView({ block: 'start', behavior: 'instant' }); const r = e.getBoundingClientRect();
-    const stream = document.getElementById('stream').getBoundingClientRect();
-    const bottom = document.getElementById('chatComposer').getBoundingClientRect().top;
+    const stream = document.querySelector('#runtimeView .rtc-output').getBoundingClientRect();
+    const bottom = document.querySelector('#runtimeView .rtc-composer').getBoundingClientRect().top;
     const visibleHeight = Math.max(0, Math.min(r.bottom, stream.bottom, bottom) - Math.max(r.top, stream.top));
     return { x: r.x, y: r.y, width: r.width, height: r.height, visibleHeight };
   },
@@ -38,17 +41,21 @@ const functions = {
       action: r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null };
   },
   async selectedModel(provider, model) {
-    const { S } = await import('/state.js');
-    return S.state?.model?.provider === provider && S.state.model.id === model;
+    const { runtimeStore } = await import('/runtime-state.js');
+    const owner = runtimeStore.get(document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId)?.owner;
+    if (!owner) return false;
+    const result = await (await import('/api.js')).runtimeSessionAction({ action: 'read', owner, command: { type: 'get_state' } });
+    return result.data?.model?.provider === provider && result.data.model.id === model;
   },
   async beginObservation() {
-    window.__vrEvents?.close();
+    window.__vrUnsubscribe?.();
+    const { onRuntimeChange } = await import('/runtime-state.js');
+    const conversationId = document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId;
     const facts = { toolStarts: 0, htmlStarts: 0, htmlSuccesses: 0, textDeltasAfterHtml: 0, settled: false };
-    const events = new EventSource('/api/events');
-    window.__vrFacts = facts; window.__vrEvents = events;
-    events.onmessage = e => {
-      let value; try { value = JSON.parse(e.data); } catch { return; }
-      if (value._replay) return;
+    window.__vrFacts = facts;
+    window.__vrUnsubscribe = onRuntimeChange(frame => {
+      if (frame?.type !== 'runtime_event' || frame._replay || frame.owner?.conversationId !== conversationId) return;
+      const value = frame.event;
       if (value.type === 'tool_execution_start') {
         facts.toolStarts++;
         if (value.toolName === 'html_render') facts.htmlStarts++;
@@ -58,15 +65,10 @@ const functions = {
       if (value.type === 'message_update' && value.assistantMessageEvent?.type === 'text_delta'
         && facts.htmlSuccesses > 0) facts.textDeltasAfterHtml++;
       if (value.type === 'agent_settled') facts.settled = true;
-    };
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { events.close(); reject(Error('observation_timeout')); }, 10000);
-      events.onopen = () => { clearTimeout(timer); resolve(); };
-      events.onerror = () => { clearTimeout(timer); events.close(); reject(Error('observation_unavailable')); };
     });
   },
   endObservation() {
-    window.__vrEvents?.close();
+    window.__vrUnsubscribe?.(); window.__vrUnsubscribe = null;
     return window.__vrFacts;
   },
   async refreshSessions() { await (await import('/sessions.js')).refreshSidebarSessions(); },
@@ -144,9 +146,9 @@ async function start() {
     return { before, after };
   };
   const submit = async text => {
-    await click('#input'); await win.webContents.debugger.sendCommand('Input.insertText', { text });
-    await until(() => read(() => !document.querySelector('#btnSend').disabled), 'send-enabled');
-    await click('#btnSend');
+    await click('#runtimeView .rtc-composer textarea'); await win.webContents.debugger.sendCommand('Input.insertText', { text });
+    await until(() => read(() => !document.querySelector('#runtimeView .rtc-send').disabled), 'send-enabled');
+    await click('#runtimeView .rtc-send');
   };
   app.once('will-quit', () => { report.quitObserved = true; save(); });
   save(); require(path.join(h.ROOT, 'electron/main.cjs'));
@@ -163,13 +165,12 @@ async function start() {
       && prefs.webSecurity !== false && !app.commandLine.hasSwitch('no-sandbox') && !app.commandLine.hasSwitch('disable-web-security'));
     report.runtime = { electron: process.versions.electron, sandbox: prefs.sandbox, webSecurity: prefs.webSecurity,
       contextIsolation: prefs.contextIsolation, nodeIntegration: prefs.nodeIntegration, entry: 'source-observer-requires-unmodified-production-main' };
-    await until(async () => { const s = await read(functions.state); return s.connected && s.owner?.sessionId; }, 'production-ready');
+    await until(async () => { const s = await read(functions.state); return s.connected && s.conversationId && (s.owner?.sessionId || s.provisional); }, 'production-ready');
     check('production-preload', await read(() => window.piGuiDesktop?.isDesktop === true && typeof require === 'undefined'));
-    if (mode === 'live') check('explicit-model-selected', await read(functions.selectedModel, process.env.PI_PROVIDER, process.env.PI_MODEL));
     const checkpoint = path.join(world, 'checkpoint.json');
     let original;
     if (phase === 'generate') {
-      original = (await read(functions.state)).owner.sessionId;
+      original = (await read(functions.state)).conversationId;
       for (const [index, row] of samples.entries()) {
         const prompt = mode === 'offline' ? '请创建交互可视化 sample:' + row.id
           : require('./visual-replies-functional-support.cjs').livePrompt(row);
@@ -180,6 +181,10 @@ async function start() {
           const s = await read(functions.state);
           return !s.streaming && s.artifacts.length === index + 1 && s.artifacts.every(x => x.state === 'ready') && s.followup;
         }, 'artifact-' + row.id, mode === 'live' ? 240000 : 30000);
+        // A project draft has no native owner until its first send. Confirm
+        // native model identity after that binding, never from legacy state.
+        if (mode === 'live' && index === 0)
+          check('explicit-model-selected', await read(functions.selectedModel, process.env.PI_PROVIDER, process.env.PI_MODEL));
         const events = await read(functions.endObservation);
         check('tool-then-streamed-text-' + row.id, events.toolStarts === 1 && events.htmlStarts === 1
           && events.htmlSuccesses === 1 && events.textDeltasAfterHtml > 0, events);
@@ -188,21 +193,21 @@ async function start() {
         if (row.id === 'long-table') report.observations.push({ id: 'long-table-height', before: before.height, after: after.height, host: await read(functions.frameRect, row.title) });
         await shot(row.id + '-interaction');
       }
-      const saved = { sessionId: original, ids: (await read(functions.state)).artifacts.map(x => x.id) };
+      const saved = { conversationId: original, sessionId: (await read(functions.state)).owner.sessionId, ids: (await read(functions.state)).artifacts.map(x => x.id) };
       fs.writeFileSync(checkpoint, JSON.stringify(saved), { flag: 'wx' });
       check('multiple-artifacts-and-followup', saved.ids.length === samples.length && (await read(functions.state)).followup);
       await click('#btnTopbarNew');
-      await until(async () => { const s = await read(functions.state); return s.owner?.sessionId !== original && !s.artifacts.length; }, 'new-session-clears-artifacts');
+      await until(async () => { const s = await read(functions.state); return s.conversationId !== original && !s.artifacts.length; }, 'new-session-clears-artifacts');
       check('session-switch-clears-old-artifacts', true);
       await read(functions.refreshSessions);
-      await click('.pj-sess[data-session-id="' + original + '"] .pj-sess-primary');
-      await until(async () => { await read(functions.visitPendingArtifact); const s = await read(functions.state); return s.owner?.sessionId === original && s.artifacts.length === samples.length && s.artifacts.every(x => x.state === 'ready'); }, 'session-return');
+      await click('.pj-sess[data-conversation-id="' + original + '"] .pj-sess-primary');
+      await until(async () => { await read(functions.visitPendingArtifact); const s = await read(functions.state); return s.conversationId === original && s.owner?.sessionId === saved.sessionId && s.artifacts.length === samples.length && s.artifacts.every(x => x.state === 'ready'); }, 'session-return');
       check('session-return-native-artifacts', true);
     } else {
-      const saved = JSON.parse(fs.readFileSync(checkpoint, 'utf8')); original = saved.sessionId;
+      const saved = JSON.parse(fs.readFileSync(checkpoint, 'utf8')); original = saved.conversationId;
       await read(functions.refreshSessions);
-      if ((await read(functions.state)).owner.sessionId !== original)
-        await click('.pj-sess[data-session-id="' + original + '"] .pj-sess-primary');
+      if ((await read(functions.state)).conversationId !== original)
+        await click('.pj-sess[data-conversation-id="' + original + '"] .pj-sess-primary');
       await until(async () => { await read(functions.visitPendingArtifact); const s = await read(functions.state); return s.artifacts.length === samples.length && s.artifacts.every(x => x.state === 'ready'); }, 'restart-native-artifacts');
       check('restart-native-ref-identities', JSON.stringify((await read(functions.state)).artifacts.map(x => x.id)) === JSON.stringify(saved.ids));
       check('restart-followup-text', (await read(functions.state)).followup);
@@ -242,6 +247,15 @@ async function start() {
     report.completed = true;
   } catch (error) {
     report.failed = 1; report.failure = { stage, code: ['check_failed', 'condition_timeout'].includes(error.message) ? error.message : 'functional_observer_failed', name: error.name };
+    // Closed, bounded fixture facts only: preserve why a wait failed without
+    // serializing a prompt, native entry, error text or credential.
+    try {
+      const state = await read(functions.state);
+      report.failure.facts = { selected: Boolean(state.conversationId), nativeOwner: Boolean(state.owner?.sessionId),
+        provisional: state.provisional, streaming: state.streaming, followup: state.followup,
+        artifacts: state.artifacts.length, ready: state.artifacts.filter(row => row.state === 'ready').length };
+      report.failure.events = await read(functions.endObservation);
+    } catch {}
     try { if (win) await shot('first-failure'); } catch {}
   } finally {
     try { report.cleanup = await read(base.closeOwners); } catch { report.cleanup = { confirmed: false }; }

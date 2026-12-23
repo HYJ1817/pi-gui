@@ -2,6 +2,8 @@ import { HTML_ARTIFACT_THEME_KEYS } from './html-artifact-theme.js';
 import { installHtmlArtifactRuntime } from './html-artifact-runtime.js';
 import { installHtmlArtifactMeasurement } from './html-artifact-measure.js';
 import { installHtmlArtifactScroll } from './html-artifact-scroll.js';
+import { installHtmlWidgetRuntime } from './html-widget-runtime.js';
+import { widgetJson } from './html-widget-contract.js';
 
 export const HTML_ARTIFACT_FRAME_NAME = 'pi-gui-html-artifact';
 export const HTML_ARTIFACT_PROTOCOL_VERSION = 1;
@@ -24,7 +26,7 @@ const scriptJson = value => JSON.stringify(value).replace(/</g, '\\u003c')
 // The bootstrap has no host capabilities. The nonce prevents cross-frame mixup,
 // not forgery by model scripts. The host separately validates/limits every type
 // and confirms external actions. Native guards MUST also cover fresh documents.
-function frameBootstrap(configuration, installRuntime, installMeasurement, installScroll) {
+function frameBootstrap(configuration, installRuntime, installMeasurement, installScroll, installWidget, cloneJson) {
   'use strict';
   const { id, nonce, hostOrigin, theme, themeKeys, html } = configuration;
   const write = document.write.bind(document);
@@ -73,22 +75,26 @@ function frameBootstrap(configuration, installRuntime, installMeasurement, insta
   const nativeRaf = window.requestAnimationFrame.bind(window);
   const nativeCancel = window.cancelAnimationFrame.bind(window);
   const localScroll = window.scrollTo.bind(window);
-  let presentationSequence = 0, savedScroll = null, restoreFrame = null, disposed = false;
+  let presentationSequence = 0, restoreFrame = null, disposed = false;
+  const savedScroll = new Map();
   const cancelRestore = () => {
     if (restoreFrame !== null) nativeCancel(restoreFrame);
     restoreFrame = null;
   };
   const present = value => {
     if (disposed || typeof value.expanded !== 'boolean' || !Number.isSafeInteger(value.sequence)
-      || value.sequence <= presentationSequence || Object.keys(value).length !== 6
-      || Object.keys(value).some(key => !['schemaVersion', 'type', 'id', 'nonce', 'expanded', 'sequence'].includes(key))) return;
+      || value.sequence <= presentationSequence
+      || (value.layer !== undefined && !['panel', 'fullscreen'].includes(value.layer))
+      || Object.keys(value).length !== (value.layer === undefined ? 6 : 7)
+      || Object.keys(value).some(key => !['schemaVersion', 'type', 'id', 'nonce', 'expanded', 'sequence', 'layer'].includes(key))) return;
     presentationSequence = value.sequence;
+    const layer = value.layer || 'fullscreen';
     cancelRestore();
     const acknowledge = () => post({ type: 'presentation-ready', expanded: value.expanded, sequence: value.sequence });
     if (value.expanded) {
       // A second open must not replace the inline position with an expanded,
       // potentially clamped position. The host changes geometry only after ACK.
-      if (!savedScroll) savedScroll = { left: window.scrollX, top: window.scrollY };
+      if (!savedScroll.has(layer)) savedScroll.set(layer, { left: window.scrollX, top: window.scrollY });
       acknowledge();
     } else {
       // Host has already restored inline geometry. No host scroll target/RPC.
@@ -96,16 +102,19 @@ function frameBootstrap(configuration, installRuntime, installMeasurement, insta
         restoreFrame = nativeRaf(() => {
           restoreFrame = null;
           if (disposed) return;
-          if (savedScroll) localScroll({ ...savedScroll, behavior: 'instant' });
-          savedScroll = null;
+          const position = savedScroll.get(layer);
+          if (position) localScroll({ ...position, behavior: 'instant' });
+          savedScroll.delete(layer);
           acknowledge();
         });
       });
     }
   };
   const measurement = installMeasurement(window, post);
+  const widgetRuntime = configuration.widget ? installWidget(window, configuration, post, cloneJson) : null;
+  if (configuration.widget && !widgetRuntime) { measurement.dispose(); return; }
   const runtime = installRuntime(window);
-  if (!runtime || !installScroll(window)) { measurement.dispose(); runtime?.dispose(); return; }
+  if (!runtime || !installScroll(window)) { measurement.dispose(); runtime?.dispose(); widgetRuntime?.dispose(); return; }
   let hostVisible = true;
   const pausedAnimations = new Set();
   const updateVisibility = () => {
@@ -139,8 +148,8 @@ function frameBootstrap(configuration, installRuntime, installMeasurement, insta
   document.addEventListener('visibilitychange', updateVisibility);
   updateVisibility();
   const dispose = () => {
-    disposed = true; cancelRestore(); savedScroll = null;
-    measurement.dispose(); runtime.dispose(); pausedAnimations.clear();
+    disposed = true; cancelRestore(); savedScroll.clear();
+    measurement.dispose(); runtime.dispose(); widgetRuntime?.dispose(); pausedAnimations.clear();
   };
   receive('pagehide', dispose, { once: true }); receive('unload', dispose, { once: true });
   const now = performance.now.bind(performance);
@@ -184,7 +193,27 @@ function frameBootstrap(configuration, installRuntime, installMeasurement, insta
   }, { capture: true, passive: false });
   // Parse model bytes only inside this already restricted realm, and only once
   // the non-configurable network/RTC locks have all been proved successful.
-  write('<style>html,body{margin:0;padding:0;width:100%;min-width:0;min-height:0;height:auto;'
+  // Widget defaults are intentionally zero-specificity and precede author CSS.
+  // Ordinary html_render documents retain their original UA control styling.
+  const widgetControls = configuration.widget
+    ? ':where(input,textarea,select,button){font:inherit;color:var(--foreground)}'
+      + ':where(input:not([type="checkbox"],[type="radio"],[type="range"],[type="color"],[type="hidden"],'
+      + '[type="button"],[type="submit"],[type="reset"],[type="image"]),textarea,select)'
+      + '{min-height:32px;max-width:100%;padding:5px 10px;background:var(--input);border:1px solid var(--border);border-radius:var(--radius)}'
+      + ':where(textarea){min-height:80px;resize:vertical}'
+      + ':where(button,input[type="button"],input[type="submit"],input[type="reset"])'
+      + '{min-height:32px;max-width:100%;padding:5px 12px;background:var(--primary);color:var(--primary-foreground);'
+      + 'border:1px solid transparent;border-radius:var(--radius);cursor:pointer}'
+      + ':where(input[type="checkbox"],input[type="radio"]){width:16px;height:16px;margin:4px 6px 4px 0;vertical-align:middle;accent-color:var(--primary)}'
+      + ':where(input[type="range"]){max-width:100%;accent-color:var(--primary)}'
+      + ':where(input[type="color"]){width:40px;height:32px;padding:2px;background:var(--input);border:1px solid var(--border);border-radius:var(--radius)}'
+      + ':where(input,textarea,select,button):where(:disabled){opacity:.5;cursor:not-allowed}'
+      + ':where(input,textarea,select,button):where(:focus-visible){outline:2px solid var(--ring);outline-offset:2px}'
+    : '';
+  // Widget authors often set body margins. Automatic block sizing accounts for
+  // both margins without clipping authored overflow or changing legacy replies.
+  write('<style>html,body{margin:0;padding:0;' + (configuration.widget ? '' : 'width:100%;')
+    + 'min-width:0;min-height:0;height:auto;'
     + 'background:var(--background);color:var(--foreground);'
     + 'font-family:var(--font-sans);font-size:var(--font-size,14px);line-height:1.45;box-sizing:border-box}'
     + 'html{overflow:auto;overscroll-behavior:auto}*,*::before,*::after{box-sizing:inherit}'
@@ -201,16 +230,18 @@ function frameBootstrap(configuration, installRuntime, installMeasurement, insta
     + '::-webkit-scrollbar-corner{background:transparent}::-webkit-scrollbar-button{display:none}'
     + '@supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:var(--ui-scrollbar,GrayText) transparent}}}'
     + 'html[data-pi-artifact-paused] *,html[data-pi-artifact-paused] *::before,html[data-pi-artifact-paused] *::after'
-    + '{animation-play-state:paused!important;transition:none!important}</style></head><body>'
+    + '{animation-play-state:paused!important;transition:none!important}' + widgetControls + '</style></head><body>'
     + html + '</body></html>');
 }
 
 // Deliberately only concatenate strings. DOMParser/template.innerHTML in the
 // host would resolve resources before sandbox/network policy is in force.
-export function htmlArtifactDocument(html, { id, nonce, hostOrigin, theme }) {
-  const configuration = scriptJson({ id, nonce, hostOrigin, theme, html, themeKeys: HTML_ARTIFACT_THEME_KEYS });
+export function htmlArtifactDocument(html, { id, nonce, hostOrigin, theme, widget }) {
+  const configuration = scriptJson({ id, nonce, hostOrigin, theme, html, themeKeys: HTML_ARTIFACT_THEME_KEYS,
+    ...(widget ? { widget } : {}) });
   return '<!doctype html><html><head><meta charset="utf-8">'
     + `<meta http-equiv="Content-Security-Policy" content="${HTML_ARTIFACT_CSP}">`
     + `<script>(${frameBootstrap.toString()})(${configuration},${installHtmlArtifactRuntime.toString()},`
-    + `${installHtmlArtifactMeasurement.toString()},${installHtmlArtifactScroll.toString()});</script>`;
+    + `${installHtmlArtifactMeasurement.toString()},${installHtmlArtifactScroll.toString()},`
+    + `${widget ? installHtmlWidgetRuntime.toString() : 'null'},${widget ? widgetJson.toString() : 'null'});</script>`;
 }

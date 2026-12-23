@@ -137,6 +137,7 @@ export function createRouter({
   subagents = null,
   classicExecutionHistory = null,
   htmlArtifacts = null,
+  htmlWidgets = null,
   messageEdit = null,
   reviewComments = null,
   collabDocuments = null,
@@ -290,6 +291,8 @@ export function createRouter({
     if (url.pathname === '/api/html-artifacts/read') {
       return htmlArtifacts ? htmlArtifacts.handle(req, res) : json(res, 409, { ok: false, code: 'reference_pending' });
     }
+    if (url.pathname === '/api/html-widgets') return htmlWidgets
+      ? htmlWidgets.handle(req, res) : json(res, 409, { ok: false, code: 'reference_pending' });
     if (url.pathname === '/api/execution-history') {
       return classicExecutionHistory ? classicExecutionHistory(req, res) : json(res, 409, { ok: false, code: 'history_unavailable' });
     }

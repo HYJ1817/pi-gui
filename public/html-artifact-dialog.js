@@ -79,12 +79,22 @@ export function createArtifactDialog({ wrapper, title, document: doc, layout,
     expand.setAttribute('aria-disabled', String(opening || restoring || unavailable));
     expand.setAttribute('aria-busy', String(opening || restoring));
   }
+  function resetPresentation() {
+    ++transition; cancelPresentation();
+    opening = false; restoring = false; unavailable = false;
+    if (supported) expand.title = '全屏查看可视化';
+    updateExpand();
+  }
   function restorePresentation() {
     const generation = ++transition;
     restoring = true; updateExpand();
     // Do not let another true cancel the frame's double-native-rAF restoration.
     // A restore timeout leaves inline usable, but expansion closed until remount.
-    Promise.resolve().then(() => !disposed && generation === transition && present(false)).catch(() => false).then(ok => {
+    // Queue the restore intent before a following panel/open action can queue
+    // its save. The viewer serializes these across both presentation layers.
+    let pending;
+    try { pending = present(false); } catch { pending = false; }
+    Promise.resolve(pending).catch(() => false).then(ok => {
       if (disposed || generation !== transition) return;
       restoring = false; unavailable = !ok;
       if (!ok) {
@@ -134,7 +144,7 @@ export function createArtifactDialog({ wrapper, title, document: doc, layout,
   }
   function close(restore = true) {
     if (!opening && !expanded) return false;
-    ++transition; opening = false; cancelPresentation();
+    ++transition; opening = false;
     const action = () => {
       expanded = false;
       if (surface.open) surface.close();
@@ -179,12 +189,11 @@ export function createArtifactDialog({ wrapper, title, document: doc, layout,
   const api = {
     surface, stage, viewport, expand, open, close,
     isExpanded: () => expanded && activeDialogs.get(doc) === api,
+    resetPresentation,
     setFrame(next, initialHeight = 320) {
-      ++transition; cancelPresentation();
-      opening = false; restoring = false; unavailable = false;
+      resetPresentation();
       frame = next; metrics = { height: initialHeight }; expandedHeight = initialHeight;
-      if (supported) expand.title = '全屏查看可视化';
-      updateExpand(); geometry();
+      geometry();
     },
     resize(value) {
       metrics = value;

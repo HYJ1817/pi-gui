@@ -1,0 +1,143 @@
+[
+  {
+    "case": "F1-initial-state-after-cancel",
+    "result": {
+      "code": "stale_runtime"
+    },
+    "writes": 0,
+    "persisted": {
+      "state": {},
+      "revision": 0
+    },
+    "dataDir": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-widget-review-round2-565c36e2f3cd45be931a397c9ac84cf3\\run-Q7VhrX\\fixture-1"
+  },
+  {
+    "case": "F2-unchanged-source-drops-initial-state",
+    "response": {
+      "id": "1696756d0c386e484d56ecc11bd185c618945f748ae06572b5941a2a2f1b8172",
+      "baseVersion": "cbd7e7b2d9e089441237155272b4904a4313a1687a9dafe54df5f05d850593b7",
+      "unchanged": true
+    },
+    "before": {
+      "state": {},
+      "revision": 0
+    },
+    "after": {
+      "state": {
+        "choice": "initial-value"
+      },
+      "revision": 1
+    }
+  },
+  {
+    "case": "F3-known-rejection-concurrent-rollback",
+    "second": {
+      "status": 200,
+      "body": {
+        "ok": true,
+        "receipt": {
+          "requestId": "review_request_B0000",
+          "status": "queued"
+        }
+      }
+    },
+    "rejected": {
+      "status": 409,
+      "body": {
+        "ok": false,
+        "code": "runtime_busy"
+      }
+    },
+    "retry": {
+      "status": 200,
+      "body": {
+        "ok": true,
+        "receipt": {
+          "requestId": "review_request_A0000",
+          "status": "queued"
+        }
+      }
+    },
+    "beforeRetry": {
+      "state": {
+        "receipts": [
+          {
+            "artifactId": "a2950e27c201964f03154ebef18252e2a1e75e5d794cb03f476e5356008a9b5d",
+            "data": {
+              "n": 1
+            },
+            "digest": "167c16769ab58b5714e2095867197f2dc40fee3ae69a18193e23fb711040ccfb",
+            "incarnation": "7f580077-a8fd-4721-b7e7-56d1c532b1e4",
+            "requestId": "review_request_B0000",
+            "status": "queued",
+            "summary": "Review submission"
+          }
+        ]
+      },
+      "revision": 4
+    },
+    "attempts": 3,
+    "nativeCalls": 2,
+    "ledger": {
+      "state": {
+        "receipts": [
+          {
+            "artifactId": "a2950e27c201964f03154ebef18252e2a1e75e5d794cb03f476e5356008a9b5d",
+            "data": {
+              "n": 1
+            },
+            "digest": "167c16769ab58b5714e2095867197f2dc40fee3ae69a18193e23fb711040ccfb",
+            "incarnation": "7f580077-a8fd-4721-b7e7-56d1c532b1e4",
+            "requestId": "review_request_B0000",
+            "status": "queued",
+            "summary": "Review submission"
+          },
+          {
+            "artifactId": "a2950e27c201964f03154ebef18252e2a1e75e5d794cb03f476e5356008a9b5d",
+            "data": {
+              "n": 1
+            },
+            "digest": "1e5d6edda7653316af7d5837ddee512b24bd17e05daea8cf9dae0392f737b6a3",
+            "incarnation": "7f580077-a8fd-4721-b7e7-56d1c532b1e4",
+            "requestId": "review_request_A0000",
+            "status": "queued",
+            "summary": "Review submission"
+          }
+        ]
+      },
+      "revision": 6
+    },
+    "pendingSubmissions": [
+      {
+        "requestId": "review_request_B0000",
+        "summary": "Review submission",
+        "data": {
+          "n": 1
+        },
+        "artifactId": "a2950e27c201964f03154ebef18252e2a1e75e5d794cb03f476e5356008a9b5d",
+        "status": "queued"
+      },
+      {
+        "requestId": "review_request_A0000",
+        "summary": "Review submission",
+        "data": {
+          "n": 1
+        },
+        "artifactId": "a2950e27c201964f03154ebef18252e2a1e75e5d794cb03f476e5356008a9b5d",
+        "status": "queued"
+      }
+    ]
+  },
+  {
+    "case": "F4-unacknowledged-publication-pins-other-branch",
+    "unacknowledged": "7187032b926cd7aacddca50d4c50c2e798c77c859410791946b830797a855fd3",
+    "visible": "c1248b88561f7f921ea86b450d1ba26660b7dc99acdaceeb50fd121d6ea00dd2",
+    "failures": [],
+    "successfulVersions": [
+      2,
+      2
+    ],
+    "sameTupleReused": true,
+    "afterServiceRestart": "7377c24beafdd91d47e8d7784b7d16823bf02b3b30d54732674a3b06e63e1486"
+  }
+]

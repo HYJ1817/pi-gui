@@ -5,11 +5,35 @@
  * swaps and is never reused (Electron 44 WebFrameMain contract). The fixed name
  * locates candidate frames, but does not grant them any host privilege.
  *
- * This is defense in depth, NOT a standalone HTML sanitizer/network sandbox:
- * the trusted srcdoc prefix must install CSP and lock RTC/WebTransport/worker
- * constructors before untrusted bytes. webRequest does not intercept ICE.
+ * webRequest does not intercept ICE or speculative DNS. The UI Session therefore
+ * also owns a rejecting proxy, and Chromium disables speculative DNS in every
+ * renderer before any document exists. The trusted srcdoc prefix still installs
+ * CSP and locks constructors as defense in depth.
  */
+const { createServer } = require('node:net');
 const { desktopQualification } = require('./desktop-qualification.cjs');
+const DNS_SETTING = 'dnsPrefetchingEnabled';
+
+function dnsPrefetchDisabled(getSwitchValue) {
+  try {
+    const values = getSwitchValue('blink-settings').split(',')
+      .map(value => value.trim()).filter(value => value.split('=')[0].trim() === DNS_SETTING);
+    return values.length === 1 && values[0] === `${DNS_SETTING}=false`;
+  } catch { return false; }
+}
+
+// Chromium's public blink-settings switch applies after WebPreferences, in
+// WebViewImpl::UpdateWebPreferences. Unlike X-DNS-Prefetch-Control, this setting
+// also covers PreloadHelper::DnsPrefetchIfNeeded and cannot be enabled by meta.
+// It disables speculative DNS across the app, including Browser partitions;
+// ordinary Browser navigation and the backend's Node resolver remain enabled.
+function configureHtmlArtifactBlink(app) {
+  if (app.isReady()) throw Error('artifact_network_startup_late');
+  const existing = app.commandLine.getSwitchValue('blink-settings').split(',')
+    .filter(value => value.trim() && value.split('=')[0].trim() !== DNS_SETTING);
+  app.commandLine.appendSwitch('blink-settings', [...existing, `${DNS_SETTING}=false`].join(','));
+  if (!dnsPrefetchDisabled(name => app.commandLine.getSwitchValue(name))) throw Error('artifact_dns_unavailable');
+}
 const FRAME_NAME = 'pi-gui-html-artifact';
 const CHANNELS = Object.freeze({
   register: 'pi-gui:visual-replies-register-frame',
@@ -55,12 +79,71 @@ function inspectHostFrames() {
 
 function createHtmlArtifactSecurity({ getWindow, origin, argv = process.argv,
   execArgv = process.execArgv, env = process.env, hasSwitch = () => false,
+  getSwitchValue = () => '', createDenyServer = createServer,
+  onNetworkFailure = () => process.exit(1),
   registrationTimeoutMs = 1000, pollIntervalMs = 10 } = {}) {
   const states = new Map();
   let ipc = null, ipcInstalled = false, disposed = false, guardedSession = null, requestsInstalled = false;
   const environment = { argv, execArgv, env, hasSwitch };
   const waitMs = Math.max(1, Math.min(2000, registrationTimeoutMs));
   const pollMs = Math.max(1, Math.min(50, pollIntervalMs));
+  let networkPreparation = null, networkReady = false, networkFailed = false, denyServer = null;
+
+  function loseNetworkBoundary() {
+    const wasReady = networkReady;
+    networkReady = false; networkFailed = true;
+    // Refusing future registration does not stop scripts already running. On
+    // listener loss, request asynchronous destruction of guarded contents, then
+    // immediately terminate the production process through onNetworkFailure.
+    // destroy() alone is not a synchronous guarantee. No renderer invokes this.
+    if (wasReady) for (const state of [...states.values()]) {
+      try { if (!state.wc.isDestroyed()) state.wc.destroy(); } catch { /* Electron may already be destroying it. */ }
+    }
+    if (wasReady) onNetworkFailure();
+  }
+
+  function closeDenyServer() {
+    if (!disposed || states.size || !denyServer) return;
+    networkReady = false;
+    try { denyServer.close(); } catch { /* Already closed after a bind failure. */ }
+  }
+
+  function prepareSessionNetwork(selectedSession) {
+    if (disposed || selectedSession !== guardedSession) return Promise.reject(Error('artifact_session_unavailable'));
+    if (networkPreparation) return networkPreparation;
+    networkPreparation = (async () => {
+      const target = new URL(origin);
+      if (target.protocol !== 'http:' || target.hostname !== '127.0.0.1' || target.origin !== origin
+        || !dnsPrefetchDisabled(getSwitchValue)) throw Error('artifact_network_unavailable');
+      // Keep this address bound until the guarded WebContents are destroyed. A
+      // guessed unused port could later become somebody else's forwarding proxy.
+      denyServer = createDenyServer(socket => socket.destroy());
+      denyServer.maxConnections = 64;
+      denyServer.on('error', loseNetworkBoundary);
+      denyServer.on('close', loseNetworkBoundary);
+      await new Promise((resolve, reject) => {
+        denyServer.once('error', reject);
+        denyServer.listen(0, '127.0.0.1', () => { denyServer.removeListener('error', reject); resolve(); });
+      });
+      denyServer.unref();
+      const port = denyServer.address()?.port;
+      if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw Error('artifact_network_unavailable');
+      await selectedSession.setProxy({ mode: 'fixed_servers', proxyRules: `http://127.0.0.1:${port}`,
+        // RTC TCP uses an HTTPS proxy lookup. Only HTTP to the exact backend
+        // may go direct; there is no generic loopback or HTTPS bypass.
+        proxyBypassRules: `<-loopback>;${origin}` });
+      // This also makes the preparation safe after trusted-only test controls:
+      // no pooled connection from the previous routing policy may survive it.
+      await selectedSession.closeAllConnections();
+      if (disposed || networkFailed || !denyServer.listening || !dnsPrefetchDisabled(getSwitchValue)) throw Error('artifact_network_unavailable');
+      networkReady = true;
+    })().catch(error => {
+      networkReady = false;
+      try { denyServer?.close(); } catch { /* Preserve the original preparation failure. */ }
+      throw error;
+    });
+    return networkPreparation;
+  }
 
   function selfUrl(url) {
     try { const parsed = new URL(url); return parsed.origin === origin && !parsed.username && !parsed.password; }
@@ -208,9 +291,11 @@ function createHtmlArtifactSecurity({ getWindow, origin, argv = process.argv,
   async function registerFrame(event, request) {
     if (!isTrustedSender(event)) return fail('untrusted_sender');
     if (!validRequest(request)) return fail('invalid_request');
+    try { await networkPreparation; } catch { return fail('unsafe_environment'); }
+    if (!isTrustedSender(event)) return fail('untrusted_sender');
     const state = states.get(event.sender);
     if (!requestsInstalled || guardedSession !== state.wc.session || !safeEnvironment(state.wc, environment)
-      || !state.rtcRestricted) return fail('unsafe_environment');
+      || !state.rtcRestricted || !networkReady || !dnsPrefetchDisabled(getSwitchValue)) return fail('unsafe_environment');
     if (state.pending.size >= MAX_PENDING) return fail('registration_busy');
     return new Promise(resolve => {
       let timer = null, timeout = null, finished = false;
@@ -331,6 +416,7 @@ function createHtmlArtifactSecurity({ getWindow, origin, argv = process.argv,
     wc.once('destroyed', () => {
       for (const cancel of [...state.pending]) cancel();
       states.delete(wc); state.roots.clear();
+      closeDenyServer();
       wc.removeListener('will-frame-navigate', navigate); wc.removeListener('will-redirect', redirect);
       wc.removeListener('did-frame-navigate', commit);
     });
@@ -359,12 +445,13 @@ function createHtmlArtifactSecurity({ getWindow, origin, argv = process.argv,
   function dispose() {
     disposed = true; removeIpc();
     for (const state of states.values()) for (const cancel of [...state.pending]) cancel();
+    closeDenyServer();
     // Request/navigation/download protection remains until actual destruction.
   }
 
-  return { installIpc, installSessionGuards, installRequestGuards, attachWebContents,
+  return { installIpc, installSessionGuards, prepareSessionNetwork, installRequestGuards, attachWebContents,
     isTrustedSender, guardHandler, isArtifactFrame, shouldBlockRequest, canAuthenticateRequest,
     shouldBlockNavigation, canOpenExternal, registerFrame, releaseFrame, dispose };
 }
 
-module.exports = { createHtmlArtifactSecurity, safeEnvironment, FRAME_NAME, CHANNELS };
+module.exports = { createHtmlArtifactSecurity, configureHtmlArtifactBlink, safeEnvironment, FRAME_NAME, CHANNELS };
