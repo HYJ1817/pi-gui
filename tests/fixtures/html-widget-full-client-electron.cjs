@@ -376,6 +376,14 @@ async function start() {
       label,
       phase.startsWith('local-') ? 45000 : 300000
     );
+  // A click replaces the srcdoc. Wait for the host's new ready card before
+  // probing that document, then independently match the in-frame version.
+  const waitForVersion = (version, label) =>
+    until(async () => {
+      const { widgets } = await read(f.state);
+      if (widgets.length !== 1 || widgets[0].state !== 'ready' || widgets[0].version !== 'v' + version) return false;
+      return (await frameState())?.version === version;
+    }, label);
   const pinFirst = async () => {
     await click('.html-widget-bar button[aria-haspopup="menu"]');
     await until(
@@ -389,7 +397,7 @@ async function start() {
       return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
     });
     await pointer(historyPoint);
-    await until(async () => (await frameState())?.version === 1, 'historical-v1');
+    await waitForVersion(1, 'historical-v1');
   };
   const session = async conversationId => {
     await read(f.sessions);
@@ -758,7 +766,7 @@ async function start() {
         (await frame()).sub === pinned && (await frameState()).version === 1
       );
       await click('.html-widget-bar button:nth-of-type(2)');
-      await until(async () => (await frameState())?.version === 3, 'restored-latest');
+      await waitForVersion(3, 'restored-latest');
       const restored = await frameState();
       check(
         'restored-source-keeps-current-business-state',
@@ -886,7 +894,7 @@ async function start() {
       check('history-pinned-v1', (await frameState()).status === 'INITIAL');
       await shot('history-v1');
       await click('.html-widget-bar button:nth-of-type(2)');
-      await until(async () => (await frameState())?.version >= 4, 'back-latest');
+      await waitForVersion(busy.refs.at(-1).version, 'back-latest');
       check('history-return-latest', (await frameState()).status === 'BUSY_POINTER_OK');
       const realm = (await frame()).sub,
         realmOrigin = (await frameState()).timeOrigin;
