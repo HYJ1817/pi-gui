@@ -56,29 +56,30 @@ import { createSessionDerivedCache, sessionReadCacheVersion } from '../lib/sessi
  * The two workspace systems have distinct project IDs and may fail independently
  * (for example, listing worktrees for a non-Git project). Keep this composition
  * injectable so the server and integration tests exercise the same path. */
-export function createRuntimeSearchCandidates({ worktrees, ordinarySessions, getOrdinarySessions = null, getRegistry = () => null } = {}) {
-  return async cwd => {
+export function createRuntimeSearchCandidates({ worktrees, ordinarySessions, getOrdinarySessions = null, getRegistry = () => null, projectIdentity = null } = {}) {
+  return async (cwd, { forAgent = false, includeOrdinary = true } = {}) => {
     let registry = null, ordinary = ordinarySessions;
-    try { registry = getRegistry(); } catch { return []; }
+    try { registry = getRegistry(); } catch { return forAgent ? null : []; }
     try { if (typeof getOrdinarySessions === 'function') ordinary = getOrdinarySessions(); } catch { ordinary = null; }
-    if (typeof registry?.searchTargets !== 'function') return [];
+    if (typeof registry?.searchTargets !== 'function') return forAgent ? null : [];
     const targets = [], seen = new Set();
     const append = projectId => {
       if (typeof projectId !== 'string' || !projectId) return;
       try {
-        for (const target of registry.searchTargets(projectId) || []) {
+        for (const target of registry.searchTargets(projectId, { forAgent }) || []) {
           const id = target?.locator?.conversationId;
           if (typeof id !== 'string' || !id || seen.has(id)) continue;
           seen.add(id);
           targets.push(target);
         }
-      } catch { /* An unavailable workspace source must not suppress the other one. */ }
+      } catch { if (forAgent) targets.incomplete = true; }
     };
-    try { append((await ordinary?.workspaceFor(cwd))?.projectId); } catch { /* Not an ordinary registered project. */ }
+    if (includeOrdinary) try { append((await ordinary?.workspaceFor(cwd))?.projectId); }
+    catch { if (forAgent) targets.incomplete = true; }
     try {
       const project = worktrees?.projectFor(cwd) || cwd;
-      append((await worktrees?.list({ project }))?.projectId);
-    } catch { /* Non-Git ordinary projects still retain their independent candidates. */ }
+      append(forAgent && projectIdentity ? projectIdentity(project) : (await worktrees?.list({ project }))?.projectId);
+    } catch { if (forAgent) targets.incomplete = true; }
     return targets;
   };
 }
@@ -510,10 +511,99 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
       ).finally(() => { req.off?.('aborted', onAborted); res.off?.('close', onClose); });
   }
 
+  /* Private source for the Agent's read-only tools. Keep candidates, native
+   * witnesses and file handles inside this closure. Never revive a deleted
+   * native through its Registry locator. A partial window cannot prove a tree. */
+  async function historyInventory(project, { signal, verify, permitted }) {
+    const cwd = P.registeredSessionProject(project);
+    if (!cwd || !permitted(cwd)) return null;
+    const inventory = await P.ownedSessions(cwd, { signal, forAgent: true });
+    verify();
+    if (P.normCwd(inventory.cwd) !== P.normCwd(cwd) || inventory.readUnavailable) return null;
+    const unsupported = inventory.nativeHistoryIssue === 'secure_files_unsupported';
+    if (!unsupported && (inventory.flagsUnavailable || !inventory.deleted)) return null;
+    const rows = unsupported ? await P.runtimeRows(cwd) : [];
+    verify();
+    const items = [], seen = new Set(), readOwners = new Map();
+    let skipped = inventory.skipped || 0;
+    const targetKey = t => JSON.stringify([t.locator, t.sessionLocator, t.sessionIdentity, t.cwd]);
+    const sameRow = (rows, t) => rows.some(row => row.conversationId === t.locator.conversationId && row.nativeSessionId === t.sessionId);
+    const loadTargets = () => runtimeCandidates(cwd, { forAgent: true, includeOrdinary: unsupported });
+    // A long search can straddle deletion or a workspace change. Re-check
+    // the owners of this page together before publishing any of its quotes.
+    async function current() {
+      verify();
+      if (!readOwners.size) return true;
+      const runtime = [...readOwners.keys()].filter(owner => owner.locator);
+      if (runtime.length) {
+        const targets = new Set((await loadTargets() || []).filter(t => !t.restricted).map(targetKey));
+        if (runtime.some(owner => !targets.has(targetKey(owner)))) return false;
+      }
+      if (unsupported) {
+        const live = await P.runtimeRows(cwd);
+        if (runtime.some(owner => !sameRow(live, owner))) return false;
+      } else {
+        const flags = await P.readFlags();
+        if (flags.unavailable) return false;
+        const deleted = new Set(flags.deleted.map(row => row.sessionId));
+        for (const owner of readOwners.keys()) if (deleted.has(owner.sessionId)) return false;
+      }
+      verify();
+      return [...readOwners].every(([owner, witness]) => permitted(owner.cwd, owner.locator) === witness);
+    }
+    function append(candidate, target, identity, archived) {
+      const file = target ? target.sessionLocator : candidate.file;
+      const key = P.normCwd(file), owner = target || candidate;
+      if (seen.has(key)) return;
+      const witness = permitted(owner.cwd, owner.locator);
+      if (!key || !identity || !owner.sessionId || !witness) { skipped++; return; }
+      seen.add(key);
+      const stat = target ? statOf(file) : null;
+      const version = target ? [stat.mtimeMs, stat.size] : [candidate.witness.target.lastWrite, candidate.witness.target.size];
+      items.push({ identity: [key, owner.sessionId, identity, target?.locator, witness], archived, version,
+        updatedAt: candidate?.updatedAt ?? stat.mtimeMs,
+        async read(allBranches, maxBytes) {
+          verify();
+          if (permitted(owner.cwd, owner.locator) !== witness) return null;
+          const r = target ? await readRuntimeCandidate(target, maxBytes)
+            : await P.readCapped(file, maxBytes, candidate.witness, candidate.root, candidate.rootWitness);
+          verify();
+          if (permitted(owner.cwd, owner.locator) !== witness || !r || typeof r.text !== 'string' || (target ? !r.ok : !r.witness)
+            || r.readState !== undefined && r.readState !== 'complete') return null;
+          if (r.truncated || r.size > maxBytes || r.offset > 0) return { truncated: true };
+          const framed = frameSessionJsonl(r.text), header = framed.values[0];
+          if (!framed.ok || framed.incompleteTail || ![2, 3].includes(header?.version) || header.type !== 'session'
+            || header.id !== owner.sessionId || typeof header.cwd !== 'string' || P.normCwd(header.cwd) !== P.normCwd(owner.cwd)) return null;
+          const branch = nativeHistoryWindow(r.text, false, framed);
+          if (!branch) return null;
+          readOwners.set(owner, witness);
+          return { entries: (allBranches ? framed : branch).values.slice(1).filter(Boolean), bytes: Buffer.byteLength(r.text) };
+        } });
+    }
+    if (!unsupported) for (const item of inventory.items) {
+      if (!item.rootWitness || !item.witness || inventory.deleted.has(item.sessionId)) { skipped++; continue; }
+      append(item, null, item.witness.target?.identity, Boolean(item.archived));
+    }
+    const targets = readRuntimeCandidate ? await loadTargets() : [];
+    verify();
+    for (const target of targets || []) {
+      if (target?.restricted || !target?.sessionId || target.locator?.nativeSessionId !== target.sessionId
+        || !target.sessionLocator || inventory.deleted?.has(target.sessionId)) continue;
+      if (unsupported && !sameRow(rows, target)) continue;
+      // Native inventory is authoritative for ordinary sessions on Windows.
+      // Only independently bound Runtime worktrees can add different files.
+      if (!unsupported && P.normCwd(target.cwd) === P.normCwd(cwd)) continue;
+      append(null, target, target.sessionIdentity, Boolean(inventory.archived?.has(target.sessionId)));
+    }
+    items.sort((a, b) => b.updatedAt - a.updatedAt || a.identity[0].localeCompare(b.identity[0]));
+    return { items, current, skipped, incomplete: unsupported || !targets || targets.incomplete === true,
+      maxSessionBytes: L.maxSessionBytes, maxTotalBytes: L.maxTotalBytes };
+  }
+
   /** 供测试与调试：清空解析缓存。 */
   function clearCache() {
     cache.clear();
   }
 
-  return { search, handle, clearCache, _limits: L, _cacheStats: cache.stats };
+  return { search, handle, historyInventory, clearCache, _limits: L, _cacheStats: cache.stats };
 }

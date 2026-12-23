@@ -92,7 +92,7 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
   function render(record, view, backend, language, visible) {
     const target = record?.item.conversationId;
     const pending = visible ? [...held].filter(row => row.target === target && current(row)) : [];
-    const sent = visible ? view.queuedInput?.texts : null;
+    const sent = visible ? view.queuedInput?.rows : null;
     if (rendered?.revision !== revision || rendered.view !== view || rendered.language !== language
       || rendered.sent !== sent || rendered.visible !== visible || rendered.size !== pending.length) {
       rendered = { revision, view, language, sent, visible, size: pending.length };
@@ -100,9 +100,10 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
       for (const row of pending) {
         const item = node('div', 'rtc-queue-item');
         item.append(node('span', 'rtc-queue-text', row.text));
-        if (row.sending) item.append(node('span', '', uiText('正在追加', 'Sending')));
+        if (row.type === 'follow_up') item.append(node('span', '', uiText('本轮结束后', 'After this turn')));
+        if (row.sending) item.append(node('span', '', uiText('正在交给 Pi', 'Sending to Pi')));
         else {
-          const now = node('button', 'btn ghost tiny rtc-queue-now', uiText('立即追加', 'Send now'));
+          const now = node('button', 'btn ghost tiny rtc-queue-now', uiText('现在交给 Pi', 'Send to Pi now'));
           const cancel = node('button', 'btn ghost tiny rtc-queue-cancel', uiText('取消排队', 'Cancel'));
           now.type = cancel.type = 'button';
           now.onclick = () => { if (list.contains(item)) void dispatch(row); };
@@ -115,9 +116,10 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
         }
         list.append(item);
       }
-      for (const text of sent || []) {
+      for (const row of sent || []) {
         const item = node('div', 'rtc-queue-item');
-        item.append(node('span', 'rtc-queue-text', text), node('span', '', uiText('已交给 Pi', 'With Pi')));
+        item.append(node('span', 'rtc-queue-text', row.text), node('span', '', row.type === 'follow_up'
+          ? uiText('已交给 Pi · 本轮结束后', 'With Pi · After this turn') : uiText('已交给 Pi', 'With Pi')));
         list.append(item);
       }
     }

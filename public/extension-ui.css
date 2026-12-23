@@ -1,0 +1,38 @@
+/* Text-only Pi extension output shares the composer surface and scrolls
+   independently of attachments, the text field, and the send / stop bar. */
+.extension-ui {
+  min-inline-size: 0;
+  max-block-size: min(144px, 18vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: var(--ui-space-1);
+  color: var(--ds-text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-caption);
+  line-height: var(--leading-caption);
+  overflow-wrap: anywhere;
+}
+.extension-ui[hidden], .extension-ui-suggestion[hidden] { display: none; }
+.extension-ui-below { max-block-size: min(80px, 10vh); }
+.extension-ui-header, .extension-ui-bar, .extension-ui-actions, .extension-ui-notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ui-space-1) var(--ui-space-2);
+}
+.extension-ui-label, .extension-ui-title { font-weight: var(--font-weight-medium); }
+.extension-ui-title, .extension-ui-widget, .extension-ui-suggestion { color: var(--ds-text-primary); }
+.extension-ui-actions { margin-inline-start: auto; }
+.extension-ui-status, .extension-ui-title, .extension-ui-widget, .extension-ui-text {
+  white-space: pre-wrap;
+  unicode-bidi: isolate;
+  min-inline-size: 0;
+}
+.extension-ui-suggestion:not([hidden]) + .extension-ui-header:not(:empty),
+.extension-ui-widget + .extension-ui-widget { margin-block-start: var(--ui-space-1); }
+.extension-ui-notice > .extension-ui-text { flex: 1 1 12em; }
+.extension-ui-notice[data-kind="error"] { color: var(--ds-text-danger); }
+.extension-ui-notice[data-kind="warning"] { color: var(--ds-text-warning); }
+.rtc-approvals:not(:empty) + .rtc-composer > .extension-ui { max-block-size: 9vh; }
+.rtc-approvals:not(:empty) + .rtc-composer > .extension-ui-below { max-block-size: 6vh; }

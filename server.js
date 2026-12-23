@@ -162,6 +162,10 @@ import { cleanupStaleTemp } from './server/environment-download.js';
 import { createApprovalProbe } from './server/approval-probe.js';
 import { createSessions } from './server/sessions.js';
 import { createSessionSearch, createRuntimeSearchCandidates } from './server/session-search.js';
+import { createAgentHistory } from './server/agent-history.js';
+import { queryHistory } from './extensions/pi-gui-history/history.js';
+import { projectExtensionUi } from './lib/extension-ui-model.js';
+import { createCompactionReader, projectCompactionEvent } from './server/compaction.js';
 import { createSessionTitleStore } from './server/session-title-store.js';
 import { createPromptSuggestionSettings } from './server/prompt-suggestion-settings.js';
 import { createToolApprovalSettings } from './server/tool-approval-settings.js';
@@ -325,7 +329,7 @@ const piLaunch = createPiLaunch({
   getCwd: () => runtime.getCurrentCwd(),
 });
 
-const sse = createEventBus({ getBridgeSnapshot: () => ({ ...rpc.getState(), classicRunActive: piActivity.state().runActive }) });
+const sse = createEventBus({ getBridgeSnapshot: () => ({ ...rpc.getState(), ...piActivity.turnState() }) });
 
 const auth = createAuth({
   token: process.env.PI_GUI_TOKEN,
@@ -527,14 +531,14 @@ function sameClassicOwner(expected, current) {
     && Object.keys(current).every(key => Object.hasOwn(expected, key) && expected[key] === current[key]);
 }
 
-function classicExecutionBranch(expected, onVerifiedPath = null) {
+function classicExecutionBranch(expected, onVerifiedPath = null, { pathOnly = false } = {}) {
   const branchEpoch = classicExecutionEpoch;
   const nativeEpoch = rpc.providerSessionEpoch();
   return readExecutionBranch({
     scope: { kind: 'classic', bridgeInstance: expected.runtimeId, bridgeRun: Number(expected.runtimeGeneration),
       workspaceKey: expected.workspaceId, workspaceGeneration: Number(expected.workspaceEpoch),
       sessionId: expected.sessionId },
-    branchEpoch, onVerifiedPath,
+    branchEpoch, onVerifiedPath, pathOnly,
     readState: () => rpc.request({ type: 'get_state' }, { strict: true, timeoutMs: 3000 }),
     readEntries: () => rpc.request({ type: 'get_entries' }, { strict: true, timeoutMs: 3000 }),
     isCurrent: () => classicExecutionEpoch === branchEpoch && rpc.providerSessionEpoch() === nativeEpoch
@@ -543,6 +547,11 @@ function classicExecutionBranch(expected, onVerifiedPath = null) {
 }
 
 function publishClassicExecution(event) {
+  event = projectCompactionEvent(event);
+  if (event.type === 'extension_ui_request' && ['notify', 'setStatus', 'setWidget', 'setTitle', 'set_editor_text'].includes(event.method)) {
+    event = projectExtensionUi(event);
+    if (!event) return;
+  }
   const legacyOwner = primaryOwner();
   const nativeEpoch = rpc.providerSessionEpoch();
   const previous = classicExecutionWitness;
@@ -621,6 +630,7 @@ function primaryToolAdvance(previous, witness) {
     && sameClassicOwner({...previous.owner,sessionId:null},{...witness.owner,sessionId:null}));
 }
 const primaryToolGuard = createSessionToolBridge({scheduler:toolScheduler,launch:piLaunch,toolPolicy:nativeParentPolicy,bindToolPolicy:bindRuntimeToolPolicy,getCwd:()=>runtime.getCurrentCwd(),
+  history: request => agentHistory(request),
   getRoot:()=>toolWorkspaceRoot(runtime.getCurrentCwd()),
   resolveCoordination:({root})=>resolveToolCommonDir(root),allowLegacyPolicy:()=>!toolScheduler.coordinating(),
   readState:()=>rpc.request({type:'get_state'},{strict:true,timeoutMs:1000}),
@@ -778,6 +788,7 @@ const rpc = createRpcBridge({
     /* 主会话活动状态：真实事件语义见 server/pi-activity.js 的文件头。
      * 这里只转发，规则只有一份（可测）。 */
     piActivity.observe(event);
+    if (event.type === 'agent_start') event = { ...event, classicTurnId: piActivity.turnState().classicTurnId };
     primaryToolGuard.observe(event);
     /* 编辑事务只把 user message / agent_start 当补充证据，不改变任何 SSE 帧。 */
     try { messageEditService.observe(event, primaryNativeSession); } catch { /* observation only */ }
@@ -1447,8 +1458,15 @@ const sessionTitles = sessionTitlesRef = createSessionTitles({
  * import，而搜索必须复用同一处归属判定（见 server/session-search.js 的文件头）。
  * 它只回答「关键词命中哪些会话的哪些消息」，切会话仍然走 sessions.switchTo。 */
 const sessionSearch = createSessionSearch({ runtime, sessions,
-  runtimeCandidates: createRuntimeSearchCandidates({ worktrees, getOrdinarySessions: () => ordinarySessions, getRegistry: () => runtimeRegistryRef }),
+  runtimeCandidates: createRuntimeSearchCandidates({ worktrees, projectIdentity: worktreeProjectId,
+    getOrdinarySessions: () => ordinarySessions, getRegistry: () => runtimeRegistryRef }),
   readRuntimeCandidate: (target, maxBytes) => readSessionText(target.sessionLocator, { expected: target, maxBytes }),
+});
+const agentHistory = createAgentHistory({
+  sessionSearch, queryHistory, getProjects: () => projects.read().items,
+  readTrust: (cwd, options) => skills.readProjectTrust(cwd, options),
+  projectFor: cwd => worktrees.projectFor(cwd) || cwd,
+  workspaceIdentity: worktrees.historyIdentity,
 });
 
 /* Planner / Multi-Agent 编排层（P5）。
@@ -1859,6 +1877,7 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
     try {
       if (launch.identityKey() !== launchKey) throw new Error('pi_entry_unproven');
       adapter = await createSessionRuntime({ context, emit, piLaunch: launch, env: process.env, dataDir: DATA_DIR,
+        history: agentHistory,
       guiPort: () => server.address()?.port, browser, processAdmission, readModelsConfig: providers.readModelsConfig, mutationAdmission, toolScheduler,
       requireToolApproval: () => toolApprovalSettings.requireApproval(),
       approvalRevision: toolApprovalSettings.revision,
@@ -2269,10 +2288,19 @@ const messageEditRoutes = createMessageEditRoutes({
 });
 const classicCommandRpc = {
     ...rpc,
-    getState: () => ({ ...rpc.getState(), legacyOwner: primaryOwner(), classicRunActive: piActivity.state().runActive,
+    getState: () => ({ ...rpc.getState(), legacyOwner: primaryOwner(), ...piActivity.turnState(),
       cloneRevision: classicBranch.revision() }),
     recoverClone: classicBranch.recover,
     send: (cmd) => {
+      if (cmd.type === 'compact' && primarySessionWitnessEpoch !== rpc.providerSessionEpoch()) {
+        throw Object.assign(Error('会话正在切换，请稍后再压缩。'), { code: 'stale_runtime' });
+      }
+      if (cmd.type === 'compact' && (piActivity.busy() || rpc.stopState()?.pending)) {
+        throw Object.assign(Error('请等当前任务结束后再压缩。'), { code: 'runtime_busy' });
+      }
+      if (['prompt', 'steer', 'follow_up'].includes(cmd.type) && piActivity.compacting()) {
+        throw Object.assign(Error('请等压缩结束。'), { code: 'runtime_busy' });
+      }
       if (['new_session', 'switch_session', 'fork', 'clone'].includes(cmd.type) && (piActivity.busy() || rpc.stopState()?.pending || cmd.type==='switch_session'&&runtimeRegistry.liveCount())) throw new Error('session_running');
       /* 编辑事务在飞时不允许任何会改变目标历史、owner 或 bridge 代次的命令。
        * 事务自己的导航 / prompt 走 `rpc.request`，不经过这里。读取、Stop 与
@@ -2360,10 +2388,13 @@ const route = createRouter({
   runtimeSessions: runtimeRoutes,
   subagents: nativeSubagentRoutes,
   classicExecutionHistory: serveClassicExecutionHistory,
+  compactionSummary: createCompactionReader({ classicBranch: classicExecutionBranch, classicOwner: primaryToolOwner,
+    classicEpoch: () => classicExecutionEpoch, validateClassic: () => worktrees.validateCurrent(), registry: runtimeRegistry }),
   htmlArtifacts,
   htmlWidgets: htmlWidgetHttp,
   messageEdit: messageEditRoutes,
   legacyScope: primaryOwner,
+  classicEpoch: () => classicExecutionEpoch,
   requireLegacyScope: () => runtimeRegistry.liveCount() > 0,
   worktrees,
   processes: managedProcesses,

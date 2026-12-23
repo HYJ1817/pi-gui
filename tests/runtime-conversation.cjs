@@ -1459,7 +1459,8 @@ const { JSDOM } = require('jsdom');
           const command = options.body && JSON.parse(options.body).command;
           if (!['prompt', 'steer'].includes(command?.type)) return previous(url, options);
           commands.push(command);
-          return new Promise(resolve => { releaseHttp = () => resolve({ json: async () => ({ ok: true }) }); });
+          return new Promise(resolve => { releaseHttp = () => resolve({ json: async () => ({ ok: true,
+            ...(command.type === 'steer' ? { disposition: 'queued' } : {}) }) }); });
         };
         const models = { get: () => null, refresh: async () => true,
           captureSendIntent: () => ({ current: () => true, confirm: () => new Promise(resolve => { releaseModel = resolve; }) }) };
@@ -1575,7 +1576,7 @@ const { JSDOM } = require('jsdom');
           const command = options?.body && JSON.parse(options.body).command;
           if (command) commands.push(command);
           if ((mode === 'in-flight' || mode.startsWith('direct-')) && command?.type === 'steer') await steer.promise;
-          return { json: async () => ({ ok: true }) };
+          return { json: async () => ({ ok: true, ...(command?.type === 'steer' ? { disposition: 'queued' } : {}) }) };
         };
         const current = createRuntimeConversation({ host });
         current.show(target);
@@ -1649,7 +1650,7 @@ const { JSDOM } = require('jsdom');
       if (body.command?.type === 'steer') {
         queuedCommands.push(body);
         return new Promise(resolve => {
-          releaseSteer = () => resolve({ json: async () => ({ ok: true }) });
+          releaseSteer = () => resolve({ json: async () => ({ ok: true, disposition: 'queued' }) });
         });
       }
       return { json: async () => ({ ok: true }) };
@@ -1699,7 +1700,7 @@ const { JSDOM } = require('jsdom');
       const body = options?.body && JSON.parse(options.body);
       if (body?.command) commands.push(body.command);
       if (body?.command?.message === 'second pending') await second;
-      return { json: async () => ({ ok: true }) };
+      return { json: async () => ({ ok: true, disposition: 'queued' }) };
     };
     const current = createRuntimeConversation({ host });
     let seq = 0;
@@ -1758,6 +1759,26 @@ const { JSDOM } = require('jsdom');
       emit({ type: 'message_start', message: { role: 'user', content: 'second pending' } });
       assert.deepEqual(rows().map(row => row.querySelector('.rtc-queue-text').textContent), ['third pending']);
       emit({ type: 'queue_update', count: 0 });
+      const choose = index => {
+        host.querySelector('.composer-delivery').click();
+        document.querySelectorAll('#composerPopover .pop-item')[index].click();
+      };
+      choose(1);
+      stage('after work');
+      choose(0);
+      rows()[0].querySelector('.rtc-queue-now').click(); await tick();
+      emit({ type: 'queue_update', count: 1 });
+      assert.equal(commands.at(-1).type, 'follow_up', 'a held row keeps its original delivery mode');
+      type('steer first'); host.querySelector('.rtc-send').click(); await tick();
+      assert.equal(commands.at(-1).type, 'steer');
+      emit({ type: 'queue_update', count: 2 });
+      emit({ type: 'queue_update', count: 1 });
+      emit({ type: 'message_start', message: { role: 'user', content: 'steer first' } });
+      assert.deepEqual(rows().map(row => row.querySelector('.rtc-queue-text').textContent), ['after work']);
+      assert.match(rows()[0].textContent, /已交给 Pi.*本轮结束后/);
+      emit({ type: 'message_start', message: { role: 'user', content: 'after work' } });
+      assert.equal(rows().length, 0);
+      emit({ type: 'queue_update', count: 0 });
       stage('keep on stop');
       const late = rows()[0].querySelector('.rtc-queue-now');
       const originalSet = storage.setItem;
@@ -1769,7 +1790,7 @@ const { JSDOM } = require('jsdom');
       } finally { storage.setItem = originalSet; }
       late.click();
       await tick();
-      assert.deepEqual(commands.map(c => c.message), [first,'second pending','third pending']);
+      assert.deepEqual(commands.map(c => c.message), [first,'second pending','third pending','after work','steer first']);
       assert.equal(rows().length, 0);
       assert.ok(interruptedRuns(runtimeStore.get(target), 'restart').texts.includes('keep on stop'));
       ok('排队原文逐条撤回、立即追加、切换隔离及停止不重发', true);

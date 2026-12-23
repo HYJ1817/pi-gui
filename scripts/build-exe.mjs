@@ -70,6 +70,7 @@ function main() {
   for (const f of walk(path.join(ROOT, 'extensions','pi-gui-revert'))) add(rel(f), f);
   for (const f of walk(path.join(ROOT, 'extensions','pi-gui-tool-guard'))) add(rel(f), f);
   for (const f of walk(path.join(ROOT, 'extensions','pi-gui-plan'))) add(rel(f), f);
+  for (const f of walk(path.join(ROOT, 'extensions','pi-gui-history'))) add(rel(f), f);
   for (const f of walk(path.join(ROOT, 'extensions','pi-gui-edit'))) add(rel(f), f);
   for (const f of walk(path.join(ROOT, 'extensions','pi-gui-html'))) add(rel(f), f);
   for (const f of walk(path.join(ROOT, 'extensions','pi-gui-subagents'))) add(rel(f), f);

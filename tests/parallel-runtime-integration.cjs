@@ -240,11 +240,11 @@ rl.on('line',async line=>{
     await registry.focus(owners[1]);
     await check('lost manual compact response retires only the matching guardian command after native idle', async () => {
       const item = index => registry.snapshot().items.find(value => value.conversationId === ids[index]);
-      await registry.command(owners[0], { type: 'compact' });
+      await registry.command(owners[0], { type: 'compact', branchEpoch: item(0).execution.branchEpoch });
       await until(() => events(ids[0], 'compaction_end').length === 1 && !item(0).compacting);
       assert.equal(children[0].updateBusy(), false);
       assert.equal(events(ids[0], 'response').some(frame => frame.event.command === 'compact'), false);
-      await registry.command(owners[0], { type: 'compact', customInstructions: 'hold' });
+      await registry.command(owners[0], { type: 'compact', branchEpoch: item(0).execution.branchEpoch, customInstructions: 'hold' });
       await until(() => events(ids[0], 'compaction_start').length === 2);
       const compactionId = item(0).compactionId;
       assert.equal(children[0].updateBusy(), true);

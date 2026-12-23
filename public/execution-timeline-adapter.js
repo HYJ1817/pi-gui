@@ -227,7 +227,7 @@ export function createExecutionStream(initialScope, { startSequence = 0, maxPend
     const entry = { id, command: event.command, fallbackOf: previous?.settled && previous.canFallback ? fallbackOf : null,
       turnId: previous?.settled && previous.canFallback ? previous.turnId : null, delivered: false, replied: false,
       editOf: idOf(event.editOf), inputId: null, inputSequence: previous?.inputSequence };
-    if (event.command === 'steer' && !event.editOf && !event.fallbackOf && active?.input && !active.stop) {
+    if (['steer', 'follow_up'].includes(event.command) && !event.editOf && !event.fallbackOf && active?.input && !active.stop) {
       entry.steerRun = active.runSequence;
     }
     // Private edit RPC replies may resolve after their user echo in the same

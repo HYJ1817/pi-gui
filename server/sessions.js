@@ -584,7 +584,7 @@ export function createSessions({
     return out;
   }
 
-  async function candidateFilesAsync(cwd) {
+  async function candidateFilesAsync(cwd, { directOnly = false } = {}) {
     const out = [];
     if (!nativeFiles) return out;
     let rootWitness;
@@ -610,7 +610,7 @@ export function createSessions({
     const guess = dirNameFor(cwd);
     const direct = (await entries(guess)).filter(e => e.type === 'file' && e.name.endsWith('.jsonl'))
       .map(e => ({ file: path.join(ROOT, guess, e.name), witness: e.witness, rootWitness }));
-    if (direct.length) { direct.unconfirmed = out.unconfirmed; return direct; }
+    if (directOnly || direct.length) { direct.unconfirmed = out.unconfirmed; return direct; }
     const top = await entries('.');
     for (const e of top) {
       if (e.type !== 'dir') continue;
@@ -632,7 +632,7 @@ export function createSessions({
    * @returns {{cwd:string|null, items:Array, skipped:number}}
    *   items 的每一项都带 `file`（**绝对路径，只给后端内部用，不许出现在响应里**）。
    */
-  async function ownedSessions(cwd = runtime.getCurrentCwd(), { signal } = {}) {
+  async function ownedSessions(cwd = runtime.getCurrentCwd(), { signal, forAgent = false } = {}) {
     signal?.throwIfAborted();
     if (!cwd) return { cwd: null, items: [], skipped: 0 };
     const want = normCwd(cwd);
@@ -652,10 +652,13 @@ export function createSessions({
 
     /* No fixed scan/window cap: every retained session of this project must
      * remain listable and resumable. Per-file reads stay size-bounded. */
-    const candidates = await candidateFilesAsync(cwd);
+    const candidates = await candidateFilesAsync(cwd, { directOnly: forAgent });
     signal?.throwIfAborted();
     if (candidates.unconfirmed) summaryCache.clear();
-    const summaries = await summarizeCandidatesAsync(candidates, ROOT, { signal });
+    // Agent lookups must not trigger UI title reconciliation or probe other
+    // projects' buckets. Read only a bounded header window for ownership.
+    const summaries = forAgent ? await historyHeaders(candidates, signal)
+      : await summarizeCandidatesAsync(candidates, ROOT, { signal });
     signal?.throwIfAborted();
     for (const s of summaries) {
       attempted++;
@@ -677,10 +680,32 @@ export function createSessions({
       s.archived = archived.has(key);
       items.push(s);
     }
-    notifyCompat((c) => c.observeSessionScan({ attempted, headerOk, cwdOk, namingSeen, shapes: { nested: sawNested } }));
+    if (!forAgent) notifyCompat((c) => c.observeSessionScan({ attempted, headerOk, cwdOk, namingSeen, shapes: { nested: sawNested } }));
     return { cwd, items, skipped, flagsUnavailable: flags.unavailable === true,
+      ...(forAgent ? { deleted, archived } : {}),
       ...(!nativeFiles ? { nativeHistoryIssue: 'secure_files_unsupported' } : {}),
       readUnavailable: candidates.unconfirmed === true || summaries.unconfirmed === true };
+  }
+
+  async function historyHeaders(candidates, signal) {
+    const rows = [];
+    for (let start = 0; start < candidates.length; start += 128) {
+      signal?.throwIfAborted();
+      const group = candidates.slice(start, start + 128).map(candidate => ({ ...candidate, root: ROOT }));
+      const reads = await readCappedBatchAsync(group, 64 * 1024);
+      for (let i = 0; i < group.length; i++) {
+        const read = reads[i];
+        if (!read?.witness) { rows.unconfirmed = true; rows.push(null); continue; }
+        let header;
+        try { header = JSON.parse(read.text.split('\n', 1)[0]); } catch { /* Corrupt or oversized header. */ }
+        if (header?.type !== 'session' || typeof header.id !== 'string' || !header.id || typeof header.cwd !== 'string') {
+          rows.push(null); continue;
+        }
+        rows.push({ ...group[i], sessionId: header.id, cwd: header.cwd, witness: read.witness,
+          updatedAt: (Number(read.witness.target.lastWrite) / 10000) - 11644473600000 });
+      }
+    }
+    return rows;
   }
 
   /**
@@ -1579,7 +1604,8 @@ export function createSessions({
      * 是唯一的依赖方向，`tests/modules.cjs` 有 DFS 找环守卫）。
      * 归属判定只有 ownedSessions 一处，搜索不许自己再实现一遍：
      * 两份判定迟早会漂，漂掉的那份就是跨项目读取的口子。 */
-    forSearch: { ownedSessions, registeredSessionProject, readCapped: readCappedAsync, readCappedBatch: readCappedBatchAsync,
+    forSearch: { ownedSessions, registeredSessionProject, runtimeRows, readFlags: readFlagsAsync,
+      readCapped: readCappedAsync, readCappedBatch: readCappedBatchAsync,
       validateCandidate: async candidate => Boolean(candidate?.witness && candidate?.rootWitness
         && await secureReadAsync(candidate.root, candidate.file, candidate.witness, 0, 0, candidate.rootWitness)),
       normCwd, maxReadBytes: MAX_READ_BYTES },

@@ -431,7 +431,7 @@ function segmentActivityStatus(states, fallback = null) {
   return fallback || 'completed';
 }
 
-function makeActivityRow(make, item, expanded, onToggle) {
+function makeActivityRow(make, item, expanded, onToggle, onCompactionSummaries) {
   const row = makeDisclosure(make, '', '', 'execution-activity-item');
   const icon = make('span', 'execution-activity-icon');
   icon.setAttribute('aria-hidden', 'true');
@@ -450,6 +450,14 @@ function makeActivityRow(make, item, expanded, onToggle) {
   const marker = row.head.querySelector('.execution-chevron');
   row.head.append(facts, status, time, marker);
   row.body.append(error, detailFacts, childList, nativeSlot, notice);
+  const summaries = item.kind === 'compaction' && onCompactionSummaries
+    ? make('button', 'btn tiny ghost compaction-open') : null;
+  if (summaries) {
+    summaries.type = 'button';
+    summaries.hidden = true;
+    summaries.addEventListener('click', () => { if (!summaries.hidden) onCompactionSummaries(); });
+    row.body.append(summaries);
+  }
 
   let adopted = null;
   let latest = item;
@@ -470,9 +478,13 @@ function makeActivityRow(make, item, expanded, onToggle) {
 
   function syncNative() {
     const available = adopted && (!adopted.element.matches('.tl-item') || setEntryExpanded(adopted.element, true));
-    notice.hidden = Boolean(available);
-    if (available) return;
     const restricted = latest.detailRef?.state === 'restricted';
+    if (summaries) {
+      summaries.hidden = restricted || latest.status !== 'completed';
+      write(summaries, uiText('查看本分支摘要', 'View branch summaries'));
+    }
+    notice.hidden = Boolean(available || summaries && !summaries.hidden);
+    if (notice.hidden) return;
     const pending = !restricted && (latest.detailRef?.state === 'pending' || ACTIVE.has(latest.status));
     write(notice, restricted ? uiText('当前视图无权读取详情', 'Access to details is restricted in this view')
       : pending ? uiText('详情暂未返回', 'Waiting for details') : uiText('详情暂不可用', 'Details unavailable'));
@@ -554,7 +566,7 @@ function makeActivityRow(make, item, expanded, onToggle) {
   };
 }
 
-export function createExecutionTurnView({ document = globalThis.document, now = Date.now, preferences } = {}) {
+export function createExecutionTurnView({ document = globalThis.document, now = Date.now, preferences, onCompactionSummaries } = {}) {
   function make(tag, className, value = '') {
     const element = document.createElement(tag);
     if (className) element.className = className;
@@ -700,7 +712,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
       for (const item of subset) {
         if (!rows.has(item.id)) rows.set(item.id, makeActivityRow(make, item,
           openRows.has(item.id) || preferences?.get('activity-item:' + item.id) === true,
-          open => setOpenRow(item.id, open)));
+          open => setOpenRow(item.id, open), onCompactionSummaries));
         const row = rows.get(item.id);
         row.update(item, currentDetails.get(item.id), instant, turnStatus === 'running', frozenAt !== null);
       }

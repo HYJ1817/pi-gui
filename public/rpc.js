@@ -12,6 +12,7 @@ import { el, S, confirmStop, invalidateStop, pageId } from './state.js';
 import { logRendererEvent } from './log-client.js';
 import { sendCommand, downloadSessionHtml, getClassicExecutionHistory, fetchStatus, checkClassicClone } from './api.js';
 import { uiText } from './ui-language.js';
+import { createClassicCompaction } from './compaction.js';
 import { feedbackContext, toast, withNotificationSource } from './ui/toast.js';
 import { setStatus, setTitleText } from './shell.js';
 import { classicHistoryFence, classicHistoryHasLiveChanges, classicThreadSessionId, clearThread, rebuildFromMessages, noteLoadFailure,
@@ -20,7 +21,7 @@ import { classicHistoryFence, classicHistoryHasLiveChanges, classicThreadSession
 import { applyTree } from './tree.js';
 import { applyState, applyStats, onModels, onThinkingLevels, renderUsageState } from './usage.js';
 import { invalidateSessionStats, requestSessionStats, takeSessionStatsRequest } from './session-stats.js';
-import { autoGrow, updateSendState, renderModelControls, imageInputBlocked, playSendFlight } from './composer.js';
+import { autoGrow, updateSendState, renderModelControls, imageInputBlocked, playSendFlight, classicDelivery } from './composer.js';
 import { attachmentImages, buildMessage, renderAttachments, retainSubmittedUploads } from './attachments.js';
 import { attachmentSendBlocked } from './attachment-types.js';
 import { clearChanges } from './changes.js';
@@ -665,13 +666,14 @@ export function disconnectClassicSubmission() {
 
 export function onResponse(evt) {
   if (evt.bridgeRun === S.bridgeRun) classicReceipt?.observe(evt);
+  if (evt.command === 'compact') return observeClassicCompaction(evt);
   // Only the matching page may present this server-verified clone.
   if (evt.command === 'clone') {
     if (!evt._replay && cloneReply && evt.id === cloneReply.id) cloneReply.finish(evt);
     return;
   }
   // Replayed mutation acknowledgements must not initiate another session rebuild.
-  if (evt._replay && ['new_session', 'fork', 'set_model', 'compact'].includes(evt.command)) return;
+  if (evt._replay && ['new_session', 'fork', 'set_model'].includes(evt.command)) return;
   const modelHandled = acceptModelResponse(evt);
   if (acceptHistoryResponse(evt) || modelHandled) return;
   if (!evt.success) {
@@ -722,9 +724,6 @@ export function onResponse(evt) {
       afterSessionSwitch(classicThreadSessionId(), { title: '新会话', newSession: true });
       toast('已从该节点分叉', 'info');
       return;
-    case 'compact':
-      toast('上下文压缩完成', 'info');
-      return;
     case 'export_html':
       return;
     default:
@@ -739,6 +738,7 @@ export function respond(id, payload) {
 }
 
 export async function submit() {
+  if (S.manualCompaction) return;
   if (S.openingRuntimeChat || S.submitting || S.fallbackActive) return;
   if (S.transportOnline === false || S.transportRecovering) return;
   /* 停止中**一律不发**。这一条是 Stop 语义的核心：停止期间发出去的消息，
@@ -755,6 +755,7 @@ export async function submit() {
   const scope = () => JSON.stringify([S.bridgeInstance, S.bridgeRun, S.workspaceGeneration, S.cwd,
     S.state?.sessionId || S.localUsage?.sessionId, Object.entries(S.legacyOwner || {}).sort(([a], [b]) => a.localeCompare(b))]);
   const initial = scope(), key = draftKey();
+  const turn = S.classicTurnId, steer = S.streaming, mode = steer ? classicDelivery() : 'prompt';
   const current = () => scope() === initial && !S.switching && S.bridgeState === 'ready'
     && S.transportOnline !== false && !S.transportRecovering;
   const revision = draftEditRevision();
@@ -800,13 +801,15 @@ export async function submit() {
     playSendFlight();
     if (!S.streaming && await startFallbackRequest({ type: 'prompt', ...cmd }, cleanup, retain, notifyPrompt)) return;
     if (!current()) return;
-    const steer = S.streaming, steerContext = feedbackContext();
-    const command = { type: steer ? 'steer' : 'prompt', id: runtimePromptId(), ...cmd };
+    if (steer !== S.streaming || turn !== S.classicTurnId) return;
+    const steerContext = feedbackContext();
+    const command = { type: mode, id: runtimePromptId(), ...cmd,
+      ...(steer && turn ? { __classicTurn: turn } : {}) };
     const local = !steer && message.trim() === '/gui-capture disable';
     const receipt = local ? null : createTurnReceipt(command, current);
     classicReceipt = receipt;
     const result = await sendCommand(command, { signal: AbortSignal.timeout(30000) });
-    if (!result?.ok || !current()) return;
+    if (!current() || !result?.ok && !(result?.network && receipt?.status)) return;
     const disposition = receipt ? await receipt.result : 'handled';
     if (!current() || disposition === 'rejected') return;
     if (disposition === 'unknown') {
@@ -815,10 +818,14 @@ export async function submit() {
     }
     if (steer) {
       if (disposition === 'queued' && feedbackContext() === steerContext) {
-        toast('已作为引导消息排队；停止或 Esc 会清空全部排队消息', 'info', {
+        toast(command.type === 'follow_up'
+          ? uiText('已排队，本轮结束后处理。停止或 Esc 会清空队列。', 'Queued for after this turn. Stop or Esc clears the queue.')
+          : uiText('已作为引导消息排队；停止或 Esc 会清空全部排队消息', 'Steering message queued. Stop or Esc clears the queue.'), 'info', {
           important: true,
           context: steerContext,
         });
+      } else if (disposition === 'handled' && feedbackContext() === steerContext) {
+        toast(uiText('扩展已处理这条消息。', 'An extension handled this message.'), 'info', { context: steerContext });
       }
     }
     cleanup();
@@ -885,14 +892,14 @@ export async function stop() {
   if (S.stopping) return;
   const fallbackWasActive = S.fallbackActive;
   cancelFallback('stop');
-  if (!S.streaming && !fallbackWasActive) return;
+  if (!S.streaming && !fallbackWasActive && !S.manualCompaction) return;
 
   const generation = ++S.stopGeneration;
   S.stopping = true;
   setClassicThinking(false);
   /* 这一轮 run 期间用户点过 Stop：之后 provider 报回的 cancelled / aborted
    * 只有在这个标记还在时才按「用户停止」呈现（见 messages.js 的说明）。 */
-  S.stopOwnedTurn = true;
+  S.stopOwnedTurn = !S.manualCompaction;
   updateSendState();
   /* 「正在停止…」而不是「已请求停止…」—— 后者会让用户以为已经停了。 */
   setStatus('正在停止…');
@@ -1117,10 +1124,35 @@ export async function exportHtml(owner = null) {
 
 export const setSessionName = (name) => sendCommand({ type: 'set_session_name', name });
 
-export function compactNow() {
-  if (S.transportOnline === false || S.transportRecovering) return;
-  sendCommand({ type: 'compact' });
-  toast('已请求压缩上下文', 'info');
+const classicCompaction = createClassicCompaction({ pageId, send: cmd => sendCommand(cmd, { notify: false }), notify: toast,
+  active(on) {
+    S.manualCompaction = on;
+    el.btnStop.hidden = !on && !S.streaming;
+    if (!on && el.statusText.textContent === '正在压缩上下文…') setStatus('');
+    updateSendState();
+  } });
+for (const name of ['pi-gui:session-switch', 'pi-gui:workspace-generation', 'pi-gui:classic-transport-loss']) {
+  document.addEventListener(name, classicCompaction.reset);
+}
+for (const name of ['pi-gui:workspace-view', 'pi-gui:session-evidence-context']) {
+  document.addEventListener(name, classicCompaction.reconcile);
+}
+
+export function observeClassicCompaction(event) {
+  if (event._replay || event.bridgeRun !== S.bridgeRun || !sameOwner(event.legacyOwner, S.legacyOwner)) return;
+  classicCompaction.observe(event);
+}
+
+export function resetClassicCompaction() { classicCompaction.reset(); }
+
+export function compactNow(customInstructions, current, branchEpoch) {
+  if (S.transportOnline === false || S.transportRecovering || S.switching) return;
+  if (S.streaming || S.submitting || S.stopping || S.fallbackActive) {
+    toast(uiText('请等当前任务结束后再压缩上下文。', 'Wait for the current task to finish before compacting.'), 'warn');
+    return { ok: false };
+  }
+  const owner = S.legacyOwner;
+  return classicCompaction.start(customInstructions, current || (() => sameOwner(owner, S.legacyOwner)), branchEpoch);
 }
 
 /* 模型与思考档位完全由 Pi 确认后回读。 */

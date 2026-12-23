@@ -32,7 +32,9 @@ import { captureNativeSessionBaseline, verifyFrozenFileStampSync, MAX_LIVE_DELTA
 import { scrubInternalEnv } from './child-env.js';
 import { safeToolName, usageProjection } from '../public/runtime-timeline.js';
 import { normalizeSelectOptions } from '../lib/approval-model.js';
-import { classifyGenerationError, safeFallbackFailure } from '../lib/model-fallback.js';
+import { isDialogRequest, projectExtensionUi } from '../lib/extension-ui-model.js';
+import { safeFallbackFailure } from '../lib/model-fallback.js';
+import { projectCompactionEvent } from './compaction.js';
 import { createHtmlRenderBridge } from './html-render-bridge.js';
 import { projectHtmlArtifacts, projectHtmlToolResult } from './html-artifact-projection.js';
 import { htmlArtifactFromToolResult, HTML_WIDGET_TOOL } from '../public/html-artifact-model.js';
@@ -286,21 +288,6 @@ function projectedGenerationResult(result) {
     ...(result.outcome === 'failed' ? { failure: safeFallbackFailure(result.failure) } : {}) };
 }
 
-function compactionFailure(event) {
-  const raw = event.errorMessage || event.error;
-  if (!raw && event.success !== false) return {};
-  // Pi wraps the provider failure first in a summary error, then in the
-  // compaction error. Strip only these known prefixes, never search user text
-  // for an HTTP code. The response frame may lack the outer wrapper.
-  const message = typeof raw === 'string' ? raw
-    .replace(/^(?:Compaction|Auto-compaction|Context overflow recovery) failed: /, '')
-    .replace(/^(?:Summarization|Turn prefix summarization) failed: /, '') : '';
-  if (message === 'Nothing to compact (session too small)') return { compactionCode: 'too_small' };
-  if (message === 'Already compacted') return { compactionCode: 'already_compacted' };
-  if (message === 'Compaction cancelled') return { aborted: true };
-  const failure = classifyGenerationError({ message, source: 'pi-assistant' });
-  return { errorMessage: '上下文压缩失败', ...(failure.class !== 'unknown' ? { failure } : {}) };
-}
 function projectedMessage(msg) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg) || !MESSAGE_ROLES.has(msg.role)) return null;
   if (msg.role === 'toolResult') {
@@ -348,6 +335,8 @@ function projectedMessage(msg) {
   return out;
 }
 export function projectRuntimeEvent(event, activity = null) {
+  const compact = projectCompactionEvent(event, activity);
+  if (compact !== event) return compact;
   if (event?.type === 'queue_update') {
     // Pi's arrays contain full user prompts. Only the total belongs in SSE.
     const count = Array.isArray(event.steering) && Array.isArray(event.followUp)
@@ -369,8 +358,9 @@ export function projectRuntimeEvent(event, activity = null) {
   if (['bridge_stderr', 'bridge_parse_error'].includes(event?.type)) return { type: event.type, bridgeRun: event.bridgeRun };
   if (event?.type === 'extension_error') return { type: event.type, error: '扩展执行或加载失败', bridgeRun: event.bridgeRun };
   if (event?.type === 'extension_ui_request') {
-    const methods = new Set(['select', 'confirm', 'input', 'editor']);
-    if (!methods.has(event.method) || !validWireId(event.id)) return { type: event.type, bridgeRun: event.bridgeRun };
+    if (!isDialogRequest(event) || !validWireId(event.id)) {
+      return projectExtensionUi(event) || { type: event.type, bridgeRun: event.bridgeRun };
+    }
     const text = (value, limit, multiline = false) => typeof value === 'string'
       ? value.replace(multiline ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g : /[\u0000-\u001f\u007f]/g, '').slice(0, limit)
       : '';
@@ -450,20 +440,6 @@ export function projectRuntimeEvent(event, activity = null) {
     }
     return out;
   }
-  if (['compaction_start', 'compaction_end'].includes(event?.type)) {
-    const type = event.type, reason = ['manual', 'threshold', 'overflow'].includes(event.reason) ? event.reason : undefined;
-    const out = { type, reason, bridgeRun: event.bridgeRun, ...(activity ? { activity } : {}) };
-    if (type === 'compaction_start') return out;
-    const success = event.success ?? (typeof event.result?.summary === 'string' ? true : undefined);
-    return { ...out, aborted: event.aborted === true, willRetry: event.willRetry === true,
-      ...(typeof success === 'boolean' ? { success } : {}), ...compactionFailure(event) };
-  }
-  if (event?.type === 'response' && event.command === 'compact') {
-    // The native response duplicates the entire summary and extension details.
-    return { type: 'response', command: 'compact', bridgeRun: event.bridgeRun,
-      ...(validWireId(event.id) || Number.isSafeInteger(event.id) ? { id: event.id } : {}),
-      ...(typeof event.success === 'boolean' ? { success: event.success } : {}), ...compactionFailure(event) };
-  }
   const out = { ...event };
   /* Older nested envelopes did not pass through the same tool-aware map. */
   delete out.activity;
@@ -487,7 +463,7 @@ export function projectRuntimeEvent(event, activity = null) {
 }
 
 export async function createSessionRuntime({ context, emit, executionProfile = undefined, subagentLaunch = null,
-  withParentStop = null, createSubagentParent = null, parentToolPolicy = null,
+  withParentStop = null, createSubagentParent = null, parentToolPolicy = null, history = null,
   createSubagentToolPolicy = null, bindToolPolicy = null, probeSubagentModelSelection = null, resolveToolCoordination = null,
   piBin = 'pi', piLaunch = null, env = process.env, dataDir,
   guiPort = () => null, browser = null, processAdmission = () => true, readModelsConfig = () => null,
@@ -568,6 +544,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     catch { /* Unknown native contracts disable delegation, not ordinary chat. */ }
   }
   const toolGuard = toolScheduler ? createSessionToolBridge({scheduler:toolScheduler,launch,getCwd:()=>context.cwd,getRoot:()=>context.workspace.root,
+    history: restricted ? null : history,
     readState:()=>rpc.request({type:'get_state'},{timeoutMs:1000,strict:true}),capture:captureGuard,isCurrent:guardCurrent,
     canRevalidate:(previous,witness) => guardAdvance(previous,witness) && guardCurrent(witness),onEvent:emit,audit:restricted ? null : candidateAudit,
     resolveCoordination:restrictedPolicy || nativeParentPolicy ? resolveToolCoordination : null,
@@ -742,7 +719,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       toolGuard?.observe(event);
       /* 编辑事务的接受证据：request 应答不广播，事件是超时后确认归属的补充。 */
       try { messageEdit?.observe(event, context.getOwner?.()?.sessionId || null); } catch { /* observation only */ }
-      if (event.type === 'extension_ui_request' && typeof event.id === 'string') {
+      if (isDialogRequest(event) && validWireId(event.id)) {
         if (approvals.size >= 32) approvals.delete(approvals.keys().next().value);
         approvals.set(event.id, { method: event.method,
           deadline: Number.isSafeInteger(event.approvalDeadline) ? event.approvalDeadline : null });
@@ -979,8 +956,8 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
        * 结果，不能让它继续以「已启动」返回。历史恢复仍走事件推进。 */
       if (result?.ok === false && result.code === 'runtime_start_failed') throw fail('runtime_start_failed');
     },
-    executionBranch: (scope, branchEpoch, detailTarget, onVerifiedPath) => readExecutionBranch({
-      scope, branchEpoch, detailTarget, onVerifiedPath,
+    executionBranch: (scope, branchEpoch, detailTarget, onVerifiedPath, { pathOnly = false } = {}) => readExecutionBranch({
+      scope, branchEpoch, detailTarget, onVerifiedPath, pathOnly,
       readState: () => rpc.request({ type: 'get_state' }, { timeoutMs: 3000, strict: true }),
       readEntries: options => rpc.request(
         typeof options?.since === 'string' && options.since

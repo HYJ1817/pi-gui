@@ -308,6 +308,22 @@ export function createWorktrees({ dataDir, getProjects, getContext = () => ({ cw
   function projectFor(cwd) {
     return entries.find(r => !r.removed && within(r, cwd))?.project || null;
   }
+  // History must not refresh Git, mutate health, or activate a workspace.
+  // A fresh trust decision is not proof that the registered root survived.
+  function historyIdentity(cwd, locator) {
+    const resolved = path.resolve(cwd);
+    if (!isInside(root, resolved)) return '';
+    const r = entries.find(item => !item.removed && isInside(target(item), resolved));
+    if (!r || r.invalidated || !r.rootIdentity || !r.adminIdentity
+      || locator && (locator.workspaceId !== r.id || locator.workspaceEpoch !== r.epoch)) return null;
+    try {
+      safeParent(r);
+      const dir = target(r);
+      if (fs.lstatSync(dir).isSymbolicLink() || !samePath(canonicalPath(dir), dir)
+        || fileIdentity(dir) !== r.rootIdentity || fileIdentity(r.admin) !== r.adminIdentity) return null;
+      return hash(JSON.stringify([r.id, r.epoch, r.rootIdentity, r.adminIdentity]));
+    } catch { return null; }
+  }
   async function validateCurrent() {
     return serialize(async () => {
       const cwd = getContext().cwd, r = entries.find(r => !r.removed && within(r, cwd));
@@ -356,7 +372,7 @@ export function createWorktrees({ dataDir, getProjects, getContext = () => ({ cw
       return json(res, 200, await actions[action](args, contextGeneration));
     } catch (e) { if (sendRequestError(res, e)) return; const code = Object.hasOwn(MESSAGES, e.code) ? e.code : 'invalid_request'; return json(res, code === 'invalid_request' ? 400 : 409, { ok: false, code, error: MESSAGES[code] }); }
   }
-  return { prepare, create, createTask, list, open, archive, remove, projectFor, validateCurrent, withActivation, withWorkspace, handle,
+  return { prepare, create, createTask, list, open, archive, remove, projectFor, historyIdentity, validateCurrent, withActivation, withWorkspace, handle,
     prepareCandidate:(args,expected)=>serialize(()=>prepareImpl(args,true),expected),
     createCandidate:(args,expected,verify)=>createImpl(args,expected,verify),
     monitor() { if (!timer) { timer = setInterval(() => { void validateCurrent().catch(() => {}); }, 5000); timer.unref(); } },

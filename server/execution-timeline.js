@@ -173,7 +173,7 @@ export function createExecutionToolProjection({ edits = null } = {}) {
 /* Closed intra-server branch witness. get_entries is the private Pi read;
  * callers never supply a locator, and any identity drift returns null. */
 export async function readExecutionBranch({ scope, readState, readEntries, isCurrent, branchEpoch = 0,
-  detailTarget = null, onVerifiedPath = null }) {
+  detailTarget = null, onVerifiedPath = null, pathOnly = false }) {
   const expected = normalizeScope(scope);
   if (!expected || number(branchEpoch) === undefined || typeof isCurrent !== 'function') return null;
   try {
@@ -190,6 +190,8 @@ export async function readExecutionBranch({ scope, readState, readEntries, isCur
     const entries = [];
     for (const entry of path) {
       if (!validId(entry.id) || !(entry.parentId === null || validId(entry.parentId))) return null;
+      // Summary selection needs the native ancestry, not an execution binding.
+      if (pathOnly) continue;
       const row = { id: entry.id, parentId: entry.parentId };
       if (entry.type === 'message') {
         const message = entry.message;
@@ -215,11 +217,24 @@ export async function readExecutionBranch({ scope, readState, readEntries, isCur
     }
     const tailId = native.entries.at(-1)?.id;
     const again = await readEntries(tailId ? { since: tailId } : undefined);
-    if (!again || again.__error || again.leafId !== native.leafId) return null;
-    if (tailId && Array.isArray(again.entries) && again.entries.length > 0
-      && !again.entries.some(entry => entry?.id === tailId)) return null;
+    if (!again || again.__error || !Array.isArray(again.entries) || again.leafId !== native.leafId) return null;
+    // A since-aware Pi returns [] at the same cut. Classic and older readers
+    // may repeat the full tree. An unchanged leaf alone cannot validate a
+    // replaced tree or a different retained-context boundary under the same ID.
+    if (again.entries.length && (again.entries.length !== native.entries.length || again.entries.some((row, index) => {
+      const prior = native.entries[index];
+      return !row || row.id !== prior.id || row.parentId !== prior.parentId || row.type !== prior.type
+        || row.type === 'compaction' && (row.firstKeptEntryId !== prior.firstKeptEntryId
+          || row.summary !== prior.summary || row.fromHook !== prior.fromHook);
+    }))) return null;
     const last = await readState();
     if (last?.__error || last?.sessionId !== sessionOf(expected) || !await isCurrent(expected)) return null;
+    if (pathOnly) {
+      // Never register this as a timeline witness: tool IDs were not verified.
+      const cut = Object.freeze({ branchEpoch, leafId: native.leafId });
+      onVerifiedPath(path, cut);
+      return cut;
+    }
     const branch = Object.freeze({ scope: expected, branchEpoch, leafId: native.leafId, entries: Object.freeze(entries) });
     witnessed.add(branch);
     if (expected.kind === 'classic') {

@@ -19,7 +19,8 @@ import {
 } from './runtime-timeline.js';
 import { htmlArtifactFromToolResult, projectHtmlArtifactReference } from './html-artifact-model.js';
 import { messageImageReferences } from './message-image-model.js';
-import { normalizeSelectOptions } from './approval-model.js';
+import { normalizeSelectOptions, FIRE_AND_FORGET_METHODS, isDialogRequest } from './approval-model.js';
+import { consumeExtensionUi, createExtensionUiState } from './extension-ui-model.js';
 import { safeFallbackFailure } from './model-fallback.js';
 
 const same = (a, b) => a && b && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => a[k] === b[k]);
@@ -117,6 +118,7 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
     return {
       item, owner: item.owner, cursor: 0, text: '', tools: [], plan: null, planCalls: new Map(),
       draft: '', draftRevision: baseRevision, approvals: [], approvalTimers: new Map(), truncated: false,
+      extensionUi: null, extensionBridgeRun: null,
       timeline: [], timelineSeq: 0, timelineChars: 0, timelineTruncated: false,
       userIndexSeq: 0, pendingEdit: null, needsNativeHistory: item.hasHistory === true,
       executionRevision: 0, recoveredExecution: null,
@@ -777,6 +779,8 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
       detachedRecords = new Map([...records.values()].map(record => [record.item?.conversationId, record]));
       for (const record of records.values()) {
         clearApprovalTimers(record);
+        record.extensionUi = null;
+        record.extensionBridgeRun = null;
         answeredApprovals.delete(record);
         record.backendHandoff = true;
         /* 旧 backend 的 owner 不能再用于 send/stop。保留 item、timeline 和
@@ -918,6 +922,8 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
       // Old servers omit both fields, including during preflight compaction.
       if (typeof item.compacting === 'boolean' && coversStart) clearCompaction(priorRecord);
       const branchEpoch = branchEpochOf(priorRecord);
+      if (!ownerUnchanged || !sameIdentity || priorRecord.branchEpoch !== branchEpoch
+        || !['ready', 'starting'].includes(item.lifecycle)) priorRecord.extensionUi = null;
       if (!sameIdentity || priorRecord.branchEpoch !== branchEpoch || item.lifecycle && item.lifecycle !== 'ready') {
         priorRecord.queueNotice = null;
         clearCompaction(priorRecord);
@@ -972,6 +978,8 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
       if (r.approvals.length) r.approvalInvalidated = true;
       answeredApprovals.delete(r);
       r.item = frame.item; r.owner = null;
+      r.extensionUi = null;
+      r.extensionBridgeRun = null;
       clearCompaction(r);
       clearOperationResults(r);
       finishRun(r);
@@ -992,6 +1000,17 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
     }
     const branchEpoch = branchEpochOf(r, frame);
     const gap = frame.eventSequence > r.cursor + 1;
+    const extensionUi = frame.event.type === 'extension_ui_request' && FIRE_AND_FORGET_METHODS.includes(frame.event.method);
+    if (extensionUi && (!Number.isSafeInteger(frame.eventSequence) || !Number.isSafeInteger(frame.event.bridgeRun)
+      || frame.event.bridgeRun < 1 || !Number.isSafeInteger(frame.execution?.branchEpoch) || branchEpoch < r.branchEpoch
+      || r.extensionBridgeRun !== null && frame.event.bridgeRun !== r.extensionBridgeRun)) {
+      reject('owner_mismatch');
+      return { ok: false, reason: 'owner_mismatch' };
+    }
+    if (gap || branchEpoch !== r.branchEpoch || frame.event.type === 'execution_branch'
+      || frame.event.type === 'bridge_status' && (frame.event.state !== 'ready'
+        || r.extensionBridgeRun !== null && frame.event.bridgeRun !== r.extensionBridgeRun)) r.extensionUi = null;
+    if (frame.event.type === 'bridge_status' && Number.isSafeInteger(frame.event.bridgeRun)) r.extensionBridgeRun = frame.event.bridgeRun;
     if (gap || branchEpoch !== r.branchEpoch || frame.event.type === 'execution_branch'
       || frame.event.type === 'bridge_status' || frame.event.type === 'agent_start'
       || frame.event.type === 'execution_submission' && frame.event.command === 'prompt') {
@@ -1268,7 +1287,17 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
         assistant.tail = block;
       }
     }
-    if (e.type === 'extension_ui_request' && ['select', 'confirm', 'input', 'editor'].includes(e.method)) {
+    if (extensionUi && ['ready', 'starting'].includes(r.item.lifecycle)) {
+      const state = r.extensionUi ??= createExtensionUiState();
+      const item = consumeExtensionUi(state, e);
+      // Only a synchronous listener for this exact live frame can offer the
+      // suggestion. Background records and recovery never retain draft text.
+      if (item?.method === 'set_editor_text' && !gap && r.owner.sessionId && r.item.lifecycle === 'ready') {
+        state.editorSequence = frame.eventSequence;
+        state.editorRevision = r.draftRevision;
+      }
+    }
+    if (isDialogRequest(e)) {
       r.thinkingActive = false;
       if ((!Number.isSafeInteger(e.approvalDeadline) || e.approvalDeadline > Date.now())
           && !wasAnswered(r, e, frame.eventSequence)) {

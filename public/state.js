@@ -81,6 +81,7 @@ export const S = {
   transportFrozenAt: null,
   syncPending: null,
   streaming: false,
+  manualCompaction: false,
   /* 「正在停止」是**独立于 streaming 的第三态**（P30 Stop 语义）。
    *
    * 为什么不复用 S.streaming：Pi 的 abort 应答可能比 agent_settled 晚到
