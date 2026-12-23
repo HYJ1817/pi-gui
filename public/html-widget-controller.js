@@ -20,6 +20,14 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
   const requests = new Set(), commandIds = new Set(), commands = new Map();
   const failedSubmissions = new Map();
   let durablePending = [], submitting = false, receiptRevision = 0;
+  let submissionNotice = null;
+  function reportSubmission(requestId, text) {
+    submissionNotice = { requestId, dismiss: report(text) };
+  }
+  function clearSubmissionNotice() {
+    if (typeof submissionNotice?.dismiss === 'function') submissionNotice.dismiss();
+    submissionNotice = null;
+  }
   const alive = () => !disposed && isCurrent();
   const readOnly = () => artifact.id !== latest.id;
   function retryCandidate() {
@@ -79,6 +87,9 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
     }
     durablePending = next;
     for (const item of next) failedSubmissions.delete(item.requestId);
+    // The receipt list now owns this status. An unrelated write or viewer
+    // error may have replaced our notice in the meantime.
+    if (submissionNotice && !failedSubmissions.has(submissionNotice.requestId)) clearSubmissionNotice();
     retryCandidate();
     onPendingSubmissions(next);
   }
@@ -146,15 +157,15 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
       pendingSubmissions([...durablePending.filter(item => item.requestId !== fields.requestId), {
         ...fields, artifactId: artifact.id, status: 'unknown',
       }].slice(-8));
-      report('上次提交的接收状态待确认，数据已保留。'); return result;
+      return result;
     }
     if (result?.ok === true && ['accepted', 'queued'].includes(receipt?.status) && receipt.requestId === fields.requestId) {
       failedSubmissions.delete(fields.requestId); retryCandidate();
-      report(receipt.status === 'queued' ? '已排队发送给 Agent。' : '已发送给 Agent。');
+      reportSubmission(fields.requestId, receipt.status === 'queued' ? '已排队发送给 Agent。' : '已发送给 Agent。');
       return { ok: true, receipt: { status: receipt.status, requestId: receipt.requestId } };
     }
     if (failedSubmissions.size < 8 || failedSubmissions.has(fields.requestId)) failedSubmissions.set(fields.requestId, fields);
-    retryCandidate(); report('发送未完成，数据已保留。请重试。');
+    retryCandidate(); reportSubmission(fields.requestId, '发送未完成，数据已保留。请重试。');
     return result?.ok === true ? failure('widget_invalid_receipt') : result;
   }
   function handle(value) {
@@ -209,7 +220,7 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
     view.clearTimeout(timer); timer = null;
     for (const controller of requests) controller.abort();
     for (const item of commands.values()) view.clearTimeout(item.timer);
-    commands.clear(); failedSubmissions.clear(); failedSubmit = null; onRetry(false);
+    commands.clear(); failedSubmissions.clear(); failedSubmit = null; onRetry(false); clearSubmissionNotice();
   }
   return {
     async hydrate(next) {

@@ -121,7 +121,14 @@ export function createHtmlArtifactViewer(reference, {
   };
   const notice = doc.createElement('div');
   notice.className = 'html-artifact-notice'; notice.setAttribute('role', 'status'); notice.hidden = true;
-  const report = text => { notice.textContent = text; notice.hidden = false; };
+  let noticeId = 0;
+  const report = text => {
+    const shown = ++noticeId;
+    notice.textContent = text; notice.hidden = false;
+    return () => {
+      if (shown === noticeId) { notice.textContent = ''; notice.hidden = true; }
+    };
+  };
   const dialog = createArtifactDialog({ wrapper, title: artifact.title, document: doc, layout,
     present: requestPresentation, cancelPresentation: () => settlePresentation(false), isCurrent: current, report,
     onChange: () => { sendVisibility(); visibility?.refresh(); } });

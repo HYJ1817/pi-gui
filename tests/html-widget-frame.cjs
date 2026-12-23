@@ -548,6 +548,33 @@ test('unknown submit response disables endless retries and keeps its captured pa
   assert.equal(s.requests.filter(row => row.body.action === 'submit').length, 1);
 });
 
+test('a lost response and explicit retry leave one recoverable notice, then only the authoritative receipt', async t => {
+  let attempts = 0, pending = [];
+  const item = { requestId: 'lost-receipt-001', summary: '保存选择', data: { choice: 3 } };
+  const s = surface(t, { request: (body, state) => {
+    if (body.action === 'submit') return ++attempts === 1 ? { ok: false, network: true }
+      : { ok: false, code: 'widget_submission_unknown' };
+    if (body.action === 'state') return { ok: false, code: 'widget_state_quota' };
+    return { ok: true, state, widget: { id: reference().widgetId, latest: reference(), versions: [reference()] },
+      pendingSubmissions: pending, commands: [] };
+  } });
+  const time = clock(); s.w.setTimeout = time.view.setTimeout; s.w.clearTimeout = time.view.clearTimeout;
+  const viewer = s.create(); await s.settled(); s.emit(viewer, 'ready');
+  const notice = viewer.node.querySelector('.html-artifact-notice');
+  const receipts = viewer.node.querySelector('.html-widget-submissions');
+  const retry = [...viewer.node.querySelectorAll('button')].find(button => button.textContent === '重试发送');
+  s.emit(viewer, 'submit', item); await s.settled(); assert.equal(retry.hidden, false);
+  retry.click(); await s.settled(); assert.equal(retry.hidden, true);
+  assert.equal(receipts.querySelector('p').hidden, false); assert.equal(notice.hidden, true);
+  pending = [{ ...item, artifactId: reference().id, status: 'queued' }];
+  time.advance(3000); await s.settled(); assert.match(receipts.querySelector('summary').textContent, /排队中/);
+  assert.equal(receipts.querySelector('p').hidden, true);
+  s.emit(viewer, 'state-update', { requestId: 'save-after-queue', patch: { x: 1 } }); await s.settled();
+  pending = []; time.advance(3000); await s.settled();
+  assert.equal(receipts.hidden, true); assert.equal(attempts, 2);
+  assert.equal(notice.hidden, false); assert.match(notice.textContent, /状态未保存/);
+});
+
 test('a sync overlapping submit cannot show a provisional unknown before or after a queued receipt', async t => {
   const s = surface(t), notices = [], replies = [];
   const wire = value => s.w.JSON.parse(JSON.stringify(value));
