@@ -108,7 +108,7 @@ import { bindClassicAttachmentPicker, filesFromDataTransfer, handleFiles, render
 import { openActionMenu, MENU_ICONS } from './ui/action-menu.js';
 import { loadProjects, openDirPicker, setSessionsSlot, setProjectSessionActions, flushProjectSessionAction, registeredProject, registeredProjects, expandConversationProject, projectForConversation, setConversationProject } from './projects.js';
 import { loadProviders, openProvidersPanel, openProviderAuthPanel, setProviderModelPicker, restartPi as restartClassicPi } from './providers.js';
-import { applyProjectPreferences, openProjectSettings, hasProjectSettingsTarget } from './project-config.js';
+import { applyProjectPreferences, openProjectSettings, hasProjectSettingsTarget, setRuntimeModelCatalog } from './project-config.js';
 import { loadGitStatus, openChangesPanel, refreshGitNow } from './git.js';
 import { openExtensions } from './extensions/page.js';
 import { loadSkillsBadge, openSkillsSettings } from './skills/page.js';
@@ -206,6 +206,7 @@ setSessionsSlot(renderSidebarSessions);
 /* 侧栏和所有新建入口使用同一个会话选择。后端 focus 只同步
  * Browser/attention 等资源，不决定中央视图，也不启动或停止会话。 */
 const runtimeModels = createRuntimeModels({ onChange: conversationId => { if (runtimeConversation.conversationId === conversationId) runtimeConversation.draw(); } });
+setRuntimeModelCatalog(runtimeModels);
 /* P1 自动备用：逐会话故障转移协调器。与 Classic fallback.js 同源的安全重试
  * 条件，但身份判据是 runtime owner 全键 —— A 的切换与 B 的生成互不取消。 */
 const runtimeFallback = createRuntimeFallback({
@@ -1459,11 +1460,15 @@ function renderStatsPanel(card, s, { classic = true } = {}) {
   }
 }
 
+function runtimeActionTargetFor(id, record = runtimeStore.get(id)) {
+  if (!id || !record) return null;
+  return { id, owner: record.owner ? { ...record.owner } : null, title: record.item?.title || '',
+    titleRevision: record.item?.titleRevision || 0, nativeSessionId: record.item?.nativeSessionId || null };
+}
+
 function selectedRuntimeActionTarget() {
   if (workspaceView() !== 'runtime') return null;
-  const id = sessionSelection.selected, record = runtimeStore.get(id);
-  return { id, owner: record?.owner ? { ...record.owner } : null, title: record?.item?.title || '',
-    titleRevision: record?.item?.titleRevision || 0, nativeSessionId: record?.item?.nativeSessionId || null };
+  return runtimeActionTargetFor(sessionSelection.selected);
 }
 
 function currentActionOwner(target) {
@@ -1477,7 +1482,7 @@ async function restartSelectedRuntime(target = selectedRuntimeActionTarget(), ch
     return { ok: false, error: runtimeActionNotice({ code: 'runtime_submission_pending' }, 'restart') };
   }
   return runRuntimeLifecycleAction(target.id, async () => {
-    if (!currentActionOwner(target)) return;
+    if (!currentActionOwner(target)) return { ok: false, error: '会话状态已变化，请核对后再重启。' };
     if (checkWorkspace && !checkWorkspace()) return { ok: false, error: '工作区已变化，请回到对应会话后重启。' };
     const result = await runtimeSessionAction({ action: 'restart', owner: target.owner });
     if (result?.code === 'runtime_submission_pending') return { ...result, error: runtimeActionNotice(result, 'restart') };
@@ -1976,7 +1981,7 @@ $('btnPickProject').onclick = openDirPicker;
 $('btnProjectSettings').onclick = openProjectSettings;
 
 // 扩展是应用主导航里的独立页面；技能与 MCP 在设置里（Agent 能力 / 扩展与 MCP）。
-$('navExtensions').onclick = () => openExtensions();
+$('navExtensions').onclick = () => openScopedExtensions();
 $('navPlanner').onclick = openSelectedPlanner;
 
 hydrateIcons(document);
@@ -2018,14 +2023,18 @@ $('navSkills').onclick = () => {
   const record = id && runtimeStore.get(id);
   // Worktrees share a sidebar group but each Pi process reads its own cwd.
   const cwd = record?.item?.workspace?.cwd;
-  const project = id ? registeredProject(cwd)?.skillsProjectId || 'none' : undefined;
+  const registered = id ? registeredProject(cwd) : null;
+  // 空字符串表示「当前 Runtime 工作区」。Worktree 不在项目列表里，不能落到 none。
+  const project = !id ? undefined : (registered?.skillsProjectId || '');
   const target = record?.owner && { id, owner: { ...record.owner } };
   function canRestart(targetProject) {
     const workspace = runtimeStore.get(id)?.item?.workspace;
-    return Boolean(target && project !== 'none' && project === targetProject
-      && gitConversationScope() === id && currentActionOwner(target) && samePath(workspace?.cwd, cwd)
-      && ['projectId', 'repoId', 'workspaceId', 'workspaceEpoch'].every(key => workspace[key] === target.owner[key])
-      && registeredProject(workspace.cwd)?.skillsProjectId === project);
+    if (!target?.owner || !workspace?.cwd || gitConversationScope() !== id || !currentActionOwner(target)
+      || !samePath(workspace.cwd, cwd)) return false;
+    if (['projectId', 'repoId', 'workspaceId', 'workspaceEpoch'].some(key => workspace[key] !== target.owner[key])) return false;
+    if (registered) return registered.skillsProjectId === targetProject;
+    return Boolean(targetProject) && targetProject !== 'none'
+      && !registeredProjects().some(item => item.skillsProjectId === targetProject);
   }
   openSkillsSettings({
     present: presentSettingsDetail('navSkills'),
@@ -2183,11 +2192,44 @@ function openSessionSearch() {
   openSessionSearchEntry();
 }
 
+function extensionRestartTarget() {
+  const id = gitConversationScope();
+  if (!id) {
+    return { mode: 'classic', allowed: S.hasProject && !S.switching, reason: '打开项目后可以重启 Pi' };
+  }
+  const record = runtimeStore.get(id);
+  if (!record) return { mode: 'runtime', allowed: false, reason: '所选会话已不可用，请重新选择会话。' };
+  if (!record.owner) return { mode: 'runtime', allowed: false, reason: '会话当前没有运行中的 Pi，先恢复会话再重启。' };
+  if (runtimeSubmissionBlocksLifecycle(record.owner)) {
+    return { mode: 'runtime', allowed: false, reason: '等待当前 Pi 操作完成' };
+  }
+  return { mode: 'runtime', allowed: true, reason: '', id, owner: { ...record.owner } };
+}
+
+function openScopedExtensions(options = {}) {
+  return openExtensions({
+    ...options,
+    restartState: () => {
+      const state = extensionRestartTarget();
+      return { allowed: state.allowed, reason: state.reason };
+    },
+    canRestart: () => extensionRestartTarget().allowed,
+    restart: async () => {
+      const state = extensionRestartTarget();
+      if (state.mode === 'classic') {
+        if (!S.hasProject || S.switching) return { ok: false, error: '打开项目后可以重启 Pi' };
+        return restartClassicPi();
+      }
+      if (!state.allowed) return { ok: false, error: state.reason };
+      return restartSelectedRuntime({ id: state.id, owner: state.owner });
+    },
+  });
+}
 const openView = (view) => () => {
   if (view === 'chat') return goChat();
   if (view === 'planner') return openSelectedPlanner();
   if (view === 'changes') return openChangesPanel();
-  return openExtensions();
+  return openScopedExtensions();
 };
 
 registerShortcut({ id: 'shortcut-help', combo: 'primary+/', label: '键盘快捷键帮助', group: '通用', when: canRun, run: () => $('navShortcutHelp').click() });
@@ -2230,7 +2272,7 @@ defineCommands([
   { id: 'view.chat', title: '对话', group: '视图', keywords: 'chat 会话 首页 home', shortcutId: 'view-chat', run: goChat },
   { id: 'view.planner', title: '任务（Planner）', group: '视图', keywords: 'planner 计划 任务 plan', shortcutId: 'view-planner', run: openSelectedPlanner },
   { id: 'view.changes', title: '文件变更', group: '视图', keywords: 'git diff changes 变更', shortcutId: 'view-changes', run: () => openChangesPanel() },
-  { id: 'view.extensions', title: '扩展（Extensions）', group: '视图', keywords: 'extension 扩展 注册表 已安装 插件 市场', shortcutId: 'view-extensions', run: () => openExtensions() },
+  { id: 'view.extensions', title: '扩展（Extensions）', group: '视图', keywords: 'extension 扩展 注册表 已安装 插件 市场', shortcutId: 'view-extensions', run: () => openScopedExtensions() },
   /* 内置浏览器：只是**右栏的一个面板**，不是第四个一级视图 —— 所以它在这里，
    * 不进左侧全局导航栏。when 为假（网页版）时压根不进列表，不灰着骗人。 */
   { id: 'view.browser', title: '打开内置浏览器', group: '视图', keywords: 'browser 浏览器 web preview localhost 预览 网页 内置', when: () => Boolean(browserPane), run: () => conversationScopeActive() ? runtimeSecondary?.openBrowser() : browserPane.open() },
@@ -2321,8 +2363,19 @@ loadProviders();
  * 设置页显示默认开启，手动入口按「未验证」照常显示。 */
 void loadSessionTitleSettings();
 /* 设置菜单「技能」右边那个数字：发现了几条 skill。
- * 只做展示，失败就留空 —— 这个数字不该在启动路径上弹任何错。 */
+ * 只做展示，失败就留空 —— 这个数字不该在启动路径上弹任何错。
+ * 切换 Runtime 会话后徽标跟当前工作区走，不留上一份。 */
 loadSkillsBadge();
+document.addEventListener('pi-gui:git-scope', () => { void loadSkillsBadge(); });
+let skillsBadgeOwnerKey = '';
+onRuntimeChange(() => {
+  const id = gitConversationScope();
+  const owner = id ? runtimeStore.get(id)?.owner : null;
+  const next = owner ? [id, owner.runtimeId, owner.runtimeGeneration, owner.sessionId || ''].join('|') : '';
+  if (next === skillsBadgeOwnerKey) return;
+  skillsBadgeOwnerKey = next;
+  void loadSkillsBadge();
+});
 
 /* Git 工作区状态先拉一次，把侧栏的「文件变更 N」填上。
  * 失败也无所谓 —— 不是 Git 仓库、没装 git、还没选项目都是正常情况，

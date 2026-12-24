@@ -16,8 +16,10 @@
 
 import { S, ownsWorkspace } from '../state.js';
 import {
-  deleteSkill, fetchSkills, restartBackend, setSkillEnabled, undoSkillChange,
+  deleteSkill, fetchSkills, gitConversationScope, restartBackend, setSkillEnabled, undoSkillChange,
 } from '../api.js';
+import { runtimeStore } from '../runtime-state.js';
+import { samePath } from '../util.js';
 import { createIcon } from '../ui/icons.js';
 import { confirmModal, confirmSurfaceMeta, dismissConfirm } from '../ui/modal.js';
 import { createBadge, createSegmentedControl, createSettingsToggle } from '../ui/primitives.js';
@@ -58,11 +60,46 @@ function writeSkillBadge(result) {
   badge.title = `发现 ${total} 个 Skill（其中已加载 ${result.counts.enabled || 0} 个）`;
 }
 
-/** 启动 / 换项目后刷新徽标。不为它单独问 pi；换代后的迟到结果丢弃。 */
-export async function loadSkillsBadge() {
+const skillBadgeState = { request: 0, pendingKey: '', pending: null };
+
+function skillBadgeContext() {
   const generation = S.workspaceGeneration;
-  const result = await fetchSkills();
-  if (ownsWorkspace(generation)) writeSkillBadge(result);
+  const conversationId = gitConversationScope() || '';
+  const owner = conversationId ? runtimeStore.get(conversationId)?.owner : null;
+  return {
+    generation, conversationId,
+    key: JSON.stringify([generation, conversationId,
+      owner ? [owner.runtimeId, owner.runtimeGeneration, owner.sessionId || ''] : null]),
+  };
+}
+
+function skillContextMatchesCurrent(result) {
+  const conversationId = gitConversationScope();
+  // Classic 没有项目选择器；它的页面加载一直是当前 Classic 工作区的唯一来源。
+  if (!conversationId) return true;
+  const cwd = runtimeStore.get(conversationId)?.item?.workspace?.cwd;
+  return Boolean(cwd && result?.cwd) && samePath(cwd, result.cwd);
+}
+
+/** 启动 / 换项目 / 切会话 / 运行实例换代后刷新徽标。旧作用域的迟到结果直接丢弃。 */
+export function loadSkillsBadge() {
+  const context = skillBadgeContext();
+  if (skillBadgeState.pending && skillBadgeState.pendingKey === context.key) return skillBadgeState.pending;
+  const sequence = ++skillBadgeState.request;
+  const pending = fetchSkills().then((result) => {
+    if (sequence !== skillBadgeState.request) return result;
+    if (!ownsWorkspace(context.generation) || skillBadgeContext().key !== context.key) return result;
+    writeSkillBadge(result);
+    return result;
+  }).finally(() => {
+    if (skillBadgeState.pending === pending) {
+      skillBadgeState.pending = null;
+      skillBadgeState.pendingKey = '';
+    }
+  });
+  skillBadgeState.pending = pending;
+  skillBadgeState.pendingKey = context.key;
+  return pending;
 }
 
 export function openSkillsSettings({ present, project = null, restart = restartBackend, canRestart }) {
@@ -733,19 +770,40 @@ function createSkillsPage(card, { project, restart, canRestart }) {
     syncProjects();
     renderNotes();
     renderBody({ animate, animateExits: animate });
-    writeSkillBadge(result); // 页面刚读到的数字顺手同步给菜单徽标，省一次请求
+    if (skillContextMatchesCurrent(result)) writeSkillBadge(result); // 页面刚读到的数字顺手同步给菜单徽标，不覆盖另一个项目
     if (restorePickerFocus && !state.stale) projectPicker.focus();
   }
 
   /* 工作区换代（切项目 / 重启 pi）后旧清单一律作废，无论上次读取成功与否。
    * 只在上次成功时标记过期，会让一次失败之后切换项目的页面继续停在旧错误上。 */
-  const onGeneration = () => { if (!disposed) markStale(); };
+  const onGeneration = () => { if (disposed) return; loadToken += 1; markStale(); };
+  const onConversation = () => {
+    if (disposed || !scoped) return;
+    state.project = '';
+    state.data = null;
+    state.error = '';
+    state.diagnostics = [];
+    state.openId = '';
+    state.notice = null;
+    state.stale = false;
+    state.loading = false;
+    detailSeq += 1;
+    openDetail = null;
+    invalidateProjectOperations();
+    if (state.view === 'market') closeMarket();
+    syncScopeCounts();
+    syncProjects();
+    renderNotes();
+    renderBody();
+    void load('');
+  };
   const refreshAfterRestart = () => {
     if (!disposed && !state.stale && ownsWorkspace(state.loadedGeneration)) {
       void load(state.project ?? undefined);
     }
   };
   document.addEventListener('pi-gui:workspace-generation', onGeneration);
+  document.addEventListener('pi-gui:git-scope', onConversation);
   document.addEventListener('pi-gui:capability-bridge-ready', refreshAfterRestart);
   syncScopeCounts();
   syncProjects();
@@ -764,6 +822,7 @@ function createSkillsPage(card, { project, restart, canRestart }) {
       market = null;
       projectPicker.destroy();
       document.removeEventListener('pi-gui:workspace-generation', onGeneration);
+      document.removeEventListener('pi-gui:git-scope', onConversation);
       document.removeEventListener('pi-gui:capability-bridge-ready', refreshAfterRestart);
     },
   };

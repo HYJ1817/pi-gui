@@ -113,6 +113,9 @@ export function openExtensions(options = {}) {
         const handle = current.render(holder, {
           isLive: instance.isCurrent,
           operations,
+          restart: options.restart,
+          canRestart: options.canRestart,
+          restartState: options.restartState,
           onCount: (count) => setCount(id, count),
         }) || {};
         if (typeof handle.dispose === 'function') disposers.push(() => handle.dispose());
@@ -168,6 +171,9 @@ export function openExtensions(options = {}) {
     };
     for (const type of NOTICE_EVENTS) document.addEventListener(type, refreshNotices);
     disposers.push(() => { for (const type of NOTICE_EVENTS) document.removeEventListener(type, refreshNotices); });
+    const onScope = () => { operations.invalidate(); refreshNotices(); };
+    document.addEventListener('pi-gui:git-scope', onScope);
+    disposers.push(() => document.removeEventListener('pi-gui:git-scope', onScope));
     const refreshAfterRestart = () => {
       if (!instance.isCurrent()) return;
       refreshNotices();

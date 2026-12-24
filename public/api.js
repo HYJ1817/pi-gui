@@ -938,56 +938,59 @@ export const resolveGitOpenTarget = (path) => sendJSON('/api/git/open', { header
  * **查看 / 管理** 的对象，不切换真实工作区。写操作缺这个参数，服务端直接 400；
  * 页面看到的项目与服务端写入的项目因此不会对不上。 */
 const skillsUrl = (path, project) => path + (project ? '?project=' + encodeURIComponent(project) : '');
+const skillsSend = (path, project, options = {}) => sendJSON(skillsUrl(path, project), {
+  ...options, headers: { ...gitScopeHeaders(), ...options.headers },
+});
 
-/** 当前可用的 Skills。后端会自己去问 pi（get_commands）确认哪些真的加载了，
+/** 当前可用的 Skills。后端会自己去问当前会话的 pi（get_commands）确认哪些真的加载了，
  *  所以这个接口可能比普通 GET 慢一点（一次 RPC 往返）。 */
-export const fetchSkills = (project) => getJSON(skillsUrl('/api/skills', project));
+export const fetchSkills = (project) => getJSON(skillsUrl('/api/skills', project), gitScopeHeaders());
 
 /** 单个 Skill 的详情（含 SKILL.md 正文供编辑器读取）。id 是后端给的稳定 ID ——
  *  前端**不传路径**，路径由后端在自己的索引里查。 */
-export const fetchSkillDetail = (id, project) => getJSON(skillsUrl('/api/skills/' + encodeURIComponent(id), project));
+export const fetchSkillDetail = (id, project) => getJSON(skillsUrl('/api/skills/' + encodeURIComponent(id), project), gitScopeHeaders());
 
 /** 编辑器读取可写的 SKILL.md 源文件：正文、表单投影、换行 / BOM、baseHash。
  *  只有落在可写技能目录里的技能才有这个接口的结果；只读技能会返回 403 与原因。 */
 export const fetchSkillSource = (id, project) =>
-  getJSON(skillsUrl('/api/skills/' + encodeURIComponent(id) + '/source', project));
+  getJSON(skillsUrl('/api/skills/' + encodeURIComponent(id) + '/source', project), gitScopeHeaders());
 
 /** 启用 / 停用。后端会写进 pi 官方的 settings.json（用户级写全局、项目级写项目），
  *  返回里带 restartRequired —— pi 只在启动时读 settings，所以要重启才生效。 */
 export const setSkillEnabled = (id, enabled, project) =>
-  sendJSON(skillsUrl('/api/skills/' + encodeURIComponent(id), project), { method: 'PUT', body: { enabled } });
+  skillsSend('/api/skills/' + encodeURIComponent(id), project, { method: 'PUT', body: { enabled } });
 
 /** 新建：{ name, description, body, target, ... }，服务端校验名称与 frontmatter。 */
-export const createSkill = (project, body) => sendJSON(skillsUrl('/api/skills/create', project), { body });
+export const createSkill = (project, body) => skillsSend('/api/skills/create', project, { body });
 /** 只校验、不落盘（编辑器实时提示用）。project 决定「同名检查」看的是哪个项目。 */
-export const checkSkill = (project, body) => sendJSON(skillsUrl('/api/skills/check', project), { body });
+export const checkSkill = (project, body) => skillsSend('/api/skills/check', project, { body });
 /** 保存编辑（表单 mode:form 或源文件 mode:raw，带 baseHash 防覆盖别人的修改）。 */
 export const saveSkill = (id, project, body) =>
-  sendJSON(skillsUrl('/api/skills/' + encodeURIComponent(id) + '/source', project), { method: 'PUT', body });
+  skillsSend('/api/skills/' + encodeURIComponent(id) + '/source', project, { method: 'PUT', body });
 /** 删除：进回收站，返回可撤销令牌。 */
 export const deleteSkill = (id, project) =>
-  sendJSON(skillsUrl('/api/skills/' + encodeURIComponent(id), project), { method: 'DELETE' });
+  skillsSend('/api/skills/' + encodeURIComponent(id), project, { method: 'DELETE' });
 /** 撤销一次写入（安装 / 编辑 / 删除 / 导入）。令牌由服务端发。 */
-export const undoSkillChange = (token) => sendJSON('/api/skills/undo/' + encodeURIComponent(token), {});
+export const undoSkillChange = (token) => skillsSend('/api/skills/undo/' + encodeURIComponent(token), null, {});
 
 /** 导入暂存：把选中的文件（base64）交给服务端生成计划；这一步什么都不写。 */
-export const stageSkillImport = (body) => sendJSON('/api/skills/import/stage', { body });
+export const stageSkillImport = (body) => skillsSend('/api/skills/import/stage', null, { body });
 /** 导入提交：带上计划令牌与目标位置，服务端重新校验后落盘。 */
-export const commitSkillImport = (project, body) => sendJSON(skillsUrl('/api/skills/import/commit', project), { body });
+export const commitSkillImport = (project, body) => skillsSend('/api/skills/import/commit', project, { body });
 
 /** 扫描其他 Agent 工具的技能目录（只读）。 */
-export const scanExternalSkills = (project) => getJSON(skillsUrl('/api/skills/external', project));
+export const scanExternalSkills = (project) => getJSON(skillsUrl('/api/skills/external', project), gitScopeHeaders());
 /** 导入扫描结果里勾选的技能。 */
-export const importExternalSkills = (project, body) => sendJSON(skillsUrl('/api/skills/external/import', project), { body });
+export const importExternalSkills = (project, body) => skillsSend('/api/skills/external/import', project, { body });
 
 /** 技能市场：状态只读本机缓存；下面三个动作才会联网，全部由用户手势触发。 */
-export const fetchSkillMarket = () => getJSON('/api/skills/market');
-export const refreshSkillMarket = (body) => sendJSON('/api/skills/market/refresh', { body });
-export const skillMarketSources = (body) => sendJSON('/api/skills/market/sources', { body });
-export const previewSkillMarketEntry = (body) => sendJSON('/api/skills/market/preview', { body });
+export const fetchSkillMarket = () => getJSON('/api/skills/market', gitScopeHeaders());
+export const refreshSkillMarket = (body) => skillsSend('/api/skills/market/refresh', null, { body });
+export const skillMarketSources = (body) => skillsSend('/api/skills/market/sources', null, { body });
+export const previewSkillMarketEntry = (body) => skillsSend('/api/skills/market/preview', null, { body });
 export const fetchSkillMarketFile = (previewId, path) =>
-  getJSON('/api/skills/market/preview/' + encodeURIComponent(previewId) + '/file?' + new URLSearchParams({ path }));
-export const installSkillMarketEntry = (project, body) => sendJSON(skillsUrl('/api/skills/market/install', project), { body });
+  getJSON('/api/skills/market/preview/' + encodeURIComponent(previewId) + '/file?' + new URLSearchParams({ path }), gitScopeHeaders());
+export const installSkillMarketEntry = (project, body) => skillsSend('/api/skills/market/install', project, { body });
 
 /** MCP 原生能力摘要由服务端诊断保留；MCP 管理页不再渲染能力报告。 */
 /* P20.6 原生 MCP：Server 明细（GET，轻量摘要 + 上次运行时状态）与
@@ -1023,7 +1026,7 @@ export const mcpMarketAction = (payload, workspace) => mcpSend('/api/mcp/market'
 export const fetchMcpImport = workspace => mcpGet('/api/mcp/import', workspace);
 export const mcpImportApply = (payload, workspace) => mcpSend('/api/mcp/import', payload, workspace);
 /* P19 的只读协议探测仍由服务端与文档保留；扩展页不再读取它。 */
-export const fetchExtensions = () => getJSON('/api/extensions');
+export const fetchExtensions = () => getJSON('/api/extensions', gitScopeHeaders());
 
 /** 已知第三方 Capability 的一键安装（`POST /api/capabilities/install`）。
  *
@@ -1040,7 +1043,7 @@ export const installCapability = (capabilityId) =>
 /* ---------- Extension 包管理与插件市场（第二阶段 B） ---------- */
 
 /** 已安装的 Pi 包清单：两级 settings.json 里登记的包 + 盘上读到的事实（只读，不联网）。 */
-export const fetchExtensionPackages = () => getJSON('/api/extensions/packages');
+export const fetchExtensionPackages = () => getJSON('/api/extensions/packages', gitScopeHeaders());
 
 /** 受控包操作：`install` / `remove` / `update`。
  *
@@ -1051,15 +1054,15 @@ export const fetchExtensionPackages = () => getJSON('/api/extensions/packages');
  *  一次请求会暂停并重启 Pi，可能持续几分钟；`ok:true` 只说明后端在命令结束后
  *  **重新读盘确认过**结果（`code` 给出结论），加载状态仍以随后的 Registry 为准。 */
 export const extensionPackageAction = (action, id) =>
-  sendJSON('/api/extensions/packages', { body: { action, id, confirm: true, __expectedCwd: S.cwd } });
+  sendJSON('/api/extensions/packages', { body: { action, id, confirm: true, __expectedCwd: S.cwd }, headers: gitScopeHeaders() });
 
 /** 插件市场目录的一页。没有用户同意时后端只回内置条目，不发任何网络请求。 */
 export const fetchExtensionMarket = (params = {}) =>
-  getJSON('/api/extensions/market?' + new URLSearchParams(params));
+  getJSON('/api/extensions/market?' + new URLSearchParams(params), gitScopeHeaders());
 export const fetchExtensionMarketItem = (id) =>
-  getJSON('/api/extensions/market/item?' + new URLSearchParams({ id }));
+  getJSON('/api/extensions/market/item?' + new URLSearchParams({ id }), gitScopeHeaders());
 /** 市场动作：`consent`（同意读取在线目录）/ `revoke`（撤回并清缓存）/ `refresh`（重新读取目录）。 */
-export const extensionMarketAction = (action) => sendJSON('/api/extensions/market', { body: { action } });
+export const extensionMarketAction = (action) => sendJSON('/api/extensions/market', { body: { action }, headers: gitScopeHeaders() });
 
 /* ---------- 附件上传 ---------- */
 

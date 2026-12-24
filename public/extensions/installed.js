@@ -3,6 +3,8 @@ import { S, ownsWorkspace } from '../state.js';
 import { fetchExtensions, fetchExtensionPackages } from '../api.js';
 import { openActionMenu } from '../ui/action-menu.js';
 import { restartPi } from '../providers.js';
+import { toast } from '../ui/toast.js';
+import { extensionScopeKey } from './operations.js';
 import { SURFACE_COPY } from '../status-copy.js';
 import { createIcon } from '../ui/icons.js';
 import { createBadge } from '../ui/primitives.js';
@@ -31,7 +33,7 @@ const KNOWN = new Map([
 const STALE_TEXT = '项目已切换，刷新后查看当前项目的扩展。';
 const TOOL_REGISTRY_NOTE = 'Pi RPC 未提供已注册工具列表；工具来源未知时，聊天时间线仍按原始名称显示。';
 
-export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, operations }) {
+export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, operations, restart = restartPi, canRestart, restartState } = {}) {
   const toolbar = el('div', 'extensions-toolbar');
   const resultCount = el('span', 'extensions-result-count');
   resultCount.setAttribute('aria-live', 'polite');
@@ -184,10 +186,11 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
       }));
       return;
     }
-    if (!loading && registry && !registry.piReachable && S.hasProject) notes.append(note('Pi 未应答，无法确认实际加载状态。', 'warn'));
+    const projectOpen = Boolean(S.hasProject || registry?.hasProject);
+    if (!loading && registry && !registry.piReachable && projectOpen) notes.append(note('Pi 未应答，无法确认实际加载状态。', 'warn'));
     if (!loading && !inventory && registry) notes.append(note('包清单未能读取，暂时只显示探测到的扩展入口。', 'warn'));
     if (!loading && inventory && !registry) notes.append(note('扩展入口读取失败，包的加载状态未知。', 'warn'));
-    if (!loading && !S.hasProject) notes.append(note('还没有打开项目，只显示全局扩展与 pi 自带的能力。', 'dim'));
+    if (!loading && !projectOpen) notes.append(note('还没有打开项目，只显示全局扩展与 pi 自带的能力。', 'dim'));
     for (const warning of inventory?.diagnostics || []) notes.append(note(warning.message, 'warn'));
     if (!matches.length) {
       const title = loading ? SURFACE_COPY.loading('扩展') : units.length ? '没有符合搜索条件的扩展' : '还没有发现已安装的扩展';
@@ -222,13 +225,14 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
     if (S.switching) { invalidate(); return; }
     const token = ++request;
     const generation = S.workspaceGeneration;
+    const scope = extensionScopeKey();
     stale = false;
     loading = true;
     render();
     const [nextRegistry, nextInventory] = await Promise.all([fetchExtensions(), fetchExtensionPackages()]);
     if (!live() || token !== request) return;
     loading = false;
-    if (!ownsWorkspace(generation)) { stale = true; render(); return; }
+    if (!ownsWorkspace(generation) || scope !== extensionScopeKey()) { stale = true; render(); return; }
     registry = nextRegistry?.ok === true ? nextRegistry : null;
     inventory = nextInventory?.ok === true ? nextInventory : null;
     units = buildExtensionUnits(registry, inventory);
@@ -252,21 +256,38 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
 
   input.addEventListener('input', render);
   refresh.onclick = load;
-  more.onclick = () => openActionMenu(more, [
-    { label: '重启 Pi', disabled: !S.hasProject || S.switching || Boolean(operations?.busyFor(null, inventory?.operations?.running)),
-      disabledReason: S.hasProject ? '等待当前 Pi 操作完成' : '打开项目后可以重启 Pi',
-      onClick: async () => { if (await restartPi()) await load(); } },
-    { label: '启用或停用扩展', onClick: () => {
-      const message = el('div', 'extensions-inline-note');
-      message.append(el('span', '', '当前 Pi 通过终端交互式配置管理启停。'), extensionCommandRow('pi config'));
-      notes.append(message);
-    } },
-  ]);
+  const restartNow = () => {
+    if (typeof restartState === 'function') return restartState() || { allowed: false, reason: '当前会话没有可重启的 Pi' };
+    const allowed = typeof canRestart === 'function' ? canRestart() === true : S.hasProject && !S.switching;
+    return { allowed, reason: allowed ? '' : '当前会话没有可重启的 Pi' };
+  };
+  const onScope = () => { if (!disposed) void load(); };
+  document.addEventListener('pi-gui:git-scope', onScope);
+  more.onclick = () => {
+    const state = restartNow();
+    const busy = Boolean(operations?.busyFor(null, inventory?.operations?.running));
+    openActionMenu(more, [
+      { label: '重启 Pi', disabled: !state.allowed || busy,
+        disabledReason: busy ? '等待当前 Pi 操作完成' : (state.reason || '当前会话没有可重启的 Pi'),
+        onClick: async () => {
+          const result = await restart();
+          if (!disposed && live()) {
+            if (result?.ok === false) toast(result.error || '重启未获确认，请重试。', 'warn');
+            await load();
+          }
+        } },
+      { label: '启用或停用扩展', onClick: () => {
+        const message = el('div', 'extensions-inline-note');
+        message.append(el('span', '', '当前 Pi 通过终端交互式配置管理启停。'), extensionCommandRow('pi config'));
+        notes.append(message);
+      } },
+    ]);
+  };
   void load();
 
   return {
     toolbar, actions, sync: render, reload: load, invalidate,
     activate() { if (inventory?.operations?.running && !loading) void load(); },
-    dispose() { disposed = true; request++; layoutMotion.dispose(); },
+    dispose() { disposed = true; request++; document.removeEventListener('pi-gui:git-scope', onScope); layoutMotion.dispose(); },
   };
 }

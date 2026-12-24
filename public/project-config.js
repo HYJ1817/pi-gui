@@ -27,7 +27,8 @@ import { createIcon } from './ui/icons.js';
  * 生效值只有 pi 的 get_state 说了算（不支持的档位会被 pi 自己夹到邻近档位）。
  * 这里只拿它做对比展示，绝不缓存成另一份状态。 */
 import { S, ownsWorkspace } from './state.js';
-import { fetchProjectConfig, saveProjectConfig, gitConversationScope } from './api.js';
+import { fetchProjectConfig, saveProjectConfig, fetchDraftModelOptions, gitConversationScope } from './api.js';
+import { settingsModelCatalog } from './settings-model-catalog.js';
 import { runtimeStore } from './runtime-state.js';
 import { projectDisplayName } from './util.js';
 import { openModal } from './ui/modal.js';
@@ -45,6 +46,9 @@ import { uiText } from './ui-language.js';
  * 键里带上 cwd 是有意的：切项目后同一个失效模型要重新提示一次，
  * 否则 B 项目会继承 A 项目「说过了」的记忆，用户看到的是「换了项目一声不吭」。 */
 let warnedMissingModel = '';
+let runtimeModelsApi = null;
+/** Runtime 会话自己的模型目录。Classic 的 S.models 不能拿来填另一个项目的设置。 */
+export function setRuntimeModelCatalog(api) { runtimeModelsApi = api; }
 
 /* ---------- 为什么这里**不**缓存配置 ----------
  *
@@ -179,23 +183,52 @@ export async function openProjectSettings() {
     const loading = note('正在读取项目配置…'); loading.setAttribute('role', 'status');
     card.append(title, loading);
   }, () => { active = false; });
-  const j = await fetchProjectConfig(target);
-  if (!active) return;
-  card.replaceChildren();
-  if (!targetCurrent(target) || !j || j.ok === false || !j.hasProject || !j.config) {
+  function showSettingsProblem(message) {
+    if (!active) return;
+    card.replaceChildren();
     const title = document.createElement('h3'); title.textContent = '项目设置';
-    const error = note('读取项目配置失败或设置已失效。请重新打开项目设置。', 'warn');
+    const error = note(message, 'warn');
     error.setAttribute('role', 'alert');
     const retry = document.createElement('button');
     retry.type = 'button'; retry.className = 'btn primary'; retry.textContent = '重试';
     retry.onclick = () => { close(); openProjectSettings(); };
     card.append(title, error, retry);
-    return;
+  }
+  let j;
+  try { j = await fetchProjectConfig(target); }
+  catch { return showSettingsProblem('读取项目配置失败。请重试。'); }
+  if (!active) return;
+  if (!targetCurrent(target) || !j || j.ok === false || !j.hasProject || !j.config) {
+    return showSettingsProblem('读取项目配置失败或设置已失效。请重新打开项目设置。');
   }
 
   const cfg = j.config;
   const limits = j.limits || {};
   const instrLimit = limits.instructions || 32 * 1024;
+
+  let fetchedModels = [];
+  if (target.kind === 'runtime') {
+    const live = runtimeModelsApi?.get(target.scope.conversationId)?.models;
+    if (!Array.isArray(live) || !live.length) {
+      const loading = card.querySelector('.cfg-note');
+      if (loading) loading.textContent = '正在读取可用模型…';
+      let options = null;
+      try { options = await fetchDraftModelOptions(target.scope); }
+      catch { return showSettingsProblem('读取可用模型失败。请重试。'); }
+      if (!active) return;
+      if (!targetCurrent(target)) return showSettingsProblem('会话已变化，请重新打开项目设置。');
+      if (options?.ok && Array.isArray(options.models)) fetchedModels = options.models;
+    }
+  }
+  if (!active) return;
+  if (!targetCurrent(target)) return showSettingsProblem('会话已变化，请重新打开项目设置。');
+  card.replaceChildren();
+  const catalog = settingsModelCatalog({
+    kind: target.kind,
+    live: target.kind === 'runtime' ? runtimeModelsApi?.get(target.scope.conversationId)?.models : [],
+    fetched: fetchedModels,
+    classic: S.models,
+  });
 
   /* 模型下拉的可选项。用下标当 value —— 模型 id 里可能带 `/`
    * （OpenRouter 那类），拼成 "provider/id" 再切回来会切错。
@@ -203,7 +236,7 @@ export async function openProjectSettings() {
    * 平铺一个 select 是没法用的。 */
   const choices = [{ value: null, label: '（不指定，跟随 pi 的默认）' }];
   const groups = new Map();
-  for (const m of S.models) {
+  for (const m of catalog) {
     const key = modelIdentity(m).providerId || '默认';
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(m);
@@ -299,11 +332,13 @@ export async function openProjectSettings() {
     });
     fModel.insertBefore(modelPicker.element, fModel.querySelector('.hint'));
     card.appendChild(fModel);
-    if (!S.models.length) {
-      card.appendChild(note('可用模型列表还没到手，下拉里暂时只有「不指定」—— 稍后重新打开这个窗口就有完整列表了。', 'dim'));
+    if (!catalog.length) {
+      card.appendChild(note(target.kind === 'runtime'
+        ? '还没有读到这个会话的可用模型。等会话就绪后重新打开这个窗口。'
+        : '可用模型列表还没到手，下拉里暂时只有「不指定」—— 稍后重新打开这个窗口就有完整列表了。', 'dim'));
     }
 
-    fallbackEditor = createFallbackSettings(cfg.fallback, () => choices[Number(modelPicker._state().value)]?.value || cur.model);
+    fallbackEditor = createFallbackSettings(cfg.fallback, () => choices[Number(modelPicker._state().value)]?.value || cur.model, catalog);
     card.appendChild(fallbackEditor.element);
     const providerNotice = note('');
     providerNotice.setAttribute('role', 'status');

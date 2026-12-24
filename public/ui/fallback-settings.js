@@ -5,8 +5,9 @@ import { S } from '../state.js';
 import { modelIdentity, modelCapabilitySummary } from '../model-capabilities.js';
 import { normalizeFallbackConfig, sameModel } from '../model-fallback.js';
 import { pickerProviderEnabled } from '../provider-management/picker-visibility.js';
-export function createFallbackSettings(initial,primary) {
+export function createFallbackSettings(initial,primary,modelSource=null) {
   let config=normalizeFallbackConfig(initial),onChange=()=>{},available=[],selectedIdentity=null;
+  const catalog=()=>Array.isArray(modelSource)?modelSource:typeof modelSource==='function'?modelSource():S.models;
   const box=document.createElement('section');box.className='field fallback-settings';
   const title=document.createElement('label');title.textContent='自动备用模型';box.appendChild(title);
   const label=document.createElement('label');label.className='fallback-enable';
@@ -33,7 +34,7 @@ export function createFallbackSettings(initial,primary) {
   function draw(){
     list.replaceChildren();
     config.chain.forEach((id,index)=>{
-      const model=S.models.find(m=>sameModel(m,id)),row=document.createElement('div');row.className='fallback-row';
+      const model=catalog().find(m=>sameModel(m,id)),row=document.createElement('div');row.className='fallback-row';
       const text=document.createElement('div');text.className='fallback-model';
       const name=document.createElement('span');name.textContent=`${index+1}. ${id.providerId} / ${model?.name||id.modelId}`;name.title=id.modelId;
       const detail=document.createElement('small');detail.textContent=!model?'模型不可用（运行时跳过）':sameModel(id,primary())?'当前主模型（不会重复尝试）':modelCapabilitySummary(model).text||'能力未确认';
@@ -47,7 +48,7 @@ export function createFallbackSettings(initial,primary) {
       list.appendChild(row);
     });
     available=[];
-    S.models.forEach(m=>{
+    catalog().forEach(m=>{
       const id=modelIdentity(m);
       if(!pickerProviderEnabled(id.providerId) || sameModel(m,primary()) || config.chain.some(item=>sameModel(item,m)))return;
       available.push(id);
@@ -55,7 +56,7 @@ export function createFallbackSettings(initial,primary) {
     const selectedIndex=Math.max(0,available.findIndex(id=>selectedIdentity && sameModel(id,selectedIdentity)));
     selectedIdentity=available[selectedIndex]||null;
     picker.setOptions(available.map((id,index)=>{
-      const model=S.models.find(m=>sameModel(m,id));
+      const model=catalog().find(m=>sameModel(m,id));
       const summary=model?modelCapabilitySummary(model).text:'';
       return {
         value:String(index),

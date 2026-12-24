@@ -49,13 +49,13 @@ export function captureSessionScope(sourceElement = null, cardElement = null) {
   if (hostProbe && typeof hostProbe.closest === 'function') {
     sourceNode = hostProbe.closest('article.msg.assistant, article.msg');
     if (!sourceNode) {
-      sourceNode = hostProbe.closest('[data-history-message-id], .rtc-output-block');
+      sourceNode = hostProbe.closest('[data-history-message-id], .rtc-output-block, .rtc-timeline-message');
     }
   } else if (sourceElement && typeof sourceElement.nodeType === 'number') {
-    if (typeof sourceElement.matches === 'function' && sourceElement.matches('article.msg.assistant, article.msg, [data-history-message-id], .rtc-output-block')) {
+    if (typeof sourceElement.matches === 'function' && sourceElement.matches('article.msg.assistant, article.msg, [data-history-message-id], .rtc-output-block, .rtc-timeline-message')) {
       sourceNode = sourceElement;
     } else if (typeof sourceElement.closest === 'function') {
-      sourceNode = sourceElement.closest('article.msg.assistant, article.msg, [data-history-message-id], .rtc-output-block') || null;
+      sourceNode = sourceElement.closest('article.msg.assistant, article.msg, [data-history-message-id], .rtc-output-block, .rtc-timeline-message') || null;
     }
   }
 

@@ -1,0 +1,226 @@
+/* Runtime 页面的会话作用域回归（真实 app.js bundle + jsdom fixture）。
+ *
+ * 1. 扩展页重启必须重读当前 Runtime 会话，不因视图离开 runtime 而失效，也不回退 Classic。
+ * 2. 插件市场的请求携带当前会话头，切换会话后重新读取，不沿用上一份安装状态。
+ * 3. 技能徽标只接受当前会话、当前 owner 的最新请求，延迟响应不能覆盖新值。
+ */
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { JSDOM, VirtualConsole } = require('jsdom');
+const { bundle } = require('./esm-bundle.cjs');
+
+const root = path.resolve(__dirname, '..');
+const tick = async (ms = 20) => { await new Promise(resolve => setTimeout(resolve, ms)); };
+let passed = 0, failed = 0;
+async function check(name, run) {
+  try { await run(); passed += 1; console.log('  ok   ' + name); }
+  catch (error) { failed += 1; console.error('  FAIL ' + name + ': ' + (error && error.stack ? error.stack : error)); }
+}
+const ids = { A: '22222222-2222-4222-8222-222222222222', B: '33333333-3333-4333-8333-333333333333', D: '44444444-4444-4444-8444-444444444444' };
+const workspace = name => ({ projectId: 'project-' + name, repoId: 'repo-' + name, workspaceId: 'project-fixture-' + name,
+  workspaceEpoch: 'epoch-' + name, cwd: '/fixture/' + name, root: '/fixture/' + name, branch: '' });
+const owner = (name, generation = 'generation-1') => ({ backendInstance: 'scope-fixture', projectId: workspace(name).projectId,
+  repoId: workspace(name).repoId, workspaceId: workspace(name).workspaceId, workspaceEpoch: workspace(name).workspaceEpoch,
+  conversationId: ids[name], runtimeId: 'runtime-' + name, runtimeGeneration: generation, sessionId: 'native-' + name });
+const item = (name, live = true) => ({ conversationId: ids[name], kind: 'project', title: '会话 ' + name, titleRevision: 1,
+  nativeSessionId: 'native-' + name, hasHistory: false, revision: 1, lifecycle: live ? 'ready' : 'dormant', activity: 'idle',
+  workspace: workspace(name), owner: live ? owner(name) : null });
+
+function json(data) { return { ok: true, status: 200, json: async () => data }; }
+function headerOf(options, name) {
+  const headers = options?.headers || {};
+  return headers[name] || headers[name.toLowerCase()] || headers[Object.keys(headers).find(key => key.toLowerCase() === name.toLowerCase())];
+}
+
+async function fixture() {
+  const errors = [], calls = [];
+  const items = [item('A'), item('B'), item('D', false)];
+  const skills = { A: { total: 2, enabled: 2 }, B: { total: 7, enabled: 7 } };
+  let heldSkills = [];
+  const console = new VirtualConsole();
+  console.on('jsdomError', error => errors.push(error.message));
+  const dom = new JSDOM(fs.readFileSync(path.join(root, 'public/index.html'), 'utf8'), {
+    url: 'http://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: console,
+  });
+  const w = dom.window, d = w.document;
+  w.addEventListener('error', event => errors.push(event.error?.stack || event.message));
+  w.matchMedia = query => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} });
+  w.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  w.EventSource = class { addEventListener() {} removeEventListener() {} close() {} };
+  w.HTMLElement.prototype.scrollTo = function ({ top = 0 } = {}) { this.scrollTop = top; };
+
+  const marketItems = conversationId => {
+    const projectScope = conversationId === ids.B ? 'project' : 'none';
+    return [{
+      id: 'npm:pi-web-access', name: 'pi-web-access', version: '1.2.3', maintainer: 'fixture',
+      description: 'Web fixture', category: 'web', tags: ['web'],
+      installed: projectScope === 'project'
+        ? { state: 'installed', version: '1.2.3', scope: 'project', packageId: 'pkg_1', pinned: false, canUpdate: false, canRemove: false }
+        : { state: 'none', version: null, scope: null, packageId: null, pinned: null, canUpdate: false, canRemove: false },
+      install: { allowed: projectScope !== 'project', reason: projectScope === 'project' ? '当前项目已配置这个包' : '' },
+    }];
+  };
+
+  w.fetch = (input, options = {}) => {
+    const url = new URL(input, w.location.href);
+    const method = (options.method || 'GET').toUpperCase();
+    const conversationId = headerOf(options, 'X-Pi-Gui-Conversation') || null;
+    const body = typeof options.body === 'string' ? JSON.parse(options.body) : null;
+    calls.push({ path: url.pathname, method, body, conversationId, headers: options.headers || {} });
+    if (url.pathname === '/api/status') return Promise.resolve(json({ ok: true, cwd: '/fixture/classic', hasProject: true, state: 'ready', bridgeRun: 1 }));
+    if (url.pathname === '/api/projects') return Promise.resolve(json({ ok: true, active: '/fixture/classic', items: [{ path: '/fixture/classic', name: 'Classic' }] }));
+    if (url.pathname === '/api/runtime-sessions') {
+      if (!body) return Promise.resolve(json({ ok: true, backendInstance: 'scope-fixture', items }));
+      if (body.action === 'read') {
+        return Promise.resolve(json({ ok: true, data: body.command?.type === 'get_messages' ? { messages: [] } : { models: [] } }));
+      }
+      if (body.action === 'events' || body.action === 'execution-history') return Promise.resolve(json({ ok: false, code: 'not_needed' }));
+      return Promise.resolve(json({ ok: true }));
+    }
+    if (url.pathname === '/api/extensions') return Promise.resolve(json({ ok: true, hasProject: Boolean(conversationId || w.S.hasProject),
+      piReachable: Boolean(conversationId), extensions: [], diagnostics: [], capabilityRegistry: { commands: [], tools: [], toolRegistryAvailable: false },
+      actions: { install: false, toggle: false, remove: false, refresh: true, restart: true } }));
+    if (url.pathname === '/api/extensions/packages') return Promise.resolve(json({ ok: true, packages: [], operations: { available: true, running: false } }));
+    if (url.pathname === '/api/extensions/market') return Promise.resolve(json({
+      ok: true, items: marketItems(conversationId), total: 1, catalogTotal: 1, consent: { remote: false },
+      snapshot: { state: 'none' }, operations: { available: true, running: false },
+      categories: [{ id: 'all', label: '全部', count: 1 }], sorts: [{ id: 'recommended', label: '推荐', available: true }],
+      query: { sort: 'recommended' },
+    }));
+    if (url.pathname === '/api/skills') {
+      if (conversationId) {
+        const payload = { ok: true, hasProject: true, cwd: workspace(conversationId === ids.B ? 'B' : 'A').cwd,
+          context: { project: 'project-fixture', live: true }, counts: skills[conversationId === ids.B ? 'B' : 'A'], skills: [], targets: [], projects: [] };
+        const gateIndex = heldSkills.findIndex(gate => gate.match(conversationId));
+        if (gateIndex >= 0) {
+          const [gate] = heldSkills.splice(gateIndex, 1);
+          return new Promise(resolve => { gate.resolve = override => resolve(json({ ...payload, counts: override || payload.counts })); });
+        }
+        return Promise.resolve(json(payload));
+      }
+      return Promise.resolve(json({ ok: true, counts: { total: 0, enabled: 0 }, skills: [], projects: [] }));
+    }
+    if (url.pathname === '/api/session-titles') return Promise.resolve(json({ ok: true, settings: { enabled: false }, capability: { supported: false } }));
+    return Promise.resolve(json({ ok: true, items: [], sessions: [], files: [], providers: [], models: [], isRepo: false, capabilities: {} }));
+  };
+  w.eval(bundle(path.join(root, 'public/app.js')).code); await tick(30);
+  w.S.hasProject = true; w.S.cwd = '/fixture/classic'; w.S.bridgeState = 'ready'; w.S.bridgeRun = 1;
+  w.S.state = { model: { provider: 'classic', id: 'classic' }, thinkingLevel: 'off' };
+  w.seedRuntimeSnapshot({ backendInstance: 'scope-fixture', items }); await tick();
+  return {
+    w, d, errors, calls, ids,
+    holdSkills(match = () => true) { const gate = { match }; heldSkills.push(gate); return gate; },
+    select(name) { w.focusRuntimeById(ids[name]); },
+    replaceItem(name, changes) {
+      const next = items.map(entry => entry.conversationId === ids[name]
+        ? { ...entry, ...changes, revision: entry.revision + 1 } : entry);
+      items.splice(0, items.length, ...next);
+      w.seedRuntimeSnapshot({ backendInstance: 'scope-fixture', items });
+    },
+    async close() { heldSkills.length = 0; dom.window.close(); },
+  };
+}
+const menuItem = (d, text) => [...d.querySelectorAll('[role="menuitem"]')].find(node => node.textContent.includes(text));
+
+(async () => {
+  await check('扩展页重启 Runtime 会发出该会话的 restart，而不是提示恢复会话或重启 Classic', async () => {
+    const f = await fixture();
+    try {
+      f.select('A'); await tick();
+      f.d.getElementById('navExtensions').click(); await tick(40);
+      const more = f.d.querySelector('.extensions-more');
+      assert.ok(more, 'missing installed extensions menu');
+      more.click(); await tick();
+      const restart = menuItem(f.d, '重启 Pi');
+      assert.ok(restart, 'missing restart item');
+      assert.equal(restart.disabled, false, 'running Runtime should allow restart');
+      restart.click(); await tick(40);
+      const posts = f.calls.filter(call => call.path === '/api/runtime-sessions' && call.body?.action === 'restart');
+      assert.equal(posts.length, 1, 'expected one Runtime restart');
+      assert.deepEqual(JSON.parse(JSON.stringify(posts[0].body.owner)), owner('A'));
+      assert.equal(f.calls.some(call => call.path === '/api/restart'), false, 'must not fall into Classic restart');
+    } finally { await f.close(); }
+  });
+
+  await check('休眠 Runtime 打开扩展页时重启被禁用，也不会回退 Classic 重启', async () => {
+    const f = await fixture();
+    try {
+      f.select('D'); await tick();
+      f.d.getElementById('navExtensions').click(); await tick(40);
+      f.d.querySelector('.extensions-more').click(); await tick();
+      const restart = menuItem(f.d, '重启 Pi');
+      assert.ok(restart, 'missing restart item');
+      assert.equal(restart.disabled, true, 'dormant Runtime has no running Pi to restart');
+      restart.click(); await tick(40);
+      assert.equal(f.calls.some(call => call.path === '/api/restart'), false);
+      assert.equal(f.calls.some(call => call.path === '/api/runtime-sessions' && call.body?.action === 'restart'), false);
+    } finally { await f.close(); }
+  });
+
+  await check('插件市场跟随当前会话请求，切换会话后重新读取安装状态', async () => {
+    const f = await fixture();
+    try {
+      f.select('A'); await tick();
+      f.d.getElementById('navExtensions').click(); await tick(40);
+      f.d.getElementById('extensionsTabMarket').click(); await tick(40);
+      const before = f.calls.filter(call => call.path === '/api/extensions/market' && call.method === 'GET');
+      assert.ok(before.length, 'market should be read');
+      assert.equal(before.at(-1).conversationId, f.ids.A);
+      const cardState = () => f.d.querySelector('#extensionsTabPanel .extensions-market-card-foot')?.textContent.trim() || '';
+      assert.equal(cardState(), '安装');
+      f.w.setGitConversationScope(f.ids.B); await tick(60);
+      const after = f.calls.filter(call => call.path === '/api/extensions/market' && call.method === 'GET');
+      assert.ok(after.length > before.length, 'session switch should re-read market for the new project');
+      assert.equal(after.at(-1).conversationId, f.ids.B);
+      assert.equal(cardState(), '已安装');
+    } finally { await f.close(); }
+  });
+
+  await check('技能徽标只接受当前会话的最新读取：B 先返回后，A 的迟到结果不能覆盖', async () => {
+    const f = await fixture();
+    try {
+      f.select('A'); await tick(40);
+      const holdA = f.holdSkills(conversationId => conversationId === f.ids.A);
+      void f.w.loadSkillsBadge(); await tick();
+      f.select('B'); await tick(40);
+      assert.equal(f.d.getElementById('skillCount').textContent, '7');
+      holdA.resolve({ total: 5, enabled: 5 }); await tick(40);
+      assert.equal(f.d.getElementById('skillCount').textContent, '7', 'stale A response must be ignored');
+    } finally { await f.close(); }
+  });
+
+  await check('技能徽标 A→B→A 快速切换后，只写最后一次 A 的结果', async () => {
+    const f = await fixture();
+    try {
+      f.select('A'); await tick(40);
+      const firstA = f.holdSkills(conversationId => conversationId === f.ids.A);
+      void f.w.loadSkillsBadge(); await tick();
+      f.select('B'); await tick(40);
+      assert.equal(f.d.getElementById('skillCount').textContent, '7');
+      const secondA = f.holdSkills(conversationId => conversationId === f.ids.A);
+      f.select('A'); await tick(40);
+      secondA.resolve({ total: 2, enabled: 2 }); await tick(40);
+      assert.equal(f.d.getElementById('skillCount').textContent, '2', 'latest A request should win');
+      firstA.resolve({ total: 5, enabled: 5 }); await tick(40);
+      assert.equal(f.d.getElementById('skillCount').textContent, '2', 'older A response must not overwrite the latest A');
+    } finally { await f.close(); }
+  });
+
+  await check('技能徽标在运行实例换代后丢弃旧 owner 的迟到结果', async () => {
+    const f = await fixture();
+    try {
+      f.select('A'); await tick(40);
+      const oldOwner = f.holdSkills(conversationId => conversationId === f.ids.A);
+      void f.w.loadSkillsBadge(); await tick();
+      f.replaceItem('A', { owner: owner('A', 'generation-2') }); await tick(40);
+      assert.equal(f.d.getElementById('skillCount').textContent, '2');
+      oldOwner.resolve({ total: 5, enabled: 5 }); await tick(40);
+      assert.equal(f.d.getElementById('skillCount').textContent, '2', 'old owner response must not overwrite the new instance');
+    } finally { await f.close(); }
+  });
+
+  console.log(`\nruntime-scope-ui: ${passed}/${passed + failed} passed`);
+  if (failed) process.exitCode = 1;
+})().catch(error => { console.error(error); process.exitCode = 1; });
