@@ -34,6 +34,17 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
     failedSubmit = [...failedSubmissions.values()].at(-1) || null; onRetry(Boolean(failedSubmit));
   }
   const envelope = () => ({ state: widgetJson(state.state), revision: state.revision });
+  const noticeFor = (code, fallback) => code === 'widget_state_conflict' ? '状态已在另一视图更新，请检查后重试。'
+    : code === 'widget_state_quota' ? '组件数据已达上限。'
+    : code === 'widget_historical_readonly' || code === 'widget_read_only' ? '正在查看历史版本，请返回最新版本后操作。'
+    : code === 'widget_submission_unknown' ? '提交结果待确认，数据已保留。'
+    : code === 'widget_unavailable' ? '暂时无法完成操作，请重试。'
+    : code === 'widget_submission_limit' ? '提交次数已达上限。'
+    : code === 'widget_submission_conflict' ? '提交内容与先前请求不一致。'
+    : fallback;
+  function settleFrame(requestId, ok) {
+    if (alive() && ready && widgetRequestId(requestId)) post({ action: 'settled', requestId, ok });
+  }
   const snapshot = () => {
     if (state && ready && alive()) post({ action: 'snapshot', state: envelope(), readOnly: readOnly() });
   };
@@ -86,7 +97,10 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
       next.push({ requestId: item.requestId, summary: item.summary, artifactId: item.artifactId, status: item.status, data });
     }
     durablePending = next;
-    for (const item of next) failedSubmissions.delete(item.requestId);
+    for (const item of next) {
+      failedSubmissions.delete(item.requestId);
+      if (item.status !== 'unknown') settleFrame(item.requestId, true);
+    }
     // The receipt list now owns this status. An unrelated write or viewer
     // error may have replaced our notice in the meantime.
     if (submissionNotice && !failedSubmissions.has(submissionNotice.requestId)) clearSubmissionNotice();
@@ -154,6 +168,7 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
     const receipt = result?.receipt;
     if (result?.code === 'widget_submission_unknown') {
       failedSubmissions.delete(fields.requestId); retryCandidate();
+      settleFrame(fields.requestId, false);
       pendingSubmissions([...durablePending.filter(item => item.requestId !== fields.requestId), {
         ...fields, artifactId: artifact.id, status: 'unknown',
       }].slice(-8));
@@ -161,11 +176,13 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
     }
     if (result?.ok === true && ['accepted', 'queued'].includes(receipt?.status) && receipt.requestId === fields.requestId) {
       failedSubmissions.delete(fields.requestId); retryCandidate();
+      settleFrame(fields.requestId, true);
       reportSubmission(fields.requestId, receipt.status === 'queued' ? '已排队发送给 Agent。' : '已发送给 Agent。');
       return { ok: true, receipt: { status: receipt.status, requestId: receipt.requestId } };
     }
     if (failedSubmissions.size < 8 || failedSubmissions.has(fields.requestId)) failedSubmissions.set(fields.requestId, fields);
-    retryCandidate(); reportSubmission(fields.requestId, '发送未完成，数据已保留。请重试。');
+    retryCandidate(); settleFrame(fields.requestId, false);
+    reportSubmission(fields.requestId, noticeFor(result?.code, '发送未完成，数据已保留。请重试。'));
     return result?.ok === true ? failure('widget_invalid_receipt') : result;
   }
   function handle(value) {
@@ -206,7 +223,7 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
         }
         if (validWidgetState(result?.state)) adopt(result.state, true);
         if (result?.ok === true && !validWidgetState(result.state)) result = failure('widget_invalid_state');
-        if (result?.ok !== true) report('状态未保存，请检查最新内容后重试。');
+        if (result?.ok !== true) report(noticeFor(result?.code, '状态未保存，请检查最新内容后重试。'));
       }
       if (captured === generation) response(value.requestId, result);
     };

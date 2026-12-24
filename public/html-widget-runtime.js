@@ -15,8 +15,23 @@ export function installHtmlWidgetRuntime(view, configuration, post, cloneJson) {
   let state = clone(widget.state.state), revision = widget.state.revision, readOnly = widget.readOnly === true;
   let disposed = false, mutation = Promise.resolve(), telemetryTimer = null;
   const pending = new Map(), listeners = new Set(), failedSends = new Map(), errors = new Map(), runs = new Map();
-  const error = code => Object.assign(new Error(code === 'widget_read_only' ? '正在查看历史版本，请返回最新版本后操作。'
-    : code === 'widget_revision_conflict' ? '状态已在另一视图更新，请检查后重试。' : '操作未完成，已保留数据，请重试。'), { code });
+  const error = code => Object.assign(new Error(
+    code === 'widget_read_only' || code === 'widget_historical_readonly' ? '正在查看历史版本，请返回最新版本后操作。'
+      : code === 'widget_state_conflict' || code === 'widget_revision_conflict' ? '状态已在另一视图更新，请检查后重试。'
+      : code === 'widget_submission_unknown' ? '提交结果待确认，数据已保留。'
+      : code === 'widget_state_quota' ? '组件数据已达上限。'
+      : code === 'widget_state_invalid' || code === 'widget_invalid_state' ? '组件数据无效。'
+      : code === 'widget_timeout' ? '操作超时，请重试。'
+      : code === 'widget_busy' ? '请稍候再试。'
+      : code === 'widget_retry_required' ? '请先重试未完成的提交。'
+      : code === 'widget_disposed' ? '组件已关闭。'
+      : code === 'widget_unavailable' ? '暂时无法完成操作，请重试。'
+      : code === 'widget_submission_limit' ? '提交次数已达上限。'
+      : code === 'widget_submission_conflict' ? '提交内容与先前请求不一致。'
+      : '操作未完成，已保留数据，请重试。'), { code });
+  const forgetSend = requestId => {
+    for (const [signature, id] of failedSends) if (id === requestId) failedSends.delete(signature);
+  };
   const send = value => { if (!disposed) post({ type: 'widget', ...value }); };
   const boundedText = (value, max) => typeof value === 'string' ? value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').slice(0, max) : '';
   function recordError(kind, reason, fallback) {
@@ -80,8 +95,13 @@ export function installHtmlWidgetRuntime(view, configuration, post, cloneJson) {
       if (failedSends.size >= 8) throw error('widget_retry_required');
       stableId = random(); failedSends.set(signature, stableId);
     }
-    const result = await request('submit', { summary, data: copy }, stableId);
-    failedSends.delete(signature); return result;
+    try {
+      const result = await request('submit', { summary, data: copy }, stableId);
+      failedSends.delete(signature); return result;
+    } catch (reason) {
+      if (reason?.code === 'widget_submission_unknown') failedSends.set(signature, stableId);
+      throw reason;
+    }
   }
   const api = Object.freeze({
     state: Object.freeze({
@@ -124,7 +144,7 @@ export function installHtmlWidgetRuntime(view, configuration, post, cloneJson) {
     const value = event.data;
     if (!value || value.schemaVersion !== 1 || value.type !== 'widget' || value.id !== id || value.nonce !== nonce) return;
     const fields = { snapshot: ['state', 'readOnly'], response: ['requestId', 'ok', 'state', 'receipt', 'code'],
-      run: ['requestId', 'code'], 'capture-scroll': ['requestId'], 'restore-scroll': ['scroll'] };
+      settled: ['requestId', 'ok'], run: ['requestId', 'code'], 'capture-scroll': ['requestId'], 'restore-scroll': ['scroll'] };
     if (!Object.hasOwn(fields, value.action) || Object.keys(value).some(key =>
       !['schemaVersion', 'type', 'id', 'nonce', 'action', ...fields[value.action]].includes(key))) return;
     try { cloneJson(value, 96 * 1024); } catch { return; }
@@ -138,6 +158,9 @@ export function installHtmlWidgetRuntime(view, configuration, post, cloneJson) {
       if (value.state) snapshot(value.state);
       if (value.ok) item.resolve(value.receipt ? clone(value.receipt) : clone(state));
       else item.reject(error(typeof value.code === 'string' ? value.code : 'widget_failed'));
+    } else if (value.action === 'settled') {
+      if (!requestId(value.requestId) || typeof value.ok !== 'boolean') return;
+      if (value.ok) forgetSend(value.requestId);
     } else if (value.action === 'run') run(value);
     else if (value.action === 'capture-scroll' && requestId(value.requestId)) {
       send({ action: 'scroll', requestId: value.requestId, scroll: { left: view.scrollX, top: view.scrollY } });
