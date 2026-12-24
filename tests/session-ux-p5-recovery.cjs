@@ -50,6 +50,18 @@ test('returns one bounded native history turn with safe metadata, exact block an
   assert.doesNotMatch(JSON.stringify(history), /RAW_ARGS_SENTINEL|RAW_RESULT_SENTINEL/);
 });
 
+test('larger Runtime history does not expand the Classic raw response limit', async () => {
+  const { projectExecutionHistory } = await import('../server/execution-timeline-history.js');
+  const large = entries.map(row => row === result
+    ? message('r1', 'a1', 'toolResult', [text('x'.repeat(4 * 1024 * 1024))],
+      { toolCallId: 'call-1', toolName: 'read', isError: false }) : row);
+  const scope = { sessionId: identity.sessionId, leafId: checkpoint.leafId };
+  assert.equal(projectExecutionHistory(large, [checkpoint], { ...scope, classic: true }), null);
+  const runtime = projectExecutionHistory(large, [checkpoint], scope);
+  assert.equal(runtime.messages.at(-1).text, 'Final response');
+  assert.equal(JSON.stringify(runtime).includes('x'.repeat(100)), false);
+});
+
 test('large widget submissions are compacted before P5 message bounds', async () => {
   const { projectExecutionHistory } = await import('../server/execution-timeline-history.js');
   const { encodeWidgetSubmission, parseWidgetSubmission } = await import('../public/html-widget-send-model.js');

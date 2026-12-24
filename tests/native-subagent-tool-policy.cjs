@@ -210,10 +210,51 @@ async function run() {
         await send(childSpec,'end',{sessionId:'writer',callId:'write'});await send(parentSpec,'end',{sessionId:'parent',callId:'wait'});
         assert.equal(scheduler.busy(),false);
       })));
+      await check('concurrent shell blocks only the spawn and explains how to retry it alone',()=>fixture('parallel',{toolPolicy:parent()},async(bridge,spec)=>{
+        const hooks=new Map(), spawn=control('gui_subagent_spawn',f.control);
+        const installed=installToolGuard({on:(name,fn)=>hooks.set(name,fn),getActiveTools:()=>['read',spawn.name],
+          getAllTools:()=>[spawn,builtin('read')].map(({name,source})=>({name,sourceInfo:source}))},
+          {policyProof:spec.env.PI_GUI_TOOL_POLICY_PROOF,url:spec.env.PI_GUI_TOOL_URL,token:spec.env.PI_GUI_TOOL_TOKEN});
+        const call=toolCallId=>hooks.get('tool_call')({toolName:spawn.name,toolCallId,input:{}},
+          {cwd:world,sessionManager:{getSessionId:()=> 'parallel'}});
+        try {
+          assert.equal((await begin(spec,'parallel','shell',builtin('bash'))).ok,true);
+          const blocked=await call('blocked');
+          assert.equal(blocked.block,true);assert.match(blocked.reason,/retry.*separately/i);
+          assert.throws(()=>bridge.captureParentBuiltins('blocked'),error('tool_policy_unproven'));
+          await hooks.get('tool_execution_end')({toolCallId:'blocked'});
+          await send(spec,'end',{sessionId:'parallel',callId:'shell'});
+          assert.equal(await call('alone'),undefined);
+          assert.deepEqual(bridge.captureParentBuiltins('alone'),['read']);
+          await hooks.get('tool_execution_end')({toolCallId:'alone'});
+        } finally {installed.dispose();}
+      }));
+      await check('parent control and shell cannot overlap in either registration order, including queued shell',async()=>{
+        const waiting=Promise.withResolvers();
+        await fixture('order',{toolPolicy:parent(),onEvent:e=>{if(e.waiting)waiting.resolve();}},async(bridge,spec)=>{
+          const wait=id=>begin(spec,'order',id,control('gui_subagent_wait',f.control));
+          const shell=id=>begin(spec,'order',id,builtin('bash'));
+          const end=callId=>send(spec,'end',{sessionId:'order',callId});
+          assert.equal((await wait('control')).ok,true);
+          assert.equal((await shell('second')).code,'tool_writer_busy');
+          assert.equal((await begin(spec,'order','reader',builtin('read'))).ok,true);
+          await end('reader');await end('control');
+          const holder=scheduler.channel(world);
+          await holder.acquire('hold');
+          const queued=shell('queued');
+          try {
+            await waiting.promise;
+            assert.equal((await wait('second-control')).code,'tool_writer_busy');
+          } finally { holder.close(true); }
+          assert.equal((await queued).ok,true);
+          await end('queued');
+          assert.equal(bridge.ready(),true);
+        });
+      });
       await check('control nested under a parent writer is refused instead of creating a child wait cycle',()=>fixture('parent-nested',{toolPolicy:parent()},async(bridge,spec)=>{
         assert.equal((await begin(spec,'parent-nested','codemode',builtin('codemode'),{readOnly:true})).ok,true);
-        assert.equal((await begin(spec,'parent-nested','nested-wait',control('gui_subagent_wait',f.control))).code,'tool_policy_denied');
-        assert.equal((await begin(spec,'parent-nested','nested-spawn',control('gui_subagent_spawn',f.control))).code,'tool_policy_denied');
+        assert.equal((await begin(spec,'parent-nested','nested-wait',control('gui_subagent_wait',f.control))).code,'tool_writer_busy');
+        assert.equal((await begin(spec,'parent-nested','nested-spawn',control('gui_subagent_spawn',f.control),{registry:[builtin('read')]})).code,'tool_writer_busy');
         await send(spec,'end',{sessionId:'parent-nested',callId:'codemode'});
         assert.equal((await begin(spec,'parent-nested','direct-wait',control('gui_subagent_wait',f.control))).ok,true);
         await send(spec,'end',{sessionId:'parent-nested',callId:'direct-wait'});

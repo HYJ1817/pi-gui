@@ -32,7 +32,7 @@ export function toolTransport(connection, action, body, {signal,timeoutMs = acti
         try {
           const value = JSON.parse(Buffer.concat(chunks));
           if (res.statusCode !== 200 || value.ok !== true) {
-            const code = ['stale_runtime','tool_edit_interrupted','tool_guard_initializing','invalid_request','tool_wait_cancelled','unauthorized','tool_policy_denied','tool_lease_upgrade','tool_approval_required'].includes(value.code) ? value.code : 'tool_guard_unavailable';
+            const code = ['tool_state_unavailable','tool_writer_busy','stale_runtime','tool_edit_interrupted','tool_guard_initializing','invalid_request','tool_wait_cancelled','unauthorized','tool_policy_denied','tool_lease_upgrade','tool_approval_required'].includes(value.code) ? value.code : 'tool_guard_unavailable';
             finish(failure(code)); return;
           }
           finish(null,value);
@@ -178,7 +178,7 @@ export function installToolGuard(pi, connection) {
             if (!valid(s,ctx)) throw failure('stale_runtime');
             // A verified session may lose this call to Stop. Never retry it
             // across resume or turn a single interruption into a session fault.
-            if (s.verified && ['tool_edit_interrupted','tool_wait_cancelled'].includes(error?.code)) throw error;
+            if (s.verified && ['tool_state_unavailable','tool_edit_interrupted','tool_wait_cancelled'].includes(error?.code)) throw error;
             if (['stale_runtime','invalid_request','unauthorized','tool_wait_cancelled'].includes(error?.code)) {
               await markFailed(s); throw failure(error.code);
             }
@@ -187,6 +187,9 @@ export function installToolGuard(pi, connection) {
             if (attempt < 2 && Date.now() < deadline) await delay(Math.min((connection.retryDelayMs ?? 100) * (attempt+1),deadline-Date.now()),s.controller.signal);
           }
         }
+        // A lost hello reply grants no execution. Keep a previously verified
+        // session retryable, but require a new hello and begin for every call.
+        if (s.verified) throw failure('tool_state_unavailable');
         await markFailed(s);
         throw failure('tool_guard_unavailable');
       })().finally(() => { s.pending = null; });
@@ -201,11 +204,13 @@ export function installToolGuard(pi, connection) {
     void hello(ctx).catch(async () => { if (valid(s,ctx) && !s.failed) await markFailed(s); });
   });
   pi.on('session_shutdown',() => { state?.controller.abort(); });
+  const stateUnavailable = () => ({block:true,reason:'Session state could not be verified. This tool did not run. Retry when the session responds.'});
   const cancelledCall = () => ({block:true,reason:'Tool call cancelled. This tool did not run.'});
   pi.on('tool_call',async(event,ctx) => {
     let proof;
     try { proof = await hello(ctx); }
     catch (error) {
+      if (error?.code === 'tool_state_unavailable' && state?.verified) return stateUnavailable();
       if (error?.code === 'tool_edit_interrupted') return {block:true,reason:'Edit confirmation interrupted. This tool did not run.'};
       if (error?.code === 'tool_wait_cancelled' && state?.verified) return cancelledCall();
       throw error;
@@ -318,6 +323,12 @@ export function installToolGuard(pi, connection) {
         if (s.grants.size >= 64) s.grants.delete(s.grants.values().next().value);
         s.grants.add(grant);
       }
+    } catch (error) {
+      // Explicit denials happen before a grant. Never replay /begin or
+      // treat an ambiguous transport failure as proof of non-execution.
+      if (error?.code === 'tool_state_unavailable') return stateUnavailable();
+      if (error?.code === 'tool_writer_busy') return {block:true,reason:'Workspace writes and subagent controls must run separately. This tool did not run. Retry it separately when the other call finishes.'};
+      throw error;
     } finally {
       if (!lease.submitted && leases.get(toolCallId) === lease) leases.delete(toolCallId);
     }

@@ -51,6 +51,23 @@ const { execFileSync } = require('node:child_process');
     /* 历史正文仍只含 user/assistant 文本；执行时间线额外恢复**可见思考**，
      * 但绝不恢复工具原始 args / result（fixture 的 SECRET_TOOL 就是判据）。 */
     const historyRead = read(a.id);
+    const longFile = path.join(root, 'switch-model.jsonl');
+    const longRows = [{ type:'session', version:3, id:'long', cwd:repo }, user('first model')];
+    for (let i=0;i<804;i++) longRows.push(user('body '+i, 'm'+i, longRows.at(-1).id));
+    longRows.push({type:'model_change',id:'switch',parentId:'m803',provider:'fixture',modelId:'second'},
+      {type:'message',id:'tools',parentId:'switch',message:{role:'assistant',content:[
+        {type:'toolCall',id:'bash1',name:'bash',arguments:{command:'git status -- SECRET_ARG'}},
+        {type:'toolCall',id:'read1',name:'read',arguments:{path:'private/test.js',offset:5,limit:3}},
+      ]}},
+      {type:'message',id:'result',parentId:'tools',message:{role:'toolResult',toolName:'bash',toolCallId:'bash1',
+        isError:false,content:[{type:'text',text:'SECRET_RESULT'}]}});
+    fs.writeFileSync(longFile,longRows.map(row=>JSON.stringify(row)).join('\n')+'\n');
+    const long = readSessionMessages(longFile,{nativeBranch:true,maxMessages:4096});
+    const facts = long.execution.timeline.at(-1).tools;
+    check('model change keeps earlier messages beyond 800 and safe tool summaries without sidecar',
+      long.messages[0].text==='first model' && long.execution.truncated && facts[0].summary.command==='git'
+      && facts[1].summary.fileName==='test.js' && facts[1].summary.requestedRange.end===7
+      && !JSON.stringify(long).includes('SECRET_') && !JSON.stringify(long).includes('private/'));
     const historyTimeline = historyRead.execution?.timeline || [];
     check('history reads nested native text plus bounded execution projection', historyRead.messages.length === 2
       && !JSON.stringify(historyRead.messages).includes('SECRET')

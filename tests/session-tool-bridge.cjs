@@ -362,6 +362,89 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
       } finally {x.installed.dispose();}
     });
   });
+  await check('verified child blocks a transient state read outage without poisoning the next prompt',async()=>{
+    let offline=false;
+    await fixture({readState:async()=>offline?null:{sessionId:'native-fixture'}},async(guard,spec)=>{
+      const x=extension(spec);
+      const call=toolCallId=>x.hooks.get('tool_call')({toolName:'write',toolCallId,input:{}},x.ctx);
+      try {
+        await call('before');await x.hooks.get('tool_execution_end')({toolCallId:'before'});
+        const old=await guard.assertReady();
+        offline=true;
+        assert.equal((await call('unverified')).block,true);
+        assert.equal(old(),false);
+        assert.equal(guard.ready(),false);
+        await assert.rejects(()=>guard.assertReady(),{code:'tool_guard_unavailable'});
+        assert.equal(x.installed.status().leases,0);
+        offline=false;
+        assert.equal((await guard.assertReady())(),true);
+        assert.equal(old(),false);
+        assert.equal(await call('after'),undefined);
+        await x.hooks.get('tool_execution_end')({toolCallId:'after'});
+      } finally {x.installed.dispose();}
+    });
+  });
+  await check('state read outage during an active lease blocks only the new call and recovers',async()=>{
+    let offline=false;
+    await fixture({readState:async()=>offline?null:{sessionId:'native-fixture'}},async(guard,spec)=>{
+      await send(spec,'hello',{sessionId:'native-fixture'});
+      assert.equal((await send(spec,'begin',{sessionId:'native-fixture',callId:'active-outage',toolCallId:'active-outage',readOnly:false})).ok,true);
+      offline=true;
+      const blocked=await send(spec,'begin',{sessionId:'native-fixture',callId:'new-outage',toolCallId:'new-outage',readOnly:false});
+      assert.equal(blocked.code,'tool_state_unavailable');
+      assert.equal(guard.ready(),false);
+      assert.equal((await send(spec,'end',{sessionId:'native-fixture',callId:'active-outage'})).ok,true);
+      offline=false;
+      assert.equal((await guard.assertReady())(),true);
+      assert.equal(guard.ready(),true);
+      assert.equal((await send(spec,'begin',{sessionId:'native-fixture',callId:'after-outage',toolCallId:'after-outage',readOnly:false})).ok,true);
+      await send(spec,'end',{sessionId:'native-fixture',callId:'after-outage'});
+    });
+  });
+  await check('stale queued writes drain on state outage and Classic can revalidate before approval',async()=>{
+    const waiting=Promise.withResolvers(),sessionId='native-fixture';
+    let offline=false;
+    await fixture({requireToolApproval:()=>true,readState:async()=>offline?null:{sessionId},
+      onEvent:e=>{if(e.waiting)waiting.resolve();}},async(guard,spec)=>{
+      await send(spec,'hello',{sessionId});
+      const other=scheduler.channel(world);
+      await other.acquire('hold');
+      try {
+        const queued=send(spec,'begin',{sessionId,callId:'waiting',toolCallId:'waiting',readOnly:false,approvalApproved:true});
+        await waiting.promise;
+        offline=true;
+        await assert.rejects(()=>guard.assertReady(),{code:'tool_guard_unavailable'});
+        assert.equal((await queued).code,'tool_state_unavailable');
+        assert.throws(()=>guard.assertApprovalReady(),{code:'tool_guard_unavailable'});
+        offline=false;
+        await guard.recoverState();
+        guard.assertApprovalReady();
+        assert.equal(scheduler.busy(),true);
+      } finally { other.close(true); }
+      assert.equal(scheduler.busy(),false);
+    });
+  });
+  await check('a verified session survives lost hello replies without a fault or replay',()=>fixture({},async(guard,spec)=>{
+    let offline=false;
+    const actions=[];
+    const x=extension(spec,async(action,body,options)=>{
+      actions.push(action);
+      if(offline && action==='hello') throw Error('lost reply');
+      return toolTransport({url:spec.env.PI_GUI_TOOL_URL,token:spec.env.PI_GUI_TOOL_TOKEN},action,body,options);
+    });
+    const call=toolCallId=>x.hooks.get('tool_call')({toolName:'write',toolCallId,input:{}},x.ctx);
+    try {
+      await call('ok');await x.hooks.get('tool_execution_end')({toolCallId:'ok'});
+      actions.length=0;offline=true;
+      assert.equal((await call('lost')).block,true);
+      assert.deepEqual(actions,['hello','hello','hello']);
+      assert.equal(x.installed.status().failed,false);
+      offline=false;
+      assert.equal(await call('fresh'),undefined);
+      await x.hooks.get('tool_execution_end')({toolCallId:'fresh'});
+      assert.deepEqual(actions.slice(3),['hello','begin','end']);
+    } finally { x.installed.dispose(); }
+  }));
   await check('first hello transport failure recovers without a prompt and tool_call joins the same initialization',()=>fixture({},async(guard,spec)=>{
     let hellos=0,begins=0,release;const gate=new Promise(resolve=>{release=resolve;});
     const x=extension(spec,async(action,body,options)=>{if(action==='hello'&&++hellos===1){await gate;throw Error('synthetic transient');}if(action==='begin')begins++;return toolTransport({url:spec.env.PI_GUI_TOOL_URL,token:spec.env.PI_GUI_TOOL_TOKEN},action,body,options);});
@@ -490,7 +573,7 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
   const serverSource=fs.readFileSync(path.join(__dirname,'../server.js'),'utf8');
   const classicAssembly=serverSource.slice(serverSource.indexOf('function primaryToolOwner('),serverSource.indexOf('const processAdmission ='));
   assert.ok(classicAssembly.includes('const primaryToolGuard ='),'test must execute actual Classic guard assembly');
-  async function classic(run){
+  async function classic(run,{approval=false}={}){
     let guard,cache='A',native='A',source='pi-fixture',cwd=world,heldReads=false,child;
     const writes=[],reads=[];
     const identity={backendInstance:'fixture',projectId:'P',repoId:'P',workspaceId:'P',workspaceEpoch:'one',conversationId:'classic-chat',runtimeId:'classic',runtimeGeneration:'one'};
@@ -499,7 +582,8 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     const reply=(cmd,success=true,data={})=>child.stdout.emit('data',JSON.stringify({type:'response',id:cmd.id,command:cmd.type,success,...(success?{data}:{error:'fixture rejection'})})+'\n');
     const state=()=>({sessionId:native,isStreaming:false,isCompacting:false,pendingMessageCount:0});
     const rpc=createRpcBridge({runtime,isWin:false,piBin:'fixture',autoRestart:false,env:{PI_NO_CONTINUE:'1'},
-      toolLaunch:{available:()=>false,pause:()=>guard?.pause(),invalidate:()=>guard?.invalidate()},
+      toolLaunch:{available:()=>false,pause:()=>guard?.pause(),invalidate:()=>guard?.invalidate(),
+        assertApprovalReady:()=>guard.assertApprovalReady()},
       publish:event=>{if(event.type==='response'&&event.command==='get_state'&&event.success===true){cache=event.data.sessionId;scope.primarySessionWitnessEpoch=rpc.providerSessionEpoch();}},
       spawnProcess(){child=new EventEmitter();child.pid=42042;child.stdout=new EventEmitter();child.stderr=new EventEmitter();
         child.stdout.setEncoding=child.stderr.setEncoding=()=>{};child.stdin=new EventEmitter();child.stdin.end=()=>{};
@@ -515,7 +599,7 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
       nativeParentPolicy:null,bindRuntimeToolPolicy:null,resolveToolCommonDir:async()=>({commonDir:null}),
       createSubagentParent:()=>({}),sessions:{},nativeSubagentsRef:null,
       createSessionToolBridge:options=>createSessionToolBridge({...options,resolveCoordination:null,supported:true,initializationMs:1000,readTimeoutMs:80,retryDelayMs:1}),publishClassicExecution:()=>{},
-      toolApprovalSettings:{requireApproval:()=>false}});
+      toolApprovalSettings:{requireApproval:()=>approval}});
     guard=vm.runInNewContext(classicAssembly+'\nprimaryToolGuard',scope);
     try{rpc.start();await until(()=>rpc.getState().state==='ready');scope.primarySessionWitnessEpoch=rpc.providerSessionEpoch();
       const spec=await guard.prepare();
@@ -525,6 +609,65 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
         reads:()=>writes.filter(cmd=>cmd.type==='get_state').length};
       await run(f);
     }finally{runtime.setShuttingDown(true);rpc.stop();await guard.dispose();guard.confirmCleanup();}
+  }
+  // Drive the real Classic admission, HTTP router, branch writer and RPC stop
+  // barrier. Only the external Pi process and unrelated services are fixtures.
+  const {createRouter}=await import('../server/router.js');
+  const {createClassicBranch}=await import('../server/classic-branch.js');
+  const {Readable}=require('node:stream');
+  const admissionSource=serverSource.slice(serverSource.indexOf('  commandAdmission: async cmd =>'),
+    serverSource.indexOf('  restartGuard: async () =>'));
+  function classicCommand(f,type){
+    const branch=createClassicBranch({rpc:f.rpc,owner:f.scope.primaryOwner});
+    const {commandAdmission}=vm.runInNewContext('({'+admissionSource+'})',{
+      runtime:f.scope.runtime,primaryToolGuard:f.guard,candidateRuns:{busy:()=>false},
+      sessionChanges:{assertReady:()=>assert.fail('compact and clone must not require capture')},
+    });
+    const route=createRouter({auth:{denyRequest:()=>null},legacyScope:f.scope.primaryOwner,classicEpoch:()=>1,
+      commandAdmission,rpc:{...f.rpc,send:branch.send}});
+    return async()=>{
+      const cmd={type,id:'first-'+type,...(type==='compact'?{branchEpoch:1}:{__cloneRevision:branch.revision()})};
+      const req=Object.assign(Readable.from([Buffer.from(JSON.stringify(cmd))]),{
+        method:'POST',url:'/api/command',headers:{'x-pi-gui-owner':JSON.stringify(f.scope.primaryOwner())}});
+      let result;
+      await route(req,{setHeader(){},writeHead(){},end(text){result=JSON.parse(text);}});
+      return result;
+    };
+  }
+  for(const type of ['compact','clone']){
+    for(const outcome of ['recover','offline','approval-off','stop','replace'])await check('Classic first '+type+' after outage: '+outcome,()=>classic(async f=>{
+      await send(f.spec,'hello',{sessionId:'A'});
+      f.hold();
+      await assert.rejects(f.guard.assertReady(),{code:'tool_guard_unavailable'});
+      f.release();
+      if(outcome!=='approval-off')assert.throws(()=>f.guard.assertApprovalReady(),{code:'tool_guard_unavailable'});
+      const run=classicCommand(f,type);
+      const sent=()=>f.writes.filter(cmd=>cmd.type===type).length;
+      if(outcome==='recover'||outcome==='approval-off'){
+        const before=f.reads();
+        assert.deepEqual(await run(),{ok:true});
+        assert.equal(f.reads(),before+(outcome==='recover'?1:0));
+        assert.equal(sent(),1);
+      }else if(outcome==='offline'){
+        f.hold();
+        assert.equal((await run()).code,'tool_guard_unavailable');
+        f.release();
+        assert.equal(sent(),0);
+      }else{
+        f.hold();
+        const pending=run();
+        await until(()=>f.waiting());
+        assert.equal(sent(),0);
+        if(outcome==='stop')assert.equal((await f.rpc.abortAndWait()).ok,true);
+        else f.identity.runtimeGeneration='replaced';
+        f.release();
+        const result=await pending;
+        assert.equal(result.ok,false);
+        assert.ok(['stale_runtime','tool_guard_unavailable','stop_in_progress'].includes(result.code),result.code);
+        assert.equal(sent(),0);
+      }
+      assert.equal(f.writes.some(cmd=>cmd.type==='prompt'),false);
+    },{approval:outcome!=='approval-off'}));
   }
   function classicExtension(f,onInitializing=()=>{}){
     const hooks=new Map(),helloCodes=[],timeouts=[],signals=[];let hellos=0;

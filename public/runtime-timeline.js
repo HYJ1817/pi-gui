@@ -155,6 +155,10 @@ export function boundUserText(value) {
   return compact === null ? boundText(value, MAX_USER_TEXT) : { text: compact, truncated: false };
 }
 
+export function toolChars(tool) {
+  return 24 + (tool?.summary ? JSON.stringify(tool.summary).length : 0);
+}
+
 export function blockChars(block) {
   if (!block) return 0;
   /* Plan 可能携带多条消息 usage；兼容旧响应的单条 `usage`。 */
@@ -162,7 +166,7 @@ export function blockChars(block) {
   if (block.kind === 'user' || block.kind === 'assistant' || block.kind === 'thinking') {
     return block.text.length + usageChars;
   }
-  if (block.kind === 'tools') return block.tools.length * 24 + usageChars;
+  if (block.kind === 'tools') return block.tools.reduce((sum, tool) => sum + toolChars(tool), usageChars);
   if (block.kind === 'plan') {
     return (block.plan?.tasks || []).reduce((sum, task) => sum + task.title.length + task.id.length, 0)
       + (block.plan?.explanation?.length || 0) + usageChars;
@@ -236,7 +240,7 @@ function durationOf(assistant, result) {
  * messageMeta 可选，与 messages 一一对应：{ messageId, userIndex }。
  * 它只服务于历史搜索定位，不参与内容判断。
  */
-export function timelineFromMessages(messages, { messageMeta = null, onBlock = null, nativePath = false } = {}) {
+export function timelineFromMessages(messages, { messageMeta = null, onBlock = null, nativePath = false, toolSummary = null } = {}) {
   const list = Array.isArray(messages) ? messages : [];
   const results = new Map();
   const interrupted = interruptedToolResults(list);
@@ -403,7 +407,9 @@ export function timelineFromMessages(messages, { messageMeta = null, onBlock = n
         kind = 'tools';
       }
       if (current.tools.length >= MAX_TOOLS_PER_GROUP) { current.truncated = true; continue; }
+      const summary = toolSummary?.(part, result);
       current.tools.push({
+        ...(summary ? { summary } : {}),
         id: 't' + (id + 1) + '-' + current.tools.length,
         name,
         state: toolState(result, interrupted.get(result) === message),
