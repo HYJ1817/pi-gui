@@ -1,3 +1,4 @@
+import { summaryOf } from './execution-timeline-model.js';
 import { normalizePlan, PLAN_TOOL_NAME } from './plan-model.js';
 import { resolveTitleSnapshot, titleKey } from './title-revision.js';
 import {
@@ -7,7 +8,7 @@ import {
   MAX_TOOLS_PER_GROUP,
   MAX_BLOCKS,
   MAX_USER_TEXT,
-  blockChars,
+  blockChars, toolChars,
   boundText,
   boundUserText,
   contentText,
@@ -22,6 +23,13 @@ import { messageImageReferences } from './message-image-model.js';
 import { normalizeSelectOptions, FIRE_AND_FORGET_METHODS, isDialogRequest } from './approval-model.js';
 import { consumeExtensionUi, createExtensionUiState } from './extension-ui-model.js';
 import { safeFallbackFailure } from './model-fallback.js';
+
+// Only use the server's activity projection, never raw tool arguments or results.
+function toolFacts(activity) {
+  if (activity?.kind !== 'tool') return undefined;
+  const { fileName, command, requestedRange, lineRange, diffStat, hitCount, fileCount } = activity;
+  return summaryOf({ fileName, command, requestedRange, lineRange, diffStat, hitCount, fileCount });
+}
 
 const same = (a, b) => a && b && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => a[k] === b[k]);
 function stableIdentity(item, owner) {
@@ -1243,9 +1251,11 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
       if (group.tools.length >= MAX_TOOLS_PER_GROUP) group.truncated = true;
       else {
         const activity = { id: e.toolCallId, name: e.toolName, state: 'running', waiting: false, durationMs: null };
+        const summary = toolFacts(e.activity);
+        if (summary) activity.summary = summary;
         witness(r, activity);
         group.tools.push(activity);
-        r.timelineChars += 24;
+        r.timelineChars += toolChars(activity);
         trimTimeline(r, group);
       }
     }
@@ -1264,6 +1274,13 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
         tool.waiting = waiting;
         if (ended) {
           block.at = Date.now();
+          const summary = toolFacts(e.activity);
+          if (summary) {
+            const before = toolChars(tool);
+            tool.summary = summary;
+            r.timelineChars += toolChars(tool) - before;
+            trimTimeline(r, block);
+          }
           if (Number.isFinite(e.durationMs) && e.durationMs >= 0) tool.durationMs = Math.min(e.durationMs, 24 * 60 * 60 * 1000);
         }
       }
@@ -1352,6 +1369,8 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
     if (typeof tool.name === 'string') copy.name = tool.name;
     if (typeof tool.state === 'string') copy.state = tool.state;
     copy.waiting = tool.waiting === true;
+    const summary = summaryOf(tool.summary);
+    if (summary) copy.summary = summary;
     if (tool.durationMs === null || (Number.isFinite(tool.durationMs) && tool.durationMs >= 0)) {
       copy.durationMs = tool.durationMs;
     }
@@ -1545,8 +1564,10 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
     if (Array.isArray(projected)) {
       setHistoryTimeline(r, projected, execution.truncated === true);
     } else {
-      const built = timelineFromMessages(list);
-      setHistoryTimeline(r, built.blocks, built.truncated);
+      const built = timelineFromMessages(list, { toolSummary: call => toolFacts(call.activity) });
+      // Pi's effective context may be short after compaction, even when the
+      // native branch still has many more messages available for browsing.
+      setHistoryTimeline(r, built.blocks, built.truncated || list.some(message => message.role === 'compactionSummary'));
     }
     return true;
   }

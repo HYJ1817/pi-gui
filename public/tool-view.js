@@ -67,7 +67,11 @@ function syncToolLabel(node, p, entry, moving) {
   setText(p.outHead, uiText('输出', 'Output'));
   setText(p.argHead, uiText('详细信息', 'Details'));
   if (p.detailNote.hidden === restricted) p.detailNote.hidden = !restricted;
-  setText(p.detailNote, restricted ? uiText('当前视图无权读取原始参数与输出', 'Raw arguments and output are unavailable in this view.') : '');
+  const facts = entry.runtimeSummary === undefined
+    ? uiText('当前视图无权读取原始参数与输出', 'Raw arguments and output are unavailable in this view.')
+    : [entry.runtimeSummary, p.nativeState || label, formatDuration(entry.durationMs),
+      uiText('仅显示执行摘要', 'Execution summary only')].filter(Boolean).join(' · ');
+  setText(p.detailNote, restricted ? facts : '');
 }
 
 export function refreshToolLanguage(host) {

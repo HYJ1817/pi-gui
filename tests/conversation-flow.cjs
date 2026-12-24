@@ -470,7 +470,7 @@ test('Classic live steers close each work fold at its own observed end', async t
   assert.ok(steers.every(node => node.parentElement && !node.closest('[hidden]')), 'supplemental inputs stay visible');
 });
 
-async function runtimeSurface(t, { extraItems = [], fetchHistory = null, batchToolUpdates = false, hasHistory, conversationId = 'focus', fetch, fallback, makeFallback, ResizeObserver,
+async function runtimeSurface(t, { extraItems = [], fetchHistory = null, projectActivity = false, onRestart = null, batchToolUpdates = false, hasHistory, conversationId = 'focus', fetch, fallback, makeFallback, ResizeObserver,
   workspace = { projectId: 'project', workspaceId: 'workspace', workspaceEpoch: 1 } } = {}) {
   // Use the real document and an isolated renderer module graph. state.js caches
   // modal references at import time; reusing another test's document is not valid.
@@ -486,23 +486,88 @@ async function runtimeSurface(t, { extraItems = [], fetchHistory = null, batchTo
   w.fetch = fetch || (async () => ({ json: async () => fetchHistory || ({ ok: true, items: [], files: [], isRepo: false }) }));
   w.eval(bundle(path.join(PUB, 'runtime-conversation.js')).code);
   const { projectRuntimeEvent } = await import('../server/session-runtime.js');
+  const { createExecutionToolProjection } = await import('../server/execution-timeline.js');
+  const projection = projectActivity ? createExecutionToolProjection() : null;
   const owner = { backendInstance: 'fixture', ...workspace, repoId: 'repo',
     conversationId, runtimeId: 'fixture-runtime', runtimeGeneration: 1, sessionId: 'fixture-session' };
-  w.runtimeStore.seed({ backendInstance: 'fixture', items: [{ conversationId: owner.conversationId, owner, hasHistory,
+  w.runtimeStore.seed({ backendInstance: 'fixture', items: [{ conversationId: owner.conversationId, owner, hasHistory, nativeSessionId: owner.sessionId,
     workspace, lifecycle: 'ready', activity: 'idle' },
   ...extraItems] });
   const host = d.createElement('div'); d.body.append(host);
   if (makeFallback) fallback = makeFallback(w, () => view?.draw());
-  view = w.createRuntimeConversation({ host, batchToolUpdates, fallback });
+  view = w.createRuntimeConversation({ host, batchToolUpdates, fallback, onRestart });
   view.show(owner.conversationId);
   let sequence = 0;
   const emit = (event, targetOwner = owner) => w.observeRuntimeFrame({ type: 'runtime_event', owner: targetOwner,
-    eventSequence: ++sequence, event: projectRuntimeEvent(event) });
+    eventSequence: ++sequence, event: projectRuntimeEvent(event, projection?.observe(event)) });
   return { w, d, view, host, owner, emit, output: host.querySelector('.rtc-output') };
 }
 
 const usage = { input: 11, output: 7, cacheRead: 3, cacheWrite: 2, cacheWrite1h: 1, reasoning: 4, totalTokens: 21 };
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test('Runtime live tool detail uses only projected facts', async t => {
+  const { output, emit } = await runtimeSurface(t, { projectActivity: true });
+  emit({ type: 'agent_start' });
+  emit({ type: 'tool_execution_start', toolCallId: 'shell', toolName: 'bash', args: { command: 'git status RAW_SENTINEL' } });
+  emit({ type: 'tool_execution_end', toolCallId: 'shell', toolName: 'bash', durationMs: 1200, result: { content: [text('RAW_OUTPUT')] } });
+  const row = output.querySelector('.tl-item[data-id="shell"]');
+  row.querySelector('.tl-toggle').click();
+  assert.match(row.querySelector('.tl-more').textContent, /git/);
+  assert.doesNotMatch(row.outerHTML, /RAW_|当前视图无权/);
+});
+
+test('a clipped live timeline opens retained messages across model switches and returns to live', async t => {
+  const workspace = { projectId: 'project', workspaceId: 'workspace', workspaceEpoch: 'epoch' };
+  const history = { ok: true, locator: { ...workspace, conversationId: 'focus', nativeSessionId: 'fixture-session' },
+    messages: [{ role: 'user', text: 'earlier question', userIndex: 0 }, { role: 'assistant', text: 'previous model reply' }],
+    execution: { truncated: true, timeline: [] } };
+  const { w, view, output, emit } = await runtimeSurface(t, { workspace, fetchHistory: history });
+  const record = w.runtimeStore.get('focus');
+  record.timelineTruncated = true;
+  emit({ type: 'response', command: 'set_model', success: true, id: 'switch' });
+  view.draw();
+  const earlier = output.querySelector('[data-history-page="earlier"]');
+  assert.ok(earlier);
+  earlier.click(); await wait(30);
+  assert.match(output.textContent, /previous model reply/);
+  assert.equal(output.querySelector('[data-history-user-index="0"]').dataset.role, 'user');
+  emit({ type: 'agent_start' });
+  emit({ type: 'message_start', message: { role: 'assistant', content: [] } });
+  emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'new live reply' } });
+  view.draw();
+  assert.match(output.textContent, /previous model reply/);
+  output.querySelector('[data-history-page="recent"]').click();
+  assert.doesNotMatch(output.textContent, /previous model reply/);
+  assert.match(output.textContent, /new live reply/);
+  assert.ok(output.querySelector('[data-history-page="earlier"]'));
+});
+
+test('guard denial offers an explicit restart for the idle owner and never resends a draft', async t => {
+  const restarts = [], commands = [];
+  const { w, host, owner } = await runtimeSurface(t, {
+    workspace: { projectId: 'project', workspaceId: 'project-test', workspaceEpoch: 'epoch' },
+    onRestart: async target => { restarts.push(target); return { ok: true }; },
+    fetch: async (url, opts) => ({ ok: true, json: async () => {
+      const body = JSON.parse(opts?.body || '{}');
+      if (body.command?.type === 'prompt') {
+        commands.push(body); return { ok: false, code: 'tool_guard_unavailable' };
+      }
+      return { ok: true, items: [] };
+    } }),
+  });
+  const input = host.querySelector('textarea');
+  input.value = 'retry later'; input.dispatchEvent(new w.Event('input'));
+  host.querySelector('.rtc-send').click(); await wait(30);
+  assert.equal(commands.length, 1);
+  assert.equal(input.value, 'retry later');
+  const restart = host.querySelector('.rtc-restart-guard');
+  assert.ok(restart && !restart.hidden);
+  restart.click(); await wait(20);
+  assert.deepEqual(JSON.parse(JSON.stringify(restarts)), [{ id: owner.conversationId, owner }]);
+  assert.equal(commands.length, 1);
+  assert.equal(input.value, 'retry later');
+});
 
 test('Runtime production tool rows and visible work controls keep focus across actual accepted status frames', async t => {
   const { d, host, emit } = await runtimeSurface(t);

@@ -178,6 +178,39 @@ const menuItem = (d, text) => [...d.querySelectorAll('[role="menuitem"]')].find(
     } finally { await f.close(); }
   });
 
+  await check('技能页面的新数据不被同一会话的旧后台请求覆盖', async () => {
+    const f = await fixture();
+    try {
+      f.select('A'); await tick(40);
+      const old = f.holdSkills();
+      const pending = f.w.loadSkillsBadge(); await tick();
+      const page = f.holdSkills();
+      f.d.getElementById('navSkills').click(); await tick(40);
+      page.resolve({ total: 9, enabled: 9 }); await tick();
+      assert.equal(f.d.getElementById('skillCount').textContent, '9');
+      old.resolve({ total: 8, enabled: 8 }); await pending;
+      assert.equal(f.d.getElementById('skillCount').textContent, '9');
+    } finally { await f.close(); }
+  });
+
+  await check('助手消息结束、模型切换和打开上下文详情都刷新当前统计', async () => {
+    const f = await fixture();
+    try {
+      f.select('A'); await tick(40);
+      const count = () => f.calls.filter(c => c.body?.command?.type === 'get_session_stats').length;
+      let before = count();
+      const emit = event => f.w.observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'),
+        eventSequence: f.w.runtimeStore.get(ids.A).cursor + 1, event });
+      emit({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'toolUse' } });
+      await tick();
+      assert.equal(count(), ++before);
+      emit({ type: 'response', command: 'set_model', success: true, id: 'switch' }); await tick();
+      assert.equal(count(), ++before);
+      f.d.getElementById('usageDetails').open = true; await tick();
+      assert.equal(count(), ++before);
+    } finally { await f.close(); }
+  });
+
   await check('技能徽标只接受当前会话的最新读取：B 先返回后，A 的迟到结果不能覆盖', async () => {
     const f = await fixture();
     try {

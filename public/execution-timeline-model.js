@@ -174,7 +174,7 @@ function partOf(input, message, position) {
     ...(bounded.truncated || input.truncated === true ? { truncated: true } : {}) };
 }
 
-function summaryOf(input) {
+export function summaryOf(input) {
   if (!object(input)) return undefined;
   const result = {};
   for (const field of ['fileName', 'command', 'query', 'search', 'pattern']) {

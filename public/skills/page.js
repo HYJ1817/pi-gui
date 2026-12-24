@@ -73,10 +73,10 @@ function skillBadgeContext() {
   };
 }
 
-function skillContextMatchesCurrent(result) {
+function skillContextMatchesCurrent(result, project) {
   const conversationId = gitConversationScope();
-  // Classic 没有项目选择器；它的页面加载一直是当前 Classic 工作区的唯一来源。
-  if (!conversationId) return true;
+  // Classic 的选择器可以浏览别的项目。只有默认读取或服务端确认的当前工作区能更新全局数字。
+  if (!conversationId) return result?.context?.live === true || (project == null && result?.context?.live !== false);
   const cwd = runtimeStore.get(conversationId)?.item?.workspace?.cwd;
   return Boolean(cwd && result?.cwd) && samePath(cwd, result.cwd);
 }
@@ -733,6 +733,8 @@ function createSkillsPage(card, { project, restart, canRestart }) {
 
   async function load(project, { animate = false } = {}) {
     const token = ++loadToken;
+    const badgeContext = skillBadgeContext();
+    const badgeRequest = skillBadgeState.request;
     const generation = S.workspaceGeneration;
     /* 背景重读（Pi 就绪、刷新）可能正好发生在项目菜单打开时：菜单会因
      * loading 禁用而收起，读完后把焦点还给触发器，而不是丢到 body。 */
@@ -770,7 +772,14 @@ function createSkillsPage(card, { project, restart, canRestart }) {
     syncProjects();
     renderNotes();
     renderBody({ animate, animateExits: animate });
-    if (skillContextMatchesCurrent(result)) writeSkillBadge(result); // 页面刚读到的数字顺手同步给菜单徽标，不覆盖另一个项目
+    if (badgeContext.key === skillBadgeContext().key && badgeRequest === skillBadgeState.request
+      && skillContextMatchesCurrent(result, project)) {
+      // 这次页面读取晚于正在飞行的后台请求，后续刷新也不能再复用那份旧请求。
+      skillBadgeState.request++;
+      skillBadgeState.pending = null;
+      skillBadgeState.pendingKey = '';
+      writeSkillBadge(result);
+    }
     if (restorePickerFocus && !state.stale) projectPicker.focus();
   }
 

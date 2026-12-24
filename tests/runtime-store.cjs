@@ -7,6 +7,23 @@ const assert = require('node:assert/strict');
   const event = (o, seq, e) => ({ type: 'runtime_event', owner: o, eventSequence: seq, event: e });
   const { projectRuntimeEvent } = await import('../server/session-runtime.js');
   {
+    const restored = createRuntimeStore();
+    restored.seed({ backendInstance: 'backend', items: [{ conversationId: 'A', owner: A }] });
+    const { data } = projectRuntimeEvent({ type: 'response', command: 'get_messages', success: true, data: { messages: [
+      { role: 'compactionSummary', summary: 'PRIVATE' },
+      { role: 'assistant', content: [
+        { type: 'toolCall', name: 'read', id: 'one', arguments: { path: 'PRIVATE/app.js', offset: 5, limit: 2 } },
+        { type: 'toolCall', name: 'bash', id: 'two', arguments: { command: 'git status PRIVATE' }, activity: { command: 'PRIVATE' } },
+      ] },
+    ] } });
+    assert.doesNotMatch(JSON.stringify(data), /PRIVATE/); checks++;
+    assert.equal(restored.history('A', data.messages, A, restored.get('A').cursor), true); checks++;
+    assert.equal(restored.get('A').timelineTruncated, true); checks++;
+    const tools = restored.get('A').timeline[0].tools;
+    assert.deepEqual(tools[0].summary, { fileName: 'app.js', requestedRange: { start: 5, end: 6 } }); checks++;
+    assert.deepEqual(tools[1].summary, { command: 'git' }); checks++;
+  }
+  {
     const queued = createRuntimeStore();
     queued.seed({ backendInstance: 'backend', items: [{ conversationId: 'A', owner: A }] });
     const snapshot = projectRuntimeEvent({ type: 'queue_update', steering: ['PRIVATE', 'PRIVATE'], followUp: ['PRIVATE'], bridgeRun: 1 });
