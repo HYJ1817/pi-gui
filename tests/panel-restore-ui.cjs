@@ -175,9 +175,9 @@ async function checkRuntimeRestore(html, ok) {
       ok('Worktree stays grouped under the parent project', app.w.projectForConversation(worktreeItem)?.path === project.path);
       app.find('#navSkills').click();
       await tick();
-      const expected = registered ? worktree.skillsProjectId : 'none';
-      ok('Skills resolves the actual Worktree directory to ' + expected,
-        app.requests.filter(url => url.startsWith('/api/skills?')).at(-1) === '/api/skills?project=' + expected);
+      const expected = registered ? '/api/skills?project=' + worktree.skillsProjectId : '/api/skills';
+      ok('Skills resolves the actual Worktree directory to ' + (registered ? 'its own id' : 'the current workspace'),
+        app.requests.includes(expected) && (registered || !app.requests.some(url => url.startsWith('/api/skills?project='))));
       if (!registered) {
         ok('an unregistered Worktree offers no parent-project toggle or restart',
           !app.find('.skill-toggle') && !app.find('.skills-notice-actions button') && !app.writes.length && !app.restarts.length);
