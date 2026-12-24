@@ -1,5 +1,5 @@
 import { classifyGenerationError } from '../lib/model-fallback.js';
-import { hasHistoryText } from '../extensions/pi-gui-history/history.js';
+import { hasHistoryText } from '../lib/history-text.js';
 import { json, readJsonObject, sendRequestError } from './http-utils.js';
 
 const validEntryId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);

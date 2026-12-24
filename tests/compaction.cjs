@@ -227,7 +227,12 @@ test('Classic and Runtime read only a verified active path and page by native en
 });
 
 test('Summary references skip tool-only messages and do not require timeline-compatible call IDs', async () => {
-  const { queryHistory } = await import('../extensions/pi-gui-history/history.js');
+  const { queryHistory, hasHistoryText } = await import('../extensions/pi-gui-history/history.js');
+  const { hasHistoryText: sharedHistoryText } = await import('../lib/history-text.js');
+  const samples = [message('user', null), { type: 'message', id: 'empty', message: { role: 'user', content: '' } },
+    { type: 'message', id: 'image', message: { role: 'user', content: [{ type: 'image', data: privateBytes }] } },
+    { type: 'compaction', id: 'cut' }];
+  for (const entry of samples) assert.equal(sharedHistoryText(entry), hasHistoryText(entry));
   for (const owner of [classic, runtime]) for (const length of [4, 1025]) {
     const f = await reader(owner);
     const call = message('call', 'user', 'assistant'), result = message('result', 'call', 'toolResult');
