@@ -81,6 +81,20 @@ test('per-root UUID files durably contain private intents before any execution',
   a.deepEqual(reload, accepted.root); a.equal(reload.tasks[0].requestedModel.thinkingLevel, 'high');
   a.equal(fs.readdirSync(f.directory).filter(name => name.endsWith('.json')).length, 1);
 });
+test('max thinking survives restart while the version-1 file stays legacy-readable', async t => {
+  const f = await fixture(t);
+  const accepted = add(f, 'max', { requestedModel: { provider: 'fixture', modelId: 'test/model', thinkingLevel: 'max' } });
+  assert.equal(accepted.tasks[0].requestedModel.thinkingLevel, 'max');
+  assert.equal(f.store.readRoot(f.root.rootJobId).tasks[0].requestedModel.thinkingLevel, 'max');
+  update(f, root => { root.tasks[0].actualModel = { ...root.tasks[0].requestedModel }; });
+  const disk = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  assert.equal(Object.hasOwn(disk.tasks[0].requestedModel, 'thinkingLevel'), false);
+  const reopened = (await import('../server/subagents/store.js')).createSubagentStore({ dataDir: f.dataDir });
+  const restored = reopened.readRoot(f.root.rootJobId).tasks[0];
+  assert.equal(restored.requestedModel.thinkingLevel, 'max');
+  assert.equal(restored.actualModel.thinkingLevel, 'max');
+  assert.equal(reopened.listRoots()[0].tasks[0].requestedModel.thinkingLevel, 'max');
+});
 test('same key/digest replays one identity even after mutable execution state changes', async t => {
   const f = await fixture(t), first = add(f);
   const conversationId = randomUUID();

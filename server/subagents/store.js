@@ -1,17 +1,64 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { validateParentAnchor } from './protocol.js';
 import { createStoreDisk } from './store-fs.js';
 import { clone, decodeRoot, fail, normalizeIntent, reviseDraft, sameRequestPayload, validUuid, validateRoot } from './store-records.js';
 
 export const SUBAGENT_STORE_LIMITS = Object.freeze({ inputBytes: 64 * 1024, rootBytes: 64 * 1024 * 1024 });
 const validRevision = value => Number.isSafeInteger(value) && value > 0 && value < Number.MAX_SAFE_INTEGER;
-const encode = value => Buffer.from(`${JSON.stringify(value)}\n`, 'utf8');
+const encode = value => Buffer.from(JSON.stringify(value) + '\n', 'utf8');
+const modelFields = ['requestedModel', 'actualModel'];
+const marker = (root, task, field) => createHash('sha256').update(JSON.stringify([
+  root.rootJobId, task.taskId, task.requestDigest, task.createdAt, field, task[field].provider, task[field].modelId,
+])).digest('hex');
 
 /** Private task/root/outbox ledger, not a Registry or an execution queue.
  * Mutators are synchronous, pure in-memory edits. Only a returned commit may
  * authorize the service's next external effect; a write failure needs reload. */
 export function createSubagentStore(options = {}) {
   const disk = createStoreDisk({ ...options, maxBytes: SUBAGENT_STORE_LIMITS.rootBytes });
+  // Older v1 readers reject the entire ledger if a model has level "max".
+  // Keep these immutable selections separately, under the same root lock.
+  // A marker alone cannot create a task or supply a missing actual model.
+  const levels = createStoreDisk({ ...options, directoryName: 'subagent-thinking', maxBytes: SUBAGENT_STORE_LIMITS.rootBytes });
+  function restoreModels(root) {
+    if (!root.tasks.some(task => modelFields.some(key => task[key] && task[key].thinkingLevel === undefined))) return root;
+    const snapshot = levels.read(root.rootJobId);
+    if (!snapshot) return root;
+    let data;
+    try { data = JSON.parse(snapshot.bytes.toString('utf8')); } catch { fail('subagent_storage_corrupt'); }
+    if (data?.version !== 1 || !Array.isArray(data.max) || data.max.some(key => typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key))) {
+      fail('subagent_storage_corrupt');
+    }
+    const keys = new Set(data.max);
+    for (const task of root.tasks) for (const field of modelFields) {
+      const model = task[field];
+      if (model && model.thinkingLevel === undefined && keys.has(marker(root, task, field))) model.thinkingLevel = 'max';
+    }
+    return root;
+  }
+  function writeRoot(next, snapshot, verify) {
+    const id = next.rootJobId, max = [];
+    const durable = { ...next, tasks: next.tasks.map(task => {
+      const stored = { ...task };
+      for (const field of modelFields) {
+        if (task[field]?.thinkingLevel !== 'max') continue;
+        max.push(marker(next, task, field));
+        const { provider, modelId } = task[field];
+        stored[field] = { provider, modelId };
+      }
+      return stored;
+    }) };
+    // Write markers first. A failed root commit leaves only inert markers for
+    // absent tasks/models and never removes a previously committed selection.
+    if (max.length) {
+      const bytes = encode({ version: 1, max });
+      const previous = levels.read(id);
+      if (!previous?.bytes.equals(bytes)) levels.withLock(id, verifyLevels => {
+        levels.write(id, bytes, previous, () => { verify(); verifyLevels(); });
+      }, true);
+    }
+    disk.write(id, encode(durable), snapshot, verify);
+  }
   function idFor(id) {
     if (!validUuid(id)) fail('subagent_invalid_root');
     return id.toLowerCase();
@@ -19,14 +66,18 @@ export function createSubagentStore(options = {}) {
   function readRoot(rootJobId) {
     try {
       const id = idFor(rootJobId);
-      return clone(decodeRoot(disk.read(id), id));
+      const root = decodeRoot(disk.read(id), id);
+      return root ? restoreModels(root) : null;
     } catch (error) {
       if (typeof error?.code === 'string' && error.code.startsWith('subagent_')) throw error;
       fail('subagent_storage_unavailable');
     }
   }
   function listRoots() {
-    try { return disk.ids().map(id => clone(decodeRoot(disk.read(id), id))); }
+    try { return disk.ids().map(id => {
+      const root = decodeRoot(disk.read(id), id);
+      return root ? restoreModels(root) : null;
+    }); }
     catch (error) {
       if (typeof error?.code === 'string' && error.code.startsWith('subagent_')) throw error;
       fail('subagent_storage_unavailable');
@@ -45,7 +96,7 @@ export function createSubagentStore(options = {}) {
     const id = idFor(rootJobId);
     if (!validRevision(expectedRevision) || typeof mutate !== 'function' || mutate.constructor?.name === 'AsyncFunction') fail('subagent_invalid_transaction');
     return disk.withLock(id, verify => {
-      const snapshot = disk.read(id), current = decodeRoot(snapshot, id);
+      const snapshot = disk.read(id), decoded = decodeRoot(snapshot, id), current = decoded && restoreModels(decoded);
       if (!current) fail('subagent_root_missing');
       if (current.revision !== expectedRevision) fail('subagent_conflict');
       const draft = clone(current);
@@ -58,7 +109,7 @@ export function createSubagentStore(options = {}) {
       if (returned && typeof returned.then === 'function') fail('subagent_invalid_transaction');
       const next = reviseDraft(current, draft);
       if (next === current) return clone(current);
-      disk.write(id, encode(next), snapshot, verify);
+      writeRoot(next, snapshot, verify);
       return clone(next);
     });
   }
@@ -76,7 +127,7 @@ export function createSubagentStore(options = {}) {
       if (inputBytes > SUBAGENT_STORE_LIMITS.inputBytes) fail('subagent_input_too_large');
     }
     return disk.withLock(id, verify => {
-      const snapshot = disk.read(id), current = decodeRoot(snapshot, id);
+      const snapshot = disk.read(id), decoded = decodeRoot(snapshot, id), current = decoded && restoreModels(decoded);
       if (!current) fail('subagent_root_missing');
       if (current.revision !== expectedRevision) fail('subagent_conflict');
       if (current.closed) fail('subagent_root_closed');
@@ -98,7 +149,7 @@ export function createSubagentStore(options = {}) {
       const next = clone(current);
       next.tasks.push(...additions); next.revision = current.revision + 1;
       validateRoot(next, id);
-      disk.write(id, encode(next), snapshot, verify);
+      writeRoot(next, snapshot, verify);
       return { root: clone(next), tasks, replayed: false };
     });
   }

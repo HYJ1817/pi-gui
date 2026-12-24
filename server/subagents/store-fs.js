@@ -15,7 +15,7 @@ const AUXILIARY_FILE = new RegExp(`^(?:\\.writer-${UUID}\\.lock|\\.${UUID}\\.tmp
 /** Filesystem-only layer; names are backend UUIDs, never request-supplied paths. */
 export function createStoreDisk({ dataDir, protectedRoots = () => [], io = fs, checkpoint = () => {}, privacyCheck, maxBytes,
   directoryName = 'subagent-tasks' }) {
-  if (typeof dataDir !== 'string' || !dataDir || !['subagent-tasks', 'subagent-conversations'].includes(directoryName)) fail('subagent_storage_unavailable');
+  if (typeof dataDir !== 'string' || !dataDir || !['subagent-tasks', 'subagent-conversations', 'subagent-thinking'].includes(directoryName)) fail('subagent_storage_unavailable');
   const data = path.resolve(dataDir), directory = path.join(data, directoryName);
   const permissions = createStorePermissions({ io, privacyCheck });
   const seenRoots = new Set();
