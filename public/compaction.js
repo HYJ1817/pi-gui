@@ -24,10 +24,12 @@ export function createClassicCompaction({ pageId, send, notify, active }) {
     pending = { id: pending?.id || null, current: pending?.current || (() => true), started: true };
     active(true);
   }
-  function settleIdle() {
+  function settleIdle({ recover = false } = {}) {
     // A reconnect snapshot can prove the bridge is idle even when this page
-    // never saw compaction_start. Keep an in-flight POST; drop leftover admission.
+    // never saw compaction_start. Ordinary /api/status reads can be older than
+    // a just-accepted compact, so they must not drop that admission window.
     if (pending?.sending) return;
+    if (!recover && pending?.accepted && !pending.started && !pending.ended) return;
     reset();
   }
   async function start(customInstructions, current, branchEpoch) {

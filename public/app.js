@@ -1207,7 +1207,9 @@ export function reconcileBridgeSnapshot(snapshot) {
         if (S.streaming) interruptActive();
       }
       if (snapshot.classicRunActive === true) classicExecutionOutcome = '';
-      if (typeof snapshot.classicCompacting === 'boolean') syncClassicCompaction(snapshot.classicCompacting);
+      if (typeof snapshot.classicCompacting === 'boolean') {
+        syncClassicCompaction(snapshot.classicCompacting, { recover: snapshot.type === 'bridge_snapshot' });
+      }
       if (lastReadyRun === S.bridgeRun && (Number.isInteger(S.bridgeRun) || S.bridgeState === 'ready')) {
         setBridgeState('ready');
         if (snapshot.classicRunActive === true && !S.streaming) setStreaming(true);

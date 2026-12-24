@@ -1150,9 +1150,9 @@ export function resetClassicCompaction() { classicCompaction.reset(); }
 
 export function restoreClassicCompaction() { classicCompaction.restore({ recreate: true }); }
 
-export function syncClassicCompaction(compacting) {
+export function syncClassicCompaction(compacting, { recover = false } = {}) {
   if (compacting === true) classicCompaction.restore({ recreate: true });
-  else if (compacting === false) classicCompaction.settleIdle();
+  else if (compacting === false) classicCompaction.settleIdle({ recover });
 }
 
 export function compactNow(customInstructions, current, branchEpoch) {

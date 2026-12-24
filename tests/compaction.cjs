@@ -414,14 +414,17 @@ test('Classic binds results to the submitting page, handles SSE before HTTP, and
   post.resolve({ ok: true }); await accepted;
   const acceptedCount = sent.length;
   client.settleIdle();
+  assert.equal((await start()).ok, false, 'ordinary idle status keeps an accepted compact that never started');
+  assert.equal(sent.length, acceptedCount);
+  client.settleIdle({ recover: true });
   post = deferred(); post.resolve({ ok: true });
   await start();
-  assert.equal(sent.length, acceptedCount + 1, 'idle snapshot clears an accepted compact that never started');
+  assert.equal(sent.length, acceptedCount + 1, 'reconnect idle snapshot clears an accepted compact that never started');
   reply(sent.at(-1).id, { success: true });
   post = deferred();
   const inflight = start();
   const inflightCount = sent.length;
-  client.settleIdle();
+  client.settleIdle({ recover: true });
   assert.equal((await start()).ok, false, 'idle snapshot does not drop an in-flight compact POST');
   assert.equal(sent.length, inflightCount);
   post.resolve({ ok: true }); await inflight;
@@ -586,6 +589,25 @@ test('Classic reconnect after an accepted compact can submit again once the snap
   }
   assert.equal(await run(true), 2);
   assert.equal(await run(false), 2);
+});
+
+test('A stale idle status cannot drop an accepted Classic compact before compaction_start', async t => {
+  const { w, find, menu, event, writes } = await page(t);
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const fallback = w.fetch;
+  w.fetch = async (url, init = {}) => String(url).split('?')[0] === '/api/status' ? held : fallback(url, init);
+  const statusRead = w.loadStatus();
+  menu('压缩上下文');
+  writes[0].resolve({ ok: true }); await tick();
+  release({ ok: true, json: async () => ({ ok: true, cwd: 'C:/fixture', bridgeInstance: 'bridge', bridgeRun: 1,
+    bridgeRevision: 1, bridgeState: 'ready', hasProject: true, legacyOwner: w.S.legacyOwner, classicCompacting: false }) });
+  await statusRead; await tick();
+  event({ type: 'compaction_start', reason: 'manual' });
+  assert.equal(w.S.manualCompaction, true);
+  assert.equal(find('#btnStop').hidden, false);
+  menu('压缩上下文'); await tick();
+  assert.equal(writes.length, 1);
 });
 
 test('Classic compaction that finishes on another page returns idle without losing the draft', async t => {
