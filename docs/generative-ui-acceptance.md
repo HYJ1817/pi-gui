@@ -1,5 +1,31 @@
 # Generative UI 升级：实现、验证与未解决项
 
+下文先保留 2026-12-23 的 PR #187 历史验收。该记录只证明当时提交与环境，不能当作当前分支结论。
+
+## 当前分支复核（feat/planner-history-composer）
+
+基线：`origin/main` = `80a5bd1ea5427237272a9bc083b885e16be9f37a`，工作分支起点 `f628879dca10df35ae77e02bfa3a3bf2c13ee9ea`。本次修复宿主重试成功后 iframe 仍保留失败 `requestId`、状态冲突错误码不一致，以及 Classic 压缩期间切换页面丢失停止能力。
+
+已修复并有离线回归：
+- 宿主「重试发送」成功后向 iframe 发送 `settled`，结束对应失败身份；再次提交相同内容生成新请求。连续 10 次失败并结算后仍可提交。结果未知继续复用原身份。
+- 状态冲突统一为 `widget_state_conflict`，宿主与 iframe 都给出「状态已在另一视图更新」。
+- I07 对应当前默认测试 `source replacement invalidates old fullscreen restore without resetting retained geometry` 已通过；历史撤回候选与失败记录仍保留在下文。
+
+本轮实测（修复后工作区，提交前）：
+- `npm run test:html-widgets`：store 29、service 42、extension 25、frame 34、timeline 8，full-client `--check-driver` 通过。
+- `node tests/compaction.cjs`：20/20。
+- `node tests/extension-ui.cjs`：10/10。`node tests/agent-history.cjs`：29/29。`npm run test:planner`：144 + 41。`node tests/runtime-conversation.cjs`：369/369。`node tests/bridge-state-recovery.cjs`：216/216。
+- Widget 生产客户端 UI：`PI_GUI_WIDGET_UI=1`，Electron 44.4.3 TEMP 副本，正常沙箱，87/87，19 图。read/state 仍为注入夹具，不证明真实后端或模型。
+- 正常沙箱原生安全：`node tests/html-artifact-electron.cjs`，54/54，含 `stun-udp-and-turn-tcp-zero-arrivals`。这是当前套件结果；下文 24/25 是旧套件历史失败。
+- `node tests/session-runtime.cjs` 两次停在 `fixture_timeout`（PR 观察夹具），与本次 Widget/压缩修改无直接文件交集，记为未通过而非产品通过。
+- `node tests/agent-history-sdk.cjs` 对已安装 Pi 1.11.0：通过。
+- 真实模型专项 `html-widget-real-pi.cjs`：Pi 1.11.0 与工具资格通过，但两次授权调用均在首轮得到空助手内容且 `stopReason=error`，6/7，未完成 make/submit 同链。不把该失败写成产品通过，也不据此否定离线回归。
+- 本地完整客户端 `html-widget-full-client.cjs --local`：生产 Electron 正常沙箱 + 真实 Pi 1.11.0 + 本地协议模型，29/29。覆盖并行会话提交隔离、停止、503、断线重连后显式重提、长历史分页、真实压缩后组件身份/状态/交互、Agent 改状态与 restore。这不是外部付费模型，也不是打包产物。
+
+仍未在本轮完成：外部模型完整同链、打包产物、独立安全复审结论。
+
+---
+
 记录日期：2026-12-23。**功能候选已实现，整体代码验收未通过；以草稿 PR 交付，禁止据此合并或发布。**
 正常 Electron 专项确认了基线嵌套文档的 TURN TCP 外发；独立原生安全复审未完成。
 真实模型、后端和生产客户端已有分层实证，但没有完成“完整生产应用 + 外部模型 + 所有用户行为”的同一条 E2E。
