@@ -22,7 +22,9 @@
 - 真实模型专项 `html-widget-real-pi.cjs`：Pi 1.11.0 与工具资格通过，但两次授权调用均在首轮得到空助手内容且 `stopReason=error`，6/7，未完成 make/submit 同链。不把该失败写成产品通过，也不据此否定离线回归。
 - 本地完整客户端 `html-widget-full-client.cjs --local`：生产 Electron 正常沙箱 + 真实 Pi 1.11.0 + 本地协议模型，29/29。覆盖并行会话提交隔离、停止、503、断线重连后显式重提、长历史分页、真实压缩后组件身份/状态/交互、Agent 改状态与 restore。这不是外部付费模型，也不是打包产物。
 
-仍未在本轮完成：外部模型完整同链、打包产物、独立安全复审结论。
+独立复审（只读，范围 `f628879d..db328f24`）：通过，Blocker 0 / Important 0。剩余风险包括重连恢复依赖 `classicCompacting` 快照、重建 pending 时缺少原 `owned()` 核对，以及压缩切页的真实 Electron 渲染未在该审查中复跑。
+
+仍未在本轮完成：外部模型完整同链、打包产物。完整 canonical 以 PR CI 为准。
 
 ---
 
