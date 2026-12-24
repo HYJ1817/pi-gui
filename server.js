@@ -1381,7 +1381,10 @@ const approvalProbe = createApprovalProbe({ env: process.env, piBin: PI_BIN, res
 const extensions = createExtensionRegistry({
   runtime: capability.runtime, rpc: capability.rpc, env: process.env,
   extraReport: () => ({ guiBrowser: guiBrowserLaunch.report() }),
-  readTrust: async () => (await skills.readIndex()).trust,
+  readTrust: async () => {
+    const cwd = capability.runtime.getCurrentCwd();
+    return cwd ? skills.readProjectTrust(cwd) : null;
+  },
 });
 bindCapabilityHandle(extensions);
 extensionRegistryRef = extensions;

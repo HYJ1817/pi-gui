@@ -1054,7 +1054,7 @@ export const fetchExtensionPackages = () => getJSON('/api/extensions/packages', 
  *  一次请求会暂停并重启 Pi，可能持续几分钟；`ok:true` 只说明后端在命令结束后
  *  **重新读盘确认过**结果（`code` 给出结论），加载状态仍以随后的 Registry 为准。 */
 export const extensionPackageAction = (action, id) =>
-  sendJSON('/api/extensions/packages', { body: { action, id, confirm: true, __expectedCwd: S.cwd } });
+  sendJSON('/api/extensions/packages', { body: { action, id, confirm: true, __expectedCwd: S.cwd }, headers: gitScopeHeaders() });
 
 /** 插件市场目录的一页。没有用户同意时后端只回内置条目，不发任何网络请求。 */
 export const fetchExtensionMarket = (params = {}) =>

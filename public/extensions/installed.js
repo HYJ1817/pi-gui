@@ -31,7 +31,7 @@ const KNOWN = new Map([
 const STALE_TEXT = '项目已切换，刷新后查看当前项目的扩展。';
 const TOOL_REGISTRY_NOTE = 'Pi RPC 未提供已注册工具列表；工具来源未知时，聊天时间线仍按原始名称显示。';
 
-export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, operations }) {
+export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, operations, restart = restartPi, canRestart } = {}) {
   const toolbar = el('div', 'extensions-toolbar');
   const resultCount = el('span', 'extensions-result-count');
   resultCount.setAttribute('aria-live', 'polite');
@@ -253,10 +253,13 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
 
   input.addEventListener('input', render);
   refresh.onclick = load;
+  const restartAllowed = () => typeof canRestart === 'function' ? canRestart() === true : S.hasProject && !S.switching;
+  const onScope = () => { if (!disposed) void load(); };
+  document.addEventListener('pi-gui:git-scope', onScope);
   more.onclick = () => openActionMenu(more, [
-    { label: '重启 Pi', disabled: !S.hasProject || S.switching || Boolean(operations?.busyFor(null, inventory?.operations?.running)),
-      disabledReason: S.hasProject ? '等待当前 Pi 操作完成' : '打开项目后可以重启 Pi',
-      onClick: async () => { if (await restartPi()) await load(); } },
+    { label: '重启 Pi', disabled: !restartAllowed() || Boolean(operations?.busyFor(null, inventory?.operations?.running)),
+      disabledReason: restartAllowed() ? '等待当前 Pi 操作完成' : '当前会话没有可重启的 Pi',
+      onClick: async () => { if (await restart()) await load(); } },
     { label: '启用或停用扩展', onClick: () => {
       const message = el('div', 'extensions-inline-note');
       message.append(el('span', '', '当前 Pi 通过终端交互式配置管理启停。'), extensionCommandRow('pi config'));
@@ -268,6 +271,6 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
   return {
     toolbar, actions, sync: render, reload: load, invalidate,
     activate() { if (inventory?.operations?.running && !loading) void load(); },
-    dispose() { disposed = true; request++; layoutMotion.dispose(); },
+    dispose() { disposed = true; request++; document.removeEventListener('pi-gui:git-scope', onScope); layoutMotion.dispose(); },
   };
 }

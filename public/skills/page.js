@@ -739,13 +739,20 @@ function createSkillsPage(card, { project, restart, canRestart }) {
 
   /* 工作区换代（切项目 / 重启 pi）后旧清单一律作废，无论上次读取成功与否。
    * 只在上次成功时标记过期，会让一次失败之后切换项目的页面继续停在旧错误上。 */
-  const onGeneration = () => { if (!disposed) markStale(); };
+  const onGeneration = () => { if (disposed) return; loadToken += 1; markStale(); };
+  const onConversation = () => {
+    if (disposed || !scoped) return;
+    loadToken += 1;
+    state.project = '';
+    markStale();
+  };
   const refreshAfterRestart = () => {
     if (!disposed && !state.stale && ownsWorkspace(state.loadedGeneration)) {
       void load(state.project ?? undefined);
     }
   };
   document.addEventListener('pi-gui:workspace-generation', onGeneration);
+  document.addEventListener('pi-gui:git-scope', onConversation);
   document.addEventListener('pi-gui:capability-bridge-ready', refreshAfterRestart);
   syncScopeCounts();
   syncProjects();
@@ -764,6 +771,7 @@ function createSkillsPage(card, { project, restart, canRestart }) {
       market = null;
       projectPicker.destroy();
       document.removeEventListener('pi-gui:workspace-generation', onGeneration);
+      document.removeEventListener('pi-gui:git-scope', onConversation);
       document.removeEventListener('pi-gui:capability-bridge-ready', refreshAfterRestart);
     },
   };

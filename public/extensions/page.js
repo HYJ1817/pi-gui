@@ -113,6 +113,8 @@ export function openExtensions(options = {}) {
         const handle = current.render(holder, {
           isLive: instance.isCurrent,
           operations,
+          restart: options.restart,
+          canRestart: options.canRestart,
           onCount: (count) => setCount(id, count),
         }) || {};
         if (typeof handle.dispose === 'function') disposers.push(() => handle.dispose());

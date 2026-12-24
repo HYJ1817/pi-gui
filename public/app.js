@@ -1977,7 +1977,7 @@ $('btnPickProject').onclick = openDirPicker;
 $('btnProjectSettings').onclick = openProjectSettings;
 
 // 扩展是应用主导航里的独立页面；技能与 MCP 在设置里（Agent 能力 / 扩展与 MCP）。
-$('navExtensions').onclick = () => openExtensions();
+$('navExtensions').onclick = () => openScopedExtensions();
 $('navPlanner').onclick = openSelectedPlanner;
 
 hydrateIcons(document);
@@ -2019,14 +2019,18 @@ $('navSkills').onclick = () => {
   const record = id && runtimeStore.get(id);
   // Worktrees share a sidebar group but each Pi process reads its own cwd.
   const cwd = record?.item?.workspace?.cwd;
-  const project = id ? registeredProject(cwd)?.skillsProjectId || 'none' : undefined;
+  const registered = id ? registeredProject(cwd) : null;
+  // 空字符串表示「当前 Runtime 工作区」。Worktree 不在项目列表里，不能落到 none。
+  const project = !id ? undefined : (registered?.skillsProjectId || '');
   const target = record?.owner && { id, owner: { ...record.owner } };
   function canRestart(targetProject) {
     const workspace = runtimeStore.get(id)?.item?.workspace;
-    return Boolean(target && project !== 'none' && project === targetProject
-      && gitConversationScope() === id && currentActionOwner(target) && samePath(workspace?.cwd, cwd)
-      && ['projectId', 'repoId', 'workspaceId', 'workspaceEpoch'].every(key => workspace[key] === target.owner[key])
-      && registeredProject(workspace.cwd)?.skillsProjectId === project);
+    if (!target?.owner || !workspace?.cwd || gitConversationScope() !== id || !currentActionOwner(target)
+      || !samePath(workspace.cwd, cwd)) return false;
+    if (['projectId', 'repoId', 'workspaceId', 'workspaceEpoch'].some(key => workspace[key] !== target.owner[key])) return false;
+    if (registered) return registered.skillsProjectId === targetProject;
+    return Boolean(targetProject) && targetProject !== 'none'
+      && !registeredProjects().some(item => item.skillsProjectId === targetProject);
   }
   openSkillsSettings({
     present: presentSettingsDetail('navSkills'),
@@ -2184,11 +2188,21 @@ function openSessionSearch() {
   openSessionSearchEntry();
 }
 
+function openScopedExtensions(options = {}) {
+  const id = gitConversationScope();
+  const record = id && runtimeStore.get(id);
+  const runtime = Boolean(record?.owner);
+  return openExtensions({
+    ...options,
+    restart: () => runtime ? restartSelectedRuntime() : restartClassicPi(),
+    canRestart: () => runtime ? !runtimeSubmissionBlocksLifecycle(record.owner) : S.hasProject && !S.switching,
+  });
+}
 const openView = (view) => () => {
   if (view === 'chat') return goChat();
   if (view === 'planner') return openSelectedPlanner();
   if (view === 'changes') return openChangesPanel();
-  return openExtensions();
+  return openScopedExtensions();
 };
 
 registerShortcut({ id: 'shortcut-help', combo: 'primary+/', label: '键盘快捷键帮助', group: '通用', when: canRun, run: () => $('navShortcutHelp').click() });
@@ -2231,7 +2245,7 @@ defineCommands([
   { id: 'view.chat', title: '对话', group: '视图', keywords: 'chat 会话 首页 home', shortcutId: 'view-chat', run: goChat },
   { id: 'view.planner', title: '任务（Planner）', group: '视图', keywords: 'planner 计划 任务 plan', shortcutId: 'view-planner', run: openSelectedPlanner },
   { id: 'view.changes', title: '文件变更', group: '视图', keywords: 'git diff changes 变更', shortcutId: 'view-changes', run: () => openChangesPanel() },
-  { id: 'view.extensions', title: '扩展（Extensions）', group: '视图', keywords: 'extension 扩展 注册表 已安装 插件 市场', shortcutId: 'view-extensions', run: () => openExtensions() },
+  { id: 'view.extensions', title: '扩展（Extensions）', group: '视图', keywords: 'extension 扩展 注册表 已安装 插件 市场', shortcutId: 'view-extensions', run: () => openScopedExtensions() },
   /* 内置浏览器：只是**右栏的一个面板**，不是第四个一级视图 —— 所以它在这里，
    * 不进左侧全局导航栏。when 为假（网页版）时压根不进列表，不灰着骗人。 */
   { id: 'view.browser', title: '打开内置浏览器', group: '视图', keywords: 'browser 浏览器 web preview localhost 预览 网页 内置', when: () => Boolean(browserPane), run: () => conversationScopeActive() ? runtimeSecondary?.openBrowser() : browserPane.open() },
@@ -2322,8 +2336,10 @@ loadProviders();
  * 设置页显示默认开启，手动入口按「未验证」照常显示。 */
 void loadSessionTitleSettings();
 /* 设置菜单「技能」右边那个数字：发现了几条 skill。
- * 只做展示，失败就留空 —— 这个数字不该在启动路径上弹任何错。 */
+ * 只做展示，失败就留空 —— 这个数字不该在启动路径上弹任何错。
+ * 切换 Runtime 会话后徽标跟当前工作区走，不留上一份。 */
 loadSkillsBadge();
+document.addEventListener('pi-gui:git-scope', () => { void loadSkillsBadge(); });
 
 /* Git 工作区状态先拉一次，把侧栏的「文件变更 N」填上。
  * 失败也无所谓 —— 不是 Git 仓库、没装 git、还没选项目都是正常情况，

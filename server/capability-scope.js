@@ -51,20 +51,23 @@ export function createCapabilityScope({ runtime, rpc, registry, withWorkspace })
     const current = registry();
     const identity = current?.workspaceIdentityOf?.(header);
     if (!identity?.id || identity.epoch === undefined || identity.epoch === null) throw fail('unknown_conversation');
-    return withWorkspace(identity, workspace => {
-      const now = current.workspaceIdentityOf?.(header);
-      if (!workspace?.cwd || now?.id !== identity.id || now?.epoch !== identity.epoch) throw fail('stale_workspace');
-      const owner = current.getOwner?.(header) || null;
-      return storage.run({
-        cwd: workspace.cwd,
-        epoch: workspace.workspaceEpoch,
-        owner,
-        current: () => {
-          const next = current.workspaceIdentityOf?.(header);
-          return next?.id === identity.id && next?.epoch === identity.epoch;
-        },
-      }, action);
-    });
+    // 只在生命周期锁里核对并复制工作区。锁必须在读取 get_commands 之前放开：
+    // registry.read 会再次进入同一个 Worktree 队列，外层不放锁就会死锁。
+    const admitted = await withWorkspace(identity, value => ({
+      cwd: value?.cwd, workspaceEpoch: value?.workspaceEpoch,
+    }));
+    const now = current.workspaceIdentityOf?.(header);
+    if (!admitted?.cwd || now?.id !== identity.id || now?.epoch !== identity.epoch) throw fail('stale_workspace');
+    const owner = current.getOwner?.(header) || null;
+    return storage.run({
+      cwd: admitted.cwd,
+      epoch: admitted.workspaceEpoch,
+      owner,
+      current: () => {
+        const next = current.workspaceIdentityOf?.(header);
+        return next?.id === identity.id && next?.epoch === identity.epoch;
+      },
+    }, action);
   }
 
   return { runtime: currentRuntime, rpc: currentRpc, run };

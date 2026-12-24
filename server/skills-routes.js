@@ -68,6 +68,21 @@ export function createSkillsRoutes({ core, dataDir = null, env = process.env, fe
     return list;
   }
 
+  /** 当前工作区即使没写进项目列表（托管 Worktree）也要能被选中，且不冒充主项目。 */
+  function listedProjects() {
+    const list = registeredProjects();
+    const current = core.currentCwd();
+    if (current && !list.some((project) => core.pathKey(project.path) === core.pathKey(current))) {
+      list.unshift({
+        id: core.skillId(current),
+        name: path.basename(current) || current,
+        path: current,
+        active: true,
+      });
+    }
+    return list;
+  }
+
   /**
    * live：这个上下文就是 pi 正在运行的那个工作区。只有 live 的上下文才向 pi 问「实际加载了哪些」；
    * 别的项目只能给出静态判断，加载状态如实标为未知。
@@ -77,6 +92,9 @@ export function createSkillsRoutes({ core, dataDir = null, env = process.env, fe
     if (param === null || param === '') return { ok: true, explicit: false, cwd: current, live: true };
     if (param === 'none') return { ok: true, explicit: true, cwd: '', live: current === '' };
     if (!ID_PATTERN.test(param)) return fail(400, 'bad-project', 'project 参数不合法');
+    // 托管 Worktree 的目录不在项目列表里。只接受「当前工作区自己的 id」，
+    // 不能用任意未登记路径的 id 当后门。
+    if (current && param === core.skillId(current)) return { ok: true, explicit: true, cwd: current, live: true };
     const hit = registeredProjects().find((project) => project.id === param);
     if (!hit) return fail(409, 'project-gone', '这个项目已经不在项目列表里了，请刷新');
     return { ok: true, explicit: true, cwd: hit.path, live: hit.active };
@@ -110,7 +128,7 @@ export function createSkillsRoutes({ core, dataDir = null, env = process.env, fe
     return {
       ...payload,
       context: { project: context.cwd ? core.skillId(context.cwd) : 'none', live: context.live },
-      projects: registeredProjects().map((project) => ({ id: project.id, name: project.name, path: project.path, active: project.active })),
+      projects: listedProjects().map((project) => ({ id: project.id, name: project.name, path: project.path, active: project.active })),
       targets: described.targets,
       trashAvailable: described.trashAvailable,
       skills: payload.skills.map((skill) => ({ ...skill, manage: described.manage.get(skill.id) || READ_ONLY })),

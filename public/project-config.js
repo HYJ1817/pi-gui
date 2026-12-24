@@ -183,18 +183,23 @@ export async function openProjectSettings() {
     const loading = note('正在读取项目配置…'); loading.setAttribute('role', 'status');
     card.append(title, loading);
   }, () => { active = false; });
-  const j = await fetchProjectConfig(target);
-  if (!active) return;
-  card.replaceChildren();
-  if (!targetCurrent(target) || !j || j.ok === false || !j.hasProject || !j.config) {
+  function showSettingsProblem(message) {
+    if (!active) return;
+    card.replaceChildren();
     const title = document.createElement('h3'); title.textContent = '项目设置';
-    const error = note('读取项目配置失败或设置已失效。请重新打开项目设置。', 'warn');
+    const error = note(message, 'warn');
     error.setAttribute('role', 'alert');
     const retry = document.createElement('button');
     retry.type = 'button'; retry.className = 'btn primary'; retry.textContent = '重试';
     retry.onclick = () => { close(); openProjectSettings(); };
     card.append(title, error, retry);
-    return;
+  }
+  let j;
+  try { j = await fetchProjectConfig(target); }
+  catch { return showSettingsProblem('读取项目配置失败。请重试。'); }
+  if (!active) return;
+  if (!targetCurrent(target) || !j || j.ok === false || !j.hasProject || !j.config) {
+    return showSettingsProblem('读取项目配置失败或设置已失效。请重新打开项目设置。');
   }
 
   const cfg = j.config;
@@ -205,11 +210,19 @@ export async function openProjectSettings() {
   if (target.kind === 'runtime') {
     const live = runtimeModelsApi?.get(target.scope.conversationId)?.models;
     if (!Array.isArray(live) || !live.length) {
-      const options = await fetchDraftModelOptions(target.scope);
-      if (!active || !targetCurrent(target)) return;
+      const loading = card.querySelector('.cfg-note');
+      if (loading) loading.textContent = '正在读取可用模型…';
+      let options = null;
+      try { options = await fetchDraftModelOptions(target.scope); }
+      catch { return showSettingsProblem('读取可用模型失败。请重试。'); }
+      if (!active) return;
+      if (!targetCurrent(target)) return showSettingsProblem('会话已变化，请重新打开项目设置。');
       if (options?.ok && Array.isArray(options.models)) fetchedModels = options.models;
     }
   }
+  if (!active) return;
+  if (!targetCurrent(target)) return showSettingsProblem('会话已变化，请重新打开项目设置。');
+  card.replaceChildren();
   const catalog = settingsModelCatalog({
     kind: target.kind,
     live: target.kind === 'runtime' ? runtimeModelsApi?.get(target.scope.conversationId)?.models : [],
