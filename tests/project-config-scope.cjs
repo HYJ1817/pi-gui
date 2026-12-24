@@ -97,9 +97,14 @@ async function uiFixture() {
     try {
       f.select('B'); await tick(); f.d.getElementById('btnProjectSettings').click(); await tick();
       equal(f.d.querySelector('#modalCard textarea')?.value, 'ORDINARY-B-INSTRUCTIONS');
-      const read = f.calls.filter(call => call.path.includes('project-config')).at(-1);
-      equal(read.path, '/api/project-config/scoped'); equal(scopeHeader(read).owner, owner('B'));
+      const reads = f.calls.filter(call => call.path.includes('project-config'));
+      const read = reads.find(call => call.path === '/api/project-config/scoped');
+      equal(read?.path, '/api/project-config/scoped'); equal(scopeHeader(read).owner, owner('B'));
       equal(scopeHeader(read).workspaceEpoch, workspace('B').workspaceEpoch);
+      for (const call of reads) {
+        equal(scopeHeader(call).conversationId, ids.B);
+        ok(call.path === '/api/project-config/scoped' || call.path === '/api/project-config/model-options', call.path);
+      }
       ok(!f.d.getElementById('modalCard').textContent.includes('CLASSIC-A-'));
       ok(f.d.getElementById('modalCard').textContent.includes('项目 B'), 'visible target identifies the selected project without exposing another project');
       ok(!f.d.getElementById('modalCard').textContent.includes('「会话 B」'), 'conversation title is not the project label');
