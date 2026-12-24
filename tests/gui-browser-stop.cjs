@@ -47,6 +47,7 @@ async function waitFor(what, fn, timeoutMs = 4000) {
 async function main() {
   const { createRpcBridge } = await import('../server/rpc-bridge.js');
   const { createPiActivity } = await import('../server/pi-activity.js');
+  const { createCompactionReader } = await import('../server/compaction.js');
   const { createRouter } = await import('../server/router.js');
   const { createSystemStorage } = await import('../server/system-storage.js');
   const { createEnvironmentRoutes } = await import('../server/environment-routes.js');
@@ -123,7 +124,7 @@ async function main() {
   // Evaluate only the real Router facade, keeping every Stop assertion below.
   const end = source.indexOf('\nconst updateMaintenance = createAppUpdateMaintenance({', start);
   assert.ok(start >= 0 && end > start, 'server.js Router assembly must be found');
-  let syncing = false, guardError = null, wrapped = null, captureError = null, disabled = 0;
+  let syncing = false, guardError = null, wrapped = null, captureError = null, disabled = 0, owner = null, captureGate = null;
   const environmentReport = { requiredReady: false };
   const environmentJob = { id: 'fixture-environment-job', state: 'running' };
   /* server.js now wraps the single writer admission for GUI actions outside the
@@ -199,7 +200,11 @@ async function main() {
       throw Object.assign(Error('fixture_workspace_unavailable'), { code: 'unknown_workspace' });
     } },
     logging: null,
-    sessionChanges: { assertReady: async () => { if (captureError) throw captureError; }, disable: async () => { disabled++; } },
+    sessionChanges: { assertReady: async () => {
+      if (captureError) throw captureError;
+      captureGate?.entered.resolve();
+      await captureGate?.release.promise;
+    }, disable: async () => { disabled++; } },
     providerAuth: { snapshot: () => ({ sync: { state: syncing ? 'syncing' : 'idle' } }) },
     providerManagement: null,
     modelGeneration: {
@@ -224,6 +229,10 @@ async function main() {
     } },
     observeClassicSubmission() {},
     serveClassicExecutionHistory() { assert.fail('Stop test routed to execution history'); },
+    createCompactionReader,
+    classicExecutionBranch() { assert.fail('Stop test routed to compaction history'); },
+    primaryToolOwner() { assert.fail('Stop test requested compaction history owner'); },
+    classicExecutionEpoch: 1,
     createSessionExport: () => null,
     runtime: { getCurrentCwd: () => os.tmpdir() }, piLaunch: { packageDir: () => null },
     toolApprovalSettings: { requireApproval: () => false },
@@ -232,7 +241,7 @@ async function main() {
   for (const name of ['providers', 'projects', 'projectConfig', 'skills', 'mcp', 'mcpNative', 'mcpManager',
     'approvalProbe', 'extensions', 'sessions', 'sessionSearch', 'sessionTitles', 'planner', 'gitRoutes',
     'uploads', 'diagnostics', 'updateCheck', 'piUpdate', 'capabilityInstall', 'quota', 'piCompat']) context[name] = {};
-  Object.assign(context, { runtimeRoutes: null, htmlArtifacts: null, htmlWidgetHttp: null, primaryOwner: () => null, runtimeRegistry: { liveCount: () => 0 } });
+  Object.assign(context, { runtimeRoutes: null, htmlArtifacts: null, htmlWidgetHttp: null, primaryOwner: () => owner, runtimeRegistry: { liveCount: () => 0 } });
   const { createClassicBranch } = await import('../server/classic-branch.js');
   context.classicBranch = createClassicBranch({ rpc: context.rpc, owner: context.primaryOwner });
   const route = vm.runInNewContext(source.slice(start, end) + '\nroute;', context);
@@ -243,8 +252,10 @@ async function main() {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${server.address().port}/api/command`;
-  const post = async (command) => {
-    const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(command) });
+  const post = async (command, expectedOwner = null) => {
+    const headers = { 'Content-Type': 'application/json' };
+    if (expectedOwner) headers['X-Pi-Gui-Owner'] = JSON.stringify(expectedOwner);
+    const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(command) });
     return { status: response.status, body: await response.json() };
   };
   try {
@@ -269,6 +280,45 @@ async function main() {
       assert.equal(await active(), true);
       activity.observe({ type: 'agent_settled' });
       assert.equal(await active(), false);
+    });
+    await check('装配：追加和跟进必须匹配会话及整轮身份，异步准入后再次核对', async () => {
+      owner = { backendInstance: 'backend', projectId: 'workspace', repoId: null, workspaceId: 'workspace', workspaceEpoch: '1',
+        conversationId: 'classic-chat', runtimeId: 'runtime', runtimeGeneration: '1', sessionId: 'fixture-session' };
+      const status = async () => (await (await fetch(new URL('/api/status', url))).json());
+      const before = writes.length;
+      try {
+        activity.observe({ type: 'agent_start' });
+        const first = (await status()).classicTurnId;
+        assert.ok(first);
+        activity.observe({ type: 'agent_end' });
+        activity.observe({ type: 'agent_start' });
+        assert.equal((await status()).classicTurnId, first, '重试仍属于同一轮');
+
+        captureGate = { entered: deferred(), release: deferred() };
+        const pending = post({ type: 'follow_up', message: '旧一轮的跟进', __classicTurn: first }, owner);
+        await captureGate.entered.promise;
+        activity.observe({ type: 'agent_settled' });
+        assert.equal((await status()).classicTurnId, null);
+        activity.observe({ type: 'agent_start' });
+        captureGate.release.resolve();
+        captureGate = null;
+        assert.equal((await pending).body.code, 'stale_runtime');
+
+        const current = (await status()).classicTurnId;
+        assert.ok(current && current !== first);
+        const follow = { type: 'follow_up', message: '本轮结束后处理', __classicTurn: current };
+        const staleOwner = await post(follow, { ...owner, sessionId: 'other-session' });
+        assert.equal(staleOwner.status, 409);
+        assert.equal(staleOwner.body.code, 'stale_runtime');
+        assert.equal(writes.length, before, '失效请求不能写入 Pi');
+        assert.deepEqual(await post(follow, owner), { status: 200, body: { ok: true } });
+        assert.deepEqual(writes.slice(before), [{ type: 'follow_up', message: follow.message }]);
+      } finally {
+        captureGate?.release.resolve();
+        captureGate = null;
+        owner = null;
+        activity.observe({ type: 'agent_settled' });
+      }
     });
     await check('A 浏览器未确认时，HTTP 与 Pi 都压着；确认后按 clear_queue → abort 的顺序发出，abort 应答回来才算成功', async () => {
       ack = deferred(); entered = deferred(); responseFinished = false;

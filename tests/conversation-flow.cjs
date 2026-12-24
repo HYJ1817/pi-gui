@@ -1836,7 +1836,7 @@ test('Runtime sends repeated Enter as steer only within an observed active turn'
   w.fetch = async (url, options) => {
     const payload = options?.body && JSON.parse(options.body);
     if (payload?.command) commands.push(payload);
-    return { ok: true, json: async () => ({ ok: true, version: 1, tasks: [] }) };
+    return { ok: true, json: async () => ({ ok: true, version: 1, tasks: [], disposition: 'queued' }) };
   };
   const input = host.querySelector('textarea');
   for (const message of ['one', 'two']) {
@@ -1851,6 +1851,49 @@ test('Runtime sends repeated Enter as steer only within an observed active turn'
     [['focus', 'steer', 'one'], ['focus', 'steer', 'two']]);
   emit({ type: 'agent_settled' });
   assert.equal(send.disabled, true, 'settled before idle cannot enqueue a steer');
+});
+
+test('Runtime sends follow-up only on the selected turn and requires explicit acknowledgement', async t => {
+  const { w, host, emit, owner } = await runtimeSurface(t);
+  const record = w.runtimeStore.get(owner.conversationId);
+  record.item.activity = 'running';
+  emit({ type: 'agent_start' });
+  emit({ type: 'message_start', message: { role: 'user', content: 'work' } });
+  const input = host.querySelector('textarea'), picker = host.querySelector('.composer-delivery');
+  const requests = [];
+  let disposition;
+  w.fetch = async (_, options) => {
+    const body = JSON.parse(options.body);
+    if (body.command) requests.push(body);
+    return { ok: true, json: async () => ({ ok: true, disposition }) };
+  };
+  picker.click();
+  const options = w.document.querySelectorAll('#composerPopover .pop-item');
+  assert.equal(options[0].getAttribute('aria-current'), 'true');
+  options[1].click();
+  assert.match(picker.textContent, /本轮结束后/);
+  input.value = 'after'; input.dispatchEvent(new w.Event('input'));
+  host.querySelector('.rtc-send').click(); await wait(5);
+  assert.equal(requests[0].command.type, 'follow_up');
+  assert.equal(requests[0].cursor, record.cursor);
+  assert.equal(requests[0].owner.sessionId, owner.sessionId);
+  assert.equal(input.value, 'after', 'transport alone cannot clear text');
+  assert.match(host.textContent, /未获确认/);
+  assert.equal(host.querySelector('.rtc-queue-item'), null);
+  disposition = 'handled';
+  host.querySelector('.rtc-send').click(); await wait(5);
+  assert.equal(input.value, '');
+  assert.equal(host.querySelector('.rtc-queue-item'), null, 'handled input was never queued');
+  assert.match(host.textContent, /扩展已处理/);
+  picker.click();
+  const stale = w.document.querySelectorAll('#composerPopover .pop-item')[1];
+  emit({ type: 'agent_settled' });
+  assert.ok(picker.hidden);
+  emit({ type: 'agent_start' });
+  emit({ type: 'message_start', message: { role: 'user', content: 'new turn' } });
+  stale.click();
+  assert.match(picker.textContent, /尽快补充/);
+  assert.equal(requests.length, 2);
 });
 
 test('pending steer preserves the draft on rejection and keeps Stop available', async t => {

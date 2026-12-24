@@ -9,6 +9,8 @@ import { projectExecutionHistory, runtimeExecutionIdentity } from './execution-t
 import { currentLinuxHistory } from './runtime-history-source.js';
 import { localPullRequestRepository } from './runtime-pull-request.js';
 import { githubPullRequest } from '../lib/session-pull-request.js';
+import { compactCommand } from '../lib/compaction-command.js';
+import { isDialogRequest, FIRE_AND_FORGET_METHODS } from '../lib/extension-ui-model.js';
 import { rootsOverlap } from './ordinary-sessions.js';
 import { syncGitCommonKey, gitCoordinationUnknown } from '../lib/git-common.js';
 import { reservationId, reservationInput, reservedLaunchInput, sameReservationWorkspace,
@@ -554,6 +556,10 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   }
   function emit(live, event) {
     if (!belongs(live) || live.branching || !event || typeof event.type !== 'string') return;
+    const extensionUi = event.type === 'extension_ui_request' && FIRE_AND_FORGET_METHODS.includes(event.method);
+    if (event.type === 'extension_ui_request' && !isDialogRequest(event) && !extensionUi) return;
+    // Only bridge lifecycle evidence can establish a new process for UI effects.
+    if (extensionUi && (live.bridgeRun < 1 || event.bridgeRun !== live.bridgeRun)) return;
     if (event.type === 'bridge_status' && event.state === 'ready') {
       try { guardLaunch(live); } catch { return; }
     }
@@ -695,12 +701,18 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     // awaiting acknowledgement, even before the first agent_start arrives.
     if (event.type === 'response' && typeof event.success === 'boolean' && TURNS.has(event.command) && live.pendingTurns.get(event.id) === event.command) {
       live.pendingTurns.delete(event.id);
-      if (event.command === 'steer') live.steerReceipts.get(event.id)?.(event.success ? null : 'prompt_rejected');
+      if (event.command !== 'prompt') {
+        // A successful RPC can also mean an extension consumed the input.
+        const disposition = event.data?.disposition;
+        live.steerReceipts.get(event.id)?.(!event.success ? 'prompt_rejected'
+          : disposition === 'queued' || disposition === 'handled' ? disposition : 'acceptance_unknown');
+      }
       if (event.success === true && event.data?.disposition !== 'handled') live.agentActive = true;
       if (!live.agentActive && !live.pendingTurns.size && live.activity !== 'stopping') live.activity = 'idle';
     }
     if (event.type === 'stop_state') { live.activity = event.pending ? 'stopping' : 'idle'; if (!event.pending) { live.agentActive = false; live.pendingTurns.clear(); live.approvals.clear(); } }
-    if (event.type === 'extension_ui_request' && ['select', 'confirm', 'input', 'editor'].includes(event.method)) {
+    if (isDialogRequest(event)) {
+      live.attention = true;
       if (!live.approvals.has(event.id) && live.approvals.size >= 32) live.approvals.delete(live.approvals.keys().next().value);
       live.approvals.set(event.id, event);
     }
@@ -709,7 +721,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       if (approval && (event.approvalDeadline == null || approval.approvalDeadline === event.approvalDeadline)) live.approvals.delete(event.id);
     }
     if (event.type === 'bridge_status' && event.state !== 'ready') live.approvals.clear();
-    if (event.type === 'extension_ui_request' || event.type === 'extension_error') live.attention = true;
+    if (event.type === 'extension_error') live.attention = true;
     /* prompt preflight 失败没有 agent_start/agent_settled，但同一条 response
      * 已带有结构化 generationResult；它是该次提交的真实终态。 */
     if (event.type === 'response' && event.generationResult) {
@@ -723,8 +735,12 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       live.executionCapture?.observe(event, { sequence: frame.eventSequence, observedAt: frame.execution.observedAt });
     } catch { /* history evidence can never gate event publication */ }
     const historyRequired = live.historyRequired;
-    const bytes = Buffer.byteLength(JSON.stringify(frame));
-    if (bytes <= maxBytes) { live.events.push({ frame, bytes }); live.bytes += bytes; }
+    // The HTTP recovery path consumes the same cursor as live SSE. Preserve
+    // continuity without replaying a draft or a notification into a new view.
+    const retained = extensionUi && (event.method === 'set_editor_text' || event.method === 'notify')
+      ? { ...frame, event: { type: event.type, bridgeRun: event.bridgeRun } } : frame;
+    const bytes = Buffer.byteLength(JSON.stringify(retained));
+    if (bytes <= maxBytes) { live.events.push({ frame: retained, bytes }); live.bytes += bytes; }
     else live.historyRequired = true;
     while (live.events.length > maxEvents || live.bytes > maxBytes) { live.bytes -= live.events.shift().bytes; live.historyRequired = true; }
     // Seed authoritative scope before the first frame of a new generation or
@@ -733,7 +749,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     publish(frame);
     // Content and tool frames carry their own cursor and change no session summary.
     // Crossing the backlog limit still requires a fresh historyRequired flag.
-    const contentOnly = event.type === 'message_update' || event.type.startsWith('tool_execution_')
+    const contentOnly = extensionUi || event.type === 'message_update' || event.type.startsWith('tool_execution_')
       || (event.type === 'message_start' || event.type === 'message_end') && event.message?.role === 'toolResult';
     if (!executionBoundary && (!contentOnly || historyRequired !== live.historyRequired)) changed(live);
     // An ordinary runtime has no automatic bridge restart. Publish its terminal
@@ -1370,6 +1386,15 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   async function command(expected, cmd, { requestConnected = () => true, steerCursor, queueIfBusy = false } = {}) {
     let live = resolve(expected);
     if (!cmd || !COMMANDS.has(cmd.type) || typeof cmd.id === 'number' || Object.hasOwn(cmd, 'sessionPath') || Object.hasOwn(cmd, '__owner')) throw fail('invalid_command');
+    const compactEpoch = cmd.branchEpoch;
+    function requireCompactBranch() {
+      if (cmd.type === 'compact' && live.executionBranchEpoch !== compactEpoch) throw fail('stale_history');
+    }
+    if (cmd.type === 'compact') {
+      cmd = compactCommand(cmd);
+      if (!cmd || isSubagentRequestId(live.record.requestId)) throw fail('invalid_command');
+      requireCompactBranch();
+    }
     if (!live.adapter) throw fail('runtime_not_ready');
     if (cmd.type === 'abort' && Object.hasOwn(cmd, 'compactionId')) {
       if (!live.compactRequest || cmd.compactionId !== live.compactRequest.id) throw fail('stale_runtime');
@@ -1378,7 +1403,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     const compactionRevision = live.compactionRevision;
     const enteringTurn = TURNS.has(cmd.type) || cmd.type === 'compact';
     if (enteringTurn && live.compactRequest) throw fail('runtime_busy');
-    const confirmedSteer = cmd.type === 'steer' && steerCursor !== undefined;
+    const confirmedSteer = (cmd.type === 'steer' || cmd.type === 'follow_up') && steerCursor !== undefined;
     function requireActiveTurn() {
       if (confirmedSteer && (!Number.isSafeInteger(steerCursor) || live.steerStart === null
         || steerCursor < live.steerStart || steerCursor > live.sequence || !live.agentActive || live.activity !== 'running')) {
@@ -1411,6 +1436,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     const admissionGuard = live.adapter.captureCommandGuard?.(cmd);
     if (cmd.type !== 'abort') { await validateWorkspace(live.record.workspace); live = resolve(expected); }
     admissionGuard?.();
+    requireCompactBranch();
     if (cmd.type === 'extension_ui_response') requirePendingApproval(approvalResponse);
     if (!admittedConnection()) throw fail('cancelled');
     const blocked = beforeCommand(cmd, live); if (blocked && cmd.type !== 'abort') {
@@ -1496,14 +1522,15 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       }
       live.error = null; live.activity = 'running'; changed(live);
     }
-    let receipt, receiptTimer;
+    let receipt, receiptTimer, disposition;
     const beforeSend = () => {
       live = resolve(expected);
+      requireCompactBranch();
       requireActiveTurn();
       if (compact && (live.compactRequest !== compact || live.activity !== 'idle' || live.agentActive)) throw fail('runtime_busy');
       if (TURNS.has(cmd.type) && (live.compactRequest || live.compactionRevision !== compactionRevision)) throw fail('runtime_busy');
       if (confirmedSteer) {
-        if (live.pendingTurns.get(cmd.id) !== 'steer') throw fail('stale_history');
+        if (live.pendingTurns.get(cmd.id) !== cmd.type) throw fail('stale_history');
         receipt = new Promise(finish => {
           live.steerReceipts.set(cmd.id, finish);
           receiptTimer = setTimeout(finish, 10000, 'acceptance_unknown');
@@ -1525,8 +1552,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     try {
       await live.adapter.send(cmd, { requestConnected: admittedConnection, beforeSend });
       if (confirmedSteer) {
-        const failure = receipt ? await receipt : 'acceptance_unknown';
-        if (failure) throw fail(failure);
+        disposition = receipt ? await receipt : 'acceptance_unknown';
+        if (disposition !== 'queued' && disposition !== 'handled') throw fail(disposition);
       }
       resolve(expected);
       if (cmd.type === 'extension_ui_response' && live.approvals.get(cmd.id) === approvalResponse) live.approvals.delete(cmd.id);
@@ -1548,7 +1575,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         live.steerReceipts.delete(cmd.id);
       }
     }
-    changed(live); return { ok: true };
+    changed(live); return disposition ? { ok: true, disposition } : { ok: true };
   }
   async function read(expected, cmd) {
     if (!['get_state', 'get_messages', 'get_entries', 'get_tree', 'get_session_stats', 'get_available_models', 'get_available_thinking_levels', 'get_commands'].includes(cmd?.type)) throw fail('invalid_command');
@@ -1565,14 +1592,14 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   }
   /** Backend-owned verification call. No Runtime action exposes this witness
    * or the validation-only detail reader. Never use the public get_entries. */
-  async function executionBranch(expected, detailTarget = null, onVerifiedPath = null) {
+  async function executionBranch(expected, detailTarget = null, onVerifiedPath = null, options) {
     try {
       const live = resolve(expected), branchEpoch = live.executionBranchEpoch;
       if (!live.sessionId || live.lifecycle !== 'ready' || typeof live.adapter.executionBranch !== 'function') return null;
       await validateWorkspace(live.record.workspace);
       resolve(expected);
       const branch = await live.adapter.executionBranch({ kind: 'runtime', owner: owner(live) }, branchEpoch,
-        detailTarget, onVerifiedPath);
+        detailTarget, onVerifiedPath, options);
       await validateWorkspace(live.record.workspace);
       return resolve(expected) === live && live.executionBranchEpoch === branchEpoch ? branch : null;
     } catch { return null; }
@@ -2109,7 +2136,11 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       guardStore();
       return targets;
     },
-    searchTargets: projectId => { guardStore(); return [...records.values()].filter(r => r.workspace.projectId === projectId && r.sessionLocator && r.sessionId).map(historyTarget); },
+    searchTargets: (projectId, { forAgent = false } = {}) => {
+      guardStore();
+      return [...records.values()].filter(r => r.workspace.projectId === projectId && r.sessionLocator && r.sessionId)
+        .map(record => historyTarget(record, forAgent));
+    },
     /* 持久记录只提供身份，不能授权 Git 访问。实际 cwd/root 及 lifecycle lock
      * 由 P32.2 withWorkspace 验证和持有，dormant 会话也走同一 authority。 */
     workspaceIdentityOf: id => {
@@ -2122,9 +2153,9 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       return { id: record.workspace.workspaceId, epoch: record.workspace.workspaceEpoch };
     } };
 
-  function historyTarget(record) {
+  function historyTarget(record, forAgent = false) {
     const w = record.workspace;
-    const title = titleFor(record);
+    const title = forAgent === true ? {} : titleFor(record);
     return { sessionId: record.sessionId || null, sessionLocator: record.sessionLocator || null,
       ...(isSubagentRequestId(record.requestId) ? { restricted: true } : {}),
       sessionIdentity: record.sessionIdentity || null, cwd: w.cwd,

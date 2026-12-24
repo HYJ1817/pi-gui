@@ -157,6 +157,8 @@ function createFakePi() {
 async function main() {
   const { createRpcBridge } = await import('../server/rpc-bridge.js');
   const { createRouter } = await import('../server/router.js');
+  const { createCompactionReader } = await import('../server/compaction.js');
+  const { createPiActivity } = await import('../server/pi-activity.js');
   const { createSystemStorage } = await import('../server/system-storage.js');
   const { createEnvironmentRoutes } = await import('../server/environment-routes.js');
   const { createReviewCommentStore } = await import('../server/review-comment-store.js');
@@ -276,7 +278,7 @@ async function main() {
       guardCommand(command) { guarded.push(command); },
       noteCommandAccepted: (command) => modelAccepted.push(command),
     },
-    piActivity: { noteCommandAccepted: (command) => activityAccepted.push(command), state: () => ({ runActive: false }) },
+    piActivity: { ...createPiActivity(), noteCommandAccepted: (command) => activityAccepted.push(command) },
     primaryToolGuard: { resume() {} },
     /* The real parent has no active native scope here; its documented no-anchor
      * branch awaits the original Stop and returns its real result. */
@@ -286,6 +288,10 @@ async function main() {
     } },
     observeClassicSubmission() {},
     serveClassicExecutionHistory() { assert.fail('Stop test routed to execution history'); },
+    createCompactionReader,
+    classicExecutionBranch() { assert.fail('Stop test routed to compaction history'); },
+    primaryToolOwner() { assert.fail('Stop test requested compaction history owner'); },
+    classicExecutionEpoch: 1,
     createSessionExport: () => null,
     runtime: { getCurrentCwd: () => cwd },
     sessionChanges: { assertReady: async () => { if (captureGate) { admissionEntered = true; await captureGate; } }, disable: async () => ({ ok: true }) },

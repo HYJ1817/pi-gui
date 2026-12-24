@@ -18,6 +18,9 @@
 | [testing.md](testing.md#测试执行政策) | 测试执行政策、分层与证据范围 |
 | [releasing.md](releasing.md) | 唯一正式发版流程与发布证明 |
 | [reviews.md](reviews.md) | 产品内 Planner 的人工审阅功能，与仓库代码审查不同 |
+| [agent-history.md](agent-history.md) | Agent 回查会话正文、工具结果和压缩摘要的入口、引用与授权范围 |
+| [compaction.md](compaction.md) | 定向压缩和按需阅读已保存的摘要 |
+| [extension-ui.md](extension-ui.md) | 标准扩展的通知、状态、文本部件和草稿建议 |
 
 任务目标与授权按当前用户要求确定，判断顺序见 [AGENTS.md](../AGENTS.md#二任务范围与判断顺序)。
 安全与数据保护规则按对应权威文档执行。架构原则约束职责、依赖和状态归属，技术方案可在任务范围内依据证据调整。

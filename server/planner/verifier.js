@@ -169,7 +169,7 @@ export function createVerifier({
    * @returns {{ok:true, verification}|{ok:false, code, error}}
    *   失败时的 code 是对外契约（前端按它分辨原因，不看 HTTP 状态码）：
    *   `not-found` / `workspace-stale` / `no-project` / `plan-active` /
-   *   `attempt-not-found` / `already-running` / `no-command` / `invalid-cwd`
+   *   `attempt-not-found` / `already-running` / `no-command` / `invalid-cwd` / `persistence-failed`
    */
   function start({ planId, taskId, attempt }, cwd = runtime.getCurrentCwd()) {
     const fresh = store.load(planId);
@@ -191,6 +191,8 @@ export function createVerifier({
       return { ok: false, code: 'plan-active', error: `计划 ${scheduler.activePlanId()} 正在执行，等它结束或先停止计划，再运行验证` };
     }
 
+    const blocked = scheduler?.writeBlocked?.(plan);
+    if (blocked) return blocked;
     const task = (plan.tasks || []).find((x) => x.id === taskId);
     if (!task) return { ok: false, code: 'attempt-not-found', error: '找不到这个任务' };
     const att = (Array.isArray(task.attempts) ? task.attempts : []).find((x) => x.attempt === attempt);

@@ -80,7 +80,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
         const item = () => f.instance.snapshot().items[0], owner = item().owner, child = f.children[0];
         const sent = [];
         child.send = async (cmd, { beforeSend }) => { beforeSend(); sent.push(cmd); };
-        const compact = () => f.instance.command(owner, { type: 'compact' });
+        const compact = () => f.instance.command(owner, { type: 'compact', branchEpoch: item().execution.branchEpoch });
         const prompt = () => f.instance.command(owner, { type: 'prompt', message: 'next task' });
         await compact();
         assert.equal(item().compacting, true);
@@ -109,7 +109,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
         child.send = (cmd, { beforeSend }) => { beforeSend(); sent.push(cmd.type); };
         child.request = async () => ({ sessionId: owner.sessionId, isCompacting: false, isStreaming: false, pendingMessageCount: 0 });
         child.abortAndWait = async () => ({ ok: true, evidence: 'abort-response' });
-        await f.instance.command(owner, { type: 'compact' });
+        await f.instance.command(owner, { type: 'compact', branchEpoch: item().execution.branchEpoch });
         child.emit({ type: 'compaction_start', reason: 'manual', bridgeRun: 1 });
         child.emit({ type: 'compaction_end', reason: 'manual', bridgeRun: 1, success: true });
         assert.equal((await f.instance.command(owner, { type: 'abort' })).ok, true);
@@ -130,7 +130,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
             if (throws) throw Error('parent stop failed');
             return { ok: false, code: 'stop_unconfirmed' };
           };
-          await f.instance.command(owner, { type: 'compact' });
+          await f.instance.command(owner, { type: 'compact', branchEpoch: item().execution.branchEpoch });
           child.emit({ type: 'compaction_start', reason: 'manual' });
           const stop = f.instance.command(owner, { type: 'abort', compactionId: item().compactionId });
           if (throws) await assert.rejects(stop, /parent stop failed/);
@@ -160,7 +160,8 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
           await f.instance.command(owner, { type: 'abort', compactionId: id });
           assert.equal(item().activity, running ? 'running' : 'idle');
           for (const type of ['prompt', 'steer', 'follow_up', 'compact']) {
-            await reject(() => f.instance.command(owner, { type, message: 'blocked' }), 'runtime_busy');
+            const cmd = type === 'compact' ? { type, branchEpoch: item().execution.branchEpoch, customInstructions: 'blocked' } : { type, message: 'blocked' };
+            await reject(() => f.instance.command(owner, cmd), 'runtime_busy');
           }
           child.emit({ type: 'compaction_end', reason, willRetry: running });
           assert.equal(item().compacting, false);
@@ -179,7 +180,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
       try {
         await f.instance.start({}); await tick();
         const item = () => f.instance.snapshot().items[0], owner = item().owner, child = f.children[0];
-        await f.instance.command(owner, { type: 'compact' });
+        await f.instance.command(owner, { type: 'compact', branchEpoch: item().execution.branchEpoch });
         const first = item().compactionId;
         child.abortAndWait = async () => {
           child.emit({ type: 'response', command: 'compact', success: true, id: first });
@@ -187,7 +188,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
         };
         await assert.rejects(f.instance.command(owner, { type: 'abort', compactionId: first }), /parent failed/);
         assert.equal(item().activity, 'idle');
-        await f.instance.command(owner, { type: 'compact' });
+        await f.instance.command(owner, { type: 'compact', branchEpoch: item().execution.branchEpoch });
         const second = item().compactionId;
         await reject(() => f.instance.command(owner, { type: 'abort', compactionId: first }), 'stale_runtime');
         child.emit({ type: 'response', command: 'compact', success: true, id: first });
@@ -220,7 +221,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
           assert.equal(cmd.type, 'get_state'); assert.equal(options.strict, true);
           return new Promise(resolve => { reads++; probe = resolve; });
         };
-        await f.instance.command(owner, { type: 'compact' });
+        await f.instance.command(owner, { type: 'compact', branchEpoch: item().execution.branchEpoch });
         const id = item().compactionId;
         await waitUntil(() => reads === 1);
         const respond = async state => {
@@ -254,7 +255,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
         const read = child.request;
         let release;
         child.request = () => new Promise(resolve => { release = resolve; });
-        await f.instance.command(owner, { type: 'compact' });
+        await f.instance.command(owner, { type: 'compact', branchEpoch: item().execution.branchEpoch });
         const first = item().compactionId;
         child.emit({ type: 'compaction_start', reason: 'manual', bridgeRun: 1 });
         child.emit({ type: 'compaction_end', reason: 'manual', bridgeRun: 1 });
@@ -265,7 +266,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
         child.emit({ type: 'bridge_status', state: 'ready', bridgeRun: 2 }); await tick();
         const next = item().owner;
         await reject(() => f.instance.command(owner, { type: 'abort' }), 'stale_runtime');
-        await f.instance.command(next, { type: 'compact' });
+        await f.instance.command(next, { type: 'compact', branchEpoch: item().execution.branchEpoch });
         const second = item().compactionId;
         child.emit({ type: 'response', command: 'compact', id: first, success: true, bridgeRun: 1 });
         release({ sessionId: owner.sessionId, isCompacting: false, isStreaming: false, pendingMessageCount: 0 }); await tick();
@@ -279,13 +280,17 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
         await f.instance.start({}); await tick();
         const owner = f.instance.snapshot().items[0].owner, child = f.children[0];
         const startRun = () => child.emit({ type: 'agent_start', bridgeRun: 1 });
-        const submit = cursor => f.instance.command(owner, { type: 'steer', message: 'next', id: 'caller' }, { steerCursor: cursor });
+        const submit = (cursor, type = 'steer') => f.instance.command(owner, { type, message: 'next', id: 'caller' }, { steerCursor: cursor });
+        const branchEpoch = f.instance.snapshot().items[0].execution.branchEpoch;
+        await reject(() => f.instance.command(owner, { type: 'compact', branchEpoch, message: 'unexpected' }), 'invalid_command');
         await reject(() => submit(0), 'stale_history');
+        await reject(() => submit(0, 'follow_up'), 'stale_history');
         startRun();
         const cursor = f.events.findLast(frame => frame.type === 'runtime_event').eventSequence;
         const sent = [];
         child.send = async (cmd, { beforeSend }) => { beforeSend(); sent.push(cmd); };
-        const ack = (id, success, command = 'steer') => child.emit({ type: 'response', id, command, success });
+        const ack = (id, success, command = 'steer') => child.emit({ type: 'response', id, command, success,
+          ...(success ? { data: { disposition: 'queued' } } : {}) });
         let accepted = false;
         const first = submit(cursor).then(() => { accepted = true; });
         await tick();
@@ -305,6 +310,27 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
         };
         await reject(() => submit(f.events.findLast(frame => frame.type === 'runtime_event').eventSequence), 'stale_history');
         assert.equal(sent.length, 3);
+        await reject(() => submit(cursor, 'follow_up'), 'stale_history');
+        const next = () => submit(f.events.findLast(frame => frame.type === 'runtime_event').eventSequence, 'follow_up');
+        await reject(next, 'stale_history'); // the same guard runs at the last write
+        assert.equal(sent.length, 3);
+        child.send = async (cmd, { beforeSend }) => { beforeSend(); sent.push(cmd); };
+        for (const disposition of ['queued', 'handled', 'started', undefined]) {
+          const turn = next();
+          await tick();
+          const cmd = sent.at(-1);
+          assert.equal(cmd.type, 'follow_up');
+          assert.notEqual(cmd.id, 'caller');
+          ack(cmd.id, true, 'steer');
+          child.emit({ type: 'response', id: cmd.id, command: 'follow_up', success: true, data: { disposition } });
+          if (['queued', 'handled'].includes(disposition)) assert.deepEqual(await turn, { ok: true, disposition });
+          else await reject(() => turn, 'acceptance_unknown');
+        }
+        const interrupted = next(); await tick();
+        child.emit({ type: 'agent_settled' });
+        await reject(() => interrupted, 'acceptance_unknown');
+        ack(sent.at(-1).id, true, 'follow_up');
+        assert.equal(f.instance.snapshot().items[0].activity, 'idle');
       } finally { await f.instance.dispose(); }
     });
     await check('内容增量逐帧送达，只有首次超出回放窗口才补发摘要', async () => {
@@ -562,7 +588,9 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
       await tick();
       await check('导航事务在飞时：改变历史/owner/代次的命令与关闭/重启目标 Runtime 一律 edit_in_progress', async () => {
         for (const type of ['compact', 'set_session_name', 'prompt', 'steer', 'follow_up', 'set_model', 'cycle_model']) {
-          await reject(() => registry.command(editOwner, { type, message: 'x', id: 'blocked-' + type }), 'edit_in_progress');
+          const cmd = type === 'compact' ? { type, customInstructions: 'x', branchEpoch:
+            registry.snapshot().items.find(row => row.conversationId === editOwner.conversationId).execution.branchEpoch } : { type, message: 'x' };
+          await reject(() => registry.command(editOwner, { ...cmd, id: 'blocked-' + type }), 'edit_in_progress');
         }
         await reject(() => registry.command(editOwner, { type: 'prompt', message: '/gui-capture disable' }), 'edit_in_progress');
         /* new_session / fork / switch_session 在 Runtime 通道本来就被白名单拒绝。 */

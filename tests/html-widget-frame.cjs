@@ -116,6 +116,66 @@ test('failed sends keep stable requestId and require explicit retry; disposal ca
   s.w.dispatchEvent(new s.w.Event('pagehide')); await rejection; assert.equal(s.time.tasks.size, 0);
 });
 
+test('host-settled success ends iframe retry identity so the same content can submit again', async t => {
+  const s = await runtime(t);
+  const failed = s.w.pi.send(s.w.eval('({choice:7})'), { summary: '确认选择' });
+  const first = s.requests()[0];
+  s.send({ action: 'response', requestId: first.requestId, ok: false, code: 'widget_unavailable' });
+  await assert.rejects(failed);
+  s.send({ action: 'settled', requestId: first.requestId, ok: true });
+  const next = s.w.pi.send(s.w.eval('({choice:7})'), { summary: '确认选择' });
+  const second = s.requests().filter(x => x.action === 'submit').at(-1);
+  assert.notEqual(second.requestId, first.requestId);
+  s.send({ action: 'response', requestId: second.requestId, ok: true, receipt: { status: 'accepted', requestId: second.requestId } });
+  assert.equal((await next).status, 'accepted');
+  s.send({ action: 'settled', requestId: first.requestId, ok: true });
+  const third = s.w.pi.send(s.w.eval('({choice:8})'), { summary: '另一次选择' });
+  const latest = s.requests().filter(x => x.action === 'submit').at(-1);
+  assert.notEqual(latest.requestId, second.requestId);
+  s.send({ action: 'response', requestId: latest.requestId, ok: true, receipt: { status: 'accepted', requestId: latest.requestId } });
+  assert.equal((await third).status, 'accepted');
+});
+
+test('ten host-settled failures do not exhaust later iframe submissions', async t => {
+  const s = await runtime(t);
+  for (let i = 0; i < 10; i++) {
+    const pending = s.w.pi.send(s.w.eval('({n:' + i + '})'), { summary: '提交' + i });
+    const request = s.requests().filter(x => x.action === 'submit').at(-1);
+    s.send({ action: 'response', requestId: request.requestId, ok: false, code: 'widget_unavailable' });
+    await assert.rejects(pending);
+    s.send({ action: 'settled', requestId: request.requestId, ok: true });
+  }
+  const next = s.w.pi.send(s.w.eval('({n:10})'), { summary: '提交10' });
+  const request = s.requests().filter(x => x.action === 'submit').at(-1);
+  assert.equal(s.requests().filter(x => x.action === 'submit').length, 11);
+  s.send({ action: 'response', requestId: request.requestId, ok: true, receipt: { status: 'accepted', requestId: request.requestId } });
+  assert.equal((await next).status, 'accepted');
+});
+
+test('unknown settlement keeps the original iframe request identity', async t => {
+  const s = await runtime(t);
+  const failed = s.w.pi.send(s.w.eval('({choice:7})'), { summary: '确认选择' });
+  const first = s.requests()[0];
+  s.send({ action: 'response', requestId: first.requestId, ok: false, code: 'widget_submission_unknown' });
+  await assert.rejects(failed, error => error.code === 'widget_submission_unknown');
+  s.send({ action: 'settled', requestId: first.requestId, ok: false });
+  const next = s.w.pi.send(s.w.eval('({choice:7})'), { summary: '确认选择' });
+  assert.equal(s.requests().filter(x => x.action === 'submit').at(-1).requestId, first.requestId);
+  s.send({ action: 'response', requestId: first.requestId, ok: false, code: 'widget_submission_unknown' });
+  await assert.rejects(next);
+});
+
+test('state conflict uses the host error code and an actionable iframe message', async t => {
+  const s = await runtime(t);
+  const pending = s.w.pi.state.update(s.w.eval('({choice:7})'));
+  await tick();
+  const request = s.requests()[0];
+  s.send({ action: 'response', requestId: request.requestId, ok: false, code: 'widget_state_conflict',
+    state: { state: { remote: 5 }, revision: 8 } });
+  await assert.rejects(pending, error => error.code === 'widget_state_conflict' && /另一视图/.test(error.message));
+  assert.equal(s.w.pi.state.get().remote, 5);
+});
+
 test('run uses an inline restricted-realm script, bounded JSON and a cooperative three second timeout', async t => {
   const s = await runtime(t);
   s.send({ action: 'run', requestId: 'wrong', code: 'window.wrong=true' }, { source: null }); assert.equal(s.w.wrong, undefined);
@@ -251,7 +311,9 @@ test('CAS conflict refreshes state and rejects original update without replay', 
   s.emit(viewer, 'state-update', { requestId: 'conflict', patch: { local: 7 } }); await s.settled();
   assert.equal(s.requests.filter(row => row.body.action === 'state').length, 1);
   const response = sent.find(row => row.action === 'response'); assert.equal(response.ok, false);
+  assert.equal(response.code, 'widget_state_conflict');
   assert.equal(response.state.revision, 8); assert.equal(response.state.state.remote, 5);
+  assert.match(viewer.node.querySelector('.html-artifact-notice').textContent, /另一视图/);
 });
 
 test('host retry resends only explicit action with original submission data and requestId', async t => {
@@ -263,6 +325,22 @@ test('host retry resends only explicit action with original submission data and 
   assert.equal(retry.hidden, false); assert.equal(attempts, 1); retry.click(); await s.settled();
   const sent = s.requests.filter(row => row.body.action === 'submit'); assert.equal(sent.length, 2);
   assert.deepEqual(sent[0].body, sent[1].body); assert.equal(retry.hidden, true);
+});
+
+test('host retry success settles the iframe request and a later identical submit uses a new identity', async t => {
+  let attempts = 0;
+  const s = surface(t, { request: body => body.action === 'submit' && ++attempts === 1 ? { ok: false, network: true } : null });
+  const viewer = s.create(); await s.settled(); s.emit(viewer, 'ready');
+  const posted = []; viewer.node.querySelector('iframe').contentWindow.postMessage = value => posted.push(value);
+  s.emit(viewer, 'submit', { requestId: 'stable-id', summary: 'Confirm choices', data: { choice: 3 } }); await s.settled();
+  const retry = [...viewer.node.querySelectorAll('button')].find(button => button.textContent === '重试发送');
+  retry.click(); await s.settled();
+  assert.equal(retry.hidden, true);
+  assert.equal(posted.some(row => row.action === 'settled' && row.requestId === 'stable-id' && row.ok === true), true);
+  s.emit(viewer, 'submit', { requestId: 'fresh-id', summary: 'Confirm choices', data: { choice: 3 } }); await s.settled();
+  const submits = s.requests.filter(row => row.body.action === 'submit');
+  assert.equal(submits.length, 3); assert.equal(submits[2].body.requestId, 'fresh-id');
+  assert.equal(posted.filter(row => row.action === 'settled' && row.requestId === 'fresh-id' && row.ok === true).length, 1);
 });
 
 test('viewer update follows latest, history menu stays pinned, and return-latest retains the iframe', async t => {
@@ -572,7 +650,7 @@ test('a lost response and explicit retry leave one recoverable notice, then only
   s.emit(viewer, 'state-update', { requestId: 'save-after-queue', patch: { x: 1 } }); await s.settled();
   pending = []; time.advance(3000); await s.settled();
   assert.equal(receipts.hidden, true); assert.equal(attempts, 2);
-  assert.equal(notice.hidden, false); assert.match(notice.textContent, /状态未保存/);
+  assert.equal(notice.hidden, false); assert.match(notice.textContent, /上限/);
 });
 
 test('a sync overlapping submit cannot show a provisional unknown before or after a queued receipt', async t => {

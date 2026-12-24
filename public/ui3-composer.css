@@ -20,6 +20,9 @@
  * painted under the glass while scrolling; reserve that space for focus too. */
 #stream {scroll-padding-bottom:var(--composer-reserved-height,112px)}
 #chatComposer .composer-bar {position:relative;gap:var(--ui-space-2);flex-wrap:wrap;padding:0}
+.composer-bar .composer-delivery,.rtc-composer-actions>.composer-delivery.btn {display:inline-flex;align-items:center;gap:3px;min-height:28px;padding:3px 6px;font-size:var(--text-sm);white-space:nowrap;color:var(--ds-text-primary)}
+.composer-bar .composer-delivery[hidden],.rtc-composer-actions>.composer-delivery[hidden] {display:none}
+.composer-delivery svg {width:14px;height:14px}
 #chatComposer #btnSend {position:static;overflow:visible;width:28px;height:28px;background:var(--ds-accent);color:var(--ui-on-primary)}
 #chatComposer #btnSend:disabled {background:var(--ds-send-disabled-bg);color:var(--ds-send-disabled-fg)}
 #chatComposer #btnStop {width:28px;height:28px;padding:0;border:0;border-radius:var(--radius-full);justify-content:center;background:var(--ds-bg-active)}

@@ -24,6 +24,9 @@ const accepted = new WeakSet();
 let nativeFlow = null;
 let nativeHost = null;
 let nativePreferences = null;
+let compactionReader = null;
+
+export function setClassicCompactionReader(open) { compactionReader = open; }
 
 /** Native fallback has the same presentation without gaining P5 evidence. */
 export function renderClassicConversationFlow(preferences) {
@@ -424,7 +427,8 @@ function renderRound(round, turn, group, items, scope = null) {
     const preferences = executionViewPreferences({
       kind: 'classic', workspaceId: scope?.workspaceKey ?? S.legacyOwner?.workspaceId, sessionId: turn.sessionId,
     }, preferenceId, { alias: turn.viewAlias, items });
-    round.view = createExecutionTurnView({ document: round.input.ownerDocument, preferences });
+    round.view = createExecutionTurnView({ document: round.input.ownerDocument, preferences,
+      onCompactionSummaries: scope && compactionReader ? () => compactionReader(scope) : null });
     round.input.before(round.view.node);
   }
   const artifacts = (round.artifacts || []).filter(entry => entry.node.parentNode);

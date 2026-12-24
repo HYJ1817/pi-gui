@@ -11,13 +11,17 @@ import { thinkingAvailability } from './thinking-availability.js';
 import { applyChipState } from './ui3-model-picker.js';
 import { attachmentSendBlocked } from './attachment-types.js';
 import { onUiLanguageChange, uiText } from './ui-language.js';
+import { createDeliveryPicker } from './composer-delivery.js';
 
 let modelControlsHook = null;
+let delivery;
+export const classicDelivery = () => delivery?.mode ?? 'steer';
 
 function stopControlTitle() {
   if (S.stopping) {
     return uiText('等待 Pi 确认停止；会清空全部排队消息', 'Waiting for Pi to confirm Stop; all queued messages will be cleared');
   }
+  if (S.manualCompaction) return uiText('停止上下文压缩', 'Stop context compaction');
   if (S.streaming || S.fallbackActive) {
     return uiText('停止当前运行并清空全部排队消息（Esc）', 'Stop the current run and clear all queued messages (Esc)');
   }
@@ -187,6 +191,13 @@ export function updateSendState() {
   el.btnStop.disabled = Boolean(S.stopping) || transportBlocked;
   // Presentation mirrors the authoritative button state, never a second gate.
   const reflect = () => {
+    if (!delivery && S.streaming && el.btnStop.parentElement) {
+      delivery = createDeliveryPicker();
+      el.btnStop.before(delivery.button);
+    }
+    delivery?.refresh(S.streaming && !S.switching && !S.stopping && !transportBlocked
+      ? JSON.stringify([S.workspaceGeneration, S.bridgeInstance, S.bridgeRun, S.state?.sessionId, S.legacyOwner?.sessionId, S.classicTurnId]) : null,
+    S.submitting || S.fallbackActive || S.bridgeState !== 'ready');
     el.composerBox.dataset.sendDisabled = String(el.btnSend.disabled);
     el.composerBox.classList.toggle('ui3-composer-stopping', Boolean(S.stopping));
   };
@@ -194,7 +205,7 @@ export function updateSendState() {
   /* `S.stopping`：停止期间**不许发**。这一条是 Stop 语义的一部分 ——
    * 界面上「正在停止」时还能点发送的话，新消息会变成旧 run 的 steer。 */
   if (transportBlocked || S.openingRuntimeChat || !S.hasProject || S.switching || S.bridgeState !== 'ready' || S.submitting || S.modelSwitchPending || S.fallbackActive || S.stopping
-    || S.attachments.some(a => a.loading || attachmentSendBlocked(a))
+    || S.manualCompaction || S.attachments.some(a => a.loading || attachmentSendBlocked(a))
     || (imageInputBlocked() && S.attachments.some(a => a.kind === 'image'))) {
     el.btnSend.disabled = true;
     reflect();

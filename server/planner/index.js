@@ -357,6 +357,8 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
     if (!ownedByCurrentProject(plan, cwd)) {
       return { status: 403, body: { ok: false, error: '这个计划属于另一个项目，切回那个项目才能操作' } };
     }
+    const blocked = scheduler.writeBlocked?.(plan);
+    if (blocked) return { status: 409, body: blocked };
 
     const task = plan.tasks.find((t) => t.id === taskId);
     if (!task) return { status: 200, body: { ok: false, error: '找不到这个任务' } };
@@ -460,6 +462,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
   async function planView(plan) {
     // 与本次读取的计划绑定；会话注解 await 后不能把更新一轮的标识贴给旧视图。
     const executionActive = scheduler.activePlanId() === plan.id;
+    const persistenceIssue = scheduler.persistenceIssue?.(plan) || null;
     const executionRunId = executionActive ? scheduler.activeRunId?.(plan.id) ?? null : null;
     const resolve = sessions?.resolveManyByUuidAsync || sessions?.resolveManyByUuid;
     const hasSessions = typeof resolve === 'function';
@@ -487,6 +490,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
       // Terminal-looking tasks can still belong to a scheduler that is draining.
       executionActive,
       executionRunId,
+      persistenceIssue,
       /* P11：Plan 级的门控汇总（`{gated, satisfied, waiting}`）—— **运行时推导**，
        * 与 `plan.status` 一样是视图字段，不落盘，也就不可能有 stale cache（§三十三）。 */
       reviewGateSummary: reviewGateSummary(plan),
@@ -671,7 +675,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
           return json(res, 200, {
             ok: true,
             hasProject: Boolean(cwd),
-            plans: plans.map((p) => store.summary(p)),
+            plans: plans.map(p => ({ ...store.summary(p), persistenceIssue: scheduler.persistenceIssue?.(p) || null })),
             broken,
             activePlanId: scheduler.activePlanId(),
             /* P9 收口：列表页也要知道「有验证在跑」，否则刷新那一侧会把
@@ -753,6 +757,8 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
             if (scheduler.activePlanId() === plan.id) {
               return { ok: false, error: '计划正在执行，结构已锁定。请先停止再修改。' };
             }
+            const blocked = scheduler.writeBlocked?.(plan);
+            if (blocked) return blocked;
             if (verifier?.hasRunning?.()) {
               return { ok: false, code: 'verification-active', error: '有独立验证正在运行，请先停止它再修改计划' };
             }
@@ -785,6 +791,8 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
           const disk = reread.plan;
 
           if (!ownedByCurrentProject(disk, cwd)) return json(res, 409, { ok: false, code: 'stale_workspace' });
+          const blocked = scheduler.writeBlocked?.(disk);
+          if (blocked) return json(res, 409, blocked);
           const normalized = normalizePlan(
             {
               id: disk.id,
@@ -839,6 +847,8 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
           return json(res, 200, await payload(next, { agents: checkAgents(next) }));
         }
         if (method === 'DELETE') {
+          const blocked = scheduler.writeBlocked?.(plan);
+          if (blocked) return json(res, 409, blocked);
           if (scheduler.activePlanId() === plan.id) {
             return json(res, 409, { ok: false, error: '计划正在执行，先停止再删除' });
           }
@@ -954,7 +964,10 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
            * 副本 —— 所以要回它改过的那一份（r.plan），否则响应的 plan 字段里
            * 任务还停在 pending，与 ok:true 自相矛盾。规则只在 Scheduler 里判断，
            * 路由不做第二次 active 判定。 */
-          return json(res, r.code === 'stale_task' ? 409 : 200, r.ok ? { ok: true, taskId, cancelledRunning: r.cancelledRunning, plan: r.plan || plan } : { ok: false, error: r.error, code: r.code });
+          if (!r.ok) return json(res, r.code === 'stale_task' ? 409 : 200, { ok: false, error: r.error, code: r.code });
+          // 取消信号已送到，但本批未保存的结果只能作为附加提示，历史仍取刚读到的磁盘副本。
+          const confirmed = r.persistenceIssue ? { ...plan, persistenceIssue: r.persistenceIssue } : r.plan || plan;
+          return json(res, 200, { ok: true, taskId, cancelledRunning: r.cancelledRunning, plan: confirmed });
         }
         if (taskAction === 'skip') {
           const r = scheduler.skipTask(plan, taskId);

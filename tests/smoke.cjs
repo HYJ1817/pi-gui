@@ -3131,9 +3131,9 @@ staticCheck();
 
   // --- 弹层：更多 ---
   $('btnMore').click();
-  check('更多菜单保留原有六项并新增从消息分叉，重启仍在设置中', () => {
+  check('更多菜单保留原有七项并新增定向压缩和已保存摘要，重启仍在设置中', () => {
     const labels = [...window.document.querySelectorAll('#modalCard .modal-item')].map(item => item.textContent.trim());
-    const expected = ['从消息分叉', '本会话变更', '开发进程', '重命名会话', '导出会话 HTML', '压缩上下文', '会话统计'];
+    const expected = ['从消息分叉', '本会话变更', '开发进程', '重命名会话', '导出会话 HTML', '压缩上下文', '定向压缩…', '已保存的压缩摘要', '会话统计'];
     return labels.length === expected.length && expected.every(label => labels.includes(label));
   });
   $('modal').click();

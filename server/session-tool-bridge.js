@@ -19,6 +19,25 @@ const stamp = p => {
   return JSON.stringify([canonical(p),s.dev,s.ino,s.birthtimeMs,s.mtimeMs,s.size,createHash('sha256').update(bytes).digest('hex')]);
 };
 const directory = p => { const s = fs.statSync(p); return JSON.stringify([canonical(p),s.dev,s.ino,s.birthtimeMs]); };
+const historyNames = new Set(['gui_history_search', 'gui_history_read']);
+function historyExtension(launch, fixture) {
+  try {
+    if (!fixture) {
+      const pkg = launch.packageDir();
+      const manager = fs.readFileSync(path.join(pkg, 'dist/core/session-manager.d.ts'), 'utf8');
+      const api = fs.readFileSync(path.join(pkg, 'dist/core/extensions/types.d.ts'), 'utf8');
+      const readOnly = /type\s+ReadonlySessionManager\s*=\s*Pick<SessionManager,([^;]+)>/.exec(manager)?.[1];
+      if (!readOnly || !['getSessionId', 'getSessionFile', 'getLeafId', 'getBranch', 'getEntries'].every(name => readOnly.includes('"' + name + '"'))
+        || !api.includes('registerTool<')) return null;
+    }
+    const dir = materializeDir('extensions/pi-gui-history'), file = path.join(dir, 'index.js');
+    const files = [file, path.join(dir, 'history.js')].map(target => [target, stamp(target)]);
+    const key = canonical(file);
+    return { file, current: () => files.every(([target, version]) => stamp(target) === version),
+      matches: source => source?.source === 'cli' && source.scope === 'temporary' && source.origin === 'top-level'
+        && source.baseDir == null && source.changelogPath == null && path.isAbsolute(source.path) && canonical(source.path) === key };
+  } catch { return null; } // Optional capability. Missing assets never prevent ordinary chat.
+}
 const gitMarker = root => {
   const marker = path.join(root,'.git'), stat = fs.lstatSync(marker,{throwIfNoEntry:false});
   if (!stat) return 'absent';
@@ -30,7 +49,7 @@ const gitMarker = root => {
 // supplies a lock owner. Revocation/Stop cancel waiting calls, never active writers.
 // The existing RPC owner supplies the synchronous session-mutation witness; it is
 // not reconstructed from a possibly stale get_state response.
-export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = getCwd, readState, supported, toolPolicy: defaultToolPolicy = null, bindToolPolicy = null,
+export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = getCwd, readState, supported, toolPolicy: defaultToolPolicy = null, bindToolPolicy = null, history = null,
   capture = () => null, isCurrent = () => true, canRevalidate = () => false, isInitializing = () => false, onEvent = () => {}, audit = null,
   initializationMs = 30000, readTimeoutMs = 1000, retryDelayMs = 50, resolveCoordination = null, allowLegacyPolicy = () => false,
   requireToolApproval = () => false, approvalRevision = () => 0, getPendingEditAcceptance = () => null, isStoppingEdit = null } = {}) {
@@ -129,7 +148,7 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
     const b = [...bindings].find(candidate => same(req.headers['x-pi-gui-tool-token'],candidate.token));
     if (req.method !== 'POST' || req.headers.origin || !b) return json(res,403,{ok:false,code:'unauthorized'});
     try {
-      const body = JSON.parse((await readRawBody(req,req.url === '/begin' ? 16*1024 : 4096)).toString('utf8'));
+      const body = JSON.parse((await readRawBody(req,req.url === '/begin' || req.url === '/history' ? 16*1024 : 4096)).toString('utf8'));
       if (disposed) fail('tool_guard_unavailable');
       if (req.url === '/end') {
         if (!closed(body,['sessionId','callId']) || !text(body.callId)) fail('invalid_request');
@@ -215,15 +234,42 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
         return json(res,200,{ok:true,approvalRequired:requireToolApproval() === true,approvalRevision:approvalRevision()});
       }
       if (body.sessionId !== b.native || !text(b.native)) fail('stale_runtime');
+      if (req.url === '/history') {
+        if (!b.history || !closed(body, ['sessionId','toolCallId','action','input']) || !text(body.toolCallId)
+          || !['search','read'].includes(body.action)) fail('invalid_request');
+        // Only the verified, already approved tool execution may use this
+        // binding. The extension's launch token alone cannot authorize a read.
+        const calls = [...b.calls.values()].filter(call => call.toolCallId === body.toolCallId);
+        const call = calls[0];
+        if (calls.length !== 1 || call.kind !== 'history' || call.toolName !== 'gui_history_' + body.action) fail('tool_policy_denied');
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        const verify = () => {
+          check(b, witness, epoch);
+          if (controller.signal.aborted || res.destroyed || b.paused || !call.granted || call.epoch !== epoch
+            || !isCurrent(call.witness) || ![...b.calls.values()].includes(call) || !b.history.current()) fail('stale_runtime');
+        };
+        b.waits.add(cancel); res.once('close', cancel);
+        try {
+          verify();
+          const data = await history({ cwd: getCwd(), action: body.action, input: body.input, signal: controller.signal, verify });
+          verify();
+          return json(res, 200, { ok: true, data });
+        } finally { b.waits.delete(cancel); res.off('close', cancel); }
+      }
       if (req.url !== '/begin') fail('invalid_request');
       if (!closed(body,['sessionId','callId','toolCallId','readOnly','approvalApproved','approvalRevision',...(b.toolPolicy?['evidence','launchProof','registry']:[]),...(audit?['audit']:[])]) || !text(body.callId) || !text(body.toolCallId) || typeof body.readOnly !== 'boolean'
         || Object.hasOwn(body,'approvalApproved') && typeof body.approvalApproved !== 'boolean' || b.calls.has(body.callId)) fail('invalid_request');
       // The extension reports a registry observation, not its own authorization.
       // Only the policy and per-launch proof bound by backend prepare can classify
       // control/native tools; a request's readOnly flag is ignored on this path.
-      const classification = b.toolPolicy
+      let classification = b.toolPolicy
         ? same(body.launchProof,b.policyProof) ? b.toolPolicy.classify(body.evidence) : fail('tool_policy_denied')
         : {readOnly:body.readOnly,kind:'unknown'};
+      if (b.history && historyNames.has(body.evidence?.name)) {
+        if (!b.history.current() || !b.history.matches(body.evidence.source)) fail('tool_policy_denied');
+        classification = { readOnly: true, kind: 'history' };
+      }
       const spawnControl = b.toolPolicy?.role === 'parent' && classification.kind === 'control'
         && body.evidence?.name === 'gui_subagent_spawn';
       if (spawnControl && !Object.hasOwn(body,'registry') || !spawnControl && Object.hasOwn(body,'registry')) fail('tool_policy_denied');
@@ -356,7 +402,9 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
         }
         if (!valid(b)) { revoke(b); return null; }
         b.installed = true;
-        return {args:[...(toolPolicy?.args || []),'--extension',guardPath],env:{PI_GUI_TOOL_URL:`http://127.0.0.1:${server.address().port}`,PI_GUI_TOOL_TOKEN:b.token,
+        b.history = history && toolPolicy && toolPolicy.role !== 'child' ? historyExtension(launch, supported !== undefined) : null;
+        const historyArgs = b.history ? ['--extension', b.history.file] : [];
+        return {args:[...(toolPolicy?.args || []),'--extension',guardPath,...historyArgs],env:{PI_GUI_TOOL_URL:`http://127.0.0.1:${server.address().port}`,PI_GUI_TOOL_TOKEN:b.token,
           ...(toolPolicy?{PI_GUI_TOOL_POLICY_PROOF:b.policyProof}:{}),
           ...(audit?{PI_GUI_CANDIDATE_AUDIT:'1',PI_GUI_TOOL_REVERT_SOURCE:path.join(materializeDir('extensions/pi-gui-revert'),'index.js')}:{})}};
       })().finally(() => { preparing = null; preparingOptions = null; });

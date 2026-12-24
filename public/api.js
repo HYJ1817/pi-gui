@@ -203,6 +203,8 @@ export const htmlWidgetAction = (body, { signal } = {}) =>
 
 export const getClassicExecutionHistory = ({ owner, branchEpoch }, { signal } = {}) =>
   sendJSON('/api/execution-history', { body: { owner, branchEpoch }, applicationScoped: true, signal });
+export const readCompactionSummary = (body, { signal } = {}) =>
+  sendJSON('/api/compaction-summary', { body, applicationScoped: true, signal });
 let observeRuntimeOperation = () => {};
 export function setRuntimeOperationObserver(fn) { observeRuntimeOperation = fn; }
 export function runtimeSessionAction(body, { signal } = {}) {

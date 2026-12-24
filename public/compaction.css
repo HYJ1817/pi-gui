@@ -1,0 +1,39 @@
+.compaction-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-3);
+  overflow-wrap: anywhere;
+}
+.compaction-dialog .modal-input {
+  min-block-size: calc(3 * var(--leading-ui) + var(--ui-space-5));
+  max-block-size: 36vh;
+  margin: 0;
+  line-height: var(--leading-ui);
+}
+.compaction-label { color: var(--ds-text-primary); font-size: var(--text-md); }
+.compaction-dialog .modal-actions { flex-wrap: wrap; }
+.compaction-meta, .compaction-notice, .compaction-references {
+  color: var(--ds-text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-caption);
+}
+.compaction-notice:empty, .compaction-meta:empty, .compaction-references:empty { display: none; }
+.compaction-notice[data-state="error"] { color: var(--ds-text-danger); }
+.compaction-text {
+  color: var(--ds-text-primary);
+  font-size: var(--text-base);
+  line-height: var(--leading-message);
+  white-space: pre-wrap;
+  overflow: auto;
+  min-block-size: var(--leading-message);
+  overscroll-behavior: contain;
+  user-select: text;
+}
+.compaction-text:focus-visible { outline: 2px solid var(--ds-focus); outline-offset: 2px; }
+.compaction-reference {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2);
+}
+.compaction-reference code { font-family: var(--font-mono); user-select: text; }

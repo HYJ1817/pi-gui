@@ -60,6 +60,7 @@ async function main() {
   const [busSetup] = source.match(/const sse = createEventBus\([\s\S]*?\);/);
   const bus = require('node:vm').runInNewContext(busSetup + '\nsse;', { createEventBus, rpc, piActivity });
   piActivity.observe({ type: 'agent_start' });
+  const turnId = piActivity.turnState().classicTurnId;
   bus.publish(events.at(-1));
   for (let i = 0; i < 805; i++) bus.publish({ type: 'fixture_event', i });
   check(!bus.backlog().some(e => e.state === 'ready'), 'original ready evicted from bounded backlog');
@@ -73,12 +74,14 @@ async function main() {
   check(frames.at(-1).type === 'bridge_snapshot' && frames.at(-1).bridgeState === 'ready', 'fresh SSE gets current ready after replay');
   check(frames.length === 801 && !('_seq' in frames.at(-1)), 'snapshot is not a historical business event');
   check(frames.at(-1).classicRunActive === true, 'SSE snapshot retains activity when agent_start has left the backlog');
+  check(typeof turnId === 'string' && frames.at(-1).classicTurnId === turnId, 'reconnect binds additional input to the current turn');
   piActivity.observe({ type: 'agent_settled' });
   const next = new EventEmitter();
   let latest;
   bus.subscribe(next, { writeHead() {}, write(s) { if (s.startsWith('data:')) latest = JSON.parse(s.slice(6)); }, end() {} });
   next.emit('close'); bus.closeAll();
   check(latest.classicRunActive === false, 'each reconnect reads the current Classic activity');
+  check(latest.classicTurnId === null, 'a settled run has no usable turn id');
   const replayed = frames.filter(e => e.type === 'response');
   check(replayed.length === 3 && replayed.every(e => e._replay) && !JSON.stringify(replayed).includes(privateLabel), 'SSE reconnect replays only projected session data and safe errors');
   check(!events.some(e => e.type === 'bridge_status' && Object.hasOwn(e, 'args'))

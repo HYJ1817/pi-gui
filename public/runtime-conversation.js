@@ -75,6 +75,7 @@ import { autoGrowTextarea, bindComposerPointerFocus, playSendFlight } from './co
 import { thinkingAvailability } from './thinking-availability.js';
 import { thinkingPreview } from './ui/work-presentation.js';
 import { approvalResponseCommand } from './approval-model.js';
+import { mountExtensionUi } from './extension-ui.js';
 import { approvalChoice, appendChoiceDetails } from './ui/approval-choice.js';
 import { setThinkingFloatPaused, updateThinkingFloatText } from './thinking-float.js';
 import { normalizePlan } from './plan-model.js';
@@ -124,6 +125,7 @@ import {
 import { isMemoryOnlyDraft } from './draft.js';
 import { createTurnReceipt } from './turn-receipt.js';
 import { createRuntimeQueue } from './runtime-queue.js';
+import { createDeliveryPicker } from './composer-delivery.js';
 import { hasRuntimeStartupGap, isRuntimeCompacting, runtimeCompactionId } from './runtime-store.js';
 import {
   saveAttachmentDraft,
@@ -341,12 +343,12 @@ export function scrollRowIntoView(output, row, block = 'center') {
   output.scrollTop = Math.max(0, Math.min(maxScroll, targetScrollTop));
 }
 
-export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, models = null, display = null, channel = null, subagentOpener = null, hydrate = null, onResume = null, fallback = null, onChooseProject = null, onModelSettings = null, onBrowserExpand = null, batchToolUpdates = false, navigationPending = () => false }) {
+export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, models = null, display = null, channel = null, subagentOpener = null, hydrate = null, onResume = null, fallback = null, onChooseProject = null, onModelSettings = null, onBrowserExpand = null, onCompactionSummaries = null, batchToolUpdates = false, navigationPending = () => false }) {
   // An embedded restricted child shares rendering, never the ordinary runtime
   // action transport. Its channel owns explicit send/stop authorization.
   // Restricted children never arm model failover: their execution profile owns
   // a fixed task selection, and failover must never rewrite it.
-  if (channel) { models = null; fallback = null; }
+  if (channel) { models = null; fallback = null; onCompactionSummaries = null; }
   const channelCurrent = () => !channel || channel.isCurrent() === true;
   const channelState = () => channel?.getState() || {};
   const scrollTops = new Map();       // conversationId -> display bookmark (ID + offset)
@@ -507,7 +509,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const terminal = event.type === 'agent_settled';
     // Steering can revoke the generation ID. Retire the live announcement
     // without claiming a result for the original prompt or clearing its draft.
-    if (run.started && event.type === 'execution_submission' && event.command === 'steer') run.steered = true;
+    if (run.started && event.type === 'execution_submission' && ['steer', 'follow_up'].includes(event.command)) run.steered = true;
     if (terminal && run.steered && !event.generationRequestId && !result?.requestId) {
       resetSpokenRun();
       return;
@@ -621,10 +623,19 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       settleRuntimeSubmission(record.item.conversationId, id, abnormal);
     }
   }
-  let promptSuggestion = null;
+  let promptSuggestion = null, extensionUi = null;
   const unsubscribe = onRuntimeChange(frame => {
     if (!alive) return;
     promptSuggestion?.listen(frame);
+    if (frame?.type === 'runtime_transport') extensionUi?.refresh();
+    if (extensionUi && frame?.type === 'runtime_event' && frame.event.method === 'set_editor_text'
+      && frame.owner.conversationId === id && presented()) {
+      const state = store.get(id)?.extensionUi;
+      if (state?.editorSequence === frame.eventSequence) {
+        extensionUi.refresh();
+        extensionUi.offer(frame.event, state.editorRevision);
+      }
+    }
     if (!channel && frame?.type === 'runtime_event' && ['execution_branch',
       'execution_stop', 'bridge_status'].includes(frame.event?.type)) {
       queue.interrupt(frame.owner.conversationId);
@@ -652,17 +663,22 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         trackSubmittedRun(source, frame.event);
         const view = views.get(source.item.conversationId);
         const queued = view?.queuedInput;
+        // A zero snapshot drains only rows already present when it arrived.
+        // A later Pi receipt may precede the next queue_update on SSE.
+        if (queued && frame.event.type === 'queue_update' && source.queueCount === 0) view.queuedInput = null;
         if (queued && frame.event.type === 'message_start' && frame.event.message?.role === 'user'
           && queued.input === source.activeTurnInput && queued.sentFrom < source.userIndexSeq) {
           // Timeline rows are bounded to 16 KiB. Compare the full event and
           // never use a truncated prefix or suffix as an identity witness.
-          const matched = contentText(frame.event.message.content) === queued.texts[0].trim();
-          const texts = matched ? queued.texts.slice(1) : queued.texts;
-          // A previous queued input may be consumed while the next steer
-          // awaits HTTP. Only advance past an exact, older FIFO echo.
+          // Pi drains steering before follow-up. Preserve FIFO within each
+          // queue and consume only one full echo, even for identical inputs.
+          const echo = contentText(frame.event.message.content);
+          const heads = ['steer', 'follow_up'].map(type => queued.rows.find(row => row.type === type));
+          const matched = heads.find(row => row && row.message === echo);
+          const rows = matched ? queued.rows.filter(row => row !== matched) : queued.rows;
           if (matched && view.submission?.steerIndex === queued.sentFrom
             && source.userIndexSeq === queued.sentFrom + 1) view.submission.steerIndex = source.userIndexSeq;
-          view.queuedInput = texts.length ? { ...queued, texts, sentFrom: source.userIndexSeq } : null;
+          view.queuedInput = rows.length ? { ...queued, rows, sentFrom: source.userIndexSeq } : null;
         }
       }
       const delta = frame.event?.type === 'message_update' && frame.event.assistantMessageEvent;
@@ -1165,6 +1181,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
 
   const send = el('button', 'btn primary', '发送'); send.type = 'button';
   const enqueue = el('button', 'btn ghost rtc-enqueue');
+  const delivery = channel ? null : createDeliveryPicker();
   enqueue.type = 'button'; enqueue.hidden = true;
   const stop = el('button', 'btn ghost', '停止'); stop.type = 'button';
   send.classList.add('rtc-send'); send.setAttribute('aria-label', '发送消息'); send.title = '发送消息';
@@ -1492,7 +1509,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     window.addEventListener('pagehide', attachmentPageHide);
     window.addEventListener('pageshow', attachmentPageShow);
   }
-  if (!channel) composerActions.append(enqueue);
+  if (!channel) composerActions.append(delivery.button, enqueue);
   composerActions.append(stop, send); composerBar.append(modelRow, composerActions);
   /* P1 自动备用的按会话状态：与 Classic 的 fallbackStatus 同一个交互形状
    * （details/summary + 转移明细），但数据源是逐会话协调器的快照。 */
@@ -1542,6 +1559,16 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       request: (owner, cursor, signal) => runtimeSessionAction({ action: 'prompt-suggestion', owner, cursor }, { signal }),
     });
     input.after(promptSuggestion.button, promptSuggestion.announcement);
+    extensionUi = mountExtensionUi({ input, editRecord: () => store.get(id), scope: () => {
+      if (!presented() || !id) return null;
+      const record = store.get(id), view = current(), transport = getRuntimeTransport();
+      if (!record?.owner || !transport.online || transport.recovering || record.item.error) return null;
+      return { record, state: record.extensionUi, revision: record.draftRevision, text: record.draft,
+        attachments: view.attachments.length, busy: view.pending || view.pendingStop || runtimeSubmissionPending(id),
+        canSuggest: !!record.owner.sessionId && record.item.lifecycle === 'ready' && !navigationPending()
+          && !isBlockingHistory(view) && !view.pendingHistory && !record.needsNativeHistory,
+        editable: !composing && !view.pendingSteer && !record.item.draftUnavailable };
+    } });
   }
   let fallbackScope = null;
   function drawFallbackStatus() {
@@ -1665,6 +1692,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const clearedVisibleDraft = id === target && input.value === draft;
     if (clearedVisibleDraft) {
       input.value = '';
+      extensionUi?.clean(still);
       draftNotice.hidden = true;
     }
     const key = runtimeDraftKey(loc);
@@ -1841,7 +1869,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!turn || view.attachments.length || !text.trim() || inlineCommandMenu?.acceptSendCommand()) return;
     flushCurrentDraft(id);
     const key = textDraftKey(record);
-    if (text !== record.draft || !key || !queue.enqueue({ target: id, record, view, key, turn,
+    if (text !== record.draft || !key || !queue.enqueue({ target: id, record, view, key, turn, type: delivery.mode,
       owner: { ...record.owner }, transport: getRuntimeTransport().epoch, backend: store.backendEpoch(),
       compaction: record.compactionRevision, branch: record.branchEpoch }, text)) {
       view.notice = uiText('未能保存排队消息，草稿已保留。', 'Could not queue the message. Draft retained.');
@@ -1864,6 +1892,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     view.submission = lease;
     if (firstProjectSend) lease.firstRevision = revision;
     const steer = steeringInput(record, view);
+    const deliveryType = steer ? held?.type ?? delivery.mode : 'prompt';
     if (steer) lease.steerIndex = record.userIndexSeq;
     view.pendingSteer = Boolean(steer);
     lease.launchEpoch = steer ? null : transportAtStart.epoch;
@@ -2013,7 +2042,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         }
         if (!currentOwner() || !attached()) return;
       }
-      let command = { type: steer ? 'steer' : 'prompt', message: buildMessage(text, attachments, a => a.kind === 'image'),
+      let command = { type: deliveryType, message: buildMessage(text, attachments, a => a.kind === 'image'),
         ...(images.length ? { images } : {}) };
       /* P1 自动备用：发送前装配逐会话故障转移。装配内部会按会话守卫读项目
        * 配置，可能改变命令（绑上客户端生成的 requestId）；装配失败一律返回
@@ -2078,6 +2107,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (!ownsBackend() || !same(owner, latestOwner) || !same(latestOwner, owner)) return;
       // The HTTP reply can be lost after the tagged native receipt arrived.
       let disposition = result.ok && lease.receipt ? await lease.receipt.result : result.network ? lease.receipt?.status : null;
+      if (steer && result.ok) disposition = result.disposition === 'handled' || result.disposition === 'queued'
+        ? result.disposition : 'unknown';
       const admitted = result.ok || ['started', 'handled', 'queued'].includes(disposition);
       if (!ownsBackend()) return;
       if (armedId) {
@@ -2106,12 +2137,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (admitted) {
         accepted = true;
         const sentFrom = lease.steerIndex;
-        if (steer && !lease.settled && currentRecord.activeTurnInput === steer && currentRecord.userIndexSeq === sentFrom) {
+        if (steer && disposition === 'handled') view.notice = uiText('扩展已处理这条消息。', 'An extension handled this message.');
+        if (steer && disposition === 'queued' && !lease.settled && currentRecord.activeTurnInput === steer && currentRecord.userIndexSeq === sentFrom) {
           const previous = view.queuedInput;
-          const texts = previous?.input === steer && previous.sentFrom === sentFrom ? previous.texts : [];
-          view.queuedInput = { input: steer, sentFrom, texts: [...texts, draft || uiText('附件', 'Attachment')].slice(-12) };
+          const rows = previous?.input === steer && previous.sentFrom === sentFrom ? previous.rows : [];
+          const row = { type: deliveryType, message: command.message, text: draft || uiText('附件', 'Attachment') };
+          view.queuedInput = { input: steer, sentFrom, rows: [...rows, row].slice(-12) };
         }
-        const saveSteer = steer && !lease.settled && ['project', 'worktree'].includes(currentRecord.item.kind);
+        const saveSteer = steer && disposition === 'queued' && !lease.settled && ['project', 'worktree'].includes(currentRecord.item.kind);
         const saved = !saveSteer || markPendingRun(currentRecord, draft, lease.promptId, { steer: true });
         if (finishBackup?.(disposition) === false || !saved) {
           view.notice = uiText('已发送，原文未保存。', 'Sent. Original input not saved.');
@@ -3700,7 +3733,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (!history && row.block.kind === 'user' && store.followsManualCompaction(row.block)) {
         const marker = row.info.compaction ??= el('div', 'rtc-compaction-boundary');
         const text = uiText('上下文已压缩', 'Context compacted');
-        if (marker.textContent !== text) marker.textContent = text;
+        if (marker.firstChild?.textContent !== text) marker.textContent = text;
+        if (onCompactionSummaries && record.owner?.sessionId && !marker.querySelector('.compaction-open')) {
+          const scope = { kind: 'runtime', owner: { ...record.owner }, branchEpoch: record.branchEpoch };
+          const open = el('button', 'btn tiny ghost compaction-open', uiText('查看本分支摘要', 'View branch summaries'));
+          open.type = 'button';
+          open.addEventListener('click', () => onCompactionSummaries(scope));
+          marker.append(open);
+        }
         nodes.push(marker);
       }
       const restored = recovered?.byStart.get(row.block.id);
@@ -3777,7 +3817,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         const preferences = executionViewPreferences({ kind: 'runtime', sessionId: scope.owner.sessionId,
           workspaceId: scope.owner.workspaceId, conversationId: scope.owner.conversationId },
         executionLivePreferenceKey(scope, proof.sequence));
-        execution = createExecutionTurnView({ document, preferences });
+        execution = createExecutionTurnView({ document, preferences,
+          onCompactionSummaries: onCompactionSummaries ? () => onCompactionSummaries(scope) : null });
         timeline.execution.set(turn.id, execution);
       }
       const positions = new Map(members.map((member, part) => [member.info.node,
@@ -4215,7 +4256,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       announceWorking(r, view);
       const phase = currentPhase(r, view, transport);
       root.dataset.phase = phase.kind;
-      if (view.queuedInput && (r?.queueCount === 0 || view.queuedInput.input !== r?.activeTurnInput
+      if (view.queuedInput && (view.queuedInput.input !== r?.activeTurnInput
         || view.queuedInput.sentFrom !== r?.userIndexSeq)) view.queuedInput = null;
       const queued = (r?.queueCount > 0 || view.queuedInput) && ['running', 'waiting'].includes(phase.kind);
       let queueText = '';
@@ -4464,6 +4505,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         : !uploadScope(id) ? uiText('工作区尚未就绪，暂时无法添加附件', 'Workspace not ready. Files cannot be added yet.') : '';
       attach.disabled = Boolean(attachReason);
       enqueue.disabled = send.disabled;
+      delivery.refresh(steer, send.disabled);
       const recovered = queue.render(r, view, store.backendInstance(), languageRevision, !isBlockingHistory(view) && !missingFolder);
       renderRecoveryRecord(recovered);
       attach.title = attachReason || (blocked
@@ -4615,6 +4657,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
      * 非思考态恢复向下箭头。切会话后根据新会话状态决定展示内容。 */
     scrollButton.setRunning(thinkingNow, { restart: entered });
     scrollButton.update();
+    extensionUi?.refresh();
     promptSuggestion?.refresh();
   }
 
@@ -4627,6 +4670,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     show(next, { automaticHistory = true, autoResume = true } = {}) {
       if (next !== id) {
         resetReadingIntent();
+        extensionUi?.leave();
         promptSuggestion?.clear();
       }
       focusEpoch++;
@@ -4704,6 +4748,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     },
     /** 离开中央视图时记下滚动位置。 */
     leave() {
+      extensionUi?.leave();
+      delivery?.close();
       promptSuggestion?.clear();
       cancelPendingPaint();
       resetReadingIntent();
@@ -4752,6 +4798,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       for (const view of views.values()) {
         view.autoResumeController?.abort(); view.cancelReady?.(); view.submitController?.abort(); discardDraftAttachments(view); clearExecutionViews(view.timeline);
       }
+      extensionUi?.dispose();
+      delivery?.close();
       promptSuggestion?.dispose();
       offSubmission(); unsubscribe(); unsubscribeLanguage(); root.remove();
       document.removeEventListener('pi-gui:runtime-title', onTitleEvent);

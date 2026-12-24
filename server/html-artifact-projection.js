@@ -30,6 +30,18 @@ export function projectHtmlArtifacts(value, toolName = null) {
     if (--remaining < 0 || depth > 80) return null;
     if (Array.isArray(node)) return node.map(item => visit(item, depth + 1));
     if (!object(node)) return node;
+    // Classic get_tree/get_entries, entry_appended and get_messages may all
+    // contain a saved summary. Keep only structural fields in public history.
+    if (node.role === 'compactionSummary') return { role: node.role };
+    if (node.type === 'compaction') {
+      const out = { type: node.type };
+      for (const key of ['id', 'parentId', 'firstKeptEntryId']) {
+        if (typeof node[key] === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(node[key])) out[key] = node[key];
+      }
+      if (node.parentId === null) out.parentId = null;
+      if (Number.isSafeInteger(node.tokensBefore) && node.tokensBefore >= 0) out.tokensBefore = node.tokensBefore;
+      return out;
+    }
     if (isHtml(node) && node.type === 'toolCall') {
       return { type: 'toolCall', id: node.id, name: node.name, arguments: {} };
     }

@@ -43,6 +43,8 @@
  * （换会话等于换了一条时间线）。
  */
 
+import { randomUUID } from 'node:crypto';
+
 /** bridge 生命周期里「不可能还在生成」的状态集合。 */
 const TERMINAL_BRIDGE_STATES = Object.freeze([
   'starting', 'restarting', 'exited', 'error', 'no-project', 'maintenance',
@@ -52,19 +54,36 @@ const TERMINAL_BRIDGE_STATES = Object.freeze([
 const TURN_COMMANDS = Object.freeze(['prompt', 'follow_up', 'steer']);
 
 export function createPiActivity() {
-  let pendingPrompt = false; // 命令已被桥接受，但还不知道会不会有 run
+  const pending = new Map(); // 命令已被桥接受，但还不知道会不会有 run
   let runActive = false; // agent_start 已到，agent_settled 之前
+  let turnId = null;
+  let admitted = false; // 宿主已接受本轮 prompt/steer/follow_up，直到 settled
+  // Manual compact calls abort() before it emits compaction_start. Reserve
+  // the idle session from the accepted write, independently of agent_settled.
+  let manual = null;
 
   function clearAll() {
-    pendingPrompt = false;
+    pending.clear();
     runActive = false;
+    turnId = null;
+    manual = null;
+    admitted = false;
   }
 
   /** 命令**已被 bridge 接受**（send 没抛）之后调用。 */
   function noteCommandAccepted(cmd) {
     const type = cmd && cmd.type;
+    if (type === 'compact') {
+      manual = { id: cmd.id, started: false };
+      return;
+    }
     if (TURN_COMMANDS.includes(type)) {
-      pendingPrompt = true;
+      admitted = true;
+      // An active run owns these commands until its session-level settlement.
+      if (!runActive) {
+        if (!pending.has(type)) pending.set(type, new Set());
+        pending.get(type).add(cmd.id);
+      }
       return;
     }
     if (type === 'new_session' || type === 'switch_session') {
@@ -77,21 +96,30 @@ export function createPiActivity() {
   /** 观察 pi 流出来的每条消息（与 server.js 的 publish 同源）。 */
   function observe(event) {
     const type = event && event.type;
+    if (manual) {
+      if (type === 'compaction_start' && event.reason === 'manual') manual.started = true;
+      if (type === 'compaction_end' && event.reason === 'manual' && manual.started
+        || type === 'response' && event.command === 'compact' && event.id === manual.id) manual = null;
+    }
     if (type === 'agent_start') {
+      if (!runActive) turnId = randomUUID();
+      pending.clear();
       runActive = true;
       return;
     }
     if (type === 'agent_settled') {
       /* 唯一真正代表「这次会话级自动工作结束」的事件。 */
-      clearAll();
+      pending.clear();
+      runActive = false;
+      turnId = null;
+      admitted = false;
       return;
     }
-    if (type === 'response' && event.command === 'prompt' && event.success === true) {
-      const disposition = event.data && event.data.disposition;
-      /* `handled` = 这条 prompt 被就地处理掉，不会开 run（例如本地命令）。
-       * `started` / `queued` 都要继续等 agent_settled。 */
-      if (disposition === 'handled') pendingPrompt = false;
-      return;
+    if (type === 'response' && (event.success === false || event.success === true && event.data?.disposition === 'handled')) {
+      // A definite no-run reply retires only its own preflight reservation.
+      const ids = pending.get(event.command);
+      if (ids?.delete(event.id) && !ids.size) pending.delete(event.command);
+      if (!runActive && pending.size === 0) admitted = false;
     }
     if (type === 'bridge_status' && TERMINAL_BRIDGE_STATES.includes(event.state)) {
       clearAll();
@@ -105,15 +133,21 @@ export function createPiActivity() {
    * @returns {null|{code:string, error:string}} null = 空闲
    */
   function busy() {
+    if (manual) return { code: 'busy-turn', error: '正在压缩上下文，请稍候' };
     if (runActive) return { code: 'busy-turn', error: '当前回答仍在生成，请先停止' };
-    if (pendingPrompt) return { code: 'busy-turn', error: '刚发出的提问还没被 Pi 接手，等这一轮开始或结束再更新' };
+    if (pending.size) return { code: 'busy-turn', error: '刚发出的提问还没被 Pi 接手，等这一轮开始或结束再更新' };
     return null;
   }
 
   /** 给测试与诊断看的状态快照（不含任何用户内容）。 */
   function state() {
-    return { pendingPrompt, runActive, busy: Boolean(runActive || pendingPrompt) };
+    return { pendingPrompt: pending.size > 0, runActive, admitted, busy: Boolean(runActive || pending.size || manual) };
   }
 
-  return { noteCommandAccepted, observe, busy, state, reset: clearAll };
+  // Retries and follow-ups may produce new low-level starts within one turn.
+  function turnState() {
+    return { classicRunActive: runActive, classicTurnId: turnId };
+  }
+
+  return { noteCommandAccepted, observe, busy, state, turnState, compacting: () => Boolean(manual), reset: clearAll };
 }

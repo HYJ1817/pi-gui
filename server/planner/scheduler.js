@@ -61,6 +61,7 @@ import {
   TERMINAL_PLAN_STATUS,
   TERMINAL_TASK_STATUS,
   buildTaskPrompt,
+  computeReadyStates,
   isPlanSettled,
   isSafeSessionId,
   normalizeFilesChanged,
@@ -204,7 +205,7 @@ export function createScheduler({
    *   interrupted = 应用关了，不是你的错，重启后重试；
    *   cancelled   = 你按了停止。
    * 让退出中的收尾把状态改写成「用户主动取消」，是在给用户一个错误的结论。
-   * 所以退出之后 `finishTask` 只落盘、不再改状态。
+   * 所以退出之后 `finishTask` 不再改状态或落盘。
    */
   let shuttingDown = false;
 
@@ -327,19 +328,12 @@ export function createScheduler({
    * 而且只采纳**磁盘上 revision 更大**的值：方向永远是「不降级」，
    * 所以即使将来有别的写者，也不会被这份内存副本倒推回去。
    *
-   * 读失败（文件被删、JSON 坏了）一律**跳过合并照常写** ——
-   * 不能让「合并」这个附加动作挡住执行状态的持久化。
+   * 读失败时不能写整份旧副本。否则会覆盖刚保存的审阅，并用过时的判断放行下游。
    */
   function mergeExternalAttemptState(plan) {
-    if (!plan || typeof store.load !== 'function') return;
-    let latest = null;
-    try {
-      const r = store.load(plan.id);
-      latest = r ? r.plan : null;
-    } catch {
-      return;
-    }
-    if (!latest || !Array.isArray(latest.tasks)) return;
+    const latest = store.load(plan.id)?.plan;
+    if (!latest || latest.id !== plan.id || latest.projectRoot !== plan.projectRoot
+        || latest.createdAt !== plan.createdAt || !Array.isArray(latest.tasks)) return false;
     for (const t of plan.tasks) {
       const lt = latest.tasks.find((x) => x.id === t.id);
       if (!lt || !Array.isArray(lt.attempts)) continue;
@@ -357,17 +351,98 @@ export function createScheduler({
          * 紧接着 Scheduler 收尾整份写盘 → 刚拿到的验证证据被内存里那份 null
          * 冲掉，界面回到「尚未独立确认」。
          * （P8-A 的 review 踩过同一个坑，这是同一类修复。） */
-        if (la.verificationResult) a.verificationResult = la.verificationResult;
+        a.verificationResult = la.verificationResult;
       }
+    }
+    return true;
+  }
+
+  // 同步读、合并、计算、保存。change 返回 false 表示这次无需写入。
+  // 调用方拿到确认后才能发事件或派发任务。
+  function persist(plan, change) {
+    try {
+      if (!mergeExternalAttemptState(plan)) return false;
+      if (change?.() !== false) store.save(plan);
+      return true;
+    } catch {
+      return false; // 文件系统错误可含本机路径，不外发原文。
     }
   }
 
-  function persist(plan) {
-    try {
-      mergeExternalAttemptState(plan);
-      store.save(plan);
-    } catch (err) {
-      emit(plan.id, null, null, 'plan_error', { message: `状态保存失败：${err.message}` });
+  // 尚未执行的变动只改顶层字段。失败时就地恢复，不能替换别的并发任务持有的对象。
+  function saveChange(plan, tasks, change) {
+    const before = { ...plan };
+    const previous = tasks.map(t => ({ ...t }));
+    if (persist(plan, change)) return true;
+    Object.assign(plan, before);
+    tasks.forEach((task, i) => Object.assign(task, previous[i]));
+    return false;
+  }
+
+  const unconfirmed = new Map();
+  const savedNote = '本轮因保存失败停止调度，记录已补存。请核对任务结果后再继续。';
+  const saveCode = 'persistence-failed';
+
+  function persistenceIssue(plan) {
+    const local = unconfirmed.get(plan.id);
+    if (local && local.root === plan.projectRoot && local.createdAt === plan.createdAt) return local.issue;
+    // 启动恢复本身也可能写不进去。没有本进程的运行实例，磁盘 running 绝不能再次准入。
+    if (active?.planId !== plan.id && (plan.status === PLAN_STATUS.RUNNING || plan.tasks.some(t => t.status === TASK_STATUS.RUNNING))) {
+      return { code: saveCode, phase: 'recovery', pending: true, outcomes: [],
+        message: '上次执行记录尚未恢复，任务可能已执行。请检查存储并重启应用，核对结果后再重试。' };
+    }
+    if (plan.recoveryNotes?.includes(savedNote)) return { code: saveCode, pending: false, message: savedNote };
+    return null;
+  }
+
+  function writeBlocked(plan) {
+    const issue = persistenceIssue(plan);
+    return issue?.pending ? { ok: false, code: issue.code, error: issue.message } : null;
+  }
+
+  function rejectChange(plan, phase) {
+    const message = phase === 'start' ? '计划状态保存失败，未启动任务。请检查存储后再开始。' : '状态保存失败，本次更改未生效。请检查存储后再操作。';
+    if (active?.plan === plan) failSession(active, phase);
+    else emit(plan.id, null, null, 'plan_error', { code: saveCode, phase, message });
+    return { ok: false, code: saveCode, error: message };
+  }
+
+  // 故障只封锁这一轮的后续派发。保留已调用的 Agent 和停止能力，等同批任务全部收尾。
+  // 对外仅保留未写入的尝试号与结论，不缓存整份计划、结果文本或异常。
+  function failSession(session, phase, tasks = []) {
+    const { plan } = session;
+    session.failure ??= { code: saveCode, phase, pending: true, outcomes: [],
+      message: '执行记录保存失败，已停止派发新任务。请检查存储并重启应用，重试前核对工作区，避免重复执行。' };
+    for (const task of tasks) {
+      session.failure.outcomes.push({ taskId: task.id, attempt: task.attempt, outcomeStatus: task.status });
+    }
+    unconfirmed.set(plan.id, { root: plan.projectRoot, createdAt: plan.createdAt, issue: session.failure });
+    if (phase !== 'shutdown' && (session.controllers.size > 1 || phase === 'mutation')) {
+      emit(plan.id, null, null, 'plan_error', { ...session.failure, outcomes: [...session.failure.outcomes] });
+    }
+  }
+
+  // 最多补存一次，只写收尾结果。即使补存成功，本轮也不再派发任务。
+  function finishFailure(session) {
+    const { plan, failure } = session;
+    const notes = plan.recoveryNotes || [];
+    if (persist(plan, () => {
+      // 重新核对已有的就绪/阻塞判断，不把尚未推进的 pending 任务排入本轮。
+      const states = computeReadyStates(plan.tasks);
+      for (const task of plan.tasks) {
+        if (task.status === TASK_STATUS.READY || task.status === TASK_STATUS.BLOCKED) {
+          task.status = states.get(task.id) ?? task.status;
+        }
+      }
+      plan.status = !shuttingDown && isPlanSettled(plan) ? store.statusFromTasks(plan) : PLAN_STATUS.PAUSED;
+      plan.endedAt = TERMINAL_PLAN_STATUS.includes(plan.status) ? plan.endedAt || now() : null;
+      plan.recoveryNotes = [...new Set([...notes, savedNote])];
+    })) {
+      unconfirmed.delete(plan.id);
+      emit(plan.id, null, null, 'plan_error', { code: saveCode, phase: failure.phase, pending: false, message: savedNote });
+    } else {
+      plan.recoveryNotes = notes;
+      emit(plan.id, null, null, 'plan_error', failure);
     }
   }
 
@@ -379,12 +454,12 @@ export function createScheduler({
    * 就落定 —— 有任务在跑时一个字都不改（那是 pump 的正常中间态）。
    */
   function settlePlan(plan) {
+    refreshStatuses(plan);
     const w = planWorkflowState(plan);
     if (w.status !== PLAN_STATUS.RUNNING) {
       plan.status = w.status;
-      if (TERMINAL_PLAN_STATUS.includes(w.status)) plan.endedAt = plan.endedAt || now();
+      plan.endedAt = TERMINAL_PLAN_STATUS.includes(w.status) ? plan.endedAt || now() : null;
     }
-    persist(plan);
     return w;
   }
 
@@ -397,18 +472,39 @@ export function createScheduler({
 
   /* ---------- 跑一个 task ---------- */
 
-  async function runTask(plan, task, controller, session) {
+  // 读取最新审阅后选批次，所有 running 一次写入，确认后才允许派发。
+  function prepareBatch(session) {
+    const { plan } = session;
+    let batch = [], previous = [];
+    const saved = persist(plan, () => {
+      refreshStatuses(plan);
+      if (isPlanSettled(plan)) return false;
+      const limit = Math.min(Math.max(1, plan.concurrency || DEFAULT_CONCURRENCY), MAX_CONCURRENCY);
+      const running = plan.tasks.filter(t => t.status === TASK_STATUS.RUNNING).length;
+      if (running >= limit) return false;
+      // 本轮开始时的未过门控，即便后来通过也留给用户手动开始下一轮。
+      const deferred = deferredGateTasks(session, plan);
+      batch = plan.tasks.filter(t => t.status === TASK_STATUS.READY && !deferred.has(t.id)).slice(0, limit - running);
+      if (!batch.length) return false;
+      previous = batch.map(t => ({ ...t }));
+      for (const task of batch) {
+        task.attempt = (task.attempt || 0) + 1;
+        task.status = TASK_STATUS.RUNNING;
+        task.startedAt = now();
+        task.endedAt = null;
+        task.error = '';
+      }
+    });
+    if (!saved) batch.forEach((t, i) => Object.assign(t, previous[i]));
+    return { saved, batch, previous };
+  }
+
+  async function runTask(plan, task, controller, session, previous) {
     const agentId = agentFor(task);
     const adapter = agentId ? registry.get(agentId) : null;
     const info = adapter ? adapter.detect() : null;
 
-    task.attempt = (task.attempt || 0) + 1;
     const attemptNo = task.attempt;
-    task.status = TASK_STATUS.RUNNING;
-    task.startedAt = now();
-    task.endedAt = null;
-    task.error = '';
-    persist(plan);
 
     /* ---------- P7：这次尝试关联哪个会话 ----------
      *
@@ -434,13 +530,13 @@ export function createScheduler({
 
     if (!adapter) {
       const error = agentId ? `找不到 agent：${agentId}` : '本机没有可用的 Agent（pi / codex / claude / gemini 都没检测到）';
-      return finishTask(plan, task, { success: false, error, exitCode: null, summary: '', rawResult: null, toolCalls: 0 }, null, { sessionId: plannedSessionId });
+      return finishTask(session, task, { success: false, error, exitCode: null, summary: '', rawResult: null, toolCalls: 0 }, null, { sessionId: plannedSessionId });
     }
     if (!info.available) {
       // 规格 §34：运行前就该拦住。这里是最后一道，不启动到一半才报 command not found
       const error = `${info.name} 不可用：${info.detail || info.reason}`;
       emit(plan.id, task.id, agentId, 'agent_output', { text: error, level: 'error' });
-      return finishTask(plan, task, { success: false, error, exitCode: null, summary: '', rawResult: null, toolCalls: 0 }, null, { sessionId: plannedSessionId });
+      return finishTask(session, task, { success: false, error, exitCode: null, summary: '', rawResult: null, toolCalls: 0 }, null, { sessionId: plannedSessionId });
     }
 
     const projectRoot = plan.projectRoot || runtime.getCurrentCwd();
@@ -496,6 +592,17 @@ export function createScheduler({
 
     const before = await snapshot(projectRoot);
 
+    // 等待快照时可能已停止，或同批任务的结果写失败。最后一道检查紧贴外部调用。
+    if (shuttingDown) return task.status;
+    if (session.failure) {
+      Object.assign(task, previous);
+      return task.status;
+    }
+    if (controller.signal.aborted) {
+      return finishTask(session, task, { cancelled: true, success: false }, null,
+        { sessionId: plannedSessionId, changeCaptureIncomplete: true, verificationSnapshot, workingDirectorySnapshot: task.workingDirectory });
+    }
+
     let outcome;
     try {
       outcome = await adapter.start({
@@ -513,33 +620,44 @@ export function createScheduler({
       outcome = { success: false, error: `适配器抛错：${err.message}`, exitCode: null, summary: '', rawResult: null, toolCalls: 0 };
     }
 
+    if (shuttingDown) return task.status;
+    // 适配器已返回。先保存当前观察，退出时可以在没有工作区快照的情况下如实记账。
+    const relation = {
+      endedAt: now(),
+      sessionId: outcomeSessionId(outcome) || plannedSessionId || null,
+      verificationSnapshot,
+      workingDirectorySnapshot: session.workingDirs.get(task.id) || null,
+    };
+    session.observed.set(task.id, { outcome, relation });
     const after = await snapshot(projectRoot);
+    if (shuttingDown) return task.status;
     const changes = diffSnapshots(before, after);
     if (changes.available && changes.files.length) {
       emit(plan.id, task.id, agentId, 'task_change', { files: changes.files, note: changes.note });
     }
 
-    /* 关联会话取「适配器真的报回来的那个」优先 —— 我们拼的 id 是**期望值**，
-     * Agent 实际用的才是事实（例如 pi 没收到 --session-id 时会自己生成一个）。
-     * 两个都没有就如实记 null，不伪造（规格 §16 的 C 情形）。 */
-    const sessionId = outcomeSessionId(outcome) || plannedSessionId || null;
-
-    return finishTask(plan, task, outcome, changes, {
-      sessionId,
+    return finishTask(session, task, outcome, changes, {
+      ...relation,
       /* before 快照拿不到（不是 git 仓库 / git 不可用）时，after 的差异说明不了
        * 「执行期间变了什么」。这时候不许猜，只记「没采集全」（规格 §31）。 */
       changeCaptureIncomplete: !changes.available,
-      verificationSnapshot,
-      /* P9 收口：这条 attempt 开始时的工作目录（冻结值）。 */
-      workingDirectorySnapshot: session.workingDirs.get(task.id) || null,
       /* P10：执行前后工作区的**冻结内容证据**。 */
       changeEvidence: await captureEvidence(gitEvidence, projectRoot, { preTree, preReason }),
     });
   }
 
-  function finishTask(plan, task, outcome, changes = null, relation = {}) {
-    task.endedAt = now();
-    const agentId = agentFor(task);
+  function finishTask(session, task, outcome, changes = null, relation = {}) {
+    if (shuttingDown) return task.status;
+    const { plan } = session;
+    const { kind, data } = recordTaskResult(plan, task, outcome, changes, relation);
+    session.observed.delete(task.id);
+    if (session.failure || !persist(plan)) failSession(session, 'task-finish', [task]);
+    else emit(plan.id, task.id, agentFor(task), kind, data);
+    return task.status;
+  }
+
+  function recordTaskResult(plan, task, outcome, changes, relation) {
+    task.endedAt = relation.endedAt ?? now();
     const sessionId = isSafeSessionId(relation.sessionId) ? relation.sessionId : null;
     const filesChanged = changedPathsOf(changes);
     const changeCaptureIncomplete = Boolean(relation.changeCaptureIncomplete);
@@ -607,28 +725,25 @@ export function createScheduler({
       });
     }
 
-    /* 退出中：状态已经由 shutdown() 定成 interrupted，这里只落盘收尾。
-     * （见 shuttingDown 的说明 —— 否则会把 interrupted 翻成 cancelled。） */
-    if (shuttingDown) {
-      persist(plan);
-      return task.status;
-    }
-
+    const data = { attempt: task.attempt, sessionId, filesChanged };
+    let kind;
     if (outcome.cancelled) {
       task.status = TASK_STATUS.CANCELLED; // 用户取消 ≠ 失败
       task.error = '已取消';
-      emit(plan.id, task.id, agentId, 'task_cancelled', { attempt: task.attempt, sessionId, filesChanged });
+      kind = 'task_cancelled';
     } else if (outcome.success) {
       task.status = TASK_STATUS.SUCCESS;
       task.error = '';
-      emit(plan.id, task.id, agentId, 'task_success', { attempt: task.attempt, durationMs: task.result.durationMs, summary: task.result.summary, sessionId, filesChanged });
+      kind = 'task_success';
+      data.durationMs = task.result.durationMs;
+      data.summary = task.result.summary;
     } else {
       task.status = TASK_STATUS.FAILED;
       task.error = String(outcome.error || '执行失败').slice(0, 2000);
-      emit(plan.id, task.id, agentId, 'task_error', { attempt: task.attempt, error: task.error, sessionId, filesChanged });
+      kind = 'task_error';
+      data.error = task.error;
     }
-    persist(plan);
-    return task.status;
+    return { kind, data };
   }
 
   /* ---------- 主循环 ---------- */
@@ -638,37 +753,22 @@ export function createScheduler({
     session.pumpRunning = true;
     try {
       for (;;) {
-        if (session.stopping) break;
-        const plan = session.plan;
-        refreshStatuses(plan);
-
-        if (isPlanSettled(plan)) break;
-
-        const limit = Math.min(Math.max(1, plan.concurrency || DEFAULT_CONCURRENCY), MAX_CONCURRENCY);
-        const running = plan.tasks.filter((t) => t.status === TASK_STATUS.RUNNING);
-        /* P12：本轮的 checkpoint 把「因这一轮验收才变 ready」的任务按住不启动。
-         * 它们仍留在原状态（ready），只是**这一轮**不消费 —— 所以计划落成 `ready`
-         * 等用户自己点开始，而不是被判成 completed / paused。 */
-        const deferred = deferredGateTasks(session, plan);
-        const ready = plan.tasks.filter((t) => t.status === TASK_STATUS.READY && !deferred.has(t.id));
-
-        if (running.length === 0 && ready.length === 0) {
-          /* 还有任务不是终态，但既没有 running 也没有 ready —— 说明全被 blocked 了。
-           * 这是「依赖失败」或「依赖被跳过」的正常结果，不该继续转圈。 */
+        if (session.stopping || session.failure) break;
+        const { plan } = session;
+        const { saved, batch, previous } = prepareBatch(session);
+        if (!saved) {
+          failSession(session, 'task-start');
           break;
         }
-        if (running.length >= limit) {
-          // 已经跑满并发，等其中一个结束（由 batch 的 await 驱动，这里不轮询）
-          break;
-        }
-
-        const batch = ready.slice(0, limit - running.length);
-        if (batch.length === 0) break;
-
+        if (!batch.length) break;
         const controllers = batch.map(() => new AbortController());
         batch.forEach((t, i) => session.controllers.set(t.id, controllers[i]));
+        if (!session.started) {
+          session.started = true;
+          emit(plan.id, null, null, 'plan_start', { runId: session.runId, title: plan.title, tasks: plan.tasks.length });
+        }
 
-        const results = await Promise.all(batch.map((t, i) => runTask(plan, t, controllers[i], session)));
+        const results = await Promise.allSettled(batch.map((t, i) => runTask(plan, t, controllers[i], session, previous[i])));
         batch.forEach((t) => session.controllers.delete(t.id));
         /* 关系映射也要跟着收掉 —— 留着会让 shutdown 把上一次尝试的会话 id
          * 或验证快照记到下一次尝试上（并行时尤其明显，规格 §13）。 */
@@ -678,47 +778,34 @@ export function createScheduler({
          * 记到下一次尝试上（并行时尤其明显）。 */
         batch.forEach((t) => session.workingDirs.delete(t.id));
 
-        if (session.stopping) break;
+        if (session.stopping || session.failure) break;
+        if (results.some(r => r.status === 'rejected')) throw new Error('任务调度异常');
 
-        /* 失败即暂停（规格 §26）。不自动跳过、不自动重试 —— 由用户决定。
-         * 注意这里只看「失败」，取消不走这条路（取消时 stopping 已经为真）。
-         *
-         * 暂停前必须再 refresh 一次：刚失败的那个任务会把它的下游从
-         * pending 变成 blocked，而 UI 上「等待」和「被阻塞」是两件不同的事 ——
-         * 前者会让人觉得再等一会儿就会跑，后者才说明「得先处理失败的那个」。 */
-        if (results.some((s) => s === TASK_STATUS.FAILED)) {
-          refreshStatuses(plan);
-          plan.status = PLAN_STATUS.PAUSED;
-          persist(plan);
-          emit(plan.id, null, null, 'plan_paused', { reason: '有任务失败，已暂停等待处理' });
-          break;
-        }
+        if (results.some(r => r.value === TASK_STATUS.FAILED)) break;
       }
-    } finally {
-      session.pumpRunning = false;
+      if (shuttingDown) return; // shutdown 已同步完成唯一一次收尾
+      const { plan } = session;
       if (session.stopping) {
-        for (const t of session.plan.tasks) {
+        for (const t of plan.tasks) {
           if (!TERMINAL_TASK_STATUS.includes(t.status) && t.status !== TASK_STATUS.RUNNING) {
             t.status = TASK_STATUS.CANCELLED;
             t.error = '计划已停止';
           }
         }
-        /* ⚠️ **退出中不要重算 plan 状态。**
-         * `statusFromTasks` 把 interrupted 算进 failed，于是「应用被关掉」
-         * 会被写成「计划失败」。而 shutdown() 已经把它定成 paused（那才是对的：
-         * 还没跑完、可以重试）。这里保留 shutdown 的判断，不覆盖。 */
-        if (!shuttingDown) session.plan.status = store.statusFromTasks(session.plan);
-        session.plan.endedAt = session.plan.endedAt || now();
-        persist(session.plan);
-        emit(session.plan.id, null, null, 'plan_cancelled', {});
-      } else {
-        const w = settlePlan(session.plan);
-        emit(session.plan.id, null, null, w.status === PLAN_STATUS.COMPLETED ? 'plan_success' : w.status === PLAN_STATUS.FAILED ? 'plan_failed' : 'plan_paused', {
-          counts: summarizePlan(session.plan),
-          /* P11：暂停要**带原因** —— 界面据此区分「等待人工验收」与「有任务失败」。 */
-          reason: w.reason,
-        });
       }
+      if (!session.failure) {
+        let w;
+        if (!persist(plan, () => { w = settlePlan(plan); })) failSession(session, session.stopping ? 'stop' : 'plan-finish');
+        else {
+          const kind = session.stopping && w.status !== PLAN_STATUS.PAUSED ? 'plan_cancelled'
+            : w.status === PLAN_STATUS.COMPLETED ? 'plan_success'
+            : w.status === PLAN_STATUS.FAILED ? 'plan_failed' : 'plan_paused';
+          emit(plan.id, null, null, kind, { counts: summarizePlan(plan), reason: w.reason });
+        }
+      }
+      if (session.failure) finishFailure(session);
+    } finally {
+      session.pumpRunning = false;
       if (active === session) active = null;
     }
   }
@@ -740,6 +827,8 @@ export function createScheduler({
     if (active) {
       return { ok: false, code: 'busy', error: `已经有一个计划正在执行（${active.planId}），请先停止它` };
     }
+    const blocked = writeBlocked(plan);
+    if (blocked) return blocked;
     /* P9 收口：独立验证在跑时不许启动计划 —— 那一头（`verifier.start`）已经会拒绝
      * 「计划在跑时开验证」，这是对称的另一半。两个主体同时在同一个工作区里跑命令
      *（验证在跑测试、agent 在改文件）是这一轮要彻底关掉的情况。
@@ -747,18 +836,26 @@ export function createScheduler({
     if (hasActiveVerification()) {
       return { ok: false, code: 'verification-active', error: '当前有独立验证正在运行，请先停止验证再开始执行计划' };
     }
-    if (isPlanSettled(plan) && plan.status === PLAN_STATUS.COMPLETED) {
-      return { ok: false, code: 'settled', error: '这个计划已经全部完成了' };
-    }
-    // 有依赖失败/被跳过的任务时，那些依赖者会永远 blocked —— 先提醒，但不阻止
-    refreshStatuses(plan);
-    if (!plan.tasks.some((t) => t.status === TASK_STATUS.READY || t.status === TASK_STATUS.RUNNING)) {
-      return { ok: false, code: 'nothing-ready', error: '没有可以开始的任务（依赖不满足，或全部已结束）' };
-    }
-
-    plan.status = PLAN_STATUS.RUNNING;
-    plan.startedAt = plan.startedAt || now();
-    plan.endedAt = null;
+    const draft = { ...plan, tasks: plan.tasks.map(t => ({ ...t })) };
+    let denied;
+    if (!persist(draft, () => {
+      if (isPlanSettled(draft) && draft.status === PLAN_STATUS.COMPLETED) {
+        denied = { ok: false, code: 'settled', error: '这个计划已经全部完成了' };
+        return false;
+      }
+      refreshStatuses(draft);
+      if (!draft.tasks.some(t => t.status === TASK_STATUS.READY)) {
+        denied = { ok: false, code: 'nothing-ready', error: '没有可以开始的任务（依赖不满足，或全部已结束）' };
+        return false;
+      }
+      draft.status = PLAN_STATUS.RUNNING;
+      draft.startedAt = plan.startedAt || now();
+      draft.endedAt = null;
+      if (draft.recoveryNotes) draft.recoveryNotes = draft.recoveryNotes.filter(n => n !== savedNote);
+    })) return rejectChange(plan, 'start');
+    if (denied) return denied;
+    draft.tasks.forEach((task, i) => Object.assign(plan.tasks[i], task));
+    Object.assign(plan, { ...draft, tasks: plan.tasks });
     /* 新的一轮执行 → 上一轮的 attempt 记账可以丢了（键里带 planId，
      * 清空只影响当前 plan，不会让别的 plan 重复记账）。
      * 同时清掉「正在退出」：能走到 start() 就说明进程还在正常服务，
@@ -766,21 +863,18 @@ export function createScheduler({
      * 这里清掉是为了让调度器不会因为一次退出而永久失效）。 */
     recordedAttempts.clear();
     shuttingDown = false;
-    persist(plan);
 
     /* `gateCheckpoints` 是 P12 的 Active Session Barrier：**此刻**还没通过的门
      * 记在 session 上（见文件头那段说明），本轮就一直当它没通过。 */
-    const session = { planId: plan.id, runId: randomUUID(), plan, controllers: new Map(), sessionIds: new Map(), verifications: new Map(), workingDirs: new Map(), gateCheckpoints: gateCheckpointsFor(plan), stopping: false, pumpRunning: false };
+    const session = { planId: plan.id, runId: randomUUID(), plan, controllers: new Map(), sessionIds: new Map(), verifications: new Map(), workingDirs: new Map(), observed: new Map(), gateCheckpoints: gateCheckpointsFor(plan), stopping: false, pumpRunning: false };
     active = session;
-    emit(plan.id, null, null, 'plan_start', { runId: session.runId, title: plan.title, tasks: plan.tasks.length });
     // 主循环不 await（HTTP 请求要立刻返回）；但必须接住异常，否则会变成
     // unhandledRejection 把整个后端带下去
-    pump(session).catch((err) => {
-      emit(plan.id, null, null, 'plan_error', { message: `调度器异常：${err.message}` });
-      session.plan.status = PLAN_STATUS.PAUSED;
-      persist(session.plan);
-      if (active === session) active = null;
+    pump(session).catch(() => {
+      emit(plan.id, null, null, 'plan_error', { message: '调度器异常，已停止调度。请核对任务结果。' });
     });
+    // 首批的准入和写盘均在 pump 首个 await 之前完成。
+    if (!session.started && session.failure) return { ok: false, code: saveCode, error: '无法保存任务启动记录，本轮未启动任务。请检查存储后再开始。' };
     return { ok: true, planId: plan.id };
   }
 
@@ -836,11 +930,16 @@ export function createScheduler({
       } catch {
         /* noop */
       }
+      // 同批已有未保存的结论时，不能把 active.plan 当作已确认的计划回给客户端。
+      if (active.failure) return { ok: true, taskId, cancelledRunning: true, persistenceIssue: active.failure };
       return { ok: true, taskId, cancelledRunning: true, plan: target };
     }
-    task.status = TASK_STATUS.CANCELLED;
-    task.error = '已取消';
-    persist(target);
+    const blocked = writeBlocked(target);
+    if (blocked) return blocked;
+    if (!saveChange(target, [task], () => {
+      task.status = TASK_STATUS.CANCELLED;
+      task.error = '已取消';
+    })) return rejectChange(target, 'mutation');
     emit(target.id, taskId, null, 'task_cancelled', { attempt: task.attempt });
     return { ok: true, taskId, cancelledRunning: false, plan: target };
   }
@@ -918,6 +1017,8 @@ export function createScheduler({
    * 3. **下游正在跑就不能重试上游** —— 那等于在飞行中把它的输入抽掉。
    */
   function retryTask(plan, taskId) {
+    const blocked = writeBlocked(plan);
+    if (blocked) return blocked;
     const task = plan.tasks.find((t) => t.id === taskId);
     if (!task) return { ok: false, code: 'not-found', error: '找不到这个任务' };
     if (task.status === TASK_STATUS.RUNNING) return { ok: false, code: 'running', error: '任务正在执行，先停止它' };
@@ -965,32 +1066,24 @@ export function createScheduler({
     }
 
     /* 只重置**当前态**。`attempts` 不动 —— 这就是「不重写历史」。 */
-    task.status = TASK_STATUS.PENDING;
-    task.error = '';
-    task.result = null;
-    task.startedAt = null;
-    task.endedAt = null;
-
-    const invalidated = [];
-    for (const d of downs) {
-      if (!TERMINAL_TASK_STATUS.includes(d.status)) continue; // blocked / pending 的本来就会重算
-      d.status = TASK_STATUS.PENDING;
-      d.error = '';
-      d.result = null;
-      d.startedAt = null;
-      d.endedAt = null;
-      invalidated.push(d.id);
-    }
-
-    /* 终态的计划回到「可再次执行」。**不自动跑** —— 用户还要自己点开始。 */
-    if (TERMINAL_PLAN_STATUS.includes(plan.status)) {
-      plan.status = PLAN_STATUS.READY;
-      plan.endedAt = null;
-    }
+    const resets = [task, ...downs.filter(d => TERMINAL_TASK_STATUS.includes(d.status))];
+    const invalidated = resets.slice(1).map(d => d.id);
+    if (!saveChange(plan, resets, () => {
+      for (const t of resets) {
+        t.status = TASK_STATUS.PENDING;
+        t.error = '';
+        t.result = null;
+        t.startedAt = null;
+        t.endedAt = null;
+      }
+      if (TERMINAL_PLAN_STATUS.includes(plan.status)) {
+        plan.status = PLAN_STATUS.READY;
+        plan.endedAt = null;
+      }
+    })) return rejectChange(plan, 'mutation');
     /* ⚠️ 这里**刻意不** refreshStatuses：重试只是「排队」，任务要保持 pending
      * 等用户点开始（P8-B 的语义）。下一轮 pump / 用户点 start 时自然会重算 ——
      * 顺手刷新会把它变成 ready，那是把「排队」偷偷改成「待跑」。 */
-    persist(plan);
     emit(plan.id, taskId, null, 'task_retry_queued', {
       nextAttempt: (task.attempt || 0) + 1,
       invalidated,
@@ -1003,12 +1096,15 @@ export function createScheduler({
     /* 与 cancelTask 同理：运行期必须改 active.plan，否则这次跳过会被 Scheduler
      * 收尾的整份写盘冲回 pending（见 planForMutation / 文件头第 6 条）。 */
     const target = planForMutation(plan);
+    const blocked = writeBlocked(target);
+    if (blocked) return blocked;
     const task = target.tasks.find((t) => t.id === taskId);
     if (!task) return { ok: false, code: 'not-found', error: '找不到这个任务' };
     if (task.status === TASK_STATUS.RUNNING) return { ok: false, code: 'running', error: '任务正在执行，先停止它' };
-    task.status = TASK_STATUS.SKIPPED;
-    task.error = task.error || '已跳过';
-    persist(target);
+    if (!saveChange(target, [task], () => {
+      task.status = TASK_STATUS.SKIPPED;
+      task.error = task.error || '已跳过';
+    })) return rejectChange(target, 'mutation');
     emit(target.id, taskId, null, 'task_skipped', {});
     const dependents = target.tasks.filter((t) => t.dependsOn.includes(taskId) && !TERMINAL_TASK_STATUS.includes(t.status));
     return { ok: true, taskId, blockedDependents: dependents.map((t) => t.id), plan: target };
@@ -1016,7 +1112,7 @@ export function createScheduler({
 
   /** 应用退出时收尾：把在跑的标成 interrupted（规格 §31）。 */
   function shutdown() {
-    if (!active) return;
+    if (!active || shuttingDown) return;
     const session = active;
     shuttingDown = true;
     session.stopping = true;
@@ -1027,8 +1123,18 @@ export function createScheduler({
         /* noop */
       }
     }
+    const observed = [];
     for (const t of session.plan.tasks) {
       if (t.status === TASK_STATUS.RUNNING) {
+        const returned = session.observed.get(t.id);
+        if (returned) {
+          recordTaskResult(session.plan, t, returned.outcome, null, {
+            ...returned.relation, changeCaptureIncomplete: true,
+            changeEvidence: { status: 'unavailable', note: '执行已返回，应用关闭时未完成变更采集' },
+          });
+          observed.push(t);
+          continue;
+        }
         t.status = TASK_STATUS.INTERRUPTED;
         t.error = '应用关闭时被中断';
         t.endedAt = t.endedAt || now();
@@ -1065,8 +1171,15 @@ export function createScheduler({
         }
       }
     }
+    session.observed.clear();
     session.plan.status = PLAN_STATUS.PAUSED;
-    persist(session.plan);
+    if (session.failure) {
+      failSession(session, 'shutdown', observed);
+      finishFailure(session);
+    } else if (!persist(session.plan)) {
+      failSession(session, 'shutdown', observed);
+      emit(session.planId, null, null, 'plan_error', session.failure);
+    }
   }
 
   /** 供测试等待当前 plan 跑完。 */
@@ -1086,5 +1199,5 @@ export function createScheduler({
     });
   }
 
-  return { start, stop, cancelTask, retryTask, skipTask, shutdown, activePlanId, activeRunId, waitIdle, on: (ev, fn) => emitter.on(ev, fn), _diffSnapshots: diffSnapshots };
+  return { start, stop, cancelTask, retryTask, skipTask, shutdown, activePlanId, activeRunId, waitIdle, persistenceIssue, writeBlocked, on: (ev, fn) => emitter.on(ev, fn), _diffSnapshots: diffSnapshots };
 }

@@ -12,6 +12,7 @@
  */
 import path from 'node:path';
 import { readPublic } from '../lib/assets.js';
+import { compactCommand } from '../lib/compaction-command.js';
 import { json, readRawBody, parseJsonObject, requestUrl, sendRequestError } from './http-utils.js';
 
 const MIME = {
@@ -136,6 +137,7 @@ export function createRouter({
   runtimeSessions = null,
   subagents = null,
   classicExecutionHistory = null,
+  compactionSummary = null,
   htmlArtifacts = null,
   htmlWidgets = null,
   messageEdit = null,
@@ -145,6 +147,7 @@ export function createRouter({
   sessionChanges = null,
   sessionRevert = null,
   legacyScope = null,
+  classicEpoch = () => null,
   requireLegacyScope = () => false,
   commandAdmission = async () => false,
   restartGuard = async () => {},
@@ -185,6 +188,11 @@ export function createRouter({
         } catch {
           return json(res, 400, { ok: false, error: '命令不是合法 JSON' });
         }
+        const compactEpoch = cmd.branchEpoch;
+        if (cmd.type === 'compact') {
+          cmd = compactCommand(cmd, { classic: true });
+          if (!cmd) return json(res, 400, { ok: false, code: 'invalid_command', error: '请检查压缩说明的格式和长度。' });
+        }
         if (rpc.getState?.().hasProject === false) return json(res, 503, {
           ok: false, code: 'no_project', error: '还没有选择项目，请先在左侧添加文件夹。',
         });
@@ -206,6 +214,19 @@ export function createRouter({
           }
           if (await commandAdmission(cmd)) return json(res, 200, { ok: true });
           admissionGuard?.();
+          if (Object.hasOwn(cmd, '__classicTurn')) {
+            const turn = cmd.__classicTurn;
+            if (!['steer', 'follow_up'].includes(cmd.type) || !matchesLegacyOwner(req)
+                || typeof turn !== 'string' || !turn || turn !== rpc.getState().classicTurnId) {
+              return json(res, 409, { ok: false, code: 'stale_runtime', error: '本轮已结束或会话已变化，请核对后再发送。' });
+            }
+            delete cmd.__classicTurn;
+          }
+          if (cmd.type === 'compact') {
+            if (!matchesLegacyOwner(req)) return json(res, 409, { ok: false, code: 'stale_runtime', error: '会话已变化，请重新确认压缩。' });
+            if (compactEpoch !== classicEpoch()) return json(res, 409, { ok: false, code: 'stale_history', error: '会话分支已变化，请重新确认压缩。' });
+            if (rpc.getState?.().classicRunActive) return json(res, 409, { ok: false, code: 'runtime_busy', error: '请等当前任务结束后再压缩上下文。' });
+          }
           // Clone always targets one native source, even without parallel
           // runtimes. Recheck after body/admission awaits, just before write.
           if (cmd.type === 'clone' && !matchesLegacyOwner(req)) {
@@ -295,6 +316,9 @@ export function createRouter({
       ? htmlWidgets.handle(req, res) : json(res, 409, { ok: false, code: 'reference_pending' });
     if (url.pathname === '/api/execution-history') {
       return classicExecutionHistory ? classicExecutionHistory(req, res) : json(res, 409, { ok: false, code: 'history_unavailable' });
+    }
+    if (url.pathname === '/api/compaction-summary') {
+      return compactionSummary ? compactionSummary(req, res) : json(res, 409, { ok: false, code: 'summary_unavailable' });
     }
     /* 历史消息编辑必须绑定当前 Classic owner；路由自身逐字段核对 owner，
      * 所以放在应用级接口之后、legacy owner 通用检查之前，GET status 也能用。 */

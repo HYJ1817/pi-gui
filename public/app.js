@@ -26,12 +26,14 @@ import { renderModelPicker, rememberRecentModel } from './ui3-model-picker.js';
 import { createInlineCommandMenu } from './ui/inline-command-menu.js';
 import { observeFallbackEvent, cancelFallback } from './fallback.js';
 import { recoveryForFailure } from './error-recovery.js';
-import { sendCommand, runtimeSessionAction, setRuntimeOperationObserver, setRequestFailureReporter, fetchSessions, fetchRuntimeSessions, messageEditStatus, messageEditRecover, fetchProjectConfig } from './api.js';
+import { sendCommand, runtimeSessionAction, setRuntimeOperationObserver, setRequestFailureReporter, fetchSessions, fetchRuntimeSessions, messageEditStatus, messageEditRecover, fetchProjectConfig, readCompactionSummary } from './api.js';
+import { createCompactionDialogs } from './compaction.js';
 import { installRendererLogging, logRendererEvent } from './log-client.js';
 import { configureRuntimeSessions } from './runtime-sessions.js';
-import { acknowledgeRuntimeExecutionReplay, markClassicExecutionDisconnected, observeClassicExecution,
+import { acknowledgeRuntimeExecutionReplay, classicExecutionBranchEpoch, getClassicExecutionTimeline, markClassicExecutionDisconnected, observeClassicExecution,
   retireClassicExecution, runtimeExecutionCursor } from './execution-timeline-state.js';
-import { resetClassicExecutionView, scheduleClassicExecutionView } from './classic-execution-view.js';
+import { sameExecutionScope } from './execution-timeline-adapter.js';
+import { resetClassicExecutionView, scheduleClassicExecutionView, setClassicCompactionReader } from './classic-execution-view.js';
 import { observeWebEvent } from './web-access.js';
 import { observeSubagentEvent } from './subagents.js';
 import { observeMemoryEvent } from './memory.js';
@@ -44,10 +46,12 @@ import { cancelPendingApprovals, expireAll, observeApprovalEvent, approvalSnapsh
 import { acceptSubagentEvent } from './subagent-capabilities.js';
 import { configureFeedbackContext, configureNotificationLogging, refreshFeedbackContext, toast, withdrawToast, withNotificationSource } from './ui/toast.js';
 import { resumePendingMessageEdit, clearPendingMessageEdit, messageEditErrorText } from './ui/message-edit.js';
-import { handleExtensionNotification, syncExtensionNoticeRun } from './extension-notices.js';
+import { syncExtensionNoticeRun } from './extension-notices.js';
+import { mountClassicExtensionUi } from './extension-ui-classic.js';
+import { isDialogRequest } from './approval-model.js';
 import { closePop, currentAnchor, openPop, pop, popItem, popTitle, popVisible } from './ui/popover.js';
 import { closeModal, openModal } from './ui/modal.js';
-import { applyProjectState, loadStatus, setBridgeState, setBridgeReconciler, setTransportOnline, setStatus, setTitleText, setRuntimeTitle } from './shell.js';
+import { applyProjectState, loadStatus, setBridgeState, setBridgeReconciler, setTransportOnline, setStatus, setRuntimeTitle } from './shell.js';
 import { createBridgeRecovery } from './bridge-recovery.js';
 import { samePath, sameProjectPath } from './util.js';
 import { autoGrow, initComposerLayout, setModelControlsHook, updateSendState } from './composer.js';
@@ -55,6 +59,9 @@ import {
   boot,
   captureClassicBootReplay,
   compactNow,
+  observeClassicCompaction,
+  resetClassicCompaction,
+  syncClassicCompaction,
   exportHtml,
   forkFrom, cloneCurrentBranch,
   newSession,
@@ -137,7 +144,7 @@ import { createRuntimeModels } from './runtime-models.js';
 import { createRuntimeFallback } from './runtime-fallback.js';
 import { createRuntimeRecovery } from './runtime-recovery.js';
 import { extractStableLocator, syncApprovalNotice } from './runtime-draft.js';
-import { projectDraftSubmission, runtimeSubmissionBlocksLifecycle, onRuntimeChange, runtimeStore, setRuntimeApprovalObserver, setRuntimeStoreRejectObserver, seedRuntimeSnapshot, observeRuntimeFrame, refreshRuntimeViews, setRuntimeTransport } from './runtime-state.js';
+import { projectDraftSubmission, runtimeSubmissionBlocksLifecycle, onRuntimeChange, runtimeStore, setRuntimeApprovalObserver, setRuntimeStoreRejectObserver, seedRuntimeSnapshot, observeRuntimeFrame, refreshRuntimeViews, getRuntimeTransport, setRuntimeTransport } from './runtime-state.js';
 /* P24：日常使用面 —— 命令注册表、快捷键、草稿恢复、状态条。
  * 全部由这一层装配：它们要调的动作都在别的模块里，装配层是唯一同时认识
  * 「谁提供动作」与「谁需要动作」的地方。 */
@@ -220,7 +227,10 @@ const runtimeFallback = createRuntimeFallback({
   },
 });
 setRuntimeOperationObserver(runtimeFallback.observeOperation);
+const compactionDialogs = createCompactionDialogs({ openModal, read: readCompactionSummary, subscribe: onRuntimeChange });
+setClassicCompactionReader(openBranchSummaries);
 const runtimeConversation = createRuntimeConversation({ host: runtimeViewElement(), models: runtimeModels, onTitle: setRuntimeTitle,
+  onCompactionSummaries: openBranchSummaries,
   batchToolUpdates: true,
   navigationPending: () => S.openingRuntimeChat,
   onChooseProject: chooseChatProject,
@@ -330,6 +340,7 @@ const sessionSelection = createSessionSelection({
     toast(notice || result?.error || '会话未能打开，请重试。', 'warn');
   },
   present(target) {
+    compactionDialogs.reconcile();
     if (!target) {
       setSelectedSession(null);
       showChat({ focusComposer: true });
@@ -843,6 +854,21 @@ function handleEvent(evt, frameLength) {
   if (evt._replay && evt.legacyOwner && (evt.legacyOwner.runtimeId !== S.bridgeInstance
       || Number(evt.legacyOwner.runtimeGeneration) !== S.bridgeRun)) return;
   if (evt._replay && evt.type === 'response' && evt.command === 'clone') return;
+  // A late compact reply or lifecycle event cannot establish a new owner.
+  if (evt.type === 'compaction_start' || evt.type === 'compaction_end' || evt.type === 'response' && evt.command === 'compact') {
+    if (evt._replay || S.switching || !S.legacyOwner || !evt.legacyOwner ||
+      !secondaryOwnerFields.every(key => evt.legacyOwner[key] === S.legacyOwner[key])) return;
+    const epoch = classicExecutionBranchEpoch(S.legacyOwner);
+    if (evt.executionClassic && (evt.executionClassic.sessionId !== S.legacyOwner.sessionId
+      || Number.isSafeInteger(epoch) && evt.executionClassic.branchEpoch < epoch)) return;
+  }
+  // A passive extension event must not adopt its own claimed session or
+  // interrupt thinking. Dialogs continue through the existing approval path.
+  if (evt.type === 'extension_ui_request' && !isDialogRequest(evt)) {
+    if (evt._replay) return;
+    observeCapabilities(evt);
+    return classicExtensionUi.receive(evt);
+  }
   if (evt._replay && captureClassicBootReplay(evt, frameLength, clearClassicTransportUncertainty)) return;
   if (evt.legacyOwner && evt.bridgeRun === S.bridgeRun) {
     const previousSession = S.legacyOwner?.sessionId;
@@ -856,8 +882,10 @@ function handleEvent(evt, frameLength) {
     }
   }
   if (!S.switching && evt.legacyOwner?.runtimeId === S.bridgeInstance) {
+    classicExtensionUi.observeBranch(evt);
     try {
       observeClassicExecution(evt);
+      compactionDialogs.reconcile();
       scheduleClassicExecutionView(evt);
     } catch { /* optional projection; native rendering stays available */ }
   }
@@ -890,6 +918,7 @@ function handleEvent(evt, frameLength) {
       }
       return;
     case 'agent_start':
+      if (!evt._replay) S.classicTurnId = evt.classicTurnId ?? null;
       /* 与 Runtime store 同一条协议判据（见 pi agent-session.js）：
        * 上一轮已收尾（S.streaming=false）时到来的 agent_start 是新 session 级
        * run = 真正的新任务；运行中重试/压缩也会重发 agent_start，但此时
@@ -905,6 +934,7 @@ function handleEvent(evt, frameLength) {
     case 'agent_end':
       return;
     case 'agent_settled':
+      if (!evt._replay) S.classicTurnId = null;
       clearClassicTransportUncertainty();
       /* Pi 已经收尾：还挂在 pending 的 approval 对话框不可能再被应答（Pi 侧
        * 在 abort/timeout 时已自行 resolve），本地作废，别留一张永远等的卡。 */
@@ -950,12 +980,16 @@ function handleEvent(evt, frameLength) {
       return onToolEnd(evt);
     case 'extension_ui_request':
       setClassicThinking(false);
-      return onUiRequest(evt);
+      return;
     case 'compaction_start':
+      observeClassicCompaction(evt);
+      if (evt.reason === 'manual' && !S.manualCompaction) return;
       setClassicThinking(false);
       return setStatus('正在压缩上下文…');
     case 'compaction_end':
-      return setStatus('');
+      observeClassicCompaction(evt);
+      if (el.statusText.textContent === '正在压缩上下文…') setStatus('');
+      return;
     case 'auto_retry_start': {
       setClassicThinking(false);
       if (evt._replay) return;
@@ -1125,10 +1159,14 @@ export function reconcileBridgeSnapshot(snapshot) {
   if (!S.hasProject && S.desiredCwd === null && evt.cwd) return;
   if (S.switching && evt.cwd && !samePath(evt.cwd, S.desiredCwd)) return;
   if (evt.state !== 'ready' || evt.bridgeInstance && evt.bridgeInstance !== S.bridgeInstance || evt.bridgeRun !== S.bridgeRun) {
+    classicExtensionUi.reset();
+    resetClassicCompaction();
+    compactionDialogs.retireClassic();
     try { retireClassicExecution(); } catch { /* observation only */ }
     resetClassicExecutionView({ restore: true });
   }
   if (Number.isInteger(evt.bridgeRun)) S.bridgeRun = evt.bridgeRun;
+  if (snapshot.classicRunActive !== undefined) S.classicTurnId = snapshot.classicTurnId ?? null;
   if (Number.isInteger(evt.bridgeRevision)) S.bridgeRevision = evt.bridgeRevision;
   syncExtensionNoticeRun();
   if (typeof evt.cwd === 'string') S.cwd = evt.cwd;
@@ -1169,6 +1207,9 @@ export function reconcileBridgeSnapshot(snapshot) {
         if (S.streaming) interruptActive();
       }
       if (snapshot.classicRunActive === true) classicExecutionOutcome = '';
+      if (typeof snapshot.classicCompacting === 'boolean') {
+        syncClassicCompaction(snapshot.classicCompacting, { recover: snapshot.type === 'bridge_snapshot' });
+      }
       if (lastReadyRun === S.bridgeRun && (Number.isInteger(S.bridgeRun) || S.bridgeState === 'ready')) {
         setBridgeState('ready');
         if (snapshot.classicRunActive === true && !S.streaming) setStreaming(true);
@@ -1278,21 +1319,8 @@ function onStderr(evt) {
 }
 
 /* ---------- 扩展 UI ---------- */
-/* 对话框方法（select / confirm / input / editor）**不在这里**处理：
- * 它们是「阻塞等待用户决定」的 approval，统一走 approval.js
- *（handle() 已把每条事件分发过去）。这里只处理 fire-and-forget 方法 ——
- * 它们没有应答，也就没有可追踪的生命周期。 */
-function onUiRequest(evt) {  switch (evt.method) {
-    case 'notify':
-      return handleExtensionNotification(evt);
-    case 'setStatus':
-      return setStatus(evt.statusText || '');
-    case 'setTitle':
-      return setTitleText(evt.title);
-    default:
-      return;
-  }
-}
+const classicExtensionUi = mountClassicExtensionUi({ input: el.input, session: S,
+  visible: () => workspaceView() === 'chat', legacyStatus: setStatus });
 
 /* ---------- 选择器 ---------- */
 
@@ -1465,9 +1493,54 @@ async function restartSelectedRuntime(target = selectedRuntimeActionTarget(), ch
 
 function transportReady() { return S.transportOnline !== false && S.transportRecovering !== true; }
 
-function dispatchSessionCommand(type, target = selectedRuntimeActionTarget()) {
+function captureCompactionTarget(target = selectedRuntimeActionTarget()) {
+  const intent = sessionSelection.captureIntent();
+  const transportEpoch = getRuntimeTransport().epoch;
+  const owner = target ? target.owner : S.legacyOwner && { ...S.legacyOwner };
+  const branchEpoch = target ? runtimeStore.get(target.id)?.branchEpoch : classicExecutionBranchEpoch(owner);
+  function owned({ capturedAction = false } = {}) {
+    if (!owner?.sessionId || S.openingRuntimeChat) return false;
+    if (target) {
+      const record = runtimeStore.get(target.id);
+      const transport = getRuntimeTransport();
+      // Dialogs and late responses belong to the active selection. A running
+      // compaction stays owned while another workspace page is visible.
+      return transport.epoch === transportEpoch && currentActionOwner(target)
+        && (capturedAction || intent() && sessionSelection.selected === target.id)
+        && record?.item.lifecycle === 'ready' && record.branchEpoch === branchEpoch;
+    }
+    return intent() && S.hasProject && !S.switching && S.bridgeState === 'ready'
+      && owner.runtimeId === S.bridgeInstance && Number(owner.runtimeGeneration) === S.bridgeRun
+      && secondaryOwnerFields.every(key => S.legacyOwner?.[key] === owner[key])
+      && (!classicThreadSessionId() || classicThreadSessionId() === owner.sessionId)
+      && classicExecutionBranchEpoch(owner) === branchEpoch;
+  }
+  function current(options = {}) {
+    if (!transportReady() || !owned(options)) return false;
+    if (target) {
+      const transport = getRuntimeTransport();
+      return transport.online && !transport.recovering && workspaceView() === 'runtime';
+    }
+    return workspaceView() === 'chat';
+  }
+  return { owner, branchEpoch, current, owned, submit: instructions => dispatchSessionCommand('compact', target, instructions, owned, branchEpoch) };
+}
+
+function compactionAction(action, target = captureCompactionTarget(), scope = null) {
+  if (!target.current({ capturedAction: action === 'compact' }) || !Number.isSafeInteger(target.branchEpoch)
+      || scope && !sameExecutionScope(scope, target.owner.conversationId === 'classic-chat'
+        ? getClassicExecutionTimeline()?.scope : { kind: 'runtime', owner: target.owner, branchEpoch: target.branchEpoch })) {
+    return toast(uiText('请先恢复当前会话，再执行压缩相关操作。', 'Resume this conversation to access compaction.'), 'warn');
+  }
+  if (action === 'compact') return target.submit();
+  compactionDialogs[action](target);
+}
+
+function openBranchSummaries(scope) { compactionAction('summaries', captureCompactionTarget(), scope); }
+
+function dispatchSessionCommand(type, target = selectedRuntimeActionTarget(), customInstructions, current = () => true, branchEpoch) {
   if (!transportReady()) return toast('后端连接中，恢复同步后再试。', 'warn');
-  if (!target) return type === 'abort' ? stop() : compactNow();
+  if (!target) return type === 'abort' ? stop() : compactNow(customInstructions, current, branchEpoch);
   if (!currentActionOwner(target)) return toast('会话未运行或已变化。请恢复会话后重试。', 'warn');
   const record = runtimeStore.get(target.id);
   if (type === 'abort' && isRuntimeCompacting(record)) return stopRuntimeCompaction(record);
@@ -1475,10 +1548,12 @@ function dispatchSessionCommand(type, target = selectedRuntimeActionTarget()) {
     if (isRuntimeCompacting(record)) return toast('正在压缩上下文，请稍候。', 'warn');
     if (record.item.activity !== 'idle') return toast('请等当前任务结束后再压缩上下文。', 'warn');
   }
-  return runtimeSessionAction({ action: 'command', owner: target.owner, command: { type } }).then(result => {
-    if (workspaceView() !== 'runtime' || sessionSelection.selected !== target.id || !currentActionOwner(target)) return;
+  const command = { type, ...(type === 'compact' ? { branchEpoch } : {}), ...(customInstructions ? { customInstructions } : {}) };
+  return runtimeSessionAction({ action: 'command', owner: target.owner, command }).then(result => {
+    if (!current() || workspaceView() !== 'runtime' || sessionSelection.selected !== target.id || !currentActionOwner(target)) return;
     const notice = runtimeActionNotice(result);
     if (!result.ok) toast(notice || '会话操作未获确认。', 'warn');
+    return result;
   });
 }
 
@@ -1628,6 +1703,7 @@ function renameSession(target = selectedRuntimeActionTarget()) {
 
 function openMoreMenu() {
   const target = selectedRuntimeActionTarget();
+  const compaction = captureCompactionTarget(target);
   openModal((card, close) => {
     const h = document.createElement('h3');
     h.textContent = '更多';
@@ -1642,13 +1718,16 @@ function openMoreMenu() {
       ['开发进程', openProcessPanel],
       ['重命名会话', () => renameSession(target)],
       ...(canExportSession(target) ? [['导出会话 HTML', () => exportSelectedSession(target)]] : []),
-      ['压缩上下文', () => dispatchSessionCommand('compact', target)],
+      ['压缩上下文', () => compactionAction('compact', compaction)],
+      [uiText('定向压缩…', 'Compact with instructions…'), () => compactionAction('configure', compaction), 'btnCompactInstructions'],
+      [uiText('已保存的压缩摘要', 'Saved compaction summaries'), () => compactionAction('summaries', compaction), 'btnCompactionSummaries'],
       ['会话统计', () => openStatsPanel(target)],
     ];
 
-    for (const [label, fn] of entries) {
+    for (const [label, fn, id] of entries) {
       const item = document.createElement('button');
       item.type = 'button';
+      if (id) item.id = id;
       if (label === '导出会话 HTML') item.id = 'btnShare';
       if (label === '会话统计') item.id = 'btnStats';
       item.className = 'modal-item';
@@ -2137,6 +2216,7 @@ const commandTitles = {
   'session.new': 'New conversation', 'app.help': 'Input help', 'session.fork': 'Fork from a message',
   'session.search': 'Search sessions', 'session.stats': 'Session statistics', 'session.rename': 'Rename session',
   'session.export': 'Export session as HTML', 'run.stop': 'Stop generation', 'run.compact': 'Compact context',
+  'run.compactWithInstructions': 'Compact with instructions', 'session.compactionSummaries': 'Saved compaction summaries',
   'session.restart': 'Restart session', 'run.restart': 'Restart Pi', 'app.settings': 'Project settings',
   'app.providers': 'Model providers', 'app.providerAuth': 'Model providers', 'app.diagnostics': 'Diagnostics and error reports',
   'app.logs': 'Logs and diagnostics', 'app.copy-diagnostics': 'Copy diagnostics summary', 'app.shortcuts': 'Keyboard shortcuts',
@@ -2174,12 +2254,14 @@ defineCommands([
   { id: 'run.stop', title: '停止生成', group: '执行', keywords: 'stop abort 中断 取消',
     when: () => {
       if (!transportReady()) return false;
-      if (workspaceView() !== 'runtime') return workspaceView() === 'chat' && S.streaming;
+      if (workspaceView() !== 'runtime') return workspaceView() === 'chat' && (S.streaming || S.manualCompaction);
       const record = runtimeStore.get(sessionSelection.selected);
       return isRuntimeCompacting(record) ? !compactionStopPending(record) : record?.item.activity === 'running';
     },
     run: () => dispatchSessionCommand('abort') },
-  { id: 'run.compact', title: '压缩上下文', group: '执行', keywords: 'compact 压缩 context', when: canUseLiveSession, run: () => dispatchSessionCommand('compact') },
+  { id: 'run.compact', title: '压缩上下文', group: '执行', keywords: 'compact 压缩 context', when: canUseLiveSession, run: () => compactionAction('compact') },
+  { id: 'run.compactWithInstructions', title: '定向压缩', group: '执行', keywords: 'compact instructions 保留', when: canUseLiveSession, run: () => compactionAction('configure') },
+  { id: 'session.compactionSummaries', title: '已保存的压缩摘要', group: '会话', keywords: 'compact summaries history 原文', when: canUseLiveSession, run: () => compactionAction('summaries') },
   { id: 'session.restart', title: '重启会话', group: '会话', keywords: 'restart conversation 重启恢复', when: () => {
     const owner = selectedRuntimeActionTarget()?.owner;
     return workspaceView() === 'runtime' && Boolean(owner) && !runtimeSubmissionBlocksLifecycle(owner);

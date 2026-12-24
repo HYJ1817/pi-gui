@@ -18,7 +18,8 @@ export function createTurnReceipt(command, current, { timeoutMs = 15000 } = {}) 
       if (disposition || event?._replay || event?.type !== 'response' || event.command !== command.type
         || !command.id || event.id !== command.id || !current()) return;
       if (event.success === false) settle('rejected');
-      else if (event.success === true && ['started', 'queued', 'handled'].includes(event.data?.disposition)) {
+      else if (event.success === true && (command.type === 'prompt' && event.data?.disposition === 'started'
+        || ['queued', 'handled'].includes(event.data?.disposition))) {
         settle(event.data.disposition);
       }
     },
