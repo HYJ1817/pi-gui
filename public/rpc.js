@@ -1152,7 +1152,7 @@ export function restoreClassicCompaction() { classicCompaction.restore({ recreat
 
 export function syncClassicCompaction(compacting) {
   if (compacting === true) classicCompaction.restore({ recreate: true });
-  else if (compacting === false && S.manualCompaction) classicCompaction.reset();
+  else if (compacting === false) classicCompaction.settleIdle();
 }
 
 export function compactNow(customInstructions, current, branchEpoch) {

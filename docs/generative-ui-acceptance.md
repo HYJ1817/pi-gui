@@ -13,7 +13,7 @@
 
 本轮实测（修复后工作区，提交前）：
 - `npm run test:html-widgets`：store 29、service 42、extension 25、frame 34、timeline 8，full-client `--check-driver` 通过。
-- `node tests/compaction.cjs`：20/20。
+- `node tests/compaction.cjs`：21/21。含重连收口：压缩请求已接受但尚未收到 `compaction_start` 就断线时，空闲快照丢掉本地 pending，再次压缩可发出。修复前同一复现里，开始后断线为 2 次请求，开始前断线为 1 次；修复后两条都是 2 次。
 - `node tests/extension-ui.cjs`：10/10。`node tests/agent-history.cjs`：29/29。`npm run test:planner`：144 + 41。`node tests/runtime-conversation.cjs`：369/369。`node tests/bridge-state-recovery.cjs`：216/216。
 - Widget 生产客户端 UI：`PI_GUI_WIDGET_UI=1`，Electron 44.4.3 TEMP 副本，正常沙箱，87/87，19 图。read/state 仍为注入夹具，不证明真实后端或模型。
 - 正常沙箱原生安全：`node tests/html-artifact-electron.cjs`，54/54，含 `stun-udp-and-turn-tcp-zero-arrivals`。这是当前套件结果；下文 24/25 是旧套件历史失败。
