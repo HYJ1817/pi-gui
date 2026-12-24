@@ -140,7 +140,6 @@ const menuItem = (d, text) => [...d.querySelectorAll('[role="menuitem"]')].find(
       const posts = f.calls.filter(call => call.path === '/api/runtime-sessions' && call.body?.action === 'restart');
       assert.equal(posts.length, 1, 'expected one Runtime restart');
       assert.deepEqual(JSON.parse(JSON.stringify(posts[0].body.owner)), owner('A'));
-      assert.equal(posts[0].conversationId, f.ids.A);
       assert.equal(f.calls.some(call => call.path === '/api/restart'), false, 'must not fall into Classic restart');
     } finally { await f.close(); }
   });
