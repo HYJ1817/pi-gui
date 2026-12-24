@@ -17,7 +17,7 @@
 - `node tests/extension-ui.cjs`：10/10。`node tests/agent-history.cjs`：29/29。`npm run test:planner`：144 + 41。`node tests/runtime-conversation.cjs`：369/369。`node tests/bridge-state-recovery.cjs`：216/216。
 - Widget 生产客户端 UI：`PI_GUI_WIDGET_UI=1`，Electron 44.4.3 TEMP 副本，正常沙箱，87/87，19 图。read/state 仍为注入夹具，不证明真实后端或模型。
 - 正常沙箱原生安全：`node tests/html-artifact-electron.cjs`，54/54，含 `stun-udp-and-turn-tcp-zero-arrivals`。这是当前套件结果；下文 24/25 是旧套件历史失败。
-- `node tests/session-runtime.cjs` 两次停在 `fixture_timeout`（PR 观察夹具），与本次 Widget/压缩修改无直接文件交集，记为未通过而非产品通过。
+- `node tests/session-runtime.cjs` 起初两次停在 `fixture_timeout`。复查确认是本分支 `f628879d` 把 `pendingPrompt` 在 `agent_start` 时清掉，但 PR 观察仍要求 `pendingPrompt && runActive`，导致已准入回合的工具配对无法产出链接。已改为用持续到 `agent_settled` 的 `admitted` 标志；修复后本地 26/26。
 - `node tests/agent-history-sdk.cjs` 对已安装 Pi 1.11.0：通过。
 - 真实模型专项 `html-widget-real-pi.cjs`：Pi 1.11.0 与工具资格通过，但两次授权调用均在首轮得到空助手内容且 `stopReason=error`，6/7，未完成 make/submit 同链。不把该失败写成产品通过，也不据此否定离线回归。
 - 本地完整客户端 `html-widget-full-client.cjs --local`：生产 Electron 正常沙箱 + 真实 Pi 1.11.0 + 本地协议模型，29/29。覆盖并行会话提交隔离、停止、503、断线重连后显式重提、长历史分页、真实压缩后组件身份/状态/交互、Agent 改状态与 restore。这不是外部付费模型，也不是打包产物。

@@ -96,6 +96,13 @@ test('The Classic guard reserves preflight and cannot be released by a stale rep
   submit('third');
   activity.observe({ type: 'bridge_status', state: 'restarting' });
   assert.equal(activity.busy(), null);
+  activity.noteCommandAccepted({ type: 'prompt', id: 'turn-1' });
+  assert.equal(activity.state().admitted, true);
+  activity.observe({ type: 'agent_start' });
+  assert.equal(activity.state().pendingPrompt, false);
+  assert.equal(activity.state().admitted, true);
+  activity.observe({ type: 'agent_settled' });
+  assert.equal(activity.state().admitted, false);
 });
 
 test('Runtime sends only admitted instructions, owns the request ID and rejects stale, busy or malformed compaction', async t => {

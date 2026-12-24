@@ -768,11 +768,12 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       // be lost to generic normalization of the assistant's errorMessage.
       const observed = native.type === 'compaction_end' ? native : generation.observe(sanitizeModelEvent(native,
         event.type === 'response' && ['get_state', 'get_available_models', 'set_model', 'cycle_model'].includes(event.command) ? readModelsConfig() : null));
-      const { pendingPrompt, runActive } = activity.state();
+      const { admitted, runActive } = activity.state();
       // The host must have admitted a submitted turn, independently of the
-      // native start/tool events emitted on the child protocol. Still feed
-      // boundaries to the observer so no candidate can straddle a reset.
-      const pr = observePullRequest?.(event, pendingPrompt && runActive ? context.getOwner?.() : null);
+      // native start/tool events emitted on the child protocol. pendingPrompt
+      // ends at agent_start, so admission has to survive until settlement.
+      // Still feed boundaries to the observer so no candidate can straddle a reset.
+      const pr = observePullRequest?.(event, admitted && runActive ? context.getOwner?.() : null);
       emit(projectRuntimeEvent(observed, executionTools.observe(event)));
       if (pr) emit({ type: 'runtime_pull_request_observed', url: pr.url, bridgeRun: event.bridgeRun });
     },

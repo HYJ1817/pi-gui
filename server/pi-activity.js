@@ -57,6 +57,7 @@ export function createPiActivity() {
   const pending = new Map(); // 命令已被桥接受，但还不知道会不会有 run
   let runActive = false; // agent_start 已到，agent_settled 之前
   let turnId = null;
+  let admitted = false; // 宿主已接受本轮 prompt/steer/follow_up，直到 settled
   // Manual compact calls abort() before it emits compaction_start. Reserve
   // the idle session from the accepted write, independently of agent_settled.
   let manual = null;
@@ -66,6 +67,7 @@ export function createPiActivity() {
     runActive = false;
     turnId = null;
     manual = null;
+    admitted = false;
   }
 
   /** 命令**已被 bridge 接受**（send 没抛）之后调用。 */
@@ -76,6 +78,7 @@ export function createPiActivity() {
       return;
     }
     if (TURN_COMMANDS.includes(type)) {
+      admitted = true;
       // An active run owns these commands until its session-level settlement.
       if (!runActive) {
         if (!pending.has(type)) pending.set(type, new Set());
@@ -109,12 +112,14 @@ export function createPiActivity() {
       pending.clear();
       runActive = false;
       turnId = null;
+      admitted = false;
       return;
     }
     if (type === 'response' && (event.success === false || event.success === true && event.data?.disposition === 'handled')) {
       // A definite no-run reply retires only its own preflight reservation.
       const ids = pending.get(event.command);
       if (ids?.delete(event.id) && !ids.size) pending.delete(event.command);
+      if (!runActive && pending.size === 0) admitted = false;
     }
     if (type === 'bridge_status' && TERMINAL_BRIDGE_STATES.includes(event.state)) {
       clearAll();
@@ -136,7 +141,7 @@ export function createPiActivity() {
 
   /** 给测试与诊断看的状态快照（不含任何用户内容）。 */
   function state() {
-    return { pendingPrompt: pending.size > 0, runActive, busy: Boolean(runActive || pending.size || manual) };
+    return { pendingPrompt: pending.size > 0, runActive, admitted, busy: Boolean(runActive || pending.size || manual) };
   }
 
   // Retries and follow-ups may produce new low-level starts within one turn.
