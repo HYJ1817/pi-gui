@@ -15,6 +15,15 @@ export function createClassicCompaction({ pageId, send, notify, active }) {
   function reconcile() {
     if (pending && !pending.current()) reset();
   }
+  function restore({ recreate = false } = {}) {
+    if (pending?.started) {
+      active(true);
+      return;
+    }
+    if (!recreate) return;
+    pending = { id: pending?.id || null, current: pending?.current || (() => true), started: true };
+    active(true);
+  }
   async function start(customInstructions, current, branchEpoch) {
     reconcile();
     if (pending && !pending.ended && (pending.started || pending.sending || pending.accepted)) {
@@ -62,7 +71,7 @@ export function createClassicCompaction({ pageId, send, notify, active }) {
       else notify(uiText('上下文压缩未完成，请核对会话后重试。', 'Compaction did not complete. Check the session before retrying.'), 'warn');
     }
   }
-  return { start, observe, reset, reconcile };
+  return { start, observe, reset, reconcile, restore };
 }
 
 function node(tag, className, text) {

@@ -1131,11 +1131,14 @@ const classicCompaction = createClassicCompaction({ pageId, send: cmd => sendCom
     if (!on && el.statusText.textContent === '正在压缩上下文…') setStatus('');
     updateSendState();
   } });
-for (const name of ['pi-gui:session-switch', 'pi-gui:workspace-generation', 'pi-gui:classic-transport-loss']) {
+for (const name of ['pi-gui:session-switch', 'pi-gui:workspace-generation']) {
   document.addEventListener(name, classicCompaction.reset);
 }
-for (const name of ['pi-gui:workspace-view', 'pi-gui:session-evidence-context']) {
-  document.addEventListener(name, classicCompaction.reconcile);
+for (const name of ['pi-gui:workspace-view', 'pi-gui:session-evidence-context', 'pi-gui:classic-transport-loss', 'pi-gui:classic-transport']) {
+  document.addEventListener(name, () => {
+    classicCompaction.reconcile();
+    classicCompaction.restore();
+  });
 }
 
 export function observeClassicCompaction(event) {
@@ -1144,6 +1147,13 @@ export function observeClassicCompaction(event) {
 }
 
 export function resetClassicCompaction() { classicCompaction.reset(); }
+
+export function restoreClassicCompaction() { classicCompaction.restore({ recreate: true }); }
+
+export function syncClassicCompaction(compacting) {
+  if (compacting === true) classicCompaction.restore({ recreate: true });
+  else if (compacting === false && S.manualCompaction) classicCompaction.reset();
+}
 
 export function compactNow(customInstructions, current, branchEpoch) {
   if (S.transportOnline === false || S.transportRecovering || S.switching) return;

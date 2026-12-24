@@ -388,6 +388,15 @@ test('Classic binds results to the submitting page, handles SSE before HTTP, and
   post.resolve({ ok: false }); await outdated;
   assert.match(notices.at(-1), /压缩完成/);
   assert.deepEqual(changes, [true, false, true, false]);
+  post = deferred();
+  const kept = start();
+  client.observe(begin);
+  client.reconcile();
+  client.restore();
+  assert.equal(changes.at(-1), true);
+  reply(sent[5].id, { success: true });
+  post.resolve({ ok: true }); await kept;
+  assert.equal(changes.at(-1), false);
   assert.doesNotMatch(notices.join(' '), /已保存|PRIVATE_FIXTURE_BYTES/);
 });
 
@@ -500,6 +509,69 @@ test('Classic menu keeps one-click compact and the directed form validates witho
   menu('定向压缩…');
   click('取消');
   assert.equal(writes.length, 3);
+});
+
+test('Classic keeps a running manual compaction across settings and restores stop after return', async t => {
+  const { w, doc, fixture, find, menu, event, writes } = await page(t);
+  find('#input').value = 'keep my draft';
+  menu('压缩上下文');
+  writes[0].resolve({ ok: true }); await tick();
+  event({ type: 'compaction_start', reason: 'manual' });
+  assert.equal(w.S.manualCompaction, true);
+  assert.equal(find('#btnStop').hidden, false);
+  assert.equal(find('#btnSend').disabled, true);
+  find('#navGlobalMore').click();
+  assert.equal(doc.querySelector('#workspace').dataset.workspaceView, 'settings');
+  assert.equal(w.S.manualCompaction, true);
+  find('#settingsReturn').click(); await tick();
+  assert.equal(doc.querySelector('#workspace').dataset.workspaceView, 'chat');
+  assert.equal(w.S.manualCompaction, true);
+  assert.equal(find('#btnStop').hidden, false);
+  assert.equal(find('#btnSend').disabled, true);
+  assert.equal(find('#input').value, 'keep my draft');
+  const before = fixture.commands.filter(command => command.type === 'abort').length;
+  find('#input').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await tick();
+  assert.equal(fixture.commands.filter(command => command.type === 'abort').length, before + 1);
+  event({ type: 'compaction_end', reason: 'manual', aborted: true });
+  event({ type: 'response', id: writes[0].cmd.id, command: 'compact', success: false });
+  assert.equal(w.S.manualCompaction, false);
+  assert.equal(find('#btnStop').hidden, true);
+});
+
+test('Classic compaction that finishes on another page returns idle without losing the draft', async t => {
+  const { w, find, menu, event, writes } = await page(t);
+  find('#input').value = 'draft stays';
+  menu('压缩上下文');
+  writes[0].resolve({ ok: true }); await tick();
+  event({ type: 'compaction_start', reason: 'manual' });
+  find('#navGlobalMore').click();
+  event({ type: 'compaction_end', reason: 'manual' });
+  event({ type: 'response', id: writes[0].cmd.id, command: 'compact', success: true });
+  find('#settingsReturn').click(); await tick();
+  assert.equal(w.S.manualCompaction, false);
+  assert.equal(find('#btnStop').hidden, true);
+  assert.equal(find('#btnSend').disabled, false);
+  assert.equal(find('#input').value, 'draft stays');
+});
+
+test('Runtime keeps compaction stop after leaving for settings and returning', async t => {
+  const { w, fixture, find } = await page(t);
+  await w.focusRuntimeById('A');
+  const { owner, execution } = fixture.sessions[0];
+  let sequence = 0;
+  const emit = event => fixture.emit({ type: 'runtime_event', owner, execution, eventSequence: ++sequence, event });
+  emit({ type: 'compaction_start', reason: 'manual', compactionId: 'runtime-compact-1' });
+  const stop = find('.rtc-stop');
+  assert.ok(stop); assert.equal(stop.hidden, false);
+  find('#navGlobalMore').click();
+  assert.equal(w.document.querySelector('#workspace').dataset.workspaceView, 'settings');
+  find('#settingsReturn').click(); await tick();
+  assert.equal(w.document.querySelector('#workspace').dataset.workspaceView, 'runtime');
+  const record = w.runtimeStore.get('A');
+  assert.equal(record.compacting === true || record.item?.compacting === true, true);
+  assert.equal(find('.rtc-stop').hidden, false);
+  assert.match(find('.rtc-stop').title, /压缩/);
 });
 
 function saved(values = {}) {

@@ -329,7 +329,8 @@ const piLaunch = createPiLaunch({
   getCwd: () => runtime.getCurrentCwd(),
 });
 
-const sse = createEventBus({ getBridgeSnapshot: () => ({ ...rpc.getState(), ...piActivity.turnState() }) });
+const sse = createEventBus({ getBridgeSnapshot: () => ({ ...rpc.getState(), ...piActivity.turnState(),
+  classicCompacting: piActivity.compacting() }) });
 
 const auth = createAuth({
   token: process.env.PI_GUI_TOKEN,
@@ -2289,7 +2290,7 @@ const messageEditRoutes = createMessageEditRoutes({
 const classicCommandRpc = {
     ...rpc,
     getState: () => ({ ...rpc.getState(), legacyOwner: primaryOwner(), ...piActivity.turnState(),
-      cloneRevision: classicBranch.revision() }),
+      classicCompacting: piActivity.compacting(), cloneRevision: classicBranch.revision() }),
     recoverClone: classicBranch.recover,
     send: (cmd) => {
       if (cmd.type === 'compact' && primarySessionWitnessEpoch !== rpc.providerSessionEpoch()) {

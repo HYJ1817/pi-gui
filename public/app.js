@@ -61,6 +61,7 @@ import {
   compactNow,
   observeClassicCompaction,
   resetClassicCompaction,
+  syncClassicCompaction,
   exportHtml,
   forkFrom, cloneCurrentBranch,
   newSession,
@@ -1206,6 +1207,7 @@ export function reconcileBridgeSnapshot(snapshot) {
         if (S.streaming) interruptActive();
       }
       if (snapshot.classicRunActive === true) classicExecutionOutcome = '';
+      if (typeof snapshot.classicCompacting === 'boolean') syncClassicCompaction(snapshot.classicCompacting);
       if (lastReadyRun === S.bridgeRun && (Number.isInteger(S.bridgeRun) || S.bridgeState === 'ready')) {
         setBridgeState('ready');
         if (snapshot.classicRunActive === true && !S.streaming) setStreaming(true);
@@ -1494,25 +1496,32 @@ function captureCompactionTarget(target = selectedRuntimeActionTarget()) {
   const transportEpoch = getRuntimeTransport().epoch;
   const owner = target ? target.owner : S.legacyOwner && { ...S.legacyOwner };
   const branchEpoch = target ? runtimeStore.get(target.id)?.branchEpoch : classicExecutionBranchEpoch(owner);
-  function current({ capturedAction = false } = {}) {
-    if (!owner?.sessionId || !transportReady() || S.openingRuntimeChat) return false;
+  function owned({ capturedAction = false } = {}) {
+    if (!owner?.sessionId || S.openingRuntimeChat) return false;
     if (target) {
       const record = runtimeStore.get(target.id);
       const transport = getRuntimeTransport();
-      // One-click commands belong to the menu's captured owner. Dialogs and
-      // late responses additionally belong to the active selection.
-      return transport.online && !transport.recovering && transport.epoch === transportEpoch
-        && workspaceView() === 'runtime' && currentActionOwner(target)
+      // Dialogs and late responses belong to the active selection. A running
+      // compaction stays owned while another workspace page is visible.
+      return transport.epoch === transportEpoch && currentActionOwner(target)
         && (capturedAction || intent() && sessionSelection.selected === target.id)
         && record?.item.lifecycle === 'ready' && record.branchEpoch === branchEpoch;
     }
-    return intent() && workspaceView() === 'chat' && S.hasProject && !S.switching && S.bridgeState === 'ready'
+    return intent() && S.hasProject && !S.switching && S.bridgeState === 'ready'
       && owner.runtimeId === S.bridgeInstance && Number(owner.runtimeGeneration) === S.bridgeRun
       && secondaryOwnerFields.every(key => S.legacyOwner?.[key] === owner[key])
       && (!classicThreadSessionId() || classicThreadSessionId() === owner.sessionId)
       && classicExecutionBranchEpoch(owner) === branchEpoch;
   }
-  return { owner, branchEpoch, current, submit: instructions => dispatchSessionCommand('compact', target, instructions, current, branchEpoch) };
+  function current(options = {}) {
+    if (!transportReady() || !owned(options)) return false;
+    if (target) {
+      const transport = getRuntimeTransport();
+      return transport.online && !transport.recovering && workspaceView() === 'runtime';
+    }
+    return workspaceView() === 'chat';
+  }
+  return { owner, branchEpoch, current, owned, submit: instructions => dispatchSessionCommand('compact', target, instructions, owned, branchEpoch) };
 }
 
 function compactionAction(action, target = captureCompactionTarget(), scope = null) {
