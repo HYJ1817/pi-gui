@@ -179,7 +179,7 @@ try {
   fs.writeFileSync(path.join(data, 'projects.json'), JSON.stringify({ active: repo, items: [{ path: repo, name: 'Z4-6B packaged TEMP fixture' }] }));
   const pkg = path.join(world, 'node_modules/@earendil-works/pi-coding-agent');
   for (const dir of ['dist/core/extensions', 'dist/cli']) fs.mkdirSync(path.join(pkg, dir), { recursive: true });
-  fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.3.0', bin: { pi: 'cli.cjs' } }));
+  fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.6.0', bin: { pi: 'cli.cjs' } }));
   fs.writeFileSync(path.join(pkg, 'dist/core/extensions/types.d.ts'), '"tool_call" "tool_execution_end" getAllTools() registerTool<');
   fs.writeFileSync(path.join(pkg, 'dist/cli/args.js'), 'if (arg === "--extension") {}');
   fs.copyFileSync(path.join(root, 'tests/fixtures/candidate-pi.cjs'), path.join(pkg, 'cli.cjs'));
