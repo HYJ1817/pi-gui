@@ -399,10 +399,9 @@ function renderProjectsNow() {
        * 项目设置（仅当前项目）与移除项目（前面加一次确认）。
        * 不发明置顶 / 分区 / 分支 / 打开资源管理器这些 Pi GUI 没有的东西。
        *
-       * ⚠️「项目设置」**只对当前项目**出现：`openProjectSettings()` 读的是
-       * 当前**激活**项目的配置，对一个非当前项目开放这个入口，等于「点 B 的
-       * 菜单、实际改的是 A 的设置」。要改 B 就先切到 B —— 切换会重启 Pi、
-       * 清聊天，所以它留在显式的菜单动作里，不再绑定普通标题点击。
+       * ⚠️「项目设置」**只对当前项目**出现。Runtime 里「切换到此项目」打开该文件夹的
+       * 会话，不调用 Classic `/api/projects/activate`，也不重启 Pi。真正要启动
+       * Classic 工作区的调用方必须传入自己的 activate 函数。
        * 「移除项目」按**这一行的 path** 操作，与是不是当前项目无关。 */
       openActionMenu(menuTrigger, [
         { label: '工作区管理', icon: MENU_ICONS.archive, onClick: () => openWorktreeManager(p, {
@@ -597,8 +596,8 @@ export function openDirPicker() {
 
     const desc = document.createElement('div');
     desc.className = 'modal-desc';
-    desc.textContent = uiText('点击文件夹进入，确认下方路径后添加。Pi 会在该目录重启并尝试恢复之前的工作。',
-      'Open a folder and check the path below. Pi will restart there and try to resume your work.');
+    desc.textContent = uiText('点击文件夹进入，确认下方路径后添加。添加后会打开这个文件夹的会话，不会重启当前对话，也不会改动磁盘上的文件。',
+      'Open a folder and check the path below. Adding it opens a conversation for that folder. It does not restart the current chat or change files on disk.');
     card.appendChild(desc);
 
     const crumbs = document.createElement('div');

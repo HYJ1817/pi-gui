@@ -9,6 +9,9 @@ import { parseVizData } from './viz-schema.js';
 import { openVizPanel } from './viz-panel.js';
 import { S } from './state.js';
 import { gitConversationScope } from './api.js';
+import { toast } from './ui/toast.js';
+
+const VIZ_HOST = 'article.msg.assistant, article.msg, [data-history-message-id], .rtc-output-block, .rtc-timeline-message';
 
 let initialized = false;
 
@@ -35,12 +38,12 @@ export function handleVizCardClick(event) {
       return;
     }
 
-    // 绑定当前会话与真实消息 DOM 宿主：
-    // Classic 消息为 article.msg.assistant（或 article.msg）；
-    // Runtime 为带有 [data-history-message-id] 的消息行，或 .rtc-output-block 输出块
-    const messageNode = card.closest('article.msg.assistant, article.msg, [data-history-message-id], .rtc-output-block');
+    // Classic 消息为 article.msg；历史行带 data-history-message-id。
+    // 实时时间线没有 messageId，宿主是 .rtc-timeline-message（卡片也会包在 .rtc-output-block 里）。
+    const messageNode = card.closest(VIZ_HOST);
     if (!messageNode || !messageNode.isConnected) {
       console.warn('可视化卡片没有有效的消息宿主或已脱离界面');
+      toast('这张图表还没挂到当前消息上，暂时打不开。', 'warn');
       return;
     }
 

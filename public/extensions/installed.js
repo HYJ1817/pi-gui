@@ -184,10 +184,11 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
       }));
       return;
     }
-    if (!loading && registry && !registry.piReachable && S.hasProject) notes.append(note('Pi 未应答，无法确认实际加载状态。', 'warn'));
+    const projectOpen = Boolean(S.hasProject || registry?.hasProject);
+    if (!loading && registry && !registry.piReachable && projectOpen) notes.append(note('Pi 未应答，无法确认实际加载状态。', 'warn'));
     if (!loading && !inventory && registry) notes.append(note('包清单未能读取，暂时只显示探测到的扩展入口。', 'warn'));
     if (!loading && inventory && !registry) notes.append(note('扩展入口读取失败，包的加载状态未知。', 'warn'));
-    if (!loading && !S.hasProject) notes.append(note('还没有打开项目，只显示全局扩展与 pi 自带的能力。', 'dim'));
+    if (!loading && !projectOpen) notes.append(note('还没有打开项目，只显示全局扩展与 pi 自带的能力。', 'dim'));
     for (const warning of inventory?.diagnostics || []) notes.append(note(warning.message, 'warn'));
     if (!matches.length) {
       const title = loading ? SURFACE_COPY.loading('扩展') : units.length ? '没有符合搜索条件的扩展' : '还没有发现已安装的扩展';

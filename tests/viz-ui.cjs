@@ -465,6 +465,17 @@ async function main() {
   ok('disconnected runtime source block rejects quote', runtimeInput.value === valBeforeOwnerChange);
 
   // (5) Runtime 历史视图下的真实卡片渲染与删除来源测试
+  const timelineRecord = runtimeStore.get('conv-runtime-100');
+  timelineRecord.timeline.push({ id: 'b-live-viz', kind: 'assistant', text: closedMd, state: 'complete', truncated: false });
+  runtimeComponent.draw();
+  const timelineCard = rtcOutput.querySelector('.rtc-timeline-message .viz-card');
+  ok('live timeline viz has a host without a history message id',
+    Boolean(timelineCard) && !timelineCard.closest('[data-history-message-id]') && Boolean(timelineCard.closest('.rtc-output-block, .rtc-timeline-message')));
+  timelineCard.querySelector('[data-viz-open]').click();
+  ok('live timeline viz opens the panel', pane.isOpen() === true);
+  timelineRecord.timeline.length = 0;
+  runtimeComponent.draw();
+
   const histLocator = {
     conversationId: 'conv-runtime-100',
     nativeSessionId: 'fixture-backend',

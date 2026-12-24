@@ -3108,7 +3108,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
             markdown = null;
             preserveTextSelection(body, () => {
               body.replaceChildren();
-              appendRuntimeContent(body, next.text, { fileLinks });
+              appendRuntimeContent(body, next.text, { isBlock: true, fileLinks });
             });
           }
           renderedText = next.text;

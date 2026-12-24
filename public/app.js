@@ -108,7 +108,7 @@ import { bindClassicAttachmentPicker, filesFromDataTransfer, handleFiles, render
 import { openActionMenu, MENU_ICONS } from './ui/action-menu.js';
 import { loadProjects, openDirPicker, setSessionsSlot, setProjectSessionActions, flushProjectSessionAction, registeredProject, registeredProjects, expandConversationProject, projectForConversation, setConversationProject } from './projects.js';
 import { loadProviders, openProvidersPanel, openProviderAuthPanel, setProviderModelPicker, restartPi as restartClassicPi } from './providers.js';
-import { applyProjectPreferences, openProjectSettings, hasProjectSettingsTarget } from './project-config.js';
+import { applyProjectPreferences, openProjectSettings, hasProjectSettingsTarget, setRuntimeModelCatalog } from './project-config.js';
 import { loadGitStatus, openChangesPanel, refreshGitNow } from './git.js';
 import { openExtensions } from './extensions/page.js';
 import { loadSkillsBadge, openSkillsSettings } from './skills/page.js';
@@ -206,6 +206,7 @@ setSessionsSlot(renderSidebarSessions);
 /* 侧栏和所有新建入口使用同一个会话选择。后端 focus 只同步
  * Browser/attention 等资源，不决定中央视图，也不启动或停止会话。 */
 const runtimeModels = createRuntimeModels({ onChange: conversationId => { if (runtimeConversation.conversationId === conversationId) runtimeConversation.draw(); } });
+setRuntimeModelCatalog(runtimeModels);
 /* P1 自动备用：逐会话故障转移协调器。与 Classic fallback.js 同源的安全重试
  * 条件，但身份判据是 runtime owner 全键 —— A 的切换与 B 的生成互不取消。 */
 const runtimeFallback = createRuntimeFallback({

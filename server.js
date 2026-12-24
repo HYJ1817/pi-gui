@@ -195,6 +195,7 @@ import { gitStatus, worktreeTree, treeDiff, treeNumstat } from './lib/git.js';
 import { createUploads, createUploadConversationGuard } from './server/uploads.js';
 import { probeOccupiedPort } from './server/port-owner.js';
 import { json, readRawBody, createHttpListener } from './server/http-utils.js';
+import { createCapabilityScope } from './server/capability-scope.js';
 import { resolveDataDir, isSeaRuntime, isPiGuiSourceRepo, getProtectedRoots } from './server/data-dir.js';
 import { createSystemStorage } from './server/system-storage.js';
 import { startSystemNetwork } from './server/system-network-agent.js';
@@ -1125,15 +1126,29 @@ const terminal = createTerminal({
  * 「pi 实际加载了哪些 skill」只有 pi 自己说了算（RPC get_commands），
  * 而这个答案不能靠 Pi GUI 猜。rpc 只在 server.js 里装配，模块之间不互相 import。
  *
- * env 传 process.env 是有意的：pi 的 agent 目录（PI_CODING_AGENT_DIR）与主目录
- * （HOME）决定了去哪找 skill，必须和 spawn pi 时用的是同一份环境，否则会出现
- * 「界面说有一堆 skill、pi 一个都没加载」。 */
+ * 带 X-Pi-Gui-Conversation 时，cwd 与 get_commands 改问该 Runtime 会话；
+ * 没有这个头时仍是 Classic 桥。env 传 process.env 是有意的：pi 的 agent 目录
+ * （PI_CODING_AGENT_DIR）与主目录（HOME）决定了去哪找 skill，必须和 spawn pi
+ * 时用的是同一份环境，否则会出现「界面说有一堆 skill、pi 一个都没加载」。 */
+const capability = createCapabilityScope({
+  runtime, rpc, registry: () => runtimeRegistryRef, withWorkspace: withWorkspaceIdentity,
+});
+function bindCapabilityHandle(target) {
+  const original = target.handle;
+  target.handle = (req, res, url) => capability.run(req, () => original(req, res, url)).catch(error => {
+    if (res.headersSent) return undefined;
+    const stale = ['invalid_scope', 'unknown_conversation', 'stale_workspace', 'unknown_workspace', 'workspace_unavailable', 'workspace_in_use'].includes(error?.code);
+    if (stale) return json(res, 409, { ok: false, code: 'workspace-stale', error: '当前会话的项目不可用。' });
+    return json(res, 500, { ok: false, code: 'scope_failed', error: '读取当前项目失败。' });
+  });
+}
 const skills = createSkills({
-  runtime, rpc, env: process.env,
+  runtime: capability.runtime, rpc: capability.rpc, env: process.env,
   // 写入类操作需要数据目录（回收站、撤销令牌、市场缓存）与项目列表（显式选择写入哪个项目）
   dataDir: DATA_DIR,
   getProjects: () => projects.read().items,
 });
+bindCapabilityHandle(skills);
 const mcpWorkspace = new AsyncLocalStorage();
 const mcpRuntime = {
   getCurrentCwd() {
@@ -1364,10 +1379,11 @@ async function handleScopedMcp(req, res, url) {
 /* P19：approval 能力报告（只读本机 pi 包，不执行它的代码）。 */
 const approvalProbe = createApprovalProbe({ env: process.env, piBin: PI_BIN, resolvePackageDir: piLaunch.packageDir });
 const extensions = createExtensionRegistry({
-  runtime, rpc, env: process.env,
+  runtime: capability.runtime, rpc: capability.rpc, env: process.env,
   extraReport: () => ({ guiBrowser: guiBrowserLaunch.report() }),
   readTrust: async () => (await skills.readIndex()).trust,
 });
+bindCapabilityHandle(extensions);
 extensionRegistryRef = extensions;
 
 /* P23：能力 probe 表。**汇总，不是新事实源** —— built-in 清单复用
@@ -1788,11 +1804,12 @@ const extensionMarket = createExtensionMarket({
   operations: capabilityInstall,
 });
 const extensionPackages = extensionPackagesRef = createExtensionPackages({
-  runtime,
+  runtime: capability.runtime,
   env: process.env,
   operations: capabilityInstall,
   catalog: extensionMarket,
 });
+bindCapabilityHandle(extensionPackages);
 
 const providerAuth = providerAuthRef = createProviderAuth({
   adapter: authSdk,

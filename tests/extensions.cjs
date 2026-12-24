@@ -6,6 +6,7 @@ const path = require('node:path');
 
 (async () => {
   const { createExtensionRegistry, mapRegisteredTools } = await import('../server/extension-registry.js');
+  const { createCapabilityScope } = await import('../server/capability-scope.js');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-p15-'));
   let passed = 0;
   const check = (name, fn) => { fn(); passed++; console.log('  ok  ' + name); };
@@ -207,6 +208,36 @@ const path = require('node:path');
       assert.equal(byFile(stillLoaded, experimental).state.loaded, true);
       assert.equal(stillLoaded.capabilityRegistry.commands[0].extensionId, byFile(stillLoaded, experimental).id);
     });
+    const scopedProject = path.join(root, 'scoped-project');
+    put('scoped-project/.pi/extensions/local.ts', 'export default () => {}');
+    const conversationId = '11111111-1111-4111-8111-111111111111';
+    const reads = [];
+    const scope = createCapabilityScope({
+      runtime: { getCurrentCwd: () => null, getWorkspaceGeneration: () => 0 },
+      rpc: { request: async () => { throw new Error('classic rpc'); }, getState: () => ({ bridgeRun: 1 }) },
+      registry: () => ({
+        workspaceIdentityOf(id) { return id === conversationId ? { id: 'project-scoped', epoch: 'e1' } : null; },
+        getOwner: () => ({ runtimeId: 'runtime-1' }),
+        getAdapter: () => ({ getState: () => ({ state: 'ready' }) }),
+        read(_owner, command) { reads.push(command.type); return Promise.resolve({ commands: [] }); },
+      }),
+      withWorkspace: (_identity, action) => action({ cwd: scopedProject, workspaceEpoch: 'e1' }),
+    });
+    const scopedRegistry = createExtensionRegistry({
+      runtime: scope.runtime, rpc: scope.rpc,
+      env: { HOME: root, PI_CODING_AGENT_DIR: path.join(root, 'empty-agent') },
+      readTrust: async () => ({ trusted: true, requiresTrust: true }),
+    });
+    const unscoped = await scopedRegistry.readIndex();
+    check('no conversation header keeps the classic empty project', () => assert.equal(unscoped.hasProject, false));
+    const scoped = await scope.run({ headers: { 'x-pi-gui-conversation': conversationId } }, () => scopedRegistry.readIndex());
+    check('runtime conversation scope lists that project and asks its pi', () => {
+      assert.equal(scoped.hasProject, true);
+      assert.equal(scoped.piReachable, true);
+      assert.ok(scoped.extensions.some(item => item.scope === 'project' && item.name === 'local'));
+      assert.deepEqual(reads, ['get_commands']);
+    });
+    await assert.rejects(() => scope.run({ headers: { 'x-pi-gui-conversation': 'not-a-session' } }, async () => {}), /invalid_scope/);
     console.log(`\n${passed}/${passed} 通过`);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
