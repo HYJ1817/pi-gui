@@ -75,10 +75,8 @@ function skillBadgeContext() {
 
 function skillContextMatchesCurrent(result) {
   const conversationId = gitConversationScope();
-  if (!conversationId) {
-    if (!S.cwd) return !result?.cwd;
-    return Boolean(result?.cwd) && samePath(S.cwd, result.cwd);
-  }
+  // Classic 没有项目选择器；它的页面加载一直是当前 Classic 工作区的唯一来源。
+  if (!conversationId) return true;
   const cwd = runtimeStore.get(conversationId)?.item?.workspace?.cwd;
   return Boolean(cwd && result?.cwd) && samePath(cwd, result.cwd);
 }
