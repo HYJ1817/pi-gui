@@ -1460,11 +1460,15 @@ function renderStatsPanel(card, s, { classic = true } = {}) {
   }
 }
 
+function runtimeActionTargetFor(id, record = runtimeStore.get(id)) {
+  if (!id || !record) return null;
+  return { id, owner: record.owner ? { ...record.owner } : null, title: record.item?.title || '',
+    titleRevision: record.item?.titleRevision || 0, nativeSessionId: record.item?.nativeSessionId || null };
+}
+
 function selectedRuntimeActionTarget() {
   if (workspaceView() !== 'runtime') return null;
-  const id = sessionSelection.selected, record = runtimeStore.get(id);
-  return { id, owner: record?.owner ? { ...record.owner } : null, title: record?.item?.title || '',
-    titleRevision: record?.item?.titleRevision || 0, nativeSessionId: record?.item?.nativeSessionId || null };
+  return runtimeActionTargetFor(sessionSelection.selected);
 }
 
 function currentActionOwner(target) {
@@ -1478,7 +1482,7 @@ async function restartSelectedRuntime(target = selectedRuntimeActionTarget(), ch
     return { ok: false, error: runtimeActionNotice({ code: 'runtime_submission_pending' }, 'restart') };
   }
   return runRuntimeLifecycleAction(target.id, async () => {
-    if (!currentActionOwner(target)) return;
+    if (!currentActionOwner(target)) return { ok: false, error: '会话状态已变化，请核对后再重启。' };
     if (checkWorkspace && !checkWorkspace()) return { ok: false, error: '工作区已变化，请回到对应会话后重启。' };
     const result = await runtimeSessionAction({ action: 'restart', owner: target.owner });
     if (result?.code === 'runtime_submission_pending') return { ...result, error: runtimeActionNotice(result, 'restart') };
@@ -2188,14 +2192,37 @@ function openSessionSearch() {
   openSessionSearchEntry();
 }
 
-function openScopedExtensions(options = {}) {
+function extensionRestartTarget() {
   const id = gitConversationScope();
-  const record = id && runtimeStore.get(id);
-  const runtime = Boolean(record?.owner);
+  if (!id) {
+    return { mode: 'classic', allowed: S.hasProject && !S.switching, reason: '打开项目后可以重启 Pi' };
+  }
+  const record = runtimeStore.get(id);
+  if (!record) return { mode: 'runtime', allowed: false, reason: '所选会话已不可用，请重新选择会话。' };
+  if (!record.owner) return { mode: 'runtime', allowed: false, reason: '会话当前没有运行中的 Pi，先恢复会话再重启。' };
+  if (runtimeSubmissionBlocksLifecycle(record.owner)) {
+    return { mode: 'runtime', allowed: false, reason: '等待当前 Pi 操作完成' };
+  }
+  return { mode: 'runtime', allowed: true, reason: '', id, owner: { ...record.owner } };
+}
+
+function openScopedExtensions(options = {}) {
   return openExtensions({
     ...options,
-    restart: () => runtime ? restartSelectedRuntime() : restartClassicPi(),
-    canRestart: () => runtime ? !runtimeSubmissionBlocksLifecycle(record.owner) : S.hasProject && !S.switching,
+    restartState: () => {
+      const state = extensionRestartTarget();
+      return { allowed: state.allowed, reason: state.reason };
+    },
+    canRestart: () => extensionRestartTarget().allowed,
+    restart: async () => {
+      const state = extensionRestartTarget();
+      if (state.mode === 'classic') {
+        if (!S.hasProject || S.switching) return { ok: false, error: '打开项目后可以重启 Pi' };
+        return restartClassicPi();
+      }
+      if (!state.allowed) return { ok: false, error: state.reason };
+      return restartSelectedRuntime({ id: state.id, owner: state.owner });
+    },
   });
 }
 const openView = (view) => () => {
@@ -2340,6 +2367,15 @@ void loadSessionTitleSettings();
  * 切换 Runtime 会话后徽标跟当前工作区走，不留上一份。 */
 loadSkillsBadge();
 document.addEventListener('pi-gui:git-scope', () => { void loadSkillsBadge(); });
+let skillsBadgeOwnerKey = '';
+onRuntimeChange(() => {
+  const id = gitConversationScope();
+  const owner = id ? runtimeStore.get(id)?.owner : null;
+  const next = owner ? [id, owner.runtimeId, owner.runtimeGeneration, owner.sessionId || ''].join('|') : '';
+  if (next === skillsBadgeOwnerKey) return;
+  skillsBadgeOwnerKey = next;
+  void loadSkillsBadge();
+});
 
 /* Git 工作区状态先拉一次，把侧栏的「文件变更 N」填上。
  * 失败也无所谓 —— 不是 Git 仓库、没装 git、还没选项目都是正常情况，

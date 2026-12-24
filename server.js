@@ -1806,6 +1806,7 @@ const extensionMarket = createExtensionMarket({
   canManage: () => extensionPackagesRef?.canManageAgentDir() === true,
   operations: capabilityInstall,
 });
+bindCapabilityHandle(extensionMarket);
 const extensionPackages = extensionPackagesRef = createExtensionPackages({
   runtime: capability.runtime,
   env: process.env,

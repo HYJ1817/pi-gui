@@ -285,7 +285,7 @@ function createWorld(label, entry) {
 
   await check('each page reads only its own fact source, only through api.js', () => {
     const allowed = new Map([
-      [path.join(SKILLS_DIR, 'page.js'), ['deleteSkill', 'fetchSkills', 'restartBackend', 'setSkillEnabled', 'undoSkillChange']],
+      [path.join(SKILLS_DIR, 'page.js'), ['deleteSkill', 'fetchSkills', 'gitConversationScope', 'restartBackend', 'setSkillEnabled', 'undoSkillChange']],
       [path.join(SKILLS_DIR, 'detail.js'), ['fetchSkillDetail']],
       [path.join(SKILLS_DIR, 'editor.js'), ['checkSkill', 'createSkill', 'fetchSkillSource', 'saveSkill']],
       [path.join(SKILLS_DIR, 'import.js'), ['commitSkillImport', 'stageSkillImport']],
@@ -293,7 +293,7 @@ function createWorld(label, entry) {
       [path.join(SKILLS_DIR, 'market.js'), ['fetchSkillMarket', 'fetchSkillMarketFile', 'installSkillMarketEntry', 'previewSkillMarketEntry', 'refreshSkillMarket', 'skillMarketSources']],
       [path.join(EXT_DIR, 'installed.js'), ['fetchExtensionPackages', 'fetchExtensions']],
       [path.join(EXT_DIR, 'market.js'), ['extensionMarketAction', 'fetchExtensionMarket']],
-      [path.join(EXT_DIR, 'operations.js'), ['extensionPackageAction']],
+      [path.join(EXT_DIR, 'operations.js'), ['extensionPackageAction', 'gitConversationScope']],
       [path.join(EXT_DIR, 'package-detail.js'), ['fetchExtensionMarketItem', 'fetchExtensionPackages']],
     ]);
     for (const file of NEW_MODULES) {

@@ -11,6 +11,7 @@ import {
 } from './parts.js';
 import { extensionMarketCardState, extensionMarketCountText, extensionMarketMeta, extensionMarketNotes } from './market-model.js';
 import { openExtensionPackageDetail } from './package-detail.js';
+import { extensionScopeKey } from './operations.js';
 
 const PAGE_SIZE = 24;
 
@@ -43,6 +44,7 @@ export function renderExtensionMarket(holder, { isLive, operations, onCount = ()
 
   let disposed = false;
   let generation = S.workspaceGeneration;
+  let capturedScope = extensionScopeKey();
   let request = 0;
   let timer = null;
   let snapshotTimer = null;
@@ -58,7 +60,7 @@ export function renderExtensionMarket(holder, { isLive, operations, onCount = ()
   let stale = false;
   const consentOwner = {};
   const current = () => !disposed && isLive();
-  const live = () => current() && ownsWorkspace(generation);
+  const live = () => current() && ownsWorkspace(generation) && capturedScope === extensionScopeKey();
 
   function dismissConsent() {
     if (confirmSurfaceMeta()?.owner === consentOwner) dismissConfirm();
@@ -230,6 +232,7 @@ export function renderExtensionMarket(holder, { isLive, operations, onCount = ()
     clearTimeout(snapshotTimer);
     const token = ++request;
     generation = S.workspaceGeneration;
+    capturedScope = extensionScopeKey();
     stale = false;
     loading = true;
     error = '';
@@ -262,7 +265,7 @@ export function renderExtensionMarket(holder, { isLive, operations, onCount = ()
 
   async function changeRemote(action) {
     if (!live() || changing || S.switching) return;
-    const owner = generation;
+    const owner = capturedScope;
     if (action === 'consent' || action === 'revoke') {
       const consent = action === 'consent';
       const confirmed = await confirmModal({
@@ -273,12 +276,12 @@ export function renderExtensionMarket(holder, { isLive, operations, onCount = ()
         okText: consent ? '启用' : '关闭在线目录',
         meta: { owner: consentOwner },
       });
-      if (confirmed !== true || !live() || !ownsWorkspace(owner) || S.switching) return;
+      if (confirmed !== true || !live() || capturedScope !== owner || S.switching) return;
     }
     changing = true;
     render();
     const result = await extensionMarketAction(action);
-    if (!live() || !ownsWorkspace(owner)) return;
+    if (!live() || capturedScope !== owner) return;
     if (action === 'revoke' && result?.consent?.remote === false) {
       response = null;
       items = [];
@@ -288,7 +291,7 @@ export function renderExtensionMarket(holder, { isLive, operations, onCount = ()
     }
     changing = false;
     await load();
-    if (!live() || !ownsWorkspace(owner)) return;
+    if (!live() || capturedScope !== owner) return;
     if (result?.ok !== true && !response?.snapshot?.error) {
       error = result?.network ? '目录操作连接失败，请重试。' : result?.error || '目录操作失败，请重试。';
       render();
@@ -327,6 +330,25 @@ export function renderExtensionMarket(holder, { isLive, operations, onCount = ()
     onCount(null);
     render();
   }
+  const onScope = () => {
+    if (!current()) return;
+    clearTimeout(timer);
+    clearTimeout(snapshotTimer);
+    dismissConsent();
+    detail?.close();
+    detail = null;
+    items = [];
+    response = null;
+    resultsQuery = null;
+    loading = false;
+    changing = false;
+    stale = false;
+    error = '';
+    onCount(null);
+    ++request;
+    void load();
+  };
+  document.addEventListener('pi-gui:git-scope', onScope);
   void load();
 
   return {
@@ -340,6 +362,7 @@ export function renderExtensionMarket(holder, { isLive, operations, onCount = ()
     invalidate,
     dispose() {
       disposed = true;
+      document.removeEventListener('pi-gui:git-scope', onScope);
       clearTimeout(timer);
       clearTimeout(snapshotTimer);
       dismissConsent();

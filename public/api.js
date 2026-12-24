@@ -1058,11 +1058,11 @@ export const extensionPackageAction = (action, id) =>
 
 /** 插件市场目录的一页。没有用户同意时后端只回内置条目，不发任何网络请求。 */
 export const fetchExtensionMarket = (params = {}) =>
-  getJSON('/api/extensions/market?' + new URLSearchParams(params));
+  getJSON('/api/extensions/market?' + new URLSearchParams(params), gitScopeHeaders());
 export const fetchExtensionMarketItem = (id) =>
-  getJSON('/api/extensions/market/item?' + new URLSearchParams({ id }));
+  getJSON('/api/extensions/market/item?' + new URLSearchParams({ id }), gitScopeHeaders());
 /** 市场动作：`consent`（同意读取在线目录）/ `revoke`（撤回并清缓存）/ `refresh`（重新读取目录）。 */
-export const extensionMarketAction = (action) => sendJSON('/api/extensions/market', { body: { action } });
+export const extensionMarketAction = (action) => sendJSON('/api/extensions/market', { body: { action }, headers: gitScopeHeaders() });
 
 /* ---------- 附件上传 ---------- */
 

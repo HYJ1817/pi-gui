@@ -116,6 +116,69 @@ const withTimeout = (promise, ms, label) => Promise.race([
       assert.equal(listed.body.ok, false);
       assert.equal(listed.body.code, 'project-gone');
     });
+
+    // 市场目录只缓存公共条目；已安装状态必须跟随当前会话的真实工作区。
+    const { createExtensionPackages } = await import('../server/extension-packages.js');
+    const { createExtensionMarket } = await import('../server/extension-market.js');
+    const marketRoot = path.join(root, 'market-scope');
+    const marketHome = path.join(marketRoot, 'home');
+    const marketAgent = path.join(marketHome, '.pi', 'agent');
+    const marketMain = path.join(marketRoot, 'main');
+    const marketWorktree = path.join(marketRoot, 'worktree');
+    const putFile = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, value); };
+    const putPkg = (rootDir, name, version) => putFile(path.join(rootDir, 'npm', 'node_modules', name, 'package.json'), JSON.stringify({ name, version }));
+    putFile(path.join(marketAgent, 'settings.json'), JSON.stringify({ packages: ['npm:pi-browser-harness'] }));
+    putPkg(marketAgent, 'pi-browser-harness', '1.0.0');
+    putFile(path.join(marketMain, '.pi', 'settings.json'), JSON.stringify({ packages: ['npm:pi-web-access'] }));
+    putPkg(path.join(marketMain, '.pi'), 'pi-web-access', '1.0.0');
+    putFile(path.join(marketWorktree, '.pi', 'settings.json'), JSON.stringify({ packages: ['npm:pi-memory'] }));
+    putPkg(path.join(marketWorktree, '.pi'), 'pi-memory', '1.0.0');
+    const marketConversation = { main: '22222222-2222-4222-8222-222222222222', worktree: '33333333-3333-4333-8333-333333333333' };
+    const marketScope = createCapabilityScope({
+      runtime: { getCurrentCwd: () => null, getWorkspaceGeneration: () => 0 },
+      rpc: { request: async () => { throw new Error('classic'); }, getState: () => ({ bridgeRun: 0 }) },
+      registry: () => ({
+        workspaceIdentityOf(id) {
+          if (id === marketConversation.main) return { id: 'project-market-main', epoch: 'e1' };
+          if (id === marketConversation.worktree) return { id: 'worktree-market', epoch: 'e2' };
+          return null;
+        },
+      }),
+      withWorkspace: (identity, action) => action({
+        cwd: identity.id === 'project-market-main' ? marketMain : marketWorktree,
+        workspaceEpoch: identity.epoch,
+      }),
+    });
+    fs.mkdirSync(path.join(marketRoot, 'data'), { recursive: true });
+    const packages = createExtensionPackages({ runtime: marketScope.runtime, env: { HOME: marketHome }, operations: null });
+    const market = createExtensionMarket({ dataDir: path.join(marketRoot, 'data'), readInstalled: () => packages.installedIndex() });
+    const marketList = async conversationId => {
+      let payload = null;
+      const res = {
+        headersSent: false,
+        writeHead() {},
+        end(text) { payload = JSON.parse(text); },
+      };
+      await marketScope.run(
+        { headers: { 'x-pi-gui-conversation': conversationId } },
+        () => market.handle({ method: 'GET' }, res, new URL('http://127.0.0.1/api/extensions/market')),
+      );
+      return payload;
+    };
+    await check('插件市场按当前会话工作区计算项目包，不把主项目的工作区装法带给 Worktree', async () => {
+      const main = await marketList(marketConversation.main);
+      assert.equal(main.ok, true);
+      const byName = (payload, name) => payload.items.find(entry => entry.name === name);
+      assert.equal(byName(main, 'pi-web-access').installed.state, 'installed');
+      assert.equal(byName(main, 'pi-web-access').installed.scope, 'project');
+      assert.equal(byName(main, 'pi-browser-harness').installed.scope, 'global');
+      assert.equal(byName(main, 'pi-memory').installed.state, 'none');
+      const wt = await marketList(marketConversation.worktree);
+      assert.equal(byName(wt, 'pi-memory').installed.state, 'installed');
+      assert.equal(byName(wt, 'pi-memory').installed.scope, 'project');
+      assert.equal(byName(wt, 'pi-web-access').installed.state, 'none');
+      assert.equal(byName(wt, 'pi-browser-harness').installed.scope, 'global');
+    });
     console.log(`\n${passed}/${passed} 通过`);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
