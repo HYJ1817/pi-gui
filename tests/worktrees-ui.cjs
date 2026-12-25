@@ -88,5 +88,6 @@ const ok = (name, value) => { assert.ok(value, name); checks++; console.log('  o
   openWorktreeManager(project, { activateWorkspace: async () => {} }); document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   resolveSlow({ json: async () => ({ ok: true, items: rows, contextGeneration: 7 }) }); await new Promise(r => setTimeout(r, 10));
   ok('迟到列表不能恢复已关闭 modal', document.getElementById('modal').hidden && !modal.textContent);
+  await require('./fixtures/worktree-open-ui.cjs')(ok);
   console.log(`Worktree UI: ${checks}/${checks} passed`); dom.window.close();
 })().catch(e => { console.error(e); process.exitCode = 1; });

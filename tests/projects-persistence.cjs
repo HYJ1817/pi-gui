@@ -420,6 +420,23 @@ async function main() {
     });
 
     for (const action of ['activate', 'remove-current']) {
+      await check(`idle session admitted during native preparation rejects ${action} before publication`, async () => {
+        const f = fixture('late-session-' + action), gate = heldCapture();
+        let live = false;
+        const service = f.make(f.a, { ...gate, hasLiveSessions: () => live });
+        const pending = action === 'activate' ? request(service, 'POST', '/activate', { path: f.b }) : remove(service, f.a);
+        try {
+          await atCapture(gate, pending);
+          live = true;
+          gate.release();
+          const response = await pending;
+          assert.equal(response.status, 409);
+          assert.equal(response.body.code, action === 'activate' ? 'active_sessions' : 'workspace-busy');
+          assert.match(response.body.error, /独立会话/);
+          unchangedRuntime(f, service);
+        } finally { gate.release(); await pending; }
+      });
+
       await check(`busy work admitted during native preparation rejects ${action} before publication`, async () => {
         const f = fixture('late-busy-' + action), gate = heldCapture();
         let busy = null;

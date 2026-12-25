@@ -71,6 +71,12 @@ export function boot() {
     workspace: S.workspaceGeneration, bridgeRun: S.bridgeRun, bridgeInstance: S.bridgeInstance,
     fence: classicHistoryFence(), initial: sequence === 1, activeAtBoot: S.streaming, frames: [], frameLength: 0,
   };
+  if (S.switching && S.syncPending) {
+    S.syncPending = {
+      state: true, messages: true, stateId: load.stateId, messagesId: load.messagesId,
+      workspace: load.workspace, bridgeRun: load.bridgeRun, bridgeInstance: load.bridgeInstance,
+    };
+  }
   load.deadline = setTimeout(() => {
     if (!isCurrentHistoryLoad(load) || load.messages) return;
     if (provisional && !load.historyRequested) {

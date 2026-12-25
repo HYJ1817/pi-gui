@@ -318,7 +318,22 @@ export const controlProcess = body => sendJSON('/api/processes',{body});
 export const fetchProcessLogs = (generation,id,revision,cursor=0) => getJSON('/api/processes?'+new URLSearchParams({generation,id,revision,cursor}));
 export const fetchProjects = () => getJSON('/api/projects');
 export const fetchWorktrees = project => getJSON('/api/worktrees?' + new URLSearchParams({ project }));
-export const worktreeAction = (action, args, contextGeneration) => sendJSON('/api/worktrees', { body: { action, ...args, contextGeneration } });
+export async function worktreeAction(action, args, contextGeneration) {
+  if (action !== 'open') return sendJSON('/api/worktrees', { body: { action, ...args, contextGeneration } });
+  const controller = new AbortController();
+  let timer;
+  const request = sendJSON('/api/worktrees', {
+    body: { action, ...args, contextGeneration }, signal: controller.signal,
+  });
+  const deadline = new Promise(resolve => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve({ ok: false, network: true, timedOut: true, code: 'worktree_open_unknown' });
+    }, 10000);
+  });
+  try { return await Promise.race([request, deadline]); }
+  finally { clearTimeout(timer); }
+}
 
 /** 版本检查（P5）。后端只读公开 GitHub Release 元数据，不下载、不安装。
  *

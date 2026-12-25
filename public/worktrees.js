@@ -18,12 +18,18 @@ export function openWorktreeManager(project, { activateWorkspace } = {}) {
   const generation = S.workspaceGeneration;
   const current = () => alive && generation === S.workspaceGeneration;
   const switched = () => { if (alive && !current()) closeModal(); };
-  document.addEventListener('pi-gui:workspace-generation', switched);
+  const navigationEvents = ['pi-gui:workspace-generation'];
+  for (const name of navigationEvents) document.addEventListener(name, switched);
   openModal((card, close) => {
     card.classList.add('wide', 'wt-manager');
     card.setAttribute('aria-label', '工作区管理');
     const head = node('div', 'wt-head');
-    const headRuntime=button('独立会话', () => { close(); openRuntimeSessions(project); }); headRuntime.classList.add('ghost'); const headClose=button('关闭', close); headClose.classList.add('ghost'); head.append(node('h3', '', '工作区管理'), headRuntime, headClose); card.append(head);
+    const headRuntime = button(uiText('独立会话', 'Isolated sessions'), () => { close(); openRuntimeSessions(project); });
+    headRuntime.classList.add('ghost');
+    const headClose = button(uiText('关闭', 'Close'), close);
+    headClose.classList.add('ghost');
+    head.append(node('h3', '', '工作区管理'), headRuntime, headClose);
+    card.append(head);
     card.append(node('p', 'modal-desc', `${project.name || '项目'} · 独立会话须使用不同工作区。`));
     const notice = node('div', 'wt-notice'); notice.setAttribute('role', 'status'); card.append(notice);
     const list = node('div', 'wt-list'); card.append(list);
@@ -43,6 +49,57 @@ export function openWorktreeManager(project, { activateWorkspace } = {}) {
       createButton.disabled = busy || !Number.isInteger(contextGeneration);
     }
     function error(result) { notice.textContent = result?.error || '操作未完成，请刷新重试。'; }
+    async function openWorkspace(row, trigger) {
+      if (busy || !current() || !activateWorkspace || !Number.isInteger(contextGeneration)) return;
+      if (row.kind === 'main') {
+        close();
+        return activateWorkspace(row);
+      }
+      const expected = contextGeneration;
+      lock(true);
+      trigger.setAttribute('aria-busy', 'true');
+      notice.textContent = uiText('正在打开工作区…', 'Opening worktree…');
+      async function submitOpen() {
+        // Queued opens may still be dismissed. After dispatch, the server can
+        // commit the switch even if the user closes the dialog or aborts fetch.
+        card.setAttribute('aria-busy', 'true');
+        headClose.disabled = true;
+        card.focus();
+        const preserveFocusOnMask = event => {
+          if (event.target === document.querySelector('#modal')) event.preventDefault();
+        };
+        document.addEventListener('mousedown', preserveFocusOnMask, true);
+        try {
+          return await worktreeAction('open', { id: row.id, epoch: row.epoch }, expected);
+        } finally {
+          document.removeEventListener('mousedown', preserveFocusOnMask, true);
+          if (current()) {
+            card.removeAttribute('aria-busy');
+            headClose.disabled = false;
+          }
+        }
+      }
+      try {
+        const result = await activateWorkspace(row, submitOpen, current);
+        if (result?.staleIntent) { notice.textContent = ''; return; }
+        if (!current()) return;
+        if (result === false || result?.ok === true) return close();
+        if (!result || result.network || typeof result.ok !== 'boolean') {
+          await load(uiText('打开结果未知，请核对当前工作区。', 'Open result unknown. Check the current worktree. '), true);
+        } else if (result.code === 'active_sessions') {
+          notice.textContent = uiText(result.error || '请在「独立会话」中逐一选择「关闭会话」后重试。',
+            'Open sessions block switching, even when idle. In Isolated sessions, choose Close session for each open session and try again.');
+        } else error(result);
+      } finally {
+        if (current()) {
+          trigger.removeAttribute('aria-busy');
+          lock(false);
+          if (document.activeElement === document.body || document.activeElement === card) {
+            (trigger.isConnected ? trigger : headClose).focus();
+          }
+        }
+      }
+    }
     async function action(name, row, extra = {}) {
       if (busy || !current() || !Number.isInteger(contextGeneration)) return; lock(true);
       try {
@@ -82,6 +139,7 @@ export function openWorktreeManager(project, { activateWorkspace } = {}) {
     async function load(receipt = '', uncertain = false) {
       // Only a fresh inventory authorizes another action. A successful write
       // and its subsequent refresh have independent outcomes.
+      if (uncertain) notice.textContent = receipt;
       contextGeneration = undefined;
       createButton.disabled = true;
       const request = ++order;
@@ -111,11 +169,7 @@ export function openWorktreeManager(project, { activateWorkspace } = {}) {
         item.append(info);
         if (row.kind !== 'external') {
           const usable = row.health === 'healthy' && !row.archived && !row.current;
-          const open = button(row.current ? '当前' : '打开', async () => {
-            if (busy || !current() || !activateWorkspace) return;
-            const expected = contextGeneration; close();
-            await activateWorkspace(row, row.kind === 'main' ? undefined : () => worktreeAction('open', { id: row.id, epoch: row.epoch }, expected));
-          });
+          const open = button(row.current ? '当前' : uiText('打开', 'Open'), () => openWorkspace(row, open));
           open.classList.add('ghost'); open.dataset.unavailable = String(!usable); open.disabled = busy || !usable; item.append(open);
           if (row.kind === 'managed') {
             const menu = button('', () => openActionMenu(menu, [
@@ -136,7 +190,8 @@ export function openWorktreeManager(project, { activateWorkspace } = {}) {
     }
     void load();
   }, () => {
-    alive = false; order++; document.removeEventListener('pi-gui:workspace-generation', switched);
+    alive = false; order++;
+    for (const name of navigationEvents) document.removeEventListener(name, switched);
     closeActionMenu(); if (confirming) dismissConfirm();
   });
 }

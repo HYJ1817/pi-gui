@@ -20,6 +20,7 @@ const MESSAGES = {
   stale_workspace: '工作区身份已变化，请刷新后重试。', workspace_unavailable: '工作区已丢失或身份不明；可保留历史并新建工作区。',
   confirmation_expired: '创建确认已失效，请重新预检。', confirmation_changed: '预检事实已变化，请重新确认。',
   workspace_busy: '当前任务、停止或清理尚未完成，请先完成或停止。', workspace_in_use: '此工作区正在使用，请先切回主工作区并完成清理。',
+  active_sessions: '仍有独立会话打开，即使空闲也会阻止切换。\n请在「独立会话」中逐一选择「关闭会话」后重试。',
   workspace_archived: '工作区已归档，请先取消归档。', worktree_locked: 'Git 已锁定此工作区，请先人工检查。',
   dirty_worktree: '存在未提交、未跟踪或 ignored 文件，保守拒绝移除；请先自行保留或清理。',
   unmerged_work: '尚有未合并工作或整合目标不明，保守拒绝移除。', submodule_present: '存在子模块或嵌套仓库，保守拒绝移除。',
@@ -278,7 +279,9 @@ export function createWorktrees({ dataDir, getProjects, getContext = () => ({ cw
     await projectInfo(r.project); const cwd = path.join(target(r), r.prefix || '');
     if (!isInside(target(r), fs.realpathSync(cwd))) throw failure('unsafe_path');
     guard(); checkBusy();
-    const result = await activate(cwd, r.project); if (!result?.ok) throw failure('workspace_busy'); return { ok: true, cwd, workspace: summary(r) };
+    const result = await activate(cwd, r.project);
+    if (!result?.ok) throw failure(result?.code === 'active_sessions' ? 'active_sessions' : 'workspace_busy');
+    return { ok: true, cwd, workspace: summary(r) };
   }, expected);
   const archive = (args, expected) => serialize(async guard => {
     checkBusy(); const r = lookup(args); if (typeof args.archived !== 'boolean') throw failure('invalid_request');
