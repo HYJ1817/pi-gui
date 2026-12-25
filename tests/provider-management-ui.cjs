@@ -3328,7 +3328,7 @@ test('project defaults and fallback only offer enabled providers, without rewrit
   w.fetch = async (url, options) => {
     if (url !== '/api/project-config') return fetch(url, options);
     if (options?.method === 'PUT') calls.push(JSON.parse(options.body));
-    return { ok: true, status: 200, json: async () => ({ ok: true, hasProject: true, cwd: 'fixture', config }) };
+    return { ok: true, status: 200, json: async () => ({ ok: true, hasProject: true, cwd: 'fixture', config, revision: 'enabled-test' }) };
   };
   w.S.models.push({ provider: 'example-ai', id: 'extra', name: 'Hidden extra' });
   await w.openProjectSettings();
@@ -3349,8 +3349,11 @@ test('project defaults and fallback only offer enabled providers, without rewrit
   snapshot.services[0].enabled = false;
   await w.loadProviders();
   assert.match(primary.textContent, /已停用/);
+  card.querySelector('textarea').value = 'Edit instructions only';
   card.querySelector('.modal-actions .primary').click();
   assert.ok(await uiWaitFor(() => calls.length));
+  assert.equal(calls[0].expectedRevision, 'enabled-test');
+  assert.equal(calls[0].instructions, 'Edit instructions only');
   assert.deepEqual(calls[0].model, config.model);
   assert.deepEqual(calls[0].fallback, config.fallback);
 });

@@ -36,6 +36,7 @@ import { toast } from './ui/toast.js';
 import { createPicker } from './ui/picker.js';
 import { setModel } from './rpc.js';
 import { createFallbackSettings } from './ui/fallback-settings.js';
+import { copyButton } from './ui/capability-setup.js';
 import { modelIdentity } from './model-capabilities.js';
 import { pickerProviderEnabled, pickerProvidersNotice, retryPickerProviders } from './provider-management/picker-visibility.js';
 import { whenModels } from './usage.js';
@@ -162,10 +163,41 @@ function field(label, hint) {
 
 function note(text, kind = '') {
   const n = document.createElement('div');
-  n.className = 'cfg-note' + (kind ? ' ' + kind : '');
+  n.className = 'cfg-note plain' + (kind ? ' ' + kind : '');
   n.textContent = text;
   return n;
 }
+
+// Only display editable settings. No paths, request metadata or file witnesses.
+function referenceField(title, config) {
+  const box = field(title);
+  const text = document.createElement('textarea');
+  text.readOnly = true;
+  text.rows = 7;
+  text.setAttribute('aria-label', title);
+  const none = uiText('未指定', 'Not set');
+  const model = config.model ? config.model.provider + ' / ' + config.model.id : none;
+  const fallback = config.fallback?.enabled ? uiText('开', 'On') : uiText('关', 'Off');
+  text.value = [
+    uiText('默认模型', 'Model') + ' · ' + model,
+    uiText('思考强度', 'Thinking') + ' · ' + (config.thinking || none),
+    uiText('项目指令', 'Instructions'), config.instructions || none,
+    uiText('自动备用', 'Fallback') + ' · ' + fallback,
+    ...(config.fallback?.chain || []).map((m, i) => (i + 1) + '. ' + m.providerId + ' / ' + m.modelId),
+    uiText('忽略规则', 'Ignore'), (config.ignore || []).join('\n') || none,
+    uiText('常用命令', 'Commands'), (config.commands || []).map(c => c.name + ' · ' + c.command).join('\n') || none,
+  ].join('\n');
+  text.setSelectionRange(0, 0);
+  box.append(text, copyButton(text.value, uiText('复制内容', 'Copy text')));
+  return box;
+}
+
+function hasRevision(data) {
+  return typeof data?.revision === 'string' && data.revision.length > 0;
+}
+
+// Bound both the response and its body. A timed out PUT may have committed.
+const settingsRequest = () => ({ signal: AbortSignal.timeout(30_000) });
 
 export async function openProjectSettings() {
   const target = settingsTarget();
@@ -195,16 +227,12 @@ export async function openProjectSettings() {
     card.append(title, error, retry);
   }
   let j;
-  try { j = await fetchProjectConfig(target); }
+  try { j = await fetchProjectConfig(target, settingsRequest()); }
   catch { return showSettingsProblem('读取项目配置失败。请重试。'); }
   if (!active) return;
-  if (!targetCurrent(target) || !j || j.ok === false || !j.hasProject || !j.config) {
+  if (!targetCurrent(target) || !j || j.ok === false || !j.hasProject || !j.config || (j.cwd && j.cwd !== target.cwd)) {
     return showSettingsProblem('读取项目配置失败或设置已失效。请重新打开项目设置。');
   }
-
-  const cfg = j.config;
-  const limits = j.limits || {};
-  const instrLimit = limits.instructions || 32 * 1024;
 
   let fetchedModels = [];
   if (target.kind === 'runtime') {
@@ -213,7 +241,7 @@ export async function openProjectSettings() {
       const loading = card.querySelector('.cfg-note');
       if (loading) loading.textContent = '正在读取可用模型…';
       let options = null;
-      try { options = await fetchDraftModelOptions(target.scope); }
+      try { options = await fetchDraftModelOptions(target.scope, settingsRequest()); }
       catch { return showSettingsProblem('读取可用模型失败。请重试。'); }
       if (!active) return;
       if (!targetCurrent(target)) return showSettingsProblem('会话已变化，请重新打开项目设置。');
@@ -229,6 +257,15 @@ export async function openProjectSettings() {
     fetched: fetchedModels,
     classic: S.models,
   });
+  editProjectSettings(target, j, catalog);
+}
+
+// A fresh edit always mounts a complete snapshot, including unavailable models,
+// empty fields and the ordered fallback chain. A preview never changes j.
+function editProjectSettings(target, j, catalog, previousDraft = null) {
+  const cfg = j.config;
+  const instrLimit = j.limits?.instructions || 32 * 1024;
+  let active = true;
 
   /* 模型下拉的可选项。用下标当 value —— 模型 id 里可能带 `/`
    * （OpenRouter 那类），拼成 "provider/id" 再切回来会切错。
@@ -287,6 +324,22 @@ export async function openProjectSettings() {
       : '这些偏好只对当前项目生效，保存在项目内的 .pi-gui/config.json，切换项目时会自动恢复。不会保存任何密钥（API Key、访问令牌都不会写进去）。';
     card.appendChild(desc);
 
+    if (previousDraft) {
+      card.appendChild(note(uiText('已载入最新设置。请重新选择要改的项，上一份草稿仅供对照。',
+        'Latest settings loaded. Reapply your changes using the previous draft for reference.')));
+      const reference = referenceField(uiText('上一份草稿（只读）', 'Previous draft (read-only)'), previousDraft);
+      const toggle = document.createElement('button');
+      toggle.type = 'button'; toggle.className = 'btn tiny';
+      function showDraft(visible) {
+        reference.hidden = !visible;
+        toggle.setAttribute('aria-expanded', String(visible));
+        toggle.textContent = visible ? uiText('收起草稿', 'Hide draft') : uiText('查看上一份草稿', 'View previous draft');
+      }
+      toggle.onclick = () => showDraft(reference.hidden);
+      showDraft(false);
+      card.append(toggle, reference);
+    }
+
     // 配置读不出来的原因（非法 JSON、版本不认识、权限…）—— 用户必须看到，
     // 否则他只会觉得「我明明设过，怎么没了」。
     if (j.configReadIssue === 'secure_files_unsupported') {
@@ -295,6 +348,8 @@ export async function openProjectSettings() {
     } else {
       for (const w of j.warnings || []) card.appendChild(note(w, 'warn'));
     }
+    if (j.instructionsMissing) card.appendChild(note(uiText('项目指令还在，启动所需的指令文件缺失。可以在这里重建。',
+      'Your instructions are intact. Rebuild the missing file used to start pi.'), 'warn'));
 
     // 环境变量把某个开关钉住了：说了比不说好，否则改完没反应最难查
     if (j.env && j.env.model) card.appendChild(note('环境变量已固定模型（PI_MODEL / PI_PROVIDER），这里的模型不会生效。', 'dim'));
@@ -400,7 +455,8 @@ export async function openProjectSettings() {
     card.appendChild(fInstr);
 
     /* ---- 忽略规则 ---- */
-    const fIgnore = field('忽略规则', '每行一条。本轮只保存与展示，还没有接入 Git / 文件树消费。');
+    const fIgnore = field(uiText('忽略规则', 'Ignore rules'), uiText('每行一条。仅保存在项目设置中，不影响 Git 或文件树。',
+      'One rule per line. Saved here only. Git and the file tree are unaffected.'));
     const taIgnore = document.createElement('textarea');
     taIgnore.rows = 3;
     taIgnore.placeholder = 'node_modules\ndist\n*.log';
@@ -409,7 +465,8 @@ export async function openProjectSettings() {
     card.appendChild(fIgnore);
 
     /* ---- 常用命令 ---- */
-    const fCmds = field('常用命令', '本轮只保存与展示，不提供运行按钮 —— 现有可用的执行通道只有 pi 的 bash 命令，它会把这行命令与输出写进会话记录，等于替用户污染对话。');
+    const fCmds = field(uiText('常用命令', 'Saved commands'), uiText('这里仅保存命令。需要运行时，请复制到终端。',
+      'Commands are saved here. Copy a command to the terminal to run it.'));
     const cmdBox = document.createElement('div');
     cmdBox.className = 'cfg-cmds';
 
@@ -419,7 +476,7 @@ export async function openProjectSettings() {
 
       const iName = document.createElement('input');
       iName.className = 'cfg-cmd-name';
-      iName.placeholder = '名称';
+      iName.placeholder = uiText('名称', 'Name');
       iName.value = name;
 
       const iCmd = document.createElement('input');
@@ -430,7 +487,7 @@ export async function openProjectSettings() {
       const del = document.createElement('button');
       del.type = 'button';
       del.className = 'cfg-cmd-del';
-      del.title = '删除这一条';
+      del.title = uiText('删除这一条', 'Remove command');
       del.setAttribute('aria-label', del.title);
       del.append(createIcon('close'));
       del.onclick = () => row.remove();
@@ -445,7 +502,7 @@ export async function openProjectSettings() {
     const btnAddCmd = document.createElement('button');
     btnAddCmd.type = 'button';
     btnAddCmd.className = 'btn tiny';
-    btnAddCmd.textContent = '添加一条';
+    btnAddCmd.textContent = uiText('添加一条', 'Add command');
     btnAddCmd.onclick = () => addCmdRow();
 
     fCmds.insertBefore(cmdBox, fCmds.querySelector('.hint'));
@@ -453,8 +510,12 @@ export async function openProjectSettings() {
     card.appendChild(fCmds);
 
     /* ---- 动作 ---- */
+    const feedback = document.createElement('div');
+    feedback.className = 'cfg-feedback';
+    card.appendChild(feedback);
     const actions = document.createElement('div');
     actions.className = 'modal-actions';
+    let saving = false, needsReview = false, reset = false;
 
     const btnReset = document.createElement('button');
     btnReset.type = 'button';
@@ -462,6 +523,7 @@ export async function openProjectSettings() {
     btnReset.textContent = '恢复默认';
     btnReset.title = '把表单填回默认值，点「保存」才真正生效';
     btnReset.onclick = () => {
+      reset = true;
       // 只改表单，不直接写盘 —— 「恢复默认」误点的代价太大，多一步确认
       const d = j.defaults || { model: null, thinking: null, instructions: '', ignore: [], commands: [] };
       modelPicker.setValue('0');
@@ -470,7 +532,7 @@ export async function openProjectSettings() {
       taInstr.value = d.instructions || '';
       syncInstrHint();
       taIgnore.value = (d.ignore || []).join('\n');
-      cmdBox.innerHTML = '';
+      cmdBox.replaceChildren();
       for (const c of d.commands || []) addCmdRow(c.name, c.command);
       if (!(d.commands || []).length) addCmdRow();
       toast('已填回默认值，点「保存」才会生效', 'info');
@@ -479,73 +541,165 @@ export async function openProjectSettings() {
     const btnCancel = document.createElement('button');
     btnCancel.type = 'button';
     btnCancel.className = 'btn';
-    btnCancel.textContent = '取消';
+    btnCancel.textContent = uiText('取消', 'Cancel');
     btnCancel.onclick = close;
 
     const btnSave = document.createElement('button');
     btnSave.type = 'button';
     btnSave.className = 'btn primary';
-    btnSave.textContent = '保存';
-    fallbackEditor.onChange(valid => { btnSave.disabled = !valid; });
-    btnSave.onclick = async () => {
-      if (!fallbackEditor.valid()) return toast('请先修正备用模型配置。', 'warn');
-      const picked = choices[Number(modelPicker._state().value)] || choices[0];
-
-      const commands = [];
-      for (const row of cmdBox.querySelectorAll('.cfg-cmd')) {
-        const name = row.querySelector('.cfg-cmd-name').value.trim();
-        const command = row.querySelector('.cfg-cmd-text').value.trim();
-        if (name && command) commands.push({ name, command });
-      }
-
-      const payload = {
+    const repair = Boolean((j.warnings?.length || j.instructionsMissing) && hasRevision(j));
+    const saveText = j.unsupportedVersion ? uiText('覆盖新版配置', 'Replace newer settings')
+      : repair ? uiText('修复并保存', 'Repair and save') : uiText('保存', 'Save');
+    btnSave.textContent = saveText;
+    function updateActions() {
+      btnSave.disabled = saving || needsReview || !fallbackEditor.valid() || !hasRevision(j);
+      btnReset.disabled = saving || needsReview || !hasRevision(j);
+      btnReset.hidden = btnSave.hidden = needsReview;
+      btnCancel.disabled = saving;
+    }
+    actions.append(btnReset, btnCancel, btnSave);
+    card.appendChild(actions);
+    fallbackEditor.onChange(updateActions);
+    const initialInstructions = taInstr.value;
+    function readForm() {
+      const commands = [...cmdBox.querySelectorAll('.cfg-cmd')].map(row => ({
+        name: row.querySelector('.cfg-cmd-name').value, command: row.querySelector('.cfg-cmd-text').value,
+      })).filter(row => row.name || row.command);
+      return {
         fallback: fallbackEditor.value(),
-        model: picked.value,
+        model: choices[Number(modelPicker._state().value)]?.value || null,
         thinking: thinkingPicker._state().value || null,
-        instructions: taInstr.value,
-        ignore: taIgnore.value
-          .split('\n')
-          .map((s) => s.trim())
-          .filter(Boolean),
+        // The browser normalizes CRLF in textareas. Editing another field must
+        // not rewrite the original instructions or make an untouched form dirty.
+        instructions: taInstr.value === initialInstructions ? cfg.instructions : taInstr.value,
+        ignore: taIgnore.value.split('\n').map(s => s.trim()).filter(Boolean),
         commands,
       };
+    }
+    const initialForm = JSON.stringify(readForm());
 
-      if (!targetCurrent(target)) {
-        toast('项目会话已变化，设置未保存。请重新打开项目设置。', 'warn');
-        return;
-      }
-      btnSave.disabled = true;
-      btnSave.textContent = '保存中…';
-      const r = await saveProjectConfig(payload, target);
-      btnSave.disabled = false;
-      btnSave.textContent = '保存';
-      if (!targetCurrent(target)) {
-        toast('项目会话已变化；请重新打开项目设置确认保存状态。', 'warn');
-        return;
-      }
+    function report(message) {
+      const problem = note(message, 'warn');
+      problem.setAttribute('role', 'alert');
+      feedback.replaceChildren(problem);
+      actions.replaceChildren(btnReset, btnCancel, btnSave);
+      problem.tabIndex = -1;
+      problem.focus();
+      return problem;
+    }
+    const invalidTarget = uiText('项目会话已变化。请复制需要保留的内容，再重新打开项目设置。',
+      'The session changed. Copy your edits and reopen project settings.');
+    function review(message, failedRead = false) {
+      needsReview = true;
+      updateActions();
+      const problem = report(failedRead
+        ? message + ' ' + uiText('暂时无法读取最新版，请重试。', 'Could not read the latest settings. Try again.') : message);
+      const view = document.createElement('button');
+      view.type = 'button'; view.className = 'btn primary';
+      view.textContent = uiText('查看最新设置', 'View latest settings');
+      actions.prepend(view);
+      actions.scrollIntoView?.({ block: 'end' });
+      view.onclick = async () => {
+        if (!active || view.disabled) return;
+        if (!targetCurrent(target)) return report(invalidTarget);
+        view.disabled = true;
+        view.textContent = uiText('正在读取…', 'Reading…');
+        const latest = await fetchProjectConfig(target, settingsRequest());
+        if (!active) return;
+        if (!targetCurrent(target)) return report(invalidTarget);
+        if (!latest?.ok || !latest.hasProject || latest.cwd !== target.cwd || !latest.config || !hasRevision(latest)) {
+          return review(message, true);
+        }
+        problem.textContent = message;
+        const reference = referenceField(uiText('最新设置（只读）', 'Latest settings (read-only)'), latest.config);
+        const back = document.createElement('button');
+        back.type = 'button'; back.className = 'btn'; back.textContent = uiText('返回草稿', 'Back to draft');
+        back.onclick = () => { review(message); taInstr.focus(); };
+        const adopt = document.createElement('button');
+        adopt.type = 'button'; adopt.className = 'btn primary';
+        adopt.textContent = uiText('按最新版重新编辑', 'Edit from latest');
+        adopt.onclick = () => {
+          if (!active) return;
+          if (!targetCurrent(target)) return report(invalidTarget);
+          editProjectSettings(target, latest, catalog, readForm());
+        };
+        const details = [];
+        if (latest.exists === false) details.push(note(uiText('配置文件不存在，以下为默认值。', 'No settings file exists. Showing defaults.')));
+        for (const warning of latest.warnings || []) details.push(note(warning, 'warn'));
+        feedback.replaceChildren(problem, ...details, reference);
+        view.remove();
+        actions.append(back, adopt);
+        reference.querySelector('textarea').focus();
+        actions.scrollIntoView?.({ block: 'end' });
+      };
+    }
+    if (!hasRevision(j) && j.configReadIssue !== 'secure_files_unsupported') {
+      review(uiText('无法核对打开时的版本。草稿不会写入，请先查看最新设置。',
+        'The original version is unavailable. Review the latest settings before saving.'));
+    }
 
-      if (!r || r.ok !== true) {
-        // 保存失败就把弹层留着，用户的输入不能丢
-        toast((r && r.error) || '保存失败', 'error');
-        return;
+    btnSave.onclick = async () => {
+      if (!active || btnSave.disabled) return;
+      if (!targetCurrent(target)) return report(invalidTarget);
+      const payload = readForm();
+      if (!reset && !repair && JSON.stringify(payload) === initialForm) {
+        close();
+        return toast(uiText('设置没有改动', 'No settings changed'), 'info');
+      }
+      payload.commands = payload.commands.map(c => ({ name: c.name.trim(), command: c.command.trim() }))
+        .filter(c => c.name && c.command);
+      payload.expectedRevision = j.revision;
+      if (reset || repair) payload.saveIntent = reset ? 'reset' : 'repair';
+      saving = true;
+      card.setAttribute('aria-busy', 'true');
+      updateActions();
+      feedback.replaceChildren();
+      const fields = [...card.querySelectorAll('.field')];
+      for (const field of fields) field.inert = true;
+      btnSave.textContent = uiText('保存中…', 'Saving…');
+      const r = await saveProjectConfig(payload, target, settingsRequest());
+      if (!active) return;
+      saving = false;
+      card.removeAttribute('aria-busy');
+      for (const field of fields) field.inert = false;
+      updateActions();
+      btnSave.textContent = saveText;
+      if (!r || r.network || r.commitState === 'unknown') {
+        return review(uiText('保存结果尚未确认。你的修改还在，请先核对最新设置。系统不会自动重试。',
+          'Save result unknown. Your draft is here. Check the latest settings before trying again.'));
+      }
+      if (r.code === 'project_config_changed') {
+        return review(uiText('项目设置已在别处更新。这次没有保存，你的修改还在。',
+          'Settings changed elsewhere. Nothing was saved. Your draft is here.'));
+      }
+      if (r.ok !== true) {
+        const message = r.error || uiText('保存失败', 'Save failed');
+        report(message);
+        return toast(message, 'error');
       }
 
       close();
+      if (r.applicationPending || (r.restartRequired && !r.restarted)) {
+        const pending = uiText('项目设置已保存，本次运行尚未确认应用新设置。',
+          'Settings saved. Changes may not have taken effect in this session.');
+        return toast([pending, ...(r.warnings || [])].join(' '), 'warn');
+      }
       for (const w of r.warnings || []) toast(w, 'warn');
+      if (r.unchanged) return toast(uiText('设置没有改动', 'No settings changed'), 'info');
       if (target.kind === 'runtime') {
         toast(r.applyOnNextStart
           ? '项目设置已保存；指令与思考档位将在此会话下次启动或重启时生效。模型偏好已保存，但现有会话不会自动切换模型。'
           : '项目设置已保存；现有会话的模型不会自动切换。', 'info');
         return;
       }
-      // Classic retains the existing model-RPC and launch-restart behavior.
-      await applyProjectPreferences(await fetchProjectConfig(target));
-      if (r.restartRequired) toast('pi 正在按新配置重启…', 'info');
-      else toast('项目设置已保存', 'info');
+      if (r.restarted) return toast(uiText('项目设置已保存，已请求重启 pi。', 'Settings saved. Restart requested.'), 'info');
+      if (targetCurrent(target)) {
+        const latest = await fetchProjectConfig(target, settingsRequest());
+        if (targetCurrent(target) && latest?.ok) await applyProjectPreferences(latest);
+      }
+      toast(uiText('项目设置已保存', 'Project settings saved'), 'info');
     };
 
-    actions.append(btnReset, btnCancel, btnSave);
-    card.appendChild(actions);
   }, () => {
     active = false;
     if (refreshModelChoices) document.removeEventListener('pi-gui:provider-visibility-change', refreshModelChoices);

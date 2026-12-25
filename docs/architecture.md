@@ -249,6 +249,8 @@ CSP、iframe sandbox 与 Electron frame 注册边界保持不变。行为细节�
   之前，否则会被当成「保存一个叫 models 的供应商」，而且前端拿不到任何报错。
 - **`/api/project-config` 刻意不挂在 `/api/projects/` 前缀下** —— 那个前缀匹配会
   把它吃掉，症状是静默的（GET 返回项目列表、PUT 落进 405）。
+- **项目设置的并发保存**。Classic 和普通会话的 GET 都返回 `revision`。PUT 必须用同一目标打开时的值作为 `expectedRevision`。它用于比较文件和目标身份，不能代替会话授权，也与配置格式字段 `version` 无关。文件版本不匹配时返回 `409 project_config_changed`，前端保留草稿，交由用户[核对最新设置](project-config.md#保存时遇到提示怎么办)。
+- Classic 单独重建缺失的启动指令文件时，原生文件事务同时核对 `.pi-gui/config.json` 的打开版本和目标仍然缺失。普通保存分两步写配置和同步指令。若配置已写入但指令同步失败，标记为等待应用，不自动重启 Pi。
 - **SSE 事件总线**（`server/sse.js`）：`clients` / `backlog`（800 条）/
   `_seq`（单调序号）/ 25s ping。断线重连靠 `_seq` 去重，并按 `bridgeRun`
   过滤掉旧 pi 的事件。

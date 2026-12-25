@@ -78,9 +78,10 @@ function watch(url, events) {
       return state.cwd === a && state.piRunning;
     }, 'A→B→A');
     const before = (await get('/api/status')).bridgeRun;
+    const { revision } = await get('/api/project-config');
     const save = await fetch(base + '/api/project-config', {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ thinking: 'low', __expectedCwd: a }),
+      body: JSON.stringify({ expectedRevision: revision, thinking: 'low', __expectedCwd: a }),
     }).then((r) => r.json());
     assert.equal(save.ok, true, JSON.stringify(save));
     await waitFor(async () => (await get('/api/status')).bridgeRun > before, '项目配置触发重启');

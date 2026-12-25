@@ -155,6 +155,7 @@ let stubCompat = null;
  * 「有配置 / 没项目 / 模型失效 / 环境变量钉住 / 配置读坏了」各种状态。 */
 const CFG_DEFAULTS = { version: 2, model: null, thinking: null, instructions: '', ignore: [], commands: [], fallback: { enabled: false, chain: [] } };
 let stubProjectConfig = {
+  revision: 'settings-fixture',
   ok: true,
   hasProject: true,
   exists: true,
@@ -4111,7 +4112,7 @@ staticCheck();
     /* 保存失败：弹层必须留着，输入不能丢 */
     stubSaveResult = { ok: false, error: '保存失败：EACCES' };
     $('toasts').innerHTML = '';
-    const btnSave2 = [...card3.querySelectorAll('.modal-actions .btn')].find((b) => b.textContent === '保存');
+    const btnSave2 = [...card3.querySelectorAll('.modal-actions .btn')].find((b) => b.textContent === '修复并保存');
     btnSave2.onclick();
     await new Promise((r) => setTimeout(r, 30));
     check('保存失败：弹层不关闭（用户输入不丢）', () => $('modal').hidden === false || '被关掉了');

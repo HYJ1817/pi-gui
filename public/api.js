@@ -407,15 +407,15 @@ export const restartBackend = () => sendJSON('/api/restart');
  * and Classic cwd/owner cannot silently replace it after an await. */
 export const fetchProjectConfig = (target = null, { signal } = {}) => target?.kind === 'runtime'
   ? getJSON('/api/project-config/scoped', { 'X-Pi-Gui-Project-Scope': JSON.stringify(target.scope) }, { signal })
-  : getJSON('/api/project-config', target?.owner ? { 'X-Pi-Gui-Owner': JSON.stringify(target.owner) } : undefined);
+  : getJSON('/api/project-config', target?.owner ? { 'X-Pi-Gui-Owner': JSON.stringify(target.owner) } : undefined, { signal });
 
 export const fetchDraftModelOptions = (scope, { signal } = {}) =>
   getJSON('/api/project-config/model-options', { 'X-Pi-Gui-Project-Scope': JSON.stringify(scope) }, { signal });
 
-export const saveProjectConfig = (config, target = null) => target?.kind === 'runtime'
-  ? sendJSON('/api/project-config/scoped', { method: 'PUT', body: config, applicationScoped: true,
+export const saveProjectConfig = (config, target = null, { signal } = {}) => target?.kind === 'runtime'
+  ? sendJSON('/api/project-config/scoped', { method: 'PUT', body: config, signal, applicationScoped: true,
     headers: { 'X-Pi-Gui-Project-Scope': JSON.stringify(target.scope) } })
-  : sendJSON('/api/project-config', { method: 'PUT', body: { ...config, __expectedCwd: target ? target.cwd : S.cwd },
+  : sendJSON('/api/project-config', { method: 'PUT', signal, body: { ...config, __expectedCwd: target ? target.cwd : S.cwd },
     ...(target ? { applicationScoped: true, headers: target.owner ? { 'X-Pi-Gui-Owner': JSON.stringify(target.owner) } : {} } : {}) });
 
 /* ---------- 供应商 ---------- */

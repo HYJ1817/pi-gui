@@ -123,8 +123,9 @@ async function call(pc, method, url, { headers = {}, body = '' } = {}) {
   return res;
 }
 
-const putJSON = (pc, payload) =>
-  call(pc, 'PUT', '/api/project-config', { body: JSON.stringify(payload) });
+const readRevision = async pc => (await call(pc, 'GET', '/api/project-config')).jsonBody().revision;
+const putJSON = async (pc, payload) =>
+  call(pc, 'PUT', '/api/project-config', { body: JSON.stringify({ expectedRevision: await readRevision(pc), ...payload }) });
 
 /* ---------- 临时项目 ---------- */
 
@@ -544,7 +545,7 @@ function cleanup() {
     // 18：客户端塞路径一律无效
     runtime.setCurrentCwd(a);
     await call(pc, 'PUT', '/api/project-config?projectPath=' + encodeURIComponent(b) + '&path=' + encodeURIComponent(b), {
-      body: JSON.stringify({ thinking: 'medium', projectPath: b, absolutePath: b, cwd: b, path: b }),
+      body: JSON.stringify({ expectedRevision: await readRevision(pc), thinking: 'medium', projectPath: b, absolutePath: b, cwd: b, path: b }),
     });
     const onA2 = JSON.parse(fs.readFileSync(configPath(a), 'utf8'));
     const onB = JSON.parse(fs.readFileSync(configPath(b), 'utf8'));

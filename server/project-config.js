@@ -28,6 +28,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { normalizeFallbackConfig } from '../lib/model-fallback.js';
 import * as secureFiles from '../lib/secure-files.js';
@@ -386,6 +387,32 @@ const sameOwner = (a, b) => a === b || Boolean(a && b && typeof a === 'object' &
   && Object.keys(a).length === Object.keys(b).length && Object.keys(b).every(key => a[key] === b[key]));
 const scopeFailure = code => { throw Object.assign(Error(code), { code }); };
 
+// A form revision is a comparison value, never write authority. Only the fresh
+// read used for merging can supply the native writer's expected witness. Ignore
+// directory timestamps (unrelated edits), but include directory replacements.
+function formRevision(detail, target) {
+  const w = detail.auth?.witness, leaf = w?.target;
+  if (detail.securityFailure || !w?.root?.identity || !leaf) return null;
+  if (detail.public.exists ? leaf.type !== 'file' || !leaf.identity || !leaf.contentHash : leaf.type !== 'missing') return null;
+  return createHash('sha256').update(JSON.stringify([
+    target, detail.public.cwd, w.root.identity, w.rootChain.map(entry => entry.identity),
+    w.parents.map(entry => entry.identity), w.path, leaf.type, leaf.identity, leaf.size, leaf.lastWrite, leaf.contentHash,
+  ])).digest('hex');
+}
+
+function changedConfig() {
+  return { status: 409, body: { ok: false, code: 'project_config_changed',
+    error: '项目设置已更新或缺少打开时的版本。这次没有保存，请核对最新设置。' } };
+}
+
+function saveError(error) {
+  if (error.code === 'secure_files_commit_unknown') return { status: 409, body: { ok: false, code: error.code,
+    commitState: 'unknown', error: '保存结果尚未确认，请重新读取项目设置后核对。本次未自动重试。' } };
+  if (['secure_files_stale', 'secure_files_not_found', 'secure_files_exists'].includes(error.code)) return changedConfig();
+  if (['stale_workspace', 'stale_runtime'].includes(error.code)) throw error;
+  return { status: 500, body: { ok: false, code: 'save_failed', error: '保存失败，请检查项目目录是否可写后重试。' } };
+}
+
 /** The renderer supplies an identity, never a project path. Both live and
  * dormant conversations retain their captured workspace and owner (or null).
  * Focus is deliberately not authority: navigating to C must not retarget B's
@@ -501,7 +528,8 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
     try { raw = JSON.parse(text); }
     catch (err) { warnings.push(`${DIR_NAME}/${FILE_NAME} 不是合法 JSON（${err.message.slice(0, 80)}），已按默认值处理；文件没有被改动，保存后才会覆盖它`); return { public: { hasProject: true, cwd, path: file, exists: true, config: defaultConfig(), warnings }, auth, securityFailure }; }
     const normalized = normalizeConfig(raw); warnings.push(...normalized.warnings);
-    return { public: { hasProject: true, cwd, path: file, exists: true, config: normalized.config, warnings }, auth, securityFailure };
+    return { public: { hasProject: true, cwd, path: file, exists: true, config: normalized.config, warnings,
+      ...(normalized.unsupportedVersion ? { unsupportedVersion: normalized.unsupportedVersion } : {}) }, auth, securityFailure };
   }
   async function readAsync(options = {}) { return (await readDetailedAsync(options)).public; }
 
@@ -561,7 +589,7 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
     }
   }
 
-  async function syncInstructionsFromDetailAsync(cwd, detail, { signal = null, beforeDispatch = null } = {}) {
+  async function syncInstructionsFromDetailAsync(cwd, detail, { signal = null, beforeDispatch = null, repairOnly = false } = {}) {
     if (detail.securityFailure || !detail.public.config) return { ok: false, path: null, changed: false, error: '项目配置安全校验失败，本次未同步指令' };
     const text = detail.public.config.instructions || '';
     let target;
@@ -582,6 +610,9 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
       let witness = null;
       try {
         const current = await readTextBoundedAsync(root, file, LIMITS.instructions + 256 * 1024, { rootWitness: rw, signal });
+        // A missing-file repair is create-only, even if another writer has
+        // just published identical text. A normal launch may still sync it.
+        if (repairOnly) throw Object.assign(Error('secure_files_stale'), { code: 'secure_files_stale' });
         witness = current.witness;
         if (current.text === text) return { ok: true, path: file, changed: false };
       } catch (err) {
@@ -590,10 +621,29 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
         if (witness.target?.type !== 'missing') throw Object.assign(Error('secure_files_stale'), { code: 'secure_files_stale' });
       }
       if (!witness || witness.target?.type !== 'missing' && witness.target?.type !== 'file') throw Object.assign(Error('secure_files_native_refused'), { code: 'secure_files_native_refused' });
-      await writeFileAtomicAsync(root, file, text, { rootWitness: rw, expected: witness, signal, beforeDispatch });
+      if (repairOnly) {
+        const sourceWitness = detail.auth;
+        if (root !== path.resolve(cwd) || !sourceWitness?.witness) throw Object.assign(Error('secure_files_stale'), { code: 'secure_files_stale' });
+        // A repair publishes only the derived launch file. Check the exact
+        // config bytes in the same native transaction so a concurrent edit
+        // cannot make this repair publish an obsolete prompt.
+        await secureFiles.mutate([{
+          op: 'write', root, path: secureRelative(root, file), expected: witness, bytes: Buffer.from(text, 'utf8'),
+          rootWitness: rw,
+        }], {
+          authorizations: [{ root, witness: rw }],
+          checks: [{ root, path: secureRelative(cwd, configPath(cwd)), witness: sourceWitness.witness,
+            rootWitness: sourceWitness.rootWitness }],
+          signal, beforeDispatch,
+        });
+      } else {
+        await writeFileAtomicAsync(root, file, text, { rootWitness: rw, expected: witness, signal, beforeDispatch });
+      }
       return { ok: true, path: file, changed: true };
     } catch (err) {
-      return { ok: false, path: null, changed: false, error: `写入 ${INSTRUCTIONS_FILE_NAME} 失败（${err.code || err.message}），项目指令本次未生效` };
+      return { ok: false, path: null, changed: false, code: err.code || 'save_failed',
+        ...(err.code === 'secure_files_commit_unknown' ? { commitState: 'unknown' } : {}),
+        error: `写入 ${INSTRUCTIONS_FILE_NAME} 失败（${err.code || err.message}），项目指令本次未生效` };
     }
   }
 
@@ -650,9 +700,9 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
         const rw = captureRootWitness(root);
         const witness = secureFiles.captureSync(root, secureRelative(root, file), { rootWitness: rw });
         if (witness?.target?.type === 'file') out.args.push('--append-system-prompt', file);
-        else out.warnings.push('项目指令文件缺失，本次未注入（保存一次项目设置即可重建）');
+        else out.warnings.push('项目指令文件缺失，本次未注入（请在项目设置中重建指令）');
       } catch (error) {
-        out.warnings.push(error?.code === 'secure_files_not_found' ? '项目指令文件缺失，本次未注入（保存一次项目设置即可重建）' : `项目指令文件安全校验失败（${error.code || error.message}），本次未注入`);
+        out.warnings.push(error?.code === 'secure_files_not_found' ? '项目指令文件缺失，本次未注入（请在项目设置中重建指令）' : `项目指令文件安全校验失败（${error.code || error.message}），本次未注入`);
       }
     }
 
@@ -705,15 +755,18 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
         }
         out.args.push('--append-system-prompt', file);
       } catch (error) {
-        out.warnings.push(error?.code === 'secure_files_not_found' ? '项目指令文件缺失，本次未注入（保存一次项目设置即可重建）' : `项目指令文件安全校验失败（${error.code || error.message}），本次未注入`);
+        if (error?.code === 'secure_files_not_found') out.instructionsMissing = true;
+        out.warnings.push(out.instructionsMissing ? '项目指令文件缺失，本次未注入（请在项目设置中重建指令）' : `项目指令文件安全校验失败（${error.code || error.message}），本次未注入`);
       }
     }
     return out;
   }
+  function signature(detail, launch) {
+    return JSON.stringify([launch.args, detail.public.config?.instructions || '']);
+  }
   async function launchSignatureAsync(options = {}) {
     const detail = options.detail || await readDetailedAsync(options);
-    const { args } = await launchArgsAsync({ ...options, detail });
-    return JSON.stringify([args, detail.public.config?.instructions || '']);
+    return signature(detail, await launchArgsAsync({ ...options, detail }));
   }
   async function prepareLaunchAsync(options = {}) {
     const cwd = options.cwd ?? runtime.getCurrentCwd();
@@ -736,6 +789,20 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
     return out;
   }
 
+  function prepareSave(detail, revision, payload) {
+    if (!revision) return { response: { status: 500, body: { ok: false, code: 'save_failed',
+      error: '保存失败：无法核对项目配置，本次未保存。' } } };
+    if (payload.expectedRevision !== revision) return { response: changedConfig() };
+    const current = detail.public;
+    const normalized = normalizeConfig(mergePayload(current.config, payload));
+    const explicit = payload.saveIntent === 'reset' || (payload.saveIntent === 'repair' && current.warnings.length);
+    if (!explicit && JSON.stringify(normalized.config) === JSON.stringify(current.config)) {
+      return { response: { status: 200, body: { ok: true, unchanged: true, path: current.path,
+        ...normalized, restartRequired: false, restarted: false, applyOnNextStart: false } } };
+    }
+    return normalized;
+  }
+
   /**
    * HTTP 处理。GET 只读；PUT 合并 + 归一化 + 原子写，必要时重启 pi。
    *
@@ -744,11 +811,23 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
    * body 里带 absolutePath 都不会改变作用对象（规格第 8 节）。
    */
   async function handle(req, res) {
+    const cwd = runtime.getCurrentCwd(), generation = runtime.getWorkspaceGeneration?.();
+    const scope = JSON.stringify(getClassicScope?.());
+    const target = ['classic', generation, scope];
+    const stillCurrent = () => {
+      if (runtime.getCurrentCwd() !== cwd || runtime.getWorkspaceGeneration?.() !== generation) scopeFailure('stale_workspace');
+      if (JSON.stringify(getClassicScope?.()) !== scope) scopeFailure('stale_runtime');
+    };
     if (req.method === 'GET') {
-      const data = await readAsync();
+      const detail = await readDetailedAsync({ cwd });
+      const { instructionsMissing } = await launchArgsAsync({ cwd, detail });
+      try { stillCurrent(); }
+      catch (error) { return json(res, 409, { ok: false, code: error.code, error: '项目会话已变化，请重新打开项目设置。' }); }
       return json(res, 200, {
         ok: true,
-        ...data,
+        ...detail.public,
+        instructionsMissing,
+        revision: formRevision(detail, target),
         env: envPins(),
         thinkingLevels: [...THINKING_LEVELS],
         limits: { instructions: LIMITS.instructions },
@@ -761,13 +840,7 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
         // 没有项目不是错误，但也没有东西可写 —— 明说，不要假装成功
         return json(res, 200, { ok: false, hasProject: false, error: '还没有选择项目，无法保存项目配置' });
       }
-      const cwd = runtime.getCurrentCwd(), generation = runtime.getWorkspaceGeneration?.();
-      const scope = JSON.stringify(getClassicScope?.());
-      const stillCurrent = () => {
-        if (runtime.getCurrentCwd() !== cwd || runtime.getWorkspaceGeneration?.() !== generation) scopeFailure('stale_workspace');
-        if (JSON.stringify(getClassicScope?.()) !== scope) scopeFailure('stale_runtime');
-      };
-
+      let saved;
       return readBody(req)
         .then(async (raw) => {
           stillCurrent();
@@ -786,27 +859,35 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
 
           const currentDetail = await readDetailedAsync({ cwd });
           stillCurrent();
-          const before = await launchSignatureAsync({ cwd, detail: currentDetail });
+          const { response, config, warnings = [] } = prepareSave(currentDetail, formRevision(currentDetail, target), payload);
+          // Repair a missing Classic launch file without republishing config.json.
+          const repairOnly = response?.body.unchanged && payload.saveIntent === 'repair';
+          if (response && !repairOnly) return json(res, response.status, response.body);
+          const launch = await launchArgsAsync({ cwd, detail: currentDetail });
+          const before = signature(currentDetail, launch);
           stillCurrent();
           const current = currentDetail.public;
-          if (currentDetail.securityFailure || !currentDetail.auth) {
-            return json(res, 500, { ok: false, error: '保存失败：项目配置安全校验未通过，本次未保存' });
-          }
-          const merged = mergePayload(current.config || defaultConfig(), payload);
-          const { config, warnings } = normalizeConfig(merged);
-
-          let saved;
-          try {
-            saved = await writeAsync(config, currentDetail.auth, { cwd, beforeDispatch: stillCurrent });
-          } catch (err) {
-            // 写失败必须明确报错，不能让用户以为存下了
-            if (err.code === 'secure_files_commit_unknown') return json(res, 409, { ok: false, code: err.code, commitState: 'unknown', error: '保存结果尚未确认，请重新读取项目设置后核对；本次未自动重试。' });
-            return json(res, ['stale_workspace', 'stale_runtime'].includes(err.code) ? 409 : 500, { ok: false, code: err.code, error: `保存失败：${err.code || err.message}`, path: configPath(cwd) });
+          if (repairOnly) {
+            if (!launch.instructionsMissing) return json(res, 409, changedConfig().body);
+          } else {
+            try {
+              saved = await writeAsync(config, currentDetail.auth, { cwd, beforeDispatch: stillCurrent });
+            } catch (err) {
+              const failure = saveError(err);
+              return json(res, failure.status, failure.body);
+            }
           }
 
           stillCurrent();
-          const savedDetail = { ...currentDetail, public: { ...current, config: saved.config } };
-          const sync = await syncInstructionsFileAsync({ cwd, detail: savedDetail, beforeDispatch: stillCurrent });
+          const savedConfig = repairOnly ? current.config : saved.config;
+          const savedDetail = { ...currentDetail, public: { ...current, config: savedConfig } };
+          const sync = await syncInstructionsFromDetailAsync(cwd, savedDetail, { beforeDispatch: stillCurrent, repairOnly });
+          if (repairOnly && sync.ok) saved = { path: current.path, config: current.config };
+          if (repairOnly && !sync.ok) {
+            if (['secure_files_stale', 'secure_files_exists'].includes(sync.code)) return json(res, 409, changedConfig().body);
+            if (sync.commitState === 'unknown') return json(res, 409, { ok: false, code: sync.code, commitState: 'unknown', error: '项目指令写入回执尚未确认。请重新读取设置核对，旧页面不会重试。' });
+            return json(res, 500, { ok: false, code: sync.code || 'save_failed', error: sync.error || '项目指令文件重建失败，本次没有保存。' });
+          }
           stillCurrent();
           const after = await launchSignatureAsync({ cwd, detail: savedDetail, prepared: sync });
           stillCurrent();
@@ -815,13 +896,13 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
           if (!sync.ok && sync.error) warnings.push(sync.error);
 
           let restarted = false;
-          if (restartRequired && restartPi) {
+          if (sync.ok && restartRequired && restartPi) {
             try {
-              restartPi();
+              await restartPi();
               restarted = true;
             } catch (err) {
               /* 编辑事务等守卫会拒绝重启；配置已经保存，但绝不能回报“已重启”。 */
-              warnings.push(`重启 pi 失败：${err.message}`);
+              warnings.push('本次未能重启 pi，请在当前操作结束后手动重启。');
             }
           }
 
@@ -830,11 +911,14 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
             path: saved.path,
             config: saved.config,
             warnings,
+            applicationPending: !sync.ok || (restartRequired && !restarted),
             restartRequired,
             restarted,
           });
         })
         .catch(err => {
+          if (saved) return json(res, 200, { ok: true, ...saved, applicationPending: true, restarted: false,
+            warnings: ['项目设置已保存，本次运行的应用状态尚未确认。'] });
           if (sendRequestError(res, err)) return;
           const stale = ['stale_workspace', 'stale_runtime'].includes(err.code);
           json(res, stale ? 409 : 500, { ok: false, code: stale ? err.code : 'save_failed', error: '保存未完成，请刷新后重试。' });
@@ -869,20 +953,18 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
         const detail = await store.readAuthorizedAsync();
         isCurrent();
         const data = detail.public;
+        const revision = formRevision(detail, ['runtime', scope.conversationId, scope.workspaceId, scope.workspaceEpoch,
+          scope.owner && Object.keys(scope.owner).sort().map(key => [key, scope.owner[key]])]);
         if (req.method === 'GET') return { status: 200, body: {
-          ok: true, ...data, scope, env: envPins(), thinkingLevels: [...THINKING_LEVELS],
+          ok: true, ...data, scope, revision, env: envPins(), thinkingLevels: [...THINKING_LEVELS],
           limits: { instructions: LIMITS.instructions }, defaults: defaultConfig(),
         } };
-        if (detail.securityFailure || !detail.auth) return { status: 500, body: { ok: false, code: 'save_failed', error: '保存失败：项目配置安全校验未通过，本次未保存' } };
-        const base = data.config || defaultConfig();
-        const { config, warnings } = normalizeConfig(mergePayload(base, payload));
+        const { response, config, warnings } = prepareSave(detail, revision, payload);
+        if (response) return { status: response.status, body: { ...response.body, scope } };
+        const base = data.config;
         let saved;
         try { saved = await store.writeAsync(config, detail.auth, { beforeDispatch: isCurrent }); }
-        catch (error) {
-          if (['stale_workspace', 'stale_runtime'].includes(error.code)) throw error;
-          if (error.code === 'secure_files_commit_unknown') return { status: 409, body: { ok: false, code: error.code, commitState: 'unknown', error: '保存结果尚未确认，请重新读取项目设置后核对；本次未自动重试。' } };
-          return { status: 500, body: { ok: false, code: 'save_failed', error: '保存失败，请检查项目目录是否可写后重试。' } };
-        }
+        catch (error) { return saveError(error); }
         const pins = envPins();
         const applyOnNextStart = base.instructions !== saved.config.instructions || !pins.thinking && base.thinking !== saved.config.thinking;
         return { status: 200, body: { ok: true, path: saved.path, config: saved.config, scope, env: pins,

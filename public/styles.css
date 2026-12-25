@@ -1401,14 +1401,19 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 
 /* 项目设置（当前项目的偏好弹层）
    刻意复用 .field / .modal-actions 那套，只补这个弹层特有的三样：
-   说明条、命令行、字数超限。 */
+   就地说明、命令行、字数超限。 */
 .cfg-note{
   font-size:11px;line-height:1.6;color:var(--t3);margin-bottom:10px;
   background:var(--ui-user-surface);border:1px solid var(--line);
   border-radius:7px;padding:6px 9px;
 }
-.cfg-note.warn{color:var(--t2);border-color:var(--line);border-left:2px solid var(--warn);background:var(--ui-user-surface)}
+.cfg-note.plain{padding:0;background:none;border:0;border-radius:0;overflow-wrap:anywhere}
+.cfg-note.plain.warn{color:var(--ds-text-warning)}
 .cfg-note.dim{color:var(--t3)}
+.cfg-feedback:not(:empty){margin-block:var(--ui-space-3);overflow-wrap:anywhere}
+.cfg-feedback + .modal-actions{flex-wrap:wrap;scroll-margin-block-end:var(--ui-space-3)}
+.cfg-feedback + .modal-actions .btn{white-space:normal;height:auto;min-height:var(--ds-button-height)}
+.cfg-feedback .cfg-note.warn{font-size:var(--text-sm)}
 
 .cfg-cmds{display:flex;flex-direction:column;gap:6px;margin-bottom:7px}
 .cfg-cmd{display:flex;gap:6px;align-items:center}

@@ -313,10 +313,10 @@ async function main() {
         !document.querySelector('#input')?.disabled`, 40000, '项目界面同步');
     }
     const beforeConfig = JSON.parse(await cdp.evalJs(`fetch('/api/status').then(r => r.json()).then(JSON.stringify)`)).bridgeRun;
-    const saved = JSON.parse(await cdp.evalJs(`fetch('/api/project-config', {
+    const saved = JSON.parse(await cdp.evalJs(`fetch('/api/project-config').then(r => r.json()).then(({ revision }) => fetch('/api/project-config', {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ thinking: 'low', __expectedCwd: ${JSON.stringify(WORK)} })
-    }).then(r => r.json()).then(JSON.stringify)`));
+      body: JSON.stringify({ expectedRevision: revision, thinking: 'low', __expectedCwd: ${JSON.stringify(WORK)} })
+    })).then(r => r.json()).then(JSON.stringify)`));
     if (!saved.ok) throw new Error('保存隔离项目设置失败: ' + JSON.stringify(saved));
     await waitFor(cdp.evalJs, `fetch('/api/status').then(r => r.json()).then(s =>
       s.bridgeRun > ${beforeConfig} && s.piRunning)`, 40000, '项目配置触发重启');
