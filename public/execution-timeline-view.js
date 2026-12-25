@@ -97,7 +97,7 @@ function activityTitle(item, status = item.status) {
   }
 }
 
-function summaryText(summary = {}, title = '', frozen = false) {
+export function summaryText(summary = {}, title = '', frozen = false) {
   const added = summary.diffStat?.added ?? summary.diffStat?.add;
   const removed = summary.diffStat?.removed ?? summary.diffStat?.del;
   const actionFact = summary.command || summary.query || summary.pattern || summary.search;

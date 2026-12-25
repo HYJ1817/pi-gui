@@ -898,12 +898,12 @@ runSessionSuite(async ({ ok, equal, deep, stats, mountPage }) => {
   const historyView = createRuntimeConversation({ host: historyHost });
   historyView.show('H', { autoResume: false }); await tick();
   await tick(20);
-  const historyKinds = nativeConversationChildren(historyHost.querySelector('.rtc-output')).filter(node => node.nodeType === 1).map(node => node.dataset?.role
+  const historyKinds = nativeConversationChildren(historyHost.querySelector('.rtc-output')).filter(node => node.nodeType === 1).map(node => node.dataset?.historyPage || node.dataset?.role
     || (node.classList.contains('ui2-runtime-thinking') ? 'thinking'
       : node.classList.contains('ui2-runtime-tools') ? 'tools'
         : node.classList.contains('ui2-runtime-plan') ? 'plan' : node.className));
-  deep(historyKinds, ['user', 'thinking', 'assistant', 'tools', 'plan', 'assistant', 'turn-outcome'],
-    '历史视图按恢复的时间线渲染真实顺序，并在轮次末尾显示终态');
+  deep(historyKinds, ['earlier', 'user', 'thinking', 'assistant', 'tools', 'plan', 'assistant', 'turn-outcome'],
+    '截断历史提供更早消息入口，随后按真实顺序渲染并在轮次末尾显示终态');
   ok('历史轮次终态来自真实工具/回答状态', historyHost.querySelector('.turn-outcome')?.textContent.includes('已完成')
     && historyHost.querySelector('.turn-outcome')?.textContent.includes('1 次工具失败'));
   ok('历史恢复 Thinking 可见内容', historyHost.querySelector('.ui2-runtime-thinking-body')?.textContent === '先看代码');

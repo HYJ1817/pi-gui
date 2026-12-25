@@ -69,6 +69,19 @@ async function fixture(t, overrides = {}) {
 const input = (key = 'research') => ({ tasks: [{ key, task: `Explicit task ${key}` }] });
 const spawn = (f, data = input(), toolCallId = 'tool-call-a') => f.service.spawn(f.scope, { toolCallId, input: data });
 
+test('shared tasks retain max from parent and explicit target through persistence and launch', async t => {
+  const f = await fixture(t);
+  const model = { provider: 'fixture', modelId: 'model-a', thinkingLevel: 'max' };
+  f.select(model);
+  for (const key of ['parent', 'explicit']) {
+    const result = await spawn(f, { tasks: [{ key, task: key, access: 'read', workspace: 'shared',
+      ...(key === 'explicit' ? { target: model } : {}) }] }, key);
+    await until(() => f.prompted.includes(key));
+    assert.deepEqual(f.task(result.tasks[0].taskId).actualModel, model);
+    assert.deepEqual(result.tasks[0].requestedModel, model);
+  }
+});
+
 test('a valid parallel batch is not rejected after defaults expand the internal representation', async t => {
   const f = await fixture(t);
   const data = { tasks: Array.from({ length: 16 }, (_, i) => ({ key: 'item-' + i, task: 'a'.repeat(4020) })) };

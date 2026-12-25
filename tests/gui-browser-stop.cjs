@@ -218,7 +218,7 @@ async function main() {
         activityAccepted.push(command);
       },
     },
-    primaryToolGuard: { resume() {} },
+    primaryToolGuard: { resume() {}, async recoverState() {} },
     /* server.js routes abort through the native parent Stop fence. This fixture
      * has no native parent scope, so use its documented no-anchor passthrough:
      * the original Stop still executes and its own suite proves the fence. */

@@ -127,6 +127,18 @@ function activitySummary(name, event, previous = {}) {
   return summary;
 }
 
+// Use the same projection even if a saved turn has no sidecar or its first
+// block already left the live window. Never trust a recorded summary field.
+export function historyToolFacts(call, result) {
+  const name = call?.name;
+  if (!['bash','powershell','read','edit','write','grep','find','glob'].includes(name)) return;
+  const start = activitySummary(name, { type: 'tool_execution_start', args: call.arguments });
+  const { kind, title, ...facts } = result && result.toolName === name
+    ? activitySummary(name, { type: 'tool_execution_end', result, isError: result.isError }, start)
+    : start;
+  if (Object.keys(facts).length) return facts;
+}
+
 export function createExecutionToolProjection({ edits = null } = {}) {
   let bridgeRun = null;
   const calls = createExecutionCallIndex(MAX_ACTIVITY_CALLS);

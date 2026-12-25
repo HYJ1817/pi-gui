@@ -59,7 +59,7 @@ function deferred() {
     assert.equal(tool.promptGuidelines.some(line => line.includes('cwd, paths, owners')), true);
   }
   assert.deepEqual(pi.tools.get('gui_subagent_spawn').parameters.properties.tasks.items.properties.target.properties.thinkingLevel.enum,
-    ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']);
+    ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
   assert.equal(pi.tools.get('gui_subagent_status').parameters.properties.limit.maximum, 100);
   assert.equal(pi.tools.get('gui_subagent_wait').parameters.properties.timeoutMs.maximum, 45_000);
   const event = { systemPrompt: 'BASE SYSTEM PROMPT', prompt: '/command keep unchanged', messageType: 'user' };

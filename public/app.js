@@ -232,6 +232,7 @@ const compactionDialogs = createCompactionDialogs({ openModal, read: readCompact
 setClassicCompactionReader(openBranchSummaries);
 const runtimeConversation = createRuntimeConversation({ host: runtimeViewElement(), models: runtimeModels, onTitle: setRuntimeTitle,
   onCompactionSummaries: openBranchSummaries,
+  onRestart: target => restartSelectedRuntime(target),
   batchToolUpdates: true,
   navigationPending: () => S.openingRuntimeChat,
   onChooseProject: chooseChatProject,
@@ -273,9 +274,13 @@ function syncSelectedFocus(frame) {
   syncRuntimeFocus(owner?.sessionId ? owner : null);
   // 同一 owner 在离线期间也可能完成一轮，恢复快照不会重放全部收尾事件。
   const recovered = frame?.type === 'runtime_transport' && frame.online && !frame.recovering;
-  const settled = frame?.type === 'runtime_event' && frame.owner?.conversationId === record?.item.conversationId
-    && ['agent_settled', 'compaction_end'].includes(frame.event?.type);
-  setRuntimeUsageScope(showingRuntime ? (owner?.sessionId ? owner : null) : undefined, recovered || settled);
+  const event = frame?.type === 'runtime_event' && !frame._replay && owner
+    && frame.owner?.conversationId === owner.conversationId ? frame.event : null;
+  // 长任务会连续调用工具，不能等整轮结束才显示最新一次模型调用的占用。
+  const refreshStats = event?.type === 'message_end' && event.message?.role === 'assistant'
+    || event?.type === 'response' && event.success && ['set_model', 'cycle_model'].includes(event.command)
+    || ['agent_settled', 'compaction_end'].includes(event?.type);
+  setRuntimeUsageScope(showingRuntime ? (owner?.sessionId ? owner : null) : undefined, recovered || refreshStats);
   if (showingRuntime) {
     void refreshSessionPlans(record?.item.nativeSessionId, record?.item.conversationId);
   }

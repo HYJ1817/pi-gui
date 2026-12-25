@@ -25,7 +25,7 @@ import { isSea } from '../lib/assets.js';
 import { randomUUID } from 'node:crypto';
 import { createSessionToolBridge } from './session-tool-bridge.js';
 import { runtimeSessionWitnessAsync } from './provider-config-sync.js';
-import { createExecutionToolProjection, executionSubmission, readExecutionBranch,
+import { createExecutionToolProjection, executionSubmission, readExecutionBranch, historyToolFacts,
   projectRuntimeEntry, projectRuntimeEntryRead } from './execution-timeline.js';
 import { projectRuntimeMessageImages } from './message-image-references.js';
 import { captureNativeSessionBaseline, verifyFrozenFileStampSync, MAX_LIVE_DELTA_BYTES } from './runtime-message-images.js';
@@ -288,7 +288,7 @@ function projectedGenerationResult(result) {
     ...(result.outcome === 'failed' ? { failure: safeFallbackFailure(result.failure) } : {}) };
 }
 
-function projectedMessage(msg) {
+function projectedMessage(msg, includeHistoryFacts = false) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg) || !MESSAGE_ROLES.has(msg.role)) return null;
   if (msg.role === 'toolResult') {
     return { role: msg.role, toolCallId: validToolCallId(msg.toolCallId) ? msg.toolCallId : undefined,
@@ -300,7 +300,10 @@ function projectedMessage(msg) {
   if (typeof msg.content === 'string') out.content = msg.content;
   if (Array.isArray(msg.content)) out.content = msg.content.map(part => {
     const type = part?.type;
-    if (type === 'toolCall' && validToolCallId(part.id)) return { type, id: part.id, name: safeToolName(part.name) };
+    if (type === 'toolCall' && validToolCallId(part.id)) {
+      const facts = includeHistoryFacts === true && historyToolFacts(part);
+      return { type, id: part.id, name: safeToolName(part.name), ...(facts ? { activity: { kind: 'tool', ...facts } } : {}) };
+    }
     if (REPORTED_TEXT_PARTS.has(type) && typeof part[type] === 'string') return { type, [type]: part[type] };
     if (type === 'image' && typeof part.data === 'string' && /^image\/[a-z0-9.+-]{1,40}$/i.test(part.mimeType)) {
       return { type, data: part.data, mimeType: part.mimeType };
@@ -458,7 +461,8 @@ export function projectRuntimeEvent(event, activity = null) {
     const nativeData = out.data;
     out.data = projectRuntimeEntryRead(out.command, nativeData);
     if (out.command === 'get_tree') projectRuntimeTreeDisplay(nativeData?.tree, out.data?.tree);
-  } else if (Array.isArray(out.data?.messages)) out.data = { ...out.data, messages: out.data.messages.map(projectedMessage) };
+  } else if (Array.isArray(out.data?.messages)) out.data = { ...out.data,
+    messages: out.data.messages.map(message => projectedMessage(message, out.command === 'get_messages')) };
   return out;
 }
 

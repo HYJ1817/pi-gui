@@ -94,7 +94,7 @@ import {
   removeFromGroup,
 } from './tool-view.js';
 import { getRuntimeExecutionTimeline, resolveRuntimeExecutionMessage } from './execution-timeline-state.js';
-import { createExecutionTurnView, executionTurnForInput } from './execution-timeline-view.js';
+import { createExecutionTurnView, executionTurnForInput, summaryText } from './execution-timeline-view.js';
 import { executionLivePreferenceKey, executionViewPreferences } from './execution-view-preferences.js';
 import { deriveTurnOutcome, renderTurnOutcome, updateTurnOutcome } from './turn-outcome.js';
 import { safeFallbackFailure } from './model-fallback.js';
@@ -343,7 +343,7 @@ export function scrollRowIntoView(output, row, block = 'center') {
   output.scrollTop = Math.max(0, Math.min(maxScroll, targetScrollTop));
 }
 
-export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, models = null, display = null, channel = null, subagentOpener = null, hydrate = null, onResume = null, fallback = null, onChooseProject = null, onModelSettings = null, onBrowserExpand = null, onCompactionSummaries = null, batchToolUpdates = false, navigationPending = () => false }) {
+export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, models = null, display = null, channel = null, subagentOpener = null, hydrate = null, onResume = null, onRestart = null, fallback = null, onChooseProject = null, onModelSettings = null, onBrowserExpand = null, onCompactionSummaries = null, batchToolUpdates = false, navigationPending = () => false }) {
   // An embedded restricted child shares rendering, never the ordinary runtime
   // action transport. Its channel owns explicit send/stop authorization.
   // Restricted children never arm model failover: their execution profile owns
@@ -383,6 +383,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
    * eventSequence 游标吃两遍，第二个视图就再也看不到那一帧。 */
   const historyStamp = record => JSON.stringify([record?.owner, record?.item?.lifecycle, record?.item?.revision,
     record?.item?.nativeSessionId, record?.item?.workspace, record?.item?.execution?.branchEpoch, record?.cursor]);
+  // An explicit page is a read-only snapshot. Ordinary streaming deltas may
+  // advance the cursor while reading it, but a branch or owner change retires it.
+  const pageScope = record => JSON.stringify([record?.owner, record?.item?.lifecycle,
+    record?.item?.nativeSessionId, record?.item?.workspace, record?.item?.execution?.branchEpoch, record?.branchEpoch]);
   // Focusing a live search hit publishes a revision even when the message
   // stream did not move. Only the focus/attention acknowledgement is cosmetic.
   function searchCut(record) {
@@ -397,6 +401,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (!view.history && !view.pendingHistory) continue;
       const record = store.get(target);
       if (record === view.historyRecord && historyStamp(record) === view.historyStamp) continue;
+      if (record === view.historyRecord && view.earlierScope === pageScope(record)
+        && (view.pendingHistory || view.history?.returnToLive) && matchesLocator(record?.item, view.historyLocator)) {
+        view.historyStamp = historyStamp(record);
+        continue;
+      }
       if (record === view.historyRecord && view.searchCut && record.item.focused !== view.historyFocused
         && searchCut(record) === view.searchCut) {
         view.historyFocused = record.item.focused;
@@ -859,6 +868,31 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const notice = el('p', 'rtc-notice'); notice.setAttribute('role', 'status');
   const workspaceChanged = code => ['stale_workspace', 'unknown_workspace', 'unknown_project'].includes(code);
   const needsProject = code => code === 'workspace_unavailable' || workspaceChanged(code);
+  const restartGuard = el('button', 'btn ghost tiny rtc-restart-guard');
+  restartGuard.type = 'button';
+  restartGuard.hidden = true;
+  function canRestartGuard(record, view) {
+    const fault = view.guardFault;
+    return onRestart && fault && view.notice === fault.notice && same(fault.owner, record?.owner)
+      && record.item.lifecycle === 'ready' && record.item.activity === 'idle' && !record.approvals.length
+      && !isRuntimeCompacting(record) && !view.pending && !view.pendingStop && !view.history
+      && !runtimeSubmissionPending(id) && !runtimeLifecyclePending(id);
+  }
+  restartGuard.onclick = async () => {
+    const target = id, view = current(), fault = view.guardFault;
+    if (!presented() || restartGuard.hidden || !channelCurrent() || !canRestartGuard(store.get(target), view)) return;
+    restartGuard.disabled = true;
+    try {
+      const result = await onRestart({ id: target, owner: fault.owner });
+      if (result?.ok && view.guardFault === fault) {
+        view.guardFault = null;
+        if (view.notice === fault.notice) view.notice = '';
+      }
+    } finally {
+      restartGuard.disabled = false;
+      if (alive && id === target) draw();
+    }
+  };
   const retryResume = channel ? null : el('button', 'btn ghost tiny rtc-retry-resume', '重试');
   if (retryResume) {
     retryResume.type = 'button';
@@ -1536,7 +1570,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   queueStatus.setAttribute('role', 'status');
   if (!channel) {
     const feedback = el('div', 'rtc-feedback');
-    feedback.append(state, queueStatus, notice, retryResume, locateNotice);
+    feedback.append(state, queueStatus, notice, retryResume, restartGuard, locateNotice);
     composer.append(feedback);
   }
   if (!channel) {
@@ -1916,6 +1950,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const attached = () => held ? currentQueuedInput(held) : !controller.signal.aborted && view.attachments.length === attachments.length
       && (!attachments.length || ownsUpload(target, scope)
         && attachments.every(a => view.attachments.includes(a) && !a.loading && !attachmentSendBlocked(a)));
+    view.guardFault = null;
     view.pending = true; view.notice = ''; view.unsent = ''; view.filesDeferred = false;
     if (!steer && !channel) {
       const run = { target, lease, epoch: backendEpoch };
@@ -2171,6 +2206,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         view.notice = steer && result.code === 'prompt_rejected' ? 'Pi 拒绝了追加指令，草稿已保留。'
           : steer && result.code === 'stale_history' ? '任务已变化，追加指令未发送，草稿已保留。'
             : runtimeActionNotice(result) || '发送未获确认，草稿已保留。';
+        if (result.code === 'tool_guard_unavailable' && owner.sessionId) {
+          view.guardFault = { owner: { ...owner }, notice: view.notice };
+        }
       }
     } catch {
       if (ownsBackend()) {
@@ -2326,7 +2364,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     '会话历史身份已变化，请重新搜索。',
   ];
 
-  async function loadHistory(expectedLocator = null, search = null, { ordinary = false } = {}) {
+  async function loadHistory(expectedLocator = null, search = null, { ordinary = false, earlier = false } = {}) {
     const target = id;
     if (!target || !channelCurrent()) return;
     const view = viewOf(target);
@@ -2335,6 +2373,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     view.locateNotice = '';
     const record = store.get(target), stamp = historyStamp(record), backendEpoch = store.backendEpoch();
     view.historyRecord = record; view.historyStamp = stamp;
+    view.earlierScope = earlier && record?.owner ? pageScope(record) : null;
     view.searchCut = !channel && search ? searchCut(record) : null;
     view.historyFocused = record?.item?.focused;
     view.historyLocator = expectedLocator && { ...expectedLocator };
@@ -2366,7 +2405,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const payload = { messages: result.messages || [], truncated: result.truncated === true, sessionId: result.sessionId,
         toolSummary: result.toolSummary || null, execution: result.execution || null, match: search?.match || null };
       /* 只写 **target** 的历史：中央已经切到别的会话时，B 的 DOM 一个字都不动。 */
-      payload.page = retainedHistoryPage(payload);
+      payload.page = earlier ? { from: 0 } : retainedHistoryPage(payload);
+      if (earlier) payload.returnToLive = true;
       view.history = payload;
       succeeded = true;
       /* 成功的历史读取只清**历史读取自己**的失败提示。历史上这里是无条件清空，
@@ -2403,7 +2443,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         view.pendingHistory = false;
         if (ordinary && !succeeded && view.autoHistoryRecord === record) view.autoHistoryRecord = null;
       }
-      if (alive && id === target) draw();
+      if (alive && id === target) {
+        draw();
+        if (earlier && active && succeeded && view.historyToken === token) focusHistoryPage();
+      }
     }
   }
 
@@ -2412,6 +2455,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     // previous feedback when the warning clears, without losing its state.
     const storage = !draftNotice.hidden, transport = getRuntimeTransport(), view = current();
     notice.hidden = storage;
+    restartGuard.textContent = uiText('重启当前会话', 'Restart this session');
+    restartGuard.hidden = storage || !transport.online || transport.recovering
+      || notice.textContent !== runtimeNoticeText(view.notice) || !canRestartGuard(store.get(id), view);
     retryResume.hidden = storage || !view.resumeFailure || view.historyOnly
       || !transport.online || transport.recovering || Boolean(store.get(id)?.owner) || view.autoResuming;
     modelNotice.hidden = storage || !!notice.textContent || !modelNotice.textContent;
@@ -2608,12 +2654,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   function toolEntryOf(tool, frozen) {
     const name = typeof tool?.name === 'string' ? tool.name : '';
     const { label, known } = labelFor(name);
+    const summary = summaryText(tool?.summary, label, frozen);
     return {
       id: String(tool?.id || ''),
       name,
       label,
       known,
-      summary: '',
+      summary,
+      runtimeSummary: summary,
       args: null,
       details: null,
       output: '',
@@ -4072,6 +4120,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (working.textContent !== text) working.textContent = text;
       nodes.push(working);
     }
+    if (canBrowseEarlier(record, view)) nodes.unshift(earlierButton);
     view.timeline.flow.render(output, nodes, { frozenAt });
     const tail = blocks.at(-1);
     view.timeline.stream = !history && tail?.state === 'streaming' && tail === record?.assistant?.tail
@@ -4114,6 +4163,42 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     return true;
   }
 
+  // The live execution window can evict whole user turns. Open the separately
+  // bounded native message list without merging it into the live reducer.
+  const earlierButton = el('button', 'btn ghost tiny');
+  earlierButton.type = 'button';
+  earlierButton.dataset.historyPage = 'earlier';
+  function canBrowseEarlier(record, view) {
+    if (channel || view.history?.page || !record?.item.nativeSessionId) return false;
+    const available = view.history
+      ? view.history.execution?.truncated && view.history.messages?.length
+      : record.timelineTruncated && record.owner?.sessionId;
+    earlierButton.disabled = Boolean(view.pendingHistory);
+    earlierButton.textContent = view.pendingHistory ? uiText('正在读取…', 'Loading…') : uiText('查看更早的消息', 'View earlier messages');
+    return Boolean(available);
+  }
+  function focusHistoryPage() {
+    scrollButton.cancelFollow();
+    cancelScrollNavigation(output);
+    setFollowReleased(output, true);
+    output.scrollTop = 0;
+    output.querySelector('[data-history-page]')?.focus({ preventScroll: true });
+  }
+  earlierButton.onclick = () => {
+    const record = store.get(id), view = current();
+    if (!presented() || !canBrowseEarlier(record, view) || view.pendingHistory) return;
+    if (view.history) {
+      view.history.page = { from: 0 };
+      view.history.match = null;
+      renderedHistory = null;
+      draw();
+      focusHistoryPage();
+    } else {
+      const locator = extractStableLocator(record.item, record.owner);
+      if (locator) void loadHistory(locator, null, { earlier: true });
+    }
+  };
+
   /** 只读历史里的搜索落点。
    *
    * 只有真的找到对应行才滚动并标记 found；目标被 240 block / 1 MiB 窗口裁掉时
@@ -4132,6 +4217,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           || view.historyRecord !== store.get(id) || view.historyStamp !== historyStamp(store.get(id))) return;
         history.page = from === null ? null : { from };
         history.match = null;
+        if (from === null && history.returnToLive) view.history = null;
         view.historyPosition = null;
         renderedHistory = null;
         draw();
@@ -4297,6 +4383,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         const messages = Array.isArray(view.history.messages) ? view.history.messages : [];
         const page = view.history.page;
         if (page) appendHistoryPages(view, page, messages.length);
+        else if (canBrowseEarlier(r, view)) output.append(earlierButton);
         const toolSummary = view.history.toolSummary;
         const toolItems = Array.isArray(toolSummary?.items) ? toolSummary.items : [];
 
@@ -4367,7 +4454,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
             output.append(row);
           }
         }
-        if (!messages.length && !toolItems.length) {
+        if (!page && !messages.length && !toolItems.length) {
           output.textContent = uiText('（没有可显示的正文）', '(No content to display)');
         } else if (!messages.length) {
           output.append(el('span', 'rtc-history-empty', uiText('（没有可显示的正文）', '(No content to display)')));
@@ -4420,6 +4507,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
     }
 
+    if (!view.history && !r?.timeline?.length && canBrowseEarlier(r, view) && !output.contains(earlierButton)) {
+      output.prepend(earlierButton);
+    }
     if (subagentTasks) subagentTasks.setParent(r?.item?.provisional ? null : { kind: 'runtime', conversationId: id }, {
       readOnly: Boolean(view.history) || !r?.owner,
       // After an interrupted first turn even a dormant session can lack a

@@ -112,7 +112,7 @@ import { createRuntimeRegistry } from './server/runtime-registry.js';
 import { createExecutionToolProjection, executionSubmission, readExecutionBranch } from './server/execution-timeline.js';
 import { createExecutionTimelineCapture } from './server/execution-timeline-capture.js';
 import { createExecutionTimelineStore } from './server/execution-timeline-store.js';
-import { projectExecutionHistory, readStoredExecutionHistory, runtimeExecutionIdentity } from './server/execution-timeline-history.js';
+import { projectExecutionHistory, readStoredExecutionHistory, runtimeExecutionIdentity, RUNTIME_HISTORY_LIMITS } from './server/execution-timeline-history.js';
 import { createRuntimePromptSuggestion } from './server/runtime-prompt-suggestion.js';
 import { createRuntimeRoutes } from './server/runtime-routes.js';
 import { createSessionRuntime } from './server/session-runtime.js';
@@ -1961,7 +1961,7 @@ const runtimeRoutes = createRuntimeRoutes({ registry: runtimeRegistry,
    * Renderer 只给 conversationId —— 不接受任何来自前端的路径。 */
   readHistory: (locator, target) => readStoredExecutionHistory(locator, target,
     executionTimelineStore.list(runtimeExecutionIdentity(target.locator))) || readSessionMessages(locator, {
-      expected: target, nativeBranch: true, maxBytes: 24 * 1024 * 1024,
+      expected: target, nativeBranch: true, maxBytes: RUNTIME_HISTORY_LIMITS.bytes, maxMessages: RUNTIME_HISTORY_LIMITS.messages,
     }) });
 const htmlArtifactAuthority = createHtmlArtifactAuthority({
   registry: runtimeRegistry, sessions, getClassicOwner: primaryOwner,
@@ -2291,6 +2291,7 @@ const messageEditRoutes = createMessageEditRoutes({
    * 工作区写入互斥、模型代际；导航命令不开 run，不走这里。 */
   beforePrompt: async cmd => {
     if (candidateRuns.busy()) throw Object.assign(Error('候选任务正在执行，请先完成或停止。'), { code: 'runtime_busy' });
+    await primaryToolGuard.recoverState();
     await sessionChanges.assertReady();
     if (runtime.getCurrentCwd()) mutationAdmission.assertAllowed(runtime.getCurrentCwd());
     modelGeneration.guardCommand(cmd);
@@ -2373,10 +2374,18 @@ const route = createRouter({
   sessionRevert: createSessionRevertRoutes({ store:getEvidenceStore, withAuthority:revertAuthority, withMutationAuthority:revertMutationAuthority,
     withReadAdmission:()=>evidenceAdmission.assertReady() }),
   commandAdmission: async cmd => {
-    if(candidateRuns.busy()&&['prompt','steer','follow_up'].includes(cmd.type))throw Object.assign(Error('候选任务正在执行，请先完成或停止。'),{code:'runtime_busy'});
+    const message = ['prompt', 'steer', 'follow_up'].includes(cmd.type);
+    if (message && candidateRuns.busy()) throw Object.assign(Error('候选任务正在执行，请先完成或停止。'), { code: 'runtime_busy' });
     if (!runtime.getCurrentCwd()) return false;
     if (cmd.type === 'prompt' && cmd.message?.trim() === '/gui-capture disable') { await sessionChanges.disable(); return true; }
-    if (['prompt', 'steer', 'follow_up'].includes(cmd.type)) await sessionChanges.assertReady();
+    // RPC checks approval readiness for all five commands. Only messages
+    // need file-change capture. The router rechecks Stop and owner after await.
+    if (message) {
+      await primaryToolGuard.recoverState();
+      await sessionChanges.assertReady();
+    } else if (cmd.type === 'compact' || cmd.type === 'clone') {
+      await primaryToolGuard.recoverState({ approvalOnly: true });
+    }
     return false;
   },
   restartGuard: async () => {

@@ -6,14 +6,14 @@ import { readSessionText } from './session-history.js';
 import { projectRuntimeMessageImages } from './message-image-references.js';
 import { sessionMessageBody } from './pi-compat.js';
 import { matchExecutionTimelineRecords } from './execution-timeline-store.js';
-import { createExecutionToolProjection } from './execution-timeline.js';
+import { createExecutionToolProjection, historyToolFacts } from './execution-timeline.js';
 import { boundText, boundUserText, contentText, interruptedToolResults, MAX_BLOCK_TEXT, MAX_CONTENT_SEGMENTS,
   safeToolName, timelineFromMessages, usageProjection } from '../public/runtime-timeline.js';
 import { PLAN_TOOL_NAME } from '../lib/execution-timeline-contract.js';
 
-const MAX_ENTRIES = 4096;
-const MAX_MESSAGES = 800;
-const MAX_BODY_BYTES = 4 * 1024 * 1024;
+export const RUNTIME_HISTORY_LIMITS = Object.freeze({ entries: 32768, messages: 4096, bytes: 24 * 1024 * 1024 });
+// Classic returns the raw interval, so keep its smaller original bounds.
+const CLASSIC_LIMITS = { entries: 4096, messages: 800, bytes: 4 * 1024 * 1024 };
 const ROLES = new Set(['user', 'assistant', 'toolResult']);
 const MODEL_KEY = /^[A-Za-z0-9_.:/-]{1,160}$/;
 
@@ -115,8 +115,9 @@ function repeatedCalls(messages) {
 }
 
 export function projectExecutionHistory(entries, records, { sessionId, leafId, classic = false, editable = false } = {}) {
+  const limits = classic ? CLASSIC_LIMITS : RUNTIME_HISTORY_LIMITS;
   if (typeof sessionId !== 'string' || !sessionId || typeof leafId !== 'string'
-      || !Array.isArray(entries) || !entries.length || entries.length > MAX_ENTRIES || !records?.length) return null;
+      || !Array.isArray(entries) || !entries.length || entries.length > limits.entries || !records?.length) return null;
   const branch = activePath(entries, leafId);
   if (!branch) return null;
   // Native edit ordinals are relative to Pi's effective context, not the
@@ -142,11 +143,12 @@ export function projectExecutionHistory(entries, records, { sessionId, leafId, c
     const imageRefs = !classic && body.role === 'user' ? projectRuntimeMessageImages(body.content) : [];
     return imageRefs.length ? { ...projected, imageRefs } : projected;
   });
-  if (classic && Buffer.byteLength(JSON.stringify(raw)) > MAX_BODY_BYTES) return null;
+  if (classic && Buffer.byteLength(JSON.stringify(raw)) > limits.bytes) return null;
   const ambiguous = classic ? repeatedCalls(raw) : null;
   const sourceById = new Map();
   const execution = timelineFromMessages(raw, {
     nativePath: true,
+    toolSummary: classic ? null : historyToolFacts,
     messageMeta: rows.map(row => ({ messageId: row.id, userIndex: row.userIndex })),
     onBlock: (id, index) => sourceById.set(id, index),
   });
@@ -212,7 +214,7 @@ export function projectExecutionHistory(entries, records, { sessionId, leafId, c
       : boundText(contentText(body.content), MAX_BLOCK_TEXT);
     if (!text.text && !raw[index]?.imageRefs?.length) continue;
     bytes += Buffer.byteLength(text.text);
-    if (shown.length >= MAX_MESSAGES || bytes > MAX_BODY_BYTES) { truncated = true; break; }
+    if (shown.length >= limits.messages || bytes > limits.bytes) { truncated = true; break; }
     shown.push({ role: body.role, text: text.text, messageId: id, userIndex, timestamp,
       ...(raw[index]?.imageRefs?.length ? { imageRefs: raw[index].imageRefs } : {}) });
     truncated ||= text.truncated;
@@ -228,7 +230,7 @@ export function projectExecutionHistory(entries, records, { sessionId, leafId, c
  * A newer or ambiguous branch continues through the existing history reader. */
 export function readStoredExecutionHistory(file, target, records) {
   if (!target?.sessionIdentity || !target.sessionId || !records?.length) return null;
-  const result = readSessionText(file, { expected: target, maxBytes: MAX_BODY_BYTES, stable: true });
+  const result = readSessionText(file, { expected: target, maxBytes: RUNTIME_HISTORY_LIMITS.bytes, stable: true });
   if (!result.ok || result.truncated) return null;
   try {
     const [, ...body] = result.text.split('\n');
@@ -238,7 +240,7 @@ export function readStoredExecutionHistory(file, target, records) {
       const row = JSON.parse(line);
       if (!row || typeof row.id !== 'string') return null;
       entries.push(row);
-      if (entries.length > MAX_ENTRIES) return null;
+      if (entries.length > RUNTIME_HISTORY_LIMITS.entries) return null;
     }
     const leafId = entries.at(-1)?.id;
     if (!records.some(record => record.leafId === leafId)) return null;

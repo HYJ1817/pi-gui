@@ -108,6 +108,7 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
     if (!b.reading || b.reading.sessionId !== expected || b.reading.epoch !== epoch || !isCurrent(b.reading.witness)) {
       const reading = { sessionId:expected, epoch, witness };
       reading.promise = (async () => {
+        let missingOnly = true;
         for (let attempt = 0; attempt < 3; attempt++) {
           verify();
           const state = await bounded(b,readState,readTimeoutMs);
@@ -120,9 +121,22 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
               if (b.native && !revalidating) revoke(b);
               fail('stale_runtime');
             }
+            b.readUnavailable = false;
             return;
           }
+          if (state !== null) missingOnly = false;
           if (attempt < 2) { await bounded(b,null,retryDelayMs); verify(); }
+        }
+        // No reply is not proof of a new native session. Invalidate every
+        // admission proof and block this call. Existing leases still belong
+        // to their callers. Only a fresh strict read can restore readiness.
+        if (missingOnly && b.native === expected && !revalidating) {
+          revision++;
+          b.readUnavailable = true;
+          for (const [id, call] of b.calls) {
+            if (!call.granted) b.channel.cancel(id);
+          }
+          fail('tool_state_unavailable');
         }
         if (b.native) revoke(b);
         fail('tool_guard_unavailable');
@@ -291,7 +305,13 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
       // A nested control call under codemode/another writer would still inherit
       // that outer writer's lifetime. Refuse instead of allowing parent wait to
       // hold the workspace while waiting for its child to acquire the same lock.
-      if (classification.kind === 'control' && [...b.calls.values()].some(call => call.granted && !call.readOnly)) fail('tool_policy_denied');
+      // Include queued writers. Registration is synchronous, so either arrival
+      // order reserves its place before the scheduler can yield to the other.
+      for (const existing of b.calls.values()) {
+        if (classification.kind === 'control' && !existing.readOnly
+          || !classification.readOnly && existing.kind === 'control') fail('tool_writer_busy');
+      }
+      const admissionRevision = revision;
       const call = {toolCallId:body.toolCallId,toolName:body.evidence?.name ?? null,kind:classification.kind,
         parentBuiltins,sessionId:body.sessionId,witness,epoch,readOnly:classification.readOnly,granted:false};
       b.calls.set(body.callId,call);
@@ -300,8 +320,10 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
       try {
         await b.channel.acquire(body.callId,classification); call.granted = true;
         check(b,witness,epoch);
+        if (admissionRevision !== revision || b.readUnavailable) fail('tool_state_unavailable');
         await audit?.({phase:'begin',callId:body.callId,audit:body.audit});
         check(b,witness,epoch);
+        if (admissionRevision !== revision || b.readUnavailable) fail('tool_state_unavailable');
         checkApproval();
         if (b.paused || res.destroyed || b.calls.get(body.callId) !== call) fail('tool_wait_cancelled');
       } catch (error) {
@@ -309,10 +331,11 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
         // is unknown execution, not permission to release another session's lock.
         if (!call.granted && b.calls.get(body.callId) === call) b.calls.delete(body.callId);
         retire(b);
+        if (!call.granted && b.readUnavailable && b.epoch === epoch && valid(b)) fail('tool_state_unavailable');
         throw error;
       } finally { res.off('close',disconnected); }
       return json(res,200,{ok:true});
-    } catch(e) { return json(res,409,{ok:false,code:['stale_runtime','tool_edit_interrupted','tool_guard_initializing','invalid_request','tool_wait_cancelled','stale_workspace','workspace_revert_busy','tool_policy_denied','tool_lease_upgrade','tool_approval_required'].includes(e.code)?e.code:'tool_guard_unavailable'}); }
+    } catch(e) { return json(res,409,{ok:false,code:['tool_state_unavailable','tool_writer_busy','stale_runtime','tool_edit_interrupted','tool_guard_initializing','invalid_request','tool_wait_cancelled','stale_workspace','workspace_revert_busy','tool_policy_denied','tool_lease_upgrade','tool_approval_required'].includes(e.code)?e.code:'tool_guard_unavailable'}); }
   }
   function controlCall(toolCallId, toolName) {
     const b = binding;
@@ -330,7 +353,7 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
     revision: () => revision,
     parentCapable: () => Boolean(binding?.toolPolicy?.role === 'parent' && valid(binding)),
     coordinationReady() {
-      try { const b = binding; return Boolean(b?.toolPolicy && b.gitMarker !== undefined && !b.paused
+      try { const b = binding; return Boolean(b?.toolPolicy && b.gitMarker !== undefined && !b.paused && !b.readUnavailable
         && valid(b) && b.native && b.witness && isCurrent(b.witness)); }
       catch { return false; }
     },
@@ -411,11 +434,14 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
       return preparing;
     },
     ready(cwd = getCwd(), sessionId = binding?.native) {
-      try { const b = binding; return Boolean(b && valid(b) && b.native && b.native === sessionId && b.cwd === directory(cwd) && b.witness !== undefined && isCurrent(b.witness)); }
+      try { const b = binding; return Boolean(b && valid(b) && !b.readUnavailable && b.native && b.native === sessionId && b.cwd === directory(cwd) && b.witness !== undefined && isCurrent(b.witness)); }
       catch { return false; }
     },
     assertApprovalReady() {
       if (requireToolApproval() && !this.ready()) fail('tool_guard_unavailable');
+    },
+    async recoverState({ approvalOnly = false } = {}) {
+      if (binding?.readUnavailable && (!approvalOnly || requireToolApproval())) await this.assertReady();
     },
     assertControlCall(toolCallId, toolName) { controlCall(toolCallId,toolName); return true; },
     captureParentBuiltins(toolCallId) {
@@ -423,7 +449,7 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
       if (!Array.isArray(call.parentBuiltins)) fail('tool_policy_unproven');
       return Object.freeze([...call.parentBuiltins]);
     },
-    status: () => ({installed:Boolean(binding?.installed && !disposed),verified:Boolean(binding?.native && !binding.revoked && !disposed)}),
+    status: () => ({installed:Boolean(binding?.installed && !disposed),verified:Boolean(binding?.native && !binding.readUnavailable && !binding.revoked && !disposed)}),
     async assertReady() {
       const b = binding, expectedRevision = revision;
       if (!b || !valid(b)) fail('tool_guard_unavailable');
@@ -431,14 +457,18 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
       if (!valid(b) || !b.native) fail('tool_guard_unavailable');
       if (revision !== expectedRevision) fail('stale_runtime');
       const witness = capture(b.native), epoch = b.epoch, refreshing = revalidation(b,witness);
-      await current(b,b.native,witness,epoch,refreshing);
+      try { await current(b,b.native,witness,epoch,refreshing); }
+      catch (error) {
+        if (error.code === 'tool_state_unavailable') fail('tool_guard_unavailable');
+        throw error;
+      }
       check(b,witness,epoch,refreshing);
       b.witness = witness;
       return () => revision === expectedRevision && b.epoch === epoch && valid(b) && isCurrent(witness);
     },
     resume() {
       const b = binding;
-      if (!b || !valid(b) || !b.native || b.witness === undefined || !isCurrent(b.witness)) return false;
+      if (!b || !valid(b) || b.readUnavailable || !b.native || b.witness === undefined || !isCurrent(b.witness)) return false;
       b.paused = false; b.channel.resume(); return true;
     },
     pause() { revision++; const b = binding; if (!b) return; b.paused = true; b.lastPauseEpoch = ++b.epoch; b.channel.pause(); cancelWaits(b); },

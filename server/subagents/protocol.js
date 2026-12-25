@@ -18,7 +18,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const SAFE_CURSOR = /^[A-Za-z0-9._~-]{1,1024}$/;
 const BUILTIN_TOOLS = new Set(['read', 'ls', 'find', 'grep', 'edit', 'write', 'bash']);
 const READ_TOOLS = new Set(['read', 'ls', 'find', 'grep']);
-const THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']);
+export const SUBAGENT_THINKING_LEVELS = Object.freeze(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const exactKeys = (value, allowed, required = []) => {
@@ -93,7 +93,7 @@ function assertJsonInput(value) {
 function validateTarget(value) {
   if (!exactKeys(value, ['provider', 'modelId', 'thinkingLevel'], ['provider', 'modelId'])
     || !isProviderId(value.provider) || !isModelId(value.modelId)
-    || value.thinkingLevel !== undefined && !THINKING_LEVELS.has(value.thinkingLevel)) fail('subagent_invalid_input');
+    || value.thinkingLevel !== undefined && !SUBAGENT_THINKING_LEVELS.includes(value.thinkingLevel)) fail('subagent_invalid_input');
   return {
     provider: value.provider,
     modelId: value.modelId,
@@ -185,7 +185,7 @@ export function validateTaskQuery(input, { operation = 'status' } = {}) {
 const publicText = (value, max) => typeof value === 'string' && boundedText(value, max, { multiline: true }) ? value : null;
 const publicOpaque = value => typeof value === 'string' && /^[A-Za-z0-9._~-]{1,512}$/.test(value) ? value : null;
 const publicModel = value => isObject(value) && isProviderId(value.provider) && isModelId(value.modelId)
-  && (value.thinkingLevel === undefined || THINKING_LEVELS.has(value.thinkingLevel))
+  && (value.thinkingLevel === undefined || SUBAGENT_THINKING_LEVELS.includes(value.thinkingLevel))
   ? { provider: value.provider, modelId: value.modelId, ...(value.thinkingLevel === undefined ? {} : { thinkingLevel: value.thinkingLevel }) }
   : null;
 

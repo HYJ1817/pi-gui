@@ -518,7 +518,10 @@ async function loadRuntimeQuota() {
   }
 }
 document.getElementById('usageDetails')?.addEventListener('toggle', event => {
-  if (event.currentTarget.open && runtimeUsage) void loadRuntimeQuota();
+  if (event.currentTarget.open && runtimeUsage) {
+    setRuntimeUsageScope(runtimeUsage.owner, true);
+    void loadRuntimeQuota();
+  }
 });
 
 export function renderUsageState() {

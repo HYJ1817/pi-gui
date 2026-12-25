@@ -210,7 +210,7 @@ async function main() {
   // Router composition ends before the independent app-update HTTP wrapper.
   const end = source.indexOf('\nconst updateMaintenance = createAppUpdateMaintenance({', start);
   assert.ok(start >= 0 && end > start, 'server.js Router assembly must be found');
-  let syncing = false, workspaceGate = null, captureGate = null, admissionEntered = false;
+  let syncing = false, workspaceGate = null, guardGate = null, captureGate = null, admissionEntered = false;
   const guarded = [], modelAccepted = [], activityAccepted = [];
   /* server.js now wraps the single writer admission for GUI actions outside the
    * cooperating tool scheduler, and routes abort through the native parent Stop
@@ -279,7 +279,10 @@ async function main() {
       noteCommandAccepted: (command) => modelAccepted.push(command),
     },
     piActivity: { ...createPiActivity(), noteCommandAccepted: (command) => activityAccepted.push(command) },
-    primaryToolGuard: { resume() {} },
+    primaryToolGuard: {
+      resume() {},
+      async recoverState() { if (guardGate) { admissionEntered = true; await guardGate; } },
+    },
     /* The real parent has no active native scope here; its documented no-anchor
      * branch awaits the original Stop and returns its real result. */
     primaryNativeParent: { stop: async (stopOriginal) => {
@@ -518,22 +521,24 @@ async function main() {
       assert.deepEqual([guarded.length, modelAccepted.length, activityAccepted.length], before.map(count => count + 1));
     });
 
-    for (const phase of ['workspace', 'capture']) await check('8b. 完整 Stop 跨过 Classic ' + phase + ' 等待后，旧输入不复活，新输入只发送一次', async () => {
+    for (const phase of ['workspace', 'guard', 'capture']) await check('8b. 完整 Stop 跨过 Classic ' + phase + ' 等待后，旧输入不复活，新输入只发送一次', async () => {
       resetLog(); const gate = deferred(); admissionEntered = false;
-      if (phase === 'workspace') workspaceGate = gate.promise; else captureGate = gate.promise;
+      if (phase === 'workspace') workspaceGate = gate.promise;
+      else if (phase === 'guard') guardGate = gate.promise;
+      else captureGate = gate.promise;
       const input = { type: 'prompt', message: 'KEEP_AFTER_STOP_' + phase };
       let waiting;
       try {
         waiting = post(input); await waitFor('异步准入已进入', () => admissionEntered);
         pi.state.abortMode = 'respond'; const stopped = await post({ type: 'abort' });
         assert.equal(stopped.status, 200); assert.equal(raw.stopState(), null);
-        workspaceGate = captureGate = null; gate.resolve();
+        workspaceGate = guardGate = captureGate = null; gate.resolve();
         const rejected = await waiting; assert.equal(rejected.status, 503); assert.equal(rejected.body.code, 'stale_runtime');
         assert.equal(pi.writes.filter(cmd => cmd.message === input.message).length, 0);
         const fresh = await post(input); assert.equal(fresh.status, 200);
         assert.equal(pi.writes.filter(cmd => cmd.message === input.message).length, 1);
         assert.equal((await post({ type: 'abort' })).status, 200);
-      } finally { workspaceGate = captureGate = null; gate.resolve(); await waiting; }
+      } finally { workspaceGate = guardGate = captureGate = null; gate.resolve(); await waiting; }
     });
 
     /* 放在最后：它真的会把 bridge 打换代，之后的用例不再依赖这颗 child。 */

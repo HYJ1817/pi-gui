@@ -831,7 +831,9 @@ function createWorld(label, entry) {
   await skillsCheck('Skills: the project picker is a themed listbox with pointer and full keyboard support', async () => {
     A.answer('GET /api/skills', ({ url }) => {
       const project = new URL(url, 'http://localhost').searchParams.get('project');
-      return { ...clone(SKILLS), context: { ...SKILLS.context, project: project || 'c000000000000099' } };
+      const live = project !== 'c000000000000098';
+      return { ...clone(SKILLS), cwd: live ? PROJECT : SKILLS.projects[1].path,
+        counts: { total: live ? 2 : 7, enabled: 2 }, context: { live, project: project || 'c000000000000099' } };
     });
     const page = mountSkills();
     await tick();
@@ -879,6 +881,7 @@ function createWorld(label, entry) {
     assert.equal(A.count('GET', '/api/skills'), reads + 1, 'choosing re-reads the selected project');
     assert.equal(A.calls.at(-1).url, '/api/skills?project=c000000000000098');
     assert.equal(trigger.textContent.trim(), 'pi-gui');
+    assert.equal(A.$('skillCount').textContent, '2', 'browsing B must preserve the Classic A badge');
     assert.equal(trigger.getAttribute('aria-expanded'), 'false');
 
     trigger.click();

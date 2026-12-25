@@ -90,7 +90,7 @@ rl.on('line',async line=>{
 `;
 
 async function fixture(t,{kind='classic',prepareGate=null,prepareFails=false,closeFails=false,reserveFails=false,withConversations=false,
-  parentBuiltins=['read','ls','find','grep']}={}) {
+  parentBuiltins=['read','ls','find','grep'],thinkingLevel='high'}={}) {
   const [{createNativeSubagents},{createSubagentStore},{createRuntimeRegistry},{createSessionRuntime},
     {createSessionToolScheduler},{createSessionToolBridge},policy] = await Promise.all([
     import('../server/subagents/orchestration.js'),import('../server/subagents/store.js'),import('../server/runtime-registry.js'),
@@ -159,7 +159,7 @@ async function fixture(t,{kind='classic',prepareGate=null,prepareFails=false,clo
     assert.equal((await policyFixture.send(guardSpec,'hello',{sessionId:nativeSessionId})).ok,true);
     const parent=engine.createParent({launch:source.launch,kind:parentKind,conversationId,workspace,supported:true,
       capture:id=>id===nativeSessionId?witness:null,isCurrent:value=>live&&value===witness,
-      read:async type=>type==='get_state'?{sessionId:nativeSessionId,model:selection,thinkingLevel:'high',isStreaming:false}:structuredClone(native),
+      read:async type=>type==='get_state'?{sessionId:nativeSessionId,model:selection,thinkingLevel,isStreaming:false}:structuredClone(native),
       readPersisted:async()=>({...structuredClone(persisted),identity:'fixture-native-'+nativeSessionId}),getToolGuard:()=>guard});
     const spec=await parent.prepare();
     const send=(route,body={})=>post(spec,route,{sessionId:nativeSessionId,...body});
@@ -298,13 +298,13 @@ test('settings sentry watches the actual injected agent config and detects persi
   } finally {fs.writeFileSync(f.settings,f.settingsBytes);}
 });
 
-test('actual child Registry/RPC chain inherits selection, survives normal parent idle, settles and records delivery',async t=>{
-  const f=await fixture(t),receipt=await f.parent.spawn([input('a')]),id=receipt.tasks[0].taskId;
+for (const thinkingLevel of ['high','max']) test('actual child Registry/RPC chain inherits '+thinkingLevel+', survives normal parent idle, settles and records delivery',async t=>{
+  const f=await fixture(t,{thinkingLevel}),receipt=await f.parent.spawn([input('a')]),id=receipt.tasks[0].taskId;
   await until(()=>{const task=getTask(f,id);if(task.state==='failed')throw Error('unexpected_fixture_failure:'+task.errorCode);return task.state==='running';});f.parent.idle();f.parent.select('model-b');
   const task=getTask(f,id),commands=f.trace().filter(row=>row.sessionId===f.registry.getOwner(task.childConversationId).sessionId&&row.kind==='command');
-  assert.deepEqual(task.actualModel,{provider:'fixture',modelId:'model-a',thinkingLevel:'high'});
+  assert.deepEqual(task.actualModel,{provider:'fixture',modelId:'model-a',thinkingLevel});
   assert.deepEqual(commands.filter(row=>['set_model','set_thinking_level','prompt'].includes(row.type)).map(row=>row.type),['set_model','set_thinking_level','prompt']);
-  assert.deepEqual(commands.find(row=>row.type==='prompt').selected,{provider:'fixture',id:'model-a',thinkingLevel:'high'});
+  assert.deepEqual(commands.find(row=>row.type==='prompt').selected,{provider:'fixture',id:'model-a',thinkingLevel});
   assert.equal(commands.find(row=>row.type==='set_model').persist,undefined);
   assert.equal(getTask(f,id).state,'running');assert.equal(f.engine.canCancelTask(task),true);
   await f.finish(task);await until(()=>getTask(f,id).state==='completed');

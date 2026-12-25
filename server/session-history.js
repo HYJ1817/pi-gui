@@ -32,6 +32,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sessionMessageBody } from './pi-compat.js';
 import { projectHistoryTools } from './history-tool-summary.js';
+import { historyToolFacts } from './execution-timeline.js';
 import { timelineFromMessages } from '../public/runtime-timeline.js';
 import { projectRuntimeMessageImages } from './message-image-references.js';
 import { projectHtmlArtifacts } from './html-artifact-projection.js';
@@ -39,6 +40,9 @@ import { frameSessionJsonl } from '../lib/session-jsonl.js';
 export { frameSessionJsonl } from '../lib/session-jsonl.js';
 
 const DEFAULT_MAX_BYTES = 4 * 1024 * 1024;
+// Classic history keeps its established bounded default. Runtime history opts
+// into the larger window at its own call site because the Runtime UI already
+// paginates the returned messages.
 const DEFAULT_MAX_MESSAGES = 800;
 const key = value => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
 const sameFile = (a, b) => a.dev === b.dev && a.ino === b.ino && a.birthtimeMs === b.birthtimeMs;
@@ -236,7 +240,8 @@ export function readSessionMessages(file, { maxBytes = DEFAULT_MAX_BYTES, maxMes
   const truncated = truncatedBySize || messages.length > maxMessages;
   const retainedMessages = messages.slice(-maxMessages);
   const discardedMessages = messages.length - retainedMessages.length;
-  const execution = timelineFromMessages(nativeMessages, { messageMeta: nativeMeta });
+  const execution = timelineFromMessages(nativeMessages, { messageMeta: nativeMeta,
+    ...(nativeBranch ? { nativePath: true, toolSummary: historyToolFacts } : {}) });
   return { ok: true, messages: retainedMessages, truncated, incompleteTail: framed.incompleteTail,
     execution: { timeline: execution.blocks, truncated: truncated || execution.truncated,
       planBoundary: execution.planBoundary },

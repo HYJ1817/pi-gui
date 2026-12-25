@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { isModelId, isProviderId } from '../../public/provider-management/contract.js';
-import { createTaskId, TASK_STATES, TERMINAL_TASK_STATES, validateExecutionPolicy, validateParentAnchor, projectTaskProgress } from './protocol.js';
+import { SUBAGENT_THINKING_LEVELS, createTaskId, TASK_STATES, TERMINAL_TASK_STATES, validateExecutionPolicy, validateParentAnchor, projectTaskProgress } from './protocol.js';
 
 export const fail = code => { throw Object.assign(new Error(code), { code }); };
 export const validUuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -44,7 +44,7 @@ export const same = isDeepStrictEqual;
 export function clone(value) { return structuredClone(value); }
 function model(value) {
   return exactKeys(value, ['provider', 'modelId'], ['thinkingLevel']) && isProviderId(value.provider) && isModelId(value.modelId)
-    && (value.thinkingLevel === undefined || ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(value.thinkingLevel));
+    && (value.thinkingLevel === undefined || SUBAGENT_THINKING_LEVELS.includes(value.thinkingLevel));
 }
 function workspace(value) {
   // Ordinary sessions use project-<digest>, managed worktrees use UUIDs. This
