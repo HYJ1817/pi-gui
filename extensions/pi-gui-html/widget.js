@@ -14,6 +14,8 @@ const recovery = Object.freeze({
   stale_runtime: 'Use the current session, then list/read again. Do not reuse a result or identity from the previous session.',
   html_cancelled: 'The operation was cancelled. Read the widget/state before retrying: cancellation does not undo an accepted change.',
   html_bridge_unavailable: 'The private widget bridge is unavailable or returned an invalid result. Reconnect, then list/read before retrying.',
+  secure_files_unsupported: 'This platform or volume does not support saved widgets. They require Windows x64 with a fixed local NTFS drive. Do not retry on this setup, even without initial state. Tell the user and offer text or, if available, html_render for local interactions without saved state or agent submissions.',
+  html_store_unavailable: 'Widget storage is unavailable. Preserve existing data and report the failure. Once storage is available, check list/read and the current state before retrying any change.',
   widget_state_conflict: 'Read state again, review the new revision, and merge only the intended change using expectedRevision. Do not blindly overwrite newer data.',
   widget_version_conflict: 'Read the current widget to obtain baseVersion, rebase your HTML/edit, then retry with that exact snapshot ID.',
   widget_state_exists: 'Omit initial state for this existing schema. Read state and use change_state with expectedRevision; do not reset it or change schema to bypass the conflict.',
@@ -32,7 +34,8 @@ const recovery = Object.freeze({
   widget_state_revision_exhausted: 'State revisions are exhausted. Preserve existing data and report the limit; do not reset the revision.',
   reference_pending: 'The native widget reference is not available on this branch yet. Wait for it, then list/read; never fabricate a widget ID.',
 });
-export const HTML_WIDGET_ERROR_CODES = Object.freeze(Object.keys(recovery).filter(code => code.startsWith('widget_') || code === 'reference_pending'));
+export const HTML_WIDGET_ERROR_CODES = Object.freeze(Object.keys(recovery).filter(code => code.startsWith('widget_')
+  || code === 'reference_pending' || code === 'secure_files_unsupported'));
 
 // Shared with html_render so both entry points give the same token/contrast rules.
 export const HTML_THEME_GUIDE = 'Use theme CSS variables: --background, --foreground, --muted, --muted-foreground, --border, --primary, --accent, --destructive, --warning, --success, --info, --chart-1 through --chart-6, --radius, --font-sans, --font-mono. Supply CSS fallbacks. Use --foreground or --muted-foreground for text, not chart colors. Pair every colored series with visible labels or a data table; light-theme --chart-3, --chart-4 and --chart-5 do not provide 3:1 contrast on the background. Do not add an outer card or a meaningless repeated title. Avoid 100vh and unbounded height; fit content to the provided initial height.';
@@ -207,8 +210,10 @@ export function installHtmlWidget(pi, { session, hello, current, ownerMessage, p
     async execute(toolCallId, args, signal, _onUpdate, ctx) {
       const action = args?.action;
       if (action === 'help') return { content: [{ type: 'text', text: DOCUMENTATION }], details: metadata('help') };
+      let s;
       try {
-        const s = session(ctx), combined = signal ? AbortSignal.any([signal, s.controller.signal]) : s.controller.signal;
+        s = session(ctx);
+        const combined = signal ? AbortSignal.any([signal, s.controller.signal]) : s.controller.signal;
         if (combined.aborted) fail('html_cancelled');
         await hello(s, ctx, combined);
         current(s, ctx);
@@ -232,6 +237,13 @@ export function installHtmlWidget(pi, { session, hello, current, ownerMessage, p
         return { content: [{ type: 'text', text: JSON.stringify({ ...data, ok: true }) }], details };
       } catch (error) {
         const code = errorCodes.has(error?.code) ? error.code : 'html_bridge_unavailable';
+        if (code === 'secure_files_unsupported' && s && !signal?.aborted) {
+          // Tool JSON is private to the model. Notify only its current session.
+          try {
+            current(s, ctx);
+            ctx.ui?.notify?.('当前平台或磁盘不支持保存交互组件。需要 Windows x64 和本机固定 NTFS 磁盘。可改用文字或普通图表，图表无法保存状态或向助手提交数据。', 'warning');
+          } catch { /* A stale session or missing UI must not replace the tool result. */ }
+        }
         const guidance = recovery[code] || 'Check the declared resources and host availability, then read the current widget before retrying. Existing data has not been reset.';
         return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, code, recovery: guidance }) }],
           details: { ...metadata(action), ok: false, code } };

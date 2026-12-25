@@ -176,6 +176,70 @@ test('state conflict uses the host error code and an actionable iframe message',
   assert.equal(s.w.pi.state.get().remote, 5);
 });
 
+async function rejectedLocally(s, promise, code = 'secure_files_unsupported') {
+  const result = promise.catch(error => error.code);
+  await tick();
+  assert.equal(s.requests().length, 1, 'no additional request reaches the host');
+  assert.equal(await result, code);
+}
+
+test('a mounted widget reports unsupported storage to its script without recommending a retry', async t => {
+  const s = await runtime(t);
+  const pending = s.w.pi.send(null, { summary: '确认' });
+  s.send({ action: 'response', requestId: s.requests()[0].requestId, ok: false, code: 'secure_files_unsupported' });
+  await assert.rejects(pending, error => error.code === 'secure_files_unsupported'
+    && /Windows x64.*NTFS/.test(error.message) && !/重试/.test(error.message));
+  for (let i = 1; i < 10; i++) {
+    await rejectedLocally(s, s.w.pi.send(null, { summary: '确认' + i }));
+  }
+  await rejectedLocally(s, s.w.pi.state.update(s.w.eval('({n:1})')));
+  assert.equal(s.w.pi.state.get().saved, 'hydrated');
+});
+
+test('a storage restriction from sync or host retry never replays an uncertain submission', async t => {
+  const s = await runtime(t);
+  const restriction = { action: 'storage-unsupported' };
+  s.send(restriction, { source: null }); s.send({ ...restriction, nonce: 'stale' }); s.send({ ...restriction, extra: true });
+  const submit = () => s.w.pi.send(null, { summary: '待确认' });
+  const pending = submit();
+  assert.equal(s.requests().length, 1);
+  s.send(restriction);
+  s.send({ action: 'response', requestId: s.requests()[0].requestId, ok: false, code: 'widget_submission_unknown' });
+  await assert.rejects(pending, { code: 'widget_submission_unknown' });
+  await rejectedLocally(s, submit(), 'widget_submission_unknown');
+  await rejectedLocally(s, s.w.pi.send(null, { summary: '新请求' }));
+  await rejectedLocally(s, s.w.pi.state.set(s.w.eval('({n:2})')));
+});
+
+for (const first of ['receipt', 'restriction']) {
+  test('a toolbar retry remains uncertain across a storage restriction, first ' + first, async t => {
+    const frame = await runtime(t), submit = () => frame.w.pi.send(null, { summary: '待确认' });
+    let attempts = 0, finish;
+    const host = surface(t, { request: body => {
+      if (body.action === 'submit') return ++attempts === 1 ? { ok: false, code: 'widget_unavailable' }
+        : new Promise(resolve => { finish = resolve; });
+      if (body.action === 'sync' && attempts) return { ok: false, code: 'secure_files_unsupported' };
+    } });
+    const time = clock(); time.attach(host.w);
+    const viewer = host.create(); await host.settled(); host.emit(viewer, 'ready'); await host.settled();
+    viewer.node.querySelector('iframe').contentWindow.postMessage = ({ id, nonce, ...value }) => frame.send(value);
+    const failed = assert.rejects(submit(), { code: 'widget_unavailable' });
+    const { requestId, data, summary } = frame.requests()[0];
+    host.emit(viewer, 'submit', { requestId, data, summary }); await host.settled(); await failed;
+    const retry = [...viewer.node.querySelectorAll('button')].find(button => button.textContent === '重试发送');
+    retry.click(); await host.settled();
+    const receipt = () => finish({ ok: false, code: 'widget_submission_unknown' });
+    const restriction = () => time.advance(3000);
+    for (const run of first === 'receipt' ? [receipt, restriction] : [restriction, receipt]) {
+      run(); await host.settled();
+    }
+    assert.equal(attempts, 2); assert.equal(retry.hidden, true);
+    assert.match(viewer.node.querySelector('.html-artifact-notice').textContent, /Windows x64.*NTFS/);
+    await rejectedLocally(frame, submit(), 'widget_submission_unknown');
+    await rejectedLocally(frame, frame.w.pi.send(null, { summary: '另一笔' }));
+  });
+}
+
 test('run uses an inline restricted-realm script, bounded JSON and a cooperative three second timeout', async t => {
   const s = await runtime(t);
   s.send({ action: 'run', requestId: 'wrong', code: 'window.wrong=true' }, { source: null }); assert.equal(s.w.wrong, undefined);
@@ -278,6 +342,133 @@ test('hydrate failure cannot run model HTML or write a default empty state', asy
   const s = surface(t, { request: () => ({ ok: false, code: 'widget_unavailable' }) }), viewer = s.create();
   await s.settled(); assert.equal(viewer.node.dataset.state, 'error'); assert.equal(viewer.node.querySelector('iframe'), null);
   assert.equal(s.requests.length, 1); assert.match(viewer.node.textContent, /状态读取失败/);
+  assert.equal(viewer.node.querySelector('.html-artifact-retry').hidden, false);
+});
+
+test('existing widgets explain unsupported storage without a dead retry or any HTML load', async t => {
+  const s = surface(t, { request: () => ({ ok: false, code: 'secure_files_unsupported', detail: 'PRIVATE' }) });
+  const viewer = s.create();await s.settled();
+  assert.equal(viewer.node.dataset.state, 'error');assert.equal(viewer.node.querySelector('iframe'), null);
+  assert.deepEqual(s.requests.map(row => row.body.action), ['read']);
+  const status = viewer.node.querySelector('.html-artifact-loading span').textContent;
+  assert.match(status, /不支持.*Windows x64.*NTFS/);assert.match(status, /普通图表|普通可视化/);
+  assert.doesNotMatch(status, /重试|PRIVATE|secure_files/);
+  assert.equal(viewer.node.querySelector('.html-artifact-retry').hidden, true);
+  assert.equal(viewer.node.querySelector('.html-artifact-retry').disabled, true);
+});
+
+test('a mounted widget rejects unsupported storage for saves and submissions without retry controls', async t => {
+  const s = surface(t, { request: body => ['state', 'submit'].includes(body.action)
+    ? { ok: false, code: 'secure_files_unsupported' } : null });
+  const viewer = s.create(); await s.settled(); s.emit(viewer, 'ready');
+  const sent = []; viewer.node.querySelector('iframe').contentWindow.postMessage = value => sent.push(value);
+  const notice = viewer.node.querySelector('.html-artifact-notice');
+  for (const [action, fields] of [['state-update', { patch: { n: 1 } }], ['submit', { data: {}, summary: '确认' }]]) {
+    s.emit(viewer, action, { requestId: action, ...fields }); await s.settled();
+    assert.equal(sent.find(row => row.action === 'response' && row.requestId === action).code, 'secure_files_unsupported');
+    assert.equal(notice.hidden, false); assert.match(notice.textContent, /Windows x64.*NTFS/);
+    assert.doesNotMatch(notice.textContent, /重试/);
+  }
+  assert.equal([...viewer.node.querySelectorAll('button')].find(button => button.textContent === '重试发送').hidden, true);
+  assert.deepEqual(s.requests.map(row => row.body.action || 'html-read'), ['read', 'html-read', 'sync', 'state']);
+});
+
+for (const trigger of ['submit', 'retry', 'sync', 'conflict']) {
+  test('unsupported storage on ' + trigger + ' stops this view, including earlier retries and queued writes', async t => {
+    let first = true, conflict = false;
+    const s = surface(t, { request: body => {
+      if (body.action === 'submit' && first) { first = false; return { ok: false, code: 'widget_unavailable' }; }
+      if (trigger === 'conflict' && body.action === 'state') {
+        conflict = true; return { ok: false, code: 'widget_state_conflict' };
+      }
+      if (!first && (body.action !== 'read' || conflict)) return { ok: false, code: 'secure_files_unsupported' };
+    } });
+    const time = clock(); time.attach(s.w);
+    const viewer = s.create(); await s.settled(); s.emit(viewer, 'ready');
+    const frame = viewer.node.querySelector('iframe'), posted = [];
+    frame.contentWindow.postMessage = value => posted.push(value);
+    const retry = [...viewer.node.querySelectorAll('button')].find(button => button.textContent === '重试发送');
+    const send = id => s.emit(viewer, 'submit', { requestId: id, data: { id }, summary: id });
+    send('first'); await s.settled(); assert.equal(retry.hidden, false);
+    if (trigger === 'sync') time.advance(3000);
+    else if (trigger === 'retry') retry.click();
+    else {
+      if (trigger === 'conflict') s.emit(viewer, 'state-update', { requestId: 'save', patch: { n: 1 } });
+      else send('second');
+      send('queued');
+    }
+    await s.settled();
+    const notice = viewer.node.querySelector('.html-artifact-notice');
+    assert.equal(notice.hidden, false); assert.match(notice.textContent, /Windows x64.*NTFS/);
+    assert.doesNotMatch(notice.textContent, /重试/); assert.equal(retry.hidden, true);
+    assert.equal(posted.filter(row => row.action === 'storage-unsupported').length, 1);
+    retry.click(); send('later'); s.emit(viewer, 'state-set', { requestId: 'later-save', value: {} });
+    for (let i = 0; i < 4; i++) { time.advance(3000); await s.settled(); }
+    const expected = trigger === 'conflict' ? ['state', 'read'] : [trigger === 'sync' ? 'sync' : 'submit'];
+    assert.deepEqual(s.requests.map(row => row.body.action || 'html-read'), ['read', 'html-read', 'sync', 'submit', ...expected]);
+    if (trigger === 'retry') assert.deepEqual(s.requests[3].body, s.requests[4].body);
+    const refused = posted.filter(row => row.action === 'response' && row.requestId !== 'first');
+    assert.equal(refused.length, ['submit', 'conflict'].includes(trigger) ? 4 : 2);
+    assert.ok(refused.every(row => !row.ok && row.code === 'secure_files_unsupported'));
+    assert.equal(viewer.node.querySelector('iframe'), frame);
+  });
+}
+
+for (const outcome of ['queued', 'unknown']) {
+  test('unsupported sync preserves a late ' + outcome + ' receipt without resending', async t => {
+    let finish;
+    const s = surface(t, { request: body => {
+      if (body.action === 'submit') return new Promise(resolve => { finish = resolve; });
+      if (body.action === 'sync' && finish) return { ok: false, code: 'secure_files_unsupported' };
+    } });
+    const time = clock(); time.attach(s.w);
+    const viewer = s.create(); await s.settled(); s.emit(viewer, 'ready'); await s.settled();
+    const posted = [], item = { requestId: 'awaiting-receipt-1', summary: '保留结果', data: { n: 3 } };
+    viewer.node.querySelector('iframe').contentWindow.postMessage = value => posted.push(value);
+    s.emit(viewer, 'submit', item); await s.settled(); time.advance(3000); await s.settled();
+    finish(outcome === 'unknown' ? { ok: false, code: 'widget_submission_unknown' }
+      : { ok: true, receipt: { requestId: item.requestId, status: outcome } });
+    await s.settled();
+    const reply = posted.find(row => row.action === 'response');
+    assert.equal(reply.ok, outcome === 'queued');
+    if (outcome === 'unknown') {
+      assert.equal(reply.code, 'widget_submission_unknown');
+      assert.match(viewer.node.querySelector('.html-widget-submissions').textContent, /待确认.*保留结果/);
+      s.emit(viewer, 'submit', item); await s.settled();
+      assert.equal(posted.at(-1).code, 'widget_submission_unknown');
+    } else assert.equal(reply.receipt.status, 'queued');
+    assert.match(viewer.node.querySelector('.html-artifact-notice').textContent, /Windows x64.*NTFS/);
+    assert.equal(s.requests.filter(row => row.body.action === 'submit').length, 1);
+  });
+}
+
+test('only the current view stops on an explicit unsupported response and a fresh load rechecks storage', async t => {
+  const s = surface(t), requests = [], posted = [], notices = [];
+  let finish, failure;
+  const controller = s.w.createHtmlWidgetController({ reference: reference(), scope: { conversationId: 'storage' },
+    document: s.d, isCurrent: () => true, post: row => posted.push(row),
+    report: text => { notices.push(text); return () => notices.pop(); },
+    request: async body => {
+      requests.push(body.action);
+      if (body.action === 'sync' && failure === 'hold') return new Promise(resolve => { finish = resolve; });
+      if (body.action === 'sync' && failure) return { ok: false, code: failure };
+      return s.w.JSON.parse(JSON.stringify({ ok: true, state: { state: {}, revision: 0 },
+        widget: { id: reference().widgetId, latest: reference(), versions: [reference()] } }));
+    } });
+  t.after(() => controller.dispose());
+  await controller.hydrate(reference()); controller.setReady(true);
+  failure = 'hold'; controller.setVisible(true); await s.settled();
+  await controller.hydrate(reference()); controller.setReady(true);
+  finish({ ok: false, code: 'secure_files_unsupported' }); await s.settled();
+  failure = 'widget_unavailable'; await controller.sync();
+  assert.equal(notices.length, 0);
+  failure = 'secure_files_unsupported'; await controller.sync();
+  assert.equal(notices.length, 1);
+  controller.setVisible(false); controller.setVisible(true); await controller.sync();
+  assert.deepEqual(requests, ['read', 'sync', 'read', 'sync', 'sync']);
+  assert.equal(posted.filter(row => row.action === 'storage-unsupported').length, 1);
+  failure = null; await controller.hydrate(reference()); controller.setReady(true); await controller.sync();
+  assert.equal(notices.length, 0); assert.deepEqual(requests.slice(5), ['read', 'sync']);
 });
 
 test('host rejects forged source/origin/nonce and excessive widget payload before HTTP', async t => {

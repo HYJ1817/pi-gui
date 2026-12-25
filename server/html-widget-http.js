@@ -11,7 +11,7 @@ const ACTIONS = new Set(['read', 'sync', 'state', 'submit', 'telemetry', 'run-re
 const CODES = new Set(['invalid_request', 'stale_runtime', 'reference_pending', 'runtime_not_ready', 'runtime_busy',
   'widget_state_conflict', 'widget_state_invalid', 'widget_state_quota', 'widget_historical_readonly', 'widget_instance_limit',
   'widget_run_expired', 'widget_submission_unknown', 'widget_submission_conflict', 'widget_submission_limit',
-  'stop_in_progress', 'edit_in_progress', 'maintenance', 'cancelled', 'secure_files_commit_unknown']);
+  'stop_in_progress', 'edit_in_progress', 'maintenance', 'cancelled', 'secure_files_commit_unknown', 'secure_files_unsupported']);
 
 // This is an app-authenticated owner endpoint. An opaque page only reaches it
 // through its exact mounted viewer; it never gets the host token or a scope.

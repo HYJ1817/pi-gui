@@ -30,7 +30,7 @@ async function fixture(t, respond = async () => ({ ok: true })) {
 }
 
 // Real source publication, branch-reference selection and result projection;
-// only the native session history and the private bridge dispatch are fixtures.
+// these source-only cases use a fresh empty state, native history and dispatch fixtures.
 async function serviceFixture(t) {
   const [{ createHtmlWidgetService }, { createHtmlArtifactStore }, projection] = await Promise.all([
     import('../server/html-widget-service.js'), import('../server/html-artifact-store.js'),
@@ -42,7 +42,8 @@ async function serviceFixture(t) {
     assert.equal(action, 'widget'); serviceCalls++;
     return rewrite({ ok: true, ...await service.execute(body, { entries: entries.slice(), signal: options.signal }) }, body);
   });
-  service = createHtmlWidgetService({ artifacts: createHtmlArtifactStore({ dataDir: f.ctx.cwd }) });
+  service = createHtmlWidgetService({ artifacts: createHtmlArtifactStore({ dataDir: f.ctx.cwd }),
+    stateStore: { read: async () => ({ state: {}, revision: 0 }) } });
   const setBranch = value => { entries = value; f.setEntries(entries); };
   const append = entry => setBranch([...entries, { ...entry, parentId: entries.at(-1)?.id ?? null }]);
   f.ctx.sessionManager.getLeafId = () => entries.at(-1)?.id ?? null;
@@ -292,6 +293,24 @@ test('native session changes and shutdown reject late responses; caller cancella
   const cancelled = await f.execute({ action: 'list' }, caller.signal);
   assert.equal(cancelled.details.code, 'html_cancelled');
   f.extension.dispose();
+});
+
+test('unsupported storage notices respect session changes and do not replace model recovery if UI fails', async t => {
+  const pending = deferred(), started = deferred();
+  const f = await fixture(t, async name => {
+    if (name === 'hello') return { ok: true };
+    started.resolve();await pending.promise;
+    throw Object.assign(Error('PRIVATE'), { code: 'secure_files_unsupported' });
+  });
+  let attempts = 0;
+  f.ctx.ui = { notify() { attempts++;throw Error('Unavailable UI'); } };
+  const first = f.execute({ action: 'make', ...inputs.make });
+  await started.promise;f.setSession('other');pending.resolve();await first;
+  assert.equal(attempts, 0);
+  f.setSession('widget-session');
+  const second = await f.execute({ action: 'make', ...inputs.make });
+  assert.equal(attempts, 1);assert.equal(second.details.code, 'secure_files_unsupported');
+  assert.match(JSON.parse(second.content[0].text).recovery, /Windows x64/);
 });
 
 test('shutdown aborts an in-flight widget request using the shared lifecycle', async t => {

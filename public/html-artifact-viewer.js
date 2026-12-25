@@ -8,7 +8,7 @@ import { htmlArtifactDocument, HTML_ARTIFACT_FRAME_NAME, HTML_ARTIFACT_PERMISSIO
 import { createHtmlArtifactResizeController, createHtmlArtifactVisibilityController } from './html-artifact-layout.js';
 import { createArtifactDialog } from './html-artifact-dialog.js';
 import { createArtifactInteractions, validArtifactMessage } from './html-artifact-interactions.js';
-import { createHtmlWidgetController } from './html-widget-controller.js';
+import { createHtmlWidgetController, unsupportedWidgetStorageText } from './html-widget-controller.js';
 import { createHtmlWidgetControls } from './html-widget-controls.js';
 import { createHtmlWidgetPanel } from './html-widget-panel.js';
 import { createHtmlWidgetSubmissions } from './html-widget-submissions.js';
@@ -381,6 +381,10 @@ export function createHtmlArtifactViewer(reference, {
       controller = new AbortController();
       const hydrated = widget ? await bounded('widget-hydrate', widget.hydrate(artifact), READ_TIMEOUT_MS) : null;
       if (!current() || generation !== attempt) return false;
+      if (hydrated?.code === 'secure_files_unsupported') {
+        fail(unsupportedWidgetStorageText(), { phase: 'read', code: 'secure_files_unsupported', retryable: false });
+        return false;
+      }
       if (widget && !hydrated) { fail('组件状态读取失败，请重试。', { phase: 'read', code: 'html_store_unavailable' }); return false; }
       const fetched = await bounded('read', read(controller.signal), READ_TIMEOUT_MS);
       if (!current() || generation !== attempt || controller.signal.aborted) return false;

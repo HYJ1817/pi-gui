@@ -1,10 +1,17 @@
 import { htmlWidgetAction } from './api.js';
+import { uiText } from './ui-language.js';
 import { projectHtmlArtifactReference } from './html-artifact-model.js';
 import { widgetJson, validWidgetState, validWidgetMessage, widgetRequestId } from './html-widget-contract.js';
 
 const STATE_EVENT = 'pi-gui:html-widget-state';
 const random = view => Array.from(view.crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 const failure = code => ({ ok: false, code });
+const UNSUPPORTED = 'secure_files_unsupported';
+
+export function unsupportedWidgetStorageText() {
+  return uiText('当前平台或磁盘不支持保存交互组件。需要 Windows x64 和本机固定 NTFS 磁盘。可改用文字或普通图表，图表无法保存状态或向助手提交数据。',
+    'This platform or drive cannot save widgets. They require Windows x64 and a fixed local NTFS drive. Use text or a regular chart without saved state or submissions to the assistant.');
+}
 
 /** The conversation/viewer owns this controller. A secondary Surface only
  * borrows its DOM and visibility; it never becomes a state or session owner. */
@@ -21,6 +28,7 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
   const failedSubmissions = new Map();
   let durablePending = [], submitting = false, receiptRevision = 0;
   let submissionNotice = null;
+  let storageUnsupported = false, dismissStorageNotice = null;
   function reportSubmission(requestId, text) {
     submissionNotice = { requestId, dismiss: report(text) };
   }
@@ -33,6 +41,17 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
   function retryCandidate() {
     failedSubmit = [...failedSubmissions.values()].at(-1) || null; onRetry(Boolean(failedSubmit));
   }
+  function stopStorage() {
+    if (storageUnsupported) return;
+    storageUnsupported = true;
+    view.clearTimeout(timer); timer = null;
+    failedSubmissions.clear(); retryCandidate(); clearSubmissionNotice();
+    dismissStorageNotice = report(unsupportedWidgetStorageText());
+    // Sync and toolbar retry have no corresponding iframe request to reject.
+    if (ready) post({ action: 'storage-unsupported' });
+  }
+  const isUnknown = requestId => durablePending.some(item => item.requestId === requestId && item.status === 'unknown');
+  const blocked = value => failure(value.action === 'submit' && isUnknown(value.requestId) ? 'widget_submission_unknown' : UNSUPPORTED);
   const envelope = () => ({ state: widgetJson(state.state), revision: state.revision });
   const noticeFor = (code, fallback) => code === 'widget_state_conflict' ? '状态已在另一视图更新，请检查后重试。'
     : code === 'widget_state_quota' ? '组件数据已达上限。'
@@ -43,7 +62,8 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
     : code === 'widget_submission_conflict' ? '提交内容与先前请求不一致。'
     : fallback;
   function settleFrame(requestId, ok) {
-    if (alive() && ready && widgetRequestId(requestId)) post({ action: 'settled', requestId, ok });
+    if (alive() && ready && widgetRequestId(requestId)) post({ action: 'settled', requestId, ok,
+      ...(!ok ? { code: 'widget_submission_unknown' } : {}) });
   }
   const snapshot = () => {
     if (state && ready && alive()) post({ action: 'snapshot', state: envelope(), readOnly: readOnly() });
@@ -73,7 +93,9 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
     const timeout = view.setTimeout(() => controller.abort(), 12000);
     try {
       const result = await request({ action, scope, id, artifactId: artifact.id, instanceId, ...fields }, { signal: controller.signal });
-      return alive() && expectedGeneration === generation ? result : failure('widget_disposed');
+      if (!alive() || expectedGeneration !== generation) return failure('widget_disposed');
+      if (state && result?.ok === false && result.code === UNSUPPORTED) stopStorage();
+      return result;
     } catch { return failure('widget_unavailable'); }
     finally { view.clearTimeout(timeout); requests.delete(controller); }
   }
@@ -99,7 +121,7 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
     durablePending = next;
     for (const item of next) {
       failedSubmissions.delete(item.requestId);
-      if (item.status !== 'unknown') settleFrame(item.requestId, true);
+      settleFrame(item.requestId, item.status !== 'unknown');
     }
     // The receipt list now owns this status. An unrelated write or viewer
     // error may have replaced our notice in the meantime.
@@ -131,14 +153,14 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
   }
   function schedule() {
     view.clearTimeout(timer); timer = null;
-    if (alive() && visible && state) timer = view.setTimeout(() => { timer = null; void sync(); }, 3000);
+    if (!storageUnsupported && alive() && visible && state) timer = view.setTimeout(() => { timer = null; void sync(); }, 3000);
   }
   async function sync() {
-    if (!alive() || !visible || !state || syncing) return;
+    if (storageUnsupported || !alive() || !visible || !state || syncing) return;
     syncing = true; const captured = generation, receiptsAtStart = receiptRevision;
     try {
       const result = await call('sync', {}, captured);
-      if (captured !== generation || !alive()) return;
+      if (captured !== generation || !alive() || storageUnsupported) return;
       if (result?.ok === true && validWidgetState(result.state)) {
         // While Pi admits a submit, the durable marker has no final status.
         // An overlapping sync can return it as unknown, even after the ACK.
@@ -157,9 +179,7 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
   }
   async function submit(fields, captured = generation) {
     if (readOnly()) return failure('widget_read_only');
-    if (durablePending.some(item => item.requestId === fields.requestId && item.status === 'unknown')) {
-      return failure('widget_submission_unknown');
-    }
+    if (isUnknown(fields.requestId)) return failure('widget_submission_unknown');
     submitting = true;
     let result;
     try { result = await call('submit', fields, captured); }
@@ -168,7 +188,6 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
     const receipt = result?.receipt;
     if (result?.code === 'widget_submission_unknown') {
       failedSubmissions.delete(fields.requestId); retryCandidate();
-      settleFrame(fields.requestId, false);
       pendingSubmissions([...durablePending.filter(item => item.requestId !== fields.requestId), {
         ...fields, artifactId: artifact.id, status: 'unknown',
       }].slice(-8));
@@ -177,11 +196,12 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
     if (result?.ok === true && ['accepted', 'queued'].includes(receipt?.status) && receipt.requestId === fields.requestId) {
       failedSubmissions.delete(fields.requestId); retryCandidate();
       settleFrame(fields.requestId, true);
-      reportSubmission(fields.requestId, receipt.status === 'queued' ? '已排队发送给 Agent。' : '已发送给 Agent。');
+      if (!storageUnsupported) reportSubmission(fields.requestId, receipt.status === 'queued' ? '已排队发送给 Agent。' : '已发送给 Agent。');
       return { ok: true, receipt: { status: receipt.status, requestId: receipt.requestId } };
     }
+    if (storageUnsupported) return failure(UNSUPPORTED);
     if (failedSubmissions.size < 8 || failedSubmissions.has(fields.requestId)) failedSubmissions.set(fields.requestId, fields);
-    retryCandidate(); settleFrame(fields.requestId, false);
+    retryCandidate();
     reportSubmission(fields.requestId, noticeFor(result?.code, '发送未完成，数据已保留。请重试。'));
     return result?.ok === true ? failure('widget_invalid_receipt') : result;
   }
@@ -202,6 +222,7 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
       return true;
     }
     if (value.action === 'scroll') return false; // The viewer owns presentation.
+    if (storageUnsupported) { response(value.requestId, blocked(value)); return true; }
     if (readOnly()) { report('正在查看历史版本，请返回最新版本后操作。'); response(value.requestId, failure('widget_read_only')); return true; }
     if (pending >= 8 || retrying || value.action === 'submit' && failedSubmissions.size >= 8 && !failedSubmissions.has(value.requestId)) {
       response(value.requestId, failure('widget_busy')); return true;
@@ -210,20 +231,24 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
     const work = async () => {
       if (!alive() || captured !== generation) return;
       let result;
-      if (readOnly()) result = failure('widget_read_only');
+      if (storageUnsupported) result = blocked(value);
+      else if (readOnly()) result = failure('widget_read_only');
       else if (value.action === 'submit') result = await submit({ requestId: value.requestId, summary: value.summary, data: widgetJson(value.data) }, captured);
       else {
         result = await call('state', { expectedRevision: state.revision,
           ...(value.action === 'state-set' ? { value: widgetJson(value.value) } : { patch: widgetJson(value.patch) }) }, captured);
         if (captured !== generation || !alive()) return;
-        if (result?.code === 'widget_state_conflict') {
+        if (!storageUnsupported && result?.code === 'widget_state_conflict') {
           const refreshed = await call('read', {}, captured);
           if (captured !== generation || !alive()) return;
           if (refreshed?.ok === true && validWidgetState(refreshed.state)) { adopt(refreshed.state); widgetInfo(refreshed.widget); }
         }
         if (validWidgetState(result?.state)) adopt(result.state, true);
         if (result?.ok === true && !validWidgetState(result.state)) result = failure('widget_invalid_state');
-        if (result?.ok !== true) report(noticeFor(result?.code, '状态未保存，请检查最新内容后重试。'));
+        if (result?.ok !== true) {
+          if (storageUnsupported) result = failure(UNSUPPORTED);
+          else report(noticeFor(result?.code, '状态未保存，请检查最新内容后重试。'));
+        }
       }
       if (captured === generation) response(value.requestId, result);
     };
@@ -234,6 +259,9 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
   }
   function reset() {
     ++generation; ready = false; state = null;
+    storageUnsupported = false;
+    if (typeof dismissStorageNotice === 'function') dismissStorageNotice();
+    dismissStorageNotice = null;
     view.clearTimeout(timer); timer = null;
     for (const controller of requests) controller.abort();
     for (const item of commands.values()) view.clearTimeout(item.timer);
@@ -243,7 +271,9 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
     async hydrate(next) {
       reset(); artifact = next; const captured = generation;
       const result = await call('read', {}, captured);
-      if (captured !== generation || !alive() || result?.ok !== true || !validWidgetState(result.state)) return null;
+      if (captured !== generation || !alive()) return null;
+      if (result?.ok === false && result.code === UNSUPPORTED) return failure(UNSUPPORTED);
+      if (result?.ok !== true || !validWidgetState(result.state)) return null;
       if (!widgetInfo(result.widget) || !adopt(result.state)) return null;
       pendingSubmissions(result.pendingSubmissions);
       collectCommands(result.commands); schedule();
@@ -251,13 +281,17 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
     },
     handle, sync,
     setLatest(next) { if (next.widgetId === id && next.widgetVersion >= latest.widgetVersion) { latest = next; snapshot(); } },
-    setReady(next) { ready = next; if (next) { snapshot(); flushCommands(); } },
+    setReady(next) {
+      ready = next;
+      if (ready && storageUnsupported) post({ action: 'storage-unsupported' });
+      if (ready) { snapshot(); flushCommands(); }
+    },
     setVisible(next) {
       const becameVisible = next && !visible; visible = next; schedule(); flushCommands();
       if (becameVisible && state) void sync();
     },
     async retry() {
-      if (!alive() || !failedSubmit || retrying || pending || readOnly()) return false;
+      if (storageUnsupported || !alive() || !failedSubmit || retrying || pending || readOnly()) return false;
       retrying = true;
       try { return (await submit(failedSubmit))?.ok === true; } finally { retrying = false; }
     },
