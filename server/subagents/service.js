@@ -1,7 +1,8 @@
 /* Task relations and delivery only. Runtime Registry remains the sole process
  * owner. Every execution callback is backend-injected; none accepts wire owners. */
 import { createHash, randomUUID } from 'node:crypto';
-import { validateSpawnInput, validateTaskQuery, projectTask, projectTaskProgress, createTaskId, validateExecutionPolicy, needsTaskStop, TERMINAL_TASK_STATES } from './protocol.js';
+import { isDeepStrictEqual } from 'node:util';
+import { validateSpawnInput, validateTaskQuery, projectTask, projectTaskProgress, createTaskId, validateExecutionPolicy, needsTaskStop, isTaskCleanupRetry, TERMINAL_TASK_STATES } from './protocol.js';
 import { normalizeTaskResult, deliverySummary, projectToolTask, taskPage, taskSelection } from './result.js';
 
 const fail = code => Object.assign(new Error(code), { code });
@@ -429,16 +430,19 @@ export function createSubagentService({ store, validateScope = () => false,
     if (!binding || disposed || task.rootJobId !== binding.rootJobId) return false;
     const owned = binding.stopTasks.get(task.taskId);
     if (!owned || owned.state === 'unknown') return false;
-    if (!terminal(owned)) return current(binding);
-    return canCleanupResources(owned) && (current(binding) || binding.frozen);
+    if (!isTaskCleanupRetry(owned)) return current(binding);
+    // Even a matching inventory row and route must belong to the launch
+    // that retained this cleanup authority after the parent stopped.
+    return owned.requestKey === task.requestKey && owned.childConversationId === task.childConversationId
+      && isDeepStrictEqual(binding.scope.parentAnchor, task.parentAnchor)
+      && isTaskCleanupRetry(task) && canCleanupResources(owned) && (current(binding) || binding.frozen);
   }
   async function retryCleanupFromUi(task) {
     const binding = roots.get(task.rootJobId);
-    if (!binding || !terminal(task) || !canStopFromUi(task, binding)) throw fail('stale_parent_scope');
+    if (!binding || !isTaskCleanupRetry(task) || !canStopFromUi(task, binding)) throw fail('stale_parent_scope');
     const actual = taskFor(binding, task.taskId);
     if (actual.requestKey !== task.requestKey || actual.childConversationId !== task.childConversationId
-      || !terminal(actual)) throw fail('stale_parent_scope');
-    if (!needsTaskStop(actual)) return;
+      || !isTaskCleanupRetry(actual)) throw fail('stale_parent_scope');
     if (!canStopFromUi(actual, binding)) throw fail('stale_parent_scope');
     await cancelTask(binding, actual.taskId);
     pruneClosedBinding(binding);

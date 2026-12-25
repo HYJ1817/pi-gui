@@ -80,6 +80,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
    * 不切换中央会话 —— 换不换由用户在列表里点。只应用一次：用户改选后，
    * 后续 refresh 不得把他拽回预选项。 */
   const initialSelected = typeof options?.selectedId === 'string' ? options.selectedId : null;
+  const selectable = () => store.values().filter(record => record.item.kind !== 'subagent');
   const workspaceMatches = item => Boolean(workspace.id && workspace.epoch) && item?.workspace?.workspaceId === workspace.id
     && item.workspace.workspaceEpoch === workspace.epoch
     && (!workspace.repoId || item.workspace.repoId === workspace.repoId)
@@ -232,8 +233,9 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       if (!snapshot.ok) { notice.textContent = snapshot.error || uiText('无法读取会话', 'Unable to read sessions'); return; }
       if (!seedRuntimeSnapshot(snapshot)) return;
       if (!intent && !store.get(selected)) {
-        const match = workspace ? store.values().find(r => workspaceMatches(r.item))
-          : initialSelected ? store.get(initialSelected) : store.values()[0];
+        const choices = selectable();
+        const match = workspace ? choices.find(r => workspaceMatches(r.item))
+          : initialSelected ? choices.find(r => r.item.conversationId === initialSelected) : choices[0];
         selected = match?.item.conversationId || null;
       }
       draw();
@@ -321,7 +323,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       notice.textContent = sessionNoticeText(notice.textContent);
       const focused = document.activeElement, focusId = focused?.dataset.conversationId;
       list.replaceChildren();
-      for (const r of store.values()) {
+      for (const r of selectable()) {
         const compacting = isRuntimeCompacting(r);
         const kind = compacting ? null : outcomeOf(r.item);
         const runtimeState = compacting ? uiText('压缩中', 'Compacting') : labelFor(r.item.lifecycle !== 'ready' ? r.item.lifecycle : r.item.activity);

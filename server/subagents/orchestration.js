@@ -1,4 +1,5 @@
 import { createSubagentService } from './service.js';
+import { isTaskCleanupRetry } from './protocol.js';
 import { createSubagentParent } from './parent.js';
 import { messageText } from './result.js';
 import { taskCreationSettled } from '../worktree-task-scope.js';
@@ -197,7 +198,7 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
     try {
       parent(record.scope);
       const target=adapter(record);let path=null;
-      const branch=await registry().executionBranch(target.owner,null,entries=>{path=structuredClone(entries);});
+      const branch=await registry().executionBranch(target.owner,null,entries=>{path=structuredClone(entries);},{settleChild:true});
       parent(record.scope);
       if(!branch||!path||!sameOwner(target.owner,registry().getOwner(record.conversationId)))fail('child_result_unconfirmed');
       const userIndex=path.findLastIndex(entry=>entry.type==='message'&&entry.message?.role==='user');
@@ -302,7 +303,7 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
   const engine={service,observe,stopConversations,
     canCancelTask(task) { return service.canStopFromUi(task); },
     async cancelFromUi(parentAnchor,taskIds,selected) {
-      if (selected?.length && selected.every(task => ['completed','failed','cancelled','interrupted'].includes(task.state))) {
+      if (selected?.length && selected.every(isTaskCleanupRetry)) {
         if (selected.length !== taskIds.length || selected.some(task => !sameOwner(task.parentAnchor, parentAnchor)
           || !taskIds.includes(task.taskId))) fail('stale_parent_scope');
         // The HTTP route freshly verifies each native anchor. Retry uses the

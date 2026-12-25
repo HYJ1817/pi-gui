@@ -228,6 +228,32 @@ test('single-task cancellation uses the exact verified anchor and leaves its sib
   assert.equal(again.tasks[0].state, 'cancelled'); assert.equal(f.cancelled.length, 1);
 });
 
+test('a mixed request routes a failed child Stop to cleanup separately from live sibling cancellation', async () => {
+  const f = await fixture({ kind: 'runtime', count: 2 });
+  const [failed, running] = f.tasks;
+  Object.assign(failed, { state: 'cancelling', cleanup: 'unknown', errorCode: 'child_stop_unconfirmed' });
+  await f.routes.cancel({ parent: f.parent, taskIds: [failed.taskId, running.taskId] });
+  assert.deepEqual(f.cancelled, [failed, running].map(task => ({ proven: f.anchor, ids: [task.taskId] })));
+});
+
+test('a failed cleanup reply cannot restore control when the parent is now read-only history', async () => {
+  const f = await fixture({ kind: 'classic', count: 1 });
+  const [task] = f.tasks;
+  Object.assign(task, { state: 'cancelling', cleanup: 'unknown', errorCode: 'child_stop_unconfirmed' });
+  let live = true;
+  const routes = f.build({
+    resolveParent: async request => ({ ...await f.options.resolveParent(request), canControl: live }),
+    cancelTasks: async () => { live = false; },
+  });
+  const body = { parent: f.parent, taskIds: [task.taskId] };
+  assert.equal((await routes.query(body)).tasks[0].canCancel, true);
+  const [reply] = (await routes.cancel(body)).tasks;
+  assert.equal(reply.canCancel, false);
+  assert.deepEqual(reply, (await routes.query(body)).tasks[0]);
+  await assert.rejects(routes.cancel(body), { code: 'stale_parent_scope' });
+  assert.equal(task.state, 'cancelling');
+});
+
 test('a foreign task in the same cancel batch rejects before any task is touched', async () => {
   const f = await fixture();
   await assert.rejects(f.routes.cancel({ parent: f.parent, taskIds: [f.tasks[0].taskId, randomUUID()] }), { code: 'task_not_found' });

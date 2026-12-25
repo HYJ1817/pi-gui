@@ -1433,6 +1433,7 @@ const sessions = createSessions({
   compat: piCompat,
   extraSessionRoots: [PLANNER_SESSION_DIR],
   runtimeHistoryTargets: cwd => runtimeRegistryRef?.projectHistoryTargets(cwd) || [],
+  subagentSessionIds: cwd => runtimeRegistryRef?.subagentSessionIds(cwd),
   getProjects: () => projects.read().items,
   readHistory: (file, expected) => readSessionMessages(file, { expected }),
   switchBlocked: target => piActivity.busy() || rpc.stopState()?.pending || runtimeRegistryRef?.ownsNativeSession(target?.sessionId)

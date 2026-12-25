@@ -84,5 +84,13 @@ const { JSDOM } = require('jsdom');
     && modal.querySelector('textarea').value === 'draft A');
   btn('关闭').click(); await new Promise(r => setImmediate(r));
   ok('已在中央查看会话时打开关闭弹窗不 blur', blurs() === beforeBlur && centralId === 'A');
+  const child = { ...records[0], conversationId: 'child', kind: 'subagent', owner: owner('child'),
+    workspace: { ...records[0].workspace, branch: 'reserved-child' } };
+  records.unshift(child);
+  openRuntimeSessions({ path: '/fixture' });
+  await until(() => modal.querySelector('[data-conversation-id="A"]'));
+  ok('独立会话选择器跳过子代理，即使它是第一条记录', !modal.querySelector('[data-conversation-id="child"]')
+    && modal.querySelector('[data-conversation-id="A"]').getAttribute('aria-pressed') === 'true');
+  btn('关闭').click();
   console.log(`Runtime UI: ${checks}/${checks}`);
 })().catch(e => { console.error(e); process.exitCode = 1; });

@@ -253,6 +253,34 @@ const { JSDOM } = require('jsdom');
   seedRuntimeSnapshot({ ok: true, backendInstance: 'backend', items });
   await tick();
   ok('相同休眠快照不重复扫描', reads.length === verifiedReads);
+  const children = Array.from({ length: 7 }, (_, n) => record(crypto.randomUUID(), 8, '新会话', {
+    kind: 'subagent', hasHistory: n === 0, nativeSessionId: n === 1 ? null : crypto.randomUUID(),
+  }));
+  const sameTitle = record(crypto.randomUUID(), 7, '新会话', { hasHistory: false, nativeSessionId: null });
+  const otherProject = record(crypto.randomUUID(), 7, '无关项目', {
+    kind: 'subagent', workspace: { ...a.workspace, cwd: '/elsewhere' }, nativeSessionId: a.nativeSessionId,
+  });
+  const staleScan = [...nativeRows, native(children[0], 'child-file'), native(children[4], 'unbound-child-file')];
+  const projection = () => sessions.projectSessionRows(staleScan, project.path);
+  const verifyChildren = () => {
+    const ordinary = projection();
+    return ordinary.some(item => item.conversationId === A) && ordinary.some(item => item.conversationId === B)
+      && ordinary.some(item => item.conversationId === sameTitle.conversationId)
+      && !ordinary.some(item => item.id === 'child-file' || item.id === 'unbound-child-file'
+        || children.some(child => child.conversationId === item.conversationId));
+  };
+  const snapshot = { ok: true, backendInstance: 'backend', items: [...items, sameTitle, ...children, otherProject] };
+  seedRuntimeSnapshot(snapshot);
+  await tick();
+  ok('7 个子代理和过期的原生扫描都不占普通会话位置，保留同名无历史普通行及跨项目同 UUID 行', verifyChildren());
+  ok('任务详情仍可按身份取回全部子代理，旧导航意图不能切到子代理或顶掉主会话',
+    children.every(child => runtimeStore.get(child.conversationId)) && !selection.select(children[0].conversationId) && selection.selected === A);
+  sessions.renderProjectPreviewRows(preview, staleScan, project.path, () => {});
+  ok('非当前项目预览不重列子代理且普通主会话可操作',
+    preview.querySelector('[data-conversation-id="' + A + '"] .pj-sess-primary') && !preview.querySelector('[data-session-id="' + children[0].nativeSessionId + '"]')
+    && !children.some(child => preview.querySelector('[data-conversation-id="' + child.conversationId + '"]')));
+  seedRuntimeSnapshot({ ...snapshot, backendInstance: 'restarted', items: snapshot.items.map(item => ({ ...item, owner: null, lifecycle: 'dormant' })) });
+  ok('刷新并跨后端恢复仍按持久身份区分子代理和空白普通会话', verifyChildren());
   console.log(`Runtime nav: ${checks}/${checks}`);
   dom.window.close();
 })().catch(e => { console.error(e); process.exitCode = 1; });

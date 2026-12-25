@@ -418,7 +418,10 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       && record.requestId && !isSubagentRequestId(record.requestId) && !record.unflushedBranch
       && !record.sessionLocator && !record.sessionIdentity && record.nameSource === 'seed'
       && (!record.sessionName || record.sessionName === '新会话') && title.revision === 0;
-    return { conversationId: record.conversationId, workspace: { ...record.workspace }, kind: project ? 'project' : 'worktree',
+    // A reserved child keeps its workspace and SSE timeline for the parent
+    // task surface. Its durable request namespace also survives cold startup.
+    const kind = isSubagentRequestId(record.requestId) ? 'subagent' : project ? 'project' : 'worktree';
+    return { conversationId: record.conversationId, workspace: { ...record.workspace }, kind,
       ...(unstartedProjectSession ? { unstartedProjectSession: true } : {}),
       /* P32.4：侧栏要按**创建时间**排会话，且点击不得让行换位。排序键必须来自
        * 后端持久记录（record.createdAt），不能由前端按「最近活动」猜 ——
@@ -689,14 +692,18 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
      * 这次核对完成，否则首轮成功时拿不到 locator，自动标题永远不会生成。 */
     /* 自动标题只观察**已确认成功且有可见输出**的终态。传的是后端持有的
      * locator/身份，不是 Renderer 能伪造的字段；service 会再读一次文件核对。 */
-    if (event.type === 'agent_settled' && event.generationResult?.outcome === 'success'
+    if (event.type === 'agent_settled' && !isSubagentRequestId(live.record.requestId) && event.generationResult?.outcome === 'success'
       && event.generationResult.hasVisibleOutput === true && event.aborted !== true) {
       // One bounded eligibility record survives an obsolete refresh. A later
       // current proof may fulfill it; no unverified locator is retained here.
       live.pendingTitleObservation ??= { owner: owner(live), result: event.generationResult };
     }
-    const settledRefresh = event.type === 'agent_settled' ? refreshSession(live) : null;
-    if (settledRefresh) void settledRefresh.catch(() => {});
+    if (event.type === 'agent_settled') {
+      const refresh = refreshSession(live).catch(() => false);
+      // The first file may have appeared since ready. Keep this owner's proof
+      // available to normal child completion without delaying Stop or shutdown.
+      if (isSubagentRequestId(live.record.requestId)) live.childHistoryRefresh = refresh;
+    }
     // A response settles only its captured request. Other requests may still be
     // awaiting acknowledgement, even before the first agent_start arrives.
     if (event.type === 'response' && typeof event.success === 'boolean' && TURNS.has(event.command) && live.pendingTurns.get(event.id) === event.command) {
@@ -1600,6 +1607,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       resolve(expected);
       const branch = await live.adapter.executionBranch({ kind: 'runtime', owner: owner(live) }, branchEpoch,
         detailTarget, onVerifiedPath, options);
+      if (options?.settleChild && live.childHistoryRefresh) await live.childHistoryRefresh;
       await validateWorkspace(live.record.workspace);
       return resolve(expected) === live && live.executionBranchEpoch === branchEpoch ? branch : null;
     } catch { return null; }
@@ -2116,6 +2124,15 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
      * locator 是绑定时已证明过的绝对路径；读历史只读它，不需要、也不接受
      * Renderer 传路径。这样 dormant 会话也能看历史而不必 spawn 一个 child。 */
     historyTarget: id => { guardStore(); const record = records.get(id); return record ? historyTarget(record) : null; },
+    subagentSessionIds(cwd) {
+      // Exclusions only, from in-memory reservations. A broken manifest leaves
+      // records empty and cannot revoke the native scanner's own authority.
+      const ids = new Set(), project = rootKey(cwd);
+      for (const record of records.values()) {
+        if (record.sessionId && isSubagentRequestId(record.requestId) && rootKey(record.workspace.cwd) === project) ids.add(record.sessionId);
+      }
+      return ids;
+    },
     async projectHistoryTargets(cwd) {
       guardStore();
       const targets = [], checked = new Map();

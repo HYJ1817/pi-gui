@@ -36,13 +36,16 @@ const previous=resumed?fs.readFileSync(resumed,'utf8').trim().split('\n').map(li
 const sessionId=previous?previous[0].id:randomUUID();
 const file=resumed||path.join(dir,new Date().toISOString().replace(/[:.]/g,'-')+'_'+sessionId+'.jsonl');
 fs.mkdirSync(dir,{recursive:true});
-if(!resumed)fs.writeFileSync(file,JSON.stringify({type:'session',version:3,id:sessionId,cwd:process.cwd(),timestamp:new Date().toISOString()})+'\n');
+const header=JSON.stringify({type:'session',version:3,id:sessionId,cwd:process.cwd(),timestamp:new Date().toISOString()})+'\n';
+if(!resumed&&!process.env.FIXTURE_LATE_HISTORY)fs.writeFileSync(file,header);
 const hooks=new Map(),entries=previous?previous.filter(entry=>entry.type==='message'):[];let leafId=entries.at(-1)?.id||null,streaming=false,current=null;
 let model={provider:'initial',id:'initial'},thinkingLevel='medium';
 const trace=value=>fs.appendFileSync(process.env.FIXTURE_TRACE,JSON.stringify({sessionId,...value})+'\n');
 const send=value=>console.log(JSON.stringify(value));
 const reply=(cmd,data={},success=true)=>send({type:'response',id:cmd.id,command:cmd.type,success,data});
-const append=message=>{const entry={type:'message',id:randomUUID(),parentId:leafId,message};leafId=entry.id;entries.push(entry);fs.appendFileSync(file,JSON.stringify(entry)+'\n');};
+const append=message=>{const entry={type:'message',id:randomUUID(),parentId:leafId,timestamp:new Date().toISOString(),message};leafId=entry.id;entries.push(entry);
+  if(!resumed&&entries.length===1&&process.env.FIXTURE_LATE_HISTORY)fs.writeFileSync(file,header,{flag:'wx'});
+  fs.appendFileSync(file,JSON.stringify(entry)+'\n');};
 const ctx={cwd:process.cwd(),sessionManager:{getSessionId:()=>sessionId}};
 const ready=process.env.FIXTURE_SETTINGS_CONTROL==='1'?Promise.resolve():import(process.env.FIXTURE_GUARD).then(({installToolGuard})=>{
   installToolGuard({on:(name,fn)=>hooks.set(name,fn),getAllTools:()=>['read','ls','find','grep'].map(name=>({name,
@@ -90,7 +93,7 @@ rl.on('line',async line=>{
 `;
 
 async function fixture(t,{kind='classic',prepareGate=null,prepareFails=false,closeFails=false,reserveFails=false,withConversations=false,
-  parentBuiltins=['read','ls','find','grep'],thinkingLevel='high'}={}) {
+  parentBuiltins=['read','ls','find','grep'],thinkingLevel='high',lateHistory=false}={}) {
   const [{createNativeSubagents},{createSubagentStore},{createRuntimeRegistry},{createSessionRuntime},
     {createSessionToolScheduler},{createSessionToolBridge},policy] = await Promise.all([
     import('../server/subagents/orchestration.js'),import('../server/subagents/store.js'),import('../server/runtime-registry.js'),
@@ -135,7 +138,7 @@ async function fixture(t,{kind='classic',prepareGate=null,prepareFails=false,clo
       const adapter=await createSessionRuntime({context,emit,piBin:cli,dataDir,sessionDir:path.join(world,'sessions'),
         toolScheduler:scheduler,createSubagentToolPolicy:policy.createSubagentToolPolicy,bindToolPolicy:policy.bindNativeToolPolicy,probeSubagentModelSelection,
         env:{...process.env,HOME:world,USERPROFILE:world,PI_CODING_AGENT_DIR:path.join(world,'agent'),PI_NO_CONTINUE:'1',
-          FIXTURE_TRACE:traceFile,FIXTURE_GUARD:pathToFileURL(path.join(__dirname,'../extensions/pi-gui-tool-guard/index.js')).href}});
+          FIXTURE_LATE_HISTORY:lateHistory?'1':'',FIXTURE_TRACE:traceFile,FIXTURE_GUARD:pathToFileURL(path.join(__dirname,'../extensions/pi-gui-tool-guard/index.js')).href}});
       adapters.push(adapter);return adapter;
     }});
   registry={...realRegistry,close:async owner=>{if(currentCloseFails)throw Object.assign(Error('fixture cleanup unknown'),{code:'cleanup_pending'});return realRegistry.close(owner);},
@@ -176,7 +179,7 @@ async function fixture(t,{kind='classic',prepareGate=null,prepareFails=false,clo
       await policyFixture.send(guardSpec,'end',{sessionId:nativeSessionId,callId});
       assert.equal(result.ok,true,JSON.stringify(result));return result.result;
     }
-    const value={parent,guard,send,spawn,nativeSessionId,
+    const value={parent,guard,send,spawn,nativeSessionId,readBranch:()=>structuredClone(native),
       idle:()=>guard.observe({type:'agent_settled'}),select:model=>{selection={provider:'fixture',id:model};},
       appendDelivery(row,durable=true){const entry={type:'custom_message',id:randomUUID(),parentId:native.leafId,customType:'pi-gui-subagent-delivery',
         content:JSON.stringify({deliveryId:row.deliveryId,digest:row.digest,summary:row.summary})};native.entries.push(entry);native.leafId=entry.id;if(durable)persisted=structuredClone(native);},
@@ -262,6 +265,39 @@ for (const target of ['running','completed']) {
     assert.equal(prompts().length,3);
   });
 }
+
+test('child completion preserves first-flush history when the branch proof finishes before the locator',async t=>{
+  const f=await fixture(t,{lateHistory:true});
+  const receipt=await f.parent.spawn([{...input('late-history'),access:'read'}]),id=receipt.tasks[0].taskId;
+  await until(()=>getTask(f,id).state==='running');
+  const task=getTask(f,id), childId=task.childConversationId, owner=f.registry.getOwner(childId);
+  assert.equal(f.registry.historyTarget(childId).sessionLocator,null);
+  const adapter=f.registry.getAdapter(owner), locate=adapter.sessionLocator, branch=adapter.executionBranch;
+  let release;
+  const branchChecked=new Promise(resolve=>{release=resolve;});
+  adapter.sessionLocator=async(...args)=>{await branchChecked;return locate(...args);};
+  adapter.executionBranch=async(...args)=>{
+    const result=await branch(...args);
+    setImmediate(release);
+    return result;
+  };
+  await f.finish(task);
+  await until(()=>getTask(f,id).state==='completed'&&getTask(f,id).cleanup==='confirmed');
+  const target=f.registry.historyTarget(childId);
+  assert.equal(target.sessionId,owner.sessionId);
+  assert.ok(target.sessionLocator&&target.sessionIdentity,'final locator is committed before child cleanup');
+  const {createSubagentDisplaySources}=await import('../server/subagents/display-source.js');
+  const {createRuntimeRegistry}=await import('../server/runtime-registry.js');
+  const cold=createRuntimeRegistry({dataDir:path.join(f.world,'data')});
+  try {
+    const source=createSubagentDisplaySources({getRegistry:()=>cold});
+    const display=await source.resolveChild(task);
+    assert.equal(display.sessionId,owner.sessionId);
+    assert.deepEqual(display.entries.map(row=>row.message.role),['user','assistant']);
+    assert.equal(cold.liveCount(),0);
+    await assert.rejects(source.resolveChild({...task,taskId:randomUUID()}),{code:'history_unavailable'});
+  } finally {await cold.dispose();}
+});
 
 test('write continuation resumes the same native session through Registry and RPC',async t=>{
   const f=await fixture(t,{withConversations:true,parentBuiltins:['read','bash','write']});
@@ -470,6 +506,82 @@ test('unknown Registry cleanup retains the task lease until explicit confirmed r
   assert.equal(result.tasks[0].state,'cancelling');assert.equal(getTask(f,task.taskId).cleanup,'unknown');assert.deepEqual(f.releases,[]);
   f.allowClose();await f.engine.cancelFromUi(task.parentAnchor,[task.taskId]);
   assert.equal(getTask(f,task.taskId).state,'cancelled');assert.deepEqual(f.releases,[task.taskId]);
+});
+
+test('parent Stop disposal failure allows only an exact child cleanup retry and releases both leases once', async t => {
+  const { createSubagentRoutes } = await import('../server/subagents/routes.js');
+  const f = await fixture(t, { lateHistory: true });
+  const [{ taskId }] = (await f.parent.spawn([input('stop-disposal')])).tasks;
+  await until(() => getTask(f, taskId).state === 'running');
+  const { childConversationId } = getTask(f, taskId), owner = f.registry.getOwner(childConversationId);
+  const adapter = f.registry.getAdapter(owner), dispose = adapter.dispose, getOwner = f.registry.getOwner;
+  let attempts = 0, failDisposal = true, canControl = true;
+  adapter.dispose = async () => {
+    attempts++;
+    if (failDisposal) throw Object.assign(Error('fixture cleanup failed'), { code: 'cleanup_pending' });
+    return dispose();
+  };
+  const body = { parent: { kind: 'classic', nativeSessionId: f.parent.nativeSessionId }, taskIds: [taskId] };
+  const routes = createSubagentRoutes({ store: f.store,
+    resolveParent: async () => ({ ...f.parent.readBranch(), sessionId: f.parent.nativeSessionId, canControl, isCurrent: () => true }),
+    canCancelTask: f.engine.canCancelTask, cancelTasks: f.engine.cancelFromUi });
+  try {
+    await f.parent.parent.stop(async () => ({ ok: true }));
+    const task = getTask(f, taskId), summary = f.registry.snapshot().items.find(item => item.conversationId === childConversationId);
+    assert.equal(task.state, 'cancelling'); assert.equal(task.cleanup, 'unknown'); assert.equal(task.errorCode, 'child_stop_unconfirmed');
+    assert.equal(summary.kind, 'subagent'); assert.equal(summary.cleanupState, 'failed'); assert.equal(summary.error, 'cleanup_pending');
+    assert.equal(f.registry.liveCount(), 1); assert.equal(f.registry.busy(), true); assert.deepEqual(f.releases, []);
+    assert.equal(f.store.listRoots()[0].closed, true);
+    const sessions = path.join(f.world, 'sessions');
+    const file = fs.readdirSync(sessions, { recursive: true }).find(name => name.endsWith('_' + owner.sessionId + '.jsonl'));
+    const original = fs.readFileSync(path.join(sessions, file), 'utf8');
+    const [projected] = (await routes.query(body)).tasks;
+    assert.equal(projected.canCancel, true, 'fresh parent task query must restore cleanup-only access');
+    assert.equal(projected.state, 'cancelling'); assert.equal(projected.errorCode, 'child_stop_unconfirmed');
+    assert.equal(f.frames.filter(frame => frame.type === 'subagent_task').at(-1).task.canCancel, true);
+    await assert.rejects(f.engine.cancelFromUi(task.parentAnchor, [taskId]), { code: 'stale_parent_scope' });
+    await assert.rejects(f.engine.cancelFromUi({ ...task.parentAnchor, branchId: 'other' }, [taskId], [task]), { code: 'stale_parent_scope' });
+    const foreignAnchor = { ...task.parentAnchor, branchId: 'different-turn' };
+    const misplaced = { ...task, parentAnchor: foreignAnchor };
+    assert.equal(f.engine.canCancelTask(misplaced), false);
+    await assert.rejects(f.engine.cancelFromUi(foreignAnchor, [taskId], [misplaced]), { code: 'stale_parent_scope' });
+    await assert.rejects(f.engine.cancelFromUi(task.parentAnchor, [taskId], [{ ...task, childConversationId: randomUUID() }]), { code: 'stale_parent_scope' });
+    await assert.rejects(f.engine.cancelFromUi(task.parentAnchor, [taskId], [{ ...task, requestKey: 'stale' }]), { code: 'stale_parent_scope' });
+    assert.equal(f.engine.canCancelTask({ ...task, errorCode: null }), false);
+    assert.equal(f.engine.canCancelTask({ ...task, cleanup: 'pending' }), false);
+    canControl = false;
+    assert.equal((await routes.query(body)).tasks[0].canCancel, false);
+    await assert.rejects(routes.cancel(body), { code: 'stale_parent_scope' });
+    canControl = true;
+    f.registry.getOwner = id => id === childConversationId ? { ...owner, runtimeGeneration: 'replacement' } : getOwner(id);
+    assert.equal((await routes.query(body)).tasks[0].canCancel, false);
+    await assert.rejects(routes.cancel(body), { code: 'stale_parent_scope' });
+    f.registry.getOwner = getOwner;
+    assert.equal(attempts, 1); assert.deepEqual(f.releases, []);
+    const [retry] = (await routes.cancel(body)).tasks;
+    assert.equal(retry.canCancel, true); assert.equal(retry.cleanup, 'unknown'); assert.equal(attempts, 2);
+    assert.deepEqual(f.releases, []);
+    failDisposal = false;
+    const [result] = await Promise.all([routes.cancel(body), routes.cancel(body)]);
+    assert.equal(result.tasks[0].state, 'cancelled'); assert.equal(result.tasks[0].cleanup, 'confirmed');
+    assert.equal(result.tasks[0].canCancel, false);
+    assert.equal(f.registry.liveCount(), 0); assert.equal(f.registry.busy(), false); assert.equal(f.registry.inUse(f.workspace.root), false);
+    assert.equal(f.registry.getOwner(childConversationId), null); assert.deepEqual(f.releases, [taskId]);
+    assert.equal(f.store.listRoots()[0].deliveries.length, 0); assert.equal(f.trace().filter(row => row.type === 'prompt').length, 1);
+    await routes.cancel(body);
+    assert.equal(attempts, 3); assert.deepEqual(f.releases, [taskId]);
+    assert.ok(fs.readFileSync(path.join(sessions, file), 'utf8').startsWith(original));
+    const { createRuntimeRegistry } = await import('../server/runtime-registry.js');
+    const cold = createRuntimeRegistry({ dataDir: path.join(f.world, 'data') });
+    try {
+      assert.equal(cold.findByRequestId(taskId).conversationId, childConversationId);
+      assert.equal(cold.historyTarget(childConversationId).restricted, true);
+      assert.equal(cold.subagentSessionIds(f.workspace.cwd).has(owner.sessionId), true);
+      await assert.rejects(cold.openProjectSession({ workspace: f.workspace, sessionId: owner.sessionId, readOnly: true }),
+        { code: 'session_unavailable' });
+      assert.equal(cold.liveCount(), 0);
+    } finally { await cold.dispose(); }
+  } finally { failDisposal = false; f.registry.getOwner = getOwner; }
 });
 
 test('terminal cleanup retries the exact original owner after parent Stop and keeps the original result', async t => {

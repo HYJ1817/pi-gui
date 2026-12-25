@@ -446,6 +446,12 @@ const { JSDOM } = require('jsdom');
     return observeRuntimeFrame({ type: 'runtime_state', owner: item.owner, item });
   };
   const baselineToasts = toasts().length;
+  items.push(record('child', '2026-01-01T00:00:06.000Z', { kind: 'subagent', owner: owner('child'), lifecycle: 'ready' }));
+  seedRuntimeSnapshot(snapshot());
+  publish('child', outcome('completed', 1), { kind: 'subagent' });
+  refreshRuntimeViews();
+  ok('子代理终态保留在任务视图，不经普通会话通知提供错误的查看入口',
+    runtimeStore.get('child')?.item.outcome?.kind === 'completed' && !bell.hasAttribute('data-has-notices') && toasts().length === baselineToasts);
   publish('B', outcome('completed', 2));
   ok('后台任务收尾后，铃铛和非阻断轻提示均可见，编辑焦点不动', bell.hasAttribute('data-has-notices')
     && toasts().length === baselineToasts + 1 && toasts().at(-1).textContent.includes('已完成')

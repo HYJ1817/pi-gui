@@ -39,6 +39,13 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
   check('direct backend false overrides nested details', () => assert.equal(projectNativeTask({ ...task(), canViewDetails: false }).canViewDetails, false));
   for (const state of ['completed', 'failed', 'cancelled', 'interrupted', 'unknown', 'cancelling'])
     check(state + ' is not cancellable', () => assert.equal(projectNativeTask({ ...task(), state, canCancel: true }).canCancel, false));
+  const stopFailed = { ...task(3, { revision: 5, state: 'cancelling', cleanup: 'unknown', errorCode: 'child_stop_unconfirmed' }), canCancel: true };
+  check('only an explicitly authorized unconfirmed child stop can expose a cleanup action', () => {
+    assert.equal(projectNativeTask(stopFailed).canCancel, true);
+    for (const patch of [{ canCancel: false }, { canCancel: undefined }, { childConversationId: null }, { cleanup: 'pending' },
+      { cleanup: 'confirmed' }, { errorCode: 'workspace_cleanup_unconfirmed' }, { errorCode: null }])
+      assert.equal(projectNativeTask({ ...stopFailed, ...patch }).canCancel, false);
+  });
   check('terminal unknown cleanup retains only an explicit live backend retry capability', () => {
     assert.equal(projectNativeTask({ ...task(), state: 'failed', cleanup: 'unknown', canCancel: true }).canCancel, true);
     assert.equal(projectNativeTask({ ...task(), state: 'failed', cleanup: 'unknown', canCancel: false }).canCancel, false);
@@ -75,6 +82,18 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
     const recovered = { ...task(4), state: 'interrupted', recoveryRequired: true, canCancel: false };
     assert.equal(store.merge(parent, [recovered], { snapshotAfter: store.get(parent).eventSequence }), true);
     assert.equal(store.get(parent).tasks.get(id(4)).state, 'interrupted');
+  });
+  check('only a fresh snapshot restores a cleanup retry after a read-only projection at the same revision', () => {
+    const snapshotAfter = store.get(parent).eventSequence;
+    store.observe(frame(stopFailed));
+    const fresh = { snapshotAfter: store.get(parent).eventSequence };
+    store.merge(parent, [{ ...stopFailed, state: 'interrupted', recoveryRequired: true, canCancel: false }], fresh);
+    assert.equal(store.get(parent).tasks.get(stopFailed.taskId).canCancel, false);
+    assert.equal(store.merge(parent, [stopFailed], { snapshotAfter }), false);
+    assert.equal(store.merge(parent, [stopFailed], fresh), true);
+    const task = store.get(parent).tasks.get(stopFailed.taskId);
+    assert.equal(task.errorCode, 'child_stop_unconfirmed'); assert.equal(task.canCancel, true);
+    assert.match(nativeTaskActivity({ nativeTask: task }, 'en').facts, /Cleanup status unknown/);
   });
   check('tool receipt is not an authoritative task', () => assert.equal(nativeTaskActivity({ name: 'gui_subagent_spawn', details: task() }), null));
   check('third-party details cannot masquerade as native', () => assert.equal(renderEntry({ ...makeEntry({ toolName: 'subagent', toolCallId: 'external' }), details: { tasks: [task()] } }).querySelector('.native-subagent-cancel'), null));
@@ -341,6 +360,32 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
   });
   cleanupAction.blur();
   check('confirmed cleanup action hides after focus leaves', () => assert.equal(cleanupAction.hidden, true));
+  uiStore.observe(frame(stopFailed));
+  const verified = ui.refresh();
+  resolveQuery({ version: 1, tasks: [...uiStore.get(parent).tasks.values()], cursor: null }); await verified;
+  const stopRow = host.querySelectorAll('.tl-native-subagent')[2], stopRetry = stopRow.querySelector('.native-subagent-cancel');
+  check('failed parent stop offers only the scoped retry cleanup action', () => {
+    assert.equal(stopRetry.hidden, false); assert.equal(stopRetry.textContent, '重试清理');
+    assert.equal(stopRow.querySelector('.tl-status').textContent, '取消中');
+    assert.match(stopRow.textContent, /资源清理状态未知/);
+  });
+  const beforeRetry = cancels.length;
+  stopRetry.focus(); stopRetry.click(); stopRetry.click();
+  check('in-flight retry is single and sends no runtime owner', () => {
+    assert.equal(cancels.length, beforeRetry + 1); assert.deepEqual(cancels.at(-1), { parent, taskIds: [stopFailed.taskId] });
+  });
+  resolveCancel({ version: 1, tasks: [stopFailed] }); await tick();
+  resolveQuery({ version: 1, tasks: [...uiStore.get(parent).tasks.values()], cursor: null }); await tick();
+  check('a failed retry keeps the error and retry control visible', () => {
+    assert.match(stopRow.querySelector('.native-subagent-error').textContent, /清理未获确认/);
+    assert.equal(stopRetry.getAttribute('aria-disabled'), 'false');
+  });
+  stopRetry.click();
+  resolveCancel({ version: 1, tasks: [{ ...stopFailed, state: 'cancelled', revision: 6, cleanup: 'confirmed', canCancel: false }] }); await tick();
+  check('cleanup success confirms cancellation without offering recovery', () => {
+    assert.equal(stopRow.querySelector('.tl-status').textContent, '已取消');
+    assert.equal(stopRetry.getAttribute('aria-disabled'), 'true'); stopRetry.blur(); assert.equal(stopRetry.hidden, true);
+  });
   ui.dispose(); check('dispose detaches native view', () => assert.equal(host.childElementCount, 0));
   const badBlock = renderSubagentHistoryBlock({ id: 'b', kind: 'assistant', text: '<img src=x onerror="evil()"> [bad](javascript:evil())' });
   check('child Markdown uses safe renderer', () => assert.equal(badBlock.querySelector('img,script,[href^="javascript:"]'), null));

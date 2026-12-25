@@ -6,7 +6,7 @@ import { TextDecoder } from 'node:util';
 import { json, readRawBody } from '../http-utils.js';
 import { activePath } from '../session-edit-target.js';
 import { timelineFromMessages } from '../../public/runtime-timeline.js';
-import { projectTask, needsTaskStop, TERMINAL_TASK_STATES } from './protocol.js';
+import { projectTask, needsTaskStop, isTaskCleanupRetry, TERMINAL_TASK_STATES } from './protocol.js';
 
 const fail = code => { throw Object.assign(Error('Native task operation unavailable.'), { code }); };
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -149,7 +149,7 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
     const groups = new Map();
     for (const row of selected) {
       if (!needsTaskStop(row.task)) continue;
-      const key = hash([row.anchor, row.task.rootJobId, TERMINAL_TASK_STATES.includes(row.task.state)]);
+      const key = hash([row.anchor, row.task.rootJobId, isTaskCleanupRetry(row.task)]);
       if (!groups.has(key)) groups.set(key, { anchor: row.anchor, ids: [], tasks: [] });
       groups.get(key).ids.push(row.task.taskId);
       groups.get(key).tasks.push(row.task);
@@ -161,7 +161,7 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
     return { ok: true, version: 1, tasks: taskIds.map(taskId => {
       const row = latest.rows.find(item => item.task.taskId === taskId);
       if (!row) fail('task_not_found');
-      return view(row.task);
+      return view(row.task, row.readOnly);
     }) };
   }
   async function history(body) {
