@@ -2328,7 +2328,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           if (!ownsBackend() || getRuntimeTransport().epoch !== transportAtStart.epoch) return null;
           lease.promptId = retry.id;
           if (attempt) {
+            // The rejected attempt was detached from the view. Its live
+            // replacement still belongs to this submission's backup writer.
             attempt.request = retry.id;
+            view.recoveryAttempt = attempt;
             rememberRecoveredDelivery(currentRecord, attempt.entry, retry.id);
           }
           lease.settled = lease.interrupted = false;

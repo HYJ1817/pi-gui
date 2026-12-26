@@ -171,6 +171,46 @@ module.exports = async function verifyRuntimeQueue({
     });
   }
 
+  for (const reply of ['success', 'stale', 'lost']) {
+    await scenario('confirmed-restart-in-flight-' + reply, async ({ start, open, record, commands, advance, end, pending, target }) => {
+      const { restartRuntimeSession } = await import('../../public/runtime-restart.js');
+      const { runRuntimeLifecycleAction, runtimeLifecyclePending } = await import('../../public/runtime-resources.js');
+      const send = global.fetch, requests = [], gate = Promise.withResolvers();
+      global.fetch = async (url, options) => {
+        const body = JSON.parse(options.body);
+        if (body.command) return send(url, options);
+        requests.push(body.action);
+        if (body.action === 'restart') {
+          await gate.promise;
+          if (reply === 'lost') throw Error('reply lost');
+          return { json: async () => reply === 'success' ? { ok: true } : { ok: false, code: 'restart_impact_changed' } };
+        }
+        return { json: async () => ({ ok: true, version: '2'.repeat(64), impact: { turn: false, writes: false,
+          compaction: false, unknown: false, approvals: 0, processes: 0, children: 0, deliveries: 0 } }) };
+      };
+      start('first', 'initial'); enter('scheduled'); end('first');
+      type('independent draft');
+      await advance(7900);
+      const result = runRuntimeLifecycleAction(target, () => restartRuntimeSession({ ...record().owner }, () => true));
+      await tick();
+      document.querySelector('#confirmCard button.danger').click();
+      try {
+        await tick();
+        assert.ok(runtimeLifecyclePending(target));
+        assert.deepEqual(requests, ['restart-impact', 'restart']);
+        await advance(100);
+        assert.deepEqual(commands, []);
+        assert.deepEqual(texts(), ['scheduled']);
+        assert.equal(editor().value, 'independent draft');
+      } finally { gate.resolve(); await result; }
+      await advance(60000);
+      assert.deepEqual(commands, []);
+      assert.deepEqual(pending(), ['scheduled']);
+      open('replacement');
+      assert.deepEqual(texts(), ['scheduled']);
+    });
+  }
+
   await scenario('restart', async ({ start, open, record, commands, advance, end }) => {
     start('submitted', 'received');
     assert.ok(markPendingRun(record(), 'received', 'submitted'));
@@ -706,6 +746,55 @@ module.exports = async function verifyRuntimeQueue({
         ? /本地排队.*未见提交记录/ : /暂存输入.*执行状态未确认/);
     });
   }
+  for (const duplicate of [false, true]) {
+    await scenario('manual-resend-fallback-' + duplicate, async ({ record, open, commands, start, emit, pending }) => {
+      const { createRuntimeFallback } = await import('../../public/runtime-fallback.js');
+      const { onRuntimeChange } = await import('../../public/runtime-state.js');
+      const { captureRecoveredInputs } = await import('../../public/runtime-draft.js');
+      if (duplicate) assert.ok(markPendingRun(record(), 'same', 'independent'));
+      assert.ok(markPendingRun(record(), 'same', 'retry'));
+      const models = ['primary', 'backup'].map(id => ({ provider: 'fixture', id, input: ['text'] }));
+      let selected = models[0];
+      const fallback = createRuntimeFallback({
+        store: runtimeStore, subscribe: onRuntimeChange,
+        config: async () => ({ ok: true, config: { fallback: { enabled: true, chain: models.slice(1) } } }),
+        models: { get: () => ({ model: selected, models, readStatus: 'success' }), refresh: async () => true },
+        action: async ({ command }) => {
+          if (command.type === 'set_model') {
+            selected = models.find(model => model.id === command.modelId);
+            emit({ type: 'response', command: 'set_model', id: command.id, success: true });
+          } else {
+            commands.push(command);
+            start(command.id, command.message);
+          }
+          return { ok: true };
+        },
+      });
+      try {
+        open('retry', { fallback });
+        global.fetch = async (_, options) => {
+          const { command } = JSON.parse(options.body);
+          commands.push(command);
+          emit({ type: 'response', command: 'prompt', id: command.id, success: false,
+            generationResult: { requestId: command.id, outcome: 'failed', hasVisibleOutput: false,
+              failure: { class: 'rate_limited', retryable: true, source: 'pi-prompt-preflight', statusCode: 429 } } });
+          return { json: async () => ({ ok: true }) };
+        };
+        cards().at(-1).querySelector('.rtc-recovery-resend').click(); await tick();
+        document.querySelector('#confirmCard button.primary').click(); await tick();
+        assert.equal(commands.length, 2);
+        assert.equal(commands[1].__fallbackOwner, commands[0].id);
+        const expected = duplicate ? ['same', 'same'] : ['same'];
+        assert.deepEqual(pending(), expected);
+        interruptPendingRun(record(), commands[1].id);
+        open('reloaded');
+        assert.deepEqual(texts(), expected);
+        const writers = captureRecoveredInputs(record(), 'reloaded').entries.map(entry => JSON.parse(JSON.parse(entry.source).writer)[3]);
+        assert.deepEqual(writers, duplicate ? ['independent', commands[1].id] : [commands[1].id]);
+      } finally { fallback.dispose(); }
+    });
+  }
+
   await scenario('retry-restored-editor', async ({ record, open, commands, end }) => {
     assert.ok(markPendingRun(record(), 'retry me', 'old', { held: true }));
     open('new'); cards()[0].querySelector('.rtc-recovery-edit').click();

@@ -12,7 +12,16 @@ const MAX_HELD = 12;
 // a delivery. Read the existing timers, never the persisted recovery cards.
 const queueFor = new WeakMap();
 export function localQueueVersion(record) {
-  return queueFor.get(record)?.(record) || '';
+  return queueFor.get(record)?.pendingIds(record) || '';
+}
+
+// Retire the confirmed timers before the restart request can yield. A
+// rejected or lost response must not turn saved input back into a send.
+export function retainLocalQueueForRestart(record, version) {
+  const queue = queueFor.get(record);
+  if (!version || queue?.pendingIds(record) !== version) return false;
+  queue.retain(record);
+  return true;
 }
 
 function node(tag, className, text) {
@@ -37,14 +46,20 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
   };
   storageWindow.addEventListener('storage', onStorage);
 
-  function pendingIds(record) {
-    return [...held].filter(row => row.record === record && !row.dispatched && current(row))
-      .map(row => row.id).join(',');
+  function pendingRows(record) {
+    return [...held].filter(row => row.record === record && !row.dispatched && current(row));
   }
+  const localQueue = {
+    pendingIds: record => pendingRows(record).map(row => row.id).join(','),
+    retain(record) {
+      for (const row of pendingRows(record)) remove(row, true);
+      queueMicrotask(refresh);
+    },
+  };
 
   function remove(row, retain, transferred = false) {
     if (!held.delete(row)) return;
-    if (queueFor.get(row.record) === pendingIds && ![...held].some(other => other.record === row.record)) {
+    if (queueFor.get(row.record) === localQueue && ![...held].some(other => other.record === row.record)) {
       queueFor.delete(row.record);
     }
     clearTimeout(row.timer);
@@ -241,7 +256,7 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
       ? holdsEntry(row.restored) : !markPendingRun(row.origin, text, row.id, { held: true }))) return false;
     row.predecessor = [...held].find(other => other.sending && other.record === row.record && other.turn === row.turn)?.id;
     held.add(row);
-    queueFor.set(row.record, pendingIds);
+    queueFor.set(row.record, localQueue);
     row.timer = setTimeout(() => dispatch(row), HOLD_MS);
     revision++;
     return true;

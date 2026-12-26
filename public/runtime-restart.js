@@ -3,7 +3,7 @@ import { getRuntimeTransport, onRuntimeChange, onRuntimeSubmissionChange,
   runtimeStore, runtimeSubmissionBlocksLifecycle } from './runtime-state.js';
 import { runtimeActionNotice } from './runtime-resources.js';
 import { runtimeDisplayTitle } from './session-title.js';
-import { localQueueVersion } from './runtime-queue.js';
+import { localQueueVersion, retainLocalQueueForRestart } from './runtime-queue.js';
 import { el } from './state.js';
 import { confirmModal, confirmSurfaceMeta, dismissConfirm } from './ui/modal.js';
 import { toast, withdrawToast } from './ui/toast.js';
@@ -113,6 +113,7 @@ export async function restartRuntimeSession(owner, stillCurrent, signal) {
     signal?.removeEventListener('abort', withdraw);
   }
   if (!decision || !current() || !el.confirmLayer.hidden) return cancelled;
+  if (localQueue && !retainLocalQueueForRestart(runtimeStore.get(id), localQueue)) return cancelled;
   const result = await runtimeSessionAction({ action: 'restart', owner, args: decision }, { signal: AbortSignal.timeout(60000) });
   if (result?.network || typeof result?.ok !== 'boolean') {
     return { ok: false, network: true, error: uiText('重启结果未确认，请核对会话当前状态。', 'Restart could not be confirmed. Check the current session status.') };
