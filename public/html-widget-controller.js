@@ -39,13 +39,17 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
   const alive = () => !disposed && isCurrent();
   const readOnly = () => artifact.id !== latest.id;
   function retryCandidate() {
-    failedSubmit = [...failedSubmissions.values()].at(-1) || null; onRetry(Boolean(failedSubmit));
+    failedSubmit = [...failedSubmissions.values()].at(-1)?.fields || null; onRetry(Boolean(failedSubmit));
   }
   function stopStorage() {
     if (storageUnsupported) return;
     storageUnsupported = true;
     view.clearTimeout(timer); timer = null;
+    // A transport failure may have preceded the storage error. Retire the
+    // retry control without losing the submissions that still lack receipts.
+    const unresolved = [...failedSubmissions.values()].filter(item => item.uncertain);
     failedSubmissions.clear(); retryCandidate(); clearSubmissionNotice();
+    if (unresolved.length) markUnknown(unresolved.map(item => item.fields));
     dismissStorageNotice = report(unsupportedWidgetStorageText());
     // Sync and toolbar retry have no corresponding iframe request to reject.
     if (ready) post({ action: 'storage-unsupported' });
@@ -96,7 +100,7 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
       if (!alive() || expectedGeneration !== generation) return failure('widget_disposed');
       if (state && result?.ok === false && result.code === UNSUPPORTED) stopStorage();
       return result;
-    } catch { return failure('widget_unavailable'); }
+    } catch { return { ...failure('widget_unavailable'), network: true }; }
     finally { view.clearTimeout(timeout); requests.delete(controller); }
   }
   function widgetInfo(value) {
@@ -128,6 +132,11 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
     if (submissionNotice && !failedSubmissions.has(submissionNotice.requestId)) clearSubmissionNotice();
     retryCandidate();
     onPendingSubmissions(next);
+  }
+  function markUnknown(submissions) {
+    const next = durablePending.filter(item => !submissions.some(value => value.requestId === item.requestId));
+    for (const fields of submissions) next.push({ ...fields, artifactId: artifact.id, status: 'unknown' });
+    pendingSubmissions(next.slice(-8));
   }
   function collectCommands(values) {
     if (!Array.isArray(values) || values.length > 8 || readOnly()) return;
@@ -186,21 +195,24 @@ export function createHtmlWidgetController({ reference, scope, document: doc, is
     finally { submitting = false; receiptRevision++; }
     if (captured !== generation || !alive()) return failure('widget_disposed');
     const receipt = result?.receipt;
-    if (result?.code === 'widget_submission_unknown') {
-      failedSubmissions.delete(fields.requestId); retryCandidate();
-      pendingSubmissions([...durablePending.filter(item => item.requestId !== fields.requestId), {
-        ...fields, artifactId: artifact.id, status: 'unknown',
-      }].slice(-8));
-      return result;
+    if (result?.code === 'widget_submission_unknown' || result?.ok === false
+      && (result.submissionUnknown === true || storageUnsupported && result.network === true)) {
+      markUnknown([fields]);
+      return failure('widget_submission_unknown');
     }
     if (result?.ok === true && ['accepted', 'queued'].includes(receipt?.status) && receipt.requestId === fields.requestId) {
       failedSubmissions.delete(fields.requestId); retryCandidate();
+      // A retry already in flight can still confirm this exact submission.
+      if (isUnknown(fields.requestId)) pendingSubmissions(durablePending.filter(item => item.requestId !== fields.requestId));
       settleFrame(fields.requestId, true);
       if (!storageUnsupported) reportSubmission(fields.requestId, receipt.status === 'queued' ? '已排队发送给 Agent。' : '已发送给 Agent。');
       return { ok: true, receipt: { status: receipt.status, requestId: receipt.requestId } };
     }
-    if (storageUnsupported) return failure(UNSUPPORTED);
-    if (failedSubmissions.size < 8 || failedSubmissions.has(fields.requestId)) failedSubmissions.set(fields.requestId, fields);
+    if (storageUnsupported) return blocked({ action: 'submit', requestId: fields.requestId });
+    const previous = failedSubmissions.get(fields.requestId);
+    if (failedSubmissions.size < 8 || previous) failedSubmissions.set(fields.requestId, {
+      fields, uncertain: previous?.uncertain || result?.network === true,
+    });
     retryCandidate();
     reportSubmission(fields.requestId, noticeFor(result?.code, '发送未完成，数据已保留。请重试。'));
     return result?.ok === true ? failure('widget_invalid_receipt') : result;

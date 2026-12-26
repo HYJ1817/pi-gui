@@ -107,6 +107,9 @@ try {
   contextBridge.exposeInMainWorld('piGuiDesktop', {
     /** 供前端判断「我在桌面版里」（网页版没有这个对象）。 */
     isDesktop: true,
+    runtimeStorage: {
+      flush: () => ipcRenderer.invoke('pi-gui:runtime-storage-flush'),
+    },
     // HTML-artifact frames use the same single bridge, never a second world.
     // Append a named EMPTY frame, await registration, only then assign srcdoc.
     // Removal precedes release; neither method accepts HTML, IDs or IPC names.

@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { createSubagentService } from './service.js';
-import { isTaskCleanupRetry } from './protocol.js';
+import { isRejectedPrompt, isTaskCleanupRetry } from './protocol.js';
 import { createSubagentParent } from './parent.js';
 import { messageText } from './result.js';
 import { taskCreationSettled } from '../worktree-task-scope.js';
@@ -74,6 +75,10 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
     await record.releasing;
     return { confirmed:true, cleanup:'confirmed' };
   }
+  function ownsCleanup(record, owner) {
+    if (record.failedLaunchOwner) return sameOwner(record.failedLaunchOwner, owner);
+    return sameLaunch(record.launchOwner, owner) && (!record.owner || sameOwner(record.owner, owner));
+  }
   async function stopChild(task) {
     const record = child(task);
     if (record.stopping) return record.stopping;
@@ -87,7 +92,9 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
         if (!registry().getOwner(record.conversationId)) await record.launch?.catch(() => {});
         const owner = registry().getOwner(record.conversationId);
         if (owner) {
-          if (!sameLaunch(record.launchOwner, owner) || record.owner && !sameOwner(record.owner, owner)) fail('child_owner_changed');
+          if (!ownsCleanup(record, owner)) fail('child_owner_changed');
+          // Registry already attempted retirement before rejecting the launch.
+          if (record.failedLaunchOwner && !isTaskCleanupRetry(task)) fail('cleanup_pending');
           await registry().close(owner);
         } else {
           // An unknown Registry cleanup retains the owner. An exact dormant
@@ -121,6 +128,9 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
       // Own preparation before the first await: failure may retain a coordinator
       // lease without ever returning a workspace or reserving a conversation.
       const prepared={scope,taskId:task.taskId,task:task.task,conversationId:null,workspace:null,preparing:true,
+        parentLaunchCurrent:record.launchCurrent,
+        parentOwner:record.witness?.owner ?? (task.parentAnchor.kind === 'runtime'
+          ? registry().getOwner(task.parentAnchor.conversationId) : null),
         preparationUnknown:false,prompted:false,settling:false,
         builtinTools:new Set(task.executionPolicy?.builtinTools || []),progress:{toolCount:0,turnCount:0},tools:new Map(),waitingTools:new Set(),lastSequence:0};
       children.set(task.taskId,prepared);
@@ -150,7 +160,11 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
       const record=children.get(args.requestId);if(!record)fail('task_not_found');parent(record.scope);
       if (registry().getOwner(record.conversationId)) fail('child_owner_changed');
       record.launchStarted = true;
-      const launch = registry().launchReserved(args);
+      const launch = registry().launchReserved(args, (original, retained) => {
+        if (sameLaunch(record.launchOwner, original) && (!record.owner || sameOwner(record.owner, original))) {
+          record.failedLaunchOwner = retained;
+        }
+      });
       record.launch = launch;
       return launch.then(result => {
         record.launchOwner ||= result.owner || registry().getOwner(record.conversationId);
@@ -170,16 +184,28 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
       const record=child(task), target=adapter(record);parent(scope);
       if (!sameOwner(record.owner, target.owner)) fail('child_owner_changed');
       record.prompted=true;record.startedAt=performance.now();
-      await registry().command(target.owner,{type:'prompt',message:task.task});parent(scope);
+      record.promptId=randomUUID();
+      try { await registry().command(target.owner,{type:'prompt',id:record.promptId,message:task.task}); }
+      catch (error) {
+        // A synchronous terminal frame can already have retired this owner
+        // before command() performs its final owner check.
+        if (!record.settling) throw error;
+      }
+      parent(scope);
     },
     stopChild,
     canCleanupResources(task) {
       const record = children.get(task.taskId);
       if (!record || record.preparing || record.conversationId !== task.childConversationId) return false;
-      if (!record.conversationId || record.closed) return true;
       try {
+        if (record.parentLaunchCurrent && !record.parentLaunchCurrent()) return false;
+        if (task.parentAnchor.kind === 'runtime') {
+          const parentOwner = registry().getOwner(task.parentAnchor.conversationId);
+          if (!sameLaunch(record.parentOwner, parentOwner) || parentOwner.sessionId !== task.parentAnchor.nativeSessionId) return false;
+        }
+        if (!record.conversationId || record.closed) return true;
         const owner = registry().getOwner(record.conversationId);
-        return owner ? sameLaunch(record.launchOwner, owner) && (!record.owner || sameOwner(record.owner, owner))
+        return owner ? ownsCleanup(record, owner)
           : registry().findByRequestId(task.taskId)?.conversationId === record.conversationId;
       } catch { return false; }
     },
@@ -192,9 +218,20 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
     },
     publish,
   });
+  async function finishChild(record, outcome) {
+    // A Stop during branch/locator verification owns cleanup and the ledger.
+    // A late proof (or its rejection) cannot implicitly retry a failed Stop.
+    if (record.stopRequested) return;
+    let cleanup = 'unknown';
+    try { await stopChild({ taskId: record.taskId, childConversationId: record.conversationId }); cleanup = 'confirmed'; }
+    catch { /* Retain the original owner and lease for explicit retry. */ }
+    try { service.settle(record.scope, record.taskId, { ...outcome, cleanup }); }
+    catch { /* Stop owns cancellation. The service retains uncertain terminal writes without repeating disposal. */ }
+  }
   async function settleChild(record,event) {
     if(record.settling||!record.prompted)return;
     record.settling=true;
+    let outcome;
     try {
       parent(record.scope);
       const target=adapter(record);let path=null;
@@ -207,17 +244,13 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
       const text=messageText(message);
       const success=event.aborted!==true&&(!event.generationResult||event.generationResult.outcome==='success')
         && ['stop','length'].includes(message?.stopReason)&&Boolean(text.trim());
-      let cleanup='unknown';
-      try {await stopChild({taskId:record.taskId,childConversationId:record.conversationId});cleanup='confirmed';}catch{ /* Preserve the owner's cleanup barrier and task lease. */ }
-      parent(record.scope);
-      service.settle(record.scope,record.taskId,{state:success?'completed':event.aborted?'interrupted':'failed',
+      outcome={state:success?'completed':event.aborted?'interrupted':'failed',
         result:success?{summary:text,truncated:message.stopReason==='length'}:null,
-        errorCode:success?null:generationError(event.generationResult),cleanup});
+        errorCode:success?null:generationError(event.generationResult)};
     } catch {
-      let cleanup='unknown';
-      try {await stopChild({taskId:record.taskId,childConversationId:record.conversationId});cleanup='confirmed';}catch{ /* Keep unconfirmed cleanup and its lease. */ }
-      try {service.settle(record.scope,record.taskId,{state:'failed',result:null,errorCode:'child_result_unconfirmed',cleanup});}catch{ /* Parent Stop owns terminal cancellation. */ }
+      outcome={state:'failed',result:null,errorCode:'child_result_unconfirmed'};
     }
+    await finishChild(record, outcome);
   }
   function observeWaiting(record,native) {
     if (!record.prompted || record.stopRequested) return;
@@ -283,12 +316,12 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
     observeProgress(record,native);
     if(native?.type==='agent_start') {try{service.markRunning(record.scope,record.taskId);}catch{ /* Revoked parent. */ }}
     if(native?.type==='agent_settled')void settleChild(record,native);
-    if(native?.type==='bridge_status'&&['error','exited'].includes(native.state)&&!record.settling&&!record.stopRequested) {
+    const rejected = isRejectedPrompt(native, record.promptId);
+    if ((rejected || native?.type === 'bridge_status' && ['error', 'exited'].includes(native.state))
+      && !record.settling && !record.stopRequested) {
       record.settling=true;
-      void (async()=>{
-        let cleanup='unknown';try{await stopChild({taskId:record.taskId,childConversationId:id});cleanup='confirmed';}catch{}
-        try{service.settle(record.scope,record.taskId,{state:'failed',result:null,errorCode:'child_runtime_failed',cleanup});}catch{}
-      })();
+      void finishChild(record, { state: 'failed', result: null,
+        errorCode: rejected ? generationError(native.generationResult) : 'child_runtime_failed' });
     }
   }
   function scopeForAnchor(anchor) {

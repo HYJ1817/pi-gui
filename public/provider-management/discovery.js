@@ -14,6 +14,7 @@
  *   - 目录访问与推理成功各自展示实际证据，不相互推断。 */
 
 import { newRequestId } from './state.js';
+import { providerContractError } from './contract.js';
 
 export const DISCOVERY_STATUS = Object.freeze({
   UNAPPROVED: 'unapproved',
@@ -295,26 +296,32 @@ export function createDiscoveryController({
     return true;
   }
 
-  async function prepare() {
+  async function prepare(seq, test = null) {
     if (disposed) return false;
     if (!supported) {
       notify({ status: DISCOVERY_STATUS.UNSUPPORTED, reason: DISCOVERY_REASON.unsupported });
       return false;
     }
+    const draftFailure = handle => {
+      // An idle unapproved target is intentionally quiet. Failed requests need
+      // an actionable message without reflecting the response or input values.
+      const error = 'draft_unavailable';
+      const reason = handle?.network ? '无法准备服务草稿，请检查连接后重试'
+        : '无法准备服务草稿。' + providerContractError(handle?.code).message;
+      if (test) notify({ test: { status: 'failed', modelId: test.modelId, facts: null,
+        error, reason, operationId: null } });
+      else notify(failurePatch({ code: error, message: reason }));
+      return false;
+    };
     if (typeof ensureDraft === 'function') {
       let handle = null;
       try { handle = await ensureDraft(); } catch { handle = null; }
-      if (disposed) return false;
-      if (!handle || handle.ok !== true) {
-        notify({ status: DISCOVERY_STATUS.UNAPPROVED,
-          reason: handle?.message || '草稿没有保存成功，无法读取模型列表' });
-        return false;
-      }
+      if (disposed || seq !== activeRequest) return false;
+      if (handle?.ok !== true) return draftFailure(handle);
       applyHandle(handle);
     }
     if (!state.draftId || !Number.isSafeInteger(state.draftRevision) || state.draftRevision <= 0) {
-      notify({ status: DISCOVERY_STATUS.UNAPPROVED, reason: '请先保存草稿后再发现模型' });
-      return false;
+      return draftFailure();
     }
     return true;
   }
@@ -446,7 +453,7 @@ export function createDiscoveryController({
   }
 
   async function runDiscover(seq, force) {
-    if (!await prepare() || disposed || seq !== activeRequest) return state;
+    if (!await prepare(seq) || disposed || seq !== activeRequest) return state;
     const modeError = modeReason(state.authMode);
     if (modeError) return notify({ status: DISCOVERY_STATUS.UNSUPPORTED, reason: modeError });
     await abortActiveOperations();
@@ -612,7 +619,7 @@ export function createDiscoveryController({
       if (disposed) return state;
       const seq = ++activeRequest;
       if (!supported) return notify({ test: { ...state.test, status: 'failed', error: 'unsupported', reason: DISCOVERY_REASON.unsupported } });
-      if (!await prepare() || disposed || seq !== activeRequest) return state;
+      if (!await prepare(seq, { modelId }) || disposed || seq !== activeRequest) return state;
       const modeError = modeReason(state.authMode);
       if (modeError) return notify({ test: { ...state.test, status: 'failed', error: 'unsupported', reason: modeError } });
       await abortActiveOperations();

@@ -978,6 +978,38 @@ offline('F3 rollback preserves a settled or replaced receipt instead of deleting
   }
 });
 
+for (const status of ['accepted', 'queued']) offline('unsupported storage after ' + status + ' distinguishes a pending receipt from a rejected submit', async t => {
+  const f = await fixture(t, { async submit() { return { status }; } });
+  const made = await f.publish(), change = f.stateStore.change;
+  const body = { action: 'submit', id: made.id, requestId: requestId('disk-' + status), summary: 'Send once', data: { n: 3 } };
+  f.stateStore.change = async (...args) => {
+    if (args[2] === 'receipts' && f.dispatched.length) throw Object.assign(Error('PRIVATE_DETAIL'), { code: 'secure_files_unsupported' });
+    return change(...args);
+  };
+  const result = await f.post(body);
+  assert.equal(f.dispatched.length, 1);
+  assert.equal(result.status, 409);
+  assert.deepEqual(result.body, { ok: false, code: 'secure_files_unsupported', submissionUnknown: true });
+  f.restart();
+  assert.deepEqual((await f.post({ action: 'read', id: made.id })).body.pendingSubmissions,
+    [{ requestId: body.requestId, summary: body.summary, data: body.data, artifactId: made.baseVersion, status: 'unknown' }]);
+  assert.equal((await f.post(body)).body.code, 'widget_submission_unknown');
+  assert.equal(f.dispatched.length, 1);
+});
+
+offline('a known rejection before dispatch is not marked sent even if pending marker cleanup fails', async t => {
+  let refused = false;
+  const f = await fixture(t, { async submit() { refused = true; throw Object.assign(Error('busy'), { code: 'runtime_busy' }); } });
+  const made = await f.publish(), change = f.stateStore.change;
+  f.stateStore.change = async (...args) => {
+    if (refused) throw Object.assign(Error('PRIVATE_DETAIL'), { code: 'secure_files_unsupported' });
+    return change(...args);
+  };
+  const result = await f.post({ action: 'submit', id: made.id, requestId: requestId('refused'), summary: 'Busy', data: {} });
+  assert.equal(refused, true);
+  assert.deepEqual(result.body, { ok: false, code: 'secure_files_unsupported' });
+});
+
 offline('F3 repeated receipt CAS contention is bounded and leaves an unknown marker without redispatch', async t => {
   let finalizing = false, attempts = 0;
   const f = await fixture(t, { async submit() { finalizing = true;return { status: 'accepted' }; } });
@@ -989,6 +1021,7 @@ offline('F3 repeated receipt CAS contention is bounded and leaves an unknown mar
   const body = { action: 'submit', id: made.id, requestId: requestId('bounded'), summary: 'Contended receipt', data: {} };
   const response = await f.post(body);
   assert.equal(response.body.code, 'widget_state_conflict');
+  assert.equal(response.body.submissionUnknown, true);
   assert.ok(attempts > 1 && attempts <= 16, 'retry only receipt CAS and stop within a fixed small budget');
   assert.equal(f.dispatched.length, 1);
   f.restart();
@@ -1015,6 +1048,7 @@ offline('ambiguous dispatch failure remains unknown after restart and never retr
   const made = await f.publish(), body = { action: 'submit', id: made.id, requestId: requestId('unknown'), summary: 'Unknown result', data: {} };
   const first = await f.post(body);
   assert.equal(first.status, 409);assert.equal(first.body.ok, false);
+  assert.equal(first.body.submissionUnknown, true);
   assert.equal(JSON.stringify(first.body).includes('PRIVATE_NATIVE_FAILURE'), false);
   assert.equal((await f.post(body)).body.code, 'widget_submission_unknown');
   f.restart();

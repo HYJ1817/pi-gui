@@ -764,7 +764,7 @@ export function createFiles({
         'Cross-Origin-Resource-Policy': 'same-origin',
         ...(range ? { 'Content-Range': `bytes ${range.start}-${range.end}/${size}` } : {}),
       };
-      await sendPreviewContent(req, res, reader, { start: range?.start ?? 0,
+      await sendPreviewContent(req, res, reader, { start: range?.start ?? 0, checkedHeader: header,
         length: range ? range.length : size, headers, status: range ? 206 : 200 });
     } catch (error) {
       return previewError(res, error, size);
@@ -775,22 +775,28 @@ export function createFiles({
 
   async function search(req, res, url) {
     try {
+      if (req.aborted || res.destroyed) return;
       if (url.searchParams.getAll('q').length !== 1 || url.searchParams.getAll('hidden').length > 1) throw fail('invalid_request');
       const query = String(url.searchParams.get('q') || '').trim();
       if (!query || query.length > 200 || /[\u0000-\u001f\u007f]/.test(query)) throw fail('invalid_request');
       const workspace = workspaceFor(await resolveScope(req));
       workspaceBinding(workspace, url);
+      // Full scope resolution can invoke Git. Between lookups, keep checking
+      // the original directory object and cancellation at each I/O boundary.
+      const assertStep = () => {
+        if (req.aborted || res.destroyed) throw fail('request_aborted');
+        if (!sameStatIdentity(workspace.rootIdentity, statNoFollow(workspace.root))) throw fail('workspace_changed');
+      };
       const result = await searchPreviewFiles({ root: workspace.root, query, excluded: protectedPath,
         includeLinks: url.searchParams.get('links') === 'metadata',
         hidden: url.searchParams.get('hidden') === '1',
         maxEntries: Math.min(limits.maxFindEntries, 4000), maxDepth: Math.min(limits.maxFindDepth, 8), maxResults: 100,
-        assertAccess: async () => {
-          if (req.aborted || res.destroyed) throw fail('request_aborted');
-          await assertWorkspaceCurrent(req, workspace);
-        },
+        assertStep,
+        assertAccess: () => assertWorkspaceCurrent(req, workspace),
       });
       return json(res, 200, { ok: true, q: query, workspace: publicWorkspace(workspace), ...result });
     } catch (error) {
+      if (req.aborted || res.destroyed) return;
       return previewError(res, error);
     }
   }

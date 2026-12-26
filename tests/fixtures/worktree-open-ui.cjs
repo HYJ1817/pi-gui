@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { EventEmitter } = require('node:events');
 const { JSDOM } = require('jsdom');
 const { bundle } = require('../esm-bundle.cjs');
 
@@ -24,13 +25,19 @@ module.exports = async function checkManagedOpen(ok) {
     projectDraft: true, provisional: true, owner: null, lifecycle: 'dormant', activity: 'idle', revision: 1,
     workspace: { cwd: project.path, projectId: 'fixture', workspaceId: 'draft-' + id, workspaceEpoch: 'one' } }));
   let cwd = project.path, pending, statusReads = 0, launches = 0, inventories = 0;
-  const posts = [], commands = [], prompts = [];
+  const posts = [], commands = [], prompts = [], commandOwners = new Map(), activations = [];
+  let preference = null, failState = false, contextGeneration = 17;
   let requestSignal = null, holdDraft = false, releaseDraft, holdList = false, holdStatus = false;
   let releaseStatus, releaseList;
   const json = (body, status = 200) => ({ status, ok: status === 200, json: async () => body });
   w.fetch = async (url, opts = {}) => {
     const route = new URL(url, w.location.href).pathname;
     if (route === '/api/projects') return json({ ok: true, items: [project], active: project.path, cwd });
+    if (route === '/api/projects/activate') {
+      activations.push(JSON.parse(opts.body));
+      return new Promise(resolve => { pending = reply => { pending = null; resolve(reply); }; });
+    }
+    if (route === '/api/project-config' && preference) return json({ ok: true, cwd, hasProject: true, config: { model: preference } });
     if (route === '/api/status') {
       statusReads++;
       if (holdStatus) return new Promise(resolve => { releaseStatus = resolve; });
@@ -49,14 +56,19 @@ module.exports = async function checkManagedOpen(ok) {
     }
     if (route === '/api/sessions') return json({ ok: true, sessions: [], hasProject: true });
     if (route === '/api/upload') return json({ ok: true, id: 'fixture-upload', kind: 'text', text: 'old-worktree-file', chars: 17 });
-    if (route === '/api/command') commands.push(JSON.parse(opts.body));
+    if (route === '/api/command') {
+      const command = JSON.parse(opts.body);
+      commands.push(command);
+      commandOwners.set(command, JSON.parse(opts.headers['X-Pi-Gui-Owner'] || 'null'));
+      if (command.type === 'get_state' && failState) { failState = false; throw Error('fixture connection lost'); }
+    }
     if (route === '/api/command' && commands.at(-1).type === 'prompt') {
       prompts.push({ body: commands.at(-1), owner: JSON.parse(opts.headers['X-Pi-Gui-Owner']) });
       return json({ ok: false, code: 'fixture_complete' }, 409);
     }
     if (route === '/api/worktrees') {
       if (!opts.body && holdList) return new Promise(resolve => { releaseList = resolve; });
-      if (!opts.body) { inventories++; return json({ ok: true, contextGeneration: 17, items: [row] }); }
+      if (!opts.body) { inventories++; return json({ ok: true, contextGeneration, items: [row] }); }
       posts.push(JSON.parse(opts.body));
       requestSignal = opts.signal || null;
       return new Promise(resolve => { pending = reply => { pending = null; resolve(reply); }; });
@@ -452,6 +464,312 @@ module.exports = async function checkManagedOpen(ok) {
     ok('主动新建会话后，允许同一进程正常交接身份和草稿',
       w.S.legacyOwner?.sessionId === next.sessionId && w.classicThreadSessionId() === next.sessionId
       && w.S.state?.sessionId === next.sessionId && !$('input').disabled);
+
+    const emit = frame => source.onmessage({ data: JSON.stringify(frame) });
+    const snapshot = (owner, revision, state = 'ready') => ({ state, cwd, hasProject: true,
+      bridgeRun: Number(owner.runtimeGeneration), bridgeInstance: owner.runtimeId, bridgeRevision: revision });
+    const history = text => ({ messages: [{ role: 'user', content: [{ type: 'text', text }], timestamp: 1 }] });
+    const recovered = (owner, text) => !w.S.switching && !$('input').disabled && w.S.cwd === cwd
+      && w.S.legacyOwner?.sessionId === owner.sessionId && w.S.state?.sessionId === owner.sessionId
+      && w.classicThreadSessionId() === owner.sessionId && $('stream').textContent.includes(text);
+    const beginOpen = async () => {
+      setTarget(++run);
+      await manager();
+      await submit();
+      cwd = row.cwd;
+      return ownerFor(run);
+    };
+    const acknowledge = () => pending(json({ ok: true, cwd, workspace: { ...row } }));
+    const clock = [];
+    w.setTimeout = (fn, ms, ...args) => ms === 12000 ? (clock.push(() => fn(...args)), 87300 + clock.length) : nativeTimeout(fn, ms, ...args);
+
+    // The old HTTP read has a *non-empty* session, and neither the bridge
+    // revision nor the workspace changes on a native fork.
+    holdStatus = true;
+    releaseStatus = null;
+    const delayed = w.loadStatus();
+    await until(() => releaseStatus);
+    holdStatus = false;
+    const prior = { ...snapshot(next, 10), bridgeState: 'ready' };
+    emit({ ...prior, type: 'bridge_snapshot', legacyOwner: next });
+    const preFork = currentCommand('get_state', run);
+    await w.forkFrom('entry-1');
+    respond(currentCommand('fork', run), { text: 'entry', cancelled: false }, { legacyOwner: next });
+    await until(() => currentCommand('get_state', run) !== preFork);
+    const forked = { ...next, sessionId: 'forked-session' };
+    respond(currentCommand('get_state', run), { sessionId: forked.sessionId }, { legacyOwner: forked });
+    respond(currentCommand('get_messages', run), history('分叉后的正文'), { legacyOwner: forked });
+    respond(currentCommand('get_available_thinking_levels', run), { levels: [] }, { legacyOwner: forked });
+    assert.ok(recovered(forked, '分叉后的正文'));
+    releaseStatus(json({ ...prior, legacyOwner: next }));
+    await delayed;
+    $('input').value = 'fork prompt';
+    $('input').dispatchEvent(new w.Event('input', { bubbles: true }));
+    await w.submit();
+    ok('P2 同进程分叉后旧状态不能改写下一次发送的会话身份', recovered(forked, '分叉后的正文')
+      && prompts.at(-1).body.message === 'fork prompt' && prompts.at(-1).owner.sessionId === forked.sessionId);
+
+    // Evicted/missed bridge_status. POST succeeds but /api/status is still
+    // in flight when the live EventSource receives the production snapshot.
+    const { createEventBus } = await import('../../server/sse.js');
+    const { createPiActivity } = await import('../../server/pi-activity.js');
+    let revision = 10;
+    for (const historyFirst of [false, true]) {
+      const target = await beginOpen();
+      holdStatus = true;
+      releaseStatus = null;
+      acknowledge();
+      await until(() => releaseStatus);
+      holdStatus = false;
+      source.onerror();
+      source.onopen();
+      const state = { ...snapshot(target, ++revision), bridgeState: 'ready' };
+      const bus = require('./classic-event-bus.cjs')({ createEventBus, rpc: { getState: () => state },
+        piActivity: createPiActivity(), primaryOwner: () => target });
+      const req = new EventEmitter();
+      try {
+        bus.subscribe(req, { writeHead() {}, write(data) { if (data.startsWith('data:')) source.onmessage({ data: data.slice(6) }); } });
+      } finally { req.emit('close'); bus.closeAll(); }
+      const stateRead = currentCommand('get_state', run), messagesRead = currentCommand('get_messages', run);
+      const text = '重连后的历史 ' + run;
+      const sendState = () => respond(stateRead, { sessionId: target.sessionId, isStreaming: false }, { legacyOwner: target });
+      const sendHistory = () => respond(messagesRead, history(text), { legacyOwner: target,
+        executionClassic: { sessionId: target.sessionId, branchEpoch: 1 } });
+      if (historyFirst) sendHistory(); else sendState();
+      assert.ok(w.S.switching && $('input').disabled);
+      if (historyFirst) sendState(); else sendHistory();
+      respond(currentCommand('get_available_thinking_levels', run), { levels: [] }, { legacyOwner: target });
+      releaseStatus(json({ ...state, legacyOwner: target }));
+      await tick();
+      clock.at(-1)();
+      ok('I1 重连快照先于状态回读，' + (historyFirst ? '历史先到' : '状态先到') + '均恢复正确会话',
+        recovered(target, text) && [stateRead, messagesRead].every(cmd => commandOwners.get(cmd)?.sessionId === target.sessionId));
+    }
+
+    const b = await beginOpen();
+    acknowledge();
+    await tick();
+    emit({ type: 'bridge_status', ...snapshot(b, ++revision), legacyOwner: b });
+    const historyB = currentCommand('get_messages', run);
+    respond(currentCommand('get_state', run), { sessionId: b.sessionId }, { legacyOwner: b });
+    respond(currentCommand('get_available_thinking_levels', run), { levels: [] }, { legacyOwner: b });
+    assert.ok(w.S.switching && $('input').disabled);
+    const cwdB = cwd, beforeC = w.S.workspaceGeneration;
+    const c = await beginOpen();
+    const opening = { ...snapshot(b, revision + 1, 'restarting'), type: 'bridge_status',
+      legacyOwner: { ...c, runtimeGeneration: b.runtimeGeneration, sessionId: null } };
+    emit({ ...opening, bridgeRevision: revision - 1 });
+    emit({ ...opening, bridgeRun: run - 2 });
+    emit({ ...opening, bridgeInstance: 'other' });
+    assert.equal(w.S.cwd, cwdB, '低修订、低代次、错误实例不得认领新目标');
+    emit(opening);
+    revision++;
+    respond(historyB, history('重启中的 B 正文'), { legacyOwner: b });
+    ok('I2 新目标已开始重启、旧进程尚未退出时也拒收 B 的历史', w.S.cwd === cwd && w.S.switching
+      && $('input').disabled && !$('stream').textContent.includes('重启中的 B 正文'));
+    pending({ status: 502, ok: false, json: async () => { throw Error('lost receipt'); } });
+    await tick();
+    emit({ ...opening, state: 'exited', cwd: cwdB, bridgeRevision: ++revision });
+    emit({ type: 'bridge_status', ...snapshot(c, ++revision, 'starting'), legacyOwner: { ...c, sessionId: null } });
+    emit({ type: 'bridge_status', ...snapshot(c, ++revision), legacyOwner: c });
+    respond(historyB, history('迟到的 B 正文'), { legacyOwner: b });
+    if (currentCommand('get_state', run)) await completeBoot(run, 'C 的正文');
+    ok('I2 上一棵树历史未到就切换，第二次回执丢失与旧进程退出不阻止恢复',
+      recovered(c, 'C 的正文') && w.S.workspaceGeneration === beforeC + 1 && $('modal').hidden
+      && !$('stream').textContent.includes('迟到的 B 正文'));
+
+    // B committed but its POST was lost. Its lifecycle can reach us while
+    // another manager is already opening C from the refreshed inventory.
+    for (const mode of ['ack-first', 'lost-first', 'ack-last', 'lost-last', 'rejected']) {
+      const start = w.S.workspaceGeneration, key = w.draftKey(), draft = '保留在原目录 ' + mode;
+      $('input').value = draft;
+      $('input').dispatchEvent(new w.Event('input', { bubbles: true }));
+      await w.handleFiles([new w.File(['old-worktree-file'], 'old.txt', { type: 'text/plain' })]);
+      assert.equal(w.S.attachments.length, 1);
+      const delayed = await beginOpen(), dirB = cwd;
+      const lost = { status: 502, ok: false, json: async () => { throw Error('lost receipt'); } };
+      contextGeneration++;
+      pending(lost);
+      await until(() => notice()?.includes('结果未知'));
+      escape(); await tick();
+      assert.equal(w.S.workspaceGeneration, start);
+      assert.equal($('input').value, draft);
+      assert.equal(w.S.attachments.length, 1);
+      const target = await beginOpen(), dirC = cwd;
+      assert.equal(posts.at(-1).contextGeneration, contextGeneration);
+      cwd = dirB;
+      const lifecycle = (owner, state = 'ready') => emit({ type: 'bridge_status', ...snapshot(owner, ++revision, state),
+        legacyOwner: state === 'ready' ? owner : { ...owner, sessionId: null } });
+      lifecycle({ ...delayed, runtimeGeneration: String(run - 2) }, 'restarting');
+      lifecycle(delayed, 'starting');
+      lifecycle(delayed); await tick();
+      const oldHistory = currentCommand('get_messages', run - 1);
+      ok('I2 ' + mode + ' 迟到的 B 已成为真实目录，切断原会话与附件并锁定输入直到绑定',
+        w.S.cwd === dirB && w.S.switching && $('input').disabled && !w.S.attachments.length
+        && w.readDraftText(key) === draft && !$('input').value && !w.S.state?.sessionId);
+      if (mode === 'rejected') {
+        pending(denied); await tick();
+        ok('I2 C 被拒后允许真实的 B 完成绑定', await completeBoot(run - 1, 'B 最终正文')
+          && recovered(delayed, 'B 最终正文') && w.S.workspaceGeneration === start + 1);
+        if (!$('modal').hidden) escape();
+        continue;
+      }
+      cwd = dirC; contextGeneration++;
+      const receipt = () => mode.startsWith('lost') ? pending(lost) : acknowledge();
+      if (mode.endsWith('first')) { receipt(); await tick(); }
+      lifecycle({ ...target, runtimeGeneration: String(run - 1) }, 'restarting');
+      lifecycle(target, 'starting');
+      lifecycle(target);
+      if (mode.endsWith('last')) { receipt(); await tick(); }
+      if (oldHistory) respond(oldHistory, history('过期的 B 正文'), { legacyOwner: delayed });
+      ok('I2 ' + mode + ' 仍能确认 C 并且不接收 B 的过期历史', await completeBoot(run, 'C 最终正文')
+        && recovered(target, 'C 最终正文') && !$('stream').textContent.includes('过期的 B 正文')
+        && w.S.workspaceGeneration === start + 2 && w.readDraftText(key) === draft && !w.S.attachments.length);
+    }
+
+    preference = { provider: 'fixture', id: 'chosen' };
+    failState = true;
+    const withPreference = await beginOpen();
+    acknowledge();
+    await tick();
+    ready(run);
+    await tick();
+    const firstRead = currentCommand('get_state', run), firstMessages = currentCommand('get_messages', run);
+    const model = { ...preference, name: 'Fixture' };
+    const extra = { legacyOwner: withPreference };
+    respond(firstMessages, history('偏好工作区'), extra);
+    respond(currentCommand('get_available_thinking_levels', run), { levels: [] }, extra);
+    respond(currentCommand('get_available_models', run), { models: [model] }, extra);
+    await until(() => currentCommand('set_model', run));
+    preference = null;
+    respond(currentCommand('set_model', run), model, extra);
+    const retry = currentCommand('get_state', run), retriedMessages = currentCommand('get_messages', run);
+    assert.notEqual(firstRead.id, retry.id);
+    respond(firstRead, { sessionId: 'obsolete' }, { legacyOwner: { ...withPreference, sessionId: 'obsolete' } });
+    respond(retry, { sessionId: 'wrong-session' }, extra);
+    ok('I3 新请求也拒绝状态与服务端归属不一致的会话', w.S.switching && $('input').disabled
+      && !w.classicThreadSessionId() && w.S.legacyOwner.sessionId === withPreference.sessionId);
+    respond(retry, { sessionId: withPreference.sessionId, model }, extra);
+    if (firstMessages !== retriedMessages) respond(retriedMessages, history('偏好工作区'), extra);
+    respond(currentCommand('get_available_thinking_levels', run), { levels: [] }, extra);
+    await tick();
+    const beforeTimeout = recovered(withPreference, '偏好工作区');
+    clock.at(-1)();
+    ok('I3 首次状态请求断线，设置项目模型后的状态和历史回读在超时前解锁',
+      beforeTimeout && recovered(withPreference, '偏好工作区') && w.S.state?.model?.id === model.id
+      && commands.filter(cmd => cmd.__bridgeRun === run && cmd.type === 'set_model').length === 1);
+
+    const tree = { ...row }, main = { id: 'main-fixture', kind: 'main', cwd: project.path, health: 'healthy', branch: 'main' };
+    Object.assign(row, main);
+    delete row.epoch;
+    $('input').value = '工作树草稿';
+    $('input').dispatchEvent(new w.Event('input', { bubbles: true }));
+    await w.handleFiles([new w.File(['old-worktree-file'], 'old.txt', { type: 'text/plain' })]);
+    const beforeMain = w.S.workspaceGeneration;
+    await manager();
+    button().click();
+    await tick();
+    ok('P1 管理器打开主工作区时显式请求激活，等确认后才离开原对话', pending && activations.length === 1
+      && activations[0].path === project.path && w.S.cwd === tree.cwd && !$('modal').hidden);
+    pending(denied);
+    await until(() => notice()?.includes('关闭会话'));
+    ok('主工作区拒绝后原地保留草稿、附件和会话', w.S.workspaceGeneration === beforeMain
+      && $('input').value === '工作树草稿' && w.buildMessage('old').includes('old-worktree-file') && w.S.cwd === tree.cwd);
+    const beforeTimeoutSchedule = w.setTimeout, activationTimers = [];
+    w.setTimeout = (fn, ms, ...args) => ms === 10000 ? (activationTimers.push(() => fn(...args)), 88001)
+      : beforeTimeoutSchedule(fn, ms, ...args);
+    await submit();
+    w.setTimeout = beforeTimeoutSchedule;
+    assert.equal(activationTimers.length, 1);
+    activationTimers[0]();
+    await until(() => notice()?.includes('结果未知') && !button()?.disabled);
+    pending(json({ ok: true, cwd: project.path }));
+    await tick();
+    ok('主目录激活超时只核对库存，迟到成功不改草稿、附件和工作区', activations.length === 2
+      && w.S.workspaceGeneration === beforeMain && w.S.cwd === tree.cwd && $('input').value === '工作树草稿'
+      && w.buildMessage('old').includes('old-worktree-file') && !$('modal').hidden);
+    await submit();
+    cwd = project.path;
+    pending(json({ ok: true, cwd }));
+    await tick();
+    ready(++run);
+    ok('主目录实际就绪后才可发送，工作树草稿与附件不随之切换', await completeBoot(run, '主工作区历史')
+      && w.S.cwd === project.path && w.workspaceView() === 'chat' && w.S.workspaceGeneration === beforeMain + 1
+      && !$('input').value && !w.S.attachments.length && activations.length === 3);
+    Object.assign(row, tree);
+    await manager();
+    await submit();
+    cwd = tree.cwd;
+    acknowledge();
+    await tick();
+    const returned = { ...ownerFor(++run), sessionId: withPreference.sessionId };
+    ready(run, returned);
+    respond(currentCommand('get_messages', run), history('切回工作树'), { legacyOwner: returned });
+    respond(currentCommand('get_state', run), { sessionId: returned.sessionId }, { legacyOwner: returned });
+    respond(currentCommand('get_available_thinking_levels', run), { levels: [] }, { legacyOwner: returned });
+    ok('从主目录切回原生会话只恢复原工作树文本', recovered(returned, '切回工作树')
+      && $('input').value === '工作树草稿' && !w.S.attachments.length);
+
+    // A history RPC may have failed or never returned. A confirmed state
+    // alone is not enough to unlock or permit an obsolete history response.
+    const stalled = await beginOpen();
+    acknowledge();
+    await tick();
+    ready(run);
+    const busy = { legacyOwner: stalled }, oldClock = clock.at(-1), openCount = posts.length;
+    const obsolete = currentCommand('get_messages', run);
+    respond(currentCommand('get_state', run), { sessionId: stalled.sessionId }, busy);
+    respond(currentCommand('get_available_thinking_levels', run), { levels: [] }, busy);
+    oldClock();
+    const secondHistory = currentCommand('get_messages', run);
+    ok('历史超时保留输入锁，只重新请求当前进程的状态和历史', secondHistory.id !== obsolete.id && w.S.switching
+      && $('input').disabled && posts.length === openCount && !currentCommand('set_model', run));
+    oldClock();
+    respond(obsolete, history('超时旧历史'), busy);
+    assert.ok(w.S.switching && !$('stream').textContent.includes('超时旧历史'));
+    assert.equal(currentCommand('get_messages', run), secondHistory);
+    const retryClock = clock.at(-1);
+    retryClock();
+    ok('恢复仍未完成时不无限轮询、不自动重发写操作', currentCommand('get_messages', run) === secondHistory
+      && w.S.switching && $('input').disabled && posts.length === openCount);
+    ok('最后一批有效读响应迟到后仍可完成恢复', await completeBoot(run, '超时后的确切历史')
+      && !$('stageNotice').textContent.includes('重新同步'));
+
+    // Let both real 5s history deadlines expire before their respective 12s
+    // switch timers. A cancelled history cannot complete this round anymore.
+    const historyDeadlines = [], scheduleSync = w.setTimeout;
+    w.setTimeout = (fn, ms, ...args) => ms === 5000 ? (historyDeadlines.push(() => fn(...args)), 87500 + historyDeadlines.length)
+      : scheduleSync(fn, ms, ...args);
+    const blocked = await beginOpen();
+    acknowledge();
+    await tick();
+    ready(run);
+    const match = { legacyOwner: blocked }, writes = posts.length;
+    const replyState = () => respond(currentCommand('get_state', run), { sessionId: blocked.sessionId }, match);
+    const replyLevels = () => respond(currentCommand('get_available_thinking_levels', run), { levels: [] }, match);
+    const expire = () => { replyState(); replyLevels(); historyDeadlines.at(-1)(); clock.at(-1)(); };
+    expire();
+    const expired = currentCommand('get_messages', run), expiredTimer = clock.at(-1);
+    expire();
+    respond(expired, history('已失效的历史'), match);
+    const retryButton = $('stageNotice').querySelector('.ui4-feedback-notice-action');
+    ok('两次历史读取已过期，保留输入锁和可操作的常驻重新同步入口', w.S.switching && $('input').disabled
+      && !$('stageNotice').hidden && retryButton?.textContent === '重新同步' && !$('stream').textContent.includes('已失效的历史'));
+    ok('自动重试不会向对话中叠加重复的历史读取失败提示', !$('stream').textContent.includes('无法读取历史消息'));
+    retryButton.click();
+    const manual = currentCommand('get_messages', run);
+    retryButton.click();
+    expiredTimer();
+    respond(expired, history('上轮已失效的历史'), match);
+    respond(manual, history('人工恢复后的历史'), match);
+    replyState();
+    ok('手动恢复不复用上次状态解锁，重复点击和旧计时器不再重读', manual !== expired
+      && currentCommand('get_messages', run) === manual && w.S.switching && $('input').disabled
+      && !$('stream').textContent.includes('上轮已失效的历史') && !$('stageNotice').textContent.includes('重新同步'));
+    replyLevels();
+    ok('手动恢复绑定本轮草稿后才启用输入，未重复打开或设置模型', recovered(blocked, '人工恢复后的历史')
+      && posts.length === writes && !currentCommand('set_model', run) && !$('stageNotice').textContent.includes('重新同步'));
+    w.setTimeout = nativeTimeout;
   } finally {
     // Allow ready's asynchronous badge reads to finish before discarding the DOM.
     await new Promise(resolve => setImmediate(resolve));

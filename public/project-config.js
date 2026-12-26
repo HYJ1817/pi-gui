@@ -148,7 +148,7 @@ function targetCurrent(target) {
 
 function field(label, hint) {
   const box = document.createElement('div');
-  box.className = 'field';
+  box.className = 'field cfg-field';
   const l = document.createElement('label');
   l.textContent = label;
   box.appendChild(l);
@@ -320,7 +320,8 @@ function editProjectSettings(target, j, catalog, previousDraft = null) {
     const desc = document.createElement('div');
     desc.className = 'modal-desc';
     desc.textContent = target.kind === 'runtime'
-      ? `正在编辑「${target.label}」的项目配置，保存在项目内的 .pi-gui/config.json。普通会话的指令与思考档位只在该会话首次启动时套用，之后以会话内已记录的设置为准；模型偏好已保存，现有会话仍使用当前模型。不会保存任何密钥。`
+      ? uiText(`正在编辑「${target.label}」的 .pi-gui/config.json。项目指令在会话下次启动时加载。已有的会话偏好和环境变量优先于项目的模型与思考档位。不会保存任何密钥。`,
+        `Editing .pi-gui/config.json for “${target.label}”. Instructions load on the next start. Saved session preferences and environment variables take precedence over the project model and thinking level. No credentials are saved.`)
       : '这些偏好只对当前项目生效，保存在项目内的 .pi-gui/config.json，切换项目时会自动恢复。不会保存任何密钥（API Key、访问令牌都不会写进去）。';
     card.appendChild(desc);
 
@@ -370,7 +371,7 @@ function editProjectSettings(target, j, catalog, previousDraft = null) {
 
     /* ---- 默认模型 ---- */
     const fModel = field('默认模型', target.kind === 'runtime'
-      ? '此项目的新会话会使用这个模型。'
+      ? uiText('未指定模型时，会话启动时会尝试使用此模型。', 'Sessions with no model preference try this model on startup.')
       : '切换到这个项目时自动使用。模型失效时会沿用当前模型并提示一次，不会让项目打不开。');
     modelPicker = createPicker({
       value: modelValue,
@@ -469,20 +470,32 @@ function editProjectSettings(target, j, catalog, previousDraft = null) {
       'Commands are saved here. Copy a command to the terminal to run it.'));
     const cmdBox = document.createElement('div');
     cmdBox.className = 'cfg-cmds';
+    const readCommand = new WeakMap();
+
+    function commandField(value, className, label, placeholder) {
+      const input = document.createElement('textarea');
+      input.className = className;
+      input.setAttribute('aria-label', label);
+      input.placeholder = placeholder;
+      input.value = value;
+      const fit = () => { input.rows = Math.min(4, input.value.split('\n').length); };
+      fit();
+      input.addEventListener('input', fit);
+      return input;
+    }
 
     function addCmdRow(name = '', command = '') {
       const row = document.createElement('div');
       row.className = 'cfg-cmd';
 
-      const iName = document.createElement('input');
-      iName.className = 'cfg-cmd-name';
-      iName.placeholder = uiText('名称', 'Name');
-      iName.value = name;
-
-      const iCmd = document.createElement('input');
-      iCmd.className = 'cfg-cmd-text';
-      iCmd.placeholder = 'npm test';
-      iCmd.value = command;
+      const nameLabel = uiText('名称', 'Name');
+      const iName = commandField(name, 'cfg-cmd-name', nameLabel, nameLabel);
+      const iCmd = commandField(command, 'cfg-cmd-text', uiText('命令', 'Command'), 'npm test');
+      // Textareas show LF. Keep exact originals with the row, even if a
+      // preceding row is removed or only the other field is edited.
+      const initialName = iName.value, initialCommand = iCmd.value;
+      readCommand.set(row, () => ({ name: iName.value === initialName ? name : iName.value,
+        command: iCmd.value === initialCommand ? command : iCmd.value }));
 
       const del = document.createElement('button');
       del.type = 'button';
@@ -560,11 +573,9 @@ function editProjectSettings(target, j, catalog, previousDraft = null) {
     actions.append(btnReset, btnCancel, btnSave);
     card.appendChild(actions);
     fallbackEditor.onChange(updateActions);
-    const initialInstructions = taInstr.value;
+    const initialInstructions = taInstr.value, initialIgnore = taIgnore.value;
     function readForm() {
-      const commands = [...cmdBox.querySelectorAll('.cfg-cmd')].map(row => ({
-        name: row.querySelector('.cfg-cmd-name').value, command: row.querySelector('.cfg-cmd-text').value,
-      })).filter(row => row.name || row.command);
+      const commands = [...cmdBox.children].map(row => readCommand.get(row)()).filter(row => row.name || row.command);
       return {
         fallback: fallbackEditor.value(),
         model: choices[Number(modelPicker._state().value)]?.value || null,
@@ -572,7 +583,7 @@ function editProjectSettings(target, j, catalog, previousDraft = null) {
         // The browser normalizes CRLF in textareas. Editing another field must
         // not rewrite the original instructions or make an untouched form dirty.
         instructions: taInstr.value === initialInstructions ? cfg.instructions : taInstr.value,
-        ignore: taIgnore.value.split('\n').map(s => s.trim()).filter(Boolean),
+        ignore: taIgnore.value === initialIgnore ? cfg.ignore : taIgnore.value.split('\n').map(s => s.trim()).filter(Boolean),
         commands,
       };
     }
@@ -641,12 +652,25 @@ function editProjectSettings(target, j, catalog, previousDraft = null) {
     btnSave.onclick = async () => {
       if (!active || btnSave.disabled) return;
       if (!targetCurrent(target)) return report(invalidTarget);
-      const payload = readForm();
-      if (!reset && !repair && JSON.stringify(payload) === initialForm) {
+      for (const row of cmdBox.children) {
+        const name = row.querySelector('.cfg-cmd-name'), command = row.querySelector('.cfg-cmd-text');
+        if (Boolean(name.value.trim()) === Boolean(command.value.trim())) continue;
+        report(uiText('请补全常用命令的名称和命令内容，或删除这一行。',
+          'Fill in both the name and command or remove this row.'));
+        (name.value.trim() ? command : name).focus();
+        return;
+      }
+      const form = readForm();
+      const untouched = !reset && JSON.stringify(form) === initialForm;
+      if (untouched && !repair) {
         close();
         return toast(uiText('设置没有改动', 'No settings changed'), 'info');
       }
-      payload.commands = payload.commands.map(c => ({ name: c.name.trim(), command: c.command.trim() }))
+      // A missing launch file alone needs only a revision-checked repair.
+      // Never republish browser-projected settings for this operation.
+      const rebuildOnly = untouched && j.instructionsMissing && !j.warnings?.length;
+      const payload = rebuildOnly ? {} : form;
+      if (!rebuildOnly) payload.commands = form.commands.map(c => ({ name: c.name.trim(), command: c.command.trim() }))
         .filter(c => c.name && c.command);
       payload.expectedRevision = j.revision;
       if (reset || repair) payload.saveIntent = reset ? 'reset' : 'repair';
@@ -664,7 +688,7 @@ function editProjectSettings(target, j, catalog, previousDraft = null) {
       for (const field of fields) field.inert = false;
       updateActions();
       btnSave.textContent = saveText;
-      if (!r || r.network || r.commitState === 'unknown') {
+      if (typeof r?.ok !== 'boolean' || r.network || r.commitState === 'unknown') {
         return review(uiText('保存结果尚未确认。你的修改还在，请先核对最新设置。系统不会自动重试。',
           'Save result unknown. Your draft is here. Check the latest settings before trying again.'));
       }
@@ -688,8 +712,9 @@ function editProjectSettings(target, j, catalog, previousDraft = null) {
       if (r.unchanged) return toast(uiText('设置没有改动', 'No settings changed'), 'info');
       if (target.kind === 'runtime') {
         toast(r.applyOnNextStart
-          ? '项目设置已保存；指令与思考档位将在此会话下次启动或重启时生效。模型偏好已保存，但现有会话不会自动切换模型。'
-          : '项目设置已保存；现有会话的模型不会自动切换。', 'info');
+          ? uiText('项目设置已保存，下次启动时加载。已有会话偏好和环境变量优先。',
+            'Project settings saved for next startup. Session preferences and environment variables take precedence.')
+          : uiText('项目设置已保存，当前会话的模型不变。', 'Project settings saved. The current session keeps its model.'), 'info');
         return;
       }
       if (r.restarted) return toast(uiText('项目设置已保存，已请求重启 pi。', 'Settings saved. Restart requested.'), 'info');

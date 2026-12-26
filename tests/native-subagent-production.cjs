@@ -79,6 +79,12 @@ rl.on('line',async line=>{
   if(cmd.type==='get_entries'){reply(cmd,{entries,leafId});return;}
   if(cmd.type==='get_messages'){reply(cmd,{messages:entries.map(entry=>entry.message)});return;}
   if(cmd.type==='prompt'){
+    if(cmd.message.includes('PREFLIGHT')){
+      send({type:'response',command:'prompt',success:false,id:'unrelated',error:'429 PRIVATE_FIXTURE',
+        generationResult:{requestId:cmd.id,outcome:'failed'}});
+      send({type:'response',command:'prompt',success:false,id:cmd.id,error:'429 PRIVATE_FIXTURE'});
+      return;
+    }
     current=cmd.message;streaming=true;append({role:'user',content:[{type:'text',text:current}]});
     send({type:'agent_start'});reply(cmd,{disposition:'started'});
     if(current.includes('CRASH')){setImmediate(()=>process.exit(23));return;}
@@ -218,6 +224,59 @@ async function fixture(t,{kind='classic',prepareGate=null,prepareFails=false,clo
 }
 const input=(key,text='HOLD-'+key)=>({key,task:text});
 const getTask=(f,id)=>f.tasks().find(task=>task.taskId===id);
+
+test('review P-A: only restricted prompt ownership correlates a slash rejection and cannot authorize replay', async () => {
+  const { createModelGeneration } = await import('../server/model-generation.js');
+  const command = { type: 'prompt', id: randomUUID(), message: '/src/README.md', subagent: true };
+  const response = { type: 'response', command: 'prompt', id: command.id, success: false, error: '429 fixture' };
+  for (const subagent of [false, true]) {
+    const tracker = createModelGeneration({ subagent });
+    tracker.noteCommandAccepted(command);
+    assert.equal(tracker.observe({ ...response, id: randomUUID() }).generationResult, undefined);
+    assert.equal(tracker.observe(response).generationResult?.requestId, subagent ? command.id : undefined);
+    assert.equal(tracker.observe(response).generationResult, undefined);
+    assert.throws(() => tracker.guardCommand({ type: 'prompt', __fallbackOwner: command.id }), { code: 'stale_runtime' });
+  }
+});
+
+for (const mode of ['ordinary', 'child', 'followup']) test('review P-A: slash-prefixed preflight over RPC for ' + mode, async t => {
+  const f = await fixture(t, { withConversations: mode === 'followup' });
+  const message = '/src/README.md PREFLIGHT', requestId = randomUUID();
+  let taskId, journal;
+  if (mode === 'ordinary') {
+    const { conversationId } = await f.registry.openProjectSession({ workspace: f.workspace });
+    await until(() => f.registry.getOwner(conversationId)?.sessionId);
+    await f.registry.command(f.registry.getOwner(conversationId), { type: 'prompt', message, id: requestId });
+  } else {
+    const receipt = await f.parent.spawn([input('request', mode === 'child' ? message : 'DONE')]);
+    taskId = receipt.tasks[0].taskId;
+    if (mode === 'followup') {
+      await until(() => getTask(f, taskId).cleanup === 'confirmed');
+      const { createSubagentConversationStore } = await import('../server/subagents/conversation-store.js');
+      journal = createSubagentConversationStore({ dataDir: path.join(f.world, 'data') });
+      f.conversations.send(getTask(f, taskId), { message, requestId }, () => true);
+    }
+  }
+  const responses = () => f.frames.filter(frame => frame.type === 'runtime_event' && frame.event?.type === 'response'
+    && frame.event.command === 'prompt' && frame.event.success === false).map(frame => frame.event);
+  await until(() => responses().length === 2);
+  const [other, refusal] = responses();
+  assert.equal(other.generationResult, undefined);
+  assert.deepEqual(f.trace().filter(row => row.type === 'prompt').map(row => row.message), mode === 'followup' ? ['DONE', message] : [message]);
+  if (mode === 'ordinary') {
+    assert.equal(refusal.id, requestId); assert.equal(refusal.generationResult, undefined); return;
+  }
+  assert.ok(refusal.id); assert.equal(refusal.generationResult?.requestId, refusal.id);
+  assert.equal(refusal.generationResult.outcome, 'failed');
+  const outcome = () => journal ? journal.read(requestId) : getTask(f, taskId);
+  await until(() => outcome().cleanup === 'confirmed');
+  assert.equal(outcome().state, 'failed');
+  if (journal) assert.equal(getTask(f, taskId).state, 'completed');
+  else assert.equal(outcome().errorCode, 'child_rate_limited');
+  assert.equal(f.registry.getOwner(getTask(f, taskId).childConversationId), null);
+  assert.equal(f.releases.length, journal ? 2 : 1); assert.equal(f.store.listRoots()[0].deliveries.length, 1);
+  assert.doesNotMatch(JSON.stringify(f.store.listRoots()), /PRIVATE_FIXTURE/);
+});
 
 test('parallel provider errors retain only the normalized cause while siblings finish',async t=>{
   const f=await fixture(t);

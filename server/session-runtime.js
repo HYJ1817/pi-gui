@@ -492,7 +492,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   // launch uses; Electron backend already runs with ELECTRON_RUN_AS_NODE.
   const node = isSea() ? resolveExecutable('node', [], env).command : process.execPath;
   const supervisor = supervisorFactory({ node });
-  const activity = createPiActivity(), generation = createModelGeneration(), approvals = new Map();
+  const activity = createPiActivity(), generation = createModelGeneration({ subagent: restricted }), approvals = new Map();
   const edits = restricted ? null : createRuntimeGitEdits(context);
   const executionTools = createExecutionToolProjection({ edits });
   const observePullRequest = restricted ? null : createPullRequestObserver();

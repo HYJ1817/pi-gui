@@ -46,6 +46,12 @@ export const isTaskCleanupRetry = task => task.state === 'cancelling'
   ? task.cleanup === 'unknown' && task.errorCode === 'child_stop_unconfirmed' && validUuid(task.childConversationId)
   : task.state !== 'unknown' && TERMINAL_TASK_STATES.includes(task.state) && needsTaskStop(task);
 
+// SessionRuntime strips wire-supplied generation fields. Only the matching
+// host generation can turn a prompt response into a terminal preflight error.
+export const isRejectedPrompt = (event, id) => typeof id === 'string' && event?.type === 'response'
+  && event.command === 'prompt' && event.success === false && event.id === id
+  && event.generationResult?.requestId === id && event.generationResult.outcome === 'failed';
+
 export function createTaskId() {
   const id = randomUUID();
   return `${id.slice(0, 14)}8${id.slice(15)}`;

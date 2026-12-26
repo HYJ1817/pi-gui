@@ -437,6 +437,15 @@ function installOpenPathHandler() {
   });
 }
 
+function installRuntimeStorageHandler() {
+  ipcMain.handle('pi-gui:runtime-storage-flush', htmlArtifactSecurity.guardHandler(event => {
+    try {
+      event.sender.session.flushStorageData();
+      return true;
+    } catch { return false; }
+  }));
+}
+
 /* 消息内文件链接的“用系统默认程序打开 / 在文件管理器中显示 / 外部编辑器”
  * 由 editor-settings.cjs 统一注册：授权判定仍在后端 /api/files/open-target，
  * 主进程只转发并执行。这样四个入口共享同一份工作区身份与文件身份校验。 */
@@ -1132,6 +1141,7 @@ if (!app.requestSingleInstanceLock()) {
     // 必须在 createWindow 之前注册，否则页面首帧就调用的话会拿到
     // "No handler registered"。
     installOpenPathHandler();
+    installRuntimeStorageHandler();
     const externalFiles = await installExternalFiles({
       ipcMain, dialog, getWindow: () => win, getServer: () => server, origin: ORIGIN,
       directory: app.getPath('userData'),

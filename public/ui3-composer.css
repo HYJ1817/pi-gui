@@ -18,7 +18,7 @@
 #chatComposer #input {scrollbar-width:thin;scrollbar-color:var(--ds-bg-active) transparent}
 /* The thread's measured bottom padding clears the last message. Keep history
  * painted under the glass while scrolling; reserve that space for focus too. */
-#stream {scroll-padding-bottom:var(--composer-reserved-height,112px)}
+#stream {scroll-padding-bottom:var(--composer-reserved-height,112px);scrollbar-gutter:stable}
 #chatComposer .composer-bar {position:relative;gap:var(--ui-space-2);flex-wrap:wrap;padding:0}
 .composer-bar .composer-delivery,.rtc-composer-actions>.composer-delivery.btn {display:inline-flex;align-items:center;gap:3px;min-height:28px;padding:3px 6px;font-size:var(--text-sm);white-space:nowrap;color:var(--ds-text-primary)}
 .composer-bar .composer-delivery[hidden],.rtc-composer-actions>.composer-delivery[hidden] {display:none}

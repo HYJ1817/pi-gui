@@ -120,11 +120,13 @@ import {
   createRuntimeDraftCoordinator, textDraftKey, onRuntimeTextChange, editRuntimeText, writeRuntimeText,
   captureRuntimeTextDraft, textDraftPromoted,
   runtimePromptId, watchSubmittedPrompt, markPendingRun, settlePendingRun, interruptPendingRun,
+  beginRecoveredDelivery, captureRecoveredInputs, discardRecoveredInputs, sameRecoveredInputs,
   DRAFT_MAX_CHARS,
 } from './runtime-draft.js';
-import { isMemoryOnlyDraft } from './draft.js';
+import { draftSlotEmpty, isMemoryOnlyDraft } from './draft.js';
 import { createTurnReceipt } from './turn-receipt.js';
 import { createRuntimeQueue } from './runtime-queue.js';
+import { createRecoveryCards } from './runtime-recovery-cards.js';
 import { createDeliveryPicker } from './composer-delivery.js';
 import { hasRuntimeStartupGap, isRuntimeCompacting, runtimeCompactionId } from './runtime-store.js';
 import {
@@ -358,7 +360,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
    * 会话的视图态），这样每个实例独立 dispose，测试之间也不共享残留记录。 */
   const projection = display || createRuntimeDisplay();
   const ownsProjection = !display;
-  let id = null, alive = true, active = false, focusEpoch = 0, languageRevision = 0, approvalKey = '', forceApprovalRebuild = false, renderedId = null, renderedHistory = null, renderedLocatorKey = null, recoveryRecordKey = null;
+  let id = null, alive = true, active = false, focusEpoch = 0, languageRevision = 0, approvalKey = '', forceApprovalRebuild = false, renderedId = null, renderedHistory = null, renderedLocatorKey = null;
   const approvalDrafts = new WeakMap();
 
   function viewOf(conversationId) {
@@ -600,6 +602,32 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!settled) interruptPendingRun(record, prior.request);
     settleRuntimeSubmission(record.item.conversationId, prior.request, !settled, { promptOnly: !cleared });
   }
+  // A manual send can lose HTTP before its native response or settlement.
+  // Retain a single source association per view. Never infer it from an echo.
+  function trackRecoveryAttempt(record, event) {
+    const view = views.get(record.item.conversationId), attempt = view?.recoveryAttempt;
+    if (!attempt || event._replay) return;
+    if (attempt.record !== record || attempt.branch !== record.branchEpoch || attempt.epoch !== store.backendEpoch()
+      || !same(attempt.owner, record.owner) || !same(record.owner, attempt.owner)
+      || ['stop_state', 'execution_stop', 'execution_branch', 'bridge_status'].includes(event.type)) {
+      view.recoveryAttempt = null;
+      return;
+    }
+    const id = attempt.request;
+    if (event.type === 'agent_settled' && terminalPromptId(event) === id) {
+      view.recoveryAttempt = null;
+      if (event.aborted || event.generationResult?.outcome !== 'success') return;
+    } else if (attempt.detached && event.type === 'response' && event.command === 'prompt' && event.id === id
+      && event.success === true && ['started', 'queued', 'handled'].includes(event.data?.disposition)) {
+      // A late acceptance still needs a durable replacement until settlement.
+      if (!currentSavedEntry(record, attempt.entry)) { view.recoveryAttempt = null; return; }
+      if (event.data.disposition !== 'handled' && !markPendingRun(record, attempt.entry.text, id)) return;
+      view.recoveryAttempt = null;
+    } else return;
+    if (view.unconfirmedPromptId === id && view.notice === '发送未获确认，草稿已保留。') view.notice = '';
+    attempt.confirmed = true;
+    retireSavedEntry(record, attempt.entry, view);
+  }
   function trackSubmittedRun(record, event) {
     if (!['execution_submission', 'agent_start', 'agent_settled'].includes(event.type)) return;
     const run = submittedRun(record);
@@ -669,6 +697,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           if (view) view.exitAttempted = false;
         }
         trackStop(source, frame);
+        queue.observe(source, frame);
+        trackRecoveryAttempt(source, frame.event);
         trackSubmittedRun(source, frame.event);
         const view = views.get(source.item.conversationId);
         const queued = view?.queuedInput;
@@ -703,6 +733,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
     invalidateHistory();
     if (!channel && frame?.type !== 'runtime_event') {
+      if (frame?.type === 'runtime_state') queue.observe(store.get(frame.owner.conversationId), frame);
       for (const [target, view] of views) {
         reconcileTextDraftKey(target, view);
         if (view.restoreFlight && !restoreOwnerIsCurrent(target, view.restoreFlight)) cancelAttachmentRestore(view);
@@ -930,22 +961,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   output.setAttribute('aria-relevant', 'additions');
   output.setAttribute('aria-atomic', 'false');
   root.append(output);
-  let recoveryCard = null;
-  function renderRecoveryRecord(texts) {
-    if (texts === recoveryRecordKey && (!texts.length || recoveryCard?.parentNode === output)) return;
-    recoveryRecordKey = texts;
-    recoveryCard?.remove();
-    recoveryCard = null;
-    if (!texts.length) return;
-    const card = recoveryCard = el('section', 'rtc-recovery-record');
-    card.setAttribute('aria-label', uiText('未确认的暂存输入', 'Unconfirmed saved inputs'));
-    card.append(el('p', 'rtc-recovery-record-title', uiText(
-      '暂存输入 · 执行状态未确认，未自动重发',
-      'Saved inputs · Delivery unconfirmed, not resent',
-    )));
-    for (const text of texts) card.append(el('div', 'rtc-recovery-record-text', text));
-    output.append(card);
-  }
+  const renderRecoveryRecord = createRecoveryCards(output, actOnRecovery);
   const rail = channel ? null : el('nav', 'convo-nav rtc-convo-nav');
   if (rail) { rail.setAttribute('aria-label', '会话内提问导航'); output.before(rail); }
   const conversationNav = rail ? createConversationNav({ scroller: () => output, rail: () => rail, content: () => output,
@@ -1119,6 +1135,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   });
 
   const offDraft = onRuntimeTextChange((record, source) => {
+    const view = views.get(record.item.conversationId);
+    if (view?.restoredInput?.record === record) view.restoredInput = null;
+    if (view?.detachedRecoveryDraft?.record === record
+      && record.draft !== view.detachedRecoveryDraft.text) view.detachedRecoveryDraft = null;
     if (!alive || !id || source === draftCoordinator || store.get(id) !== record) return;
     draftCoordinator.cancel();
     if (input.value !== record.draft) {
@@ -1716,7 +1736,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     });
   }
 
-  function clearSubmittedDraft(target, owner, loc, draft, revision) {
+  function clearSubmittedDraft(target, owner, loc, draft, revision, restored = false) {
     const still = store.get(target);
     const stillLoc = extractStableLocator(still?.item, still?.owner);
     const locatorMatched = (!loc && !stillLoc) || sameStableLocator(loc, stillLoc);
@@ -1730,8 +1750,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       draftNotice.hidden = true;
     }
     const key = runtimeDraftKey(loc);
-    if (key) clearRuntimeDraft(key, draft);
-    if (still.item.projectDraft === true) clearRuntimeDraft(textDraftKey(still), draft);
+    if (key && !restored) clearRuntimeDraft(key, draft);
+    if (!restored && still.item.projectDraft === true) clearRuntimeDraft(textDraftKey(still), draft);
     return clearedVisibleDraft;
   }
 
@@ -1888,12 +1908,17 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
 
   function currentQueuedInput(row) {
     const record = store.get(row.target), transport = getRuntimeTransport();
-    return alive && record?.item.conversationId === row.target && record.item.lifecycle === 'ready'
+    return alive && record === row.record && record?.item.conversationId === row.target && record.item.lifecycle === 'ready'
       && !record.item.draftUnavailable
       && !record.needsNativeHistory && transport.online && !transport.recovering && transport.epoch === row.transport
       && store.backendEpoch() === row.backend && record.branchEpoch === row.branch
       && record.compactionRevision === row.compaction && same(row.owner, record.owner) && same(record.owner, row.owner)
-      && steeringInput(record, row.view) === row.turn && textDraftKey(record) === row.key;
+      && textDraftKey(record) === row.key && (row.after
+        ? !record.item.error && !record.pendingEdit && !stoppingRun(record, row.view) && !isRuntimeCompacting(record)
+          && !row.view.pendingHistory && !isBlockingHistory(row.view)
+          && (row.successor ? !record.activePromptId || record.activePromptId === row.successor
+            : record.settled && !record.activeTurnInput && !record.activePromptId)
+        : steeringInput(record, row.view) === row.turn);
   }
 
   enqueue.onclick = () => {
@@ -1902,22 +1927,128 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const turn = steeringInput(record, view);
     if (!turn || view.attachments.length || !text.trim() || inlineCommandMenu?.acceptSendCommand()) return;
     flushCurrentDraft(id);
-    const key = textDraftKey(record);
-    if (text !== record.draft || !key || !queue.enqueue({ target: id, record, view, key, turn, type: delivery.mode,
+    const key = textDraftKey(record), restored = restoredEditorEntry(record, view, text);
+    if (restored === false) { draw(); return; }
+    if (text !== record.draft || !key || !queue.enqueue({ target: id, record, view, key, turn, restored, type: delivery.mode,
       owner: { ...record.owner }, transport: getRuntimeTransport().epoch, backend: store.backendEpoch(),
       compaction: record.compactionRevision, branch: record.branchEpoch }, text)) {
       view.notice = uiText('未能保存排队消息，草稿已保留。', 'Could not queue the message. Draft retained.');
     } else {
       view.notice = '';
-      clearSubmittedDraft(id, record.owner, extractStableLocator(record.item, record.owner), text, record.draftRevision);
+      clearSubmittedDraft(id, record.owner, extractStableLocator(record.item, record.owner), text, record.draftRevision, !!restored);
       autoGrowTextarea(input);
     }
     draw();
   };
 
-  async function submitOrdinary(target, record, text, attachments, held = null) {
+  function currentSavedEntry(record, entry) {
+    const snapshot = captureRecoveredInputs(record, store.backendInstance());
+    if (!snapshot || snapshot.key !== entry.key) return null;
+    const found = snapshot?.entries.find(item => item.source === entry.source && item.index === entry.index);
+    return found && { snapshot, found };
+  }
+
+  // A missing association is an ordinary draft. An unverified association
+  // must never silently fall through to a new prompt or a new queue entry.
+  function restoredEditorEntry(record, view, text) {
+    const link = view.restoredInput;
+    const detached = view.detachedRecoveryDraft;
+    if (detached && detached.record === record && detached.revision === record.draftRevision
+      && detached.epoch === store.backendEpoch() && detached.owner === JSON.stringify(record.owner)
+      && detached.branch === record.branchEpoch && detached.text === text) {
+      return { ...detached.entry, detached: true };
+    }
+    if (!link || link.revision !== record.draftRevision || link.entry.text !== text) return null;
+    const current = link.record === record && link.epoch === store.backendEpoch()
+      && link.owner === JSON.stringify(record.owner) && link.branch === record.branchEpoch
+      && currentSavedEntry(record, link.entry);
+    if (current) return current.found;
+    view.notice = uiText('无法核对暂存输入，请检查本地存储后重试。', 'Could not verify the saved input. Check local storage and retry.');
+    return false;
+  }
+
+  function retireSavedEntry(record, entry, view) {
+    // A positive receipt transfers ownership to this new request's backup.
+    // Look up the exact old entry again, as that backup changes the journal.
+    const current = currentSavedEntry(record, entry);
+    if (!current || discardRecoveredInputs(record, store.backendInstance(), current.snapshot, current.found) !== 'discarded') {
+      view.notice = uiText('消息已接纳，请核对暂存副本。', 'Message accepted. Check the saved copy.');
+    }
+    if (view.restoredInput?.entry === entry) view.restoredInput = null;
+  }
+
+  async function actOnRecovery(action, snapshot, entry) {
+    if (!presented() || navigationPending() || !document.querySelector('#confirmLayer')?.hidden) return;
+    const target = id, view = current(), record = store.get(id), selection = focusEpoch;
+    const epoch = store.backendEpoch(), owner = JSON.stringify(record.owner), branch = record.branchEpoch;
+    const valid = () => presented() && !navigationPending() && id === target && selection === focusEpoch
+      && store.backendEpoch() === epoch && store.get(id) === record && record.branchEpoch === branch
+      && owner === JSON.stringify(record.owner) && sameRecoveredInputs(snapshot, captureRecoveredInputs(record, store.backendInstance()));
+    const changed = uiText('会话或暂存输入已变化，请重新核对。', 'The conversation or saved inputs changed. Check again.');
+    if (!valid()) { view.notice = changed; draw(); return; }
+    if (action === 'edit') {
+      if (input.disabled || input.readOnly || view.pending || runtimeSubmissionPending(target) || composing) return;
+      if (record.draft || input.value || view.attachments.length || !draftSlotEmpty(textDraftKey(record))) {
+        view.notice = uiText('请先处理输入框中的草稿和附件，再恢复编辑。', 'Finish the current draft and attachments before restoring text.');
+        draw();
+        return;
+      }
+      // The card already persists this text. Project it without scheduling a
+      // draft write that could overwrite another window during the debounce.
+      draftCoordinator.cancel();
+      input.value = entry.text;
+      writeRuntimeText(record, entry.text, draftCoordinator);
+      autoGrowTextarea(input);
+      updateDraftNotice();
+      view.restoredInput = { record, revision: record.draftRevision, epoch, owner, branch, entry };
+      view.notice = uiText('仅恢复了文字，请核对内容和附件后再发送。', 'Only text was restored. Check the message and attachments before sending.');
+      draw(); input.focus();
+      return;
+    }
+    const discard = action === 'discard';
+    const confirmed = await confirmModal({
+      title: discard ? uiText('丢弃这条暂存输入？', 'Discard this saved input?')
+        : entry.held ? uiText('发送这条排队消息？', 'Send this queued message?') : uiText('重新发送这条暂存输入？', 'Resend this saved input?'),
+      message: discard ? uiText('仅标记这条本地副本为已丢弃，不撤回已发送的任务。', 'Only this local copy will be marked as discarded. Sent tasks are not cancelled.')
+        : uiText('只发送以下文字，不包含附件。若之前已送达，可能重复执行。', 'Only the text below will be sent, without attachments. A previously delivered task could run twice.'),
+      surface: 'runtime-recovery', details: [{ text: entry.text }], danger: discard,
+      okText: discard ? uiText('丢弃', 'Discard') : uiText('确认发送', 'Send'), cancelText: uiText('取消', 'Cancel'),
+      onDecide(answer) {
+        if (answer !== true) return true;
+        if (!valid()) return { ok: false, error: changed };
+        if (!discard) return !send.disabled && record.item.activity === 'idle' ? true : { ok: false, error: changed };
+        const result = discardRecoveredInputs(record, store.backendInstance(), snapshot, entry);
+        draw();
+        return result === 'discarded' || { ok: false, error: result === 'changed' ? changed
+          : uiText('无法丢弃，请检查本地存储后重试。', 'Could not discard. Check local storage and retry.') };
+      },
+    });
+    if (confirmed !== true || !presented() || id !== target || selection !== focusEpoch) return;
+    if (discard) {
+      const linked = view.restoredInput?.entry;
+      if (linked?.source === entry.source && linked.key === entry.key && linked.index === entry.index) {
+        // The restored text was a projection only. Cancel its pending ordinary
+        // draft write before the user can navigate, send, queue, or unload.
+        // Otherwise a late peer draft with the same text could be overwritten.
+        draftCoordinator.cancel();
+        view.restoredInput = null;
+        view.detachedRecoveryDraft = { record, revision: record.draftRevision, epoch,
+          owner, branch, entry, text: entry.text };
+        // Leave the visible projection alone. Discarding a card is not an
+        // edit and must never replace a different window's ordinary draft.
+        view.notice = uiText('已丢弃暂存副本，输入框中的文字尚未保存。', 'Saved copy discarded. The text in the composer is unsaved.');
+      }
+      draw(); input.focus(); return;
+    }
+    if (!valid() || send.disabled || record.item.activity !== 'idle') { view.notice = changed; draw(); return; }
+    void submitOrdinary(target, record, entry.text.trim(), [], null, entry);
+  }
+
+  async function submitOrdinary(target, record, text, attachments, held = null, resend = null) {
     const firstProjectSend = record.item.projectDraft === true && textDraftKey(record);
-    const view = viewOf(target), draft = held ? held.text : input.value, revision = record.draftRevision;
+    const view = viewOf(target), draft = held?.text ?? resend?.text ?? input.value, revision = record.draftRevision;
+    const restored = held ? held.restored : resend || restoredEditorEntry(record, view, draft);
+    if (restored === false) { draw(); return; }
     if (held && (firstProjectSend || !currentQueuedInput(held))) return false;
     const transportAtStart = channel ? { online: true, recovering: false, epoch: null } : getRuntimeTransport();
     if (!transportAtStart.online || transportAtStart.recovering) return;
@@ -1944,10 +2075,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const scope = view.uploadScope, backendEpoch = store.backendEpoch();
     const controller = new AbortController();
     view.submitController = controller;
-    let armedId, modelIntent, finishBackup, suggestionReceipt = false, accepted = false;
+    let armedId, modelIntent, finishBackup, attempt, suggestionReceipt = false, accepted = false;
     const ownsBackend = () => alive && !controller.signal.aborted && store.backendEpoch() === backendEpoch && lease.current()
       && (!held || queue.has(held));
-    const attached = () => held ? currentQueuedInput(held) : !controller.signal.aborted && view.attachments.length === attachments.length
+    const attached = () => held ? currentQueuedInput(held) : resend ? !controller.signal.aborted && presented() && id === target
+      && focusEpoch === selection && !navigationPending() && !!currentSavedEntry(record, resend)
+      : !controller.signal.aborted && view.attachments.length === attachments.length
       && (!attachments.length || ownsUpload(target, scope)
         && attachments.every(a => view.attachments.includes(a) && !a.loading && !attachmentSendBlocked(a)));
     view.guardFault = null;
@@ -2036,6 +2169,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const modelConfirmed = modelIntent ? await modelIntent.confirm(owner) : !models?.applyDraft || await models.applyDraft(target);
       if (!ownsBackend()) return;
       if (!modelConfirmed) {
+        if (held) held.preflightFailed = true;
         view.notice = '模型偏好尚未得到 Pi 确认，草稿已保留。请重新选择模型后发送。';
         return;
       }
@@ -2114,12 +2248,24 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (!steer) {
         // One ID for startup, draft backup and settlement. Preserve the fallback's
         // ID if armed; runtimePromptId also works on non-secure LAN origins.
-        if (!command.id) command = { ...command, id: runtimePromptId() };
+        if (!command.id) command = { ...command, id: held?.id ?? runtimePromptId() };
         lease.promptId = command.id;
-        if (!attachments.length) lease.suggestionRevision = revision;
+        if (!attachments.length && !held && !resend) lease.suggestionRevision = revision;
       } else if (['project', 'worktree'].includes(currentRecord.item.kind)) {
         const run = submittedRun(currentRecord);
         lease.promptId = run?.started ? run.id : currentRecord.generationInputId;
+      }
+      if (held && !queue.beginDelivery(held, steer ? null : command.id)) {
+        view.notice = uiText('暂存状态已变化，未发送排队消息。', 'Saved input changed. The queued message was not sent.');
+        return;
+      }
+      if (restored && !restored.detached && !beginRecoveredDelivery(currentRecord, store.backendInstance(), restored)) {
+        view.notice = uiText('无法核对暂存输入，请检查本地存储后重试。', 'Could not verify the saved input. Check local storage and retry.');
+        return;
+      }
+      if (restored && !steer) {
+        attempt = view.recoveryAttempt = { entry: restored, request: command.id, owner, record: currentRecord,
+          branch: currentRecord.branchEpoch, epoch: backendEpoch };
       }
       if (spokenRun?.lease === lease && lease.promptId) {
         Object.assign(spokenRun, { requestId: lease.promptId, originalRequestId: lease.promptId, owner, branch: currentRecord.branchEpoch });
@@ -2130,7 +2276,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         lease.receipt = createTurnReceipt(command, ownsBackend);
         finishBackup = watchSubmittedPrompt(currentRecord, draft, lease, () => {
           toast(uiText('发送原文未保存。', 'Original input not saved.'), 'warn', { important: true });
-        });
+        }, { saved: Boolean(held && !restored), recovered: Boolean(restored && !restored.detached) });
       }
       // The fallback coordinator has its own submission deadline and must
       // retain cancellation authority over the entire attempt.
@@ -2150,6 +2296,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         const watchRetry = retry => {
           if (!ownsBackend() || getRuntimeTransport().epoch !== transportAtStart.epoch) return null;
           lease.promptId = retry.id;
+          if (attempt) attempt.request = retry.id;
           lease.settled = lease.interrupted = false;
           lease.receipt = createTurnReceipt(retry, ownsBackend);
           return lease.receipt;
@@ -2161,6 +2308,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         if (!ownsBackend()) return;
       }
       if (disposition === 'unknown' || disposition === 'rejected' || !admitted && result.network) {
+        if (attempt?.confirmed) return;
+        if (attempt && disposition !== 'rejected') attempt.detached = true;
         if (firstProjectSend && disposition === 'rejected') {
           const nativeKey = runtimeDraftKey(submittedLocator);
           if (currentRecord.draft === draft && nativeKey && !restoreRuntimeDraft(nativeKey)) saveRuntimeDraft(nativeKey, draft);
@@ -2181,12 +2330,22 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         }
         const saveSteer = steer && disposition === 'queued' && !lease.settled && ['project', 'worktree'].includes(currentRecord.item.kind);
         const saved = !saveSteer || markPendingRun(currentRecord, draft, lease.promptId, { steer: true });
-        if (finishBackup?.(disposition) === false || !saved) {
+        const backedUp = finishBackup?.(disposition) !== false && saved;
+        if (!backedUp) {
           view.notice = uiText('已发送，原文未保存。', 'Sent. Original input not saved.');
         }
         if (saveSteer && lease.interrupted) interruptPendingRun(currentRecord, lease.promptId);
-        if (held) return saved;
-        const cleared = clearSubmittedDraft(target, owner, submittedLocator, draft, revision);
+        if (restored && !restored.detached && (!attempt || view.recoveryAttempt === attempt) && backedUp && !lease.interrupted
+          && ['started', 'queued', 'handled'].includes(disposition)) {
+          retireSavedEntry(currentRecord, restored, view);
+          if (attempt) view.recoveryAttempt = null;
+        }
+        if (held) {
+          if (!steer && !finishBackup) settlePendingRun(currentRecord, lease.promptId);
+          return backedUp;
+        }
+        if (resend) return;
+        const cleared = clearSubmittedDraft(target, owner, submittedLocator, draft, revision, restored);
         suggestionReceipt = cleared && !steer && !attachments.length;
         if (firstProjectSend) {
           clearRuntimeDraft(firstProjectSend, draft);
@@ -2220,7 +2379,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (finishBackup?.() === false && view.submission === lease) {
         view.notice = uiText('发送原文未保存。', 'Original input not saved.');
       }
-      if (!held && steer && !accepted && ownsBackend() && view.dispatching && record.draft !== draft
+      if (!held && !restored && steer && !accepted && ownsBackend() && view.dispatching && record.draft !== draft
         && draft && lease.promptId && !lease.settled && ['project', 'worktree'].includes(record.item.kind)) {
         if (markPendingRun(record, draft, lease.promptId, { steer: true })) interruptPendingRun(record, lease.promptId);
       }
@@ -4597,7 +4756,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       enqueue.disabled = send.disabled;
       delivery.refresh(steer, send.disabled);
       const recovered = queue.render(r, view, store.backendInstance(), languageRevision, !isBlockingHistory(view) && !missingFolder);
-      renderRecoveryRecord(recovered);
+      renderRecoveryRecord(recovered, { canSend: !send.disabled && r?.item.activity === 'idle' && !r.item.projectDraft && !r.needsNativeHistory,
+        canEdit: !selecting && !r?.item.draftUnavailable && !submitting && !busy, queued: queue.holdsEntry });
       attach.title = attachReason || (blocked
         ? uiText('添加文件：当前模型不支持图片，普通文件仍可用', 'Add files. This model does not support images, but regular files are available.')
         : uiText('添加文件：图片 / PDF / Word / 文本', 'Add files: image / PDF / Word / text'));

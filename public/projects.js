@@ -408,7 +408,7 @@ function renderProjectsNow() {
         { label: '工作区管理', icon: MENU_ICONS.archive, onClick: () => openWorktreeManager(p, {
           activateWorkspace: (workspace, run, ownsDialog) => {
             const title = `${label} · ${workspace.branch || '主工作区'}`;
-            return run ? activateManagedWorktree(workspace.cwd, title, run, ownsDialog) : activateProject(workspace.cwd, title);
+            return activateManagedWorktree(workspace.cwd, title, run, ownsDialog);
           },
         }) },
         ...(showsList
@@ -568,11 +568,22 @@ function startProjectSwitch(target, label, { foreground = true } = {}) {
 // A newer dialog may have replaced the POST whose bridge event is arriving now.
 // Only the still-selected open may bring Classic to the foreground.
 export function reconcileManagedWorktree(cwd) {
-  const pending = samePath(cwd, managedOpen?.target) ? managedOpen : null;
-  if (!pending && (!cwd || !S.cwd || S.switching || samePath(cwd, S.cwd))) return;
+  const open = ownsWorkspace(managedOpen?.source) ? managedOpen : null;
+  const pending = samePath(cwd, open?.target) ? open : null;
+  const intermediate = !pending && samePath(cwd, open?.previous);
+  if (!pending && (!cwd || !S.cwd || (S.switching && !intermediate) || samePath(cwd, S.cwd))) return;
   if (pending) managedOpen = null;
-  const foreground = Boolean(pending?.current());
+  const selected = open?.current();
+  const foreground = Boolean(pending && selected);
   const generation = startProjectSwitch(cwd, pending?.title || projectDisplayName(cwd), { foreground });
+  // A lost earlier receipt can be confirmed while the next POST is in flight.
+  // Retire the old drafts/uploads now, but carry the newer open across this
+  // specific generation change (which also closes the manager).
+  if (intermediate) {
+    open.previous = null;
+    open.source = generation;
+    if (selected) open.current = open.ownsSelection;
+  }
   if (pending) pending.generation = generation;
   S.cwd = cwd;
   S.hasProject = true;
@@ -589,7 +600,8 @@ function activateManagedWorktree(target, title, open, ownsDialog) {
   const current = () => ownsDialog() && ownsSelection();
   const task = activationQueue.catch(() => {}).then(async () => {
     if (!current()) return false;
-    const record = { target, title, current };
+    const previous = ownsWorkspace(managedOpen?.source) ? managedOpen.target : null;
+    const record = { target, title, current, ownsSelection, previous, source: S.workspaceGeneration };
     managedOpen = record;
     const result = await open();
     if (result?.ok !== true) {
@@ -603,7 +615,7 @@ function activateManagedWorktree(target, title, open, ownsDialog) {
     if (typeof result.cwd !== 'string' || !samePath(result.cwd, target)) {
       return { ok: false, network: true, code: 'worktree_open_unknown' };
     }
-    if (managedOpen === record && current()) reconcileManagedWorktree(result.cwd);
+    if (managedOpen === record && ownsWorkspace(record.source) && record.current()) reconcileManagedWorktree(result.cwd);
     if (managedOpen === record) managedOpen = null;
     if (ownsWorkspace(record.generation)) void loadStatus(record.generation);
     return result;

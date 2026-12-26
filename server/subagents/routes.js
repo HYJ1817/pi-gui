@@ -83,8 +83,7 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
     const rows = [];
     for (const root of store.listRoots()) {
       if (!ownsAnchor(parent, root.parentAnchor)) continue;
-      const readOnly = request.kind !== root.parentAnchor.kind
-        || request.kind === 'classic' && parent.canControl !== true;
+      const readOnly = request.kind !== root.parentAnchor.kind || parent.canControl !== true;
       for (const task of root.tasks) {
         if (!selected || selected.has(task.taskId)) rows.push({ task, anchor: root.parentAnchor, readOnly });
       }

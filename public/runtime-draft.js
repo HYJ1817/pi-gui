@@ -18,10 +18,12 @@ import {
   DRAFT_MAX_CHARS,
   DRAFT_SAVE_DEBOUNCE_MS,
 } from './draft.js';
+import { appendRun, attemptKey, interruptRow, invalidateJournal, isInterrupted, pendingRunRevision, readRunState,
+  recordAttempt, retireRuns, runtimePromptId, writeDiscard } from './runtime-input-journal.js';
 import { uiText } from './ui-language.js';
 import { toast } from './ui/toast.js';
 
-export { DRAFT_MAX_CHARS, DRAFT_SAVE_DEBOUNCE_MS };
+export { DRAFT_MAX_CHARS, DRAFT_SAVE_DEBOUNCE_MS, pendingRunRevision, runtimePromptId };
 
 // The Store owns the text. A textarea is only a projection; a blur or a
 // navigation is never a new edit. Keep these notifications local to the
@@ -388,7 +390,7 @@ export function showRecoveryNotice(record) {
   }
   // Read only when opening this conversation, never while enumerating a
   // project. The session menu rechecks the scope before copying plain text.
-  const rows = runRows(scope)?.filter(row => row.backend !== backend && row.texts.some(text => text.trim()));
+  const rows = visibleRuns(scope)?.filter(row => row.backend !== backend && row.texts.some(text => text.trim()));
   if (rows?.length) {
     // A dormant record can be replaced before its native owner binds.
     const key = JSON.stringify([scope, backend, rows.map(row => [row.writer, row.texts.length])]);
@@ -443,101 +445,32 @@ function runScope(record) {
   return key ? key + ':unsettled' : null;
 }
 
-function runRows(key) {
+// A fallback request can have another ID. Resolve that alias for live
+// operations only. Recovery cards keep the original immutable source.
+function deliveryWriter(key, row) {
+  if (!isLocalHold(row)) return row.writer;
+  const attempt = localStorage.getItem(attemptKey(key, row.writer));
+  if (!attempt?.startsWith('queued:')) return row.writer;
+  const id = attempt.slice(7);
+  if (!/^[A-Za-z0-9_.:-]{1,160}$/.test(id)) throw new Error('invalid-queue-attempt');
+  const parts = JSON.parse(row.writer);
+  parts[3] = id;
+  return JSON.stringify(parts);
+}
+
+// Keep original row indices even when two steers have identical text. Never
+// pass a partially filtered row to a journal writer: it would invalidate its
+// own discard marker or change the identity of a sibling input.
+function visibleRuns(key) {
   try {
-    return readRunState(key)?.rows || null;
+    const state = readRunState(key);
+    return state?.rows.flatMap(row => {
+      const hidden = state.omitted?.get(JSON.stringify(row));
+      if (!hidden) return [row];
+      const texts = row.texts.filter((_, index) => !hidden.has(index));
+      return texts.length ? [{ ...row, texts }] : [];
+    });
   } catch { return null; }
-}
-
-function parseRunRows(raw) {
-  // Only a missing key is empty. Unreadable data never authorizes a write.
-  if (raw === null) return [];
-  if (!raw) return null;
-  const rows = JSON.parse(raw);
-  return Array.isArray(rows) && rows.every(row => isValidIdentity(row?.backend)
-    && isValidIdentity(row?.writer) && Array.isArray(row.texts)
-    && row.texts.every(text => typeof text === 'string' && text.length <= DRAFT_MAX_CHARS)) ? rows : null;
-}
-
-function readDiscardedRows(key) {
-  try {
-    const prefix = key + ':discarded:', names = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const name = localStorage.key(i);
-      if (name?.startsWith(prefix)) names.push(name);
-    }
-    const discarded = new Set();
-    for (const name of names) {
-      const value = localStorage.getItem(name);
-      if (value === null) continue;
-      const marker = JSON.parse(value);
-      if (!marker || marker.v !== 1 || marker.key !== key || !isValidIdentity(marker.id)
-        || name !== prefix + marker.id || Object.keys(marker).length !== 4
-        || !Array.isArray(marker.rows) || !marker.rows.length) return null;
-      for (const serialized of marker.rows) {
-        if (typeof serialized !== 'string') return null;
-        const rows = parseRunRows('[' + serialized + ']');
-        if (rows?.length !== 1 || JSON.stringify(rows[0]) !== serialized) return null;
-        discarded.add(serialized);
-      }
-    }
-    return discarded;
-  } catch { return null; }
-}
-
-function readRunState(key) {
-  if (!key) return null;
-  const value = localStorage.getItem(key), rows = parseRunRows(value);
-  if (!rows) return null;
-  const discarded = readDiscardedRows(key);
-  // Failure to read a marker must reveal rather than discard input. Capture
-  // reports unknown so an already displayed card also survives the failure.
-  return { value, known: discarded !== null,
-    rows: discarded ? rows.filter(row => !discarded.has(JSON.stringify(row))) : rows };
-}
-
-let runRevision = 0;
-export function pendingRunRevision() { return runRevision; }
-// A full store may reject even a marker update. Keep only scoped writer
-// identities in memory. Text still comes from the original saved row.
-const interruptedWriters = new Set();
-const interruptionKey = (scope, writer) => JSON.stringify([scope, writer]);
-function isInterrupted(scope, row) {
-  return row.interrupted === true || interruptedWriters.has(interruptionKey(scope, row.writer));
-}
-
-function writeRuns(key, rows) {
-  try {
-    if (!key) return false;
-    if (!rows.length) {
-      try { localStorage.removeItem(key); }
-      catch {
-        // A storage implementation may reject removal but allow replacement.
-        localStorage.setItem(key, '[]');
-      }
-      const after = localStorage.getItem(key);
-      if (after !== null && after !== '[]') return false;
-      runRevision++;
-      return true;
-    }
-    // Bound each request separately: a previous dead writer must not consume
-    // the next prompt's allowance.
-    if (rows.some(row => row.texts.reduce((n, text) => n + text.length, 0) > DRAFT_MAX_CHARS)) return false;
-    const value = JSON.stringify(rows);
-    localStorage.setItem(key, value);
-    if (localStorage.getItem(key) !== value) return false;
-    runRevision++;
-    return true;
-  } catch { return false; }
-}
-
-// The Registry accepts a caller ID for prompts and preserves it on
-// execution_submission. Non-secure LAN origins may not expose randomUUID.
-export function runtimePromptId() {
-  const random = globalThis.crypto;
-  if (random?.randomUUID) return random.randomUUID();
-  const bytes = random.getRandomValues(new Uint8Array(16));
-  return 'prompt-' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 function runWriter(record, requestId) {
@@ -555,24 +488,54 @@ function runWriter(record, requestId) {
   return isValidIdentity(writer) ? writer : null;
 }
 
-export function markPendingRun(record, text = '', requestId = null, { steer = false } = {}) {
+function isLocalHold(row) {
+  if (row.delivery !== 'held' || row.texts.length !== 1 || row.hasSteer
+    || typeof row.interrupted !== 'boolean' || Object.keys(row).length !== (row.slot ? 6 : 5)) return false;
+  try {
+    const parts = JSON.parse(row.writer);
+    return Array.isArray(parts) && parts.length === 4 && parts[0] === row.backend
+      && parts.every(isValidIdentity) && /^[A-Za-z0-9_.:-]{1,160}$/.test(parts[3]);
+  } catch { return false; }
+}
+
+export function markPendingRun(record, text = '', requestId = null, { steer = false, held = false } = {}) {
   const key = runScope(record), writer = runWriter(record, requestId);
   if (!key || !writer) return false;
-  const rows = runRows(key);
-  if (!rows) return false;
-  let row = rows.find(entry => entry.writer === writer);
-  if (!row) rows.push(row = { backend: record.owner.backendInstance, writer, texts: [], interrupted: false });
-  if (steer) row.hasSteer = true;
-  if (text.trim()) row.texts.push(text);
-  return writeRuns(key, rows);
+  try {
+    const state = readRunState(key);
+    if (!state?.known) return false;
+    const matching = state.rows.filter(row => deliveryWriter(key, row) === writer);
+    if (held && (matching.length || !requestId || steer || !text.trim())) return false;
+    const used = matching.reduce((total, row) => total + row.texts.reduce((n, value) => n + value.length, 0), 0);
+    if (used + text.length > DRAFT_MAX_CHARS) return false;
+    return appendRun(key, state, { backend: record.owner.backendInstance, writer, texts: text.trim() ? [text] : [],
+      interrupted: false, ...(held ? { delivery: 'held' } : {}), ...(steer ? { hasSteer: true } : {}) });
+  } catch { return false; }
+}
+
+// Record the attempt before entering transport. A recovered hold is never
+// proof of non-delivery: a crash can lose the last browser storage update.
+export function beginQueuedDelivery(record, id, text, promptId = id) {
+  const key = runScope(record), writer = runWriter(record, id), next = runWriter(record, promptId);
+  try {
+    const state = readRunState(key);
+    if (!state?.known || !writer || !next) return false;
+    const row = state.rows.find(entry => entry.writer === writer);
+    if (!row || row.backend !== record.owner.backendInstance || isInterrupted(key, row)
+      || !isLocalHold(row) || row.texts[0] !== text || localStorage.getItem(attemptKey(key, writer)) !== null
+      || state.rows.some(entry => entry !== row && deliveryWriter(key, entry) === next)) return false;
+    // A second window may append after our read. Never replace its journal
+    // while revoking this writer's local-only status.
+    return recordAttempt(key, writer, 'queued:' + promptId);
+  } catch { return false; }
 }
 
 // Save the original at the first displacing edit. The store may replace
 // the owner before HTTP returns, and the next writer must never inherit it.
-export function watchSubmittedPrompt(record, text, lease, onFailure) {
+export function watchSubmittedPrompt(record, text, lease, onFailure, { saved = false, recovered = false } = {}) {
   if (!['project', 'worktree'].includes(record.item.kind) || !lease.promptId) return null;
   const origin = { item: record.item, owner: record.owner }, id = lease.promptId;
-  let saved = false, finished = false, warned = false;
+  let finished = false, warned = false;
   const preserve = () => {
     if (saved || lease.settled || !lease.current()) return;
     saved = markPendingRun(origin, text, id);
@@ -582,7 +545,9 @@ export function watchSubmittedPrompt(record, text, lease, onFailure) {
     }
   };
   const onEdit = changed => {
-    if (changed === record && record.draft !== text && text) preserve();
+    // A manual resend still has its exact recovery copy. Do not create a
+    // second, apparently independent input before receiving a Pi receipt.
+    if (!recovered && changed === record && record.draft !== text && text) preserve();
   };
   const unsubscribe = onRuntimeTextChange(onEdit);
   // An edit can also precede dispatch during model and attachment checks.
@@ -599,39 +564,38 @@ export function watchSubmittedPrompt(record, text, lease, onFailure) {
     }
     const accepted = disposition === 'started' || disposition === 'queued';
     if (accepted && id !== lease.promptId) {
-      const key = runScope(origin), rows = runRows(key);
-      if (!rows) return false;
-      const prior = runWriter(origin, id), next = runWriter(origin, lease.promptId);
-      const retained = rows.filter(row => row.writer !== prior);
-      let row = retained.find(entry => entry.writer === next);
-      if (!row) retained.push(row = { backend: origin.owner.backendInstance, writer: next, texts: [] });
-      if (text.trim()) row.texts.push(text);
-      if (lease.interrupted) row.interrupted = true;
-      return Boolean(next && writeRuns(key, retained));
+      if (!markPendingRun(origin, text, lease.promptId)) return false;
+      if (lease.interrupted) interruptPendingRun(origin, lease.promptId);
+      return !saved || settlePendingRun(origin, id);
     }
-    if (accepted || (record.draft !== text && text)) preserve();
+    if (accepted || (!recovered && record.draft !== text && text)) preserve();
     if (saved && (!accepted || lease.interrupted)) interruptPendingRun(origin, id);
-    return saved || !accepted && record.draft === text;
+    return saved || !accepted && (recovered || record.draft === text);
   };
 }
 
 export function settlePendingRun(record, requestId = null, { promptOnly = false } = {}) {
   const key = runScope(record), writer = runWriter(record, requestId);
   if (!key || !writer) return false;
-  const rows = runRows(key);
-  if (promptOnly && rows?.some(row => row.writer === writer && (row.hasSteer || row.texts.length > 1))) return false;
-  const settled = Boolean(rows && (!rows.some(row => row.writer === writer)
-    || writeRuns(key, rows.filter(row => row.writer !== writer))));
-  if (settled) interruptedWriters.delete(interruptionKey(key, writer));
-  return settled;
+  try {
+    const state = readRunState(key);
+    if (!state?.known) return false;
+    const matching = state.rows.filter(row => deliveryWriter(key, row) === writer);
+    if (promptOnly && (matching.length > 1 || matching.some(row => row.hasSteer || row.texts.length > 1))) return false;
+    return retireRuns(key, state, matching);
+  } catch { return false; }
 }
 
-// Only previous backend instances or explicitly interrupted submissions.
-// A different live writer may still be sending. This grants no replay authority.
+// Read-only projection may still show the saved text when the interruption
+// flag cannot be read. Capture and dispatch require a successful read.
+function interruptedOrUnknown(key, row) {
+  try { return isInterrupted(key, row); } catch { return true; }
+}
+
 export function recoveredInputTexts(record, backend) {
   if (!backend || !record || record.item.draftUnavailable) return [];
   const scope = runScope(record);
-  return (scope && runRows(scope) || []).filter(row => row.backend !== backend || isInterrupted(scope, row))
+  return (scope && visibleRuns(scope) || []).filter(row => row.backend !== backend || interruptedOrUnknown(scope, row))
     .flatMap(row => row.texts).filter(text => text.trim());
 }
 
@@ -648,67 +612,70 @@ export function captureRecoveredInputs(record, backend) {
     const { value, rows } = state;
     const saved = rows.filter(row => (row.backend !== backend || isInterrupted(key, row))
       && row.texts.some(text => text.trim()));
-    const texts = saved.flatMap(row => row.texts).filter(text => text.trim());
-    return texts.length ? { key, backend, value, rows: saved.map(row => JSON.stringify(row)), texts } : null;
+    const entries = [];
+    for (const row of saved) {
+      const source = JSON.stringify(row), hidden = state.omitted.get(source);
+      const held = isLocalHold(row) && localStorage.getItem(attemptKey(key, row.writer)) === null;
+      row.texts.forEach((text, index) => {
+        if (text.trim() && !hidden?.has(index)) entries.push({ key, source, index, text, held });
+      });
+    }
+    return entries.length ? { key, backend, value, version: state.version, rows: saved.map(row => JSON.stringify(row)),
+      entries, texts: entries.map(entry => entry.text) } : null;
   } catch { return undefined; }
 }
 
-export function discardRecoveredInputs(record, backend, snapshot) {
+export function sameRecoveredInputs(snapshot, current) {
+  return Boolean(snapshot?.entries && current?.entries && snapshot.key === current.key && snapshot.backend === current.backend
+    && snapshot.value === current.value && snapshot.version === current.version
+    && snapshot.entries.length === current.entries.length
+    && snapshot.entries.every((entry, i) => entry.source === current.entries[i].source && entry.index === current.entries[i].index
+      && entry.held === current.entries[i].held));
+}
+
+export function beginRecoveredDelivery(record, backend, entry) {
+  const current = captureRecoveredInputs(record, backend);
+  if (!current || current.key !== entry.key || !current.entries.some(candidate => candidate.source === entry.source
+    && candidate.index === entry.index && candidate.held === entry.held && candidate.text === entry.text)) return false;
+  if (!entry.held) return true;
+  return recordAttempt(entry.key, JSON.parse(entry.source).writer, '1');
+}
+
+export function discardRecoveredInputs(record, backend, snapshot, entry = null) {
   // Invalidate cached cards on refusal too: an external writer may have
   // changed the journal without this window receiving its storage event yet.
-  runRevision++;
+  invalidateJournal();
   if (!snapshot || snapshot.backend !== backend || snapshot.key !== runScope(record)
     || record?.item.draftUnavailable) return 'changed';
-  let markerKey = null;
   try {
     const value = localStorage.getItem(snapshot.key);
     if (value !== snapshot.value) return 'changed';
     const current = captureRecoveredInputs(record, backend);
     if (current === undefined) return 'unavailable';
-    if (!current || current.value !== value || JSON.stringify(current.rows) !== JSON.stringify(snapshot.rows)) return 'changed';
-    // Never rewrite the shared journal here: its final read cannot fence an
-    // append in another window. Each immutable marker owns a new key and only
-    // hides the exact serialized rows confirmed above. A changed row survives.
-    const id = runtimePromptId(), name = snapshot.key + ':discarded:' + id;
-    if (localStorage.getItem(name) !== null) return 'unavailable';
-    markerKey = name;
-    const marker = JSON.stringify({ v: 1, key: snapshot.key, id, rows: snapshot.rows });
-    localStorage.setItem(name, marker);
-    if (localStorage.getItem(name) !== marker) throw new Error('discard-unconfirmed');
-    // Keep markers even after normal writers prune the old journal row: a
-    // paused writer can still put that exact row back. This is logical discard,
-    // not physical erasure; markers themselves retain the complete row text.
-    return 'discarded';
-  } catch {
-    // Only this attempt's unique key may be rolled back, never the journal or
-    // another successful discard. Native setItem failures do not partially write.
-    if (markerKey) { try { localStorage.removeItem(markerKey); } catch { /* Keep the original journal intact. */ } }
-    return 'unavailable';
-  }
+    if (!sameRecoveredInputs(snapshot, current) || entry && !snapshot.entries.includes(entry)) return 'changed';
+    const multiple = entry && JSON.parse(entry.source).texts.length > 1;
+    return writeDiscard(snapshot.key, entry ? [entry.source] : current.rows, multiple ? entry.index : null)
+      ? 'discarded' : 'unavailable';
+  } catch { return 'unavailable'; }
 }
 
 export function interruptPendingRun(record, requestId) {
-  const key = runScope(record), rows = runRows(key);
-  if (!rows) return;
-  const writer = runWriter(record, requestId);
-  let changed = false;
-  for (const row of rows) {
-    if (row.writer === writer && !row.interrupted) row.interrupted = changed = true;
-  }
-  if (changed && !writeRuns(key, rows)) {
-    if (interruptedWriters.size >= 256) interruptedWriters.delete(interruptedWriters.values().next().value);
-    interruptedWriters.add(interruptionKey(key, writer));
-    runRevision++;
-  }
+  const key = runScope(record), writer = runWriter(record, requestId);
+  if (!key || !writer) return;
+  try {
+    for (const row of readRunState(key)?.rows || []) {
+      if (row.writer === writer || deliveryWriter(key, row) === writer) interruptRow(key, row);
+    }
+  } catch { /* The saved source remains intact and visible after a restart. */ }
 }
 
 export function interruptedRuns(record, backend) {
   if (!backend) return null;
   const key = runScope(record), owner = record?.owner;
-  const rows = runRows(key)?.filter(row => {
-    if (row.backend !== backend || isInterrupted(key, row) || !owner || record.item.lifecycle === 'error') return true;
+  const rows = visibleRuns(key)?.filter(row => {
+    if (row.backend !== backend || interruptedOrUnknown(key, row) || !owner || record.item.lifecycle === 'error') return true;
     let writer;
-    try { writer = JSON.parse(row.writer); } catch { return true; }
+    try { writer = JSON.parse(deliveryWriter(key, row)); } catch { return true; }
     if (!Array.isArray(writer) || writer[0] !== owner.backendInstance
       || writer[1] !== owner.runtimeId || writer[2] !== owner.runtimeGeneration) return true;
     if (writer[3] && record.activePromptId) return writer[3] !== record.activePromptId;

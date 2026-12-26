@@ -172,9 +172,14 @@ function warnIfIncompatible() {
  *  S.cwd 用于把相对路径补成绝对路径；hasProject 决定输入框解不解锁。 */
 export async function loadStatus(generation = S.workspaceGeneration) {
   const instanceAtRead = S.bridgeInstance;
+  const sessionAtRead = S.legacyOwner?.sessionId;
   const j = await fetchStatus();
   if (!ownsWorkspace(generation)) return;
   if (instanceAtRead !== S.bridgeInstance && j?.bridgeInstance !== S.bridgeInstance) return;
+  // A native fork/session switch need not advance the bridge revision. A
+  // status read spanning that handoff cannot reinstall the former owner.
+  if (j?.bridgeInstance === S.bridgeInstance && j?.bridgeRun === S.bridgeRun
+    && sessionAtRead !== S.legacyOwner?.sessionId && j?.legacyOwner?.sessionId !== S.legacyOwner?.sessionId) return;
   S.restoring = false;
   if (j && j.ok !== false) {
     if (bridgeReconciler && j.bridgeState) {

@@ -1417,8 +1417,9 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 
 .cfg-cmds{display:flex;flex-direction:column;gap:6px;margin-bottom:7px}
 .cfg-cmd{display:flex;gap:6px;align-items:center}
-.cfg-cmd input{flex:1;min-width:0}
-.cfg-cmd .cfg-cmd-name{flex:0 0 28%}
+.cfg-field textarea{resize:none}
+.cfg-cmd textarea{flex:1;min-width:0}
+.cfg-cmd .cfg-cmd-name{flex:0 0 28%;font-family:inherit}
 .cfg-cmd-del{
   display:grid;place-items:center;padding:0;
   flex:0 0 auto;width:24px;height:24px;border-radius:6px;font-size:14px;line-height:1;

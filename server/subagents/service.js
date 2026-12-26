@@ -30,7 +30,7 @@ export function createSubagentService({ store, validateScope = () => false,
       if (disposed || revoked.has(scope) || validateScope(scope) !== true) throw fail('stale_parent_scope');
       // Register before any await, but do not write an empty ledger just for a
       // hello/long poll or a batch whose policy has not yet been accepted.
-      binding = { scope, rootJobId: null, stopTasks: new Map(), frozen: false, closed: false };
+      binding = { scope, rootJobId: null, stopTasks: new Map(), pendingFinishes: new Map(), frozen: false, closed: false };
       scopes.set(scope.id, binding);
     }
     if (!binding || !current(binding)) throw fail('stale_parent_scope');
@@ -71,7 +71,11 @@ export function createSubagentService({ store, validateScope = () => false,
       const target = draft.tasks.find(item => item.taskId === taskId);
       mutate(target, draft);
     });
-    const next = root.tasks.find(item => item.taskId === taskId);
+    return committed(binding, before, task, root);
+  }
+  function committed(binding, before, task, root) {
+    const next = root.tasks.find(item => item.taskId === task.taskId);
+    if (terminal(next)) binding.pendingFinishes.delete(task.taskId);
     changed(root, binding, next.revision === task.revision ? [] : [next], root.deliveries.length !== before.deliveries.length);
     if (terminal(next) && next.cleanup === 'confirmed') onCleanupConfirmed(next);
     return next;
@@ -215,11 +219,13 @@ export function createSubagentService({ store, validateScope = () => false,
       assertCurrent(binding, signal);
       await promptChild(binding.scope, copy(task), child, { signal });
       assertCurrent(binding, signal);
-      // Accepted prompt is not semantic completion. Only trusted settle() closes
-      // a task after authoritative settled + current-branch result evidence.
+      // A prompt may still be rejected before the turn starts. Only settle()
+      // handles that correlated failure or a verified current-branch result.
     } catch (error) {
       const latest = taskFor(binding, taskId);
-      if (!terminal(latest)) {
+      // A late launch/configuration rejection cannot retry an earlier Stop
+      // after its cancellation promise has already settled with unknown cleanup.
+      if (!terminal(latest) && latest.state !== 'cancelling') {
         if (signal.aborted || !current(binding)) await cancelTask(binding, taskId, 'parent_stopped');
         else if (latest.childConversationId) await cancelTask(binding, taskId, safeCode(error?.code), 'failed');
         else finish(binding, taskId, { state: 'failed', result: null, errorCode: safeCode(error?.code), cleanup: 'unknown' });
@@ -248,24 +254,76 @@ export function createSubagentService({ store, validateScope = () => false,
     } catch { return false; }
   }
 
-  function finish(binding, taskId, outcome) {
-    const before = taskFor(binding, taskId);
-    if (terminal(before)) return before;
+  function readFinishRoot(binding) {
+    try { return rootFor(binding); }
+    catch (error) {
+      // Retry only an unavailable read. A conflict, corrupt or untrusted
+      // file is never evidence that the previous write did not happen.
+      if (error?.code !== 'subagent_storage_unavailable') throw error;
+      return rootFor(binding);
+    }
+  }
+  function finishFields(outcome) {
     if (!['completed', 'failed', 'cancelled', 'interrupted'].includes(outcome.state)) throw fail('invalid_task_outcome');
     const result = normalizeTaskResult(outcome.result);
     if (outcome.state === 'completed' && !result) throw fail('invalid_task_result');
-    return update(binding, taskId, (task, root) => {
-      task.state = outcome.state; task.result = result; task.errorCode = outcome.errorCode ? safeCode(outcome.errorCode) : null;
-      task.cleanup = outcome.cleanup || 'unknown'; task.waitReason = null;
-      const contentDigest = createHash('sha256').update(deliverySummary(task), 'utf8').digest('hex');
-      if (current(binding) && !root.closed) root.deliveries.push({ version: 1, deliveryId: randomUUID(),
-        taskId, revision: 1, contentDigest, state: 'pending' });
-    });
+    return { state: outcome.state, result, errorCode: outcome.errorCode ? safeCode(outcome.errorCode) : null,
+      cleanup: outcome.cleanup || 'unknown', waitReason: null };
+  }
+  function finish(binding, taskId, outcome, before = readFinishRoot(binding)) {
+    const previous = before.tasks.find(item => item.taskId === taskId);
+    if (!previous) throw fail('task_not_found');
+    if (terminal(previous)) return previous;
+    const pending = binding.pendingFinishes.get(taskId);
+    if (pending && !isDeepStrictEqual(previous, pending.task)) throw fail('subagent_conflict');
+    const fields = pending?.fields ?? finishFields(outcome);
+    const delivery = current(binding) && !before.closed ? { version: 1, deliveryId: pending?.deliveryId ?? randomUUID(), taskId, revision: 1,
+      contentDigest: createHash('sha256').update(deliverySummary({ ...previous, ...fields }), 'utf8').digest('hex'), state: 'pending' } : null;
+    const apply = root => {
+      Object.assign(root.tasks.find(task => task.taskId === taskId), fields);
+      if (delivery) root.deliveries.push({ ...delivery });
+    };
+    // The atomic replacement can succeed before its acknowledgement fails.
+    // Reconcile both attempts against the ledger, never repeat child cleanup.
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      let saved;
+      try { saved = store.transact(before.rootJobId, before.revision, apply); }
+      catch (error) {
+        if (!['subagent_storage_write_failed', 'subagent_storage_busy'].includes(error?.code)) throw error;
+        // Keep one normalized result per unresolved task. A later Stop may
+        // flush that result, but must never replace it with a cancellation.
+        binding.pendingFinishes.set(taskId, { task: previous, fields, deliveryId: delivery?.deliveryId });
+        saved = readFinishRoot(binding);
+        if (isDeepStrictEqual(saved, before)) {
+          if (attempt === 2 || delivery && !current(binding)) throw error;
+          continue;
+        }
+        const task = saved.tasks.find(item => item.taskId === taskId);
+        if (task?.revision !== previous.revision + 1 || task.requestKey !== previous.requestKey
+          || task.childConversationId !== previous.childConversationId || !isDeepStrictEqual(task.parentAnchor, previous.parentAnchor)
+          || !Object.entries(fields).every(([key, value]) => isDeepStrictEqual(task[key], value))
+          || delivery && !saved.deliveries.some(row => row.deliveryId === delivery.deliveryId
+            && row.taskId === taskId && row.contentDigest === delivery.contentDigest)) throw error;
+      }
+      return committed(binding, before, previous, saved);
+    }
   }
   function settle(scope, taskId, outcome) {
     const binding = bindingFor(scope);
-    if (taskFor(binding, taskId).state === 'cancelling') throw fail('task_cancelling');
-    return view(finish(binding, taskId, outcome), binding);
+    let before;
+    try { before = readFinishRoot(binding); }
+    catch (error) {
+      // Cleanup has already run. Remember the result, never commit from the
+      // Stop inventory. Recovery requires an exact match on a fresh read.
+      const task = binding.stopTasks.get(taskId);
+      if (error?.code === 'subagent_storage_unavailable' && task && !terminal(task)
+        && task.state !== 'cancelling' && !binding.pendingFinishes.has(taskId)) {
+        binding.pendingFinishes.set(taskId, { task, fields: finishFields(outcome) });
+      }
+      throw error;
+    }
+    if (before.tasks.find(task => task.taskId === taskId)?.state === 'cancelling') throw fail('task_cancelling');
+    return view(finish(binding, taskId, outcome, before), binding);
   }
   function markRunning(scope, taskId) {
     const binding = bindingFor(scope), task = taskFor(binding, taskId);
@@ -301,6 +359,7 @@ export function createSubagentService({ store, validateScope = () => false,
   async function cancelOnce(binding, taskId, reason, outcome) {
     let task = taskFor(binding, taskId);
     if (!needsTaskStop(task)) return task;
+    if (binding.pendingFinishes.has(taskId)) return finish(binding, taskId);
     work.get(taskId)?.controller.abort();
     if (!terminal(task) && task.state !== 'cancelling') task = update(binding, taskId, value => { value.state = 'cancelling'; });
     if (!task.childConversationId) {
@@ -316,7 +375,10 @@ export function createSubagentService({ store, validateScope = () => false,
     task = taskFor(binding, taskId);
     const confirmed = stopped?.confirmed === true && stopped.cleanup === 'confirmed';
     if (terminal(task)) return task.cleanup === 'confirmed' ? task : update(binding, taskId, value => { value.cleanup = confirmed ? 'confirmed' : 'unknown'; });
-    if (confirmed) return finish(binding, taskId, { state: outcome, cleanup: 'confirmed', errorCode: reason });
+    // A definite launch/configuration failure is already an execution result.
+    // Only cancellation depends on confirmation that the child actually stopped.
+    if (confirmed || outcome === 'failed') return finish(binding, taskId, {
+      state: outcome, cleanup: confirmed ? 'confirmed' : 'unknown', errorCode: reason });
     return update(binding, taskId, value => { value.cleanup = 'unknown'; value.errorCode = 'child_stop_unconfirmed'; });
   }
   async function cancel(scope, input) {
@@ -402,7 +464,10 @@ export function createSubagentService({ store, validateScope = () => false,
     catch {
       // A returned durable inventory is enough to ASK its Registry owner to
       // stop, never to launch, release a lease, or claim a durable terminal state.
-      try { if (task.childConversationId && typeof stopChild === 'function') await stopChild(copy(task)); }
+      try {
+        if (task.childConversationId && typeof stopChild === 'function'
+          && binding.pendingFinishes.get(task.taskId)?.fields.cleanup !== 'confirmed') await stopChild(copy(task));
+      }
       catch { /* allSettled still collects every other owner. */ }
       throw fail('task_storage_unavailable');
     }

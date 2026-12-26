@@ -21,7 +21,7 @@ async function fixture(t, options={}) {
     workspaceRef:{id:workspace.workspaceId,epoch:workspace.workspaceEpoch},requestedModel:{provider:'fixture',modelId:'m',thinkingLevel:'high'},
     parentAnchor:{kind:'runtime',nativeSessionId:'parent',conversationId:randomUUID(),branchId:'spawn',turnId:'turn'},
     executionPolicy:{version:1,leaf:true,builtinTools:access==='write'?['read','write','bash']:['read','ls']},result:{summary:'Original result'}};
-  const original=structuredClone(task), messages=[],leases=[],profiles=[];
+  const original=structuredClone(task), messages=[],leases=[],profiles=[],commands=[],closes=[];
   let live=null,sequence=0,current=true,closeFails=false,service,changedWorkspace=false;
   const registry={
     findByRequestId:id=>id===taskId?{conversationId,item:{workspace:changedWorkspace?{...workspace,workspaceEpoch:'changed'}:workspace}}:null,
@@ -39,8 +39,10 @@ async function fixture(t, options={}) {
       if(options.launchGate)await options.launchGate.promise;
       return {ok:true,owner:live};
     },
-    command:async(owner,command)=>{assert.deepEqual(owner,live);assert.equal(service.beforeCommand(command,{requestId:taskId}),null);messages.push(command.message);return {ok:true};},
-    close:async owner=>{assert.deepEqual(owner,live);if(closeFails)throw Error('cleanup failed');live=null;},
+    command:async(owner,command)=>{assert.deepEqual(owner,live);assert.equal(service.beforeCommand(command,{requestId:taskId}),null);commands.push(command);messages.push(command.message);
+      if (options.commandGate) { await options.commandGate.promise; throw Object.assign(Error(), { code: 'stale_runtime' }); }
+      return {ok:true};},
+    close:async owner=>{assert.deepEqual(owner,live);closes.push(owner);if(closeFails)throw Error('cleanup failed');live=null;},
   };
   service=createSubagentConversations({journal,getRegistry:()=>registry,toolOptions:id=>({leaseId:id}),getLease:id=>leases.find(item=>item.id===id),
     prepareWorkspace:async(scope,input,{parent,signal})=>{
@@ -50,8 +52,10 @@ async function fixture(t, options={}) {
       const lease={id:input.taskId,released:false,release(){this.released=true;return true;},status(){return this.released?'released':'active';}};
       leases.push(lease);return {...workspace,taskLease:lease};
     }});
-  t.after(async()=>{closeFails=false;options.prepareGate?.resolve();options.launchGate?.resolve();await service.dispose();fs.rmSync(dataDir,{recursive:true,force:true});});
-  return {service,journal,task,original,messages,leases,profiles,registry,workspace,nativeSessionId,
+  t.after(async()=>{closeFails=false;options.prepareGate?.resolve();options.launchGate?.resolve();options.commandGate?.resolve();await service.dispose();fs.rmSync(dataDir,{recursive:true,force:true});});
+  return {service,journal,task,original,messages,leases,profiles,registry,workspace,nativeSessionId,commands,closes,
+    reopen(getOwner) { return createSubagentConversations({ journal: createSubagentConversationStore({ dataDir }),
+      getRegistry: () => ({ ...registry, getOwner }), getLease: id => leases.find(item => item.id === id) }); },
     send:(text='Child followup',requestId=randomUUID())=>service.send(task,{requestId,message:text},()=>current),
     emit(event,override={}) { const frame={type:'runtime_event',owner:live,eventSequence:++sequence,event,...override};service.observe(frame);return frame; },
     revoke:()=>{current=false;},changeWorkspace:()=>{changedWorkspace=true;},failClose:value=>{closeFails=value;}};
@@ -146,4 +150,73 @@ test('foreign owners and duplicate or invalid sequences do not settle a continua
   f.emit({type:'agent_settled'},{eventSequence:10});f.emit({type:'agent_settled'},{eventSequence:NaN});
   assert.equal(f.journal.read(sent.attemptId).state,'running');assert.equal(f.leases[0].released,false);
   f.emit({type:'agent_settled'},{eventSequence:11});await until(()=>f.leases[0].released);
+});
+
+test('a correlated preflight rejection ends only the followup without a settled event', async t => {
+  const f = await fixture(t), sent = f.send();
+  await until(() => f.commands.length === 1);
+  const reject = id => f.emit({ type: 'response', command: 'prompt', id, success: false,
+    generationResult: { requestId: id, outcome: 'failed' } });
+  reject(randomUUID()); await tick();
+  assert.equal(f.leases[0].released, false);
+  reject(f.commands[0].id); await tick();
+  assert.equal(f.journal.read(sent.attemptId).state, 'failed');
+  assert.equal(f.leases[0].released, true); assert.deepEqual(f.task, f.original);
+});
+
+for (const event of ['settled', 'preflight']) test('review P-B: failed followup survives cleanup retry after ' + event, async t => {
+  const f = await fixture(t), sent = f.send();
+  await until(() => f.commands.length === 1);
+  const id = f.commands[0].id, read = () => f.journal.read(sent.attemptId);
+  f.failClose(true);
+  if (event === 'settled') f.emit({ type: 'agent_settled', generationResult: { requestId: id, outcome: 'failed' } });
+  else f.emit({ type: 'response', command: 'prompt', id, success: false, generationResult: { requestId: id, outcome: 'failed' } });
+  await tick();
+  assert.equal(f.service.query(f.task).state, 'cleanup_pending');
+  assert.equal(f.service.query(f.task).canStop, true);
+  assert.throws(() => f.send(), { code: 'conversation_busy' });
+  const first = read();
+  assert.equal(first.cleanup, 'unknown'); assert.equal(f.leases[0].released, false);
+  await f.service.stop(f.task, sent.attemptId);
+  assert.equal(read().cleanup, 'unknown');
+  f.failClose(false); await f.service.stop(f.task, sent.attemptId);
+  assert.deepEqual([read().state, read().cleanup, f.leases[0].released], ['failed', 'confirmed', true]);
+  assert.equal(first.state, 'failed'); assert.equal(f.commands.length, 1);
+  assert.equal(f.service.query(f.task).state, 'idle'); assert.deepEqual(f.task, f.original);
+});
+
+test('review P-B: a cold retry preserves failure and cannot stop a replacement owner', async t => {
+  const f = await fixture(t), sent = f.send();
+  await until(() => f.commands.length === 1);
+  f.failClose(true);
+  f.emit({ type: 'agent_settled', generationResult: { outcome: 'failed' } }); await tick();
+  assert.equal(f.journal.read(sent.attemptId).cleanup, 'unknown');
+  let owner = { ...f.registry.getOwner(f.task.childConversationId), runtimeGeneration: randomUUID() };
+  let closes = 0;
+  f.registry.close = async () => { closes++; };
+  const cold = f.reopen(() => owner);
+  t.after(() => cold.dispose());
+  assert.equal(cold.query(f.task).canStop, false);
+  await assert.rejects(cold.stop(f.task, sent.attemptId), { code: 'stale_conversation' });
+  assert.equal(closes, 0); assert.equal(f.leases[0].released, false);
+  owner = null;
+  assert.equal(cold.query(f.task).canStop, true);
+  await cold.stop(f.task, sent.attemptId);
+  const saved = f.journal.read(sent.attemptId);
+  assert.deepEqual([saved.state, saved.cleanup, f.leases[0].released], ['failed', 'confirmed', true]);
+  assert.equal(closes, 0); assert.equal(f.commands.length, 1); assert.deepEqual(f.task, f.original);
+});
+
+test('review P-B: a late command rejection cannot implicitly retry failed followup cleanup', async t => {
+  const commandGate = gate(), f = await fixture(t, { commandGate }), sent = f.send();
+  await until(() => f.commands.length === 1);
+  const id = f.commands[0].id;
+  f.failClose(true);
+  f.emit({ type: 'response', command: 'prompt', id, success: false, generationResult: { requestId: id, outcome: 'failed' } });
+  await tick(); assert.equal(f.closes.length, 1);
+  f.failClose(false); commandGate.resolve(); await tick();
+  assert.equal(f.closes.length, 1); assert.equal(f.leases[0].released, false);
+  await f.service.stop(f.task, sent.attemptId);
+  assert.equal(f.closes.length, 2); assert.equal(f.leases[0].released, true);
+  assert.equal(f.journal.read(sent.attemptId).state, 'failed');
 });

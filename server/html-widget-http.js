@@ -88,12 +88,16 @@ export function createHtmlWidgetHttp({ widgets, stateStore, resolveScope, submit
       value: { receipts: [...retained, record] } }, { check });
     await check();
     let receipt;
+    // Only an explicit admission rejection proves that a failed submit did
+    // not reach Pi. Keep this separate from the storage or transport error.
+    context.submissionUnknown = true;
     try { receipt = await submit(body.scope, { type: 'prompt', id: body.requestId, message, streamingBehavior: 'followUp' }); }
     catch (error) {
       // Known admission failures occur before native dispatch. Keep an unknown
       // marker for every ambiguous outcome instead of risking duplicate turns.
       if (['runtime_not_ready', 'runtime_busy', 'stop_in_progress', 'edit_in_progress', 'maintenance',
         'tool_guard_unavailable', 'capture_unavailable', 'evidence_privacy_unavailable', 'workspace_unavailable'].includes(error?.code)) {
+        context.submissionUnknown = false;
         await settleReceipt(sessionId, receiptId, record, pending);
       }
       throw error;
@@ -106,6 +110,7 @@ export function createHtmlWidgetHttp({ widgets, stateStore, resolveScope, submit
   return { async handle(req, res) {
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');
     if (req.method !== 'POST') return json(res, 405, { ok: false, code: 'invalid_request' });
+    let context;
     try {
       const body = parseJsonObject(await readRawBody(req, 128 * 1024), { allowEmpty: false });
       if (!body || Object.keys(body).some(key => !KEYS.includes(key)) || !ACTIONS.has(body.action)) fail('invalid_request');
@@ -118,7 +123,7 @@ export function createHtmlWidgetHttp({ widgets, stateStore, resolveScope, submit
         const now = widgets.select(last.entries, body.id, reference.id);
         if (now.latest.id !== latest.id) fail('stale_runtime');
       };
-      const context = { sessionId, reference, latest, first, readPath, check };
+      context = { sessionId, reference, latest, first, readPath, check };
       let result = {};
       if (body.action === 'read' || body.action === 'sync') {
         result = await widgets.view({ entries: first.entries, sessionId, id: body.id, artifactId: reference.id });
@@ -146,9 +151,11 @@ export function createHtmlWidgetHttp({ widgets, stateStore, resolveScope, submit
       if (body.action !== 'submit') await check();
       return json(res, 200, { ok: true, ...result });
     } catch (error) {
-      if (sendRequestError(res, error)) return;
+      const unknown = context?.submissionUnknown === true;
+      if (!unknown && sendRequestError(res, error)) return;
       const code = CODES.has(error?.code) ? error.code : 'widget_unavailable';
-      return json(res, code === 'invalid_request' ? 400 : 409, { ok: false, code });
+      return json(res, code === 'invalid_request' ? 400 : 409, { ok: false, code,
+        ...(unknown ? { submissionUnknown: true } : {}) });
     }
   } };
 }

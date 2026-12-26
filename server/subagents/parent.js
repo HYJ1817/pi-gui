@@ -30,6 +30,9 @@ export function createSubagentParent({ launch, kind, conversationId = null, work
     const record = { scope, witness, closed: false, setAnchor(value) { anchor ||= Object.freeze(value); } };
     active = record; scopes.set(scope, record);
     engine.registerParent(scope, { valid: () => valid(scope), witness,
+      // Stop revokes command and delivery authority. Cleanup still requires
+      // this same RPC launch, even if the same native session is reopened.
+      launchCurrent: () => !disposed && isCurrent(witness) === true,
       read: type => nativeRead(scope,type), getToolGuard,
       readPersisted: () => readPersisted(scope,witness),
       check: () => checked(scope), kind, conversationId, workspace });

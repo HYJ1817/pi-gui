@@ -215,9 +215,98 @@ async function main() {
 
   const productionChecks = await testProductionProvider(mod, anchor, animations, w);
   const refreshChecks = await testModelRefresh(mod, anchor, animations, w);
-  const total = checks.length + dismissalChecks + providerChecks + productionChecks + refreshChecks + 2;
+  const scrollChecks = await testStreamScroll(mod, anchor, w);
+  const total = checks.length + dismissalChecks + providerChecks + productionChecks + refreshChecks + scrollChecks + 2;
   console.log(`Global motion model: ${total - regressions.length}/${total} passed`);
   if (regressions.length) process.exitCode = 1;
+}
+
+async function testStreamScroll(mod, anchor, w) {
+  const { renderModelPicker, renderThinkingPicker } = await import('../public/ui3-model-picker.js');
+  const { createRuntimeModelPicker } = await import('../public/runtime-picker.js');
+  const stream = document.createElement('div');
+  stream.id = 'stream';
+  const output = document.createElement('div');
+  output.className = 'rtc-output';
+  const composer = document.createElement('div');
+  composer.className = 'rtc-composer';
+  document.body.append(stream, output, composer);
+  const style = document.createElement('style');
+  style.textContent = fs.readFileSync(path.resolve(__dirname, '../public/ui3-composer.css'), 'utf8');
+  document.head.append(style);
+  regression('Classic reserves the scrollbar before a streamed answer first overflows', () => {
+    assert.equal(w.getComputedStyle(stream).getPropertyValue('scrollbar-gutter'), 'stable');
+  });
+  const current = { provider: 'fixture', id: 'a', reasoning: true };
+  const state = { available: true, models: [current], current, levels: ['off', 'high'], currentLevel: 'high' };
+  const scroll = node => node.dispatchEvent(new w.Event('scroll')); // Captured, non-bubbling DOM scroll.
+  const { search } = renderModelPicker({ ...state, anchor });
+  search.focus();
+  search.value = 'fi';
+  search.setSelectionRange(1, 1);
+  scroll(mod.pop.querySelector('.model-pane-list'));
+  scroll(stream);
+  regression('Classic stream follow and nested list scrolling preserve the live search and caret', () => {
+    assert.equal(mod.popVisible(), true);
+    assert.equal(document.activeElement, search);
+    assert.equal(search.selectionStart, 1);
+    assert.equal(anchor.getAttribute('aria-expanded'), 'true');
+  });
+  renderModelPicker({ ...state, anchor });
+  document.dispatchEvent(new w.Event('pi-gui:session-switch'));
+  regression('a session change dismisses the picker even when its trigger stays mounted', () => {
+    assert.equal(mod.popVisible(), false);
+    assert.equal(anchor.getAttribute('aria-expanded'), 'false');
+  });
+  const thinking = document.getElementById('btnThink');
+  thinking.getBoundingClientRect = anchor.getBoundingClientRect;
+  renderThinkingPicker({ levels: state.levels, current: 'high', model: current });
+  scroll(stream);
+  regression('thinking choices survive stream scrolling and Escape restores their trigger', () => {
+    assert.equal(mod.popVisible(), true);
+    assert.equal(document.activeElement.dataset.level, 'high');
+    document.activeElement.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.equal(document.activeElement, thinking);
+    assert.equal(mod.popVisible(), false);
+  });
+  let session = 'A';
+  const runtime = createRuntimeModelPicker({ getState: () => state, scope: () => session });
+  composer.append(runtime.button);
+  const rect = anchor.getBoundingClientRect();
+  runtime.button.getBoundingClientRect = () => ({ ...rect });
+  runtime.sync(); runtime.button.click();
+  scroll(output);
+  runtime.sync();
+  regression('Runtime output follow keeps the unified picker until its scope changes', () => {
+    assert.equal(mod.currentAnchor() === runtime.button, true);
+    session = 'B'; runtime.sync();
+    assert.equal(mod.popVisible(), false);
+  });
+  runtime.open();
+  rect.top -= 10; rect.bottom -= 10;
+  scroll(composer);
+  regression('scroll moving the anchor immediately dismisses the picker', () => {
+    assert.equal(mod.popVisible(), false);
+    assert.equal(document.querySelector('[data-motion-exit-copy]'), null);
+  });
+  runtime.open();
+  composer.hidden = true;
+  scroll(output);
+  regression('a hidden anchor cannot leave an orphaned picker on an unrelated scroll', () => {
+    assert.equal(mod.popVisible(), false);
+    assert.equal(runtime.button.getAttribute('aria-expanded'), 'false');
+  });
+  composer.hidden = false;
+  runtime.open();
+  composer.remove();
+  scroll(stream);
+  regression('scroll after anchor removal clears the picker without restoring lost focus', () => {
+    assert.equal(mod.currentAnchor(), null);
+    assert.equal(mod.pop.hidden, true);
+  });
+  runtime.dispose();
+  stream.remove(); output.remove(); style.remove();
+  return 8;
 }
 
 async function testModelRefresh(mod, anchor, animations, w) {

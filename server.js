@@ -330,7 +330,7 @@ const piLaunch = createPiLaunch({
   getCwd: () => runtime.getCurrentCwd(),
 });
 
-const sse = createEventBus({ getBridgeSnapshot: () => ({ ...rpc.getState(), ...piActivity.turnState(),
+const sse = createEventBus({ getBridgeSnapshot: () => ({ ...rpc.getState(), legacyOwner: primaryOwner(), ...piActivity.turnState(),
   classicCompacting: piActivity.compacting() }) });
 
 const auth = createAuth({

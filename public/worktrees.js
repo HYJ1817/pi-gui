@@ -1,7 +1,7 @@
 import { iconMarkup } from './ui/icons.js';
 import { S } from './state.js';
 import { uiText } from './ui-language.js';
-import { fetchWorktrees, worktreeAction } from './api.js';
+import { activateProject, fetchWorktrees, worktreeAction } from './api.js';
 import { openModal, closeModal, confirmModal, dismissConfirm } from './ui/modal.js';
 import { openActionMenu, closeActionMenu, MENU_ICONS } from './ui/action-menu.js';
 import { openRuntimeSessions } from './runtime-sessions.js';
@@ -11,6 +11,17 @@ function node(tag, className, text) {
   const e = document.createElement(tag); if (className) e.className = className; if (text !== undefined) e.textContent = text; return e;
 }
 function button(text, run, className = 'btn') { const b = node('button', className, text); b.type = 'button'; b.onclick = run; return b; }
+
+// This is an explicit Classic activation, independent of sidebar browsing.
+// As with a managed open, losing the receipt cannot justify another write.
+async function openMainWorkspace(cwd) {
+  let timer;
+  const deadline = new Promise(resolve => {
+    timer = setTimeout(() => resolve({ ok: false, network: true, timedOut: true }), 10000);
+  });
+  try { return await Promise.race([activateProject(cwd), deadline]); }
+  finally { clearTimeout(timer); }
+}
 
 // One existing runtime, explicit workspace identity. No child is spawned by listing.
 export function openWorktreeManager(project, { activateWorkspace } = {}) {
@@ -51,10 +62,6 @@ export function openWorktreeManager(project, { activateWorkspace } = {}) {
     function error(result) { notice.textContent = result?.error || '操作未完成，请刷新重试。'; }
     async function openWorkspace(row, trigger) {
       if (busy || !current() || !activateWorkspace || !Number.isInteger(contextGeneration)) return;
-      if (row.kind === 'main') {
-        close();
-        return activateWorkspace(row);
-      }
       const expected = contextGeneration;
       lock(true);
       trigger.setAttribute('aria-busy', 'true');
@@ -70,6 +77,7 @@ export function openWorktreeManager(project, { activateWorkspace } = {}) {
         };
         document.addEventListener('mousedown', preserveFocusOnMask, true);
         try {
+          if (row.kind === 'main') return await openMainWorkspace(row.cwd);
           return await worktreeAction('open', { id: row.id, epoch: row.epoch }, expected);
         } finally {
           document.removeEventListener('mousedown', preserveFocusOnMask, true);

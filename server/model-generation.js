@@ -19,7 +19,7 @@ function safeTree(tree) {
     copy.children=node.children.map(clone);node.children.forEach((child,i)=>stack.push([child,copy.children[i]]));}
   return roots;
 }
-export function createModelGeneration() {
+export function createModelGeneration({ subagent = false } = {}) {
   let owner=null,replayOwner=null,busy=false;
   function reset(){owner=null;replayOwner=null;}
   // An interruption revokes replay admission immediately. Keep the old
@@ -37,7 +37,11 @@ export function createModelGeneration() {
     if(cmd.type==='prompt') {
       if(busy || owner){reset();return;}
       replayOwner=null;
-      owner=typeof cmd.id==='string' && !cmd.message?.trimStart().startsWith('/')?{id:cmd.id,started:false,visible:false,last:null}:null;
+      // A delegated task may begin with an absolute path. Keep its prompt ID
+      // for preflight errors without granting slash commands fallback replay.
+      const slash = cmd.message?.trimStart().startsWith('/');
+      owner=typeof cmd.id==='string' && (!slash || subagent === true)
+        ? {id:cmd.id,started:false,visible:false,last:null,replayRevoked:slash} : null;
       busy=true;
     } else if(['steer','follow_up','abort','new_session','switch_session','fork','clone','set_model'].includes(cmd.type)) {
       if(cmd.type==='set_model' && cmd.__fallbackOwner===replayOwner && replayOwner) return;

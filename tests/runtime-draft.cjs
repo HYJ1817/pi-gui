@@ -444,6 +444,13 @@ const { JSDOM } = require('jsdom');
     assert.equal(restoreRuntimeDraft(native),'A new');
     ok('legacy promotion with two distinct drafts keeps both and isolates B',restoreRuntimeDraft(projectRuntimeDraftKey(b))==='B only');
   }
+  // Keep the v1 multi-row fixture explicit. New appends get separate slots
+  // and must coexist with (and never rewrite) these old arrays.
+  const inputSlots = key => Object.keys(localStorage).filter(name => name.startsWith(key + ':input:')).sort();
+  function legacyRow({ owner }, id, ...texts) {
+    const { backendInstance: backend, runtimeId, runtimeGeneration } = owner;
+    return { backend, writer: JSON.stringify([backend, runtimeId, runtimeGeneration, id]), texts, interrupted: false };
+  }
   {
     const { captureRecoveredInputs, discardRecoveredInputs, recoveredInputTexts } = await import('../public/runtime-draft.js');
     const failures = [];
@@ -452,8 +459,9 @@ const { JSDOM } = require('jsdom');
       const origin = { item: { ...validItem, kind: 'project', conversationId: id }, owner: { ...validOwner, conversationId: id } };
       const record = { ...origin, owner: { ...origin.owner, backendInstance: 'b1-new' } };
       const scope = runtimeDraftKey(extractStableLocator(origin.item, origin.owner)) + ':unsettled';
-      assert.ok(markPendingRun(origin, 'B1_OLD_INPUT', 'old'));
-      if (branch === 'set') assert.ok(markPendingRun(record, 'LIVE_PENDING_KEEP', 'live'));
+      const rows = [legacyRow(origin, 'old', 'B1_OLD_INPUT')];
+      if (branch === 'set') rows.push(legacyRow(record, 'live', 'LIVE_PENDING_KEEP'));
+      localStorage.setItem(scope, JSON.stringify(rows));
       const snapshot = captureRecoveredInputs(record, 'b1-new');
       const methods = Object.fromEntries(['setItem', 'removeItem'].map(method => [method, dom.window.Storage.prototype[method]]));
       let injected = false, journalWrites = 0, result;
@@ -480,7 +488,6 @@ const { JSDOM } = require('jsdom');
       const stored = JSON.parse(localStorage.getItem(scope) || '[]').flatMap(row => row.texts);
       const visible = recoveredInputTexts(record, 'b1-new');
       const retained = injected && stored.includes('CONCURRENT_INPUT_KEEP') && visible.includes('CONCURRENT_INPUT_KEEP');
-      console.log(`B1 ${branch}/${race}: injected=${injected}; concurrentKept=${retained}; journalWrites=${journalWrites}`);
       if (!retained || journalWrites || result !== 'discarded') failures.push(branch + '/' + race);
       if (retained) assert.deepEqual(visible, race === 'same-writer' ? ['B1_OLD_INPUT', 'CONCURRENT_INPUT_KEEP'] : ['CONCURRENT_INPUT_KEEP']);
       if (branch === 'set') assert.ok(stored.includes('LIVE_PENDING_KEEP'), 'new pending must survive discard');
@@ -501,10 +508,10 @@ const { JSDOM } = require('jsdom');
     saveRuntimeDraft(key, 'composer draft');
     assert.ok(markPendingRun(other, 'other session', 'other'));
     for (const race of ['none', 'append', 'same-text-writer', 'same-writer', 'backend', 'scope', 'get', 'set', 'remove', 'interleaved']) {
-      localStorage.removeItem(scope);
+      for (const name of inputSlots(scope)) localStorage.removeItem(name);
       const oldId = 'old-' + race;
-      assert.ok(markPendingRun(origin, '<saved input>', oldId));
-      assert.ok(markPendingRun(record, 'current pending', 'live'));
+      localStorage.setItem(scope, JSON.stringify([legacyRow(origin, oldId, '<saved input>'),
+        legacyRow(record, 'live-' + race, 'current pending')]));
       let snapshot = captureRecoveredInputs(record, 'backend-new');
       assert.deepEqual(snapshot.texts, ['<saved input>']);
       const baseline = localStorage.getItem(scope);
@@ -526,7 +533,7 @@ const { JSDOM } = require('jsdom');
           // Both old mutation branches now create a unique marker. Failure of
           // that write (and its best-effort rollback) must preserve the journal.
           if (race === 'remove') {
-            assert.ok(settlePendingRun(record, 'live'));
+            assert.ok(settlePendingRun(record, 'live-' + race));
             snapshot = captureRecoveredInputs(record, 'backend-new');
           }
           dom.window.Storage.prototype.setItem = function(k, v) {
@@ -568,19 +575,19 @@ const { JSDOM } = require('jsdom');
       assert.deepEqual(recoveredInputTexts(other, 'backend-new'), ['other session']);
       ok('快照丢弃保护会话、草稿和并发输入: ' + race, Boolean(baseline));
     }
-    localStorage.removeItem(scope);
-    assert.ok(markPendingRun(record, 'interrupted same backend', 'interrupted'));
-    interruptPendingRun(record, 'interrupted');
+    for (const name of inputSlots(scope)) localStorage.removeItem(name);
+    const interrupted = legacyRow(record, 'interrupted', 'interrupted same backend');
+    localStorage.setItem(scope, JSON.stringify([{ ...interrupted, interrupted: true }]));
     const stopped = captureRecoveredInputs(record, 'backend-new');
     assert.equal(discardRecoveredInputs(record, 'backend-new', stopped), 'discarded');
-    assert.ok(localStorage.getItem(scope), 'the raw row is retained until a normal journal write');
+    assert.ok(localStorage.getItem(scope), 'legacy data remains untouched');
     assert.equal(captureRecoveredInputs(record, 'backend-new'), null);
     ok('丢弃中断输入后重开不再恢复，未发送草稿仍在', restoreRuntimeDraft(key) === 'composer draft');
 
     const markerKeys = () => Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
       .filter(name => name.startsWith(scope + ':discarded:'));
     const original = localStorage.getItem(scope), names = markerKeys();
-    assert.equal(names.length, 2, 'each successful discard gets a different immutable key');
+    assert.equal(names.length, 4, 'two user discards and two legacy settlements get separate immutable keys');
     const markerName = names.find(name => JSON.parse(localStorage.getItem(name)).rows.some(row => row.includes('interrupted same backend')));
     const markerValue = localStorage.getItem(markerName), marker = JSON.parse(markerValue);
     assert.deepEqual(Object.keys(marker), ['v', 'key', 'id', 'rows']);
@@ -626,11 +633,189 @@ const { JSDOM } = require('jsdom');
     }
     ok('损坏、不可读或无法枚举丢弃标记时所有读取路径保留输入', true);
     assert.ok(markPendingRun(record, 'next live input', 'next-after-discard'));
-    assert.deepEqual(JSON.parse(localStorage.getItem(scope)).flatMap(row => row.texts), ['next live input']);
-    assert.deepEqual(markerKeys(), names, 'normal writes prune discarded rows but retain markers against paused writers');
+    assert.equal(localStorage.getItem(scope), original);
+    assert.deepEqual(inputSlots(scope).flatMap(name => JSON.parse(localStorage.getItem(name))[0].texts), ['next live input']);
+    assert.deepEqual(markerKeys(), names, 'normal writes leave all existing markers untouched');
     localStorage.setItem(scope, original); // A stale writer can restore the old raw row.
-    assert.deepEqual(recoveredInputTexts(record, 'future-backend'), [], 'retained marker also hides a resurrected exact row');
-    ok('普通写者清理旧 journal 行，持久标记继续防止旧写者恢复同一行', true);
+    assert.deepEqual(recoveredInputTexts(record, 'future-backend'), ['next live input'], 'a paused writer cannot overwrite a new input or restore a discarded one');
+    ok('普通写者的独立记录不受旧写者覆盖，持久标记继续防止旧写者恢复同一行', true);
+  }
+  {
+    const { captureRecoveredInputs, discardRecoveredInputs, recoveredInputTexts, sameRecoveredInputs,
+      beginRecoveredDelivery, beginQueuedDelivery, savedRuntimeInputs } = await import('../public/runtime-draft.js');
+    const record = { item: { ...validItem, kind: 'worktree', conversationId: 'single' },
+      owner: { ...validOwner, conversationId: 'single' } };
+    const key = runtimeDraftKey(extractStableLocator(record.item, record.owner)) + ':unsettled';
+    const capture = () => captureRecoveredInputs(record, 'new');
+    const original = 'identical';
+    localStorage.setItem(key, JSON.stringify([{ ...legacyRow(record, 'one', original, original), hasSteer: true }]));
+    const snapshot = capture();
+    const raw = localStorage.getItem(key);
+    assert.equal(discardRecoveredInputs(record, 'new', snapshot, snapshot.entries[1]), 'discarded');
+    assert.equal(localStorage.getItem(key), raw);
+    const remaining = capture();
+    assert.deepEqual(remaining.entries.map(entry => entry.index), [0]);
+    assert.equal(sameRecoveredInputs(snapshot, remaining), false);
+    assert.equal(discardRecoveredInputs(record, 'new', snapshot, snapshot.entries[0]), 'changed');
+    assert.equal(savedRuntimeInputs(record, 'new'), original);
+    assert.deepEqual(interruptedRuns(record, 'new').texts, [original]);
+    assert.deepEqual(recoveredInputTexts(record, 'new'), [original]);
+    ok('同文追加按原行和下标处置，过期确认失效，菜单和卡片仅读剩余项', true);
+    const name = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+      .find(value => value.startsWith(key + ':discarded:'));
+    const marker = JSON.parse(localStorage.getItem(name));
+    assert.equal(marker.v, 2); assert.equal(marker.index, 1);
+    for (const index of [null, -1, 2, 0.5, '0']) {
+      localStorage.setItem(name, JSON.stringify({ ...marker, index }));
+      assert.equal(capture(), undefined);
+      assert.deepEqual(recoveredInputTexts(record, 'new'), [original, original]);
+      assert.equal(discardRecoveredInputs(record, 'new', remaining), 'unavailable');
+    }
+    localStorage.setItem(name, JSON.stringify(marker));
+    assert.ok(markPendingRun(record, 'sibling', 'another'));
+    assert.deepEqual(capture().texts, [original, 'sibling']);
+    assert.deepEqual(JSON.parse(localStorage.getItem(key))[0].texts, [original, original]);
+    ok('单条标记下标损坏时保留可读原稿，其他写者不重排已过滤行', true);
+
+    assert.ok(markPendingRun(record, 'queued', 'local', { held: true }));
+    const slot = inputSlots(key).at(-1);
+    const pending = capture(), stored = localStorage.getItem(slot), held = pending.entries.at(-1);
+    assert.equal(held.held, true);
+    for (const change of [{ delivery: 'unknown' }, { hasSteer: true }, { writer: 'legacy' },
+      { backend: 'changed' }, { extra: true }, { interrupted: 1 }, { texts: ['queued', 'second'] }]) {
+      const rows = JSON.parse(stored);
+      Object.assign(rows.at(-1), change);
+      localStorage.setItem(slot, JSON.stringify(rows));
+      assert.equal(capture().entries.at(-1).held, false);
+      assert.equal(beginRecoveredDelivery(record, 'new', held), false);
+    }
+    localStorage.setItem(slot, stored);
+    assert.equal(beginQueuedDelivery(record, 'local', 'other'), false);
+    assert.equal(beginQueuedDelivery(record, 'local', 'queued', 'one'), false);
+    assert.equal(beginQueuedDelivery(record, 'local', 'queued', 'fallback-id'), true);
+    assert.equal(beginQueuedDelivery(record, 'local', 'queued', 'fallback-id'), false);
+    assert.equal(capture().entries.at(-1).held, false);
+    assert.ok(settlePendingRun(record, 'fallback-id'));
+    assert.deepEqual(capture().texts, [original, 'sibling']);
+    ok('仅完整本地等待记录可标未见提交记录，切换到真正请求 ID 后只交付一次', true);
+
+    assert.ok(markPendingRun(record, 'manual', 'manual', { held: true }));
+    const before = capture(), source = before.entries.at(-1);
+    const proto = dom.window.Storage.prototype, set = proto.setItem;
+    try {
+      proto.setItem = function(k, v) {
+        if (k.startsWith(key + ':attempted:')) throw new Error('quota');
+        return set.call(this, k, v);
+      };
+      assert.equal(beginRecoveredDelivery(record, 'new', source), false);
+      assert.equal(capture().entries.at(-1).held, true);
+    } finally { proto.setItem = set; }
+    assert.ok(beginRecoveredDelivery(record, 'new', source));
+    assert.equal(beginRecoveredDelivery(record, 'new', source), false);
+    assert.equal(capture().entries.at(-1).held, false);
+    assert.equal(localStorage.getItem(key), before.value);
+    assert.equal(capture().version, before.version, 'an attempt never rewrites the original input');
+    assert.equal(sameRecoveredInputs(before, capture()), false);
+    assert.equal(discardRecoveredInputs(record, 'new', before, source), 'changed');
+    ok('手动发送前记录尝试，写入失败不放行，不改写原始记录', true);
+  }
+  {
+    const { captureRecoveredInputs, recoveredInputTexts, discardRecoveredInputs, interruptPendingRun,
+      beginQueuedDelivery, textDraftKey } = await import('../public/runtime-draft.js');
+    const record = { item: { ...validItem, kind: 'project', conversationId: 'isolated-rows' },
+      owner: { ...validOwner, conversationId: 'isolated-rows' } };
+    const key = textDraftKey(record) + ':unsettled', backend = record.owner.backendInstance;
+    const capture = () => captureRecoveredInputs(record, backend);
+    assert.ok(markPendingRun(record, 'same', 'shared'));
+    assert.ok(markPendingRun(record, 'same', 'shared', { steer: true }));
+    assert.equal(inputSlots(key).length, 2);
+    assert.equal(settlePendingRun(record, 'shared', { promptOnly: true }), false);
+    interruptPendingRun(record, 'shared');
+    const snapshot = capture();
+    assert.deepEqual(snapshot.texts, ['same', 'same']);
+    assert.notEqual(snapshot.entries[0].source, snapshot.entries[1].source);
+    assert.equal(discardRecoveredInputs(record, backend, snapshot, snapshot.entries[1]), 'discarded');
+    assert.deepEqual(capture().texts, ['same']);
+    assert.equal(capture().entries[0].source, snapshot.entries[0].source);
+    assert.ok(settlePendingRun(record, 'shared'));
+    assert.equal(capture(), null);
+    ok('同一请求下的追加按独立副本退役，部分停止与单条丢弃不会误删另一份同文', true);
+
+    localStorage.clear();
+    assert.ok(markPendingRun(record, 'not delivered', 'hold', { held: true }));
+    interruptPendingRun(record, 'hold');
+    const saved = capture(), get = dom.window.Storage.prototype.getItem;
+    try {
+      dom.window.Storage.prototype.getItem = function(name) {
+        if (name.startsWith(key + ':interrupted:')) throw new Error('temporarily unavailable');
+        return get.call(this, name);
+      };
+      assert.equal(capture(), undefined);
+      assert.deepEqual(recoveredInputTexts(record, backend), ['not delivered']);
+      assert.deepEqual(interruptedRuns(record, backend).texts, ['not delivered']);
+      assert.equal(discardRecoveredInputs(record, backend, saved), 'unavailable');
+      assert.equal(beginQueuedDelivery(record, 'hold', 'not delivered'), false);
+    } finally { dom.window.Storage.prototype.getItem = get; }
+    assert.deepEqual(capture().texts, ['not delivered']);
+    ok('中断标记不可读时仍可复制原文，无法丢弃或交付', true);
+  }
+  {
+    const { captureRecoveredInputs, discardRecoveredInputs, markPendingRun, settlePendingRun,
+      beginQueuedDelivery } = await import('../public/runtime-draft.js');
+    const record = { item: { ...validItem, kind: 'worktree', conversationId: 'desktop' },
+      owner: { ...validOwner, conversationId: 'desktop' } };
+    const key = runtimeDraftKey(extractStableLocator(record.item, record.owner));
+    const calls = [];
+    global.piGuiDesktop = { runtimeStorage: { flush: async (...args) => { calls.push(args); } } };
+    try {
+      saveRuntimeDraft(key, 'unrelated ordinary draft');
+      assert.ok(markPendingRun(record, 'test', 'a', { held: true }));
+      clearRuntimeDraft(key, 'unrelated ordinary draft');
+      await Promise.resolve();
+      assert.deepEqual(calls, [[]]);
+      assert.ok(beginQueuedDelivery(record, 'a', 'test'));
+      await Promise.resolve();
+      assert.ok(settlePendingRun(record, 'a'));
+      await Promise.resolve();
+      assert.deepEqual(calls, [[], [], []]);
+      assert.ok(markPendingRun(record, 'saved', 'b'));
+      await Promise.resolve();
+      const prior = captureRecoveredInputs(record, 'another-backend');
+      assert.equal(discardRecoveredInputs(record, 'another-backend', prior), 'discarded');
+      await Promise.resolve();
+      assert.deepEqual(calls, [[], [], [], [], []]);
+      global.piGuiDesktop.runtimeStorage.flush = async () => { throw new Error('bridge unavailable'); };
+      assert.ok(markPendingRun(record, 'survives', 'c'));
+      await Promise.resolve();
+      assert.deepEqual(captureRecoveredInputs(record, 'another-backend').texts, ['survives']);
+      ok('排队、派发、退役和丢弃后请求桌面刷盘，不发送正文或作用域，旧桥失败不丢原稿', true);
+    } finally { delete global.piGuiDesktop; }
+  }
+  {
+    const { captureRecoveredInputs, beginRecoveredDelivery, discardRecoveredInputs, interruptPendingRun } =
+      await import('../public/runtime-draft.js');
+    for (const fault of ['attempt', 'interrupt']) {
+      localStorage.clear();
+      const old = { item: { ...validItem, kind: 'project', conversationId: 'bad-marker-' + fault },
+        owner: { ...validOwner, conversationId: 'bad-marker-' + fault, backendInstance: 'old-backend' } };
+      const current = { item: old.item, owner: { ...old.owner, backendInstance: 'current-backend' } };
+      assert.ok(markPendingRun(old, 'do not guess', 'request-' + fault, { held: true }));
+      const key = runtimeDraftKey(extractStableLocator(old.item, old.owner)) + ':unsettled';
+      const slot = inputSlots(key)[0], row = JSON.parse(localStorage.getItem(slot))[0];
+      if (fault === 'attempt') {
+        localStorage.setItem(key + ':attempted:' + encodeURIComponent(row.writer), 'queued:!');
+      } else {
+        interruptPendingRun(old, 'request-' + fault);
+        const marker = Object.keys(localStorage).find(name => name.startsWith(key + ':interrupted:'));
+        assert.ok(marker);
+        localStorage.setItem(marker, 'garbled');
+      }
+      assert.equal(captureRecoveredInputs(current, 'current-backend'), undefined, fault);
+      assert.equal(beginRecoveredDelivery(current, 'current-backend', { key, source: JSON.stringify(row),
+        index: 0, text: 'do not guess', held: true }), false, fault);
+      assert.equal(discardRecoveredInputs(current, 'current-backend', null), 'changed', fault);
+    }
+    ok('损坏的尝试或中断标记只显示原文，不允许发送、恢复或丢弃', true);
   }
   console.log(`Runtime draft tests: ${checks}/${checks}`);
 })().catch(e => {

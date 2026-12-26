@@ -199,6 +199,65 @@ async function uiFixture() {
       ok(f.d.querySelector('#modalCard [role=alert]')); equal(f.errors, []);
     } finally { await f.close(); }
   });
+  for (const kind of ['Classic', 'Runtime']) await check(kind + ' preserves unedited multiline fields by row after editing another command', async () => {
+    const f = await uiFixture();
+    try {
+      if (kind === 'Runtime') { f.select('B'); await tick(); }
+      const source = { ...config('one\r\ntwo'), ignore: ['dist\r\ncache', 'other'], commands: [
+        { name: 'remove', command: 'echo remove' }, { name: 'old\r\nname', command: 'echo A\r\necho B' },
+        { name: 'unchanged', command: 'echo C\necho D' },
+      ] };
+      f.disk({ config: source }); await f.w.openProjectSettings();
+      const rows = f.d.querySelectorAll('#modalCard .cfg-cmd');
+      rows[0].querySelector('button').click();
+      rows[1].querySelector('.cfg-cmd-name').value = 'new';
+      f.button('添加一条').click();
+      const added = f.d.querySelector('#modalCard .cfg-cmd:last-child');
+      added.querySelector('.cfg-cmd-name').value = 'added';
+      added.querySelector('.cfg-cmd-text').value = 'echo E\necho F';
+      f.button('保存').click(); await tick();
+      const put = f.calls.findLast(call => call.method === 'PUT').body;
+      equal(put.commands, [{ name: 'new', command: source.commands[1].command }, source.commands[2],
+        { name: 'added', command: 'echo E\necho F' }]);
+      equal(put.instructions, source.instructions); equal(put.ignore, source.ignore); equal(f.errors, []);
+    } finally { await f.close(); }
+  });
+  await check('incomplete command rows stay editable and cannot silently delete an existing command during repair', async () => {
+    const f = await uiFixture();
+    try {
+      f.disk({ instructionsMissing: true, config: { ...config('recover'), commands: [{ name: 'test', command: 'echo example' }] } });
+      await f.w.openProjectSettings();
+      const style = f.d.createElement('style');
+      style.textContent = fs.readFileSync(path.join(root, 'public/styles.css'), 'utf8');
+      f.d.head.append(style);
+      const boxes = [...f.d.querySelectorAll('#modalCard textarea')];
+      equal(boxes.map(box => f.w.getComputedStyle(box).resize), ['none', 'none', 'none', 'none']);
+      const name = f.d.querySelector('.cfg-cmd-name'), command = f.d.querySelector('.cfg-cmd-text');
+      const save = () => f.button('修复并保存').click();
+      for (const missing of [command, name]) {
+        name.value = 'test'; command.value = 'echo example'; missing.value = '  ';
+        save(); await tick();
+        equal(f.calls.filter(call => call.method === 'PUT').length, 0);
+        ok(f.d.querySelector('#modalCard [role=alert]').textContent.includes('命令'));
+        ok(f.d.activeElement === missing); ok(!f.button('修复并保存').disabled);
+      }
+      name.value = 'renamed'; save(); await tick();
+      equal(f.calls.findLast(call => call.method === 'PUT').body.commands, [{ name: 'renamed', command: 'echo example' }]);
+      equal(f.errors, []);
+    } finally { await f.close(); }
+  });
+  await check('an incomplete save receipt requires checking the latest settings before another write', async () => {
+    const f = await uiFixture();
+    try {
+      await f.w.openProjectSettings();
+      f.d.querySelector('#modalCard textarea').value = 'keep'; f.respond({});
+      f.button('保存').click(); await tick();
+      ok(f.button('查看最新设置')); ok(f.button('保存').disabled);
+      equal(f.d.querySelector('#modalCard textarea').value, 'keep');
+      f.button('保存').click(); await tick();
+      equal(f.calls.filter(call => call.method === 'PUT').length, 1); equal(f.errors, []);
+    } finally { await f.close(); }
+  });
   await check('uncertain save never replays, unverified reads cannot replace the draft and late reads lose modal ownership', async () => {
     const f = await uiFixture();
     try {
@@ -435,6 +494,27 @@ async function uiFixture() {
             equal([saved.status, saved.body.restarted, saved.body.applicationPending], [200, false, true]);
             equal((await open()).config.thinking, 'high'); equal(restarts, count + 2);
           } finally { refuseRestart = false; }
+        });
+        for (const race of [false, true]) await check('Classic untouched repair uses the original multiline settings, concurrent creation: ' + race, async () => {
+          const f = await uiFixture();
+          try {
+            const command = race ? 'echo one\necho two' : 'echo one\r\necho two';
+            const source = { ...config('source'), commands: [{ name: 'demo', command }] };
+            const bytes = JSON.stringify(source, null, 2);
+            fs.writeFileSync(file, bytes); fs.rmSync(generated, { force: true });
+            const draft = await open(), before = restarts;
+            equal(draft.warnings, []); equal(draft.instructionsMissing, true);
+            f.w.S.cwd = draft.cwd; f.disk(draft); await f.w.openProjectSettings();
+            if (race) fs.writeFileSync(generated, 'external');
+            f.button('修复并保存').click(); await tick();
+            const put = f.calls.findLast(call => call.method === 'PUT');
+            const result = await request({ ...endpoint, method: 'PUT', body: put.body });
+            equal([result.status, result.body.code, fs.readFileSync(generated, 'utf8'), restarts - before],
+              race ? [409, 'project_config_changed', 'external', 0] : [200, undefined, 'source', 1]);
+            equal(fs.readFileSync(file, 'utf8'), bytes); equal((await open()).revision, draft.revision);
+            equal(put.body, { __expectedCwd: draft.cwd, expectedRevision: draft.revision, saveIntent: 'repair' });
+            equal(f.errors, []);
+          } finally { await f.close(); }
         });
         await check('Classic repair checks config bytes in the same transaction before publishing old instructions', async () => {
           const { Socket } = require('node:net');

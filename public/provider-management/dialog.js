@@ -21,6 +21,7 @@ import { toast } from '../ui/toast.js';
 import { t as defaultTranslate } from '../provider-auth-copy.js';
 import { openProviderOAuthLogin } from './oauth-login.js';
 import { openProviderAccountDialog } from './oauth-account-dialog.js';
+import { providerContractError } from './contract.js';
 import {
   authenticateCatalog,
   hasServiceNameCollision,
@@ -641,6 +642,14 @@ export function openProviderDialog({
 
   function runConnectionAction(key, run) {
     if (connectionActionFlight?.key === key) return connectionActionFlight.promise;
+    if (disposed || !draft || saving || credentialBusy || storageRepairBusy || pendingCredentialReadback
+        || !discovery || !discoverySupported(snapshotState)) return;
+    // Validate before staging a new key. Discovery does not require a saved model selection.
+    const errors = validateDraftFields(draft);
+    if (Object.keys(errors).length) {
+      validationFailure({ errors, modelErrors: currentErrors.modelErrors });
+      return;
+    }
     const flight = { key, promise: null };
     connectionActionFlight = flight;
     flight.promise = run().finally(() => {
@@ -651,7 +660,6 @@ export function openProviderDialog({
 
   function pullModels() {
     return runConnectionAction('models', async () => {
-      if (saving || credentialBusy || storageRepairBusy || pendingCredentialReadback || !discovery || !discoverySupported(snapshotState)) return;
       errorState = null;
       renderStatus();
       if (!await stageInlineKeyIfNeeded()) return;
@@ -661,7 +669,6 @@ export function openProviderDialog({
 
   function testConnection(modelId = null) {
     return runConnectionAction(`test:${modelId || ''}`, async () => {
-      if (saving || credentialBusy || storageRepairBusy || pendingCredentialReadback || !discovery || !discoverySupported(snapshotState)) return;
       if (!await stageInlineKeyIfNeeded()) return;
       await discovery.test({ modelId });
     });
@@ -733,8 +740,9 @@ export function openProviderDialog({
       if (!current()) return false;
       if (!handle.ok) {
         restoreUnstagedMode();
-        errorState = { title: '无法准备凭据', message: handle.message || '请检查服务地址后重试。' };
-        if (isConflict(handle)) await handleConflict(handle);
+        const failure = providerContractError(handle.code);
+        errorState = { title: '无法准备凭据', message: failure.message };
+        if (isConflict(failure)) await handleConflict(failure);
         else renderStatus();
         return false;
       }

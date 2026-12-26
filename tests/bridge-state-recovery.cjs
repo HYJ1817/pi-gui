@@ -56,9 +56,9 @@ async function main() {
   // extra fields, and is not fetched again for every reconnect.
   const { createPiActivity } = await import('../server/pi-activity.js');
   const piActivity = createPiActivity();
-  const source = require('node:fs').readFileSync(path.resolve(__dirname, '../server.js'), 'utf8');
-  const [busSetup] = source.match(/const sse = createEventBus\([\s\S]*?\);/);
-  const bus = require('node:vm').runInNewContext(busSetup + '\nsse;', { createEventBus, rpc, piActivity });
+  const primaryOwner = () => ({ runtimeId: rpc.getState().bridgeInstance,
+    runtimeGeneration: String(rpc.getState().bridgeRun), sessionId: establishedNative });
+  const bus = require('./fixtures/classic-event-bus.cjs')({ createEventBus, rpc, piActivity, primaryOwner });
   piActivity.observe({ type: 'agent_start' });
   const turnId = piActivity.turnState().classicTurnId;
   bus.publish(events.at(-1));
@@ -72,16 +72,21 @@ async function main() {
   bus.subscribe(req, { writeHead() {}, write(s) { if (s.startsWith('data:')) frames.push(JSON.parse(s.slice(6))); }, end() {} });
   req.emit('close');
   check(frames.at(-1).type === 'bridge_snapshot' && frames.at(-1).bridgeState === 'ready', 'fresh SSE gets current ready after replay');
+  check(frames.at(-1).legacyOwner?.sessionId === nativeAtReady && frames.at(-1).legacyOwner.runtimeId === rpc.getState().bridgeInstance,
+    'SSE snapshot carries the current Classic owner after ready was evicted');
   check(frames.length === 801 && !('_seq' in frames.at(-1)), 'snapshot is not a historical business event');
   check(frames.at(-1).classicRunActive === true, 'SSE snapshot retains activity when agent_start has left the backlog');
   check(typeof turnId === 'string' && frames.at(-1).classicTurnId === turnId, 'reconnect binds additional input to the current turn');
   piActivity.observe({ type: 'agent_settled' });
+  establishedNative = 'next-session';
   const next = new EventEmitter();
   let latest;
   bus.subscribe(next, { writeHead() {}, write(s) { if (s.startsWith('data:')) latest = JSON.parse(s.slice(6)); }, end() {} });
   next.emit('close'); bus.closeAll();
   check(latest.classicRunActive === false, 'each reconnect reads the current Classic activity');
   check(latest.classicTurnId === null, 'a settled run has no usable turn id');
+  check(latest.legacyOwner.sessionId === 'next-session', 'a second connection reads the latest native session in the same run');
+  establishedNative = 'fixture';
   const replayed = frames.filter(e => e.type === 'response');
   check(replayed.length === 3 && replayed.every(e => e._replay) && !JSON.stringify(replayed).includes(privateLabel), 'SSE reconnect replays only projected session data and safe errors');
   check(!events.some(e => e.type === 'bridge_status' && Object.hasOwn(e, 'args'))

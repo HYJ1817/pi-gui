@@ -299,6 +299,7 @@ function surface(t, options = {}) {
     }
     return { json: async () => w.JSON.parse(JSON.stringify(result)) };
   };
+  if (options.language) w.localStorage.setItem('pi-gui.ui.language', options.language);
   w.eval(bundle(path.join(PUB, 'html-artifact-viewer.js')).code); const viewers = [];
   const create = (ref = refs[0], scope = { conversationId: 'fixture-A' }) => {
     const viewer = w.createHtmlArtifactViewer(ref, { scope }); viewers.push(viewer); d.body.append(viewer.node); viewer.mount(); return viewer;
@@ -414,7 +415,75 @@ for (const trigger of ['submit', 'retry', 'sync', 'conflict']) {
   });
 }
 
-for (const outcome of ['queued', 'unknown']) {
+test('the storage restriction and the unresolved receipt both use the UI language', async t => {
+  const s = surface(t, { language: 'en', request: body => body.action === 'submit'
+    ? { ok: false, code: 'secure_files_unsupported', submissionUnknown: true } : null });
+  const viewer = s.create(); await s.settled(); s.emit(viewer, 'ready');
+  s.emit(viewer, 'submit', { requestId: 'lost-en', data: { n: 1 }, summary: 'Review' }); await s.settled();
+  assert.match(viewer.node.querySelector('.html-artifact-notice').textContent, /cannot save widgets/);
+  const panel = viewer.node.querySelector('.html-widget-submissions');
+  assert.match(panel.querySelector('p').textContent, /unconfirmed/i);
+  assert.match(panel.querySelector('summary').textContent, /Review.*Pending/i);
+  assert.doesNotMatch(panel.textContent, /待确认/);
+});
+
+test('failed receipt persistence shows both the storage restriction and a pending submission without another dispatch', async t => {
+  const s = surface(t, { request: body => body.action === 'submit'
+    ? { ok: false, code: 'secure_files_unsupported', submissionUnknown: true } : null });
+  const time = clock(); time.attach(s.w);
+  const viewer = s.create(); await s.settled(); s.emit(viewer, 'ready'); await s.settled();
+  const posted = [], item = { requestId: 'storage-after-submit', summary: '已发起的任务', data: { choice: 9 } };
+  viewer.node.querySelector('iframe').contentWindow.postMessage = value => posted.push(value);
+  s.emit(viewer, 'submit', item); await s.settled();
+  assert.equal(posted.find(row => row.action === 'response').code, 'widget_submission_unknown');
+  assert.equal(posted.filter(row => row.action === 'storage-unsupported').length, 1);
+  assert.match(viewer.node.querySelector('.html-artifact-notice').textContent, /Windows x64.*NTFS/);
+  assert.match(viewer.node.querySelector('.html-widget-submissions').textContent, /待确认.*已发起的任务/);
+  assert.equal([...viewer.node.querySelectorAll('button')].find(button => button.textContent === '重试发送').hidden, true);
+  s.emit(viewer, 'submit', item); await s.settled();
+  assert.equal(posted.at(-1).code, 'widget_submission_unknown');
+  time.advance(6000); await s.settled();
+  assert.deepEqual(s.requests.map(row => row.body.action || 'html-read'), ['read', 'html-read', 'sync', 'submit']);
+});
+
+for (const outcome of ['network', 'rejected', 'retry-queued', 'retry-failed']) {
+  test('a storage restriction after a lost response preserves only unresolved submissions: ' + outcome, async t => {
+    let attempts = 0, finish;
+    const s = surface(t, { request: body => {
+      if (body.action === 'sync' && attempts) return { ok: false, code: 'secure_files_unsupported' };
+      if (body.action !== 'submit') return;
+      if (++attempts === 1) return outcome === 'rejected' ? { ok: false, code: 'widget_busy' } : { ok: false, network: true };
+      return new Promise(resolve => { finish = resolve; });
+    } });
+    const time = clock(); time.attach(s.w);
+    const viewer = s.create(); await s.settled(); s.emit(viewer, 'ready'); await s.settled();
+    const posted = [], item = { requestId: 'pending-by-id', summary: '等待核对', data: { n: 7 } };
+    viewer.node.querySelector('iframe').contentWindow.postMessage = value => posted.push(value);
+    const retry = [...viewer.node.querySelectorAll('button')].find(button => button.textContent === '重试发送');
+    const receipts = viewer.node.querySelector('.html-widget-submissions');
+    s.emit(viewer, 'submit', item); await s.settled();
+    assert.equal(retry.hidden, false);
+    if (outcome.startsWith('retry-')) { retry.click(); await s.settled(); }
+    time.advance(3000); await s.settled();
+    assert.match(viewer.node.querySelector('.html-artifact-notice').textContent, /Windows x64.*NTFS/);
+    assert.equal(retry.hidden, true);
+    if (outcome !== 'rejected') assert.match(receipts.textContent, /待确认.*等待核对/);
+    if (finish) {
+      const sent = s.requests.filter(row => row.body.action === 'submit');
+      assert.deepEqual(sent[0].body, sent[1].body);
+      finish(outcome === 'retry-queued' ? { ok: true, receipt: { status: 'queued', requestId: item.requestId } }
+        : { ok: false, network: true });
+      await s.settled();
+    }
+    const unknown = outcome === 'network' || outcome === 'retry-failed';
+    assert.equal(receipts.querySelectorAll('details').length, unknown ? 1 : 0);
+    s.emit(viewer, 'submit', item); await s.settled();
+    assert.equal(posted.at(-1).code, unknown ? 'widget_submission_unknown' : 'secure_files_unsupported');
+    assert.equal(attempts, outcome.startsWith('retry-') ? 2 : 1);
+  });
+}
+
+for (const outcome of ['queued', 'unknown', 'network']) {
   test('unsupported sync preserves a late ' + outcome + ' receipt without resending', async t => {
     let finish;
     const s = surface(t, { request: body => {
@@ -427,11 +496,12 @@ for (const outcome of ['queued', 'unknown']) {
     viewer.node.querySelector('iframe').contentWindow.postMessage = value => posted.push(value);
     s.emit(viewer, 'submit', item); await s.settled(); time.advance(3000); await s.settled();
     finish(outcome === 'unknown' ? { ok: false, code: 'widget_submission_unknown' }
+      : outcome === 'network' ? { ok: false, network: true, aborted: true }
       : { ok: true, receipt: { requestId: item.requestId, status: outcome } });
     await s.settled();
     const reply = posted.find(row => row.action === 'response');
     assert.equal(reply.ok, outcome === 'queued');
-    if (outcome === 'unknown') {
+    if (outcome !== 'queued') {
       assert.equal(reply.code, 'widget_submission_unknown');
       assert.match(viewer.node.querySelector('.html-widget-submissions').textContent, /待确认.*保留结果/);
       s.emit(viewer, 'submit', item); await s.settled();

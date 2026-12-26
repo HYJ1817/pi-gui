@@ -820,7 +820,14 @@ function acceptsSwitchRead(evt) {
     || !['get_state', 'get_messages', 'get_available_thinking_levels'].includes(evt.command)) return true;
   const pending = S.syncPending;
   const owner = S.legacyOwner;
-  if (pending && (!pending.stateId || pending.bridgeRun !== S.bridgeRun || pending.bridgeInstance !== S.bridgeInstance)) return false;
+  if (pending) {
+    if (!currentProjectSync(pending)) return false;
+    const expected = evt.command === 'get_state' ? pending.stateId
+      : evt.command === 'get_messages' ? pending.messagesId : pending.levelsId;
+    if (evt.id !== expected) return false;
+    if (evt.command === 'get_state' && evt.success && evt.legacyOwner?.sessionId
+      && evt.data?.sessionId !== evt.legacyOwner.sessionId) return false;
+  }
   if (!owner || !evt.legacyOwner) return true;
   if (!pending && (!owner.sessionId || owner.sessionId !== S.state?.sessionId
     || owner.sessionId !== classicThreadSessionId() || owner.runtimeId !== S.bridgeInstance
@@ -830,21 +837,24 @@ function acceptsSwitchRead(evt) {
   return secondaryOwnerFields.every(key => (binding && key === 'sessionId') || owner[key] === evt.legacyOwner[key]);
 }
 
-function finishProjectSync(evt) {
+function currentProjectSync(pending) {
+  return pending?.stateId && pending === S.syncPending && S.switching && S.bridgeState === 'ready'
+    && pending.workspace === S.workspaceGeneration && pending.bridgeRun === S.bridgeRun && pending.bridgeInstance === S.bridgeInstance;
+}
+
+function finishProjectSync() {
   const pending = S.syncPending;
-  if (!pending?.stateId || pending.workspace !== S.workspaceGeneration
-    || pending.bridgeRun !== S.bridgeRun || pending.bridgeInstance !== S.bridgeInstance) return;
-  if (evt.command === 'get_state' && evt.id === pending.stateId && evt.success) {
-    pending.state = false;
-    pending.sessionId = evt.data?.sessionId;
-  }
-  if (evt.command === 'get_messages' && evt.id === pending.messagesId && evt.success) pending.messages = false;
+  if (!currentProjectSync(pending)) return;
   // applyState binds the draft only after the thinking-level read settles.
   // Until then typing would go to the temporary "nosession" draft.
-  if (pending.state || pending.messages || !pending.sessionId || S.state?.sessionId !== pending.sessionId) return;
+  if (pending.state || pending.messages || !pending.sessionId || S.state?.sessionId !== pending.sessionId
+    || classicThreadSessionId() !== pending.sessionId || (S.legacyOwner && S.legacyOwner.sessionId !== pending.sessionId)) {
+    if (pending.retryAvailable) syncNotice();
+    return;
+  }
   S.switching = false;
   S.syncPending = null;
-  if (pending.timedOut) setStatus('');
+  if (pending.retryAvailable) syncNotice();
   applyProjectState();
   flushProjectSessionAction();
 }
@@ -952,9 +962,7 @@ function handleEvent(evt, frameLength) {
       // 后端在同步项目指令、应用项目配置时的警告（写入失败、版本不认识…）
       return toast(evt.message, evt.level === 'error' ? 'error' : 'warn');
     case 'response':
-      onResponse(evt);
-      finishProjectSync(evt);
-      return;
+      return onResponse(evt);
     case 'agent_start':
       if (!evt._replay) S.classicTurnId = evt.classicTurnId ?? null;
       /* 与 Runtime store 同一条协议判据（见 pi agent-session.js）：
@@ -1080,6 +1088,16 @@ function noticeActions(ids) {
 }
 
 function syncNotice() {
+  const pending = S.syncPending;
+  if (pending?.retryAvailable && currentProjectSync(pending)) {
+    return showNotice({ id: 'classic-sync-retry', tone: 'warn',
+      title: uiText('会话尚未同步', 'Session sync incomplete'),
+      detail: uiText('重新读取当前工作区的会话状态和历史后才能发送。', 'Sync this workspace’s session and history before sending.'),
+      actions: [{ label: uiText('重新同步', 'Sync again'), run: () => {
+        if (currentProjectSync(pending)) bootWorkspace();
+      } }],
+    });
+  }
   const model = classicExecutionOutcome && S.bridgeState === 'ready'
     ? {
       id: classicExecutionOutcome === 'interrupted' ? 'classic-execution-interrupted'
@@ -1112,7 +1130,7 @@ function syncNotice() {
   showNotice({ ...model, actions: noticeActions(model.actions) });
   return true;
 }
-onUiLanguageChange(() => { if (classicExecutionOutcome) syncNotice(); });
+onUiLanguageChange(() => { if (classicExecutionOutcome || S.syncPending?.retryAvailable) syncNotice(); });
 
 let recoveryOverdue = false;
 let lastReadyRun;
@@ -1129,19 +1147,20 @@ const bridgeRecovery = createBridgeRecovery({
 });
 setBridgeReconciler(reconcileBridgeSnapshot);
 
-function bootWorkspace() {
+function bootWorkspace({ retry = false } = {}) {
+  const retryAvailable = S.syncPending?.retryAvailable;
   boot();
+  if (retryAvailable) syncNotice();
   const pending = S.syncPending;
   if (!pending) return;
+  pending.onProgress = finishProjectSync;
   setTimeout(() => {
-    if (pending !== S.syncPending || !S.switching || S.bridgeState !== 'ready'
-      || pending.bridgeRun !== S.bridgeRun || pending.bridgeInstance !== S.bridgeInstance) return;
-    pending.timedOut = true;
-    setStatus(uiText('状态同步超时。可以重试切换项目或重启 pi。', 'Sync timed out. Switch projects again or restart pi.'));
-    if (!pending.sessionId || S.state?.sessionId !== pending.sessionId) return;
-    S.switching = false;
-    S.syncPending = null;
-    applyProjectState();
+    if (!currentProjectSync(pending)) return;
+    // Only repeat reads, at most once. In particular do not re-activate the
+    // project, reapply preferences, or unlock with an unconfirmed transcript.
+    if (!retry && (!pending.sessionId || pending.messages)) return bootWorkspace({ retry: true });
+    pending.retryAvailable = true;
+    syncNotice();
   }, 12000);
 }
 
@@ -1211,10 +1230,11 @@ export function reconcileBridgeSnapshot(snapshot) {
   if (Number.isInteger(evt.bridgeRun) && Number.isInteger(S.bridgeRun) && evt.bridgeRun < S.bridgeRun) return;
   if (Number.isInteger(evt.bridgeRevision) && Number.isInteger(S.bridgeRevision) && evt.bridgeRevision < S.bridgeRevision) return;
   if (!S.hasProject && S.desiredCwd === null && evt.cwd) return;
-  if (S.switching && evt.cwd && !samePath(evt.cwd, S.desiredCwd)) return;
   // The first accepted bridge snapshot for a managed worktree is the authority
-  // to move the Classic workspace generation. Its HTTP receipt may be lost.
+  // to move the Classic workspace generation. Match a newer open before
+  // filtering by the previous switch, whose history may still be in flight.
   reconcileManagedWorktree(evt.cwd);
+  if (S.switching && evt.cwd && !sameProjectPath(evt.cwd, S.desiredCwd)) return;
   if (evt.state !== 'ready' || evt.bridgeInstance && evt.bridgeInstance !== S.bridgeInstance || evt.bridgeRun !== S.bridgeRun) {
     classicExtensionUi.reset();
     resetClassicCompaction();

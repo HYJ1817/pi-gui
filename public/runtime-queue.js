@@ -1,6 +1,6 @@
 import { uiText } from './ui-language.js';
-import { interruptPendingRun, markPendingRun, captureRecoveredInputs, recoveredInputTexts, runtimePromptId,
-  pendingRunRevision, settlePendingRun, textDraftKey } from './runtime-draft.js';
+import { beginQueuedDelivery, interruptPendingRun, markPendingRun, captureRecoveredInputs, recoveredInputTexts,
+  runtimePromptId, pendingRunRevision, settlePendingRun, textDraftKey, sameRecoveredInputs } from './runtime-draft.js';
 
 // Pi has no per-message removal. Hold plain text before handing it to Pi.
 // Timers belong to this renderer only. Stored copies are never scheduled.
@@ -23,43 +23,140 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
   const onStorage = event => {
     if (event.storageArea && event.storageArea !== storageWindow.localStorage) return;
     const journal = scope?.key + ':unsettled';
-    if (event.key !== null && event.key !== journal && !event.key.startsWith(journal + ':discarded:')) return;
+    if (event.key !== null && event.key !== journal && !event.key.startsWith(journal + ':')) return;
     if (scope) scope.runs = -1;
     refresh();
   };
   storageWindow.addEventListener('storage', onStorage);
 
-  function remove(row, retain) {
+  function remove(row, retain, transferred = false) {
     if (!held.delete(row)) return;
     clearTimeout(row.timer);
-    if (retain) interruptPendingRun(row.origin, row.id);
-    else if (!settlePendingRun(row.origin, row.id)) {
+    clearTimeout(row.waitTimer);
+    // A restored entry already owns a durable copy. Cancelling only detaches
+    // the timer. Its exact original is retired by a confirmed submission.
+    if (retain && !row.restored) interruptPendingRun(row.origin, row.promptId || row.id);
+    else if (!retain && !row.restored && !transferred && !settlePendingRun(row.origin, row.id)) {
       row.view.notice = uiText('排队已结束，但未能清除本地副本。重启后可能仍显示在暂存输入中。',
         'No longer queued. The local copy could not be cleared and may appear in saved inputs after restart.');
     }
     revision++;
   }
 
+  // A missing predecessor is not permission to send later instructions. An
+  // explicit cancellation, unlike a timeout, only removes the selected item.
+  function retainFrom(row) {
+    if (!held.has(row)) return;
+    let reached = false;
+    for (const next of held) {
+      if (next === row) reached = true;
+      if (reached && next.record === row.record && next.turn === row.turn) remove(next, true);
+    }
+  }
+
   async function dispatch(row) {
     if (!held.has(row) || row.sending) return;
     clearTimeout(row.timer);
     if (!current(row)) {
-      remove(row, true);
+      retainFrom(row);
       refresh();
       return;
     }
-    // Another row may still be waiting for Pi's acknowledgement.
+    // The submission lease is released just before deliver() returns. Wait
+    // for the queue to finish processing that result as well, so a failed
+    // predecessor cannot accidentally release the next message.
+    if ([...held].some(other => other.record === row.record && other.sending)) {
+      row.waiting = true;
+      return;
+    }
+    row.waiting = false;
     if (row.view.submission) {
       await row.view.submission.done;
       return dispatch(row);
     }
+    // The terminal event precedes the idle summary. A successor's admission
+    // can likewise precede its first user block. Never guess across either gap.
+    if (row.successor || row.after && row.record.item.activity !== 'idle') {
+      row.waitTimer ??= setTimeout(() => { retainFrom(row); refresh(); }, 15000);
+      return;
+    }
+    clearTimeout(row.waitTimer);
+    row.waitTimer = null;
+    const after = row.after;
     row.sending = true;
+    // Establish ordering before model/storage checks and before a prompt ID
+    // exists. A failed preflight must not release a dependent instruction.
+    let later = false;
+    for (const next of held) {
+      if (next === row) later = true;
+      else if (later && next.record === row.record && next.turn === row.turn) next.predecessor = row.id;
+    }
     revision++;
     let accepted = false;
     try { accepted = await deliver(row); }
     finally {
-      remove(row, !accepted);
+      // The turn can end during the asynchronous model preflight. Only an
+      // unsent row can change from a follow_up to an ordinary prompt here.
+      if (!row.dispatched && !row.preflightFailed && !after && row.after && held.has(row)) {
+        row.sending = false;
+        void dispatch(row);
+      } else {
+        remove(row, !accepted, Boolean(row.promptId));
+        if (!accepted) for (const next of held) if (next.predecessor === row.id) remove(next, true);
+        for (const next of held) if (next.waiting && next.record === row.record) void dispatch(next);
+      }
       refresh();
+    }
+  }
+
+  function beginDelivery(row, promptId) {
+    if (!held.has(row) || row.dispatched || !current(row)
+      || !row.restored && !beginQueuedDelivery(row.origin, row.id, row.text, promptId || row.id)) return false;
+    row.dispatched = true;
+    row.promptId = promptId;
+    if (promptId) {
+      // Later messages may follow this exact continuation, never a different
+      // prompt submitted by another composer while the original turn was idle.
+      for (const next of held) if (next !== row && next.record === row.record && next.after && next.turn === row.turn) {
+        next.predecessor = row.id;
+        next.successor = promptId;
+      }
+    }
+    return true;
+  }
+
+  function observe(record, frame) {
+    for (const row of held) {
+      if (row.record !== record || row.dispatched) continue;
+      const event = frame.event;
+      if (event) {
+        if (frame.eventSequence !== row.sequence + 1 || event._replay || event.type === 'stop_state'
+          || event.type === 'agent_start' && (row.after ? !row.successor || event.generationRequestId !== row.successor
+            : event.generationRequestId && event.generationRequestId !== row.request)
+          || event.type === 'execution_submission' && event.command === 'prompt' && event.id !== row.successor) {
+          remove(row, true);
+          continue;
+        }
+        row.sequence = frame.eventSequence;
+        if (row.successor && record.activeTurnInput && record.activePromptId === row.successor
+          && event.type === 'message_start' && event.message?.role === 'user' && event.generationRequestId === row.successor) {
+          row.turn = record.activeTurnInput;
+          row.request = row.successor;
+          row.after = row.successor = null;
+        }
+        if (event.type === 'agent_settled') {
+          const attempt = record.turnStates.get(row.turn);
+          if (row.type !== 'follow_up' || row.successor || row.after || !row.request || event.aborted
+            || event.generationResult?.outcome !== 'success' || event.generationResult.requestId !== row.request
+            || event.generationRequestId && event.generationRequestId !== row.request
+            || !attempt?.settled || attempt.stopped || attempt.failure || attempt.branchEpoch !== row.branch) {
+            remove(row, true);
+            continue;
+          }
+          row.after = true;
+        }
+      }
+      if (row.waitTimer) queueMicrotask(() => dispatch(row));
     }
   }
 
@@ -72,7 +169,7 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
       if (stopping && row.record === stopping && row.turn === stopping.activeTurnInput
         && row.branch === stopping.branchEpoch && row.key === textDraftKey(stopping)
         && Object.keys(row.owner).every(key => row.owner[key] === stopping.owner?.[key])) {
-        cancelled.push({ id: row.id, sending: row.sending === true });
+        cancelled.push({ id: row.promptId || row.id, sending: row.sending === true });
       }
       remove(row, true);
     }
@@ -80,13 +177,21 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
   }
 
   function enqueue(binding, text) {
-    const row = { ...binding, id: runtimePromptId(), text,
+    const row = { ...binding, id: runtimePromptId(), text, sequence: binding.record.cursor, request: binding.record.activePromptId,
       origin: { item: binding.record.item, owner: binding.record.owner } };
-    if (held.size >= MAX_HELD || !current(row) || !markPendingRun(row.origin, text, row.id)) return false;
+    if (held.size >= MAX_HELD || !current(row) || (row.restored
+      ? holdsEntry(row.restored) : !markPendingRun(row.origin, text, row.id, { held: true }))) return false;
+    row.predecessor = [...held].find(other => other.sending && other.record === row.record && other.turn === row.turn)?.id;
     held.add(row);
     row.timer = setTimeout(() => dispatch(row), HOLD_MS);
     revision++;
     return true;
+  }
+
+  function holdsEntry(entry) {
+    for (const row of held) if (row.restored?.key === entry.key && row.restored?.source === entry.source
+      && row.restored?.index === entry.index) return true;
+    return false;
   }
 
   function render(record, view, backend, language, visible) {
@@ -131,20 +236,21 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
       const snapshot = key ? captureRecoveredInputs(record, backend) : null;
       // Unknown is not empty. Keep this conversation's displayed copy while
       // storage is unreadable, but never carry it across a session/backend.
-      if (snapshot === undefined && scope?.key === key && scope?.backend === backend) return recovered;
+      const previous = scope?.key === key && scope?.backend === backend ? recovered : null;
       // A fresh view has no cached copy: marker failure still permits showing
       // readable journal text, while capture continues to refuse a discard.
-      const next = snapshot === undefined ? recoveredInputTexts(record, backend) : snapshot?.texts || [];
+      const next = snapshot === undefined ? { entries: previous?.entries.map(({ text }) => ({ text }))
+        || recoveredInputTexts(record, backend).map(text => ({ text })) } : snapshot;
       const unchanged = scope?.key === key && scope?.backend === backend && scope?.language === language
-        && recovered.length === next.length && recovered.every((text, i) => text === next[i]);
-      scope = { key, backend, runs, language };
+        && (next === recovered || sameRecoveredInputs(recovered, next));
+      scope = { key, backend, runs: snapshot === undefined ? -1 : runs, language };
       if (unchanged) return recovered;
       recovered = next;
     }
     return recovered;
   }
 
-  return { enqueue, interrupt, render, has: row => held.has(row), dispose() {
+  return { enqueue, interrupt, observe, beginDelivery, holdsEntry, render, has: row => held.has(row), dispose() {
     storageWindow.removeEventListener('storage', onStorage);
     interrupt();
   } };
