@@ -17,11 +17,13 @@ export function createSubagentDisplaySources({ getRegistry, classic } = {}) {
     const legacyClassicHistory = !taskId && target.locator?.workspaceId?.startsWith('project-') === true;
     if (taskId && registry.findByRequestId(taskId)?.conversationId !== conversationId) fail();
     const identity = targetIdentity(target), owner = registry.getOwner(conversationId);
+    let branchEpoch;
     const isCurrent = () => {
       try {
         const now = registry.historyTarget(conversationId);
         return now && targetIdentity(now) === identity
           && (owner ? sameOwner(owner, registry.getOwner(conversationId)) : !registry.getOwner(conversationId))
+          && (branchEpoch === undefined || registry.isExecutionBranchCurrent(owner, branchEpoch) === true)
           && (!taskId || registry.findByRequestId(taskId)?.conversationId === conversationId);
       } catch { return false; }
     };
@@ -30,12 +32,14 @@ export function createSubagentDisplaySources({ getRegistry, classic } = {}) {
       const branch = await registry.executionBranch(owner, null, (entries, witness) => {
         native = { entries: structuredClone(entries), leafId: witness.leafId };
       });
-      if (!branch || !native || !isCurrent()) fail();
-      return { ...native, sessionId: target.sessionId, identity, isCurrent, legacyClassicHistory };
+      branchEpoch = branch?.branchEpoch;
+      if (!branch || !native || owner.sessionId !== target.sessionId || !isCurrent()) fail();
+      return { ...native, sessionId: target.sessionId, identity, isCurrent, legacyClassicHistory,
+        canControl: !taskId && !target.restricted && Number.isSafeInteger(branchEpoch) && branchEpoch >= 0 };
     }
     const native = readSubagentNativeHistory(target.sessionLocator, target);
     if (!isCurrent()) fail();
-    return { ...native, sessionId: target.sessionId, identity, isCurrent, legacyClassicHistory };
+    return { ...native, sessionId: target.sessionId, identity, isCurrent, legacyClassicHistory, canControl: false };
   }
   async function classicSource(nativeSessionId) {
     const witness = classic.capture();

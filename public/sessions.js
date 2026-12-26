@@ -966,10 +966,14 @@ function blankProjectSlot(record) {
 
 export function projectSessionRows(sessions, project, worktreeProjectId = null, runtimeHistory = []) {
   const verified = new Map(runtimeHistory.map(row => [row.conversationId, row.nativeSessionId]));
-  const managed = runtimeStore.values().filter(({ item }) => item.kind === 'project'
+  const records = runtimeStore.values();
+  // A cached disk listing can predate the child's runtime_state or a reconnect.
+  const children = new Set(records.filter(({ item }) => item.kind === 'subagent' && item.nativeSessionId
+    && samePath(item.workspace?.cwd, project)).map(({ item }) => item.nativeSessionId));
+  const managed = records.filter(({ item }) => item.kind === 'project'
     ? samePath(item.workspace?.cwd, project)
     : item.kind === 'worktree' && (worktreeProjectId ? item.workspace?.projectId === worktreeProjectId : samePath(item.workspace?.cwd, project)));
-  if (!sessionOpenHandler && managed.length === 0) return sessions || [];
+  if (!sessionOpenHandler && managed.length === 0 && !children.size) return sessions || [];
   const byNative = new Map(managed.filter(record => record.item.nativeSessionId)
     .map(record => [record.item.nativeSessionId, record]));
   const listed = new Set();
@@ -986,6 +990,7 @@ export function projectSessionRows(sessions, project, worktreeProjectId = null, 
     };
   }
   for (const session of sessions || []) {
+    if (children.has(session.sessionId)) continue;
     if (session.pending && sessionOpenHandler) continue;
     listed.add(session.sessionId);
     const record = byNative.get(session.sessionId);

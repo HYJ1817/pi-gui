@@ -247,7 +247,7 @@ function compareCreation(a, b) {
 
 export function createSessions({
   runtime, rpc = null, env = process.env, homeDir = null, dataDir = null, compat = null,
-  extraSessionRoots = [], getProjects = () => [], readHistory = null, runtimeHistoryTargets = null,
+  extraSessionRoots = [], getProjects = () => [], readHistory = null, runtimeHistoryTargets = null, subagentSessionIds = null,
   switchBlocked = () => false, mutationBlocked = () => false, runtimeMutationBlocked = () => false, titles = null,
 } = {}) {
   const HOME = homeDir || env.HOME || os.homedir();
@@ -660,6 +660,9 @@ export function createSessions({
     const summaries = forAgent ? await historyHeaders(candidates, signal)
       : await summarizeCandidatesAsync(candidates, ROOT, { signal });
     signal?.throwIfAborted();
+    // The child can flush while scanning. Consult the Registry after I/O.
+    // Exact UUID lookups remain available to the child runtime itself.
+    const children = subagentSessionIds?.(cwd);
     for (const s of summaries) {
       attempted++;
       if (!s) {
@@ -672,6 +675,7 @@ export function createSessions({
       // **归属判定只认 header.cwd**，不认目录名
       if (normCwd(s.cwd) !== want) continue;
       cwdOk++;
+      if (children?.has(s.sessionId)) continue;
       const key = flagKey(s);
       /* 软删除是把文件**移出** sessions 目录，所以正常路径下它已经不在
        * candidateFiles 里了；这里再按 flags 挡一道，是为了「文件被手工挪回来」

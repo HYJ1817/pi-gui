@@ -1318,6 +1318,126 @@ test('duplicate names retain their identity in the service list, row menu and de
   } finally { dom.window.close(); }
 });
 
+test('pull and connection test focus the invalid Base URL before any request, then allow a corrected pull', async () => {
+  const { window, snapshot, api, calls, dom } = boot();
+  snapshot.capabilities.discoveryModes = ['none', 'environment'];
+  api.discoverProviderModels = async request => {
+    calls.discovery.push(clone(request));
+    return { ok: true, operationId: 'fixture-discovery' };
+  };
+  api.fetchProviderOperation = async () => ({ ok: true, kind: 'discover', state: 'success',
+    result: { sourceKind: 'remote', models: [{ modelId: 'new-model', configSource: 'remote', effectiveValues: {} }] } });
+  try {
+    const { card } = openCreate(window, snapshot, api, 'edit', snapshot.services[0]);
+    const base = () => card.querySelector('[data-connection-base-url]');
+    const edit = value => {
+      base().value = value;
+      base().dispatchEvent(new window.Event('input', { bubbles: true }));
+    };
+    for (const [button, value] of [['[data-refresh-models]', 'not a url'],
+      ['[data-test-connection]', 'https://example.invalid/v1?key=fixture-private-marker']]) {
+      edit(value);
+      assert.equal(card.querySelector(button).disabled, false);
+      card.querySelector(button).click(); await tick();
+      assert.equal(calls.drafts.length + calls.credentialStages.length + calls.authorize.length
+        + calls.discovery.length + calls.test.length + calls.commits.length, 0);
+      assert.equal(base().getAttribute('aria-invalid'), 'true');
+      const error = window.document.getElementById(base().getAttribute('aria-describedby'));
+      assert.match(error.textContent, /Base URL 必须/);
+      assert.equal(window.document.activeElement, base());
+      assert.doesNotMatch(card.textContent, /not a url|fixture-private-marker/);
+      assert.equal(base().value, value);
+    }
+    const corrected = base();
+    edit('https://fixed.invalid/v1');
+    assert.equal(base(), corrected);
+    assert.equal(corrected.hasAttribute('aria-invalid'), false);
+    assert.doesNotMatch(card.textContent, /Base URL 必须/);
+    card.querySelector('[data-refresh-models]').click();
+    assert.ok(await uiWaitFor(() => card.querySelector('[data-model-row="new-model"]')));
+    assert.equal(calls.drafts.length, 1);
+    assert.equal(calls.drafts[0].draft.connection.baseUrl, 'https://fixed.invalid/v1');
+    assert.equal(calls.discovery.length, 1);
+    assert.deepEqual([...card.querySelectorAll('[data-chosen-model]')].map(node => node.dataset.chosenModel), ['vision', 'fast']);
+  } finally { dom.window.close(); }
+});
+
+test('pull validates the endpoint before staging a pending key and retains the masked input', async () => {
+  const snapshot = credentialReadySnapshot();
+  snapshot.capabilities.discoveryModes = ['none', 'pi-credential'];
+  const { window, api, calls, dom } = boot({ snapshot });
+  inlineBridge(window);
+  try {
+    const card = await openInlineCustom(window, snapshot, api);
+    const endpoint = card.querySelector('[data-connection-base-url]');
+    endpoint.value = 'not a url';
+    endpoint.dispatchEvent(new window.Event('input', { bubbles: true }));
+    enterInlineKey(window, card);
+    card.querySelector('[data-refresh-models]').click(); await tick();
+    assert.equal(calls.drafts.length + calls.credentialStages.length + calls.discovery.length, 0);
+    assert.equal(card.querySelector('[data-connection-base-url]').getAttribute('aria-invalid'), 'true');
+    assert.doesNotMatch(card.textContent, /inline-fixture-secret/);
+    const input = card.querySelector('input[type="password"]');
+    assert.equal(input?.value === 'inline-fixture-secret', true);
+  } finally { dom.window.close(); }
+});
+
+test('draft preparation failure is visible beside pull without echoing an API error or starting discovery', async () => {
+  const { window, snapshot, api, calls, dom } = boot();
+  snapshot.capabilities.discoveryModes = ['none', 'environment'];
+  api.saveProviderDraft = async () => ({ ok: false, code: 'invalid_request', message: 'fixture-private-marker' });
+  try {
+    const { card } = openCreate(window, snapshot, api, 'edit', snapshot.services[0]);
+    assert.equal(card.querySelector('.pm-discovery-text').textContent, '');
+    card.querySelector('[data-refresh-models]').click(); await tick();
+    assert.equal(calls.discovery.length, 0);
+    assert.match(card.querySelector('.pm-discovery-text').textContent, /草稿/);
+    assert.equal(card.querySelector('.pm-discovery-text').getAttribute('role'), 'alert');
+    assert.doesNotMatch(card.textContent, /fixture-private-marker/);
+    assert.equal(card.querySelector('[data-refresh-models]').disabled, false);
+    card.querySelector('[data-test-connection]').click(); await tick();
+    assert.match(card.querySelector('.pm-discovery-text').textContent, /连接测试失败.*草稿/);
+    card.querySelector('[data-test-model="vision"]').click(); await tick();
+    assert.match(card.querySelector('[data-chosen-model="vision"] .pm-model-test-result').textContent, /测试失败.*草稿/);
+    assert.doesNotMatch(card.textContent, /fixture-private-marker/);
+    assert.equal(calls.test.length, 0);
+  } finally { dom.window.close(); }
+});
+
+test('a late draft failure belongs to the previous endpoint and cannot mark the new one invalid', async () => {
+  const { window, snapshot, api, calls, dom } = boot();
+  snapshot.capabilities.discoveryModes = ['none', 'environment'];
+  let finish;
+  api.saveProviderDraft = () => new Promise(resolve => { finish = resolve; });
+  try {
+    const { card } = openCreate(window, snapshot, api, 'edit', snapshot.services[0]);
+    card.querySelector('[data-refresh-models]').click(); await tick();
+    const base = card.querySelector('[data-connection-base-url]');
+    base.value = 'https://other.invalid/v1';
+    base.dispatchEvent(new window.Event('input', { bubbles: true }));
+    finish({ ok: false, code: 'draft_conflict', message: 'fixture-private-marker' }); await tick();
+    assert.equal(card.querySelector('.pm-discovery-text').textContent, '');
+    assert.equal(calls.discovery.length, 0);
+    assert.equal(base.hasAttribute('aria-invalid'), false);
+  } finally { dom.window.close(); }
+});
+
+test('pull with a pending key projects only safe draft failure copy', async () => {
+  const snapshot = credentialReadySnapshot();
+  snapshot.capabilities.discoveryModes = ['none', 'pi-credential'];
+  const { window, api, calls, dom } = boot({ snapshot });
+  inlineBridge(window);
+  api.saveProviderDraft = async () => ({ ok: false, code: 'config_busy', message: 'fixture-private-marker' });
+  try {
+    const card = await openInlineCustom(window, snapshot, api);
+    enterInlineKey(window, card);
+    card.querySelector('[data-refresh-models]').click(); await tick();
+    assert.equal(calls.discovery.length + calls.credentialStages.length, 0);
+    assert.doesNotMatch(card.textContent, /fixture-private-marker|inline-fixture-secret/);
+    assert.match(card.querySelector('[role="alert"]').textContent, /正在被其他进程使用/);
+  } finally { dom.window.close(); }
+});
+
 test('correcting Base URL clears only the resolved error and keeps focus, draft and submission intact', async () => {
   const { window, snapshot, api, calls, dom } = boot();
   try {
@@ -3328,7 +3448,7 @@ test('project defaults and fallback only offer enabled providers, without rewrit
   w.fetch = async (url, options) => {
     if (url !== '/api/project-config') return fetch(url, options);
     if (options?.method === 'PUT') calls.push(JSON.parse(options.body));
-    return { ok: true, status: 200, json: async () => ({ ok: true, hasProject: true, cwd: 'fixture', config }) };
+    return { ok: true, status: 200, json: async () => ({ ok: true, hasProject: true, cwd: 'fixture', config, revision: 'enabled-test' }) };
   };
   w.S.models.push({ provider: 'example-ai', id: 'extra', name: 'Hidden extra' });
   await w.openProjectSettings();
@@ -3349,8 +3469,11 @@ test('project defaults and fallback only offer enabled providers, without rewrit
   snapshot.services[0].enabled = false;
   await w.loadProviders();
   assert.match(primary.textContent, /已停用/);
+  card.querySelector('textarea').value = 'Edit instructions only';
   card.querySelector('.modal-actions .primary').click();
   assert.ok(await uiWaitFor(() => calls.length));
+  assert.equal(calls[0].expectedRevision, 'enabled-test');
+  assert.equal(calls[0].instructions, 'Edit instructions only');
   assert.deepEqual(calls[0].model, config.model);
   assert.deepEqual(calls[0].fallback, config.fallback);
 });

@@ -9,7 +9,7 @@ import { iconMarkup } from './ui/icons.js';
 
 import { el, S, beginWorkspaceSwitch, ownsWorkspace } from './state.js';
 import { showChat } from './ui/workspace-surface.js';
-import { sameProjectPath as samePath } from './util.js';
+import { projectDisplayName, sameProjectPath as samePath } from './util.js';
 import {
   activateProject as apiActivateProject,
   createProject,
@@ -23,7 +23,7 @@ import { openModal, confirmModal } from './ui/modal.js';
 import { openActionMenu, MENU_ICONS } from './ui/action-menu.js';
 import { openProjectSettings } from './project-config.js';
 import { toast } from './ui/toast.js';
-import { applyProjectState, loadStatus, setBridgeState, syncTitleProject } from './shell.js';
+import { applyProjectState, loadStatus, setBridgeState, setTitleText, syncTitleProject } from './shell.js';
 import { refreshGitNow, resetChanges } from './git.js';
 import { classicThreadSessionId, clearThread, saveClassicReadingPosition, setStreaming } from './messages.js';
 import { clearSessionPlans } from './session-plans.js';
@@ -40,6 +40,7 @@ let projectLoadError = '';
 let manifestExpected = false;
 let pendingProjectAction = null;
 let conversationProjectPath = '';
+let managedOpen = null;
 const previewPainters = new Set();
 const projectMotion = createLayoutMotion(el.projects, {
   itemSelector: ':scope > .project[data-project-path]',
@@ -405,7 +406,10 @@ function renderProjectsNow() {
        * 「移除项目」按**这一行的 path** 操作，与是不是当前项目无关。 */
       openActionMenu(menuTrigger, [
         { label: '工作区管理', icon: MENU_ICONS.archive, onClick: () => openWorktreeManager(p, {
-          activateWorkspace: (workspace, run) => activateProject(workspace.cwd, `${label} · ${workspace.branch || '主工作区'}`, run),
+          activateWorkspace: (workspace, run, ownsDialog) => {
+            const title = `${label} · ${workspace.branch || '主工作区'}`;
+            return activateManagedWorktree(workspace.cwd, title, run, ownsDialog);
+          },
         }) },
         ...(showsList
           ? [
@@ -541,23 +545,88 @@ export async function removeProject(target) {
   return task;
 }
 
-export function activateProject(target, label, activate = apiActivateProject) {
-  if (activate === apiActivateProject && sessionActions.browseProject?.({ path: target, name: label || target })) return Promise.resolve(false);
+function startProjectSwitch(target, label, { foreground = true } = {}) {
   saveClassicReadingPosition(classicThreadSessionId());
   pendingProjectAction = null;
-  showChat();
+  if (foreground) showChat();
   const generation = beginWorkspaceSwitch(target);
   clearThread();
   setStreaming(false);
   S.models = [];
   S.state = null;
   S.stats = null;
-  resetChanges();
+  if (foreground) resetChanges();
   const title = label || target;
-  el.title.textContent = title;
-  el.footName.textContent = title;
+  setTitleText(title);
+  if (foreground) el.footName.textContent = title;
   setBridgeState('restarting');
   applyProjectState();
+  return generation;
+}
+
+// A confirmed Classic cwd change always retires the previous draft and uploads.
+// A newer dialog may have replaced the POST whose bridge event is arriving now.
+// Only the still-selected open may bring Classic to the foreground.
+export function reconcileManagedWorktree(cwd) {
+  const open = ownsWorkspace(managedOpen?.source) ? managedOpen : null;
+  const pending = samePath(cwd, open?.target) ? open : null;
+  const intermediate = !pending && samePath(cwd, open?.previous);
+  if (!pending && (!cwd || !S.cwd || (S.switching && !intermediate) || samePath(cwd, S.cwd))) return;
+  if (pending) managedOpen = null;
+  const selected = open?.current();
+  const foreground = Boolean(pending && selected);
+  const generation = startProjectSwitch(cwd, pending?.title || projectDisplayName(cwd), { foreground });
+  // A lost earlier receipt can be confirmed while the next POST is in flight.
+  // Retire the old drafts/uploads now, but carry the newer open across this
+  // specific generation change (which also closes the manager).
+  if (intermediate) {
+    open.previous = null;
+    open.source = generation;
+    if (selected) open.current = open.ownsSelection;
+  }
+  if (pending) pending.generation = generation;
+  S.cwd = cwd;
+  S.hasProject = true;
+  draftSync();
+  // Readbacks are generation-guarded. They must not hold the write queue if
+  // a server sends headers but never finishes a status or inventory response.
+  void loadProjects(generation);
+  void refreshGitNow();
+}
+
+function activateManagedWorktree(target, title, open, ownsDialog) {
+  const ownsSelection = sessionActions.beginSelectionIntent?.()
+    || sessionActions.captureSelectionIntent?.() || (() => true);
+  const current = () => ownsDialog() && ownsSelection();
+  const task = activationQueue.catch(() => {}).then(async () => {
+    if (!current()) return false;
+    const previous = ownsWorkspace(managedOpen?.source) ? managedOpen.target : null;
+    const record = { target, title, current, ownsSelection, previous, source: S.workspaceGeneration };
+    managedOpen = record;
+    const result = await open();
+    if (result?.ok !== true) {
+      // Malformed JSON values are as inconclusive as a missing response.
+      if (managedOpen === record && result?.ok === false && !result.network) managedOpen = null;
+      if (!ownsSelection()) return { ok: false, staleIntent: true };
+      return result;
+    }
+    // Only a bridge snapshot can announce a different Classic cwd. A receipt
+    // for another directory is inconclusive for this particular open.
+    if (typeof result.cwd !== 'string' || !samePath(result.cwd, target)) {
+      return { ok: false, network: true, code: 'worktree_open_unknown' };
+    }
+    if (managedOpen === record && ownsWorkspace(record.source) && record.current()) reconcileManagedWorktree(result.cwd);
+    if (managedOpen === record) managedOpen = null;
+    if (ownsWorkspace(record.generation)) void loadStatus(record.generation);
+    return result;
+  });
+  activationQueue = task;
+  return task;
+}
+
+export function activateProject(target, label, activate = apiActivateProject) {
+  if (activate === apiActivateProject && sessionActions.browseProject?.({ path: target, name: label || target })) return Promise.resolve(false);
+  const generation = startProjectSwitch(target, label);
   // HTTP 激活按用户点击顺序串行；尚未发出的中间选择直接跳过。
   // 已在途的请求结束后，只有最后一次选择可以更新界面。
   const task = activationQueue.catch(() => {}).then(async () => {
@@ -568,6 +637,7 @@ export function activateProject(target, label, activate = apiActivateProject) {
       S.switching = false;
       S.syncPending = null;
       await Promise.all([loadStatus(generation), loadProjects(generation)]);
+      if (!ownsWorkspace(generation)) return;
       setBridgeState(S.hasProject ? 'ready' : 'no-project');
       toast(j.error || '切换失败', 'error');
       return;

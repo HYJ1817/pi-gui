@@ -90,7 +90,7 @@ test('project settings uses shared pickers and saves the selected model and thin
     if (call.path !== '/api/project-config') throw Error(`Unexpected request: ${call.path}`);
     if (call.method === 'PUT') return response({ ok: true, config: call.body, warnings: [] });
     return response({
-      ok: true, hasProject: true, cwd: w.S.cwd,
+      ok: true, hasProject: true, cwd: w.S.cwd, revision: 'picker-fixture',
       config: { version: 2, model: { provider: 'p', id: 'saved' }, thinking: 'off',
         instructions: '', ignore: [], commands: [], fallback: { enabled: false, chain: [] } },
       defaults: {}, thinkingLevels: ['off', 'high'], env: {}, limits: { instructions: 32768 }, warnings: [],
@@ -113,6 +113,7 @@ test('project settings uses shared pickers and saves the selected model and thin
     await tick();
     const saved = calls.find(call => call.method === 'PUT');
     assert.ok(saved, 'the project settings save reached the existing API');
+    assert.equal(saved.body.expectedRevision, 'picker-fixture');
     assert.deepEqual(saved.body.model, { provider: 'q', id: 'new' });
     assert.equal(saved.body.thinking, 'high');
 

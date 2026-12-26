@@ -180,6 +180,32 @@ async function main() {
     }
   });
 
+  await check('explicit main activation changes Classic cwd even when the same project row is active', async () => {
+    const f = fixture('worktree-main');
+    let live = true;
+    const service = f.make(f.c, { getWorkspaceProject: cwd => cwd === f.c ? f.a : null, hasLiveSessions: () => live });
+    service.write({ active: f.c, items: [{ path: f.a, name: 'first' }] });
+    const listing = await request(service, 'GET');
+    assert.equal(listing.body.active, f.a);
+    assert.equal(listing.body.cwd, f.c);
+    const activateMain = () => request(service, 'POST', '/activate', { path: f.a });
+    const denied = await activateMain();
+    assert.equal(denied.status, 409);
+    assert.equal(denied.body.code, 'active_sessions');
+    assert.equal(service.current(), f.c);
+    assert.equal(resolveInitialCwd(f.file, {}), f.c);
+    assert.equal(service.restarts(), 0);
+    live = false;
+    const result = await activateMain();
+    assert.equal(result.status, 200);
+    assert.equal(result.body.cwd, f.a);
+    assert.equal(service.current(), f.a);
+    assert.equal((await request(service, 'GET')).body.cwd, f.a);
+    assert.equal(resolveInitialCwd(f.file, {}), f.a);
+    assert.deepEqual(service.read().items, [{ path: f.a, name: 'first' }]);
+    assert.equal(service.restarts(), 1);
+  });
+
   await check('managed work retains its original project until the owned handle closes', async () => {
     const f = fixture('managed'), handle = new EventEmitter();
     let owner = f.a, stops = 0;
@@ -420,6 +446,23 @@ async function main() {
     });
 
     for (const action of ['activate', 'remove-current']) {
+      await check(`idle session admitted during native preparation rejects ${action} before publication`, async () => {
+        const f = fixture('late-session-' + action), gate = heldCapture();
+        let live = false;
+        const service = f.make(f.a, { ...gate, hasLiveSessions: () => live });
+        const pending = action === 'activate' ? request(service, 'POST', '/activate', { path: f.b }) : remove(service, f.a);
+        try {
+          await atCapture(gate, pending);
+          live = true;
+          gate.release();
+          const response = await pending;
+          assert.equal(response.status, 409);
+          assert.equal(response.body.code, action === 'activate' ? 'active_sessions' : 'workspace-busy');
+          assert.match(response.body.error, /独立会话/);
+          unchangedRuntime(f, service);
+        } finally { gate.release(); await pending; }
+      });
+
       await check(`busy work admitted during native preparation rejects ${action} before publication`, async () => {
         const f = fixture('late-busy-' + action), gate = heldCapture();
         let busy = null;

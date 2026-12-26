@@ -16,6 +16,7 @@ pop.hidden = true;
 document.body.appendChild(pop);
 
 let anchor = null;
+let anchorRect = null;
 let anchorPlacement = 'above';
 /* Business state follows the persistent surface; its decorative exit copy
  * never changes the live popover's hidden/content contract. */
@@ -183,6 +184,7 @@ export function closePop({ restoreFocus = false, immediate = false } = {}) {
   clearHelpAnchor();
   if (previous) previous.setAttribute('aria-expanded', 'false');
   anchor = null;
+  anchorRect = null;
   composingTarget = null;
   pop.inert = true;
   pop.setAttribute('aria-hidden', 'true');
@@ -310,6 +312,7 @@ export function openPop(target, { tip = false, model = false, motion = false, he
   pop.style.left = inlineHelp ? '' : Math.round(left) + 'px';
   pop.style.top = inlineHelp ? '' : Math.round(top) + 'px';
   anchor = target;
+  anchorRect = a;
   anchorPlacement = placement;
   target.setAttribute('aria-expanded', 'true');
   if (motionEnabled) {
@@ -364,8 +367,13 @@ document.addEventListener('focusin', (event) => {
   closePop();
 });
 document.addEventListener('pi-gui:workspace-view', () => {
-  if (pop.classList.contains('help-mode')) closePop();
+  if (pop.classList.contains('help-mode') || motionEnabled) closePop({ immediate: true });
 });
+for (const name of ['pi-gui:session-switch', 'pi-gui:workspace-generation']) {
+  document.addEventListener(name, () => {
+    if (motionEnabled) closePop({ immediate: true });
+  });
+}
 
 pop.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || isPopoverComposing(e)) return;
@@ -389,8 +397,19 @@ document.addEventListener('mousedown', (e) => {
 });
 
 window.addEventListener('scroll', (event) => {
-  const target = event.target?.nodeType ? event.target : null;
-  if (popOpen && motionEnabled && (!target || !pop.contains(target))) closePop({ immediate: true });
+  if (!popOpen || !motionEnabled) return;
+  // Classic and Runtime auto-scroll their own output while the composer stays put.
+  // Only dismiss a fixed picker when the viewport scrolls or its anchor is lost.
+  if (event.target?.nodeType === 1) {
+    if (pop.contains(event.target)) return;
+    if (anchor?.isConnected && !anchor.closest('[hidden], [inert], [aria-hidden="true"]')
+        && anchor.checkVisibility?.({ visibilityProperty: true }) !== false) {
+      const rect = anchor.getBoundingClientRect();
+      if (rect.left === anchorRect.left && rect.right === anchorRect.right
+          && rect.top === anchorRect.top && rect.bottom === anchorRect.bottom) return;
+    }
+  }
+  closePop({ immediate: true });
 }, true);
 window.addEventListener('resize', () => closePop({ immediate: true }));
 window.addEventListener('blur', () => closePop({ immediate: true }));

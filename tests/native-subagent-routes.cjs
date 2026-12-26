@@ -111,9 +111,9 @@ test('opening a verified ordinary native branch retains Classic child history wi
   assert.deepEqual((await promoted.query({ parent })).tasks, []);
 });
 
-test('Classic control requires affirmative boolean proof, not missing or truthy canControl metadata', async () => {
+for (const kind of ['classic', 'runtime']) test(kind + ' control requires affirmative boolean proof, not missing or truthy canControl metadata', async () => {
   for (const canControl of [undefined, null, false, 0, 1, 'true', {}]) {
-    const f = await fixture(), probe = conversationProbe();
+    const f = await fixture({ kind }), probe = conversationProbe();
     const routes = f.build({ conversations: probe.conversations, resolveParent: async request => {
       const source = await f.options.resolveParent(request);
       delete source.canControl;
@@ -226,6 +226,32 @@ test('single-task cancellation uses the exact verified anchor and leaves its sib
   assert.deepEqual(f.cancelled[0].ids, [f.tasks[0].taskId]);
   const again = await f.routes.cancel({ parent: f.parent, taskIds: [f.tasks[0].taskId] });
   assert.equal(again.tasks[0].state, 'cancelled'); assert.equal(f.cancelled.length, 1);
+});
+
+test('a mixed request routes a failed child Stop to cleanup separately from live sibling cancellation', async () => {
+  const f = await fixture({ kind: 'runtime', count: 2 });
+  const [failed, running] = f.tasks;
+  Object.assign(failed, { state: 'cancelling', cleanup: 'unknown', errorCode: 'child_stop_unconfirmed' });
+  await f.routes.cancel({ parent: f.parent, taskIds: [failed.taskId, running.taskId] });
+  assert.deepEqual(f.cancelled, [failed, running].map(task => ({ proven: f.anchor, ids: [task.taskId] })));
+});
+
+test('a failed cleanup reply cannot restore control when the parent is now read-only history', async () => {
+  const f = await fixture({ kind: 'classic', count: 1 });
+  const [task] = f.tasks;
+  Object.assign(task, { state: 'cancelling', cleanup: 'unknown', errorCode: 'child_stop_unconfirmed' });
+  let live = true;
+  const routes = f.build({
+    resolveParent: async request => ({ ...await f.options.resolveParent(request), canControl: live }),
+    cancelTasks: async () => { live = false; },
+  });
+  const body = { parent: f.parent, taskIds: [task.taskId] };
+  assert.equal((await routes.query(body)).tasks[0].canCancel, true);
+  const [reply] = (await routes.cancel(body)).tasks;
+  assert.equal(reply.canCancel, false);
+  assert.deepEqual(reply, (await routes.query(body)).tasks[0]);
+  await assert.rejects(routes.cancel(body), { code: 'stale_parent_scope' });
+  assert.equal(task.state, 'cancelling');
 });
 
 test('a foreign task in the same cancel batch rejects before any task is touched', async () => {
@@ -487,16 +513,22 @@ test('Classic disk history stays readable through both parent entries when Runti
 test('live Runtime display uses private branch proof, never a public get_entries or unproved disk fallback', async () => {
   const { createSubagentDisplaySources } = await import('../server/subagents/display-source.js');
   const conversationId = randomUUID(), sessionId = randomUUID(), owner = { conversationId, sessionId, runtimeId: 'runtime-a' };
-  let currentOwner = owner, permitted = true;
+  let currentOwner = owner, permitted = true, epoch = 1;
   const entries = [{ id: 'live-entry', parentId: null, type: 'message', message: { role: 'assistant', content: [] } }];
   const registry = { historyTarget: () => ({ sessionId, cwd: 'fixture', locator: { conversationId } }),
-    getOwner: () => currentOwner,
+    getOwner: () => currentOwner, isExecutionBranchCurrent: (expected, branchEpoch) => expected === currentOwner && branchEpoch === epoch,
     executionBranch: async (expected, _detail, receive) => { assert.deepEqual(expected, currentOwner);
-      if (!permitted) return null; receive(entries, { leafId: 'live-entry' }); return { leafId: 'live-entry' }; } };
+      if (!permitted) return null; receive(entries, { leafId: 'live-entry' }); return { leafId: 'live-entry', branchEpoch: epoch }; } };
   const sources = createSubagentDisplaySources({ getRegistry: () => registry });
   const live = await sources.resolveParent({ kind: 'runtime', conversationId });
+  assert.equal(live.canControl, true);
   assert.equal(live.entries[0].id, 'live-entry'); assert.equal(live.isCurrent(), true);
-  currentOwner = { ...owner, runtimeId: 'replacement' }; assert.equal(live.isCurrent(), false);
+  epoch++; assert.equal(live.isCurrent(), false);
+  const refreshed = await sources.resolveParent({ kind: 'runtime', conversationId });
+  currentOwner = { ...owner, runtimeId: 'replacement' }; assert.equal(refreshed.isCurrent(), false);
+  epoch = undefined;
+  const unproven = await sources.resolveParent({ kind: 'runtime', conversationId });
+  assert.equal(unproven.canControl, false);
   permitted = false;
   await assert.rejects(sources.resolveParent({ kind: 'runtime', conversationId }), { code: 'history_unavailable' });
 });

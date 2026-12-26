@@ -96,8 +96,10 @@ export function createSessionSelection({ lookup, register, present, failed = () 
       return true;
     },
     select(id, userIndex = null, { focusComposer = false, history = false } = {}) {
+      const record = lookup(id);
+      if (record?.item?.kind === 'subagent') return false;
       nextIntent();
-      return lookup(id) ? show(id, userIndex, focusComposer, history) : false;
+      return record ? show(id, userIndex, focusComposer, history) : false;
     },
     clear() {
       nextIntent();

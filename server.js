@@ -330,7 +330,7 @@ const piLaunch = createPiLaunch({
   getCwd: () => runtime.getCurrentCwd(),
 });
 
-const sse = createEventBus({ getBridgeSnapshot: () => ({ ...rpc.getState(), ...piActivity.turnState(),
+const sse = createEventBus({ getBridgeSnapshot: () => ({ ...rpc.getState(), legacyOwner: primaryOwner(), ...piActivity.turnState(),
   classicCompacting: piActivity.compacting() }) });
 
 const auth = createAuth({
@@ -856,9 +856,9 @@ const projects = createProjects({
    * P9 收口：**独立验证也算「正在这个工作区里干活」**，规则与两条文案都在
    * planner 那边（`projectSwitchBlockReason`）—— 放那边才测得到，
    * 这里只做一行透传，规则只有一份。 */
-  beforeActivate: () => runtimeRegistryRef?.liveCount() ? '请先关闭独立会话，再切换经典聊天工作区。'
-    : messageEditService.busy(primaryNativeSession, rpc.getState().bridgeRun) ? '消息编辑事务进行中，请稍候。'
-      : piBusyReason(false)?.error || null,
+  hasLiveSessions: () => Boolean(runtimeRegistryRef?.liveCount()),
+  beforeActivate: () => messageEditService.busy(primaryNativeSession, rpc.getState().bridgeRun) ? '消息编辑事务进行中，请稍候。'
+    : piBusyReason(false)?.error || null,
   removalResources: () => ({ registry: runtimeRegistry, terminal, manager: managedProcesses.manager, rpc, scheduler: toolScheduler }),
   getWorkspaceProject: cwd => worktreesRef?.projectFor(cwd),
   projectIdentity: worktreeProjectId,
@@ -1433,6 +1433,7 @@ const sessions = createSessions({
   compat: piCompat,
   extraSessionRoots: [PLANNER_SESSION_DIR],
   runtimeHistoryTargets: cwd => runtimeRegistryRef?.projectHistoryTargets(cwd) || [],
+  subagentSessionIds: cwd => runtimeRegistryRef?.subagentSessionIds(cwd),
   getProjects: () => projects.read().items,
   readHistory: (file, expected) => readSessionMessages(file, { expected }),
   switchBlocked: target => piActivity.busy() || rpc.stopState()?.pending || runtimeRegistryRef?.ownsNativeSession(target?.sessionId)

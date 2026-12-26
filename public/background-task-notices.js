@@ -12,7 +12,7 @@ const away = () => document.hidden || !document.hasFocus();
 function unread(record, fallbackState) {
   const { item, owner } = record || {};
   const result = item?.outcome;
-  if (!owner?.sessionId || owner.backendInstance !== runtimeStore.backendInstance()
+  if (item?.kind === 'subagent' || !owner?.sessionId || owner.backendInstance !== runtimeStore.backendInstance()
       || owner.conversationId !== item.conversationId || item.nativeSessionId && owner.sessionId !== item.nativeSessionId
       || !item.attention || item.focused || !Object.hasOwn(endings, result?.kind)
       || !Number.isSafeInteger(result.sequence) || result.sequence <= 0) return null;

@@ -71,6 +71,12 @@ export function boot() {
     workspace: S.workspaceGeneration, bridgeRun: S.bridgeRun, bridgeInstance: S.bridgeInstance,
     fence: classicHistoryFence(), initial: sequence === 1, activeAtBoot: S.streaming, frames: [], frameLength: 0,
   };
+  if (S.switching && S.syncPending) {
+    S.syncPending = {
+      state: true, messages: true, stateId: load.stateId, messagesId: load.messagesId, levelsId: modelRefresh.levelsId,
+      workspace: load.workspace, bridgeRun: load.bridgeRun, bridgeInstance: load.bridgeInstance,
+    };
+  }
   load.deadline = setTimeout(() => {
     if (!isCurrentHistoryLoad(load) || load.messages) return;
     if (provisional && !load.historyRequested) {
@@ -174,8 +180,16 @@ function historyReadFailed(load, error, { inlineOnly = false } = {}) {
   if (!isCurrentHistoryLoad(load) || load.fence !== classicHistoryFence()) return cancelHistoryLoad();
   if (initialBacklog && load.initial) backlogAuthority = bootAuthority(load);
   clearRecoveryHint(load);
-  if (!inlineOnly) toast(error || '命令 get_messages 执行失败', 'error');
-  noteLoadFailure(`无法读取历史消息：${error || '上游没有说明原因'}`);
+  const sync = S.syncPending;
+  if (sync?.messagesId === load.messagesId && sync.onProgress) {
+    // The workspace has a persistent retry action. Keep retries out of the
+    // conversation, where each attempt would append the same failure again.
+    sync.retryAvailable = true;
+    sync.onProgress();
+  } else {
+    if (!inlineOnly) toast(error || '命令 get_messages 执行失败', 'error');
+    noteLoadFailure(`无法读取历史消息：${error || '上游没有说明原因'}`);
+  }
   flushBootFrames(load);
   cancelHistoryLoad();
 }
@@ -449,6 +463,11 @@ function finishLoadedHistory(load, data = load.messages, authority = null) {
     if (load.initial && load.streaming && !load.settled && load.sessionId) restoreActiveHistory(load, data, frames);
     else rebuildFromMessages(data, load.sessionId || null);
   });
+  const sync = S.syncPending;
+  if (sync?.messagesId === load.messagesId) {
+    sync.messages = false;
+    sync.onProgress?.();
+  }
 }
 
 function renderLoadedHistory(load) {
@@ -498,6 +517,9 @@ export async function recoverClassicExecutionHistory() {
 function acceptHistoryResponse(evt) {
   const load = historyLoad;
   if (evt.command === 'get_state' && load && evt.id === load.stateId) {
+    // During a workspace switch the history must remain unbound until a
+    // successful read confirms the session. A model preference may retry it.
+    if (S.syncPending?.stateId === evt.id && (!evt.success || !evt.data?.sessionId)) return false;
     load.streaming = evt.success && evt.data?.isStreaming === true;
     load.sessionId = evt.success ? evt.data?.sessionId || null : null;
     load.stateAuthority = stateAuthority(evt);
@@ -525,7 +547,7 @@ function acceptHistoryResponse(evt) {
     load.nativeAuthority = { owner, branchEpoch: source.branchEpoch };
   }
   if (load.sessionId !== undefined) renderLoadedHistory(load);
-  else if (load.timer === undefined) {
+  else if (load.timer === undefined && S.syncPending?.messagesId !== load.messagesId) {
     // 旧构建若不回 get_state，仍显示历史，但不给无明确归属的线程恢复书签。
     load.timer = setTimeout(() => renderLoadedHistory(load), 3000);
   }
@@ -551,6 +573,19 @@ export function refreshModelState({ pending = true, completion = null, afterStat
   const prefix = modelRequestPrefix + generation;
   const refresh = modelRefresh = { generation, workspace: S.workspaceGeneration, stateId: prefix + '-state', levelsId: prefix + '-levels', completion, afterState };
   refresh.bridgeRun = S.bridgeRun; refresh.bridgeInstance = S.bridgeInstance;
+  const sync = S.syncPending;
+  if (S.switching && sync?.stateId && sync.workspace === refresh.workspace
+    && sync.bridgeRun === refresh.bridgeRun && sync.bridgeInstance === refresh.bridgeInstance) {
+    // A model read supersedes the original pair. Reuse only this boot's
+    // history, never a response from another workspace, run or retry.
+    if (historyLoad && isCurrentHistoryLoad(historyLoad) && historyLoad.messagesId === sync.messagesId) {
+      historyLoad.stateId = refresh.stateId;
+    }
+    sync.state = true;
+    sync.sessionId = null;
+    sync.stateId = refresh.stateId;
+    sync.levelsId = refresh.levelsId;
+  }
   refresh.readLevels = () => read('get_available_thinking_levels', refresh.levelsId);
   read('get_state', refresh.stateId);
   if (!afterState) refresh.readLevels();
@@ -627,6 +662,7 @@ function acceptModelResponse(evt) {
     if (evt.id === refresh.stateId && evt.command === 'get_state') {
       if (refresh.stateResult && refresh.afterState) return true;
       refresh.stateResult = evt;
+      if (S.syncPending?.stateId === evt.id && evt.success) S.syncPending.sessionId = evt.data?.sessionId;
       if (refresh.afterState) {
         if (refresh.afterState(evt)) refresh.readLevels();
         else {
@@ -647,6 +683,11 @@ function acceptModelResponse(evt) {
       else S.thinkingReadStatus = 'error';
       modelRefresh = null;
       renderModelControls();
+      const sync = S.syncPending;
+      if (sync?.stateId === refresh.stateId && refresh.stateResult.success) {
+        sync.state = false;
+        sync.onProgress?.();
+      }
       const c = refresh.completion;
       const confirmed = modelIdentity(S.state?.model);
       c?.resolve?.(c.success && refresh.stateResult.success && refresh.levelsResult.success

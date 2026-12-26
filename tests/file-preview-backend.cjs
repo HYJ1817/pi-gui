@@ -490,6 +490,35 @@ function sparse(root, rel, size, header) {
         ok(injected); eq(response.status, 409); ok(!response.bytes.includes(Buffer.from('NEW SECRET!')));
       } finally { fs.promises.open = originalOpen; }
     });
+    await check('preview refuses inconsistent header bytes even if the file timestamps have not advanced', async () => {
+      const target = write(rootA, 'unchanged-stats.txt', 'original data');
+      const meta = await metadata('unchanged-stats.txt');
+      const originalOpen = fs.promises.open;
+      let changes = 0;
+      fs.promises.open = async (...args) => {
+        const handle = await originalOpen.apply(fs.promises, args);
+        if (path.resolve(String(args[0])) === path.resolve(target)) {
+          const read = handle.read.bind(handle);
+          let headerRead = false;
+          handle.read = async (...readArgs) => {
+            const result = await read(...readArgs);
+            // Simulate a same-size in-place edit between header and content
+            // reads on a volume with coarse timestamps. All stat fields match.
+            if (headerRead) { changes++; result.buffer[0] = 0x58; }
+            headerRead = true;
+            return result;
+          };
+        }
+        return handle;
+      };
+      try {
+        for (const headers of [{}, { Range: 'bytes=3-6' }]) {
+          const result = await request(contentUrl('unchanged-stats.txt', meta.body.file.fileId), { headers });
+          eq(result.status, 409); eq(result.body.code, 'file_changed');
+        }
+        eq(changes, 2);
+      } finally { fs.promises.open = originalOpen; }
+    });
     await check('external revocation during a descriptor read discards the entire first buffer', async () => {
       const target = write(outside, 'read-revoke.txt', 'never-disclose-this');
       const grant = approve(target, 'file');
@@ -584,6 +613,7 @@ function sparse(root, rel, size, header) {
       eq(grants.list(scopes[A]).grants.some(g => g.id === grant.id), false);
     });
 
+    await require('./file-preview-search.cjs')({ createFiles, world, check, eq, ok });
     write(rootA, 'search/deep/Needle.txt', 'one'); write(rootA, 'search/other.txt', 'two');
     write(rootA, '.hidden-needle.txt', 'hidden'); write(rootA, '.hidden/needle.txt', 'hidden');
     write(rootA, 'node_modules/needle.txt', 'dependency'); write(rootB, 'needle-b.txt', 'b');

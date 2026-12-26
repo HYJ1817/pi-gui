@@ -60,6 +60,9 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   const pullRequests = new WeakMap();
   // In-flight request coalescing only; lives/leases remain the lifetime owners.
   const reservedLaunches = new Map();
+  // These records have a verified binding newer than the v1 manifest. A
+  // successful replacement writes every reserved child in the same snapshot.
+  const pendingChildBindings = new Set();
   const pendingResumes = new Map();
   const pendingNativeAdmissions = new Map();
   // Completed edit isolation receipts survive removal of the old live. They
@@ -255,6 +258,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       draftIndex = new Map(drafts.map(([id, requestId, kind]) => [id, { requestId, kind }]));
     }
     replaceMetadata(manifest, { version: 1, items });
+    pendingChildBindings.clear();
   }
   function replaceMetadata(target, value) {
     const tmp = path.join(dataRoot, `.conversations-${randomUUID()}.tmp`);
@@ -418,7 +422,10 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       && record.requestId && !isSubagentRequestId(record.requestId) && !record.unflushedBranch
       && !record.sessionLocator && !record.sessionIdentity && record.nameSource === 'seed'
       && (!record.sessionName || record.sessionName === '新会话') && title.revision === 0;
-    return { conversationId: record.conversationId, workspace: { ...record.workspace }, kind: project ? 'project' : 'worktree',
+    // A reserved child keeps its workspace and SSE timeline for the parent
+    // task surface. Its durable request namespace also survives cold startup.
+    const kind = isSubagentRequestId(record.requestId) ? 'subagent' : project ? 'project' : 'worktree';
+    return { conversationId: record.conversationId, workspace: { ...record.workspace }, kind,
       ...(unstartedProjectSession ? { unstartedProjectSession: true } : {}),
       /* P32.4：侧栏要按**创建时间**排会话，且点击不得让行换位。排序键必须来自
        * 后端持久记录（record.createdAt），不能由前端按「最近活动」猜 ——
@@ -442,7 +449,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         compactionUnconfirmed: live.compactRequest.unconfirmed } : {}),
       attention: live?.attention === true, focused: focused === record.conversationId, historyRequired: live?.historyRequired === true,
       outcome: outcome ? { kind: outcome.kind, reason: outcome.reason, sequence: outcome.sequence } : null,
-      error: live?.error || (exit ? 'runtime_unavailable' : null), stop: live?.adapter?.getState().stop || null,
+      error: live?.error || (pendingChildBindings.has(record) ? 'metadata_write_failed' : exit ? 'runtime_unavailable' : null),
+      stop: live?.adapter?.getState().stop || null,
       ...(live?.cleanupState ? { cleanupState: live.cleanupState } : {}),
       ...(live ? { execution: executionMetadata(live) } : {}) };
   }
@@ -689,14 +697,18 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
      * 这次核对完成，否则首轮成功时拿不到 locator，自动标题永远不会生成。 */
     /* 自动标题只观察**已确认成功且有可见输出**的终态。传的是后端持有的
      * locator/身份，不是 Renderer 能伪造的字段；service 会再读一次文件核对。 */
-    if (event.type === 'agent_settled' && event.generationResult?.outcome === 'success'
+    if (event.type === 'agent_settled' && !isSubagentRequestId(live.record.requestId) && event.generationResult?.outcome === 'success'
       && event.generationResult.hasVisibleOutput === true && event.aborted !== true) {
       // One bounded eligibility record survives an obsolete refresh. A later
       // current proof may fulfill it; no unverified locator is retained here.
       live.pendingTitleObservation ??= { owner: owner(live), result: event.generationResult };
     }
-    const settledRefresh = event.type === 'agent_settled' ? refreshSession(live) : null;
-    if (settledRefresh) void settledRefresh.catch(() => {});
+    if (event.type === 'agent_settled') {
+      const refresh = refreshSession(live).catch(() => false);
+      // The first file may have appeared since ready. Keep this owner's proof
+      // available to normal child completion without delaying Stop or shutdown.
+      if (isSubagentRequestId(live.record.requestId)) live.childHistoryRefresh = refresh;
+    }
     // A response settles only its captured request. Other requests may still be
     // awaiting acknowledgement, even before the first agent_start arrives.
     if (event.type === 'response' && typeof event.success === 'boolean' && TURNS.has(event.command) && live.pendingTurns.get(event.id) === event.command) {
@@ -852,7 +864,10 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       if (live.error === 'session_state_unconfirmed') live.error = null;
       delete live.sessionRefreshBlocked;
     }
-    try { save(); } catch { live.error = 'metadata_write_failed'; }
+    try { save(); } catch {
+      if (isSubagentRequestId(record.requestId)) pendingChildBindings.add(record);
+      else live.error = 'metadata_write_failed';
+    }
     changed(live);
     providerLifecycle();
     const observation = live.pendingTitleObservation;
@@ -1112,7 +1127,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   // Explicit execution/resume only. A failed launch preserves the reservation;
   // replaying reserve or reading history never retries execution. The caller
   // must separately authorize any subsequent launch after confirmed cleanup.
-  function launchReserved(args) {
+  function launchReserved(args, onCleanupPending) {
     let input;
     try { input = reservedLaunchInput(args); }
     catch (error) { return Promise.reject(error); }
@@ -1148,7 +1163,17 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         return live.adapter;
       } catch (error) {
         safeLog('runtime.start_failed', { phase: 'reserved_launch', code: error?.code || 'runtime_start_failed' });
-        await retire(live).catch(() => {}); // Unconfirmed cleanup retains its own lease/live.
+        // close() revokes ownership before queueing retirement. A late
+        // validation/start failure must never retry that Stop's disposal.
+        if (!belongs(live)) throw fail(error?.code || 'runtime_start_failed');
+        try { await retire(live); }
+        catch {
+          // Only the initiating backend caller sees both sides of this exact
+          // retirement. Do not recover a cleanup owner by conversation ID.
+          if (live.cleanupState === 'failed' && lives.get(conversationId) === live) {
+            onCleanupPending?.({ ...live.closedOwner }, owner(live));
+          }
+        }
         throw fail(error?.code || 'runtime_start_failed');
       }
     }
@@ -1600,6 +1625,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       resolve(expected);
       const branch = await live.adapter.executionBranch({ kind: 'runtime', owner: owner(live) }, branchEpoch,
         detailTarget, onVerifiedPath, options);
+      if (options?.settleChild && live.childHistoryRefresh) await live.childHistoryRefresh;
       await validateWorkspace(live.record.workspace);
       return resolve(expected) === live && live.executionBranchEpoch === branchEpoch ? branch : null;
     } catch { return null; }
@@ -1932,6 +1958,9 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       };
       const cleanup = await Promise.allSettled([invalidateResources(live), disposeAdapter()]);
       if (cleanup.some(result => result.status === 'rejected')) throw fail('cleanup_pending');
+      // A failed final write must not discard the only verified locator.
+      // Retry after process cleanup. Further attempts reuse adapterDisposed.
+      if (pendingChildBindings.has(live.record)) save();
       live.cleanupState = 'completed';
       leases.get(live.key)?.delete(live); if (!leases.get(live.key)?.size) leases.delete(live.key);
       if (lives.get(live.record.conversationId) === live) lives.delete(live.record.conversationId);
@@ -1939,7 +1968,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       touch(live);
       publish({ type: 'runtime_closed', backendInstance, owner: live.closedOwner, conversationId: live.record.conversationId, item: summary(live.record) });
       providerLifecycle();
-    })().catch(e => { live.retirePromise = null; live.cleanupState = 'failed'; live.error = 'cleanup_pending';
+    })().catch(e => { live.retirePromise = null; live.cleanupState = 'failed';
+      live.error = e?.code === 'metadata_write_failed' ? 'metadata_write_failed' : 'cleanup_pending';
       safeLog('runtime.cleanup_failed', { phase: 'retire', reason: 'cleanup_pending' });
       touch(live);
       publish({ type: 'runtime_state', owner: owner(live), item: summary(live.record) }); throw fail('cleanup_pending'); });
@@ -2018,7 +2048,14 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     }));
     return receipts.every(result => result.status === 'fulfilled' && result.value === true);
   }
-  async function dispose() { disposed = true; pendingResumes.clear(); await queue.catch(() => {}); const results = await Promise.allSettled([...lives.values()].map(retire)); if (results.some(r => r.status === 'rejected')) throw fail('cleanup_pending'); }
+  async function dispose() {
+    // Last chance before guardStore rejects writes. Never skip process cleanup
+    // on a storage fault; retirement below still reports unconfirmed cleanup.
+    if (pendingChildBindings.size) try { save(); } catch { /* retained for retirement */ }
+    disposed = true; pendingResumes.clear(); await queue.catch(() => {});
+    const results = await Promise.allSettled([...lives.values()].map(retire));
+    if (results.some(r => r.status === 'rejected')) throw fail('cleanup_pending');
+  }
   function providerSyncTargets() {
     return [...lives.values()].filter(belongs).map(live => {
       const adapter = live.adapter;
@@ -2116,6 +2153,15 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
      * locator 是绑定时已证明过的绝对路径；读历史只读它，不需要、也不接受
      * Renderer 传路径。这样 dormant 会话也能看历史而不必 spawn 一个 child。 */
     historyTarget: id => { guardStore(); const record = records.get(id); return record ? historyTarget(record) : null; },
+    subagentSessionIds(cwd) {
+      // Exclusions only, from in-memory reservations. A broken manifest leaves
+      // records empty and cannot revoke the native scanner's own authority.
+      const ids = new Set(), project = rootKey(cwd);
+      for (const record of records.values()) {
+        if (record.sessionId && isSubagentRequestId(record.requestId) && rootKey(record.workspace.cwd) === project) ids.add(record.sessionId);
+      }
+      return ids;
+    },
     async projectHistoryTargets(cwd) {
       guardStore();
       const targets = [], checked = new Map();

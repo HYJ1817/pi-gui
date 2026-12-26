@@ -159,7 +159,8 @@ function discoveryNote(state, { onRefresh, onTest, onCancel }) {
     'data-test-status': state?.test?.status || 'idle',
     'aria-busy': progress ? 'true' : 'false',
   }, unsupported || progress || error ? icon(unsupported ? 'info' : progress ? 'refresh' : 'alert', 14) : null,
-  h('span', { class: 'pm-discovery-text', text }), ...actions);
+  h('span', { class: 'pm-discovery-text', text,
+    role: error || (state?.test?.status === 'failed' && !state.test.modelId) ? 'alert' : null }), ...actions);
 }
 
 function candidateRow(model, draft, dispatch, errors) {

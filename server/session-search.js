@@ -327,7 +327,7 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
     const nativeByFile = new Map(items.map(item => [physicalFileKey(item.file), item]).filter(([key]) => key));
     const titleTargets = new Map(), parallel = [];
     for (const target of Array.isArray(candidates) ? candidates : []) {
-      if (!target?.sessionId || target.locator?.nativeSessionId !== target.sessionId) continue;
+      if (target?.restricted || !target?.sessionId || target.locator?.nativeSessionId !== target.sessionId) continue;
       const physicalFile = physicalFileKey(target.sessionLocator);
       const native = physicalFile ? nativeByFile.get(physicalFile) : null;
       if (native && native.sessionId === target.sessionId && P.normCwd(native.cwd) === P.normCwd(target.cwd)) {

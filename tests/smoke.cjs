@@ -155,6 +155,7 @@ let stubCompat = null;
  * 「有配置 / 没项目 / 模型失效 / 环境变量钉住 / 配置读坏了」各种状态。 */
 const CFG_DEFAULTS = { version: 2, model: null, thinking: null, instructions: '', ignore: [], commands: [], fallback: { enabled: false, chain: [] } };
 let stubProjectConfig = {
+  revision: 'settings-fixture',
   ok: true,
   hasProject: true,
   exists: true,
@@ -4028,8 +4029,9 @@ staticCheck();
     const fallbackTrigger = pickerTrigger(card, '选择备用模型');
     const tas = [...card.querySelectorAll('textarea')];
 
-    check('设置弹层：有模型 / 思考 / 备用三个 Picker 与两个文本域，没有原生下拉', () =>
-      Boolean(modelTrigger && thinkingTrigger && fallbackTrigger && !card.querySelector('select') && tas.length === 2));
+    check('设置弹层：模型 / 思考 / 备用三个 Picker、指令与忽略规则、双栏多行命令，没有原生下拉', () =>
+      Boolean(modelTrigger && thinkingTrigger && fallbackTrigger && !card.querySelector('select') && tas.length === 4
+        && tas[2].matches('.cfg-cmd-name') && tas[3].matches('.cfg-cmd-text')));
     const modelOptions = openPicker(modelTrigger);
     check('设置弹层：模型选项显示对应供应商', () => {
       const labels = modelOptions.map((option) => option.textContent.trim());
@@ -4111,7 +4113,7 @@ staticCheck();
     /* 保存失败：弹层必须留着，输入不能丢 */
     stubSaveResult = { ok: false, error: '保存失败：EACCES' };
     $('toasts').innerHTML = '';
-    const btnSave2 = [...card3.querySelectorAll('.modal-actions .btn')].find((b) => b.textContent === '保存');
+    const btnSave2 = [...card3.querySelectorAll('.modal-actions .btn')].find((b) => b.textContent === '修复并保存');
     btnSave2.onclick();
     await new Promise((r) => setTimeout(r, 30));
     check('保存失败：弹层不关闭（用户输入不丢）', () => $('modal').hidden === false || '被关掉了');
@@ -7077,10 +7079,17 @@ staticCheck();
       window.activateProject('C:\\project-c', 'C'),
     ];
     await Promise.all(switches);
-    es.emit({ type: 'bridge_status', state: 'ready', cwd: 'C:\\project-c', bridgeRun: 500, _seq: 10000 });
-    emitBootRead('get_state', { bridgeRun: 500, _seq: 10001, data: { sessionName: 'C', sessionId: 'fixture-project-c', isStreaming: false } });
-    emitBootRead('get_available_thinking_levels', { bridgeRun: 500, data: { levels: [] } });
-    emitBootRead('get_messages', { bridgeRun: 500, _seq: 10002, data: { messages: [{ role: 'user', content: [{ type: 'text', text: 'C history' }] }] } });
+    // publishClassicExecution stamps ready and each read with primaryOwner().
+    // A new process must not retain the initial workspace's run-1 owner.
+    const projectC = bridgeRun => ({ bridgeRun, legacyOwner: {
+      backendInstance: 'smoke-backend', projectId: 'project-c', repoId: null,
+      workspaceId: 'project-c', workspaceEpoch: '2', conversationId: 'classic-chat',
+      runtimeId: 'smoke-classic-runtime', runtimeGeneration: String(bridgeRun), sessionId: 'fixture-project-c',
+    } });
+    es.emit({ type: 'bridge_status', state: 'ready', cwd: 'C:\\project-c', bridgeInstance: 'smoke-classic-runtime', ...projectC(500), _seq: 10000 });
+    emitBootRead('get_state', { ...projectC(500), _seq: 10001, data: { sessionName: 'C', sessionId: 'fixture-project-c', isStreaming: false } });
+    emitBootRead('get_available_thinking_levels', { ...projectC(500), data: { levels: [] } });
+    emitBootRead('get_messages', { ...projectC(500), _seq: 10002, data: { messages: [{ role: 'user', content: [{ type: 'text', text: 'C history' }] }] } });
     es.emit({ type: 'response', command: 'get_messages', success: true, bridgeRun: 499, _seq: 10003, data: { messages: [{ role: 'user', content: [{ type: 'text', text: 'OLD history' }] }] } });
     check('A→B→C 仅 C 更新项目与消息', () =>
       window.S.cwd === 'C:\\project-c' && $('title').textContent === 'C' && $('stream').textContent.includes('C history') && !$('stream').textContent.includes('OLD history'));
@@ -7092,11 +7101,11 @@ staticCheck();
     check('SSE backlog 重放不重复 Tool Entry', () => window.document.querySelectorAll('.tl-item[data-id="p4-tool"]').length === toolCount);
     es.emit({ type: 'bridge_status', state: 'exited', bridgeRun: 500, cwd: 'C:\\project-c', _seq: 10005, code: 1 });
     check('pi crash 收尾 running Tool', () => window.document.querySelectorAll('.tl-item[data-status="running"]').length === 0);
-    es.emit({ type: 'bridge_status', state: 'ready', bridgeRun: 501, cwd: 'C:\\project-c', _seq: 10006 });
+    es.emit({ type: 'bridge_status', state: 'ready', bridgeInstance: 'smoke-classic-runtime', ...projectC(501), cwd: 'C:\\project-c', _seq: 10006 });
     const restored = { messages: [{ role: 'user', content: [{ type: 'text', text: 'restored once' }] }] };
-    emitBootRead('get_messages', { bridgeRun: 501, _seq: 10007, data: restored });
-    emitBootRead('get_state', { bridgeRun: 501, _seq: 10008, data: { sessionId: 'fixture-project-c' } });
-    emitBootRead('get_messages', { bridgeRun: 501, _seq: 10009, data: restored });
+    emitBootRead('get_messages', { ...projectC(501), _seq: 10007, data: restored });
+    emitBootRead('get_state', { ...projectC(501), _seq: 10008, data: { sessionId: 'fixture-project-c' } });
+    emitBootRead('get_messages', { ...projectC(501), _seq: 10009, data: restored });
     check('重复历史重建仍只有一份消息', () => window.document.querySelectorAll('.msg.user').length === 1);
     window.fetch = baseFetch;
   }

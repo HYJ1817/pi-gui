@@ -28,11 +28,17 @@ const path = require('node:path');
     assert.deepEqual(after.bytes, before.bytes);
     assert.equal(after.identity, before.identity);
   };
+  const readRevision = async handle => {
+    let revision;
+    await handle({ method: 'GET', headers: {} }, { writeHead() {}, end(body) { revision = JSON.parse(body).revision; } });
+    return revision;
+  };
   const scopedPut = async (cwd, payload) => {
     const store = createProjectConfig({ runtime: { getCurrentCwd: () => cwd }, env: {},
       withScopedProject: async (_req, action) => action({ cwd, scope: { conversationId: 'fixture' } }) });
     const req = { method: 'PUT', headers: {}, on(event, fn) { this.listeners ||= {}; this.listeners[event] = fn; } };
     const res = { writeHead(status) { this.status = status; }, end(body) { this.body = JSON.parse(body); } };
+    payload = { expectedRevision: await readRevision(store.handleScoped), ...payload };
     const pending = store.handleScoped(req, res);
     req.listeners.data(Buffer.from(JSON.stringify(payload))); req.listeners.end(); await pending;
     return res;
@@ -40,11 +46,39 @@ const path = require('node:path');
   const classicPut = async (cwd, payload) => {
     const req = { method: 'PUT', headers: {}, on(event, fn) { this.listeners ||= {}; this.listeners[event] = fn; } };
     const res = { writeHead(status) { this.status = status; }, end(body) { this.body = JSON.parse(body); } };
-    const pending = mk(cwd).handle(req, res);
+    const store = mk(cwd);
+    payload = { expectedRevision: await readRevision(store.handle), ...payload };
+    const pending = store.handle(req, res);
     req.listeners.data(Buffer.from(JSON.stringify(payload))); req.listeners.end(); await pending;
     return res;
   };
   try {
+    for (const [name, save] of [['Classic', classicPut], ['Runtime', scopedPut]]) {
+      await checkAsync(name + ' preserves an external edit at the final config write and reports a form conflict', async () => {
+        const { Socket } = require('node:net');
+        const cwd = path.join(temp, 'last-write-' + name);
+        fs.mkdirSync(projectDir(cwd), { recursive: true });
+        const file = configPath(cwd), generated = instructionsPath(cwd);
+        fs.writeFileSync(file, JSON.stringify(config('A'))); fs.writeFileSync(generated, 'before');
+        const external = JSON.stringify(config('B'));
+        const original = Socket.prototype.write;
+        let updates = 0;
+        Socket.prototype.write = function (chunk, ...args) {
+          let request;
+          try { request = JSON.parse(String(chunk)).request; } catch {}
+          if (request?.op === 'write' && request.path === '.pi-gui/config.json') {
+            fs.writeFileSync(file, external); updates++;
+          }
+          return original.call(this, chunk, ...args);
+        };
+        try {
+          const r = await save(cwd, { thinking: 'high' });
+          assert.equal(updates, 1); assert.equal(fs.readFileSync(file, 'utf8'), external);
+          assert.equal(fs.readFileSync(generated, 'utf8'), 'before');
+          assert.equal(r.status, 409); assert.equal(r.body.code, 'project_config_changed');
+        } finally { Socket.prototype.write = original; }
+      });
+    }
     for (const transition of ['A-B', 'A-B-A', 'same-cwd-session', 'same-cwd-bridge', 'body-await']) {
       await checkAsync(`Classic async save rejects ${transition} ownership changes without writing or restarting`, async () => {
         const { Socket } = require('node:net');
@@ -57,6 +91,7 @@ const path = require('node:path');
         const runtime = { getCurrentCwd: () => cwd, getWorkspaceGeneration: () => generation };
         const owner = () => ({ workspaceEpoch: generation, sessionId: session, bridgeRun });
         const admitted = owner(), store = createProjectConfig({ runtime, env: {}, getClassicScope: owner, restartPi: () => { restarts++; } });
+        const expectedRevision = await readRevision(store.handle);
         const router = createRouter({ auth: { denyRequest: () => null }, projectConfig: store, requireLegacyScope: () => true, legacyScope: owner });
         const change = () => {
           changed = true;
@@ -78,7 +113,7 @@ const path = require('node:path');
           const res = { writeHead(status) { this.status = status; }, end(body) { this.body = JSON.parse(body); } };
           const pending = router(req, res);
           if (transition === 'body-await') change();
-          req.listeners.data(Buffer.from(JSON.stringify({ __expectedCwd: project, thinking: 'high' })));req.listeners.end();
+          req.listeners.data(Buffer.from(JSON.stringify({ __expectedCwd: project, expectedRevision, thinking: 'high' })));req.listeners.end();
           await pending;
           assert.equal(changed, true);assert.equal(res.status, 409);assert.equal(res.body.ok, false);assert.equal(restarts, 0);
           unchanged(before, file);

@@ -106,7 +106,7 @@ import {
 import { requestSessionStats } from './session-stats.js';
 import { bindClassicAttachmentPicker, filesFromDataTransfer, handleFiles, renderAttachments } from './attachments.js';
 import { openActionMenu, MENU_ICONS } from './ui/action-menu.js';
-import { loadProjects, openDirPicker, setSessionsSlot, setProjectSessionActions, flushProjectSessionAction, registeredProject, registeredProjects, expandConversationProject, projectForConversation, setConversationProject } from './projects.js';
+import { loadProjects, openDirPicker, setSessionsSlot, setProjectSessionActions, reconcileManagedWorktree, flushProjectSessionAction, registeredProject, registeredProjects, expandConversationProject, projectForConversation, setConversationProject } from './projects.js';
 import { loadProviders, openProvidersPanel, openProviderAuthPanel, setProviderModelPicker, restartPi as restartClassicPi } from './providers.js';
 import { applyProjectPreferences, openProjectSettings, hasProjectSettingsTarget, setRuntimeModelCatalog } from './project-config.js';
 import { loadGitStatus, openChangesPanel, refreshGitNow } from './git.js';
@@ -468,6 +468,8 @@ function newOrdinarySession(project = selectedProject()) {
 setSessionOpenHandler(openProjectSession);
 setNewSessionNavigator(() => newOrdinarySession());
 setProjectSessionActions({ newSession, search: openSessionSearch, renderPreviewRows: renderProjectPreviewRows, previewRow: createSidebarPreviewRow, openPreviewSession: openSidebarPreviewSession,
+  beginSelectionIntent: () => { sessionSelection.cancelPending(); return sessionSelection.captureIntent(); },
+  captureSelectionIntent: () => sessionSelection.captureIntent(),
   openBackgroundSession: openProjectSession,
   newBackgroundSession: newOrdinarySession,
   browseProject: project => {
@@ -810,6 +812,53 @@ function clearClassicTransportUncertainty() {
   syncNotice();
 }
 
+// The owner is installed before RPC matches the read id. Protect it both
+// during boot and after the new transcript and draft agree on their session.
+// A real session handoff clears the transcript before booting the next one.
+function acceptsSwitchRead(evt) {
+  if (evt.type !== 'response'
+    || !['get_state', 'get_messages', 'get_available_thinking_levels'].includes(evt.command)) return true;
+  const pending = S.syncPending;
+  const owner = S.legacyOwner;
+  if (pending) {
+    if (!currentProjectSync(pending)) return false;
+    const expected = evt.command === 'get_state' ? pending.stateId
+      : evt.command === 'get_messages' ? pending.messagesId : pending.levelsId;
+    if (evt.id !== expected) return false;
+    if (evt.command === 'get_state' && evt.success && evt.legacyOwner?.sessionId
+      && evt.data?.sessionId !== evt.legacyOwner.sessionId) return false;
+  }
+  if (!owner || !evt.legacyOwner) return true;
+  if (!pending && (!owner.sessionId || owner.sessionId !== S.state?.sessionId
+    || owner.sessionId !== classicThreadSessionId() || owner.runtimeId !== S.bridgeInstance
+    || Number(owner.runtimeGeneration) !== S.bridgeRun)) return true;
+  const binding = pending && evt.command === 'get_state' && evt.id === pending.stateId && evt.success
+    && owner.sessionId === null && evt.data?.sessionId === evt.legacyOwner.sessionId;
+  return secondaryOwnerFields.every(key => (binding && key === 'sessionId') || owner[key] === evt.legacyOwner[key]);
+}
+
+function currentProjectSync(pending) {
+  return pending?.stateId && pending === S.syncPending && S.switching && S.bridgeState === 'ready'
+    && pending.workspace === S.workspaceGeneration && pending.bridgeRun === S.bridgeRun && pending.bridgeInstance === S.bridgeInstance;
+}
+
+function finishProjectSync() {
+  const pending = S.syncPending;
+  if (!currentProjectSync(pending)) return;
+  // applyState binds the draft only after the thinking-level read settles.
+  // Until then typing would go to the temporary "nosession" draft.
+  if (pending.state || pending.messages || !pending.sessionId || S.state?.sessionId !== pending.sessionId
+    || classicThreadSessionId() !== pending.sessionId || (S.legacyOwner && S.legacyOwner.sessionId !== pending.sessionId)) {
+    if (pending.retryAvailable) syncNotice();
+    return;
+  }
+  S.switching = false;
+  S.syncPending = null;
+  if (pending.retryAvailable) syncNotice();
+  applyProjectState();
+  flushProjectSessionAction();
+}
+
 function handleEvent(evt, frameLength) {
   /* 授权撤销可能来自另一个 HTTP 调用（例如设置页/另一个客户端），不一定经过
    * preload 的本地事件。SSE 是后端通知所有窗口关闭外部标签、清缓存的通道。 */
@@ -860,6 +909,7 @@ function handleEvent(evt, frameLength) {
   if (evt._replay && evt.legacyOwner && (evt.legacyOwner.runtimeId !== S.bridgeInstance
       || Number(evt.legacyOwner.runtimeGeneration) !== S.bridgeRun)) return;
   if (evt._replay && evt.type === 'response' && evt.command === 'clone') return;
+  if (!acceptsSwitchRead(evt)) return;
   // A late compact reply or lifecycle event cannot establish a new owner.
   if (evt.type === 'compaction_start' || evt.type === 'compaction_end' || evt.type === 'response' && evt.command === 'compact') {
     if (evt._replay || S.switching || !S.legacyOwner || !evt.legacyOwner ||
@@ -912,17 +962,7 @@ function handleEvent(evt, frameLength) {
       // 后端在同步项目指令、应用项目配置时的警告（写入失败、版本不认识…）
       return toast(evt.message, evt.level === 'error' ? 'error' : 'warn');
     case 'response':
-      onResponse(evt);
-      if (S.syncPending && evt.success && (evt.command === 'get_state' || evt.command === 'get_messages')) {
-        S.syncPending[evt.command === 'get_state' ? 'state' : 'messages'] = false;
-        if (!S.syncPending.state && !S.syncPending.messages) {
-          S.switching = false;
-          S.syncPending = null;
-          applyProjectState();
-          flushProjectSessionAction();
-        }
-      }
-      return;
+      return onResponse(evt);
     case 'agent_start':
       if (!evt._replay) S.classicTurnId = evt.classicTurnId ?? null;
       /* 与 Runtime store 同一条协议判据（见 pi agent-session.js）：
@@ -1048,6 +1088,16 @@ function noticeActions(ids) {
 }
 
 function syncNotice() {
+  const pending = S.syncPending;
+  if (pending?.retryAvailable && currentProjectSync(pending)) {
+    return showNotice({ id: 'classic-sync-retry', tone: 'warn',
+      title: uiText('会话尚未同步', 'Session sync incomplete'),
+      detail: uiText('重新读取当前工作区的会话状态和历史后才能发送。', 'Sync this workspace’s session and history before sending.'),
+      actions: [{ label: uiText('重新同步', 'Sync again'), run: () => {
+        if (currentProjectSync(pending)) bootWorkspace();
+      } }],
+    });
+  }
   const model = classicExecutionOutcome && S.bridgeState === 'ready'
     ? {
       id: classicExecutionOutcome === 'interrupted' ? 'classic-execution-interrupted'
@@ -1080,7 +1130,7 @@ function syncNotice() {
   showNotice({ ...model, actions: noticeActions(model.actions) });
   return true;
 }
-onUiLanguageChange(() => { if (classicExecutionOutcome) syncNotice(); });
+onUiLanguageChange(() => { if (classicExecutionOutcome || S.syncPending?.retryAvailable) syncNotice(); });
 
 let recoveryOverdue = false;
 let lastReadyRun;
@@ -1097,6 +1147,23 @@ const bridgeRecovery = createBridgeRecovery({
 });
 setBridgeReconciler(reconcileBridgeSnapshot);
 
+function bootWorkspace({ retry = false } = {}) {
+  const retryAvailable = S.syncPending?.retryAvailable;
+  boot();
+  if (retryAvailable) syncNotice();
+  const pending = S.syncPending;
+  if (!pending) return;
+  pending.onProgress = finishProjectSync;
+  setTimeout(() => {
+    if (!currentProjectSync(pending)) return;
+    // Only repeat reads, at most once. In particular do not re-activate the
+    // project, reapply preferences, or unlock with an unconfirmed transcript.
+    if (!retry && (!pending.sessionId || pending.messages)) return bootWorkspace({ retry: true });
+    pending.retryAvailable = true;
+    syncNotice();
+  }, 12000);
+}
+
 let resumedEditRequestId = null;
 /* 渲染器刷新后，sessionStorage 里还留着未解决事务的 requestId。这里用原
  * requestId 查一次权威状态：已收口就重载历史；仍未解决就给出“重新同步”
@@ -1107,7 +1174,7 @@ async function resumeClassicPendingEdit() {
   const resumed = await resumePendingMessageEdit({
     scope: { kind: 'classic', sessionId, backendInstance: S.bridgeInstance },
     status: requestId => messageEditStatus(requestId),
-    onSettled: () => { boot(); },
+    onSettled: bootWorkspace,
   });
   if (!resumed || !['acceptance_unknown', 'recovery_pending'].includes(resumed.state)) return;
   if (resumedEditRequestId === resumed.record.requestId) return;
@@ -1118,7 +1185,7 @@ async function resumeClassicPendingEdit() {
     if (result?.state === 'accepted' || result?.state === 'failed'
       || result?.state === 'recovery_required' || result?.state === 'stale_session') {
       clearPendingMessageEdit(resumed.record.requestId);
-      boot();
+      bootWorkspace();
       if (result.state === 'accepted') toast('已重新同步，会话已按新消息更新。', 'success', { important: true });
       else toast(messageEditErrorText(result.result?.code || result.state), 'error');
       return;
@@ -1133,7 +1200,7 @@ async function resumeClassicPendingEdit() {
   toast(messageEditErrorText('acceptance_unknown'), 'error', { action: { label: '重新同步', run: sync } });
 }
 
-document.addEventListener('pi-gui:reload-classic-history', () => { boot(); });
+document.addEventListener('pi-gui:reload-classic-history', bootWorkspace);
 
 export function reconcileBridgeSnapshot(snapshot) {
   const classicOwnerChanged = Boolean(snapshot.bridgeInstance && S.bridgeInstance && snapshot.bridgeInstance !== S.bridgeInstance)
@@ -1163,7 +1230,11 @@ export function reconcileBridgeSnapshot(snapshot) {
   if (Number.isInteger(evt.bridgeRun) && Number.isInteger(S.bridgeRun) && evt.bridgeRun < S.bridgeRun) return;
   if (Number.isInteger(evt.bridgeRevision) && Number.isInteger(S.bridgeRevision) && evt.bridgeRevision < S.bridgeRevision) return;
   if (!S.hasProject && S.desiredCwd === null && evt.cwd) return;
-  if (S.switching && evt.cwd && !samePath(evt.cwd, S.desiredCwd)) return;
+  // The first accepted bridge snapshot for a managed worktree is the authority
+  // to move the Classic workspace generation. Match a newer open before
+  // filtering by the previous switch, whose history may still be in flight.
+  reconcileManagedWorktree(evt.cwd);
+  if (S.switching && evt.cwd && !sameProjectPath(evt.cwd, S.desiredCwd)) return;
   if (evt.state !== 'ready' || evt.bridgeInstance && evt.bridgeInstance !== S.bridgeInstance || evt.bridgeRun !== S.bridgeRun) {
     classicExtensionUi.reset();
     resetClassicCompaction();
@@ -1176,7 +1247,12 @@ export function reconcileBridgeSnapshot(snapshot) {
   if (Number.isInteger(evt.bridgeRevision)) S.bridgeRevision = evt.bridgeRevision;
   syncExtensionNoticeRun();
   if (typeof evt.cwd === 'string') S.cwd = evt.cwd;
-  if (snapshot.legacyOwner) {
+  // The HTTP readback and ready event can describe the same run. Its earlier
+  // provisional snapshot must not undo the completed get_state handoff.
+  const staleProvisional = evt.state === 'ready' && snapshot.legacyOwner?.sessionId === null
+    && S.legacyOwner?.sessionId && secondaryOwnerFields.every(key =>
+      key === 'sessionId' || snapshot.legacyOwner[key] === S.legacyOwner[key]);
+  if (snapshot.legacyOwner && !staleProvisional) {
     S.legacyOwner = snapshot.legacyOwner;
     document.dispatchEvent(new CustomEvent('pi-gui:session-evidence-context'));
   }
@@ -1241,24 +1317,13 @@ export function reconcileBridgeSnapshot(snapshot) {
       // The initial backlog can be large. Expose Stop as soon as the bridge
       // confirms agent_start, before the native transcript arrives.
       if (snapshot.classicRunActive === true && !S.streaming) setStreaming(true);
-      boot();
+      bootWorkspace();
       void resumeClassicPendingEdit();
       /* 项目偏好要在 pi 起来之后再落到会话上。
        * 模型不能当启动参数传（过期引用会让 pi 退出，见 project-config.js 的说明），
        * 只能等 get_available_models 回来核对过再 set_model —— 所以它排在这里，
        * 而不是跟 --thinking 一起进启动参数。 */
       applyProjectPreferences();
-      if (S.switching) {
-        const generation = S.workspaceGeneration;
-        setTimeout(() => {
-          if (S.switching && generation === S.workspaceGeneration && S.bridgeState === 'ready') {
-            S.switching = false;
-            S.syncPending = null;
-            applyProjectState();
-            setStatus('状态同步超时。可以重试切换项目或重启 pi。');
-          }
-        }, 12000);
-      }
       return;
     case 'exited':
       if (S.streaming) classicExecutionOutcome = 'interrupted';

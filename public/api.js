@@ -318,7 +318,22 @@ export const controlProcess = body => sendJSON('/api/processes',{body});
 export const fetchProcessLogs = (generation,id,revision,cursor=0) => getJSON('/api/processes?'+new URLSearchParams({generation,id,revision,cursor}));
 export const fetchProjects = () => getJSON('/api/projects');
 export const fetchWorktrees = project => getJSON('/api/worktrees?' + new URLSearchParams({ project }));
-export const worktreeAction = (action, args, contextGeneration) => sendJSON('/api/worktrees', { body: { action, ...args, contextGeneration } });
+export async function worktreeAction(action, args, contextGeneration) {
+  if (action !== 'open') return sendJSON('/api/worktrees', { body: { action, ...args, contextGeneration } });
+  const controller = new AbortController();
+  let timer;
+  const request = sendJSON('/api/worktrees', {
+    body: { action, ...args, contextGeneration }, signal: controller.signal,
+  });
+  const deadline = new Promise(resolve => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve({ ok: false, network: true, timedOut: true, code: 'worktree_open_unknown' });
+    }, 10000);
+  });
+  try { return await Promise.race([request, deadline]); }
+  finally { clearTimeout(timer); }
+}
 
 /** 版本检查（P5）。后端只读公开 GitHub Release 元数据，不下载、不安装。
  *
@@ -407,15 +422,15 @@ export const restartBackend = () => sendJSON('/api/restart');
  * and Classic cwd/owner cannot silently replace it after an await. */
 export const fetchProjectConfig = (target = null, { signal } = {}) => target?.kind === 'runtime'
   ? getJSON('/api/project-config/scoped', { 'X-Pi-Gui-Project-Scope': JSON.stringify(target.scope) }, { signal })
-  : getJSON('/api/project-config', target?.owner ? { 'X-Pi-Gui-Owner': JSON.stringify(target.owner) } : undefined);
+  : getJSON('/api/project-config', target?.owner ? { 'X-Pi-Gui-Owner': JSON.stringify(target.owner) } : undefined, { signal });
 
 export const fetchDraftModelOptions = (scope, { signal } = {}) =>
   getJSON('/api/project-config/model-options', { 'X-Pi-Gui-Project-Scope': JSON.stringify(scope) }, { signal });
 
-export const saveProjectConfig = (config, target = null) => target?.kind === 'runtime'
-  ? sendJSON('/api/project-config/scoped', { method: 'PUT', body: config, applicationScoped: true,
+export const saveProjectConfig = (config, target = null, { signal } = {}) => target?.kind === 'runtime'
+  ? sendJSON('/api/project-config/scoped', { method: 'PUT', body: config, signal, applicationScoped: true,
     headers: { 'X-Pi-Gui-Project-Scope': JSON.stringify(target.scope) } })
-  : sendJSON('/api/project-config', { method: 'PUT', body: { ...config, __expectedCwd: target ? target.cwd : S.cwd },
+  : sendJSON('/api/project-config', { method: 'PUT', signal, body: { ...config, __expectedCwd: target ? target.cwd : S.cwd },
     ...(target ? { applicationScoped: true, headers: target.owner ? { 'X-Pi-Gui-Owner': JSON.stringify(target.owner) } : {} } : {}) });
 
 /* ---------- 供应商 ---------- */

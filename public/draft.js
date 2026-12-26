@@ -89,6 +89,13 @@ function storage() {
   }
 }
 
+// Recovery must distinguish a proven empty slot from a failed read or an
+// unrecognized draft. Do not parse, repair or remove a different writer's data.
+export function draftSlotEmpty(key) {
+  if (!key || transientDrafts.has(key)) return false;
+  try { return storage()?.getItem(key) === null; } catch { return false; }
+}
+
 /** 读一条草稿的文本（读不到/格式不对/版本不对 → ''）。 */
 export function readDraftText(key) {
   if (transientDrafts.has(key)) return transientDrafts.get(key);

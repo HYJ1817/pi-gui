@@ -13,7 +13,7 @@ export function installHtmlWidgetRuntime(view, configuration, post, cloneJson) {
   const requestId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
   const random = () => Array.from(view.crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
   let state = clone(widget.state.state), revision = widget.state.revision, readOnly = widget.readOnly === true;
-  let disposed = false, mutation = Promise.resolve(), telemetryTimer = null;
+  let disposed = false, storageUnsupported = false, mutation = Promise.resolve(), telemetryTimer = null;
   const pending = new Map(), listeners = new Set(), failedSends = new Map(), errors = new Map(), runs = new Map();
   const error = code => Object.assign(new Error(
     code === 'widget_read_only' || code === 'widget_historical_readonly' ? '正在查看历史版本，请返回最新版本后操作。'
@@ -25,12 +25,17 @@ export function installHtmlWidgetRuntime(view, configuration, post, cloneJson) {
       : code === 'widget_busy' ? '请稍候再试。'
       : code === 'widget_retry_required' ? '请先重试未完成的提交。'
       : code === 'widget_disposed' ? '组件已关闭。'
+      : code === 'secure_files_unsupported' ? '当前平台或磁盘不支持保存交互组件。需要 Windows x64 和本机固定 NTFS 磁盘。'
       : code === 'widget_unavailable' ? '暂时无法完成操作，请重试。'
       : code === 'widget_submission_limit' ? '提交次数已达上限。'
       : code === 'widget_submission_conflict' ? '提交内容与先前请求不一致。'
       : '操作未完成，已保留数据，请重试。'), { code });
-  const forgetSend = requestId => {
-    for (const [signature, id] of failedSends) if (id === requestId) failedSends.delete(signature);
+  const settleSend = (requestId, ok) => {
+    for (const [signature, item] of failedSends) {
+      if (item.id !== requestId) continue;
+      if (ok) failedSends.delete(signature);
+      else item.unknown = true;
+    }
   };
   const send = value => { if (!disposed) post({ type: 'widget', ...value }); };
   const boundedText = (value, max) => typeof value === 'string' ? value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').slice(0, max) : '';
@@ -66,6 +71,7 @@ export function installHtmlWidgetRuntime(view, configuration, post, cloneJson) {
   }
   function request(action, payload, stableId = random()) {
     if (disposed) return Promise.reject(error('widget_disposed'));
+    if (storageUnsupported) return Promise.reject(error('secure_files_unsupported'));
     if (readOnly) return Promise.reject(error('widget_read_only'));
     if (pending.size >= 16 || pending.has(stableId)) return Promise.reject(error('widget_busy'));
     return new Promise((resolve, reject) => {
@@ -90,16 +96,21 @@ export function installHtmlWidgetRuntime(view, configuration, post, cloneJson) {
       throw error('widget_invalid_summary');
     }
     const copy = clone(data), signature = JSON.stringify([summary, copy]);
-    let stableId = failedSends.get(signature);
-    if (!stableId) {
+    let item = failedSends.get(signature);
+    // Freeze the bounded identities so a late toolbar receipt can still mark
+    // its submission unknown. No retry or new allocation after this point.
+    if (storageUnsupported) throw error(item?.unknown ? 'widget_submission_unknown' : 'secure_files_unsupported');
+    if (!item) {
       if (failedSends.size >= 8) throw error('widget_retry_required');
-      stableId = random(); failedSends.set(signature, stableId);
+      item = { id: random(), unknown: false }; failedSends.set(signature, item);
     }
     try {
-      const result = await request('submit', { summary, data: copy }, stableId);
+      const result = await request('submit', { summary, data: copy }, item.id);
       failedSends.delete(signature); return result;
     } catch (reason) {
-      if (reason?.code === 'widget_submission_unknown') failedSends.set(signature, stableId);
+      if (reason?.code === 'widget_submission_unknown') {
+        item.unknown = true; failedSends.set(signature, item);
+      }
       throw reason;
     }
   }
@@ -144,23 +155,27 @@ export function installHtmlWidgetRuntime(view, configuration, post, cloneJson) {
     const value = event.data;
     if (!value || value.schemaVersion !== 1 || value.type !== 'widget' || value.id !== id || value.nonce !== nonce) return;
     const fields = { snapshot: ['state', 'readOnly'], response: ['requestId', 'ok', 'state', 'receipt', 'code'],
-      settled: ['requestId', 'ok'], run: ['requestId', 'code'], 'capture-scroll': ['requestId'], 'restore-scroll': ['scroll'] };
+      settled: ['requestId', 'ok', 'code'], 'storage-unsupported': [], run: ['requestId', 'code'],
+      'capture-scroll': ['requestId'], 'restore-scroll': ['scroll'] };
     if (!Object.hasOwn(fields, value.action) || Object.keys(value).some(key =>
       !['schemaVersion', 'type', 'id', 'nonce', 'action', ...fields[value.action]].includes(key))) return;
     try { cloneJson(value, 96 * 1024); } catch { return; }
-    if (value.action === 'snapshot') {
+    if (value.action === 'storage-unsupported') storageUnsupported = true;
+    else if (value.action === 'snapshot') {
       if (typeof value.readOnly !== 'boolean') return;
       readOnly = value.readOnly; snapshot(value.state);
     } else if (value.action === 'response') {
       const item = pending.get(value.requestId);
       if (!item || typeof value.ok !== 'boolean') return;
       pending.delete(value.requestId); clearTimer(item.timer);
+      if (!value.ok && value.code === 'secure_files_unsupported') storageUnsupported = true;
       if (value.state) snapshot(value.state);
       if (value.ok) item.resolve(value.receipt ? clone(value.receipt) : clone(state));
       else item.reject(error(typeof value.code === 'string' ? value.code : 'widget_failed'));
     } else if (value.action === 'settled') {
       if (!requestId(value.requestId) || typeof value.ok !== 'boolean') return;
-      if (value.ok) forgetSend(value.requestId);
+      if (value.ok ? value.code !== undefined : value.code !== 'widget_submission_unknown') return;
+      settleSend(value.requestId, value.ok);
     } else if (value.action === 'run') run(value);
     else if (value.action === 'capture-scroll' && requestId(value.requestId)) {
       send({ action: 'scroll', requestId: value.requestId, scroll: { left: view.scrollX, top: view.scrollY } });

@@ -38,6 +38,7 @@ const scopeHeader = call => {
 async function uiFixture() {
   const errors = [], calls = [], held = [];
   let hold = false, failSave = false, items = [item('B'), item('C')];
+  let edit = {}, saveResult = null;
   const console = new VirtualConsole(); console.on('jsdomError', error => errors.push(error.message));
   const dom = new JSDOM(fs.readFileSync(path.join(root, 'public/index.html'), 'utf8'), {
     url: 'http://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: console,
@@ -65,12 +66,14 @@ async function uiFixture() {
     if (url.pathname === '/api/project-config' || url.pathname === '/api/project-config/scoped') {
       const target = scopeHeader(call)?.conversationId === ids.B ? 'B' : scopeHeader(call)?.conversationId === ids.C ? 'C' : 'A';
       if (body) {
+        if (saveResult) return json(saveResult);
         if (failSave) return json({ ok: false, code: 'stale_runtime', error: '项目设置已失效，请重新打开。' });
         return json({ ok: true, config: config(body.instructions), restartRequired: false, restarted: false,
           ...(target !== 'A' ? { applyOnNextStart: true } : {}), warnings: [] });
       }
       const result = json({ ok: true, hasProject: true, cwd: '/fixture/' + target, config: config(target === 'A' ? 'CLASSIC-A-INSTRUCTIONS' : 'ORDINARY-' + target + '-INSTRUCTIONS'),
-        defaults: config(''), warnings: [], env: { model: false, provider: true, thinking: true }, thinkingLevels: ['off', 'high'], limits: { instructions: 32768 } });
+        defaults: config(''), revision: 'first', warnings: [], env: { model: false, provider: true, thinking: true },
+        thinkingLevels: ['off', 'high'], limits: { instructions: 32768 }, ...edit });
       if (hold) { const gate = deferred(); held.push({ ...gate, result }); return gate.promise; }
       return result;
     }
@@ -86,6 +89,7 @@ async function uiFixture() {
   return { w, d, errors, calls, select, button,
     hold() { hold = true; }, async release() { hold = false; held.shift()?.resolve(held[0]?.result); },
     held, failSave() { failSave = true; },
+    disk(next) { edit = next; }, respond(next) { saveResult = next; },
     patch(name, changes) { items = items.map(entry => entry.conversationId === ids[name] ? { ...entry, ...changes, revision: entry.revision + 1 } : entry); w.seedRuntimeSnapshot({ backendInstance: 'config-fixture', items }); },
     async close() { for (const gate of held) gate.resolve(gate.result); await tick(); dom.window.close(); },
   };
@@ -165,6 +169,138 @@ async function uiFixture() {
     } finally { await f.close(); }
   });
 
+  await check('conflict keeps draft, preview is read-only, adoption replaces the entire form and revision together', async () => {
+    const f = await uiFixture();
+    try {
+      const puts = () => f.calls.filter(call => call.method === 'PUT');
+      const input = () => f.d.querySelector('#modalCard textarea:not([readonly])');
+      const press = async text => { const button = f.button(text); ok(button, text); button.click(); await tick(); };
+      const latest = { ...config('EXTERNAL-B'), model: { provider: 'gone', id: 'primary' },
+        fallback: { enabled: true, chain: [{ providerId: 'p', modelId: 'b' }, { providerId: 'q', modelId: 'a' }] },
+        ignore: ['one', 'two'], commands: [{ name: 'Test', command: 'npm test' }] };
+      f.select('B'); await tick(); await f.w.openProjectSettings();
+      input().value = 'DRAFT-C';
+      f.disk({ revision: 'second', config: latest });
+      f.respond({ ok: false, code: 'project_config_changed' });
+      await press('保存'); equal(puts()[0].body.expectedRevision, 'first');
+      equal(input().value, 'DRAFT-C'); ok(f.d.querySelector('#modalCard [role=alert]'));
+      await press('查看最新设置');
+      ok(f.d.querySelector('#modalCard textarea[readonly]').value.includes('EXTERNAL-B'));
+      await press('返回草稿'); equal(input().value, 'DRAFT-C');
+      await press('保存'); equal(puts().length, 1);
+      f.select('C'); await tick(); await press('查看最新设置');
+      equal(scopeHeader(f.calls.findLast(call => call.path.endsWith('/scoped'))).conversationId, ids.B);
+      await press('按最新版重新编辑'); equal(puts().length, 1); equal(input().value, 'EXTERNAL-B');
+      ok(f.d.querySelector('#modalCard textarea[readonly]').value.includes('DRAFT-C'));
+      input().value = 'NEW-EDIT'; await press('保存');
+      const retry = puts()[1]; equal(retry.body.expectedRevision, 'second');
+      for (const key of ['model', 'fallback', 'thinking', 'ignore', 'commands']) equal(retry.body[key], latest[key], key);
+      equal(scopeHeader(retry).conversationId, ids.B); equal(input().value, 'NEW-EDIT');
+      ok(f.d.querySelector('#modalCard [role=alert]')); equal(f.errors, []);
+    } finally { await f.close(); }
+  });
+  for (const kind of ['Classic', 'Runtime']) await check(kind + ' preserves unedited multiline fields by row after editing another command', async () => {
+    const f = await uiFixture();
+    try {
+      if (kind === 'Runtime') { f.select('B'); await tick(); }
+      const source = { ...config('one\r\ntwo'), ignore: ['dist\r\ncache', 'other'], commands: [
+        { name: 'remove', command: 'echo remove' }, { name: 'old\r\nname', command: 'echo A\r\necho B' },
+        { name: 'unchanged', command: 'echo C\necho D' },
+      ] };
+      f.disk({ config: source }); await f.w.openProjectSettings();
+      const rows = f.d.querySelectorAll('#modalCard .cfg-cmd');
+      rows[0].querySelector('button').click();
+      rows[1].querySelector('.cfg-cmd-name').value = 'new';
+      f.button('添加一条').click();
+      const added = f.d.querySelector('#modalCard .cfg-cmd:last-child');
+      added.querySelector('.cfg-cmd-name').value = 'added';
+      added.querySelector('.cfg-cmd-text').value = 'echo E\necho F';
+      f.button('保存').click(); await tick();
+      const put = f.calls.findLast(call => call.method === 'PUT').body;
+      equal(put.commands, [{ name: 'new', command: source.commands[1].command }, source.commands[2],
+        { name: 'added', command: 'echo E\necho F' }]);
+      equal(put.instructions, source.instructions); equal(put.ignore, source.ignore); equal(f.errors, []);
+    } finally { await f.close(); }
+  });
+  await check('incomplete command rows stay editable and cannot silently delete an existing command during repair', async () => {
+    const f = await uiFixture();
+    try {
+      f.disk({ instructionsMissing: true, config: { ...config('recover'), commands: [{ name: 'test', command: 'echo example' }] } });
+      await f.w.openProjectSettings();
+      const style = f.d.createElement('style');
+      style.textContent = fs.readFileSync(path.join(root, 'public/styles.css'), 'utf8');
+      f.d.head.append(style);
+      const boxes = [...f.d.querySelectorAll('#modalCard textarea')];
+      equal(boxes.map(box => f.w.getComputedStyle(box).resize), ['none', 'none', 'none', 'none']);
+      const name = f.d.querySelector('.cfg-cmd-name'), command = f.d.querySelector('.cfg-cmd-text');
+      const save = () => f.button('修复并保存').click();
+      for (const missing of [command, name]) {
+        name.value = 'test'; command.value = 'echo example'; missing.value = '  ';
+        save(); await tick();
+        equal(f.calls.filter(call => call.method === 'PUT').length, 0);
+        ok(f.d.querySelector('#modalCard [role=alert]').textContent.includes('命令'));
+        ok(f.d.activeElement === missing); ok(!f.button('修复并保存').disabled);
+      }
+      name.value = 'renamed'; save(); await tick();
+      equal(f.calls.findLast(call => call.method === 'PUT').body.commands, [{ name: 'renamed', command: 'echo example' }]);
+      equal(f.errors, []);
+    } finally { await f.close(); }
+  });
+  await check('an incomplete save receipt requires checking the latest settings before another write', async () => {
+    const f = await uiFixture();
+    try {
+      await f.w.openProjectSettings();
+      f.d.querySelector('#modalCard textarea').value = 'keep'; f.respond({});
+      f.button('保存').click(); await tick();
+      ok(f.button('查看最新设置')); ok(f.button('保存').disabled);
+      equal(f.d.querySelector('#modalCard textarea').value, 'keep');
+      f.button('保存').click(); await tick();
+      equal(f.calls.filter(call => call.method === 'PUT').length, 1); equal(f.errors, []);
+    } finally { await f.close(); }
+  });
+  await check('uncertain save never replays, unverified reads cannot replace the draft and late reads lose modal ownership', async () => {
+    const f = await uiFixture();
+    try {
+      f.select('B'); await tick(); await f.w.openProjectSettings();
+      f.d.querySelector('#modalCard textarea').value = 'CHECK ME'; f.respond({ ok: false, network: true });
+      f.button('保存').click(); await tick(); ok(f.button('保存').disabled);
+      f.disk({ revision: null }); f.button('查看最新设置').click(); await tick();
+      ok(!f.button('按最新版重新编辑')); equal(f.d.querySelector('#modalCard textarea').value, 'CHECK ME');
+      f.disk({ revision: 'second', config: config('LATE') }); f.hold();
+      f.button('查看最新设置').click(); await tick(); const gate = f.held.shift();
+      f.button('取消').click(); await tick(); f.w.openModal(node => { node.textContent = 'new dialog'; });
+      gate.resolve(gate.result); await tick(); equal(f.d.getElementById('modalCard').textContent, 'new dialog');
+      equal(f.calls.filter(call => call.method === 'PUT').length, 1); equal(f.errors, []);
+    } finally { await f.close(); }
+  });
+  for (const endpoint of ['classic', 'runtime']) await check(endpoint + ' stalled save releases the dialog and keeps the draft for review without replay', async () => {
+    const f = await uiFixture();
+    try {
+      if (endpoint === 'runtime') { f.select('B'); await tick(); }
+      await f.w.openProjectSettings();
+      const input = f.d.querySelector('#modalCard textarea');
+      input.value = 'WAITING FOR RECEIPT';
+      const deadline = new f.w.AbortController();
+      f.w.AbortSignal.timeout = () => deadline.signal;
+      let requests = 0;
+      const fetch = f.w.fetch;
+      f.w.fetch = (url, options) => {
+        if (options?.method !== 'PUT') return fetch(url, options);
+        requests++;
+        return { ok: true, status: 200, json: () => new Promise((_, reject) => {
+          options.signal?.addEventListener('abort', () => reject(new f.w.DOMException('timeout', 'TimeoutError')), { once: true });
+        }) };
+      };
+      const card = f.d.getElementById('modalCard');
+      f.button('保存').click(); await tick();
+      equal(card.getAttribute('aria-busy'), 'true'); ok(f.button('取消').disabled);
+      deadline.abort(); await tick();
+      equal(card.getAttribute('aria-busy'), null); equal(input.value, 'WAITING FOR RECEIPT');
+      ok(f.button('查看最新设置')); ok(f.button('保存').disabled); ok(!f.button('取消').disabled);
+      equal(requests, 1); equal(f.errors, []);
+    } finally { await f.close(); }
+  });
+
   const mod = await import('../server/project-config.js');
   const { createOrdinarySessions } = await import('../server/ordinary-sessions.js');
   const { createRuntimeRegistry } = await import('../server/runtime-registry.js');
@@ -186,13 +322,14 @@ async function uiFixture() {
       },
     });
     const opened = await registry.openProjectSession({ workspace: wsB, sessionId: nativeIds.B }); await tick();
-    let classicCwd = dirs.A, restarts = 0;
-    const runtime = { getCurrentCwd: () => classicCwd };
+    let classicCwd = dirs.A, restarts = 0, generation = 1, sessionEpoch = 1, refuseRestart = false;
+    const runtime = { getCurrentCwd: () => classicCwd, getWorkspaceGeneration: () => generation };
     const withWorkspace = async (identity, action) => ordinary.withWorkspace(identity, async ws => {
       if (barrier) { const captured = barrier; barrier = null; captured.enter.resolve(); await captured.release.promise; }
       return action(ws);
     });
-    const pc = mod.createProjectConfig({ runtime, env: {}, restartPi: () => restarts++,
+    const pc = mod.createProjectConfig({ runtime, env: {}, getClassicScope: () => ({ sessionEpoch }),
+      restartPi: async () => { restarts++; if (refuseRestart) throw Error('编辑事务进行中'); },
       withScopedProject: mod.createProjectConfigScope?.({ getRegistry: () => registry, withWorkspace }) });
     pc.write(config('CLASSIC-A-PRIVATE'));
     const bConfig = mod.createProjectConfig({ runtime: { getCurrentCwd: () => dirs.B }, env: {} }); bConfig.write(config('ORDINARY-B-PRIVATE'));
@@ -218,7 +355,7 @@ async function uiFixture() {
       equal(read.body.cwd, dirs.B); ok(!JSON.stringify(read.body).includes('CLASSIC-A-PRIVATE'));
     });
     await check('scoped API atomically merges only B, strips secrets and never restarts Classic', async () => {
-      const result = await request({ method: 'PUT', body: { instructions: 'NEW-B', ignore: ['dist'], apiKey: 'fixture-secret',
+      const result = await request({ method: 'PUT', body: { expectedRevision: (await request()).body.revision, instructions: 'NEW-B', ignore: ['dist'], apiKey: 'fixture-secret',
         projectPath: dirs.A, absolutePath: dirs.A, __expectedCwd: dirs.A, model: { provider: 'fixture', id: 'model', apiKey: 'nested-secret' } } });
       equal(result.status, 200); equal(result.body.ok, true); equal(result.body.applyOnNextStart, true); equal(result.body.restarted, false);
       equal(JSON.parse(fs.readFileSync(mod.configPath(dirs.B))).instructions, 'NEW-B'); equal(fs.readFileSync(mod.configPath(dirs.A)), oldA);
@@ -235,8 +372,9 @@ async function uiFixture() {
       equal(fs.readFileSync(mod.configPath(dirs.A)), oldA);
     });
     await check('owner changed during awaited workspace proof is rejected before config write', async () => {
-      const captured = scope(); barrier = { enter: deferred(), release: deferred() }; const gate = barrier;
-      const pending = request({ target: captured, method: 'PUT', body: { instructions: 'STALE-WRITE' } });
+      const captured = scope(), expectedRevision = (await request()).body.revision;
+      barrier = { enter: deferred(), release: deferred() }; const gate = barrier;
+      const pending = request({ target: captured, method: 'PUT', body: { expectedRevision, instructions: 'STALE-WRITE' } });
       const entered = await Promise.race([gate.enter.promise.then(() => true), pending.then(() => false)]);
       if (!entered) { equal(entered, true, 'scoped authority must await the existing workspace proof'); return; }
       try { await registry.restart(captured.owner); await tick(); } finally { gate.release.resolve(); }
@@ -254,7 +392,7 @@ async function uiFixture() {
     });
     await check('dormant registered conversation can edit project preferences without starting Pi', async () => {
       await registry.close(registry.getOwner(opened.conversationId)); const captured = scope(); equal(captured.owner, null);
-      const result = await request({ target: captured, method: 'PUT', body: { ignore: ['dormant'] } });
+      const result = await request({ target: captured, method: 'PUT', body: { expectedRevision: (await request()).body.revision, ignore: ['dormant'] } });
       equal(result.status, 200); equal(result.body.ok, true); equal(registry.liveCount(), 0);
       equal(JSON.parse(fs.readFileSync(mod.configPath(dirs.B))).ignore, ['dormant']);
     });
@@ -264,11 +402,12 @@ async function uiFixture() {
       const file = mod.configPath(dirs.B); fs.writeFileSync(file, '{fixture-corruption');
       const read = await request(); equal(read.status, 200); ok(read.body.warnings.length > 0);
       equal(fs.readFileSync(file, 'utf8'), '{fixture-corruption');
-      await request({ method: 'PUT', body: { instructions: 'VALID-B' } }); const before = fs.readFileSync(file);
+      equal((await request({ method: 'PUT', body: { expectedRevision: read.body.revision, instructions: 'VALID-B' } })).status, 200);
+      const before = fs.readFileSync(file), expectedRevision = (await request()).body.revision;
       // Refuse the actual native writer, rather than monkeypatching a Node rename
       // that secure publication no longer uses. Only this TEMP fixture is changed.
       const mode = fs.statSync(file).mode; fs.chmodSync(file, 0o444);
-      try { const result = await request({ method: 'PUT', body: { instructions: 'FAILED-B' } }); equal(result.status, 500); equal(result.body.ok, false); }
+      try { const result = await request({ method: 'PUT', body: { expectedRevision, instructions: 'FAILED-B' } }); equal(result.status, 500); equal(result.body.ok, false); }
       finally { fs.chmodSync(file, mode); }
       equal(fs.readFileSync(file), before); equal(fs.readdirSync(path.dirname(file)).filter(name => name.endsWith('.tmp')).length, 0);
     });
@@ -276,10 +415,269 @@ async function uiFixture() {
       const classicHeaders = { 'X-Pi-Gui-Owner': JSON.stringify(legacyOwner) };
       equal((await request({ route: '/api/project-config', method: 'PUT', body: { thinking: 'high' } })).status, 409);
       const stale = await request({ route: '/api/project-config', method: 'PUT', headers: classicHeaders, body: { thinking: 'high', __expectedCwd: dirs.C } }); equal(stale.status, 409);
-      const saved = await request({ route: '/api/project-config', method: 'PUT', headers: classicHeaders, body: { thinking: 'high', __expectedCwd: dirs.A } });
+      const expectedRevision = (await request({ route: '/api/project-config', headers: classicHeaders })).body.revision;
+      const saved = await request({ route: '/api/project-config', method: 'PUT', headers: classicHeaders, body: { expectedRevision, thinking: 'high', __expectedCwd: dirs.A } });
       equal(saved.status, 200); equal(saved.body.ok, true); equal(saved.body.restarted, true); equal(restarts, 1);
       equal(JSON.parse(fs.readFileSync(mod.configPath(dirs.A))).thinking, 'high');
     });
+    for (const [kind, dir, endpoint] of [
+      ['Classic', dirs.A, { route: '/api/project-config', headers: { 'X-Pi-Gui-Owner': JSON.stringify(legacyOwner) } }],
+      ['Runtime', dirs.B, {}],
+    ]) {
+      const file = mod.configPath(dir), generated = mod.instructionsPath(dir);
+      const open = async () => (await request(endpoint)).body;
+      const submit = (draft, patch) => request({ ...endpoint, method: 'PUT', body: {
+        ...draft.config, expectedRevision: draft.revision, ...patch,
+      } });
+      await check(kind + ' checks missing, deleted and replaced files, including an old client with no revision', async () => {
+        fs.unlinkSync(file);
+        const empty = await open(); equal(empty.exists, false); ok(empty.revision);
+        fs.writeFileSync(file, JSON.stringify(config('B')));
+        const conflict = async draft => {
+          const r = await submit(draft, { thinking: 'high' });
+          equal([r.status, r.body.code], [409, 'project_config_changed']);
+        };
+        await conflict(empty);
+        const old = await open(); await conflict({ ...old, revision: undefined });
+        fs.renameSync(file, file + '.original'); await conflict(old); ok(!fs.existsSync(file));
+        fs.copyFileSync(file + '.original', file); await conflict(old);
+        equal(fs.readFileSync(file), fs.readFileSync(file + '.original'));
+        const current = await open(); ok(current.revision !== old.revision);
+        fs.writeFileSync(file, JSON.stringify(config('D')));
+        await conflict(current); equal((await open()).config.instructions, 'D');
+      });
+      await check(kind + ' skips unchanged settings, preserves ordered fallback and empty model, supports explicit reset and repair', async () => {
+        const chain = [{ providerId: 'one', modelId: 'first' }, { providerId: 'two', modelId: 'second' }];
+        const original = { ...config('A\r\nB'), fallback: { enabled: true, chain } };
+        fs.writeFileSync(file, JSON.stringify(original));
+        const initial = await open(), count = restarts;
+        equal((await submit(initial)).body.unchanged, true);
+        equal((await open()).revision, initial.revision); equal(restarts, count);
+        equal((await submit(initial, { thinking: 'high' })).body.ok, true);
+        equal(JSON.parse(fs.readFileSync(file)), { ...original, thinking: 'high' });
+        fs.unlinkSync(file);
+        const missing = await open(); equal((await submit(missing)).body.unchanged, true); ok(!fs.existsSync(file));
+        equal((await submit(missing, { saveIntent: 'reset' })).body.ok, true);
+        equal(JSON.parse(fs.readFileSync(file)), config(''));
+        fs.writeFileSync(file, '{bad'); const broken = await open(); ok(broken.warnings.length);
+        equal((await submit(broken)).body.unchanged, true); equal(fs.readFileSync(file, 'utf8'), '{bad');
+        equal((await submit(broken, { saveIntent: 'repair' })).body.ok, true);
+        equal(JSON.parse(fs.readFileSync(file)), config(''));
+      });
+      if (kind === 'Classic') {
+        await check('same directory cannot reuse a form after a workspace or session change, or swap it between entry points', async () => {
+          const old = await open(); generation++;
+          equal((await submit(old, { instructions: 'OLD' })).body.code, 'project_config_changed');
+          const current = await open(); sessionEpoch++;
+          equal((await submit(current, { instructions: 'OLD' })).body.code, 'project_config_changed');
+          classicCwd = dirs.B;
+          try {
+            const other = await request(), same = await open(); equal(same.cwd, other.body.cwd);
+            equal((await submit(other.body, { instructions: 'SWAP' })).body.code, 'project_config_changed');
+            const swapped = await request({ method: 'PUT', body: { expectedRevision: same.revision, thinking: 'high' } });
+            equal(swapped.body.code, 'project_config_changed');
+          } finally { classicCwd = dirs.A; }
+        });
+        await check('Classic can explicitly rebuild missing generated instructions and reports a rejected restart separately', async () => {
+          fs.writeFileSync(file, JSON.stringify(config('Repair')));
+          fs.rmSync(generated, { force: true });
+          const draft = await open(), count = restarts;
+          equal(draft.instructionsMissing, true);
+          equal((await submit(draft)).body.unchanged, true); ok(!fs.existsSync(generated));
+          refuseRestart = true;
+          try {
+            const repaired = await submit(draft, { saveIntent: 'repair' });
+            equal([repaired.status, repaired.body.ok, repaired.body.restarted, repaired.body.applicationPending], [200, true, false, true]);
+            equal(fs.readFileSync(generated, 'utf8'), 'Repair'); equal(restarts, count + 1);
+            equal((await open()).revision, draft.revision, 'repair of derived instructions must not rewrite config');
+            const saved = await submit(draft, { thinking: 'high' });
+            equal([saved.status, saved.body.restarted, saved.body.applicationPending], [200, false, true]);
+            equal((await open()).config.thinking, 'high'); equal(restarts, count + 2);
+          } finally { refuseRestart = false; }
+        });
+        for (const race of [false, true]) await check('Classic untouched repair uses the original multiline settings, concurrent creation: ' + race, async () => {
+          const f = await uiFixture();
+          try {
+            const command = race ? 'echo one\necho two' : 'echo one\r\necho two';
+            const source = { ...config('source'), commands: [{ name: 'demo', command }] };
+            const bytes = JSON.stringify(source, null, 2);
+            fs.writeFileSync(file, bytes); fs.rmSync(generated, { force: true });
+            const draft = await open(), before = restarts;
+            equal(draft.warnings, []); equal(draft.instructionsMissing, true);
+            f.w.S.cwd = draft.cwd; f.disk(draft); await f.w.openProjectSettings();
+            if (race) fs.writeFileSync(generated, 'external');
+            f.button('修复并保存').click(); await tick();
+            const put = f.calls.findLast(call => call.method === 'PUT');
+            const result = await request({ ...endpoint, method: 'PUT', body: put.body });
+            equal([result.status, result.body.code, fs.readFileSync(generated, 'utf8'), restarts - before],
+              race ? [409, 'project_config_changed', 'external', 0] : [200, undefined, 'source', 1]);
+            equal(fs.readFileSync(file, 'utf8'), bytes); equal((await open()).revision, draft.revision);
+            equal(put.body, { __expectedCwd: draft.cwd, expectedRevision: draft.revision, saveIntent: 'repair' });
+            equal(f.errors, []);
+          } finally { await f.close(); }
+        });
+        await check('Classic repair checks config bytes in the same transaction before publishing old instructions', async () => {
+          const { Socket } = require('node:net');
+          fs.writeFileSync(file, JSON.stringify(config('A'))); fs.rmSync(generated, { force: true });
+          const draft = await open(), beforeRestarts = restarts, original = Socket.prototype.write;
+          let changed = false;
+          Socket.prototype.write = function (chunk, ...args) {
+            try {
+              const request = JSON.parse(String(chunk)).request;
+              if (!changed && request?.op === 'capture' && request.path === '.pi-gui/instructions.generated.md') {
+                changed = true; fs.writeFileSync(file, JSON.stringify(config('B')));
+              }
+            } catch {}
+            return original.call(this, chunk, ...args);
+          };
+          let result;
+          try { result = await submit(draft, { saveIntent: 'repair' }); }
+          finally { Socket.prototype.write = original; }
+          equal([changed, result.status, result.body.code, JSON.parse(fs.readFileSync(file, 'utf8')).instructions,
+            fs.existsSync(generated), restarts - beforeRestarts], [true, 409, 'project_config_changed', 'B', false, 0]);
+        });
+        await check('Classic repair refuses a file created after open, including matching bytes after config changes', async () => {
+          const { Socket } = require('node:net');
+          const beforeRestarts = restarts; fs.writeFileSync(file, JSON.stringify(config('A'))); fs.rmSync(generated, { force: true });
+          const first = await open(); fs.writeFileSync(generated, 'external wrong prompt');
+          const appeared = await submit(first, { saveIntent: 'repair' });
+          equal([appeared.status, appeared.body.code, fs.readFileSync(generated, 'utf8'), restarts - beforeRestarts],
+            [409, 'project_config_changed', 'external wrong prompt', 0]);
+          fs.rmSync(generated); const second = await open(); let changed = false; const original = Socket.prototype.write;
+          Socket.prototype.write = function (chunk, ...args) {
+            try { const request = JSON.parse(String(chunk)).request;
+              if (!changed && request?.op === 'read' && request.path === '.pi-gui/instructions.generated.md') {
+                changed = true; fs.writeFileSync(file, JSON.stringify(config('B'))); fs.writeFileSync(generated, 'A');
+              }
+            } catch {}
+            return original.call(this, chunk, ...args);
+          };
+          let raced; try { raced = await submit(second, { saveIntent: 'repair' }); } finally { Socket.prototype.write = original; }
+          equal([changed, raced.status, raced.body.code, JSON.parse(fs.readFileSync(file, 'utf8')).instructions,
+            fs.readFileSync(generated, 'utf8'), restarts - beforeRestarts], [true, 409, 'project_config_changed', 'B', 'A', 0]);
+        });
+        for (const contents of ['A', 'external']) await check('Classic repair preserves a file appearing at the last read: ' + contents, async () => {
+          const { Socket } = require('node:net');
+          fs.writeFileSync(file, JSON.stringify(config('A'))); fs.rmSync(generated, { force: true });
+          const draft = await open(), beforeRestarts = restarts, original = Socket.prototype.write;
+          let created = false, writes = 0;
+          Socket.prototype.write = function (chunk, ...args) {
+            let request; try { request = JSON.parse(String(chunk)).request; } catch {}
+            if (!created && request?.op === 'read' && request.path === '.pi-gui/instructions.generated.md') {
+              fs.writeFileSync(generated, contents); created = true;
+            }
+            if (['mutate', 'write'].includes(request?.op)) writes++;
+            return original.call(this, chunk, ...args);
+          };
+          let result;
+          try { result = await submit(draft, { saveIntent: 'repair' }); }
+          finally { Socket.prototype.write = original; }
+          equal([created, writes, result.status, result.body.code, fs.readFileSync(generated, 'utf8'), restarts - beforeRestarts],
+            [true, 0, 409, 'project_config_changed', contents, 0]);
+        });
+        await check('Classic repair checks the source and still-missing target at final dispatch', async () => {
+          const { Socket } = require('node:net');
+          fs.writeFileSync(file, JSON.stringify(config('A'))); fs.rmSync(generated, { force: true });
+          const draft = await open(), beforeRestarts = restarts;
+          const original = Socket.prototype.write; let created = false, raced = false;
+          Socket.prototype.write = function (chunk, ...args) {
+            try {
+              const frame = JSON.parse(String(chunk)), request = frame.request;
+              if (!created && request?.op === 'mutate') {
+                created = true; fs.writeFileSync(generated, 'A');
+                raced = true; fs.writeFileSync(file, JSON.stringify(config('B')));
+              }
+            } catch {}
+            return original.call(this, chunk, ...args);
+          };
+          let result;
+          try { result = await submit(draft, { saveIntent: 'repair' }); }
+          finally { Socket.prototype.write = original; }
+          equal([created, raced, result.status, result.body.code, JSON.parse(fs.readFileSync(file, 'utf8')).instructions,
+            fs.readFileSync(generated, 'utf8'), restarts - beforeRestarts],
+            [true, true, 409, 'project_config_changed', 'B', 'A', 0]);
+        });
+        await check('Classic repair with a lost native commit acknowledgement stays unknown and never replays', async () => {
+          const { Socket } = require('node:net');
+          fs.writeFileSync(file, JSON.stringify(config('A'))); fs.rmSync(generated, { force: true });
+          const draft = await open(), beforeRestarts = restarts, originalWrite = Socket.prototype.write, originalEmit = Socket.prototype.emit;
+          let requestId = null, intercepted = false;
+          Socket.prototype.write = function (chunk, ...args) {
+            try { const frame = JSON.parse(String(chunk)); if (frame.request?.op === 'mutate') requestId = frame.id; } catch {}
+            return originalWrite.call(this, chunk, ...args);
+          };
+          Socket.prototype.emit = function (event, ...args) {
+            if (event === 'data' && requestId && args[0]) {
+              let frame; try { frame = JSON.parse(String(args[0])); } catch {}
+              if (frame?.id === requestId && frame.response) {
+                requestId = null; intercepted = true; sessionEpoch++;
+                args[0] = Buffer.from(JSON.stringify({ version: 1, id: frame.id, response: { ok: false, code: 'secure_files_commit_unknown', commitState: 'unknown', stage: 'post_commit' } }) + '\n');
+              }
+            }
+            return originalEmit.call(this, event, ...args);
+          };
+          let result;
+          try { result = await submit(draft, { saveIntent: 'repair' }); }
+          finally { Socket.prototype.write = originalWrite; Socket.prototype.emit = originalEmit; }
+          equal([intercepted, result.status, result.body.code, result.body.commitState, fs.readFileSync(generated, 'utf8'), restarts - beforeRestarts],
+            [true, 409, 'secure_files_commit_unknown', 'unknown', 'A', 0]);
+        });
+        await check('Classic reports a committed config as saved when its session changes before restart', async () => {
+          const { Socket } = require('node:net');
+          fs.writeFileSync(file, JSON.stringify(config('A'))); fs.writeFileSync(generated, 'A');
+          const draft = await open(), beforeRestarts = restarts;
+          const originalWrite = Socket.prototype.write, originalEmit = Socket.prototype.emit;
+          let requestId = null, committed = false;
+          Socket.prototype.write = function (chunk, ...args) {
+            try { const frame = JSON.parse(String(chunk)); if (frame.request?.op === 'write' && frame.request.path === '.pi-gui/config.json') requestId = frame.id; } catch {}
+            return originalWrite.call(this, chunk, ...args);
+          };
+          Socket.prototype.emit = function (event, ...args) {
+            if (event === 'data' && requestId && args[0]) {
+              let frame; try { frame = JSON.parse(String(args[0])); } catch {}
+              if (frame?.id === requestId && frame.response?.ok === true) {
+                requestId = null; committed = true; sessionEpoch++;
+              }
+            }
+            return originalEmit.call(this, event, ...args);
+          };
+          let result;
+          try { result = await submit(draft, { thinking: 'high' }); }
+          finally { Socket.prototype.write = originalWrite; Socket.prototype.emit = originalEmit; }
+          equal([committed, result.status, result.body.ok, result.body.config.thinking, result.body.applicationPending,
+            result.body.restarted, JSON.parse(fs.readFileSync(file, 'utf8')).thinking, restarts - beforeRestarts],
+            [true, 200, true, 'high', true, false, 'high', 0]);
+        });
+        await check('Classic repair refuses an occupied target and failed instruction sync never restarts Pi', async () => {
+          const beforeRestarts = restarts;
+          fs.writeFileSync(file, JSON.stringify(config('A'))); fs.rmSync(generated, { force: true });
+          let draft = await open(); fs.mkdirSync(generated);
+          const repair = await submit(draft, { saveIntent: 'repair' });
+          equal([repair.status, repair.body.ok, fs.lstatSync(generated).isDirectory(), restarts - beforeRestarts], [500, false, true, 0]);
+          fs.rmSync(generated, { recursive: true }); fs.writeFileSync(generated, 'A');
+          draft = await open(); fs.rmSync(generated); fs.mkdirSync(generated);
+          const update = await submit(draft, { thinking: 'high' });
+          equal([update.status, update.body.ok, update.body.applicationPending, update.body.restarted,
+            JSON.parse(fs.readFileSync(file, 'utf8')).thinking, restarts - beforeRestarts], [200, true, true, false, 'high', 0]);
+          fs.rmSync(generated, { recursive: true }); fs.writeFileSync(generated, 'A');
+        });
+      }
+      await check(kind + ' rejects the open form after a same-length external edit without syncing or restarting', async () => {
+        fs.writeFileSync(file, JSON.stringify(config('A')));
+        fs.writeFileSync(generated, 'previous');
+        const draft = await open(), count = restarts;
+        equal(draft.config.instructions, 'A');
+        fs.writeFileSync(file, JSON.stringify(config('B')));
+        const result = await submit(draft, { thinking: 'high' });
+        equal([result.status, JSON.parse(fs.readFileSync(file)).instructions, fs.readFileSync(generated, 'utf8'), restarts - count],
+          [409, 'B', 'previous', 0]);
+        equal(result.body.code, 'project_config_changed');
+        equal((await submit(draft, { instructions: 'C' })).status, 409);
+        const latest = await open(); equal(latest.config.instructions, 'B');
+        equal((await submit(latest, { thinking: 'high' })).status, 200);
+        equal(JSON.parse(fs.readFileSync(file)), { ...config('B'), thinking: 'high' });
+      });
+    }
   } finally {
     if (server) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
     await registry?.dispose(); fs.rmSync(world, { recursive: true, force: true, maxRetries: 3 });

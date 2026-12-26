@@ -55,9 +55,12 @@ PPTX 已移除 `pptx-preview@1.0.7` 及其独占依赖/预打包代码，改由�
 
 新增 `GET /api/files/content` 与 `/api/files/external/content`，保留第一阶段 document/asset 等接口及行为，避免破坏旧消费者。query 沿用 metadata 的身份字段；workspace content 必须 fileId，external content 在已有 grant 基础上还需文件对象 token（元数据 fileId）以防目录授权下标签内容被替换。metadata 返回可用于内容读取的 fileId、bytes/name。可带 `conversation` query，为原生 media URL 明确 owner；用同一 scopeForRequest 解析，不允许客户端指定真实 root。若 header/query 不一致拒绝。
 
-所有内容读均重新 lexical/realpath/lstat/O_NOFOLLOW/fstat/读后对象及scope/grant复核。JSON/错误不回显原始解析 payload。支持单个合法 Range，限制每次响应至8MiB（媒体可以多个Range逐步读取）；Range为206/416有真实Content-Range。不因Range放大可访问路径。非媒体全读取限额由格式策略决定；拒绝可执行 magic伪装为文档/图片/媒体。危险HTML/SVG不可作为可信DOM载入，字节接口带nosniff/no-store/attachment+CSP，不允许任意顶层脚本执行。
+所有内容读均重新 lexical/realpath/lstat/O_NOFOLLOW/fstat/读后对象及scope/grant复核。响应与已检查的文件头有重叠时，发送前还要比对重叠字节。即使文件大小、时间戳未变，内容不符也会返回 409。此检查只覆盖文件头与本次读取的交集。JSON/错误不回显原始解析 payload。支持单个合法 Range，限制每次响应至8MiB（媒体可以多个Range逐步读取）；Range为206/416有真实Content-Range。不因Range放大可访问路径。非媒体全读取限额由格式策略决定；拒绝可执行 magic伪装为文档/图片/媒体。危险HTML/SVG不可作为可信DOM载入，字节接口带nosniff/no-store/attachment+CSP，不允许任意顶层脚本执行。
 
-文件树搜索：新增 `/api/files/search?q=...`，复用workspace身份/有界遍历，不扫外部授权目录，不无界递归；最多4000条、深度8、结果100。隐藏项显式控制。
+文件树和输入框 `@` 补全共用 `/api/files/search?q=...`，只搜索工作区内的文件名和相对路径，不读正文，不扫外部授权目录。最多访问 4000 项，深度上限 8，最多返回 100 个结果。隐藏项显式控制。
+
+每次搜索先解析工作区并验证请求绑定。遍历时检查请求是否已断开、原根目录对象及路径安全性。每处理 32 个目录或 128 个条目（先到者）重新解析作用域，返回前再核实会话、工作区、代次和根目录对象。撤权或身份变化在复核时终止搜索并丢弃本次结果。复核按遍历量触发，不保证实时感知撤权，不跨请求缓存授权。进程内回归可单独运行 `node tests/file-preview-search.cjs`。
+
 兼容字段 `truncated` 表示搜索不完整或结果超出上限；仅当有界扫描确实遇到第 101 个匹配项才置 `moreMatches` 并提示只显示前 100 项。深度、扫描预算或目录不可读导致的部分搜索按已显示的匹配数提示，未找到不等于确认零结果。
 
 文件面板对 list、search、metadata 显式传 `links=metadata`。列表和搜索中的 `type: 'symlink'` 只表示链接本身，没有目标字节、目录展开或目标授权。由同一 metadata 入口校验链接；Files 显示非交互的链接提示，只有链接自身的对象标识可随标签恢复，目标路径不持久化。详见[文件面板只读边界](security.md#文件面板只读)。

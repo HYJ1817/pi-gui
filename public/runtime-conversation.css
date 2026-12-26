@@ -3,6 +3,10 @@
 .rtc-recovery-record{margin-block:var(--ui-space-4);padding:var(--ui-space-3);border:1px dashed var(--ds-border-default);border-radius:var(--ui-radius-card);background:var(--ds-bg-secondary);color:var(--ds-text-secondary)}
 .rtc-recovery-record-title{margin:0 0 var(--ui-space-2);font-size:var(--text-sm);line-height:var(--leading-caption);font-weight:var(--font-weight-control)}
 .rtc-recovery-record-text{padding:var(--ui-space-2);margin-block-start:var(--ui-space-1);border-radius:var(--radius-sm);background:var(--ds-surface-input);color:var(--ds-text-primary);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.rtc-recovery-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:var(--ui-space-2);margin-block-start:var(--ui-space-2)}
+.rtc-recovery-actions>.rtc-recovery-discard{margin-inline-end:auto}
+.rtc-recovery-actions>.btn{max-inline-size:100%;height:auto;white-space:normal;overflow-wrap:anywhere}
+.modal-card[data-surface="runtime-recovery"] .ui4-confirm-detail-text{max-block-size:35vh;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text;margin-block-end:var(--ui-space-3)}
 /* Child tabs use the existing panel geometry and transcript/composer owners. */
 .subagent-conversation-surface{overflow:hidden;min-height:0}
 .subagent-conversation-surface>.runtime-conversation{flex:1;min-height:0}

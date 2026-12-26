@@ -129,8 +129,11 @@ export function createHtmlWidgetService({ artifacts, stateStore, prepareHtml = n
     if (action === 'errors') return { artifactId: reference.id, errors: observation(sessionId, reference).errors.map(({ signature, ...row }) => row) };
     if (action === 'frames') return { frames: frames(sessionId, reference) };
     if (action === 'run') return run(sessionId, reference, input, { signal, check });
-    if (action === 'open') return { id: input.id, baseVersion: latest.id,
-      details: { ...htmlArtifactToolDetails(latest), reopened: true }, reopened: true };
+    if (action === 'open') {
+      await stateStore.read(sessionId, input.id, latest.stateSchema); check();
+      return { id: input.id, baseVersion: latest.id,
+        details: { ...htmlArtifactToolDetails(latest), reopened: true }, reopened: true };
+    }
     if (!['make', 'write', 'edit', 'restore'].includes(action)) fail('invalid_request');
     if (latest && input.baseVersion !== latest.id) fail('widget_version_conflict');
     if (versions.length >= 128) fail('widget_version_limit');
@@ -156,8 +159,10 @@ export function createHtmlWidgetService({ artifacts, stateStore, prepareHtml = n
     if (prepareHtml && action !== 'restore') html = await prepareHtml(html, input.resources, { signal });
     if (signal?.aborted) fail('html_cancelled');
     check();
+    // Every viewer must hydrate before executing any HTML, even when the
+    // tool omitted initial state. Never publish a card that cannot load it.
+    const state = await stateStore.read(sessionId, id, stateSchema); check();
     if (input.state !== undefined) {
-      const state = await stateStore.read(sessionId, id, stateSchema); check();
       if (state.revision !== 0) {
         const canonical = value => JSON.stringify(value, (_key, item) => object(item)
           ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);

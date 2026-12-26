@@ -1319,13 +1319,15 @@ const { JSDOM } = require('jsdom');
       if (mode === 'storage-event' || mode === 'marker-event') {
         const { settlePendingRun, captureRecoveredInputs, discardRecoveredInputs } = await import('../public/runtime-draft.js');
         const scope = (await import('../public/runtime-draft.js')).textDraftKey(record) + ':unsettled';
-        let key = scope;
+        const slot = Object.keys(localStorage).find(name => name.startsWith(scope + ':input:'));
+        assert.ok(slot);
+        let key = slot;
         if (mode === 'storage-event') assert.ok(settlePendingRun(origin, 'old'));
         else {
           assert.equal(discardRecoveredInputs(record, fresh.backendInstance, captureRecoveredInputs(record, fresh.backendInstance)), 'discarded');
           key = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).find(key => key.startsWith(scope + ':discarded:'));
           assert.ok(key);
-          assert.ok(JSON.parse(localStorage.getItem(scope)).some(row => row.texts.includes('<private saved input>')), 'marker event must refresh without changing the journal');
+          assert.ok(JSON.parse(localStorage.getItem(slot)).some(row => row.texts.includes('<private saved input>')), 'marker event must refresh without changing the journal');
         }
         window.dispatchEvent(new dom.window.StorageEvent('storage', { key, storageArea: localStorage }));
         await tick();
@@ -1686,6 +1688,10 @@ const { JSDOM } = require('jsdom');
       global.fetch = previousFetch;
     }
   }
+
+  await require('./fixtures/runtime-queue-recovery.cjs')({
+    createRuntimeConversation, runtimeStore, observeRuntimeFrame, owner, workspace, host, dom, tick, ok,
+  });
 
   for (const first of ['<img onerror=alert(1)>', '长'.repeat(5462)]) {
     const target = 'cancellable-queue-' + first.length, who = owner(target), other = owner('queue-peer');

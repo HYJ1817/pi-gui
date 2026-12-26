@@ -162,12 +162,13 @@ export function resolveCompatibilityRpcEnv(projectsFile, env = process.env, cwd 
  * @param restartPi    切换项目后重启 pi 的回调（注入而不是 import，
  *                     避免 projects ↔ rpc-bridge 互相 import）
  * @param isWin        是否 Windows（影响盘符列举与路径大小写归一）
+ * @param hasLiveSessions 打开的独立会话仍持有运行实例，即使空闲也不能切换 Classic 工作区。
  * @param beforeActivate 可选的「切换前闸门」。返回非空字符串 = 拒绝切换，
  *                     字符串就是给用户看的原因。存在的理由是 Planner：
  *                     有计划正在跑的时候切项目，会让某个 task 的输出归属
  *                     变得说不清（见 server/planner/index.js 的说明）。
  */
-export function createProjects({ projectsFile, runtime, restartPi, isWin, beforeActivate = null,
+export function createProjects({ projectsFile, runtime, restartPi, isWin, beforeActivate = null, hasLiveSessions = () => false,
   getWorkspaceProject = () => null, withActivation = (_cwd, action) => action(), projectIdentity = () => null,
   captureManifest = capture, removalResources = null }) {
   const persisted = () => readManifest(projectsFile);
@@ -283,6 +284,13 @@ export function createProjects({ projectsFile, runtime, restartPi, isWin, before
     return norm(a) === norm(b);
   }
 
+  function activationBlock() {
+    if (hasLiveSessions()) return { ok: false, code: 'active_sessions',
+      error: '仍有独立会话打开，空闲会话也会阻止切换。请先关闭所有独立会话。' };
+    const reason = beforeActivate?.();
+    return reason ? { ok: false, code: 'plan-running', error: reason } : null;
+  }
+
   // 移除只撤销登记，不是 Stop。独立会话可在非当前项目运行，且 idle、
   // 启动中、正在清理和清理失败都仍持有租约。不能先删清单再等 healthCheck
   // 退役：此时会话已失去工作区授权，用户也失去了可操作的入口。
@@ -301,7 +309,7 @@ export function createProjects({ projectsFile, runtime, restartPi, isWin, before
         }
       }
     }
-    return removingCurrent ? beforeActivate?.() : null;
+    return removingCurrent ? activationBlock()?.error : null;
   }
 
   async function activatePath(target, { validated = false } = {}) {
@@ -312,8 +320,7 @@ export function createProjects({ projectsFile, runtime, restartPi, isWin, before
         checkOwner(current);
         try { if (!fs.statSync(resolved).isDirectory()) throw Error(); }
         catch { return { ok: false, code: 'directory-unavailable', error: '目录不可用，请重新选择工作区。' }; }
-        const reason = beforeActivate?.();
-        return reason ? { ok: false, code: 'plan-running', error: reason } : null;
+        return activationBlock();
       };
       const initial = blocked();
       if (initial) return initial;

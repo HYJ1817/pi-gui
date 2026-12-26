@@ -180,8 +180,9 @@ export function createHtmlRenderBridge({ store, launch, getCwd, readState, readE
       } finally { finish?.(); }
     } catch (error) {
       if (sendRequestError(res, error)) return;
+      const allowed = CODES.has(error?.code) || (req.url === '/widget' && error?.code === 'secure_files_unsupported');
       const code = controller.signal.aborted ? 'html_cancelled' : ({ html_artifact_invalid: 'invalid_request', html_artifact_conflict: 'html_immutable_conflict',
-        html_artifact_quota: 'html_storage_full' })[error?.code] || (CODES.has(error?.code) ? error.code : 'html_store_unavailable');
+        html_artifact_quota: 'html_storage_full' })[error?.code] || (allowed ? error.code : 'html_store_unavailable');
       if (!res.destroyed) return json(res, 409, { ok: false, code });
     } finally {
       b.waits.delete(cancel);

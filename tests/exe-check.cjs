@@ -236,6 +236,7 @@ async function main() {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          expectedRevision: cfg0.revision,
           ignore: ['node_modules', 'dist'],
           commands: [{ name: '测试', command: 'npm test' }],
           // 顺手混进未知字段和错误类型，验证「只写白名单 + 丢弃坏数据」
@@ -276,11 +277,12 @@ async function main() {
     }
 
     /* 指令：落成产物文件 + 走启动参数（所以会重启一次 pi） */
+    const latest = await (await fetch(BASE + '/api/project-config')).json();
     const put2 = await (
       await fetch(BASE + '/api/project-config', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ instructions: '这个项目用 TypeScript\n不要改 generated/' }),
+        body: JSON.stringify({ expectedRevision: latest.revision, instructions: '这个项目用 TypeScript\n不要改 generated/' }),
       })
     ).json();
     check('exe 内保存项目指令成功', () => put2.ok === true || JSON.stringify(put2));

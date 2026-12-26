@@ -29,6 +29,14 @@ async function within(promise) {
   const profile = taskId => ({ kind: SUBAGENT_EXECUTION_PROFILE_KIND, taskId, access: 'read', builtinTools: ['read', 'ls', 'find', 'grep'], leaf: true });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-subagent-registry-'));
   const instances = [];
+  function assertNativeList(list, parentId) {
+    assert.equal(list.ok, true);
+    if (process.platform === 'win32') assert.deepEqual(list.sessions.map(row => row.sessionId), [parentId]);
+    else {
+      assert.equal(list.nativeHistoryIssue, 'secure_files_unsupported');
+      assert.deepEqual(list.sessions, []);
+    }
+  }
   function fixture(name, overrides = {}) {
     const root = path.join(dir, name);
     fs.mkdirSync(root);
@@ -68,6 +76,7 @@ async function within(promise) {
       sharedAdmission: async () => () => true,
       resolveExecutionProfile: async ({ requestId }) => isSubagentRequestId(requestId) ? profile(requestId) : null,
       factory: async (context, emit) => {
+        const sessionId = context.sessionId || randomUUID();
         const child = { context, emit, startCalls: 0, disposeCalls: 0, commands: [],
           async start() {
             child.startCalls++;
@@ -75,7 +84,7 @@ async function within(promise) {
             if (failStart === context.workspace.workspaceId) throw failure('fixture_start_failed');
             emit({ type: 'bridge_status', state: 'ready', bridgeRun: 1 });
           },
-          request: async () => ({ sessionId: context.sessionId || 'native-' + context.owner.conversationId }),
+          request: async () => ({ sessionId }),
           getState: () => ({ state: 'ready', stop: null }),
           send: command => child.commands.push(command),
           abortAndWait: async () => ({ ok: true }),
@@ -141,6 +150,101 @@ async function within(promise) {
         if (completed) await registry.dispose();
       }
     });
+    await check('七个子代理预留、活动、关闭和冷启动均保留任务身份，普通扫描不重复列出原生文件', async () => {
+      const { createSessions } = await import('../server/sessions.js');
+      const { createSessionSearch } = await import('../server/session-search.js');
+      const { readSessionText } = await import('../server/session-history.js');
+      const titleObservations = [];
+      const group = fixture('sidebar', { sessionTitle: { observe: value => titleObservations.push(value) } });
+      const workspace = group.workspace('project-A');
+      const { cwd } = workspace, agent = path.join(dir, 'sidebar-agent');
+      const directory = path.join(agent, 'sessions', 'fixture');
+      fs.mkdirSync(directory, { recursive: true });
+      const writeSession = sessionId => {
+        const timestamp = new Date().toISOString();
+        const file = path.join(directory, timestamp.replace(/[:.]/g, '-') + '_' + sessionId + '.jsonl');
+        const header = { type: 'session', version: 3, id: sessionId, cwd, timestamp };
+        const entry = { type: 'message', id: 'abcd1234', parentId: null, timestamp,
+          message: { role: 'user', content: [{ type: 'text', text: 'same-title-fixture' }] } };
+        fs.writeFileSync(file, [header, entry].map(value => JSON.stringify(value)).join('\n') + '\n');
+        return file;
+      };
+      const runtime = { getCurrentCwd: () => cwd };
+      const sessions = createSessions({ runtime, env: { HOME: agent, PI_CODING_AGENT_DIR: agent }, dataDir: group.options.dataDir,
+        subagentSessionIds: project => group.registry.subagentSessionIds(project) });
+      const parentId = randomUUID(), parentFile = writeSession(parentId);
+      const parent = await group.registry.openProjectSession({ workspace, sessionId: parentId, sessionLocator: parentFile, readOnly: true });
+      const draft = await group.registry.openProjectSession({ workspace, requestId: randomUUID(), freshDraft: true, readOnly: true });
+      const ids = new Set();
+      for (let n = 0; n < 7; n++) {
+        const requestId = createSubagentRequestId();
+        const child = await group.registry.reserveInternal({ workspace, requestId });
+        ids.add(child.conversationId);
+        assert.equal(child.item.kind, 'subagent');
+        await group.registry.launchReserved({ conversationId: child.conversationId, requestId });
+        await tick();
+        const adapter = group.children.at(-1), owner = group.registry.getOwner(child.conversationId);
+        const file = writeSession(owner.sessionId);
+        // One child already has a proved locator, six have only a bound UUID.
+        if (n === 0) {
+          adapter.sessionLocator = async () => file;
+          adapter.emit({ type: 'agent_settled', generationResult: { outcome: 'success', hasVisibleOutput: true } });
+          await tick();
+          assert.deepEqual(titleObservations, [], 'binding a task history must not enqueue an ordinary AI title');
+        }
+      }
+      const verify = async () => {
+        const { items } = group.registry.snapshot();
+        assert.equal(items.length, 9);
+        assert.deepEqual(items.filter(item => item.kind === 'project').map(item => item.conversationId), [parent.conversationId, draft.conversationId]);
+        assert.deepEqual(new Set(items.filter(item => item.kind === 'subagent').map(item => item.conversationId)), ids);
+        assert.equal(items.filter(item => ids.has(item.conversationId) && !item.hasHistory).length, 6);
+        assert.ok(items.every(item => !('requestId' in item) && !('sessionLocator' in item)));
+        assert.deepEqual(group.registry.subagentSessionIds(cwd), new Set(items.filter(item => ids.has(item.conversationId)).map(item => item.nativeSessionId)));
+        assert.equal(group.registry.subagentSessionIds(group.workspace('project-B').cwd).size, 0);
+        assertNativeList(await sessions.list(), parentId);
+        const reads = [];
+        const search = createSessionSearch({ runtime, sessions, runtimeCandidates: () => group.registry.searchTargets(workspace.projectId),
+          readRuntimeCandidate: (target, maxBytes) => {
+            reads.push(target.sessionId);
+            return readSessionText(target.sessionLocator, { expected: target, maxBytes });
+          } });
+        const result = await search.search('same-title-fixture');
+        assert.deepEqual(result.results.map(row => row.sessionId), [parentId]);
+        assert.deepEqual(reads, [parentId]);
+      };
+      await verify();
+      await group.registry.closeAll();
+      const frames = group.events.filter(frame => frame.item && ids.has(frame.item.conversationId));
+      assert.deepEqual(new Set(frames.filter(frame => frame.type === 'runtime_closed').map(frame => frame.item.conversationId)), ids);
+      assert.ok(frames.every(frame => frame.item.kind === 'subagent'));
+      await verify();
+      await group.registry.dispose(); group.reopen();
+      await verify();
+      assert.equal(fs.readdirSync(directory).length, 8);
+      for (const id of ids) {
+        const target = group.registry.historyTarget(id);
+        assert.equal(target.restricted, true);
+        await rejects(() => group.registry.openProjectSession({ workspace, sessionId: target.sessionId, readOnly: true }), 'session_unavailable');
+      }
+    });
+    await check('损坏的 Runtime 清单不阻断普通历史的独立扫描，也不授予 Runtime 恢复权限', async () => {
+      const { createSessions } = await import('../server/sessions.js');
+      const group = fixture('broken-sidebar'), workspace = group.workspace('project-A');
+      const { cwd } = workspace, agent = path.join(dir, 'broken-sidebar-agent');
+      const directory = path.join(agent, 'sessions', 'fixture');
+      fs.mkdirSync(directory, { recursive: true });
+      const timestamp = new Date().toISOString(), sessionId = randomUUID();
+      const file = path.join(directory, timestamp.replace(/[:.]/g, '-') + '_' + sessionId + '.jsonl');
+      fs.writeFileSync(file, JSON.stringify({ type: 'session', version: 3, id: sessionId, cwd, timestamp }) + '\n');
+      await group.registry.dispose();
+      fs.writeFileSync(path.join(group.options.dataDir, 'conversations.json'), '{');
+      group.reopen();
+      const sessions = createSessions({ runtime: { getCurrentCwd: () => cwd }, env: { HOME: agent, PI_CODING_AGENT_DIR: agent }, dataDir: group.options.dataDir,
+        subagentSessionIds: project => group.registry.subagentSessionIds(project) });
+      assertNativeList(await sessions.list(), sessionId);
+      await rejects(() => group.registry.openProjectSession({ workspace, sessionId, readOnly: true }), 'registry_unavailable');
+    });
     const f = fixture('reserve');
     await check('Registry 暴露内部 reserve/query/launch 接缝', () => {
       for (const key of ['reserveInternal', 'findByRequestId', 'launchReserved']) assert.equal(typeof f.registry[key], 'function');
@@ -176,6 +280,7 @@ async function within(promise) {
         requestId: worktreeRequest, workspace: f.workspace('worktree-A'),
       })));
       worktree = results[0];
+      assert.equal(worktree.item.kind, 'subagent');
       assert.equal(new Set(results.map(result => result.conversationId)).size, 1);
       assert.equal(f.registry.snapshot().items.length, 2);
       assert.equal(f.children.length, 0);

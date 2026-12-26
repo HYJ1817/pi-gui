@@ -116,6 +116,7 @@
 
 .html-artifact[data-state="ready"] .html-artifact-loading { display: none; }
 .html-artifact[data-state="error"] .html-artifact-loading { color: var(--ds-error); }
+.html-artifact[data-widget-id][data-state="error"] .html-artifact-loading { color: var(--ds-text-danger); }
 .html-artifact-retry { flex: 0 0 auto; }
 .html-artifact-notice { font-size: var(--text-sm); color: var(--ds-text-secondary); }
 .html-artifact-notice[hidden] { display: none; }

@@ -175,7 +175,13 @@ function git(cwd,...args) {
         getLease:f.coordinator.taskLease,getRegistry:()=>{throw Error('cancelled task reached Registry');}});
       const scope = {id:randomUUID(),parentAnchor:{kind:'runtime',nativeSessionId:randomUUID(),
         branchId:'fixture-branch',turnId:'fixture-turn',conversationId:randomUUID()}};
-      engine.registerParent(scope,{...f.parent,getToolGuard:()=>({captureParentBuiltins:()=>['read']}),
+      // Capture the live parent before preparation, as the Runtime bridge does.
+      // Keep Registry access forbidden throughout this cancellation test.
+      const {projectId,repoId,workspaceId,workspaceEpoch} = f.workspace;
+      const owner = {backendInstance:randomUUID(),projectId,repoId,workspaceId,workspaceEpoch,
+        conversationId:scope.parentAnchor.conversationId,sessionId:scope.parentAnchor.nativeSessionId,
+        runtimeId:randomUUID(),runtimeGeneration:randomUUID()};
+      engine.registerParent(scope,{...f.parent,witness:{...f.parent.witness,owner},getToolGuard:()=>({captureParentBuiltins:()=>['read']}),
         read:async()=>({model:{provider:'fixture',id:'fixture-model'},thinkingLevel:'off'})});
       try {
         const accepted = await engine.service.spawn(scope,{toolCallId:'create-and-cancel',

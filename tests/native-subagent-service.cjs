@@ -463,3 +463,507 @@ test('more than the old display window remains accessible through scope-bound pa
   assert.equal(new Set(seen).size, 26);
   assert.throws(() => f.service.status({ ...f.scope }, {}), { code: 'stale_parent_scope' });
 });
+
+// Production Registry, ledger, scanner and routes. Only the adapters are peers
+// in this process. A new Registry and ledger read the files after retirement.
+async function recoveryFixture(t, { rejectAt, failDispose = false, failSave, holdHistory = false, holdSelection = false, holdLaunch } = {}) {
+  const [{ createNativeSubagents }, { createSubagentStore }, { createRuntimeRegistry },
+    { createSubagentDisplaySources }, { createSubagentRoutes }, { createSessions },
+    { createModelGeneration }, { projectRuntimeEvent }] = await Promise.all([
+    import('../server/subagents/orchestration.js'), import('../server/subagents/store.js'),
+    import('../server/runtime-registry.js'), import('../server/subagents/display-source.js'),
+    import('../server/subagents/routes.js'), import('../server/sessions.js'),
+    import('../server/model-generation.js'), import('../server/session-runtime.js'),
+  ]);
+  const dir = require('./fixtures/test-temp.cjs').testTemp('pi-native-recovery-');
+  const dataDir = path.join(dir, 'data'), cwd = path.join(dir, 'project'), agent = path.join(dir, 'agent');
+  const sessions = path.join(agent, 'sessions', 'fixture');
+  for (const folder of [dataDir, cwd, sessions]) fs.mkdirSync(folder, { recursive: true });
+  const workspace = { projectId: 'project', repoId: 'repo', workspaceId: 'project-test', workspaceEpoch: 'epoch', cwd, root: cwd, branch: '' };
+  const parentId = randomUUID(), childId = randomUUID(), timestamp = new Date().toISOString();
+  const entry = (id, parentId, role, content) => ({ type: 'message', id, parentId, timestamp,
+    message: { role, content, ...(role === 'assistant' ? { stopReason: 'stop' } : {}) } });
+  const text = text => [{ type: 'text', text }];
+  const parentPath = [entry('user', null, 'user', text('delegate')),
+    entry('anchor', 'user', 'assistant', [{ type: 'toolCall', id: 'call', name: 'gui_subagent_spawn', arguments: {} }])];
+  const childPath = [entry('task', null, 'user', text('Explicit task research')), entry('answer', 'task', 'assistant', text('verified'))];
+  const file = id => path.join(sessions, timestamp.replace(/[:.]/g, '-') + '_' + id + '.jsonl');
+  function persist(id, entries) {
+    fs.writeFileSync(file(id), [{ type: 'session', version: 3, id, cwd, timestamp }, ...entries]
+      .map(row => JSON.stringify(row) + '\n').join(''), { flag: 'wx' });
+  }
+  persist(parentId, parentPath);
+  const store = createSubagentStore({ dataDir }), releases = [], commands = [], generation = createModelGeneration();
+  const proof = deferred(), facts = { attempts: 0, writesFailed: 0 }, cold = [];
+  let child, blocked = false, saving = false, branch = parentPath, registry;
+  if (failSave) {
+    const rename = fs.renameSync;
+    t.mock.method(fs, 'renameSync', (source, target) => {
+      if (saving && target === path.join(dataDir, 'conversations.json') && (failSave === 'persistent'
+        || failSave === 'both' && facts.writesFailed < 2
+        || failSave === 'final' && facts.writesFailed === 0 && fs.existsSync(file(childId)))) {
+        facts.writesFailed++;
+        throw Object.assign(Error('fixture write failed'), { code: 'EIO' });
+      }
+      return rename(source, target);
+    });
+  }
+  const engine = createNativeSubagents({ store, getRegistry: () => registry,
+    prepareWorkspace: async (_scope, task) => ({ ...workspace, taskLease: { release() { releases.push(task.taskId); return true; } } }) });
+  registry = createRuntimeRegistry({ dataDir, publish: engine.observe, resolveExecutionProfile: engine.resolveExecutionProfile,
+    async validateWorkspace() {
+      if (holdLaunch === 'validate' && child && !facts.holding) { facts.holding = true; await proof.promise; }
+    },
+    sharedAdmission: async () => () => true, beforeStart: () => blocked ? 'maintenance' : null,
+    factory: async (context, emit) => {
+      const isChild = Boolean(context.executionProfile), sessionId = isChild ? childId : parentId;
+      const adapter = {
+        async start() {
+          if (isChild && holdLaunch === 'start') { facts.holding = true; await proof.promise; }
+          if (isChild && rejectAt === 'start') throw Object.assign(Error(), { code: 'runtime_start_failed' });
+          emit({ type: 'bridge_status', state: 'ready', bridgeRun: 1 });
+        },
+        getState: () => ({ state: 'ready' }), request: async () => ({ sessionId, sessionFile: file(sessionId) }),
+        async sessionLocator() {
+          if (!fs.existsSync(file(sessionId))) return null;
+          if (isChild && holdHistory) { facts.verifying = true; await proof.promise; }
+          return file(sessionId);
+        },
+        async executionBranch(_scope, branchEpoch, _detail, use) {
+          const entries = isChild ? childPath : branch, witness = { branchEpoch, leafId: entries.at(-1).id };
+          use(entries, witness);
+          if (isChild) facts.branchRead = true;
+          return witness;
+        },
+        async configureTaskSelection(model) {
+          if (holdSelection) { facts.configuring = true; await proof.promise; }
+          if (rejectAt === 'model') throw Object.assign(Error(), { code: 'model_selection_unavailable' });
+          return model;
+        },
+        send(cmd, { beforeSend }) {
+          beforeSend(); commands.push(cmd); generation.noteCommandAccepted(cmd);
+          if (rejectAt === 'send') adapter.emit({ type: 'response', command: 'prompt', id: cmd.id,
+            success: false, error: '429 PRIVATE_FIXTURE' });
+        },
+        async dispose() {
+          if (!isChild) return;
+          facts.attempts++;
+          if (failDispose) throw Error('fixture disposal unconfirmed');
+        },
+        emit: event => emit(projectRuntimeEvent(generation.observe({ ...event, bridgeRun: 1 }))),
+      };
+      if (isChild) { child = adapter; saving = true; blocked = rejectAt === 'maintenance'; }
+      return adapter;
+    } });
+  t.after(async () => {
+    saving = blocked = failDispose = false; proof.resolve();
+    await engine.dispose(); await registry.dispose();
+    for (const reader of cold) await reader.dispose();
+  });
+  const open = () => registry.openProjectSession({ workspace, sessionId: parentId, sessionLocator: file(parentId) });
+  const { conversationId } = await open();
+  await until(() => registry.getOwner(conversationId)?.sessionId === parentId);
+  const parent = { kind: 'runtime', conversationId }, original = registry.getOwner(conversationId);
+  const scope = { id: randomUUID(), nativeSessionId: parentId,
+    parentAnchor: { ...parent, nativeSessionId: parentId, turnId: 'user', branchId: 'anchor' } };
+  engine.registerParent(scope, { valid: () => registry.getOwner(conversationId)?.runtimeId === original.runtimeId,
+    witness: { owner: original }, read: async () => ({ model: { provider: 'fixture', id: 'model-a' }, thinkingLevel: 'high' }),
+    getToolGuard: () => ({ captureParentBuiltins: () => ['read'] }) });
+  const receipt = await engine.service.spawn(scope, { toolCallId: 'call', input: {
+    tasks: [{ key: 'research', task: 'Explicit task research', access: 'read', workspace: 'shared' }],
+  } });
+  const taskId = receipt.tasks[0].taskId, body = { parent, taskIds: [taskId] };
+  const root = () => store.readRoot(receipt.rootJobId), task = () => root().tasks[0];
+  await until(() => facts.holding || commands.length || facts.configuring || ['confirmed', 'unknown'].includes(task().cleanup));
+  const routesFor = (reader, ledger, live) => createSubagentRoutes({ store: ledger,
+    ...createSubagentDisplaySources({ getRegistry: () => reader }),
+    ...(live ? { canCancelTask: engine.canCancelTask, cancelTasks: engine.cancelFromUi } : {}) });
+  const routes = routesFor(registry, store, true);
+  const list = async reader => {
+    const scanner = createSessions({ runtime: { getCurrentCwd: () => cwd }, dataDir,
+      env: { HOME: agent, PI_CODING_AGENT_DIR: agent }, subagentSessionIds: project => reader.subagentSessionIds(project) });
+    const result = await scanner.list();
+    if (process.platform !== 'win32') assert.equal(result.nativeHistoryIssue, 'secure_files_unsupported');
+    return result.sessions.map(value => value.sessionId);
+  };
+  return { dataDir, engine, registry, taskId, childId, parentId, root, task, body, routes, scope, facts, releases, commands, list, open,
+    history: { parent, taskId }, emit: child.emit, childFile: file(childId),
+    settle() { persist(childId, childPath); child.emit({ type: 'agent_settled', aborted: false }); },
+    stop: () => { engine.invalidateParent(scope, { reason: 'parent_stopped' }); return engine.service.stopScope(scope); },
+    closeParent: () => registry.close(original), restore: () => { saving = blocked = failDispose = false; },
+    switchBranch: () => { branch = [parentPath[0]]; }, releaseProof: proof.resolve,
+    readCold() {
+      const ledger = createSubagentStore({ dataDir }), reader = createRuntimeRegistry({ dataDir });
+      cold.push(reader);
+      return { reader, routes: routesFor(reader, ledger, false), task: ledger.readRoot(receipt.rootJobId).tasks[0] };
+    },
+  };
+}
+
+for (const holdLaunch of ['validate', 'start']) for (const mode of ['parent Stop', 'single cancel']) {
+  test('review I-A: ' + mode + ' owns cleanup during final ' + holdLaunch, async t => {
+    const f = await recoveryFixture(t, { holdLaunch, failDispose: true });
+    assert.equal(f.facts.holding, true);
+    const stopping = mode === 'parent Stop' ? f.stop() : f.routes.cancel(f.body);
+    await until(() => f.facts.attempts === 1 && f.task().cleanup === 'unknown');
+    const child = f.task().childConversationId, retained = f.registry.getOwner(child);
+    assert.ok(retained);
+    f.restore(); f.releaseProof(); await stopping; await turn();
+    assert.deepEqual([f.facts.attempts, f.commands.length, f.releases.length], [1, 0, 0]);
+    assert.deepEqual(f.registry.getOwner(child), retained);
+    const pending = f.readCold().task;
+    assert.deepEqual([pending.state, pending.cleanup, pending.errorCode], ['cancelling', 'unknown', 'child_stop_unconfirmed']);
+    assert.equal((await f.routes.query(f.body)).tasks[0].canCancel, true);
+    await f.routes.cancel(f.body);
+    const cold = f.readCold();
+    assert.deepEqual([cold.task.state, cold.task.cleanup, f.facts.attempts], ['cancelled', 'confirmed', 2]);
+    assert.equal((await cold.routes.query(f.body)).tasks[0].state, 'cancelled');
+    assert.equal(f.registry.getOwner(child), null); assert.deepEqual(f.releases, [f.taskId]);
+    assert.equal(f.root().deliveries.length, mode === 'parent Stop' ? 0 : 1);
+  });
+}
+
+for (const event of ['success', 'preflight']) for (const fault of ['read-1', 'read-2', 'busy']) {
+  test('review I-B: terminal ' + event + ' survives a transient ledger ' + fault, async t => {
+    const f = await recoveryFixture(t), open = fs.openSync;
+    const folder = path.join(f.dataDir, 'subagent-tasks'), id = f.root().rootJobId;
+    let reads = 0, locks = 0, injected = false;
+    const hook = t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+      if (f.releases.length === 1 && typeof file === 'string' && path.dirname(file) === folder) {
+        if (path.basename(file) === id + '.json' && fault === 'read-' + ++reads) {
+          injected = true;
+          throw Object.assign(Error('fixture read'), { code: 'EIO' });
+        }
+        if (flags === 'wx' && path.basename(file) === '.writer-' + id + '.lock' && ++locks === 1 && fault === 'busy') {
+          const fd = open(file, flags, ...args);
+          try { injected = true; return open(file, flags, ...args); }
+          finally { fs.closeSync(fd); fs.unlinkSync(file); }
+        }
+      }
+      return open(file, flags, ...args);
+    });
+    if (event === 'success') { f.emit({ type: 'agent_start' }); f.settle(); }
+    else f.emit({ type: 'response', command: 'prompt', id: f.commands[0].id, success: false, error: '429 fixture' });
+    await turn(); await turn();
+    hook.mock.restore();
+    assert.equal(injected, true);
+    const { task } = f.readCold();
+    assert.deepEqual([task.state, task.errorCode, task.cleanup], event === 'success'
+      ? ['completed', null, 'confirmed'] : ['failed', 'child_rate_limited', 'confirmed']);
+    if (event === 'success') assert.equal(task.result.summary, 'verified');
+    assert.ok(locks > 0 && locks <= 2);
+    assert.deepEqual(f.releases, [f.taskId]); assert.equal(f.facts.attempts, 1);
+    assert.equal(f.engine.canCancelTask(task), false);
+    assert.equal(f.engine.service.claimDeliveries(f.scope).length, 1);
+    assert.deepEqual(f.engine.service.claimDeliveries(f.scope), []);
+    assert.equal(f.root().deliveries.length, 1);
+  });
+}
+
+for (const event of ['success', 'preflight']) for (const fault of ['before', 'after', 'retry-ack']) {
+  test('review I-B: terminal ' + event + ' survives a write failure ' + fault, async t => {
+    const f = await recoveryFixture(t), rename = fs.renameSync;
+    const ledger = path.join(f.dataDir, 'subagent-tasks', f.root().rootJobId + '.json');
+    const writes = [];
+    t.mock.method(fs, 'renameSync', (source, target) => {
+      if (target !== ledger || f.releases.length !== 1) return rename(source, target);
+      const next = JSON.parse(fs.readFileSync(source, 'utf8'));
+      if (next.deliveries[0]?.state !== 'pending') return rename(source, target);
+      writes.push(next.deliveries[0].deliveryId);
+      if (writes.length === 1 || fault === 'retry-ack' && writes.length === 2) {
+        if (fault === 'after' || writes.length === 2) rename(source, target);
+        throw Object.assign(Error('fixture terminal EIO'), { code: 'EIO' });
+      }
+      return rename(source, target);
+    });
+    if (event === 'success') { f.emit({ type: 'agent_start' }); f.settle(); }
+    else f.emit({ type: 'response', command: 'prompt', id: f.commands[0].id, success: false, error: '429 fixture' });
+    await turn();
+    assert.ok(writes.length > 0);
+    const { task } = f.readCold();
+    assert.deepEqual([task.state, task.errorCode, task.cleanup], event === 'success'
+      ? ['completed', null, 'confirmed'] : ['failed', 'child_rate_limited', 'confirmed']);
+    if (event === 'success') assert.equal(task.result.summary, 'verified');
+    assert.equal(writes.length, fault === 'after' ? 1 : 2);
+    assert.equal(new Set(writes).size, 1);
+    assert.equal(f.facts.attempts, 1); assert.deepEqual(f.releases, [f.taskId]);
+    assert.equal(f.registry.getOwner(task.childConversationId), null);
+    assert.equal(f.engine.canCancelTask(task), false);
+    assert.equal(f.root().deliveries.length, 1);
+    const deliveries = f.engine.service.claimDeliveries(f.scope);
+    assert.deepEqual(deliveries.map(row => row.deliveryId), [writes[0]]);
+    assert.ok(deliveries[0].summary.includes(task.errorCode || task.result.summary));
+    assert.deepEqual(f.engine.service.claimDeliveries(f.scope), []);
+    assert.equal(f.root().deliveries.length, 1);
+  });
+}
+
+for (const code of ['subagent_storage_unavailable', 'subagent_storage_busy']) {
+  test('review I-B: a persistent ' + code + ' preserves the exact outcome for explicit recovery', async t => {
+    let blocked = false, failures = 0;
+    const reject = () => { failures++; throw Object.assign(Error(), { code }); };
+    const f = await fixture(t, { wrapStore: store => ({ ...store,
+      readRoot: id => blocked && code === 'subagent_storage_unavailable' ? reject() : store.readRoot(id),
+      transact: (...args) => blocked && code === 'subagent_storage_busy' ? reject() : store.transact(...args),
+    }) });
+    const receipt = await spawn(f), id = receipt.tasks[0].taskId;
+    await until(() => f.prompted.length === 1);
+    blocked = true;
+    assert.throws(() => f.service.settle(f.scope, id, {
+      state: 'completed', result: { summary: 'original answer' }, cleanup: 'confirmed',
+    }), { code });
+    blocked = false;
+    assert.equal(failures, 2);
+    assert.equal(f.store.listRoots()[0].deliveries.length, 0);
+    await f.service.cancel(f.scope, { taskIds: [id] });
+    assert.equal(f.task(id).state, 'completed'); assert.equal(f.task(id).result.summary, 'original answer');
+    assert.deepEqual(f.stopped, []);
+    assert.equal(f.service.claimDeliveries(f.scope).length, 1);
+    assert.deepEqual(f.service.claimDeliveries(f.scope), []);
+  });
+}
+
+test('review I-B: a revoked parent cannot authorize another terminal write or delivery', async t => {
+  let inject = false, attempts = 0;
+  const f = await fixture(t, { wrapStore: store => ({ ...store,
+    transact(...args) {
+      if (!inject) return store.transact(...args);
+      attempts++; f.deactivate();
+      throw Object.assign(Error(), { code: 'subagent_storage_write_failed' });
+    },
+  }) });
+  const receipt = await spawn(f), id = receipt.tasks[0].taskId;
+  await until(() => f.prompted.length === 1);
+  inject = true;
+  assert.throws(() => f.service.settle(f.scope, id, { state: 'completed', result: { summary: 'verified' }, cleanup: 'confirmed' }),
+    { code: 'subagent_storage_write_failed' });
+  inject = false; assert.equal(attempts, 1);
+  await f.service.stopScope(f.scope);
+  assert.deepEqual(f.stopped, []); assert.equal(f.task(id).state, 'completed');
+  assert.equal(f.store.listRoots()[0].closed, true); assert.deepEqual(f.store.listRoots()[0].deliveries, []);
+});
+
+test('review I-B: an uncertain replacement and transient readback cannot duplicate the outbox or leave stale control', async t => {
+  let inject = false, unreadable = false, transactions = 0;
+  const f = await fixture(t, { wrapStore: store => ({ ...store,
+    transact(...args) {
+      const root = store.transact(...args);
+      if (!inject) return root;
+      transactions++; unreadable = true;
+      throw Object.assign(Error(), { code: 'subagent_storage_write_failed' });
+    },
+    readRoot(id) {
+      if (unreadable) { unreadable = false; throw Object.assign(Error(), { code: 'subagent_storage_unavailable' }); }
+      return store.readRoot(id);
+    },
+  }) });
+  const receipt = await spawn(f), id = receipt.tasks[0].taskId;
+  await until(() => f.prompted.length === 1);
+  inject = true;
+  const outcome = { state: 'completed', result: { summary: 'verified' }, cleanup: 'confirmed' };
+  try { f.service.settle(f.scope, id, outcome); } finally { inject = false; }
+  assert.equal(transactions, 1);
+  assert.equal(f.service.canStopFromUi(f.task(id)), false);
+  assert.equal(f.events.filter(event => event.task.state === 'completed').length, 1);
+  assert.equal(f.service.claimDeliveries(f.scope).length, 1);
+  assert.deepEqual(f.service.claimDeliveries(f.scope), []);
+  assert.equal(f.store.listRoots()[0].deliveries.length, 1);
+});
+
+test('review I-B: repeated storage failure is bounded and later cancellation cannot replace a verified result', async t => {
+  const f = await recoveryFixture(t), rename = fs.renameSync;
+  const ledger = path.join(f.dataDir, 'subagent-tasks', f.root().rootJobId + '.json');
+  const writes = [];
+  let blocked = true;
+  t.mock.method(fs, 'renameSync', (source, target) => {
+    if (target === ledger && f.releases.length) {
+      const next = JSON.parse(fs.readFileSync(source, 'utf8'));
+      writes.push(next.deliveries[0]?.deliveryId);
+      if (blocked) throw Object.assign(Error('fixture EIO'), { code: 'EIO' });
+    }
+    return rename(source, target);
+  });
+  f.emit({ type: 'agent_start' }); f.settle(); await turn(); await turn();
+  assert.equal(writes.length, 2); assert.equal(f.root().deliveries.length, 0);
+  assert.equal(f.facts.attempts, 1); assert.deepEqual(f.releases, [f.taskId]);
+  assert.equal(f.readCold().task.state, 'running');
+  blocked = false; await f.routes.cancel(f.body);
+  const { task } = f.readCold();
+  assert.equal(task.state, 'completed'); assert.equal(task.result.summary, 'verified');
+  assert.equal(task.cleanup, 'confirmed'); assert.equal(f.root().deliveries.length, 1);
+  assert.deepEqual(writes, [writes[0], writes[0], writes[0]]);
+  assert.equal(f.facts.attempts, 1); assert.deepEqual(f.releases, [f.taskId]);
+});
+
+for (const mode of ['online', 'closed', 'reopened', 'other branch']) {
+  test('recovery B2: failed Stop with Runtime parent ' + mode, async t => {
+    const f = await recoveryFixture(t, { failDispose: true });
+    await f.stop();
+    assert.equal(f.task().cleanup, 'unknown'); assert.equal(f.facts.attempts, 1);
+    if (mode === 'closed' || mode === 'reopened') await f.closeParent();
+    if (mode === 'reopened') {
+      await f.open();
+      await until(() => f.registry.getOwner(f.body.parent.conversationId)?.sessionId === f.parentId);
+    }
+    if (mode === 'other branch') f.switchBranch();
+    f.restore();
+    const [row] = (await f.routes.query(f.body)).tasks;
+    if (mode === 'online') {
+      assert.equal(row.canCancel, true);
+      const [cleaned] = (await f.routes.cancel(f.body)).tasks;
+      assert.equal(cleaned.state, 'cancelled'); assert.equal(cleaned.cleanup, 'confirmed');
+      assert.deepEqual(f.releases, [f.taskId]); assert.equal(f.facts.attempts, 2);
+    } else {
+      if (mode === 'other branch') assert.equal(row, undefined);
+      else {
+        assert.equal(row.canCancel, false); assert.equal(row.state, 'interrupted');
+        assert.equal(f.engine.canCancelTask(f.task()), false);
+        await assert.rejects(f.engine.cancelFromUi(f.task().parentAnchor, [f.taskId], [f.task()]), { code: 'stale_parent_scope' });
+      }
+      await assert.rejects(f.routes.cancel(f.body), { code: mode === 'other branch' ? 'task_not_found' : 'stale_parent_scope' });
+      assert.equal(f.facts.attempts, 1); assert.deepEqual(f.releases, []);
+    }
+  });
+}
+
+for (const mode of ['parent Stop', 'single cancel']) {
+  test('recovery I4: late history proof cannot repeat ' + mode, async t => {
+    const f = await recoveryFixture(t, { failDispose: true, holdHistory: true });
+    f.settle();
+    await until(() => f.facts.branchRead && f.facts.verifying);
+    if (mode === 'parent Stop') await f.stop(); else await f.routes.cancel(f.body);
+    assert.equal(f.facts.attempts, 1); assert.equal(f.task().cleanup, 'unknown');
+    f.restore(); f.releaseProof(); await turn();
+    assert.deepEqual([f.facts.attempts, f.releases.length, f.task().state, f.task().cleanup], [1, 0, 'cancelling', 'unknown']);
+    assert.ok(f.registry.getOwner(f.task().childConversationId));
+    assert.equal((await f.routes.query(f.body)).tasks[0].canCancel, true);
+    await f.routes.cancel(f.body);
+    const { task } = f.readCold();
+    assert.deepEqual([task.state, task.cleanup, f.facts.attempts], ['cancelled', 'confirmed', 2]);
+    assert.deepEqual(f.releases, [f.taskId]); assert.equal(f.registry.getOwner(task.childConversationId), null);
+    assert.equal(f.root().deliveries.length, mode === 'parent Stop' ? 0 : 1);
+  });
+}
+
+test('recovery I4: late model configuration cannot take cleanup back from cancellation', async t => {
+  const f = await recoveryFixture(t, { failDispose: true, holdSelection: true });
+  await f.routes.cancel(f.body);
+  assert.equal(f.facts.attempts, 1); assert.equal(f.task().cleanup, 'unknown');
+  f.restore(); f.releaseProof(); await turn();
+  assert.deepEqual([f.facts.attempts, f.releases.length, f.commands.length], [1, 0, 0]);
+  await f.routes.cancel(f.body);
+  assert.equal(f.task().state, 'cancelled'); assert.equal(f.task().cleanup, 'confirmed');
+  assert.deepEqual(f.releases, [f.taskId]);
+});
+
+for (const rejectAt of ['maintenance', 'start', 'model']) for (const failDispose of [false, true]) {
+  test('recovery I5/I6: ' + rejectAt + (failDispose ? ' with cleanup retry' : ' with direct cleanup'), async t => {
+    const f = await recoveryFixture(t, { rejectAt, failDispose });
+    const code = { maintenance: 'maintenance', start: 'runtime_start_failed', model: 'model_selection_unavailable' }[rejectAt];
+    assert.equal(f.commands.length, 0); assert.equal(f.facts.attempts, 1);
+    if (failDispose) {
+      assert.deepEqual([f.task().state, f.task().errorCode], ['failed', code]);
+      const delivery = f.root().deliveries[0];
+      assert.equal(delivery.state, 'pending');
+      assert.equal(f.task().cleanup, 'unknown'); assert.deepEqual(f.releases, []);
+      assert.ok(f.registry.getOwner(f.task().childConversationId));
+      f.restore();
+      const [row] = (await f.routes.query(f.body)).tasks;
+      assert.equal(row.canCancel, true);
+      const getOwner = f.registry.getOwner;
+      f.registry.getOwner = id => id === row.childConversationId ? { ...getOwner(id), runtimeGeneration: randomUUID() } : getOwner(id);
+      try { await assert.rejects(f.routes.cancel(f.body), { code: 'stale_parent_scope' }); }
+      finally { f.registry.getOwner = getOwner; }
+      assert.equal(f.facts.attempts, 1);
+      await f.routes.cancel(f.body);
+      assert.deepEqual(f.root().deliveries, [delivery]);
+    }
+    const { task } = f.readCold();
+    assert.deepEqual([task.state, task.errorCode, task.cleanup], ['failed', code, 'confirmed']);
+    const deliveries = f.engine.service.claimDeliveries(f.scope);
+    assert.equal(deliveries.length, 1); assert.ok(deliveries[0].summary.includes('State: failed'));
+    assert.ok(deliveries[0].summary.includes(code));
+    await f.closeParent();
+    assert.equal(f.registry.liveCount(), 0); assert.deepEqual(f.releases, [f.taskId]);
+    assert.equal(f.commands.length, 0); assert.equal(f.facts.attempts, failDispose ? 2 : 1);
+  });
+}
+
+test('recovery P3: only a correlated generation preflight rejection finishes without agent_settled', async t => {
+  const f = await recoveryFixture(t), id = f.commands[0].id;
+  const rejection = { type: 'response', command: 'prompt', success: false, error: '429 PRIVATE_FIXTURE' };
+  f.emit({ ...rejection, id: randomUUID() });
+  await turn(); assert.equal(f.task().state, 'starting'); assert.equal(f.facts.attempts, 0);
+  f.emit({ ...rejection, id }); await turn();
+  const task = f.task();
+  assert.deepEqual([task.state, task.errorCode, task.cleanup], ['failed', 'child_rate_limited', 'confirmed']);
+  assert.deepEqual(f.releases, [f.taskId]); assert.equal(f.registry.getOwner(task.childConversationId), null);
+  const deliveries = f.engine.service.claimDeliveries(f.scope);
+  assert.equal(deliveries.length, 1); assert.match(deliveries[0].summary, /child_rate_limited/);
+  assert.doesNotMatch(JSON.stringify(f.root()), /PRIVATE_FIXTURE/);
+});
+
+test('recovery P3: failure before command returns still owns the only task outcome', async t => {
+  const f = await recoveryFixture(t, { rejectAt: 'send', failDispose: true });
+  const { task } = f.readCold();
+  assert.deepEqual([task.state, task.errorCode, task.cleanup], ['failed', 'child_rate_limited', 'unknown']);
+  assert.equal(f.facts.attempts, 1); assert.equal(f.root().deliveries.length, 1);
+  f.restore(); await f.routes.cancel(f.body);
+  assert.equal(f.task().errorCode, 'child_rate_limited'); assert.equal(f.task().cleanup, 'confirmed');
+  assert.deepEqual(f.releases, [f.taskId]);
+});
+
+for (const failSave of [null, 'final', 'both', 'persistent']) {
+  test('recovery P4: verified native binding and history across reload, save failure ' + failSave, async t => {
+    const f = await recoveryFixture(t, { failSave });
+    f.settle(); await until(() => f.task().state === 'completed');
+    const expected = process.platform === 'win32' ? [f.parentId] : [];
+    assert.deepEqual(await f.list(f.registry), expected);
+    if (failSave === 'persistent') {
+      const item = f.registry.findByRequestId(f.taskId).item;
+      assert.equal(item.error, 'metadata_write_failed'); assert.equal(f.task().cleanup, 'unknown');
+      assert.equal((await f.routes.query(f.body)).tasks[0].canCancel, true);
+      assert.deepEqual(f.releases, []); assert.ok(f.facts.writesFailed >= 3);
+      const before = f.readCold();
+      assert.equal(before.reader.historyTarget(f.task().childConversationId).sessionId, null);
+      await assert.rejects(before.routes.history(f.history), { code: 'history_unavailable' });
+      const [retry] = (await f.routes.cancel(f.body)).tasks;
+      assert.equal(retry.cleanup, 'unknown'); assert.equal(retry.canCancel, true);
+      assert.equal(f.facts.attempts, 1); assert.deepEqual(f.releases, []);
+      f.restore(); await f.routes.cancel(f.body);
+    } else assert.equal(f.facts.writesFailed, failSave === 'both' ? 2 : failSave === 'final' ? 1 : 0);
+    assert.equal(f.task().cleanup, 'confirmed'); assert.deepEqual(f.releases, [f.taskId]);
+    assert.equal(f.facts.attempts, 1); assert.equal(f.commands.length, 1);
+    assert.equal((await f.routes.history(f.history)).entries.length, 2);
+    const { reader, routes, task } = f.readCold();
+    assert.deepEqual(await f.list(reader), expected);
+    assert.equal((await routes.history(f.history)).entries.length, 2);
+    const target = reader.historyTarget(task.childConversationId);
+    assert.equal(target.sessionId, f.childId); assert.equal(target.sessionLocator, f.childFile);
+    assert.equal(target.sessionIdentity.ino, fs.statSync(f.childFile).ino);
+    assert.equal(task.result.summary, 'verified'); assert.equal(f.root().deliveries.length, 1);
+  });
+}
+
+test('recovery P4: retry preserves the original file identity even if the same path and header reappear', async t => {
+  const f = await recoveryFixture(t, { failSave: 'persistent' });
+  f.settle(); await until(() => f.task().state === 'completed');
+  const original = fs.statSync(f.childFile), backup = f.childFile + '.original';
+  fs.renameSync(f.childFile, backup); fs.copyFileSync(backup, f.childFile);
+  assert.notEqual(fs.statSync(f.childFile).ino, original.ino);
+  f.restore(); await f.routes.cancel(f.body);
+  const { reader, routes, task } = f.readCold();
+  assert.equal(reader.historyTarget(task.childConversationId).sessionIdentity.ino, original.ino);
+  await assert.rejects(routes.history(f.history), { code: 'native_history_unavailable' });
+  assert.equal(task.cleanup, 'confirmed'); assert.deepEqual(f.releases, [f.taskId]);
+});
+
+test('recovery P4: shutdown flushes a pending binding when storage recovers before disposal', async t => {
+  const f = await recoveryFixture(t, { failSave: 'persistent' });
+  f.settle(); await until(() => f.task().state === 'completed');
+  assert.equal(f.task().cleanup, 'unknown');
+  f.restore(); await f.registry.dispose();
+  const { routes } = f.readCold();
+  assert.equal((await routes.history(f.history)).entries.length, 2);
+  assert.equal(f.facts.attempts, 1); assert.equal(f.commands.length, 1);
+});

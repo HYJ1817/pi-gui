@@ -403,6 +403,32 @@ test('main preload keeps one bridge and its htmlArtifacts channels project reque
   assert.deepEqual(Object.keys(artifacts).sort(), ['registerFrame', 'releaseFrame']);
 });
 
+test('runtime storage flush accepts no data and only calls the trusted main session', async () => {
+  const { bridge, invokes } = loadPreload(true);
+  await bridge.runtimeStorage.flush('untrusted data', { key: 'not a storage API' });
+  assert.deepEqual(invokes, [['pi-gui:runtime-storage-flush']]);
+  const w = world();
+  const source = fs.readFileSync(path.join(__dirname, '../electron/main.cjs'), 'utf8');
+  const install = source.match(/function installRuntimeStorageHandler\(\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(install && source.includes('    installRuntimeStorageHandler();'));
+  let flush, calls = 0;
+  w.session.flushStorageData = (...args) => { assert.deepEqual(args, []); calls++; };
+  vm.runInNewContext(install + '\ninstallRuntimeStorageHandler();', {
+    htmlArtifactSecurity: w.security,
+    ipcMain: { handle(channel, handler) { assert.equal(channel, 'pi-gui:runtime-storage-flush'); flush = handler; } },
+  });
+  for (const event of [{ ...w.event, senderFrame: w.add() }, { ...w.event, sender: {} }, { sender: w.wc }]) {
+    assert.equal((await flush(event)).code, 'untrusted_sender');
+  }
+  assert.equal(calls, 0);
+  await flush(w.event);
+  assert.equal(calls, 1);
+  w.session.flushStorageData = () => { throw Error('private error'); };
+  assert.equal(await flush(w.event), false);
+  w.security.dispose();
+  assert.equal((await flush(w.event)).code, 'untrusted_sender');
+});
+
 test('production wiring retains one composed request policy and explicit host preferences', () => {
   const main = fs.readFileSync(path.join(__dirname, '../electron/main.cjs'), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');

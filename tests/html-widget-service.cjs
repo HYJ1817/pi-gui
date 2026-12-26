@@ -108,6 +108,115 @@ async function fixture(t, options = {}) {
   return Object.defineProperties(world, { widgets: { get: () => widgets }, stateStore: { get: () => stateStore } });
 }
 
+// Only the public Pi session/notification API is a fixture here. Exercise the
+// real authenticated /hello and /widget transport, including both allowlists.
+async function throughExtension(t, f) {
+  const { createHtmlRenderBridge } = await import('../server/html-render-bridge.js');
+  const { installHtmlRender } = await import('../extensions/pi-gui-html/index.js');
+  const { projectExtensionUi } = await import('../public/extension-ui-model.js');
+  const { sessionId, entries } = f.a, tools = new Map(), notices = [];
+  const bridge = createHtmlRenderBridge({ widgets: f.widgets, store: f.artifacts, supported: true,
+    launch: { identityKey: () => 'fixture' }, getCwd: () => f.dataDir,
+    capture: id => ({ sessionId: id }), isCurrent: witness => witness.sessionId === sessionId,
+    scopeForWitness: () => ({ kind: 'classic', sessionId, bridgeInstance: 'fixture', workspaceKey: 'fixture',
+      bridgeRun: 1, workspaceGeneration: 1 }),
+    readState: async () => ({ sessionId }), readEntries: async () => ({ entries, leafId: entries.at(-1).id }) });
+  t.after(() => bridge.dispose());
+  const { env } = await bridge.prepare();
+  const extension = installHtmlRender({ on() {}, registerTool: tool => tools.set(tool.name, tool) },
+    { url: env.PI_GUI_HTML_URL, token: env.PI_GUI_HTML_TOKEN });
+  t.after(() => extension.dispose());
+  const ctx = { cwd: f.dataDir, hasUI: true, sessionManager: { getSessionId: () => sessionId,
+    getLeafId: () => entries.at(-1).id, getBranch: () => entries },
+  ui: { notify(message, notifyType) { notices.push(projectExtensionUi({ type: 'extension_ui_request', id: 'notice-' + notices.length,
+    method: 'notify', message, notifyType })); } } };
+  async function invoke(args, name = 'html_widget') {
+    const id = 'call-' + entries.length;
+    f.append(f.a, { type: 'message', id: 'assistant-' + entries.length, message: { role: 'assistant', content: [
+      { type: 'toolCall', name, id, arguments: args },
+    ] } });
+    return tools.get(name).execute(id, args, undefined, undefined, ctx);
+  }
+  return { invoke, notices };
+}
+
+const makeWidget = { action: 'make', title: 'Fixture', html: HTML };
+for (const initial of [true, false]) test('unsupported storage refuses make ' + (initial ? 'with' : 'without') + ' initial state before publication', async t => {
+  let publications = 0, captures = 0;
+  const f = await fixture(t, { wrapFiles: real => ({ ...real, async capture(...args) {
+    captures++;
+    if (process.platform !== 'win32') return real.capture(...args);
+    throw Object.assign(Error('PRIVATE_NATIVE_DETAIL'), { code: 'secure_files_unsupported' });
+  } }), wrapArtifacts: real => ({ ...real, async publish(input) { publications++;return real.publish(input); } }) });
+  const { invoke, notices } = await throughExtension(t, f);
+  const result = await invoke({ ...makeWidget, ...(initial ? { state: { text: 'PRIVATE_STATE' } } : {}) });
+  assert.equal(result.isError, true);assert.equal(result.details.code, 'secure_files_unsupported');
+  assert.equal(captures, 1);assert.equal(publications, 0);
+  const failure = JSON.parse(result.content[0].text);
+  assert.equal(failure.ok, false);assert.equal(failure.code, result.details.code);
+  assert.match(failure.recovery, /Windows x64.*NTFS/);assert.match(failure.recovery, /Do not retry/);
+  assert.match(failure.recovery, /html_render/);assert.match(failure.recovery, /text/);
+  assert.doesNotMatch(failure.recovery, /host availability|declared resources/);
+  assert.equal(notices.length, 1);assert.equal(notices[0].notifyType, 'warning');
+  assert.match(notices[0].message, /不支持.*Windows x64.*NTFS/);assert.match(notices[0].message, /普通图表|普通可视化/);
+  assert.doesNotMatch(JSON.stringify([notices, result]), /PRIVATE_|<html>|secure_files_native/);
+  assert.ok((await invoke({ action: 'help' })).content[0].text.includes(failure.recovery));
+  if (process.platform === 'win32' || process.platform === 'linux') {
+    const plain = await invoke({ title: 'Local chart', html: HTML }, 'html_render');
+    assert.equal(plain.isError, undefined);assert.equal(plain.details.artifact.widgetId, undefined);
+    assert.equal(publications, 1);assert.equal(captures, 1);
+  }
+});
+
+test('a native storage failure retains html_store_unavailable without a platform warning', async t => {
+  const f = await fixture(t, { wrapFiles: real => ({ ...real, async capture() {
+    throw Object.assign(Error('PRIVATE_NATIVE_DETAIL'), { code: 'secure_files_native_unavailable' });
+  } }) });
+  const { invoke, notices } = await throughExtension(t, f);
+  const result = await invoke({ ...makeWidget, state: { count: 1 } });
+  assert.equal(result.isError, true);assert.equal(result.details.code, 'html_store_unavailable');
+  assert.match(JSON.parse(result.content[0].text).recovery, /storage/i);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE_|Windows x64|NTFS|declared resources/);
+  assert.deepEqual(notices, []);
+});
+
+offline('supported storage keeps native make, read and state-free publication through the private bridge', async t => {
+  const f = await fixture(t), { invoke, notices } = await throughExtension(t, f);
+  for (const initial of [true, false]) {
+    const made = await invoke({ ...makeWidget, ...(initial ? { state: { count: 1 } } : {}) });
+    assert.equal(made.isError, undefined, made.content[0].text);f.attach(made);
+    const read = await invoke({ action: 'read', id: made.details.artifact.widgetId });
+    assert.deepEqual(JSON.parse(read.content[0].text).state, initial ? { state: { count: 1 }, revision: 1 } : { state: {}, revision: 0 });
+  }
+  assert.deepEqual(notices, []);
+});
+
+offline('an existing widget reports unsupported storage through the viewer and tool, preserving its state', async t => {
+  let unsupported = false;
+  const f = await fixture(t, { wrapFiles: real => ({ ...real, async capture(...args) {
+    if (unsupported) throw Object.assign(Error('PRIVATE_NATIVE_DETAIL'), { code: 'secure_files_unsupported' });
+    return real.capture(...args);
+  } }) });
+  const made = await f.publish('make', { state: { n: 7 } });
+  unsupported = true;f.restart();
+  const { invoke, notices } = await throughExtension(t, f);
+  for (const input of [{ action: 'read' }, { action: 'state', expectedRevision: 1, patch: { n: 2 } },
+    { action: 'submit', summary: 'Send once', data: {}, requestId: requestId('unsupported') }]) {
+    const result = await f.post({ id: made.id, ...input });
+    assert.equal(result.status, 409);assert.deepEqual(result.body, { ok: false, code: 'secure_files_unsupported' });
+  }
+  assert.equal(f.dispatched.length, 0);
+  assert.equal((await invoke({ action: 'list' })).isError, undefined);
+  for (const input of [{ action: 'open' }, { action: 'write', baseVersion: made.baseVersion, html: HTML + 'next' },
+    { action: 'state' }, { action: 'change_state', expectedRevision: 1, patch: { n: 2 } }]) {
+    const result = await invoke({ id: made.id, ...input });
+    assert.equal(result.details.code, 'secure_files_unsupported');
+  }
+  assert.equal(notices.length, 4);
+  unsupported = false;f.restart();
+  assert.deepEqual(await f.stateStore.read(f.a.sessionId, made.id), { revision: 1, state: { n: 7 } });
+});
+
 offline('make is invisible until its native result enters the branch; read/write/edit/restore retain immutable versions', async t => {
   const f = await fixture(t), made = await f.publish('make', { state: { count: 1 } }, f.a, false);
   await assert.rejects(f.execute({ action: 'read', id: made.id }), errorCode('reference_pending'));
@@ -869,6 +978,38 @@ offline('F3 rollback preserves a settled or replaced receipt instead of deleting
   }
 });
 
+for (const status of ['accepted', 'queued']) offline('unsupported storage after ' + status + ' distinguishes a pending receipt from a rejected submit', async t => {
+  const f = await fixture(t, { async submit() { return { status }; } });
+  const made = await f.publish(), change = f.stateStore.change;
+  const body = { action: 'submit', id: made.id, requestId: requestId('disk-' + status), summary: 'Send once', data: { n: 3 } };
+  f.stateStore.change = async (...args) => {
+    if (args[2] === 'receipts' && f.dispatched.length) throw Object.assign(Error('PRIVATE_DETAIL'), { code: 'secure_files_unsupported' });
+    return change(...args);
+  };
+  const result = await f.post(body);
+  assert.equal(f.dispatched.length, 1);
+  assert.equal(result.status, 409);
+  assert.deepEqual(result.body, { ok: false, code: 'secure_files_unsupported', submissionUnknown: true });
+  f.restart();
+  assert.deepEqual((await f.post({ action: 'read', id: made.id })).body.pendingSubmissions,
+    [{ requestId: body.requestId, summary: body.summary, data: body.data, artifactId: made.baseVersion, status: 'unknown' }]);
+  assert.equal((await f.post(body)).body.code, 'widget_submission_unknown');
+  assert.equal(f.dispatched.length, 1);
+});
+
+offline('a known rejection before dispatch is not marked sent even if pending marker cleanup fails', async t => {
+  let refused = false;
+  const f = await fixture(t, { async submit() { refused = true; throw Object.assign(Error('busy'), { code: 'runtime_busy' }); } });
+  const made = await f.publish(), change = f.stateStore.change;
+  f.stateStore.change = async (...args) => {
+    if (refused) throw Object.assign(Error('PRIVATE_DETAIL'), { code: 'secure_files_unsupported' });
+    return change(...args);
+  };
+  const result = await f.post({ action: 'submit', id: made.id, requestId: requestId('refused'), summary: 'Busy', data: {} });
+  assert.equal(refused, true);
+  assert.deepEqual(result.body, { ok: false, code: 'secure_files_unsupported' });
+});
+
 offline('F3 repeated receipt CAS contention is bounded and leaves an unknown marker without redispatch', async t => {
   let finalizing = false, attempts = 0;
   const f = await fixture(t, { async submit() { finalizing = true;return { status: 'accepted' }; } });
@@ -880,6 +1021,7 @@ offline('F3 repeated receipt CAS contention is bounded and leaves an unknown mar
   const body = { action: 'submit', id: made.id, requestId: requestId('bounded'), summary: 'Contended receipt', data: {} };
   const response = await f.post(body);
   assert.equal(response.body.code, 'widget_state_conflict');
+  assert.equal(response.body.submissionUnknown, true);
   assert.ok(attempts > 1 && attempts <= 16, 'retry only receipt CAS and stop within a fixed small budget');
   assert.equal(f.dispatched.length, 1);
   f.restart();
@@ -906,6 +1048,7 @@ offline('ambiguous dispatch failure remains unknown after restart and never retr
   const made = await f.publish(), body = { action: 'submit', id: made.id, requestId: requestId('unknown'), summary: 'Unknown result', data: {} };
   const first = await f.post(body);
   assert.equal(first.status, 409);assert.equal(first.body.ok, false);
+  assert.equal(first.body.submissionUnknown, true);
   assert.equal(JSON.stringify(first.body).includes('PRIVATE_NATIVE_FAILURE'), false);
   assert.equal((await f.post(body)).body.code, 'widget_submission_unknown');
   f.restart();

@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { taskCreationSettled } from '../worktree-task-scope.js';
-import { TERMINAL_TASK_STATES } from './protocol.js';
+import { isRejectedPrompt, TERMINAL_TASK_STATES } from './protocol.js';
 import { isSubagentRequestId, sameReservationWorkspace, validateSubagentExecutionProfile } from '../runtime-subagent-reservation.js';
 
 const fail = code => { throw Object.assign(Error('Child conversation unavailable.'), { code }); };
@@ -27,15 +27,22 @@ export function createSubagentConversations({ journal, getRegistry, prepareWorks
     return { reservation, history, workspace: reservation.item.workspace };
   }
   function pending(taskId) { return journal.list().find(row => row.taskId === taskId && active(row)) || null; }
+  function canStopAttempt(task, row, run) {
+    if (!row || row.conversationId !== task.childConversationId) return false;
+    const owner = registry().getOwner(row.conversationId);
+    if (!run) return !owner && row.nativeSessionId === target(task).history.sessionId;
+    return !owner || (run.launchStarted && (!run.owner || sameOwner(run.owner, owner)));
+  }
   function project(task) {
     const row = pending(task.taskId), run = row && runs.get(row.attemptId);
     const terminal = TERMINAL_TASK_STATES.includes(task.state);
     const eligible = terminal && task.cleanup === 'confirmed';
     const hasPolicy = task.executionPolicy?.builtinTools?.length > 0;
     return { ok: true, version: 1, taskId: task.taskId, conversationId: task.childConversationId,
-      state: row ? run ? row.state : 'cleanup_pending' : eligible ? hasPolicy ? 'idle' : 'execution_unavailable' : terminal ? 'cleanup_pending' : 'task_running',
+      state: row ? (run && row.cleanup !== 'unknown' ? row.state : 'cleanup_pending')
+        : eligible ? hasPolicy ? 'idle' : 'execution_unavailable' : terminal ? 'cleanup_pending' : 'task_running',
       canSend: !disposed && hasPolicy && eligible && !row && !registry().getOwner(task.childConversationId),
-      canStop: Boolean(row), attemptId: row?.attemptId || null };
+      canStop: canStopAttempt(task, row, run), attemptId: row?.attemptId || null };
   }
   function update(run, values) {
     const row = journal.read(run.row.attemptId);
@@ -52,6 +59,9 @@ export function createSubagentConversations({ journal, getRegistry, prepareWorks
   async function finish(run, state) {
     if (run.cleanup) return run.cleanup;
     if (run.finished) return;
+    // A retry confirms cleanup only. Keep a definite outcome in the journal
+    // even if the process is gone when this attempt is next opened.
+    if (run.row.state === 'failed' || run.row.state === 'completed') state = run.row.state;
     run.finishing = true; run.permit = false; run.controller.abort();
     run.cleanup = (async () => {
       try {
@@ -66,7 +76,7 @@ export function createSubagentConversations({ journal, getRegistry, prepareWorks
         update(run, { state, cleanup: 'confirmed' }); run.finished = true;
         if (runs.get(run.row.attemptId) === run) runs.delete(run.row.attemptId);
       } catch {
-        update(run, { state: 'cleanup_pending', cleanup: 'unknown' });
+        update(run, { state: state === 'cancelled' ? 'cleanup_pending' : state, cleanup: 'unknown' });
       } finally { for (const wake of [...waiters]) wake(); }
     })().finally(() => { run.cleanup = null; });
     return run.cleanup;
@@ -111,13 +121,14 @@ export function createSubagentConversations({ journal, getRegistry, prepareWorks
       check(run);
       if (['provider','modelId','thinkingLevel'].some(key => actual?.[key] !== run.task.requestedModel?.[key])) fail('child_model_mismatch');
       update(run, { state:'running' }); run.prompted = true;
-      const command = { type:'prompt', message };
+      run.promptId = randomUUID();
+      const command = { type:'prompt', id:run.promptId, message };
       allowedCommands.add(command);
       try { await registry().command(child.owner, command); }
       finally { allowedCommands.delete(command); }
     } catch (error) {
       if (error?.code === 'partial_creation' && !taskCreationSettled(error)) run.preparationUnknown = true;
-      if (!run.finished) await finish(run, run.cancelled ? 'cancelled' : 'failed');
+      if (!run.finishing) await finish(run, run.cancelled ? 'cancelled' : 'failed');
     }
   }
   function query(task) { target(task); return project(task); }
@@ -147,15 +158,21 @@ export function createSubagentConversations({ journal, getRegistry, prepareWorks
     const row = pending(task.taskId);
     if (!row || row.attemptId !== attemptId) fail('stale_conversation');
     let run = runs.get(attemptId);
+    if (!canStopAttempt(task, row, run)) fail('stale_conversation');
     if (!run) {
       const proof = target(task);
-      run = { row, task, workspace:proof.workspace, controller:new AbortController(), launchStarted:true, lease:null };
+      // The journal identifies the attempt, never a replacement process.
+      run = { row, task, workspace:proof.workspace, controller:new AbortController(), launchStarted:false, lease:null };
       runs.set(attemptId,run);
+    }
+    if (run.finishing || run.prompted || !run.work) {
+      await finish(run, 'cancelled');
+      return project(task);
     }
     run.cancelled = true; run.permit = false; run.controller.abort();
     // Do not confirm cleanup before a late prepare/launch has returned its resources.
     const owner = registry().getOwner(row.conversationId);
-    if (owner && (!run.owner || sameOwner(run.owner,owner))) await registry().close(owner).catch(() => {});
+    if (owner && run.launchStarted && (!run.owner || sameOwner(run.owner,owner))) await registry().close(owner).catch(() => {});
     if (run.work) await run.work;
     await finish(run,'cancelled');
     return project(task);
@@ -170,7 +187,8 @@ export function createSubagentConversations({ journal, getRegistry, prepareWorks
     run.sequence = event.eventSequence;
     if (event.event?.type === 'agent_settled') void finish(run, event.event.aborted ? 'cancelled'
       : event.event.generationResult?.outcome && event.event.generationResult.outcome !== 'success' ? 'failed' : 'completed').catch(() => {});
-    if (event.event?.type === 'bridge_status' && ['error','exited'].includes(event.event.state)) void finish(run,'failed').catch(() => {});
+    if (isRejectedPrompt(event.event, run.promptId)
+      || event.event?.type === 'bridge_status' && ['error','exited'].includes(event.event.state)) void finish(run,'failed').catch(() => {});
   }
   return Object.freeze({ query, send, stop, observe,
     resolveExecutionProfile(args) {

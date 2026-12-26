@@ -11,8 +11,10 @@ const nativeStatesEn = {
   cancelling: 'Cancelling', completed: 'Completed', failed: 'Failed', cancelled: 'Cancelled', interrupted: 'Interrupted', unknown: 'Unknown',
 };
 const terminal = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'unknown']);
-export const needsNativeTaskCleanup = task => task.state !== 'unknown' && terminal.has(task.state)
-  && ['pending', 'unknown'].includes(task.cleanup);
+const unconfirmedChildStop = task => task.state === 'cancelling' && task.cleanup === 'unknown'
+  && task.errorCode === 'child_stop_unconfirmed' && uuid(task.childConversationId);
+export const needsNativeTaskCleanup = task => unconfirmedChildStop(task)
+  || task.state !== 'unknown' && terminal.has(task.state) && ['pending', 'unknown'].includes(task.cleanup);
 const model = value => object(value) && text(value.provider, 128) && text(value.modelId, 512)
   ? { provider: text(value.provider, 128), modelId: text(value.modelId, 512) } : null;
 
@@ -66,6 +68,7 @@ export function projectNativeTask(value) {
   if (!object(value) || value.version !== 1 || value.origin !== 'app_owned' || !uuid(value.taskId) || !uuid(value.rootJobId)
       || !Number.isSafeInteger(value.revision) || value.revision < 1) return null;
   const state = Object.hasOwn(NATIVE_TASK_STATES, value.state) ? value.state : 'unknown';
+  const failedStop = unconfirmedChildStop(value);
   const capability = (direct, key) => typeof value[direct] === 'boolean' ? value[direct] : value.capabilities?.[key] === true;
   const progress = {};
   if (object(value.progress)) {
@@ -77,15 +80,15 @@ export function projectNativeTask(value) {
     version: 1, origin: 'app_owned', taskId: value.taskId.toLowerCase(), rootJobId: value.rootJobId.toLowerCase(), revision: value.revision,
     childConversationId: uuid(value.childConversationId) ? value.childConversationId.toLowerCase() : null,
     name: text(value.name, 512) || '子任务', task: text(value.task, 48 * 1024), state,
-    errorCode: state === 'failed' && typeof value.errorCode === 'string' && Object.hasOwn(taskFailures, value.errorCode)
+    errorCode: failedStop || state === 'failed' && typeof value.errorCode === 'string' && Object.hasOwn(taskFailures, value.errorCode)
       ? value.errorCode : null,
     actualModel: model(value.actualModel), requestedModel: model(value.requestedModel),
     result: object(value.result) ? { summary: text(value.result.summary, 8192), truncated: value.result.truncated === true } : null,
     cleanup: ['not_started', 'pending', 'confirmed', 'unknown'].includes(value.cleanup) ? value.cleanup : 'unknown',
     waitReason: ['resource', 'workspace', 'approval'].includes(value.waitReason) ? value.waitReason : null,
     recoveryRequired: value.recoveryRequired === true,
-    canCancel: state !== 'unknown' && state !== 'cancelling'
-      && (!terminal.has(state) || needsNativeTaskCleanup({ state, cleanup: value.cleanup })) && capability('canCancel', 'cancel'),
+    canCancel: state === 'cancelling' ? failedStop && value.canCancel === true
+      : state !== 'unknown' && (!terminal.has(state) || needsNativeTaskCleanup(value)) && capability('canCancel', 'cancel'),
     canViewDetails: capability('canViewDetails', 'details'), progress,
   };
 }
@@ -141,7 +144,7 @@ export function createSubagentTaskStore() {
         const state = recovery ? task.state : prior.state;
         const recoveryRequired = recovery ? task.recoveryRequired : prior.recoveryRequired;
         if (prior.canCancel === task.canCancel && prior.state === state && prior.recoveryRequired === recoveryRequired) continue;
-        task = { ...prior, state, recoveryRequired, canCancel: task.canCancel };
+        task = { ...prior, state, recoveryRequired, canCancel: task.canCancel, errorCode: recovery ? task.errorCode : prior.errorCode };
       }
       bindings.set(task.taskId, { key, rootJobId: task.rootJobId });
       record.tasks.set(task.taskId, task); changed.push(task);
@@ -190,7 +193,7 @@ export function nativeTaskActivity(entry, language = 'zh-CN') {
   const summary = [failure.split(/。|\. /)[0], selection, progress, preview].filter(Boolean).join(' · ');
   const facts = [task.name, failure, (actual ? t('实际模型 ', 'Actual model ') : '') + selection, progress, task.task, task.result?.summary, task.result?.truncated ? t('结果摘要已截断；可用执行记录见「执行过程」。', 'Result summary truncated. See the execution history for available details.') : '',
     task.recoveryRequired ? t('运行已中断，未自动恢复。', 'Interrupted. The task did not resume automatically.') : '',
-    task.cleanup === 'pending' ? t('资源清理待确认', 'Cleanup pending confirmation') : task.cleanup === 'unknown' && terminal.has(task.state) ? t('资源清理状态未知', 'Cleanup status unknown') : ''].filter(Boolean).join('\n\n');
+    task.cleanup === 'pending' ? t('资源清理待确认', 'Cleanup pending confirmation') : task.cleanup === 'unknown' && (terminal.has(task.state) || unconfirmedChildStop(task)) ? t('资源清理状态未知', 'Cleanup status unknown') : ''].filter(Boolean).join('\n\n');
   return { label: task.name, known: true, summary, facts, sources: [], resultLine: '',
     nativeState: wait || t(NATIVE_TASK_STATES[task.state], nativeStatesEn[task.state]),
     status: task.state === 'completed' ? 'success' : task.state === 'failed' ? 'error' : task.state === 'cancelled' ? 'cancelled'
