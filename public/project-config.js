@@ -169,11 +169,11 @@ function note(text, kind = '') {
 }
 
 // Only display editable settings. No paths, request metadata or file witnesses.
-function referenceField(title, config) {
+function referenceField(title, config, rows = 7) {
   const box = field(title);
   const text = document.createElement('textarea');
   text.readOnly = true;
-  text.rows = 7;
+  text.rows = rows;
   text.setAttribute('aria-label', title);
   const none = uiText('未指定', 'Not set');
   const model = config.model ? config.model.provider + ' / ' + config.model.id : none;
@@ -232,6 +232,31 @@ export async function openProjectSettings() {
   if (!active) return;
   if (!targetCurrent(target) || !j || j.ok === false || !j.hasProject || !j.config || (j.cwd && j.cwd !== target.cwd)) {
     return showSettingsProblem('读取项目配置失败或设置已失效。请重新打开项目设置。');
+  }
+
+  // The server returned defaults, not a verified file. Never start an editor
+  // or request a model catalog for a draft that cannot be saved.
+  if (j.configReadIssue === 'secure_files_unsupported') {
+    const project = target.label || projectDisplayName(target.cwd);
+    const title = document.createElement('h3');
+    title.id = 'projectSettingsTitle';
+    title.textContent = uiText('项目设置（只读）', 'Project settings (read-only)');
+    const reason = note(uiText('当前平台无法安全读写项目配置。请在 Windows 端管理项目设置。',
+      'This platform cannot safely read or write project configuration. Manage project settings on Windows.'), 'warn');
+    reason.id = 'projectSettingsReason';
+    reason.setAttribute('role', 'status');
+    const defaults = referenceField(uiText(`「${project}」的默认值`, `Defaults for “${project}”`), j.config, 9);
+    const actions = document.createElement('div');
+    actions.className = 'modal-actions';
+    const done = document.createElement('button');
+    done.type = 'button'; done.className = 'btn'; done.textContent = uiText('关闭', 'Close');
+    done.onclick = close;
+    actions.appendChild(done);
+    card.setAttribute('aria-labelledby', title.id);
+    card.setAttribute('aria-describedby', reason.id);
+    card.replaceChildren(title, reason, defaults, actions);
+    done.focus();
+    return;
   }
 
   let fetchedModels = [];
@@ -343,12 +368,7 @@ function editProjectSettings(target, j, catalog, previousDraft = null) {
 
     // 配置读不出来的原因（非法 JSON、版本不认识、权限…）—— 用户必须看到，
     // 否则他只会觉得「我明明设过，怎么没了」。
-    if (j.configReadIssue === 'secure_files_unsupported') {
-      card.appendChild(note(uiText('当前平台不支持安全读取项目配置，已使用默认值。请在 Windows 端管理项目设置。',
-        'This platform cannot safely read project configuration. Defaults are in use. Manage project settings in Pi GUI on Windows.'), 'warn'));
-    } else {
-      for (const w of j.warnings || []) card.appendChild(note(w, 'warn'));
-    }
+    for (const w of j.warnings || []) card.appendChild(note(w, 'warn'));
     if (j.instructionsMissing) card.appendChild(note(uiText('项目指令还在，启动所需的指令文件缺失。可以在这里重建。',
       'Your instructions are intact. Rebuild the missing file used to start pi.'), 'warn'));
 
@@ -644,7 +664,7 @@ function editProjectSettings(target, j, catalog, previousDraft = null) {
         actions.scrollIntoView?.({ block: 'end' });
       };
     }
-    if (!hasRevision(j) && j.configReadIssue !== 'secure_files_unsupported') {
+    if (!hasRevision(j)) {
       review(uiText('无法核对打开时的版本。草稿不会写入，请先查看最新设置。',
         'The original version is unavailable. Review the latest settings before saving.'));
     }
