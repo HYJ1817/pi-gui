@@ -55,6 +55,7 @@ import { samePath } from './lib/git-worktree.js';
 import { createProjectConfig, createProjectConfigScope } from './server/project-config.js';
 import { createSpecs } from './server/specs.js';
 import { createFiles } from './server/files.js';
+import { createFileSearchScope } from './server/file-search-scope.js';
 import { createFileEditor } from './server/file-editor.js';
 import { createExternalGrants, projectExternalGrantError } from './server/external-grants.js';
 import { createTerminal } from './server/terminal.js';
@@ -1077,6 +1078,11 @@ const fileEditor = createFileEditor({
 });
 const files = createFiles({
   scopeForRequest: workspaceScopeForRequest,
+  scopeForSearch: createFileSearchScope({
+    getProjects: () => projects.read().items,
+    getRegistry: () => runtimeRegistryRef,
+    fallback: workspaceScopeForRequest,
+  }),
   protectedRoots: [uploads.uploadDir],
   grants: externalGrants,
   mainOwnedPersistence: Boolean(desktopEnvironment),
