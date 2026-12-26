@@ -8,6 +8,7 @@ import { $, el, S, ownsWorkspace } from './state.js';
 import { fetchStatus } from './api.js';
 import { maintenanceCopy } from './status-copy.js';
 import { projectDisplayName } from './util.js';
+import { generatedWorktreeBranch } from './session-title.js';
 import { updateSendState, renderModelControls } from './composer.js';
 import { toast } from './ui/toast.js';
 import { setApplicationNotice } from './ui/application-notices.js';
@@ -82,7 +83,9 @@ export function setBridgeState(state, detail = '', maintenanceReason = null) {
 }
 
 let classicTitle = el.title?.textContent || '新会话', runtimeTitle = null;
-let runtimeProjectPath = '';
+let runtimeProjectPath = '', runtimeWorktree = null;
+let worktreeProject = () => null;
+export function setWorktreeProjectResolver(resolve) { worktreeProject = resolve; }
 /* Display projection only. Runtime's workspace travels with its title; the
  * classic status/cwd must never label a different conversation's topbar. */
 export function syncTitleProject() {
@@ -90,9 +93,17 @@ export function syncTitleProject() {
   if (!context || !label) return;
   const runtime = $('workspace')?.dataset.workspaceView === 'runtime';
   const path = runtime ? runtimeProjectPath : S.hasProject ? S.cwd : '';
-  label.textContent = path ? projectDisplayName(path) || path : '';
+  const tree = runtime ? runtimeWorktree : null;
+  const parent = path && (!runtime || tree) ? worktreeProject(path, tree) : null;
+  if (tree || parent) {
+    const branch = tree?.branch;
+    const name = branch && !generatedWorktreeBranch(tree) ? branch : uiText('工作树', 'Worktree');
+    label.textContent = [parent?.name || projectDisplayName(parent?.path), name].filter(Boolean).join(' · ');
+  } else label.textContent = path ? projectDisplayName(path) || path : '';
   context.hidden = !path;
   context.title = path;
+  if (tree || parent) label.title = label.textContent + '\n' + path;
+  else label.removeAttribute('title');
   if (el.title) el.title.title = el.title.textContent;
 }
 export function setTitleText(t) {
@@ -101,9 +112,10 @@ export function setTitleText(t) {
   if ($('workspace')?.dataset.workspaceView !== 'runtime') el.title.textContent = t;
   syncTitleProject();
 }
-export function setRuntimeTitle(t, projectPath = '') {
+export function setRuntimeTitle(t, projectPath = '', worktree = null) {
   runtimeTitle = t || null;
   runtimeProjectPath = projectPath;
+  runtimeWorktree = worktree;
   if ($('workspace')?.dataset.workspaceView === 'runtime' && el.title) el.title.textContent = runtimeTitle || classicTitle;
   syncTitleProject();
 }
@@ -150,6 +162,7 @@ export function applyProjectState() {
 }
 
 onUiLanguageChange(() => {
+  syncTitleProject();
   if (S.transportOnline === false) setConn('bad', uiText('与 Pi GUI 后端连接断开', 'Disconnected from the Pi GUI backend'));
   else setBridgeState(S.bridgeState, bridgeDetail, S.maintenanceReason);
 });

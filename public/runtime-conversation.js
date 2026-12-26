@@ -2,6 +2,7 @@ import { iconMarkup } from './ui/icons.js';
 import { createSubagentTasks } from './subagent-tasks.js';
 import { createBrowserLivePreview } from './browser-live-preview.js';
 import { allCommands } from './palette-model.js';
+import { runtimeDisplayTitle } from './session-title.js';
 /* 普通会话的唯一呈现入口；显式 channel 可复用为受限子聊天。
  *
  * ---------- 它是什么 ----------
@@ -816,17 +817,21 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const onTitleEvent = (e) => {
     const detail = e && e.detail;
     if (!alive || !detail || detail.conversationId !== id) return;
-    const next = store.get(id)?.item?.title || detail.title;
+    const item = store.get(id)?.item;
+    const next = runtimeDisplayTitle(item, item?.title || detail.title, uiText('未命名会话', 'Untitled session'));
     if (typeof next !== 'string' || !next || next === title.textContent) return;
     title.textContent = next;
     title.title = next;
-    if (active) onTitle(next, store.get(id)?.item?.workspace?.cwd || '');
+    if (active) publishTitle(next, store.get(id)?.item);
   };
   document.addEventListener('pi-gui:runtime-title', onTitleEvent);
+  function publishTitle(text, item) {
+    onTitle(text, item?.workspace?.cwd || '', item?.kind === 'worktree' ? item.workspace : null);
+  }
   function isBlockingHistory(view) {
     return Boolean(view?.history && (channel || view.history !== view.nativeHistory?.payload));
   }
-  function ensureModels(target = id) {
+  function ensureModels(target = id, revisit = false) {
     if (!target || !models) return;
     if (target === id && !active) return;
     const record = store.get(target);
@@ -837,7 +842,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
     if (isBlockingHistory(view) || record?.item.lifecycle !== 'ready' || !record.owner?.sessionId) return;
     const key = JSON.stringify(record.owner);
-    if (modelOwners.get(target) === key) return;
+    if (modelOwners.get(target) === key && !(revisit && models.get(target)?.readStatus === 'stale')) return;
+    const transport = getRuntimeTransport();
+    if (!transport.online || transport.recovering) return;
     modelOwners.set(target, key);
     void models.refresh(target);
   }
@@ -3551,8 +3558,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const settlement = history ? null : store.turnSettlement(record, turn.input);
       const failure = settlement?.settled && settlement.branchEpoch === record?.branchEpoch ? settlement.failure : null;
       const stopped = settlement?.settled && settlement.branchEpoch === record?.branchEpoch && settlement.stopped;
-      if (!turn.hasEvidence && !failure && !stopped) return null;
-      const lastAssistant = turn.lastContentState || failure || stopped ? {
+      const emptyReply = settlement?.settled && settlement.branchEpoch === record?.branchEpoch && settlement.emptyReply
+        && !failure && !stopped && turn.lastBlockId === turn.key;
+      if (!turn.hasEvidence && !failure && !stopped && !emptyReply) return null;
+      const lastAssistant = turn.lastContentState || failure || stopped || emptyReply ? {
         failed: Boolean(failure) || !stopped && turn.lastContentState === 'error',
         interrupted: turn.lastContentState === 'interrupted',
         stopped: Boolean(stopped),
@@ -3569,6 +3578,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       });
       if (!outcome) return null;
       if (outcome.state === 'failed') outcome.label = generationFailureText(failure);
+      if (emptyReply) {
+        outcome.state = 'empty';
+        outcome.label = uiText('模型未返回内容', 'The model returned no content');
+      }
       const key = settlement ? `${turn.key}:${settlement.attemptId}` : turn.key;
       const complete = history || (settlement ? settlement.settled === true : (!isLast || settled));
       return { key, inputId: turn.key, lastBlockId: turn.lastBlockId, outcome, complete };
@@ -4481,9 +4494,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       ? captureReadingPosition(output, output, { isPinned: false }) : null;
     root.hidden = !id;
     if (!id) { setThinkingFloatPaused(output, true); scrollButton.setRunning(false); subagentTasks?.setParent(null); browserPreview.leave(); messageImages.clear(); return; }
-    title.textContent = r?.item?.title || r?.item?.sessionName || models?.get(id)?.sessionName || r?.item?.workspace?.branch || '并行会话';
+    const heading = r?.item?.title || r?.item?.sessionName || models?.get(id)?.sessionName || r?.item?.workspace?.branch || '并行会话';
+    title.textContent = runtimeDisplayTitle(r?.item, heading, uiText('未命名会话', 'Untitled session'));
     title.title = title.textContent;
-    if (active) onTitle(title.textContent, r?.item?.workspace?.cwd || '');
+    if (active) publishTitle(title.textContent, r?.item);
     drawModels(r, view);
     drawSubmissionNotice(r, view, child.notice);
     const missingFolder = !r?.owner && needsProject(view.resumeFailure);
@@ -4935,7 +4949,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         nextView.attachmentRevision++;
       }
       if (next === id) {
-        ensureModels();
+        ensureModels(id, true);
         draw();
         if (!channel && automaticHistory) loadOrdinaryHistory();
         if (!channel && autoResume && !nextView?.resumeFailure) void autoResumeOrdinarySession(id);
@@ -4952,7 +4966,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       conversationNav?.clearConversationNav();
       id = next || null;
       root.dataset.conversationId = id || '';
-      ensureModels();
+      ensureModels(id, true);
       approvalKey = ''; renderedId = null; renderedLocatorKey = null;
       draw();
       if (!channel && automaticHistory) loadOrdinaryHistory();

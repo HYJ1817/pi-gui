@@ -227,6 +227,20 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
     return null;
   }
 
+  // An empty message_end alone may still be followed by tools or a retry.
+  // Only the same live prompt's successful, output-free settlement can explain
+  // why its user row has no reply. Never infer this from a gap or old history.
+  function rememberEmptyReply(r, event) {
+    const result = event.generationResult, id = result?.requestId;
+    const input = r.activeTurnInput, attempt = input && r.turnStates.get(input);
+    if (id && event.aborted === false && result.outcome === 'success' && result.hasVisibleOutput === false
+      && id === event.generationRequestId && id === r.activePromptId && id === r.generationInputId
+      && id === r.assistant?.emptyRequestId && input === r.timeline.at(-1) && !r.settled
+      && attempt && !attempt.settled && attempt.branchEpoch === r.branchEpoch && !pendingStops.has(attempt)) {
+      attempt.emptyReply = true;
+    }
+  }
+
   function settleActiveTurn(r, branchEpoch, stopped) {
     if (!r) return;
     let target = r.activeTurnInput;
@@ -244,6 +258,7 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
         settled: true,
         ...(stopped && target === r.activeTurnInput && existing?.branchEpoch === branchEpoch && !existing.settled
           ? { stopped: true } : {}),
+        ...(existing?.emptyReply && existing.branchEpoch === branchEpoch ? { emptyReply: true } : {}),
         ...(existing?.branchEpoch === branchEpoch && existing.failure ? { failure: existing.failure } : {}),
       });
     }
@@ -1060,6 +1075,7 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
     if (e.type === 'execution_submission' && e.command === 'prompt') r.activePromptId = e.id;
     if (e.type === 'agent_start' && e.generationRequestId) r.activePromptId = e.generationRequestId;
     const cancelled = observeStop(r, e, gap);
+    if (e.type === 'agent_settled' && !gap && !cancelled) rememberEmptyReply(r, e);
     if (e.type === 'execution_branch' || e.type === 'execution_stop'
       || e.type === 'agent_settled' && (!e.generationRequestId || r.activePromptId === e.generationRequestId)
       || e.type === 'response' && e.command === 'prompt' && e.id === r.activePromptId
@@ -1085,6 +1101,7 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
     }
 
     /* ---------- 回合边界：只认 Pi 的真实 agent_start / agent_settled ---------- */
+    if (r.assistant && (e.type === 'agent_start' || e.type === 'auto_retry_start')) r.assistant.emptyRequestId = null;
     if (e.type === 'bridge_status' && e.state !== 'ready' && r.approvals.length) r.approvalInvalidated = true;
     if (e.type === 'agent_start') {
       const invalidated = r.approvalInvalidated;
@@ -1230,6 +1247,10 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
       const state = message.stopReason === 'aborted' ? 'interrupted'
         : message.stopReason === 'error' || message.errorMessage ? 'error' : 'complete';
       const assistant = ensureAssistant(r);
+      const content = message.content;
+      assistant.emptyRequestId = state === 'complete' && ['stop', 'length'].includes(message.stopReason)
+        && (content === '' || Array.isArray(content) && content.every(part => part?.type === 'text' && part.text === ''))
+        ? e.generationRequestId : null;
       const textState = state;
       const thinkingState = state === 'interrupted' ? 'interrupted' : state === 'error' ? 'error' : 'complete';
       reconcileAssistantContent(r, assistant, message, textState, thinkingState);

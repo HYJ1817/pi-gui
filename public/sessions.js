@@ -46,7 +46,7 @@ import { fetchSessions, switchSession, renameSession, archiveSession, deleteSess
 import { afterSessionSwitch } from './rpc.js';
 import { S, el as shellElements, ownsWorkspace } from './state.js';
 import { setTitleText } from './shell.js';
-import { isNewSessionEntry, projectSessionTitle, sessionDisplayTitle } from './session-title.js';
+import { isNewSessionEntry, projectSessionTitle, sessionDisplayTitle, runtimeDisplayTitle } from './session-title.js';
 import { fmtTime, sameProjectPath as samePath } from './util.js';
 import { feedbackContext, toast } from './ui/toast.js';
 import { confirmModal } from './ui/modal.js';
@@ -984,7 +984,8 @@ export function projectSessionRows(sessions, project, worktreeProjectId = null, 
       id: native?.id || item.conversationId, conversationId: item.conversationId, sessionId: item.nativeSessionId,
       pending: false, provisional: item.provisional === true, current: item.conversationId === selectedConversation, lifecycle: item.lifecycle, activity: item.activity,
       withoutHistory: !native && belongsToWithoutHistory(record),
-      title: item.title, titleSource: item.titleSource, titleRevision: item.titleRevision, createdAt: native?.createdAt || item.createdAt,
+      title: runtimeDisplayTitle(item, item.title, uiText('未命名会话', 'Untitled session')),
+      titleSource: item.titleSource, titleRevision: item.titleRevision, createdAt: native?.createdAt || item.createdAt,
       attention: item.attention, outcome: item.outcome?.kind, approval: record.approvals.length > 0, error: item.error,
       runtimeOwner: item.owner, pullRequestUrl: item.pullRequestUrl, nativeListed: Boolean(native), updatedAt: native?.updatedAt || Date.parse(item.createdAt),
     };

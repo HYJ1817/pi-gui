@@ -231,6 +231,9 @@ module.exports = async function checkManagedOpen(ok) {
     ok('确认打开后仅切换一次，早到 ready 的状态与历史重新绑定到新工作区', $('modal').hidden
       && w.workspaceView() === 'chat' && w.S.cwd === cwd && w.S.workspaceGeneration === generation + 1
       && rebound && $('stream').textContent.includes('目标树的历史') && !$('stream').textContent.includes('旧工作区的迟到消息'));
+    await w.loadProjects();
+    ok('Classic 工作树从同次清单中的真实 cwd 与父项目恢复可读顶栏', $('titleProject').textContent === '原项目 · 工作树'
+      && $('titleProjectContext').title === cwd);
 
     Object.assign(row, { id: 'second', epoch: 'other', cwd: '/fixture/second', branch: 'feature/second' });
     const originalInput = $('input');

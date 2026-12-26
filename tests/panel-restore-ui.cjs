@@ -9,7 +9,7 @@ const { bundle } = require('./esm-bundle.cjs');
 async function checkRuntimeRestore(html, ok) {
   const code = bundle(path.resolve(__dirname, '../public/app.js')).code;
   const project = { path: 'C:\\fixture\\example', name: 'example', skillsProjectId: '12345678abcdef00', worktreeProjectId: 'p' };
-  const worktree = { path: 'C:\\fixture\\worktree', name: 'worktree', skillsProjectId: '12345678abcdef01', worktreeProjectId: 'other' };
+  const worktree = { path: 'C:\\fixture\\4a11669b-8f05-45c1-b712-69fc81bfb7f6', name: 'worktree', skillsProjectId: '12345678abcdef01', worktreeProjectId: 'other' };
   const id = 'fdb2a6e7-e18d-4cb7-a0d5-90b6771199d4';
   const workspace = { projectId: 'p', repoId: 'repo', workspaceId: 'project-ws', workspaceEpoch: 'epoch', cwd: project.path };
   const owner = { backendInstance: 'backend', projectId: 'p', repoId: 'repo', workspaceId: 'project-ws', workspaceEpoch: 'epoch',
@@ -20,7 +20,7 @@ async function checkRuntimeRestore(html, ok) {
   const worktreeOwner = { ...owner, conversationId: '98e79ae3-cdac-4a4d-b388-93fe1faa6dc0', workspaceId: 'worktree-ws',
     runtimeId: 'worktree-rt', sessionId: 'a4657d77-8d1f-47a6-9110-be96833fae77' };
   const worktreeItem = { ...item, kind: 'worktree', conversationId: worktreeOwner.conversationId, owner: worktreeOwner,
-    nativeSessionId: worktreeOwner.sessionId, workspace: { ...workspace, cwd: worktree.path, workspaceId: worktreeOwner.workspaceId } };
+    nativeSessionId: worktreeOwner.sessionId, workspace: { ...workspace, cwd: worktree.path, branch: 'fix/search', workspaceId: worktreeOwner.workspaceId } };
   const key = 'pi-gui:secondary-tabs:v1';
   const scope = JSON.stringify([id, workspace.workspaceId, owner.sessionId]);
   const checkpoint = (view, target = scope) => JSON.stringify([[target, { tabs: [{ id: 'tab', view }], active: 'tab' }]]);
@@ -173,6 +173,12 @@ async function checkRuntimeRestore(html, ok) {
     try {
       await app.w.focusRuntimeById(worktreeItem.conversationId);
       ok('Worktree stays grouped under the parent project', app.w.projectForConversation(worktreeItem)?.path === project.path);
+      ok('Worktree crumb identifies the project and branch while its tooltip retains the real cwd',
+        app.find('#titleProject').textContent === 'example · fix/search' && app.find('#titleProjectContext').title === worktree.path);
+      app.w.document.dispatchEvent(new app.w.CustomEvent('pi-gui:runtime-title', {
+        detail: { conversationId: worktreeItem.conversationId, title: 'New title' },
+      }));
+      ok('Worktree label survives a title update', app.find('#titleProject').textContent === 'example · fix/search');
       app.find('#navSkills').click();
       await tick();
       const expected = registered ? '/api/skills?project=' + worktree.skillsProjectId : '/api/skills';
