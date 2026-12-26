@@ -1,7 +1,8 @@
 import { fetchRuntimeSessions, runtimeSessionAction } from './api.js';
 import { getRuntimeTransport, runtimeStore as store, observeRuntimeFrame, onRuntimeChange, seedRuntimeSnapshot, respondToRuntimeApproval,
   beginRuntimeSubmission, runtimeSubmissionPending, onRuntimeSubmissionChange } from './runtime-state.js';
-import { launchRuntimeSession, resourceText, runtimeActionNotice, runtimeClosePrompt,
+import { restartRuntimeSession } from './runtime-restart.js';
+import { launchRuntimeSession, resourceText, runtimeActionNotice, runtimeClosePrompt, runRuntimeLifecycleAction, runtimeLifecyclePending,
   compactionStopPending, runtimeCompactionStatus, stopRuntimeCompaction } from './runtime-resources.js';
 import { isRuntimeCompacting } from './runtime-store.js';
 import { createRuntimeDraftCoordinator, textDraftKey, onRuntimeTextChange, editRuntimeText, writeRuntimeText,
@@ -67,6 +68,13 @@ export function configureRuntimeSessions(options) {
 export function openRuntimeSessions(project, workspace = null, options = {}) {
   let alive = true, request = 0, busy = false, keepBrowser = false, approvalKey = '', forceApprovalRebuild = false, renderedId = null, transportNotice = false;
   let selected = null, intent = 0, renderedDraft = null, offDraft = () => {}, offSubmission = () => {};
+  let selection = new AbortController();
+  function nextIntent() {
+    selection.abort();
+    selection = new AbortController();
+    return ++intent;
+  }
+  let processView = null;
   let draftStatus = () => {};
   const drafts = createRuntimeDraftCoordinator({ onStatus: () => draftStatus() });
   const flush = () => drafts.flush();
@@ -200,7 +208,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
     const browse = button('Browser', async () => {
       const r = store.get(selected); if (!r?.owner || !pane || !openBoundBrowser || !window.piGuiDesktop?.runtimeBrowser) return;
       const transport = getRuntimeTransport(); if (!transportReady(transport.epoch)) return;
-      const token = ++intent, owner = { ...r.owner }, result = await runtimeSessionAction({ action: 'focus', owner });
+      const token = nextIntent(), owner = { ...r.owner }, result = await runtimeSessionAction({ action: 'focus', owner });
       if (!alive || token !== intent || !transportReady(transport.epoch) || !result.ok || !same(store.get(selected)?.owner, owner)) return;
       focusView?.(owner.conversationId);
       keepBrowser = true; close(); await openBoundBrowser();
@@ -228,9 +236,13 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
     };
     offLanguage = onUiLanguageChange(updateLanguage);
 
-    async function refresh() {
-      const n = ++request, snapshot = await fetchRuntimeSessions(); if (!alive || n !== request) return;
-      if (!snapshot.ok) { notice.textContent = snapshot.error || uiText('无法读取会话', 'Unable to read sessions'); return; }
+    async function refresh({ preserveNotice = false } = {}) {
+      const n = ++request, snapshot = await fetchRuntimeSessions({ signal: AbortSignal.timeout(10000) });
+      if (!alive || n !== request) return;
+      if (!snapshot.ok) {
+        if (!preserveNotice) notice.textContent = snapshot.error || uiText('无法读取会话', 'Unable to read sessions');
+        return;
+      }
       if (!seedRuntimeSnapshot(snapshot)) return;
       if (!intent && !store.get(selected)) {
         const choices = selectable();
@@ -259,7 +271,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       } finally { if (!submission && !approval) busy = false; if (alive) draw(); }
     }
     async function launch(payload) {
-      const token = ++intent;
+      const token = nextIntent();
       await action(payload, r => {
         if (r.ok && token === intent) { flush(); selected = r.conversationId; }
       });
@@ -268,6 +280,26 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       const id = selected, r = store.get(id);
       if (!r?.owner) return;
       const owner = { ...r.owner };
+      if (name === 'restart') {
+        if (busy || runtimeLifecyclePending(id) || runtimeSubmissionPending(id)) return;
+        const token = intent, epoch = getRuntimeTransport().epoch;
+        const current = () => alive && id === selected && token === intent && transportReady(epoch);
+        notice.textContent = '';
+        busy = true; draw();
+        return runRuntimeLifecycleAction(id, async () => {
+          try {
+            const result = await restartRuntimeSession(owner, current, selection.signal);
+            if (!current() || result.cancelled) return result;
+            notice.textContent = result.ok ? '' : result.error || uiText('会话重启未获确认。', 'Session restart was not confirmed.');
+            if (!result.checkedOnly) await refresh({ preserveNotice: !result.ok });
+            return result;
+          } finally {
+            busy = false;
+            if (alive) draw();
+            if (current() && el.confirmLayer.hidden && document.activeElement === document.body) restart.focus();
+          }
+        });
+      }
       if (name === 'close') {
         if (!el.confirmLayer.hidden || !await confirmModal(runtimeClosePrompt(r))) return;
         const latest = store.get(id)?.owner;
@@ -276,8 +308,9 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       await action({ action: name, owner, ...extra });
     }
     async function choose(id) {
-      const token = ++intent;
-      flush(); selected = id; processBox.replaceChildren(); draw(); const r = store.get(id); if (!r?.owner) return;
+      const token = nextIntent();
+      if (selected !== id) notice.textContent = '';
+      flush(); selected = id; processView = null; processBox.replaceChildren(); draw(); const r = store.get(id); if (!r?.owner) return;
       const transport = getRuntimeTransport(); if (!transportReady(transport.epoch)) return;
       const owner = { ...r.owner }; const focused = await runtimeSessionAction({ action: 'focus', owner });
       if (!alive || token !== intent || selected !== id || !transportReady(transport.epoch) || !same(store.get(id)?.owner, owner)) return;
@@ -291,24 +324,26 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       const r = store.get(selected); if (!r?.owner) return;
       const transport = getRuntimeTransport(); if (!transportReady(transport.epoch)) return;
       const owner = { ...r.owner }, id = selected;
+      const view = processView = { owner, epoch: transport.epoch };
+      processBox.replaceChildren();
+      const current = () => alive && view === processView && id === selected && transportReady(view.epoch)
+        && same(store.get(id)?.owner, owner) && same(owner, store.get(id)?.owner);
       const result = await runtimeSessionAction({ action: 'process', owner, args: { action: 'status' } });
-      if (!alive || id !== selected || !transportReady(transport.epoch) || !same(store.get(id)?.owner, owner)) return;
-      processBox.replaceChildren(); if (!result.ok) { notice.textContent = result.error; return; }
+      if (!current()) return;
+      if (!result.ok) { notice.textContent = result.error; return; }
       if (!result.available) { processBox.append(node('p', 'modal-desc', uiText('此 Pi 版本的 Process 扩展不可用。', 'The Process extension is unavailable in this Pi version.'))); return; }
       processBox.append(button(result.enabled ? uiText('禁用 Process', 'Disable Process') : uiText('允许此会话的 Process', 'Allow Process for this session'), async () => {
-        const current = getRuntimeTransport();
-        if (!alive || id !== selected || !transportReady(current.epoch) || !same(store.get(id)?.owner, owner)) return;
+        if (!current()) return;
         await action({ action: 'process', owner, args: { action: 'permission', generation: result.generation, enabled: !result.enabled } });
-        if (alive && id === selected && transportReady(current.epoch)) await showProcesses();
+        if (current()) await showProcesses();
       }));
       for (const p of result.processes || []) {
         const row = node('div', 'wt-row'); row.append(node('span', '', `${p.name || p.command || '开发进程'} · ${p.state}`));
         for (const [label, command] of [[uiText('日志', 'Logs'), 'logs'], [uiText('停止', 'Stop'), 'stop'], [uiText('重启', 'Restart'), 'restart']]) {
           const rowBtn = button(label, async () => {
-            const current = getRuntimeTransport();
-            if (!alive || id !== selected || !transportReady(current.epoch) || !same(store.get(id)?.owner, owner)) return;
+            if (!current()) return;
             const next = await runtimeSessionAction({ action: 'process', owner, args: { action: command, generation: result.generation, id: p.id, revision: p.revision, ...(command === 'logs' ? { cursor: 0 } : {}) } });
-            if (!alive || selected !== id || !transportReady(current.epoch) || !same(store.get(id)?.owner, owner)) return;
+            if (!current()) return;
             if (!next.ok) { notice.textContent = next.error || next.code; return; }
             if (command === 'logs') { processBox.querySelector('pre')?.remove(); const log = node('pre', 'runtime-output', (next.lines || []).map(l => l.text || '').join('\n')); processBox.append(log); } else await showProcesses();
           });
@@ -334,6 +369,9 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       }
       if (focusId) list.querySelector(`[data-conversation-id="${focusId}"]`)?.focus();
       const r = store.get(selected); body.hidden = !r;
+      if (processView && (!transportReady(processView.epoch) || !same(processView.owner, r?.owner) || !same(r?.owner, processView.owner))) {
+        processView = null; processBox.replaceChildren();
+      }
       const transportBlocked = !transportReady();
       if (start) start.disabled = transportBlocked || busy;
       const empty = uiText('从工作区菜单启动独立会话。', 'Start an isolated session from the workspace menu.');
@@ -447,6 +485,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
     window.removeEventListener('beforeunload', flush);
     offSubmission(); offDraft(); flush();
     offLanguage(); offLanguage = () => {}; alive = false; request++; render = null;
+    selection.abort();
     // 中央视图接管 focus 后，关 modal 只关闭覆盖层；不能把仍可见的会话 blur。
     const owner = store.get(selected)?.owner; if (!focusView && !keepBrowser && owner && transportReady()) void runtimeSessionAction({ action: 'blur', owner });
   });

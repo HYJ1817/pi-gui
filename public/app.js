@@ -139,6 +139,7 @@ import { setGitConversationScope, gitConversationScope, fetchFiles, searchWorksp
 import { setRuntimeFocusHandler } from './runtime-nav.js';
 import { refreshRuntimeResources, launchRuntimeSession, runtimeActionNotice, runRuntimeLifecycleAction,
   compactionStopPending, stopRuntimeCompaction } from './runtime-resources.js';
+import { restartRuntimeSession, showRestartNotice } from './runtime-restart.js';
 import { isRuntimeCompacting } from './runtime-store.js';
 import { createRuntimeModels } from './runtime-models.js';
 import { createRuntimeFallback } from './runtime-fallback.js';
@@ -1550,20 +1551,28 @@ function currentActionOwner(target) {
 }
 
 async function restartSelectedRuntime(target = selectedRuntimeActionTarget(), checkWorkspace = null) {
-  if (!target?.owner || !currentActionOwner(target)) return toast('请先恢复这条会话，再重启。', 'warn');
+  if (!target?.owner || !currentActionOwner(target)) {
+    const error = uiText('请先恢复这条会话，再重启。', 'Resume the session before restarting it.');
+    if (workspaceView() === 'runtime') toast(error, 'warn');
+    return { ok: false, error };
+  }
   if (runtimeSubmissionBlocksLifecycle(target.owner)) {
     return { ok: false, error: runtimeActionNotice({ code: 'runtime_submission_pending' }, 'restart') };
   }
+  const intent = sessionSelection.captureIntent();
+  const current = () => intent() && sessionSelection.selected === target.id
+    && gitConversationScope() === target.id && (!checkWorkspace || checkWorkspace());
   return runRuntimeLifecycleAction(target.id, async () => {
     if (!currentActionOwner(target)) return { ok: false, error: '会话状态已变化，请核对后再重启。' };
     if (checkWorkspace && !checkWorkspace()) return { ok: false, error: '工作区已变化，请回到对应会话后重启。' };
-    const result = await runtimeSessionAction({ action: 'restart', owner: target.owner });
+    const result = await restartRuntimeSession(target.owner, current);
+    if (result.cancelled) return result;
     if (result?.code === 'runtime_submission_pending') return { ...result, error: runtimeActionNotice(result, 'restart') };
-    try { await refreshRuntimeResources({ afterMutation: true }); }
+    try { if (!result.checkedOnly) await refreshRuntimeResources({ afterMutation: true }); }
     catch { /* Readback must not hide an accepted restart or trigger another one. */ }
-    if (workspaceView() === 'runtime' && sessionSelection.selected === target.id) {
+    if (workspaceView() === 'runtime' && intent() && sessionSelection.selected === target.id) {
       const notice = runtimeActionNotice(result, 'restart');
-      if (!result?.ok) toast(notice || result?.error || '会话重启未获确认。', 'warn');
+      if (!result?.ok) showRestartNotice(target.id, notice || result?.error || '会话重启未获确认。');
     }
     return result;
   });
@@ -2040,7 +2049,8 @@ function openMcpPage() {
     restart: workspace ? async target => {
       const owner = target?.conversationId === id && runtimeStore.get(id)?.owner;
       if (!owner) return { ok: false, error: '会话未运行或工作区已变化。' };
-      return restartSelectedRuntime({ id, owner: { ...owner } });
+      return restartSelectedRuntime({ id, owner: { ...owner } },
+        () => samePath(runtimeStore.get(id)?.item?.workspace?.cwd, workspace.projectPath));
     } : undefined,
     present: (build, dispose, options) => settingsSurface.presentDetail('navMcp', build, dispose, options),
   });

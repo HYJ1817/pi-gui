@@ -72,6 +72,27 @@ let checks = 0; const check = async (name, fn) => { await fn(); checks++; consol
     await check('经典写入口在并行时缺scope拒绝', async () => assert.equal((await post({ type: 'prompt', message: 'x' }, {}, '/api/command')).body.code, 'stale_runtime'));
     await check('经典 owner不能发独立会话命令', async () => assert.equal((await post({ action: 'command', owner: legacy, command: { type: 'prompt', message: 'x' } })).body.code, 'stale_runtime'));
     await check('scoped命令接受且仅写目标', async () => { assert.equal((await post({ action: 'command', owner, command: { type: 'prompt', message: 'owned' } })).body.ok, true); assert.equal(wire.at(-1).message, 'owned'); });
+    await check('重启核验只回摘要和版本，既有鉴权、完整 owner 与封闭参数仍生效', async () => {
+      const probe = { action: 'restart-impact', owner }, before = wire.length;
+      assert.equal((await post(probe, { 'X-Pi-Gui-Token': '' })).status, 401);
+      assert.equal((await post(probe, { Origin: 'https://foreign.invalid' })).status, 403);
+      assert.equal((await post({ ...probe, args: {} })).status, 400);
+      assert.equal((await post({ ...probe, owner: { ...owner, sessionId: null } })).body.code, 'stale_runtime');
+      const report = await post(probe);
+      assert.equal(report.status, 200); assert.equal(report.body.impact.turn, true);
+      assert.deepEqual(Object.keys(report.body).sort(), ['impact', 'ok', 'version']);
+      assert.doesNotMatch(JSON.stringify(report.body), /native|owned|private|runtimeId|sessionId/);
+      const restart = { action: 'restart', owner }, { version } = report.body;
+      for (const args of [null, {}, { confirmed: true }, { version }, { version, confirmed: 1 }, { version, confirmed: true, extra: '' }]) {
+        assert.equal((await post({ ...restart, args })).status, 400);
+      }
+      assert.equal((await post({ ...restart, command: {} })).status, 400);
+      assert.equal((await post(restart)).body.code, 'restart_confirmation_required');
+      assert.equal((await post({ ...restart, args: { version, confirmed: false } })).body.code, 'restart_confirmation_required');
+      const changed = await post({ ...restart, args: { version: '0'.repeat(64), confirmed: true } });
+      assert.equal(changed.status, 409); assert.equal(changed.body.code, 'restart_impact_changed');
+      assert.deepEqual(registry.getOwner(owner.conversationId), owner); assert.equal(wire.length, before);
+    });
     await check('只读回读不成为prompt旁路', async () => assert.equal((await post({ action: 'read', owner, command: { type: 'prompt', message: 'escape' } })).body.code, 'invalid_command'));
     await check('分叉专用入口校验完整 owner 和命令形状，不允许任意 RPC 或路径', async () => {
       const before = wire.length;

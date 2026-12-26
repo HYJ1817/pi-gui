@@ -1231,6 +1231,13 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     },
     cleanupConfirmed: () => cleanup,
     cleanupState: () => cleanup ? 'completed' : disposal ? 'cleaning' : cleanupFailed ? 'failed' : 'idle',
+    // Backend-only identities. Never project these references into state or events.
+    restartWrites: () => [
+      ...(toolGuard ? toolGuard.restartWrites() : []),
+      ...(changes ? changes.restartWrites() : []),
+      ...rpc.restartWrites(),
+    ],
+    restartChildren: () => nativeParent?.restartImpact() ?? { tasks: [], deliveries: [], unknown: false },
     updateBusy: () => rpc.updateBusy(),
     dispose() {
       if (disposal) return disposal;

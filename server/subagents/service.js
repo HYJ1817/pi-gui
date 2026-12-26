@@ -12,7 +12,7 @@ const terminal = task => TERMINAL_TASK_STATES.includes(task.state);
 const safeCode = value => typeof value === 'string' && /^[a-z][a-z0-9_]{0,79}$/.test(value) ? value : 'subagent_operation_failed';
 
 export function createSubagentService({ store, validateScope = () => false,
-  captureSelection, capturePolicy, prepareWorkspace, reserveChild, launchChild,
+  captureSelection, capturePolicy, prepareWorkspace, reserveChild, launchChild, conversationImpact,
   configureChild, promptChild, stopChild, releaseWorkspace, verifyDelivery, onCleanupConfirmed = () => {}, canCleanupResources = () => true, publish = () => {} } = {}) {
   if (!store) throw fail('subagent_store_unavailable');
   const revoked = new WeakSet(), roots = new Map();
@@ -30,7 +30,8 @@ export function createSubagentService({ store, validateScope = () => false,
       if (disposed || revoked.has(scope) || validateScope(scope) !== true) throw fail('stale_parent_scope');
       // Register before any await, but do not write an empty ledger just for a
       // hello/long poll or a batch whose policy has not yet been accepted.
-      binding = { scope, rootJobId: null, stopTasks: new Map(), pendingFinishes: new Map(), frozen: false, closed: false };
+      binding = { scope, rootJobId: null, stopTasks: new Map(), pendingFinishes: new Map(),
+        unacknowledged: new Map(), outbox: [], outboxUncertain: false, frozen: false, closed: false };
       scopes.set(scope.id, binding);
     }
     if (!binding || !current(binding)) throw fail('stale_parent_scope');
@@ -39,6 +40,15 @@ export function createSubagentService({ store, validateScope = () => false,
   function rootFor(binding) {
     const root = binding.rootJobId && store.readRoot(binding.rootJobId);
     if (!root) throw fail('task_root_unavailable');
+    // An atomic claim/ACK can have committed even if its caller saw an error.
+    if (binding.outboxUncertain) rememberOutbox(binding, root);
+    // Resolve a lost acceptance reply on a normal read only. These queued
+    // identities are impact evidence, never authority to launch or cancel.
+    for (const [id, verified] of binding.unacknowledged) {
+      if (verified) continue;
+      if (root.tasks.some(task => task.taskId === id && task.state === 'queued')) binding.unacknowledged.set(id, true);
+      else binding.unacknowledged.delete(id);
+    }
     return root;
   }
   function assertCurrent(binding, signal) {
@@ -51,12 +61,54 @@ export function createSubagentService({ store, validateScope = () => false,
   }
   function view(task, binding) { return authorizedView(task, binding, projectTask(task)); }
   function toolView(task, binding) { return authorizedView(task, binding, projectToolTask(task)); }
+  // Only committed outbox transitions update this in-memory projection. An
+  // impact read must never claim a delivery, open storage or wake a waiter.
+  function rememberOutbox(binding, root) {
+    binding.outbox = root.deliveries.filter(row => row.state !== 'recorded' && row.state !== 'disposed')
+      .map(({ deliveryId, state }) => ({ deliveryId, state }));
+    binding.outboxUncertain = false;
+  }
+  function restartImpact(owned, anchor) {
+    const impact = { tasks: [], deliveries: [], unknown: disposed };
+    for (const { scope, assigned } of accepting.values()) {
+      if (!owned.has(scope) || revoked.has(scope)) continue;
+      for (const id of assigned.values()) impact.tasks.push(scope.id + ':' + id);
+    }
+    for (const binding of scopes.values()) {
+      if (!owned.has(binding.scope)) continue;
+      const generation = binding.scope.id;
+      for (const [id, verified] of binding.unacknowledged) {
+        if (verified) impact.tasks.push(generation + ':' + id);
+        else impact.unknown = true;
+      }
+      for (const task of binding.stopTasks.values()) {
+        // Task ids are immutable within an accepted root. Revisions also
+        // advance on ordinary progress and must not invalidate a decision.
+        impact.tasks.push(generation + ':' + task.taskId);
+        if (binding.frozen || terminal(task) || task.cleanup === 'unknown') impact.unknown = true;
+      }
+      for (const row of binding.outbox) {
+        impact.deliveries.push(generation + ':' + row.deliveryId);
+        if (row.state === 'delivery_unknown') impact.unknown = true;
+      }
+      if (binding.pendingFinishes.size || binding.outboxUncertain || binding.frozen && binding.rootJobId && !binding.closed) {
+        impact.unknown = true;
+      }
+    }
+    try { conversationImpact?.(impact, owned, anchor); }
+    catch { impact.unknown = true; }
+    return impact;
+  }
   function changed(root, binding, tasks, deliveriesChanged = false) {
-    // Last successfully returned durable snapshot is ONLY a best-effort Stop
-    // inventory if storage later fails. It never grants launch or recovery.
+    if (deliveriesChanged || root.closed) rememberOutbox(binding, root);
+    // Publish only after the whole committed batch is visible to synchronous
+    // observers. The Stop inventory never grants launch or recovery.
     for (const task of tasks) {
+      binding.unacknowledged.delete(task.taskId);
       if (needsTaskStop(task)) binding.stopTasks.set(task.taskId, task);
       else binding.stopTasks.delete(task.taskId);
+    }
+    for (const task of tasks) {
       try {
         publish({ type: 'subagent_task', version: 1, origin: 'app_owned', rootJobId: root.rootJobId,
           taskId: task.taskId, revision: task.revision, task: view(task, binding) }, binding.scope);
@@ -109,15 +161,16 @@ export function createSubagentService({ store, validateScope = () => false,
       if (existing.fingerprint !== fingerprint) throw fail('idempotency_conflict');
       return copy(await existing.promise);
     }
-    const promise = spawnOnce(scope, { toolCallId, normalized }, options);
-    const entry = { fingerprint, promise };
+    const assigned = new Map();
+    const promise = spawnOnce(scope, { toolCallId, normalized, assigned }, options);
+    const entry = { fingerprint, promise, scope, assigned };
     accepting.set(key, entry);
     try { return copy(await promise); }
     finally { if (accepting.get(key) === entry) accepting.delete(key); }
   }
   // The caller validated and copied the complete wire batch. Applying the wire
   // budget again here would count expanded defaults against the sender.
-  async function spawnOnce(scope, { toolCallId, normalized }, { signal } = {}) {
+  async function spawnOnce(scope, { toolCallId, normalized, assigned }, { signal } = {}) {
     if (typeof toolCallId !== 'string' || !toolCallId || toolCallId.length > 200) throw fail('invalid_tool_call');
     if (typeof captureSelection !== 'function' || typeof capturePolicy !== 'function') throw fail('subagent_capability_unavailable');
     if (disposed || signal?.aborted || validateScope(scope) !== true) throw fail('stale_parent_scope');
@@ -127,8 +180,11 @@ export function createSubagentService({ store, validateScope = () => false,
     for (const item of normalized.tasks) {
       const previous = existing(item);
       if (previous && previous.requestDigest !== digest(item)) throw fail('idempotency_conflict');
+      // Reserve only the identity across selection/policy awaits. No durable
+      // intent, workspace, or launch authority exists before batch acceptance.
+      if (!previous) assigned.set(item.key, createTaskId());
     }
-    const selection = normalized.tasks.some(item => !existing(item)) ? selectionFor(await captureSelection(scope)) : null;
+    const selection = assigned.size ? selectionFor(await captureSelection(scope)) : null;
     assertCurrent(binding, signal);
     const intents = [];
     // Complete policy validation before accepting any item in this batch.
@@ -142,7 +198,7 @@ export function createSubagentService({ store, validateScope = () => false,
       }
       const policy = policyFor(item.access, await capturePolicy(scope, copy(item), { toolCallId }));
       assertCurrent(binding, signal);
-      intents.push({ taskId: createTaskId(), parentTaskId: null,
+      intents.push({ taskId: assigned.get(item.key), parentTaskId: null,
         parentAnchor: copy(scope.parentAnchor), requestKey: digest([scope.parentAnchor, toolCallId, item.key]),
         requestDigest: digest(item), childConversationId: null, workspaceRef: null,
         access: item.access, isolation: item.workspace, name: item.name || item.key, task: item.task,
@@ -156,7 +212,15 @@ export function createSubagentService({ store, validateScope = () => false,
       roots.set(root.rootJobId, binding);
     }
     const before = rootFor(binding);
-    const accepted = store.acceptIntents(before.rootJobId, before.revision, intents);
+    let accepted;
+    try { accepted = store.acceptIntents(before.rootJobId, before.revision, intents); }
+    catch (error) {
+      if (['subagent_storage_write_failed', 'subagent_storage_unsafe', 'subagent_storage_unavailable'].includes(error?.code)) {
+        for (const id of assigned.values()) binding.unacknowledged.set(id, false);
+      }
+      throw error;
+    }
+    assigned.clear();
     changed(accepted.root, binding, accepted.replayed ? [] : accepted.root.tasks.slice(before.tasks.length));
     for (const task of accepted.tasks) if (task.state === 'queued') enqueue(binding, task.taskId);
     return taskSelection({ tasks: accepted.tasks, binding, view: toolView,
@@ -481,9 +545,16 @@ export function createSubagentService({ store, validateScope = () => false,
       ...children.map(task => stopRemembered(binding, task))]);
     // A late workspace prepare is still owned by this scope, even if its task
     // was cancelled before a conversation existed. Drain its release path too.
-    await Promise.allSettled([...work.values()].filter(entry => entry.scopeId === scope?.id).map(entry => entry.promise));
-    if (!closure && binding?.scope === scope) pruneClosedBinding(binding);
-    return { parent: results[0], children: results.slice(1), closure };
+    const drained = await Promise.allSettled([...work.values()].filter(entry => entry.scopeId === scope?.id).map(entry => entry.promise));
+    const parent = results[0], childResults = results.slice(1);
+    const confirmed = !closure
+      && parent?.status === 'fulfilled'
+      && childResults.every(result => result.status === 'fulfilled' && result.value?.cleanup === 'confirmed')
+      && drained.every(result => result.status === 'fulfilled');
+    if (confirmed && binding?.scope === scope) pruneClosedBinding(binding);
+    // A fulfilled cancellation Promise can still contain cleanup: unknown.
+    // Keep the Registry retirement barrier until every child owner is confirmed.
+    return { parent, children: childResults, closure, confirmed };
   }
 
   function pruneClosedBinding(binding) {
@@ -540,7 +611,8 @@ export function createSubagentService({ store, validateScope = () => false,
       rows.push(row);
     }
     const ids = new Set(rows.map(item => item.deliveryId));
-    store.transact(before.rootJobId, before.revision, draft => {
+    binding.outboxUncertain = true;
+    const claimed = store.transact(before.rootJobId, before.revision, draft => {
       for (const item of draft.deliveries) {
         // A previous poll consumed its send window, even when the response or
         // ACK was lost. Reconcile it from native evidence, never return it again.
@@ -548,6 +620,7 @@ export function createSubagentService({ store, validateScope = () => false,
         else if (ids.has(item.deliveryId)) item.state = 'inflight';
       }
     });
+    rememberOutbox(binding, claimed);
     return rows;
   }
   async function getDeliveries(scope, { signal, waitMs = 0, limit = 4, maxBytes = 60 * 1024 } = {}) {
@@ -608,11 +681,13 @@ export function createSubagentService({ store, validateScope = () => false,
     const latest = rootFor(binding);
     const state = latest.deliveries.find(item => item.deliveryId === delivery.deliveryId).state;
     if (state === 'recorded' || state === 'disposed' || state === 'delivery_unknown' && proof?.state !== 'recorded') return { state };
+    binding.outboxUncertain = true;
     const root = store.transact(latest.rootJobId, latest.revision, draft => {
       const target = draft.deliveries.find(item => item.deliveryId === delivery.deliveryId);
       if (target.state === 'disposed' || target.state === 'recorded') return;
       target.state = proof?.state === 'recorded' ? 'recorded' : 'delivery_unknown';
     });
+    rememberOutbox(binding, root);
     return { state: root.deliveries.find(item => item.deliveryId === delivery.deliveryId).state };
   }
   function resolveExecutionProfile({ requestId: id, conversationId, workspace }) {
@@ -641,7 +716,7 @@ export function createSubagentService({ store, validateScope = () => false,
     for (const wake of [...listeners]) wake();
     scopes.clear(); roots.clear();
   }
-  return { spawn, status, wait, cancel, markRunning, recordProgress, recordWaiting, settle, freeze, stopScope,
+  return { spawn, status, wait, cancel, markRunning, recordProgress, recordWaiting, settle, freeze, stopScope, restartImpact,
     claimDeliveries, getDeliveries, deliveryReceipt, deliveryPermits, reconciliationReceipts, confirmDelivery, resolveExecutionProfile,
     canStopFromUi, retryCleanupFromUi, dispose };
 }

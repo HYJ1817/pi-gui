@@ -7,10 +7,22 @@ const { JSDOM } = require('jsdom');
   const { openRuntimeSessions, observeRuntimeEvent, configureRuntimeSessions } = await import('../public/runtime-sessions.js');
   const owner = id => ({ backendInstance: 'backend', projectId: 'project', repoId: 'repo', workspaceId: id, workspaceEpoch: 'epoch', conversationId: id, runtimeId: id, runtimeGeneration: 'one', sessionId: id });
   const A = owner('A'), B = owner('B'), records = [A, B].map(o => ({ conversationId: o.conversationId, workspace: { branch: o.conversationId, projectId: 'project' }, owner: o, lifecycle: 'ready', activity: 'idle' }));
-  const requests = []; let completeStop;
+  const requests = [], processReads = []; let completeStop, processGate, impactGate, probeSignal;
   global.fetch = async (_url, opts = {}) => ({ json: async () => {
     if (!opts.body) return { ok: true, backendInstance: 'backend', items: records };
     const b = JSON.parse(opts.body); requests.push(b);
+    if (b.action === 'process') {
+      processReads.push(b.args.action);
+      if (processGate) return processGate.promise;
+      return { ok: true, available: true, enabled: true, generation: 1,
+        processes: [{ name: 'fixture-worker', id: 'one', state: 'ready', revision: 1 }] };
+    }
+    if (b.action === 'restart-impact') {
+      probeSignal = opts.signal;
+      if (impactGate) return impactGate.promise;
+      return { ok: true, version: 'a'.repeat(64), impact: { turn: false, processes: 1, approvals: 0,
+        compaction: false, unknown: false, writes: false, children: 0, deliveries: 0 } };
+    }
     if (b.command?.type === 'prompt') {
       const record = records.find(record => record.conversationId === b.owner?.conversationId);
       if (record) record.activity = 'running';
@@ -91,6 +103,44 @@ const { JSDOM } = require('jsdom');
   await until(() => modal.querySelector('[data-conversation-id="A"]'));
   ok('独立会话选择器跳过子代理，即使它是第一条记录', !modal.querySelector('[data-conversation-id="child"]')
     && modal.querySelector('[data-conversation-id="A"]').getAttribute('aria-pressed') === 'true');
+  const { setRuntimeTransport, seedRuntimeSnapshot } = await import('../public/runtime-state.js');
+  const layer = document.getElementById('confirmLayer');
+  const box = modal.querySelector('.runtime-processes');
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  btn('开发进程').click(); await until(() => box.querySelector('.wt-row'));
+  const oldStop = [...box.querySelectorAll('button')].find(b => b.textContent === '停止');
+  processGate = Promise.withResolvers(); btn('日志').click(); await until(() => processReads.at(-1) === 'logs');
+  records[1] = { ...records[1], revision: 20, owner: { ...A, runtimeGeneration: 'new' } };
+  seedRuntimeSnapshot({ ok: true, backendInstance: 'backend', items: records });
+  processGate.resolve({ ok: true, lines: [{ text: 'stale log' }] }); oldStop.click(); await tick();
+  ok('换代立即撤销旧行，迟到日志和旧停止按钮均失效', !box.children.length && processReads.join() === 'status,logs');
+  processGate = Promise.withResolvers(); btn('开发进程').click(); await until(() => processReads.length === 3);
+  setRuntimeTransport({ online: false }); setRuntimeTransport({ online: true });
+  processGate.resolve({ ok: true, available: true, processes: [{ name: 'stale worker' }] }); await tick();
+  ok('断线前的进程状态不能在重连后恢复', !box.children.length);
+  processGate = null; btn('开发进程').click(); await until(() => box.querySelector('.wt-row'));
+  setRuntimeTransport({ online: false }); ok('断线立即撤掉已渲染的进程行', !box.children.length);
+  setRuntimeTransport({ online: true });
+  const choose = id => modal.querySelector('[data-conversation-id="' + id + '"]').click();
+  impactGate = Promise.withResolvers(); btn('重启').click(); await until(() => probeSignal);
+  impactGate.resolve({ ok: false, code: 'maintenance' });
+  const panelNotice = modal.querySelector('.wt-notice');
+  await until(() => !btn('重启').disabled && panelNotice.textContent);
+  const priorError = panelNotice.textContent;
+  choose('B'); await tick();
+  ok('切换独立会话时不显示前一会话的重启错误', !panelNotice.textContent.includes(priorError));
+  choose('A'); await tick(); probeSignal = null;
+  impactGate = Promise.withResolvers(); btn('重启').click(); await until(() => probeSignal);
+  choose('B'); choose('A');
+  ok('面板 A → B → A 立即中止旧核对请求', probeSignal.aborted);
+  impactGate.resolve({ ok: true }); await until(() => !btn('重启').disabled);
+  impactGate = null; btn('重启').click(); await until(() => !layer.hidden);
+  const yes = layer.querySelector('.danger');
+  choose('B'); choose('A'); await until(() => layer.hidden); yes.click(); await tick();
+  ok('面板切换撤销确认且旧确认不能重放', !requests.some(r => r.action === 'restart'));
+  btn('重启').click(); await until(() => !layer.hidden);
   btn('关闭').click();
+  await tick();
+  ok('面板关闭不留下可执行的重启确认', layer.hidden && !requests.some(r => r.action === 'restart'));
   console.log(`Runtime UI: ${checks}/${checks}`);
 })().catch(e => { console.error(e); process.exitCode = 1; });

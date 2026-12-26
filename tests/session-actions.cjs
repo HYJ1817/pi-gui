@@ -22,6 +22,7 @@ const item = id => ({ conversationId: ids[id] || id, kind: 'project', title: 'Ti
 (async () => {
   const errors = [], calls = [], downloads = [], pending = [], pendingRestarts = [];
   let items = [], deferStats = false, deferRestarts = false, resolvePlanRelations, runtimeMessageCount = 2;
+  let restartApprovals = 0;
   const console = new VirtualConsole(); console.on('jsdomError', error => errors.push(error.message));
   const dom = new JSDOM(fs.readFileSync(path.join(root, 'public/index.html'), 'utf8'), {
     url: 'http://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: console,
@@ -48,6 +49,9 @@ const item = id => ({ conversationId: ids[id] || id, kind: 'project', title: 'Ti
     }
     if (url.pathname === '/api/runtime-sessions') {
       if (!body) return json({ ok: true, backendInstance: 'app-fixture', items });
+      if (body.action === 'restart-impact') return json({ ok: true, version: 'a'.repeat(64), impact: {
+        turn: false, compaction: false, approvals: restartApprovals, processes: 0, writes: false, children: 0, deliveries: 0, unknown: false,
+      } });
       if (body.action === 'restart' && deferRestarts) return new Promise(resolve => pendingRestarts.push(() => resolve(json({ ok: true }))));
       if (body.command?.type === 'get_session_stats') {
         const response = json({ ok: true, data: { sessionId: body.owner.sessionId,
@@ -215,6 +219,20 @@ const item = id => ({ conversationId: ids[id] || id, kind: 'project', title: 'Ti
         foreign.resolve(json({ ok: false })); await tick();
         assert.match(w.el.uTok.textContent, /104.*105/, 'late A failure cannot clear B');
       } finally { w.fetch = fetch; }
+    });
+    await check('restart from commands honours pending approvals and withdraws on selection change', async () => {
+      select('A'); await tick(); restartApprovals = 1;
+      const restart = w.registeredCommands().find(command => command.id === 'session.restart');
+      const before = calls.length, decision = restart.run(); await tick();
+      const layer = d.getElementById('confirmLayer'), old = layer.querySelector('button.danger');
+      assert.ok(!layer.hidden && layer.textContent.includes('1 个待审批'));
+      select('B'); await tick();
+      assert.ok(layer.hidden);
+      old.click(); assert.ok((await decision).cancelled);
+      assert.equal(calls.slice(before).filter(c => c.body?.action === 'restart-impact').length, 1);
+      assert.equal(calls.slice(before).filter(c => c.body?.action === 'restart' || c.path === '/api/restart'
+        || c.body?.command?.type === 'extension_ui_response').length, 0);
+      restartApprovals = 0;
     });
     await check('command and sidebar restart share one lifecycle flight in both directions', async () => {
       select('A'); await tick(); deferRestarts = true;

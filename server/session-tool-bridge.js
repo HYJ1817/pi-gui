@@ -351,6 +351,15 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
   return {
     available: () => true,
     revision: () => revision,
+    restartWrites() {
+      // A call keeps its identity from queueing through grant. Revoked bindings
+      // can still own writers until their end, settlement or confirmed cleanup.
+      const writes = [];
+      for (const b of bindings) {
+        for (const call of b.calls.values()) if (!call.readOnly) writes.push(call);
+      }
+      return writes;
+    },
     parentCapable: () => Boolean(binding?.toolPolicy?.role === 'parent' && valid(binding)),
     coordinationReady() {
       try { const b = binding; return Boolean(b?.toolPolicy && b.gitMarker !== undefined && !b.paused && !b.readUnavailable

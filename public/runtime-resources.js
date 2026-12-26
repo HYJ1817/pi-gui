@@ -25,6 +25,16 @@ export function resourceText(resources = runtimeStore.resources()) {
   return uiText(`${resources.totalCount} 个会话正在运行`, `${resources.totalCount} sessions running`);
 }
 export function runtimeActionNotice(result, action) {
+  if (action === 'restart' && ['restart_impact_changed', 'restart_confirmation_required'].includes(result?.code)) {
+    return uiText('会话中的工作已有变化，未重启。请再次点击重启，核对当前影响。',
+      'Session activity changed. No restart was performed. Select Restart again to check the current impact.');
+  }
+  if (action === 'restart' && ['stale_runtime', 'stale_workspace'].includes(result?.code)) {
+    return uiText('会话已变化，请重新选择要重启的会话。', 'The session changed. Select the session you want to restart again.');
+  }
+  if (action === 'restart' && result?.code === 'edit_in_progress') {
+    return uiText('请先完成消息编辑或核对编辑结果，再重启会话。', 'Finish editing or verify the edit result before restarting.');
+  }
   if (result?.code === 'workspace_unavailable') {
     return uiText('项目目录不可用，请选择其他项目。', 'Project folder unavailable. Choose another project.');
   }
@@ -189,7 +199,7 @@ export function refreshRuntimeResources({ afterMutation = false } = {}) {
       do {
         again = false;
         try {
-          const snapshot = await fetchRuntimeSessions();
+          const snapshot = await fetchRuntimeSessions({ signal: AbortSignal.timeout(10000) });
           if (snapshot?.ok !== false && Array.isArray(snapshot?.items)) seedRuntimeSnapshot(snapshot);
         } catch (error) {
           // Preserve a queued tail read even when the older request fails.

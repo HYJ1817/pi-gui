@@ -7,6 +7,9 @@
 .rtc-recovery-actions>.rtc-recovery-discard{margin-inline-end:auto}
 .rtc-recovery-actions>.btn{max-inline-size:100%;height:auto;white-space:normal;overflow-wrap:anywhere}
 .modal-card[data-surface="runtime-recovery"] .ui4-confirm-detail-text{max-block-size:35vh;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text;margin-block-end:var(--ui-space-3)}
+.modal-card[data-surface="runtime-restart"] h3{font-size:var(--text-base);line-height:var(--leading-section)}
+.modal-card[data-surface="runtime-restart"] .modal-desc{font-size:var(--text-md);line-height:var(--leading-ui);white-space:normal}
+.modal-card[data-surface="runtime-restart"] .ui4-confirm-context{overflow-wrap:anywhere;font-size:var(--text-sm);line-height:var(--leading-caption);color:var(--ds-text-secondary);margin-block-end:var(--ui-space-3)}
 /* Child tabs use the existing panel geometry and transcript/composer owners. */
 .subagent-conversation-surface{overflow:hidden;min-height:0}
 .subagent-conversation-surface>.runtime-conversation{flex:1;min-height:0}

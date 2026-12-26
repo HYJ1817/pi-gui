@@ -100,6 +100,18 @@ export function createManagedProcesses({context,launch=launchOwnedProcess,blocke
   // Inspect the original owner even after a generation change. Unlike snapshot,
   // a removal check must not trigger current()'s implicit invalidation.
   const usesWorkspace = owns => [...records.values()].some(r => inUse(r) && owns(r.ownerCwd));
+  // snapshot() also changes ownership and may terminate old processes. A
+  // restart preview must leave even a stale or unconfirmed process alone.
+  function restartImpact() {
+    const active = [...records.values()].filter(inUse);
+    return {
+      // One revision covers the reservation, launch and subsequent output.
+      // Restart reserves the next execution before its async preflight.
+      runs: active.map(r => JSON.stringify([r.generation, r.id, r.revision, r.restarting ? r.controlEpoch : null])),
+      unknown: active.length > 0 && (JSON.stringify(context()) !== ownerKey
+        || active.some(r => r.generation !== generation || r.code === 'stop_unconfirmed')),
+    };
+  }
   function snapshot(){current();prune();return {ok:true,generation,enabled,activeCount:[...records.values()].filter(inUse).length,cleanupPending:[...records.values()].some(r=>r.generation!==generation&&!r.closed),processes:[...records.values()].filter(r=>r.generation===generation).map(summary)};}
   function lookup(args,g){guard(g,false);const r=records.get(args.id);if(!r||r.generation!==g||r.revision!==args.revision)throw fail('stale_process');return r;}
   function append(r,line){
@@ -204,5 +216,5 @@ export function createManagedProcesses({context,launch=launchOwnedProcess,blocke
   }
   async function cancelActions(){cancelEpoch++;notify();await Promise.all([...records.values()].filter(r=>r.state==='starting'||r.restarting).map(r=>terminate(r)));}
   async function invalidate(){enabled=false;generation=randomUUID();cancelEpoch++;notify();await Promise.all([...records.values()].filter(r=>ACTIVE.has(r.state)||!r.closed).map(r=>terminate(r)));}
-  return {snapshot,usesWorkspace,action,enable(value,g){guard(g,false);if(typeof value!=='boolean')throw fail('invalid_permission');if(value&&snapshot().cleanupPending)throw fail('cleanup_pending');enabled=value;if(!value)return invalidate().then(snapshot);return snapshot();},cancelActions,invalidate,async dispose(){await invalidate();disposed=true;}};
+  return {snapshot,restartImpact,usesWorkspace,action,enable(value,g){guard(g,false);if(typeof value!=='boolean')throw fail('invalid_permission');if(value&&snapshot().cleanupPending)throw fail('cleanup_pending');enabled=value;if(!value)return invalidate().then(snapshot);return snapshot();},cancelActions,invalidate,async dispose(){await invalidate();disposed=true;}};
 }

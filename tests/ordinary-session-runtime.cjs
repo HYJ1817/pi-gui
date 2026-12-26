@@ -86,7 +86,8 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
    await Promise.all(owners.map(owner=>registry.command(owner,{type:'prompt',message:'parallel '+owner.sessionId,id:'same'})));
    assert.equal(registry.liveCount(),5);assert.equal(registry.runningCount(),5);assert.equal(registry.inUse(world),true);
    assert.equal(new Set(owners.map(owner=>owner.runtimeId)).size,5);
-   const changed=await registry.restart(owners[0]);await tick();assert.notEqual(changed.owner.runtimeId,owners[0].runtimeId);
+   const report=registry.restartImpact(owners[0]);assert.equal(report.impact.turn,true);
+   const changed=await registry.restart(owners[0],{version:report.version,confirmed:true});await tick();assert.notEqual(changed.owner.runtimeId,owners[0].runtimeId);
    assert.equal(registry.liveCount(),5);assert.equal(registry.runningCount(),4);
    assert.deepEqual(owners.slice(1).map(owner=>registry.getOwner(owner.conversationId)),owners.slice(1));
   });
@@ -772,7 +773,8 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
       await firstEntered;
       const startingOwner = b2Reg.getOwner(rec.conversationId);
       assert.ok(startingOwner, 'starting owner published before factory finishes');
-      const restartedPromise = b2Reg.restart(startingOwner);
+      const pending = b2Reg.restartImpact(startingOwner); assert.equal(pending.impact.unknown, true);
+      const restartedPromise = b2Reg.restart(startingOwner, { version: pending.version, confirmed: true });
       releaseFirstFactory();
       await assert.rejects(() => firstResume, e => e.code === 'stale_runtime');
       const restarted = await restartedPromise;

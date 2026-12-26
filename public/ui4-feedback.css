@@ -14,9 +14,14 @@
   scrollbar-gutter: stable;
 }
 
-/* 选择模型时让出输入区上方的交互层，关闭后恢复普通 Toast 层级。 */
+/* A retry can begin while the previous notice is still visible. */
+body:has(> #confirmLayer:not([hidden]) > [data-surface="runtime-restart"]) > .toasts.ui4-feedback-toasts,
 body:has(> #composerPopover.model-mode:not([hidden])) > .toasts.ui4-feedback-toasts {
   z-index: 69;
+}
+
+body:has(> .ui3-inline-menu:not([hidden])) > .toasts.ui4-feedback-toasts {
+  z-index: 63;
 }
 
 .ui4-feedback-toast {

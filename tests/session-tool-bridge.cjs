@@ -164,6 +164,40 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
   const until=async fn=>{const deadline=Date.now()+3000;while(!fn()){assert.ok(Date.now()<deadline,'bounded fixture timeout');await wait(5);}};
   async function fixture(options,run){const guard=createSessionToolBridge({scheduler,launch:{},getCwd:()=>world,readState:async()=>({sessionId:'native-fixture'}),supported:true,retryDelayMs:1,...options});
     try{const spec=await guard.prepare();await run(guard,spec);}finally{await guard.dispose();guard.confirmCleanup();}}
+  await check('restartWrites follows queued and granted writes across revocation without probing the owner',async()=>{
+    const sessionId='native-fixture',write={sessionId,callId:'same',toolCallId:'tool',readOnly:false};
+    let probes=0,waiting=false;
+    await fixture({getCwd:()=>{probes++;return world;},readState:async()=>{probes++;return {sessionId};},
+      onEvent:event=>{waiting=event.waiting;}},async(guard,spec)=>{
+      assert.deepEqual(guard.restartWrites(),[]);
+      await send(spec,'hello',{sessionId});
+      assert.equal((await send(spec,'begin',{...write,callId:'read',readOnly:true})).ok,true);
+      assert.deepEqual(guard.restartWrites(),[]);
+      await send(spec,'end',{sessionId,callId:'read'});
+      const other=scheduler.channel(world);
+      await other.acquire('hold');
+      try {
+        const cancelled=send(spec,'begin',write);
+        await until(()=>waiting);
+        const [first]=guard.restartWrites();
+        guard.pause();assert.equal((await cancelled).ok,false);assert.deepEqual(guard.restartWrites(),[]);
+        assert.equal(guard.resume(),true);
+        const queued=send(spec,'begin',write);
+        await until(()=>waiting);
+        const snapshot=guard.restartWrites();assert.equal(snapshot.length,1);
+        const ref=snapshot.pop();assert.notEqual(ref,first);assert.doesNotThrow(()=>new WeakMap([[ref,1]]));
+        other.release('hold');assert.equal((await queued).ok,true);
+        const before=probes;assert.equal(guard.restartWrites()[0],ref);assert.equal(probes,before);
+        guard.invalidate();const next=await guard.prepare();
+        assert.equal(guard.restartWrites()[0],ref);
+        assert.equal((await send(spec,'end',{sessionId,callId:'same'})).ok,true);
+        assert.deepEqual(guard.restartWrites(),[]);
+        await send(next,'hello',{sessionId});assert.equal((await send(next,'begin',write)).ok,true);
+        assert.notEqual(guard.restartWrites()[0],ref);
+        guard.observe({type:'agent_settled'});assert.deepEqual(guard.restartWrites(),[]);
+      } finally {other.close(true);}
+    });
+  });
   for(const kind of ['guard-path','guard-url','missing','relative','synthetic','nonexistent'])await check('guard/unknown extension_error remains terminal: '+kind,()=>fixture({},async(guard,spec)=>{
     await send(spec,'hello',{sessionId:'native-fixture'});
     const source=kind==='guard-path'?spec.args[1]:kind==='guard-url'?require('node:url').pathToFileURL(spec.args[1]).href:kind==='relative'?'index.js':kind==='synthetic'?'command:example':kind==='nonexistent'?path.join(world,'absent.js'):undefined;
@@ -610,6 +644,55 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
       await run(f);
     }finally{runtime.setShuttingDown(true);rpc.stop();await guard.dispose();guard.confirmCleanup();}
   }
+  await check('restartWrites counts a private session mutation once through timeout and late reply',()=>classic(async f=>{
+    const pending=f.rpc.request({type:'switch_session',sessionPath:'fixture'},{timeoutMs:10});
+    const snapshot=f.rpc.restartWrites();assert.equal(snapshot.length,1);
+    assert.equal(await pending,null);assert.equal(f.rpc.providerSessionPending(),false);
+    assert.equal(f.rpc.restartWrites()[0],snapshot[0]);
+    f.mutation(false);assert.deepEqual(f.rpc.restartWrites(),[]);
+  }));
+  await check('restartWrites ignores reads, turns, approvals and stop and matches only outstanding setting receipts',()=>classic(async f=>{
+    const rpc=f.rpc,child=f.child(),commands=[];
+    child.stdin.write=line=>{commands.push(JSON.parse(line));return true;};
+    const emit=event=>child.stdout.emit('data',JSON.stringify(event)+'\n');
+    const reply=(cmd,success=true)=>emit({type:'response',command:cmd.type,id:cmd.id,success,
+      ...(success?{data:cmd.type==='get_state'?{sessionId:'A'}:cmd.type==='clear_queue'?{steering:[],followUp:[]}:{}}:{error:'fixture rejection'})});
+    for(const type of ['get_state','get_entries','get_commands','prompt','steer','follow_up','compact'])rpc.send({type,id:type,message:'fixture'});
+    emit({type:'extension_ui_request',id:'approval',method:'confirm',title:'fixture'});
+    const stop=rpc.abortAndWait({type:'abort'});
+    await until(()=>commands.some(c=>c.type==='clear_queue'));
+    assert.equal(rpc.updateBusy(),true);assert.deepEqual(rpc.restartWrites(),[]);
+    reply(commands.at(-1));await until(()=>commands.some(c=>c.type==='abort'));
+    assert.deepEqual(rpc.restartWrites(),[]);reply(commands.at(-1));await stop;
+    const epoch=rpc.providerSessionEpoch();
+    for(const cmd of [{type:'set_model',provider:'fixture',modelId:'model'},{type:'cycle_model'},
+      {type:'set_thinking_level',level:'high'},{type:'cycle_thinking_level'},{type:'set_session_name',name:'fixture'}]){
+      rpc.send({...cmd,id:'reuse'});const first=commands.at(-1),snapshot=rpc.restartWrites();
+      assert.equal(snapshot.length,1);assert.doesNotThrow(()=>new WeakMap([[snapshot[0],1]]));
+      reply({...first,type:'get_state'});assert.equal(rpc.restartWrites()[0],snapshot[0]);
+      reply(first,false);assert.deepEqual(rpc.restartWrites(),[]);
+      rpc.send({...cmd,id:'reuse'});assert.equal(rpc.restartWrites().length,1);
+      assert.notEqual(rpc.restartWrites()[0],snapshot[0]);reply(commands.at(-1));assert.deepEqual(rpc.restartWrites(),[]);
+    }
+    assert.equal(rpc.providerSessionEpoch(),epoch);assert.equal(rpc.providerSessionChanging(),false);
+  }));
+  await check('restartWrites keeps distinct identities for overlapping settings with the same caller ID',()=>classic(async f=>{
+    const callbacks=[];
+    f.child().stdin.write=(_line,callback)=>{callbacks.push(callback);return true;};
+    const cmd={type:'set_session_name',id:'same-name',name:'one'};
+    const reply=()=>f.child().stdout.emit('data',JSON.stringify({type:'response',command:cmd.type,id:cmd.id,success:true})+'\n');
+    f.rpc.send(cmd);const [first]=f.rpc.restartWrites();
+    f.rpc.send({...cmd,name:'two'});const both=f.rpc.restartWrites();
+    assert.equal(both.length,2);assert.ok(both.includes(first));assert.notEqual(both[0],both[1]);
+    f.rpc.send({...cmd,name:'never queued'});
+    callbacks[2]({code:'ERR_STREAM_WRITE_AFTER_END'});
+    assert.equal(f.rpc.restartWrites().length,2);
+    reply();assert.equal(f.rpc.restartWrites().length,1);assert.equal(f.rpc.restartWrites()[0],both[1]);
+    reply();assert.deepEqual(f.rpc.restartWrites(),[]);assert.equal(f.rpc.updateBusy(),false);
+    f.rpc.send(cmd);const [next]=f.rpc.restartWrites();assert.ok(next);assert.ok(!both.includes(next));
+    callbacks[0]({code:'ERR_STREAM_WRITE_AFTER_END'});assert.equal(f.rpc.restartWrites()[0],next);
+    reply();assert.deepEqual(f.rpc.restartWrites(),[]);
+  }));
   // Drive the real Classic admission, HTTP router, branch writer and RPC stop
   // barrier. Only the external Pi process and unrelated services are fixtures.
   const {createRouter}=await import('../server/router.js');

@@ -12,6 +12,7 @@
  */
 
 import {
+  hashKey,
   readDraftText,
   writeDraftText,
   removeDraft,
@@ -456,6 +457,45 @@ function deliveryWriter(key, row) {
   const parts = JSON.parse(row.writer);
   parts[3] = id;
   return JSON.stringify(parts);
+}
+
+// Only this tab may reconnect its last manual resend to a live receipt.
+// The immutable journal slot identifies the input. The fingerprint is an
+// additional change check. No input text is copied into session storage.
+export function rememberRecoveredDelivery(record, entry, request) {
+  try {
+    const row = JSON.parse(entry.source);
+    const name = entry.key + ':recovery';
+    if (!row.slot) { window.sessionStorage.removeItem(name); return; }
+    window.sessionStorage.setItem(name, JSON.stringify({ request, slot: row.slot, writer: row.writer,
+      index: entry.index, fingerprint: hashKey(entry.source), owner: record.owner, branch: record.branchEpoch }));
+  } catch { /* A late receipt after reload cannot consume the original without this link. */ }
+}
+
+export function readRecoveredDelivery(record, backend, request) {
+  if (!request) return null;
+  try {
+    const key = runScope(record);
+    const link = key && JSON.parse(window.sessionStorage.getItem(key + ':recovery'));
+    if (!link || link.request !== request || link.branch !== record.branchEpoch
+      || JSON.stringify(link.owner) !== JSON.stringify(record.owner)) return null;
+    return captureRecoveredInputs(record, backend)?.entries.find(entry => {
+      if (entry.index !== link.index || hashKey(entry.source) !== link.fingerprint) return false;
+      const row = JSON.parse(entry.source);
+      return row.slot && row.slot === link.slot && row.writer === link.writer;
+    });
+  } catch { return null; }
+}
+
+export function clearRecoveredDelivery(record, request = null) {
+  try {
+    const key = runScope(record);
+    if (!key) return;
+    const name = key + ':recovery';
+    if (!request || JSON.parse(window.sessionStorage.getItem(name))?.request === request) {
+      window.sessionStorage.removeItem(name);
+    }
+  } catch { /* Never clear the durable input or its attempt marker here. */ }
 }
 
 // Keep original row indices even when two steers have identical text. Never

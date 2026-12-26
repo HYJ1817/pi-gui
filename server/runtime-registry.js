@@ -8,6 +8,7 @@ import { createExecutionTimelineCapture } from './execution-timeline-capture.js'
 import { projectExecutionHistory, runtimeExecutionIdentity } from './execution-timeline-history.js';
 import { currentLinuxHistory } from './runtime-history-source.js';
 import { localPullRequestRepository } from './runtime-pull-request.js';
+import { createRestartImpactReader } from './runtime-restart-impact.js';
 import { githubPullRequest } from '../lib/session-pull-request.js';
 import { compactCommand } from '../lib/compaction-command.js';
 import { isDialogRequest, FIRE_AND_FORGET_METHODS } from '../lib/extension-ui-model.js';
@@ -180,6 +181,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     } catch { /* 缺失或不可删都不构成写权限；内存态已收口，重启后形状校验兜底 */ }
   }
   let queue = Promise.resolve(), draining = false, disposed = false, invalid = false, focused = null;
+  const readRestartImpact = createRestartImpactReader();
   try {
     const manifestStat = fs.lstatSync(manifest, { throwIfNoEntry: false });
     if (manifestStat) {
@@ -620,6 +622,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (executionBoundary || event.type === 'bridge_status' && event.state !== 'ready') {
       clearCompaction(live);
       live.stopAttempt = null;
+      live.queuedInputs = 0;
     }
     event = observeCompaction(live, event);
     if (!event) return;
@@ -646,7 +649,18 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (event.type === 'message_edit' && typeof event.requestId === 'string' && typeof event.state === 'string') {
       applyEditStatus(live, event.requestId, { state: event.state });
     }
+    // Pi may finish a turn while an added message still belongs to its
+    // queue. A terminal event alone is not a queue clearance receipt.
+    if (event.type === 'queue_update') {
+      const count = Number.isSafeInteger(event.count) && event.count >= 0 ? event.count : null;
+      // New submissions have already advanced the revision at admission.
+      // Also cover messages queued by Pi itself, without keeping any text.
+      if (count > live.queuedInputs && !live.pendingTurns.size) live.turnRevision++;
+      live.queuedInputs = count;
+    }
+    if (event.type === 'stop_state' && !event.pending && event.queue === 'cleared') live.queuedInputs = 0;
     if (event.type === 'agent_start') {
+      if (!live.agentActive && !live.pendingTurns.size) live.turnRevision++;
       live.steerStart = live.sequence + 1;
       live.agentActive = true; live.runObserved = true;
       live.editTurn = false;
@@ -946,6 +960,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     }
     if (draining) throw fail('stale_runtime');
     const live = { record, id: randomUUID(), generation: randomUUID(), sessionId: null, lifecycle: 'starting', activity: 'idle', agentActive: false, pendingTurns: new Map(),
+      turnRevision: 0, queuedInputs: 0, retirementRevision: 0,
       steerStart: null, steerReceipts: new Map(), compactRequest: null, compactionRevision: 0, stopAttempt: null,
       providerSessionIdentity: record.sessionIdentity,
       /* 启动时捕获的协调键：与闸门（Planner 互斥）使用同一份同步算法。
@@ -1317,6 +1332,10 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   }
   function resume(id) {
     try { guardStore(); } catch (error) { return Promise.reject(error); }
+    // Keep close → resume ordered for this conversation without holding the
+    // registry queue while a parent waits for its children to close.
+    const closing = lives.get(id)?.closing;
+    if (closing) return closing.then(() => resume(id));
     const existingRecord = records.get(id);
     const canCoalesce = Boolean(existingRecord && projectWorkspace(existingRecord.workspace)
       && !isSubagentRequestId(existingRecord.requestId) && !lives.get(id)?.retired);
@@ -1476,7 +1495,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     }
     if (cmd.type === 'abort') {
       const request = live.compactRequest;
-      const attempt = live.stopAttempt = Symbol('stop');
+      const attempt = live.stopAttempt = {};
       const runActive = live.agentActive || live.pendingTurns.size > 0;
       const seenOutcome = live.outcome, priorOutcomeRevision = live.outcomeRevision;
       if (runActive) live.abortRequested = true;
@@ -1539,6 +1558,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       if (live.pendingTurns.has(cmd.id)) throw fail('invalid_command');
       if (live.pendingTurns.size >= MAX_PENDING_TURNS) throw fail('runtime_request_limit');
       live.pendingTurns.set(cmd.id, cmd.type);
+      live.turnRevision++;
       /* 新的一轮提交意味着上一轮结果已被用户处理；清掉旧终态与属于上一轮的
        * 停止证据，agent_start 还会再清一次以覆盖自动续跑/重试。 */
       if (!confirmedSteer) {
@@ -1945,6 +1965,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       live.retired = true; live.generation = randomUUID();
     }
     live.cancelSharedProof?.();
+    live.retirementRevision++;
     live.lifecycle = 'disposing'; live.cleanupState = 'cleaning'; live.error = null;
     live.retirePromise = (async () => {
       // Invalidation can arrive while the factory is still acquiring resources.
@@ -1985,20 +2006,41 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   function close(expected) {
     const live = resolve(expected, true);
     assertClosable(live);
+    if (live.closing) return live.closing;
     pendingResumes.delete(live.record.conversationId);
     live.retired = true;
-    return serialize(() => retire(live));
+    // A parent may await close(child) during disposal. Serialize entry only,
+    // leaving leases and the per-instance retirement promise in force until
+    // cleanup is confirmed. The caller still awaits the entire operation.
+    live.closing = serialize(() => ({ cleanup: retire(live) })).then(({ cleanup }) => cleanup)
+      .finally(() => { live.closing = null; });
+    return live.closing;
   }
-  async function restart(expected) {
-    const live = resolve(expected, true), record = live.record;
-    const captured = { ...expected };
+  function restartTarget(expected) {
+    const live = resolve(expected, true);
+    if (draining || disposed || live.closing || (live.retired && live.cleanupState !== 'failed')) throw fail('stale_runtime');
     assertClosable(live);
+    guardStore();
+    const blocked = beforeStart(live.record.workspace); if (blocked) throw fail(blocked);
+    return live;
+  }
+  function restartImpact(expected) {
+    const live = restartTarget(expected);
+    return readRestartImpact(live, owner(live));
+  }
+  async function restart(expected, decision, connected = () => true) {
+    if (decision !== undefined && (!closed(decision, ['version', 'confirmed'])
+      || typeof decision.version !== 'string' || !/^[a-f0-9]{64}$/.test(decision.version)
+      || typeof decision.confirmed !== 'boolean')) throw fail('invalid_request');
+    const live = restartTarget(expected), record = live.record;
+    const captured = { ...expected };
+    const initial = readRestartImpact(live, owner(live));
+    if (decision && decision.version !== initial.version) throw fail('restart_impact_changed');
+    if (!decision?.confirmed && Object.values(initial.impact).some(Boolean)) throw fail('restart_confirmation_required');
     // Prove a bound session is recoverable *before* closing its only working
     // channel. Never reserve a replacement or block close while awaiting I/O.
     // A start still in flight must remain synchronously revocable.
     if (!live.retired && live.everReady && record.sessionId) {
-      guardStore();
-      const blocked = beforeStart(record.workspace); if (blocked) throw fail(blocked);
       await validateWorkspace(record.workspace, record.sessionId);
       resolve(captured);
       let file = record.sessionLocator;
@@ -2012,13 +2054,13 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         }
       }
       resolve(captured);
-      guardStore();
-      const after = beforeStart(record.workspace); if (after) throw fail(after);
       if (conflictingNativeSession(record.sessionId, record.conversationId)) throw fail('session_in_use');
       if (file || record.sessionLocator || record.sessionIdentity) verifyStoredSession(record, file);
     }
-    // close rechecks edit/owner guards synchronously. Resume, factory and
-    // launch independently repeat their proofs; this check grants no lease.
+    // No await between the final comparison and synchronous revocation. Even
+    // legacy idle requests must not interrupt work that arrived during I/O.
+    if (!connected()) throw fail('cancelled');
+    if (restartImpact(captured).version !== initial.version) throw fail('restart_impact_changed');
     await close(captured);
     return resume(record.conversationId);
   }
@@ -2101,7 +2143,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     return counts;
   }
   return { start, openProjectSession, reserveInternal, findByRequestId, launchReserved,
-    resume, close, restart, command, read, branch, focus, blur, events, executionBranch, liveBranchWitness, executionHistory,
+    resume, close, restartImpact, restart, command, read, branch, focus, blur, events, executionBranch, liveBranchWitness, executionHistory,
     async promptSuggestionRoute(expected) {
       const live = resolve(expected);
       if (!live.sessionId || isSubagentRequestId(live.record.requestId) || live.lifecycle !== 'ready'

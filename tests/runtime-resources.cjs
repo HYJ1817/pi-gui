@@ -90,6 +90,9 @@ const { JSDOM } = require('jsdom');
     if (String(url).includes('/api/runtime-sessions?')) { historyReads++; return { ok: true, locator: locator('history'), messages: [{ role: 'user', text: 'safe historical fixture' }] }; }
     if (!options.body) { gets++; return uiSnapshot(); }
     const p = JSON.parse(options.body); posts.push(p);
+    if (p.action === 'restart-impact') return { ok: true, version: 'a'.repeat(64), impact: {
+      turn: false, compaction: false, approvals: 0, processes: 0, writes: false, children: 0, deliveries: 0, unknown: false,
+    } };
     if (p.action === 'prepare') return worktreeError?.action === 'prepare' ? worktreeError.result
       : { ok: true, nonce: 'fixture-nonce', plan: { branch: p.branch || 'generated-branch', sourceHash: 'e'.repeat(40), mainDirty: false } };
     if (p.action === 'create') {
@@ -224,6 +227,8 @@ const { JSDOM } = require('jsdom');
   btn(modal, '恢复会话').click(); await until(() => !btn(modal, '重启').disabled);
   ok('legacy resume is allowed at count five without confirmation', posts.filter(p => p.action === 'resume').length === 1 && !('allowThird' in posts.find(p => p.action === 'resume')) && layer.hidden);
   btn(modal, '重启').click(); await until(() => posts.some(p => p.action === 'restart') && !btn(modal, '重启').disabled);
+  ok('legacy restart checks only the captured workspace before an idle restart', layer.hidden && posts.filter(p => p.action === 'restart-impact').length === 1
+    && JSON.stringify(posts.find(p => p.action === 'restart-impact').owner) === JSON.stringify(owner('legacy')) && posts.find(p => p.action === 'restart').args.confirmed === false);
   ok('legacy restart retains its captured owner and sends once', posts.filter(p => p.action === 'restart').length === 1 && JSON.stringify(posts.find(p => p.action === 'restart').owner) === JSON.stringify(owner('legacy')));
   revision++; items = items.map(i => i.conversationId === 'history' ? { ...i, revision, error: 'cleanup_pending' } : i);
   state.seedRuntimeSnapshot(uiSnapshot()); central.show('history');

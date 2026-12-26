@@ -313,6 +313,12 @@ function createSkillsPage(card, { project, restart, canRestart }) {
         restartButton.setAttribute('aria-busy', 'true');
         const result = await restart(operation.project);
         if (!operation.isCurrent() || state.notice !== notice) return;
+        if (result?.cancelled) {
+          restartButton.disabled = false;
+          restartButton.removeAttribute('aria-busy');
+          restartButton.focus();
+          return;
+        }
         if (!result || result.ok === false) {
           setNotice({ tone: 'error', text: (result && result.error) || '重启失败' });
           return;

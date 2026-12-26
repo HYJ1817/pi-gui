@@ -121,7 +121,8 @@ import {
   createRuntimeDraftCoordinator, textDraftKey, onRuntimeTextChange, editRuntimeText, writeRuntimeText,
   captureRuntimeTextDraft, textDraftPromoted,
   runtimePromptId, watchSubmittedPrompt, markPendingRun, settlePendingRun, interruptPendingRun,
-  beginRecoveredDelivery, captureRecoveredInputs, discardRecoveredInputs, sameRecoveredInputs,
+  beginRecoveredDelivery, rememberRecoveredDelivery, readRecoveredDelivery, clearRecoveredDelivery,
+  captureRecoveredInputs, discardRecoveredInputs, sameRecoveredInputs,
   DRAFT_MAX_CHARS,
 } from './runtime-draft.js';
 import { draftSlotEmpty, isMemoryOnlyDraft } from './draft.js';
@@ -606,17 +607,38 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   // A manual send can lose HTTP before its native response or settlement.
   // Retain a single source association per view. Never infer it from an echo.
   function trackRecoveryAttempt(record, event) {
-    const view = views.get(record.item.conversationId), attempt = view?.recoveryAttempt;
-    if (!attempt || event._replay) return;
+    if (event._replay) return;
+    const view = views.get(record.item.conversationId);
+    if (['stop_state', 'execution_stop', 'execution_branch', 'bridge_status'].includes(event.type)) {
+      clearRecoveredDelivery(record);
+      if (view) view.recoveryAttempt = null;
+      return;
+    }
+    let attempt = view?.recoveryAttempt;
+    if (!attempt && view && (event.type === 'response' && event.command === 'prompt' || event.type === 'agent_settled')) {
+      const request = event.type === 'response' ? event.id : terminalPromptId(event);
+      const entry = readRecoveredDelivery(record, store.backendInstance(), request);
+      if (entry) {
+        attempt = view.recoveryAttempt = { entry, request, owner: record.owner, record,
+          branch: record.branchEpoch, epoch: store.backendEpoch(), detached: true };
+      }
+    }
+    if (!attempt) return;
     if (attempt.record !== record || attempt.branch !== record.branchEpoch || attempt.epoch !== store.backendEpoch()
-      || !same(attempt.owner, record.owner) || !same(record.owner, attempt.owner)
-      || ['stop_state', 'execution_stop', 'execution_branch', 'bridge_status'].includes(event.type)) {
+      || !same(attempt.owner, record.owner) || !same(record.owner, attempt.owner)) {
+      clearRecoveredDelivery(record, attempt.request);
       view.recoveryAttempt = null;
       return;
     }
     const id = attempt.request;
+    if (event.type === 'response' && event.command === 'prompt' && event.id === id && event.success === false) {
+      clearRecoveredDelivery(record, id);
+      view.recoveryAttempt = null;
+      return;
+    }
     if (event.type === 'agent_settled' && terminalPromptId(event) === id) {
       view.recoveryAttempt = null;
+      clearRecoveredDelivery(record, id);
       if (event.aborted || event.generationResult?.outcome !== 'success') return;
     } else if (attempt.detached && event.type === 'response' && event.command === 'prompt' && event.id === id
       && event.success === true && ['started', 'queued', 'handled'].includes(event.data?.disposition)) {
@@ -624,6 +646,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (!currentSavedEntry(record, attempt.entry)) { view.recoveryAttempt = null; return; }
       if (event.data.disposition !== 'handled' && !markPendingRun(record, attempt.entry.text, id)) return;
       view.recoveryAttempt = null;
+      clearRecoveredDelivery(record, id);
     } else return;
     if (view.unconfirmedPromptId === id && view.notice === '发送未获确认，草稿已保留。') view.notice = '';
     attempt.confirmed = true;
@@ -2270,7 +2293,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         view.notice = uiText('无法核对暂存输入，请检查本地存储后重试。', 'Could not verify the saved input. Check local storage and retry.');
         return;
       }
-      if (restored && !steer) {
+      if (restored && !restored.detached && !steer) {
+        rememberRecoveredDelivery(currentRecord, restored, command.id);
         attempt = view.recoveryAttempt = { entry: restored, request: command.id, owner, record: currentRecord,
           branch: currentRecord.branchEpoch, epoch: backendEpoch };
       }
@@ -2303,7 +2327,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         const watchRetry = retry => {
           if (!ownsBackend() || getRuntimeTransport().epoch !== transportAtStart.epoch) return null;
           lease.promptId = retry.id;
-          if (attempt) attempt.request = retry.id;
+          if (attempt) {
+            attempt.request = retry.id;
+            rememberRecoveredDelivery(currentRecord, attempt.entry, retry.id);
+          }
           lease.settled = lease.interrupted = false;
           lease.receipt = createTurnReceipt(retry, ownsBackend);
           return lease.receipt;
@@ -2345,7 +2372,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         if (restored && !restored.detached && (!attempt || view.recoveryAttempt === attempt) && backedUp && !lease.interrupted
           && ['started', 'queued', 'handled'].includes(disposition)) {
           retireSavedEntry(currentRecord, restored, view);
-          if (attempt) view.recoveryAttempt = null;
+          if (attempt) {
+            clearRecoveredDelivery(currentRecord, attempt.request);
+            view.recoveryAttempt = null;
+          }
         }
         if (held) {
           if (!steer && !finishBackup) settlePendingRun(currentRecord, lease.promptId);

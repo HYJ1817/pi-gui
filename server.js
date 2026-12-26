@@ -654,7 +654,7 @@ const primaryNativeParent = createSubagentParent({launch:piLaunch,kind:'classic'
   readPersisted:async scope=>{const target=await sessions.resolveByUuidAsync(scope.nativeSessionId);return readSubagentNativeHistory(target?.file,target);},
   engine:{registerParent:(...args)=>nativeSubagentsRef.registerParent(...args),invalidateParent:(...args)=>nativeSubagentsRef.invalidateParent(...args),
     dispatch:(...args)=>nativeSubagentsRef.dispatch(...args),confirmReceipt:(...args)=>nativeSubagentsRef.confirmReceipt(...args),
-    stopConversations:anchor=>nativeConversationsRef?.stopParent(anchor),get service(){return nativeSubagentsRef.service;}},
+    stopConversationsConfirmed:anchor=>nativeSubagentsRef.stopConversationsConfirmed(anchor),get service(){return nativeSubagentsRef.service;}},
 });
 const primaryToolLaunch = primaryToolGuard;
 const processAdmission = () => !toolScheduler.coordinating()

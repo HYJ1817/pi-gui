@@ -13,7 +13,13 @@ const fs=require('node:fs'),path=require('node:path'),rl=require('node:readline'
 const name=path.basename(process.cwd()),file=path.join(process.cwd(),'fixture-session.jsonl');let streaming=false;
 const send=v=>console.log(JSON.stringify(v)),append=message=>fs.appendFileSync(file,JSON.stringify({type:'message',id:name+Date.now(),message})+'\n');
 fs.writeFileSync(file,JSON.stringify({type:'session',version:3,id:name,cwd:process.cwd()})+'\n');
+let heldSetting;
 rl.on('line',line=>{const c=JSON.parse(line);
+ if(c.type==='set_session_name'&&c.name==='hold-until-read'){heldSetting=c;return;}
+ if(c.type==='get_commands'&&heldSetting){
+   send({type:'response',id:heldSetting.id,command:heldSetting.type,success:true,data:{}});
+   heldSetting=null;
+ }
  if(c.type==='compact'){
   send({type:'compaction_start',reason:'manual'});
   if(name==='A'){
@@ -57,6 +63,55 @@ rl.on('line',line=>{const c=JSON.parse(line);
   try {
     a.start(); b.start(); await until(() => a.getState().state === 'ready' && b.getState().state === 'ready');
     await check('真实 guardian 两颗 RPC child 独立 ready/sessionId', async () => { assert.equal((await a.request({ type: 'get_state' })).sessionId, 'A'); assert.equal((await b.request({ type: 'get_state' })).sessionId, 'B'); });
+    await check('restartWrites 同步区分两条设置写入、读取和另一实例，不改变现有 RPC 状态', async () => {
+      assert.deepEqual(a.restartWrites(), []);
+      const read = a.request({ type: 'get_state' });
+      assert.deepEqual(a.restartWrites(), []);
+      const setting = a.request({ type: 'set_thinking_level', level: 'high' });
+      const [first] = a.restartWrites();
+      assert.ok(first);
+      const rename = a.send({ type: 'set_session_name', id: 'name', name: 'fixture' });
+      const writes = a.restartWrites();
+      assert.equal(writes.length, 2); assert.equal(new WeakSet(writes).has(first), true);
+      assert.notEqual(writes[0], writes[1]);
+      assert.deepEqual(b.restartWrites(), []);
+      assert.equal(Object.hasOwn(a.getState(), 'restartWrites'), false);
+      await Promise.all([read, setting, rename]);
+      await until(() => aEvents.some(event => event.command === 'set_session_name' && event.id === 'name'));
+      assert.deepEqual(a.restartWrites(), []);
+    });
+    await check('内部写入超时并不代表完成，原回执到达才释放核验依据，其他读操作不受影响', async () => {
+      const setting = a.request({ type: 'set_session_name', name: 'hold-until-read' }, { timeoutMs: 30, strict: true });
+      const [first] = a.restartWrites();
+      assert.ok(first);
+      await assert.rejects(setting, { code: 'pi_request_unconfirmed' });
+      assert.equal(a.restartWrites()[0], first);
+      assert.equal(first.uncertain, true);
+      assert.equal((await a.request({ type: 'get_state' })).sessionId, 'A');
+      assert.equal(a.restartWrites().length, 1);
+      assert.equal(a.updateBusy(), false);
+      await a.request({ type: 'get_commands' });
+      assert.deepEqual(a.restartWrites(), []);
+    });
+    await check('restartChildren 只委托当前 parent，缺省返回空集合，写入投影异常保持可见', async () => {
+      assert.deepEqual(a.restartChildren(), { tasks: [], deliveries: [], unknown: false });
+      const impact = { tasks: [{}], deliveries: [{}], unknown: true }, lease = () => {};
+      let failed = false, probes = 0;
+      const adapter = await createSessionRuntime({ ...options,
+        context: { cwd: bDir, owner: { conversationId: 'impact' }, isCurrent: () => { probes++; return true; } },
+        emit: () => {}, createSubagentParent: () => ({ restartImpact: () => impact }),
+        createChanges: () => ({ restartWrites() { if (failed) throw Error('unavailable'); return [lease]; },
+          async invalidate() {}, async dispose() {}, confirmWritersStopped() {} }),
+      });
+      try {
+        const before = probes;
+        assert.equal(adapter.restartChildren(), impact);
+        assert.deepEqual(adapter.restartWrites(), [lease]);
+        failed = true;
+        assert.throws(() => adapter.restartWrites(), /unavailable/);
+        assert.equal(probes, before);
+      } finally { await adapter.dispose(); }
+    });
     await check('手动压缩投影在错误归一化前识别过短会话，丢弃摘要、原始错误与扩展详情', async () => {
       await Promise.all([a.send({ type: 'compact', id: 'compact-a' }), b.send({ type: 'compact', id: 'compact-b' })]);
       await until(() => aEvents.some(e => e.command === 'compact') && bEvents.some(e => e.command === 'compact'));
@@ -204,7 +259,7 @@ rl.on('line',line=>{const c=JSON.parse(line);
     await check('清理失败后只重试失败资源；并发 dispose 共用一次尝试且 B 保持可读', async () => {
       const { createPiSupervisor } = await import('../server/pi-supervisor.js');
       let supervisorCalls = 0, browserCalls = 0, changesCalls = 0, writerReleases = 0;
-      const entered = Promise.withResolvers(), finish = Promise.withResolvers();
+      const entered = Promise.withResolvers(), finish = Promise.withResolvers(), writer = () => {};
       const retry = await createSessionRuntime({ ...options,
         supervisorFactory: config => {
           const actual = createPiSupervisor(config);
@@ -214,21 +269,25 @@ rl.on('line',line=>{const c=JSON.parse(line);
           if (++browserCalls === 1) throw Error('injected_cleanup_failure');
           entered.resolve(); await finish.promise;
         } },
-        createChanges: () => ({ async invalidate() {}, async dispose() { changesCalls++; }, confirmWritersStopped() { writerReleases++; } }),
+        createChanges: () => ({ async invalidate() {}, async dispose() { changesCalls++; }, confirmWritersStopped() { writerReleases++; },
+          restartWrites: () => writerReleases ? [] : [writer] }),
         context: { cwd: bDir, owner: { conversationId: 'retry-cleanup' }, isCurrent: () => true }, emit: () => {},
       });
       try {
         await assert.rejects(retry.dispose(), error => error.code === 'cleanup_pending');
         assert.equal(retry.cleanupState(), 'failed'); assert.equal(retry.cleanupConfirmed(), false);
         assert.equal(writerReleases, 0, 'writers stay leased while any cleanup is unconfirmed');
+        assert.deepEqual(retry.restartWrites(), [writer]);
         const second = retry.dispose(); await entered.promise;
         const duplicate = retry.dispose();
         assert.equal(second, duplicate); assert.equal(retry.cleanupState(), 'cleaning');
+        assert.deepEqual(retry.restartWrites(), [writer]);
         assert.equal(supervisorCalls, 1); assert.equal(changesCalls, 1); assert.equal(browserCalls, 2);
         assert.equal((await b.request({ type: 'get_state' })).sessionId, 'B');
         finish.resolve(); await second;
         assert.equal(retry.cleanupState(), 'completed'); assert.equal(retry.cleanupConfirmed(), true);
         assert.equal(writerReleases, 1);
+        assert.deepEqual(retry.restartWrites(), []);
         await retry.dispose();
         assert.equal(browserCalls, 2); assert.equal(supervisorCalls, 1); assert.equal(changesCalls, 1);
       } finally { finish.resolve(); await retry.dispose(); }

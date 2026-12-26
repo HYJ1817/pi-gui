@@ -8,7 +8,7 @@ const fail = code => { throw Object.assign(Error('Native task parent unavailable
 // callbacks can capture a witness or create a scope; wire JSON cannot recreate it.
 export function createSubagentParent({ launch, kind, conversationId = null, workspace = null, capture,
   isCurrent, read, readPersisted, getToolGuard, engine, supported } = {}) {
-  const scopes = new Map(), stopping = new Set();
+  const scopes = new Map(), retained = new Map(), cleanupByScope = new Map(), stopping = new Set(), owned = new WeakSet();
   let active = null, paused = null, disposed = false;
   function valid(scope, native = scope?.nativeSessionId) {
     const record = scopes.get(scope);
@@ -27,7 +27,11 @@ export function createSubagentParent({ launch, kind, conversationId = null, work
     let anchor = null;
     const scope = Object.freeze({ id: randomUUID(), nativeSessionId,
       get parentAnchor() { if (!anchor) fail('parent_anchor_unavailable'); return anchor; } });
-    const record = { scope, witness, closed: false, setAnchor(value) { anchor ||= Object.freeze(value); } };
+    const record = { scope, witness, closed: false, get anchor() { return anchor; },
+      setAnchor(value) { anchor ||= Object.freeze(value); owned.add(anchor); } };
+    // A revoked scope may still own cleanup. Weak membership cannot keep a
+    // completed scope alive or grant command authority to an old launch.
+    owned.add(scope);
     active = record; scopes.set(scope, record);
     engine.registerParent(scope, { valid: () => valid(scope), witness,
       // Stop revokes command and delivery authority. Cleanup still requires
@@ -52,12 +56,46 @@ export function createSubagentParent({ launch, kind, conversationId = null, work
     record.closed = true;
     if (active === record) active = null;
     // Service freeze is synchronous and precedes every cleanup await.
+    retained.set(scope, record);
     scopes.delete(scope);
     const cleanup = engine.invalidateParent(scope, info);
     if (cleanup) {
-      stopping.add(cleanup);
-      void cleanup.finally(() => stopping.delete(cleanup)).catch(() => {});
+      trackCleanup(scope, cleanup);
     }
+  }
+  function cleanupConfirmed(value) { return value?.confirmed === true; }
+  function parentAnchor(scope) {
+    try { return scope.parentAnchor; } catch { return null; }
+  }
+  function stopFollowups(scope) {
+    const anchor = parentAnchor(scope);
+    if (!anchor || typeof engine.stopConversationsConfirmed !== 'function') {
+      return Promise.resolve({ confirmed: true, result: [] });
+    }
+    return Promise.resolve().then(() => engine.stopConversationsConfirmed(anchor));
+  }
+  function trackCleanup(scope, cleanup) {
+    const existing = cleanupByScope.get(scope);
+    if (existing) return existing;
+    let pending;
+    pending = Promise.resolve(cleanup).then(result => {
+      if (cleanupConfirmed(result)) retained.delete(scope);
+      return result;
+    }).finally(() => {
+      if (cleanupByScope.get(scope) === pending) cleanupByScope.delete(scope);
+    });
+    cleanupByScope.set(scope, pending);
+    stopping.add(pending);
+    void pending.finally(() => stopping.delete(pending)).catch(() => {});
+    return pending;
+  }
+  function beginCleanup(scope, stopOriginal = async () => null) {
+    const existing = cleanupByScope.get(scope);
+    if (existing) return existing;
+    const pending = Promise.all([stopFollowups(scope), engine.service.stopScope(scope, stopOriginal)])
+      .then(([followups, result]) => ({ ...result, conversations: followups.result,
+        confirmed: followups.confirmed && result.confirmed === true }));
+    return trackCleanup(scope, pending);
   }
   async function anchor(scope, command) {
     const record = checked(scope);
@@ -98,6 +136,11 @@ export function createSubagentParent({ launch, kind, conversationId = null, work
   });
   return Object.freeze({
     available:()=>bridge.available(),
+    restartImpact() {
+      const impact = engine.service.restartImpact(owned, active?.anchor);
+      if (stopping.size || retained.size || disposed) impact.unknown = true;
+      return impact;
+    },
     prepare:bridge.prepare, revision:bridge.revision, status:bridge.status,
     invalidate(reason) {
       bridge.invalidate(reason);
@@ -122,21 +165,28 @@ export function createSubagentParent({ launch, kind, conversationId = null, work
       const revoked = bridge.suspend('parent_stopped');
       const closure = revoked === false ? { code: 'subagent_stop_fence_unconfirmed' } : null;
       if (active) invalidateScope(active.scope, { reason: 'parent_stopped' });
-      if (!record) return {parent:await Promise.resolve().then(stopOriginal).then(value=>({status:'fulfilled',value}),reason=>({status:'rejected',reason})),children:[],closure};
-      let followups = Promise.resolve([]);
-      try { followups = Promise.resolve(engine.stopConversations?.(record.scope.parentAnchor)); } catch { /* No anchored followups. */ }
-      const [result, conversations] = await Promise.all([engine.service.stopScope(record.scope,stopOriginal),followups]);
-      return { ...result, closure: closure || result.closure, conversations };
+      if (!record) {
+        const parent = await Promise.resolve().then(stopOriginal)
+          .then(value=>({status:'fulfilled',value}),reason=>({status:'rejected',reason}));
+        return {parent,children:[],closure,confirmed:!closure && parent.status === 'fulfilled'};
+      }
+      const result = await beginCleanup(record.scope, stopOriginal);
+      const finalClosure = closure || result.closure;
+      return { ...result, closure: finalClosure, confirmed: !finalClosure && result.confirmed === true };
     },
     reconcileDelivery:bridge.reconcileDelivery,
     async dispose() {
       if (disposed) return;
-      disposed = true;
-      const pending = [...scopes.keys(), ...(paused ? [paused.scope] : [])].map(scope=>engine.service.stopScope(scope));
+      const records = [...new Set([...scopes.values(), ...retained.values(), ...(paused ? [paused] : [])])];
       paused = null;
       await bridge.dispose();
-      await Promise.allSettled([...pending, ...stopping]);
-      scopes.clear(); active = null;
+      const pending = records.map(record => beginCleanup(record.scope));
+      const results = await Promise.allSettled([...pending, ...stopping]);
+      if (results.some(result => result.status === 'rejected' || !cleanupConfirmed(result.value))) {
+        throw fail('cleanup_pending');
+      }
+      disposed = true;
+      scopes.clear(); retained.clear(); cleanupByScope.clear(); active = null;
     },
   });
 }
