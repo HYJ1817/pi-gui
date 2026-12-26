@@ -620,7 +620,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const entry = readRecoveredDelivery(record, store.backendInstance(), request);
       if (entry) {
         attempt = view.recoveryAttempt = { entry, request, owner: record.owner, record,
-          branch: record.branchEpoch, epoch: store.backendEpoch(), detached: true };
+          branch: record.branchEpoch, epoch: store.backendEpoch() };
       }
     }
     if (!attempt) return;
@@ -640,9 +640,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       view.recoveryAttempt = null;
       clearRecoveredDelivery(record, id);
       if (event.aborted || event.generationResult?.outcome !== 'success') return;
-    } else if (attempt.detached && event.type === 'response' && event.command === 'prompt' && event.id === id
+    } else if (event.type === 'response' && event.command === 'prompt' && event.id === id
       && event.success === true && ['started', 'queued', 'handled'].includes(event.data?.disposition)) {
-      // A late acceptance still needs a durable replacement until settlement.
+      // Transfer on the native receipt, whether it precedes HTTP or arrives
+      // after reload. A failed generation can also precede the HTTP reply.
       if (!currentSavedEntry(record, attempt.entry)) { view.recoveryAttempt = null; return; }
       if (event.data.disposition !== 'handled' && !markPendingRun(record, attempt.entry.text, id)) return;
       view.recoveryAttempt = null;
@@ -2305,9 +2306,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       // capture is handled synchronously by the adapter, outside Pi.
       if (!steer && command.message.trim() !== '/gui-capture disable') {
         lease.receipt = createTurnReceipt(command, ownsBackend);
-        finishBackup = watchSubmittedPrompt(currentRecord, draft, lease, () => {
+        // A recovered prompt already owns a durable copy. Only
+        // trackRecoveryAttempt may replace it, including on fallback.
+        if (!attempt) finishBackup = watchSubmittedPrompt(currentRecord, draft, lease, () => {
           toast(uiText('发送原文未保存。', 'Original input not saved.'), 'warn', { important: true });
-        }, { saved: Boolean(held && !restored), recovered: Boolean(restored && !restored.detached) });
+        }, { saved: Boolean(held && !restored) });
       }
       // The fallback coordinator has its own submission deadline and must
       // retain cancellation authority over the entire attempt.
@@ -2328,8 +2331,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           if (!ownsBackend() || getRuntimeTransport().epoch !== transportAtStart.epoch) return null;
           lease.promptId = retry.id;
           if (attempt) {
-            // The rejected attempt was detached from the view. Its live
-            // replacement still belongs to this submission's backup writer.
+            // The rejection cleared the association. Bind the same source
+            // to the replacement before its first possible native receipt.
             attempt.request = retry.id;
             view.recoveryAttempt = attempt;
             rememberRecoveredDelivery(currentRecord, attempt.entry, retry.id);
@@ -2346,7 +2349,6 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       if (disposition === 'unknown' || disposition === 'rejected' || !admitted && result.network) {
         if (attempt?.confirmed) return;
-        if (attempt && disposition !== 'rejected') attempt.detached = true;
         if (firstProjectSend && disposition === 'rejected') {
           const nativeKey = runtimeDraftKey(submittedLocator);
           if (currentRecord.draft === draft && nativeKey && !restoreRuntimeDraft(nativeKey)) saveRuntimeDraft(nativeKey, draft);
@@ -2367,21 +2369,18 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         }
         const saveSteer = steer && disposition === 'queued' && !lease.settled && ['project', 'worktree'].includes(currentRecord.item.kind);
         const saved = !saveSteer || markPendingRun(currentRecord, draft, lease.promptId, { steer: true });
-        const backedUp = finishBackup?.(disposition) !== false && saved;
+        const backedUp = attempt ? attempt.confirmed === true : finishBackup?.(disposition) !== false && saved;
         if (!backedUp) {
-          view.notice = uiText('已发送，原文未保存。', 'Sent. Original input not saved.');
+          view.notice = attempt ? uiText('消息已接纳，请核对暂存副本。', 'Message accepted. Check the saved copy.')
+            : uiText('已发送，原文未保存。', 'Sent. Original input not saved.');
         }
         if (saveSteer && lease.interrupted) interruptPendingRun(currentRecord, lease.promptId);
-        if (restored && !restored.detached && (!attempt || view.recoveryAttempt === attempt) && backedUp && !lease.interrupted
+        if (steer && restored && !restored.detached && backedUp && !lease.interrupted
           && ['started', 'queued', 'handled'].includes(disposition)) {
           retireSavedEntry(currentRecord, restored, view);
-          if (attempt) {
-            clearRecoveredDelivery(currentRecord, attempt.request);
-            view.recoveryAttempt = null;
-          }
         }
         if (held) {
-          if (!steer && !finishBackup) settlePendingRun(currentRecord, lease.promptId);
+          if (!steer && !attempt && !finishBackup) settlePendingRun(currentRecord, lease.promptId);
           return backedUp;
         }
         if (resend) return;

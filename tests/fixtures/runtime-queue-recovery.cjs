@@ -31,8 +31,8 @@ module.exports = async function verifyRuntimeQueue({
     const record = () => runtimeStore.get(target);
     const emit = (event, step = 1) => assert.ok(observeRuntimeFrame({ type: 'runtime_event', owner: who, eventSequence: seq += step, event }));
     const state = activity => assert.ok(observeRuntimeFrame({ type: 'runtime_state', owner: who, item: item(activity) }));
-    const start = (id, text) => {
-      emit({ type: 'execution_submission', command: 'prompt', id });
+    const start = (id, text, fallbackOf) => {
+      emit({ type: 'execution_submission', command: 'prompt', id, ...(fallbackOf ? { fallbackOf } : {}) });
       emit({ type: 'response', command: 'prompt', id, success: true, data: { disposition: 'started' } });
       emit({ type: 'agent_start', generationRequestId: id });
       state('running');
@@ -746,8 +746,40 @@ module.exports = async function verifyRuntimeQueue({
         ? /本地排队.*未见提交记录/ : /暂存输入.*执行状态未确认/);
     });
   }
-  for (const duplicate of [false, true]) {
-    await scenario('manual-resend-fallback-' + duplicate, async ({ record, open, commands, start, emit, pending }) => {
+  for (const quota of [false, true]) {
+    await scenario('manual-resend-early-failure-' + quota, async ({ record, open, commands, start, end, pending }) => {
+      const { captureRecoveredInputs } = await import('../../public/runtime-draft.js');
+      assert.ok(markPendingRun(record(), 'keep me', 'source', { held: true }));
+      open('retry');
+      const proto = window.Storage.prototype, set = proto.setItem;
+      let blocked = false;
+      global.fetch = async (_, options) => {
+        const { command } = JSON.parse(options.body);
+        commands.push(command);
+        try {
+          proto.setItem = function(key, value) {
+            if (quota && key.includes(':unsettled:input:')) { blocked = true; throw Error('quota'); }
+            return set.call(this, key, value);
+          };
+          start(command.id, command.message);
+        } finally { proto.setItem = set; }
+        end(command.id, 'failed');
+        return { json: async () => ({ ok: true }) };
+      };
+      cards()[0].querySelector('.rtc-recovery-resend').click(); await tick();
+      document.querySelector('#confirmCard button.primary').click(); await tick();
+      assert.equal(commands.length, 1);
+      assert.equal(blocked, quota);
+      assert.deepEqual(pending(), ['keep me']);
+      open('reloaded');
+      assert.deepEqual(texts(), ['keep me']);
+      const [entry] = captureRecoveredInputs(record(), 'reloaded').entries;
+      assert.equal(JSON.parse(JSON.parse(entry.source).writer)[3], quota ? 'source' : commands[0].id);
+    });
+  }
+  const timings = ['running', 'failed-before-http', 'failed-after-http', 'success-before-http', 'lost-http'];
+  for (const timing of timings) for (const duplicate of [false, true]) {
+    await scenario('manual-resend-fallback-' + timing + '-' + duplicate, async ({ record, open, commands, start, end, emit, pending }) => {
       const { createRuntimeFallback } = await import('../../public/runtime-fallback.js');
       const { onRuntimeChange } = await import('../../public/runtime-state.js');
       const { captureRecoveredInputs } = await import('../../public/runtime-draft.js');
@@ -765,7 +797,10 @@ module.exports = async function verifyRuntimeQueue({
             emit({ type: 'response', command: 'set_model', id: command.id, success: true });
           } else {
             commands.push(command);
-            start(command.id, command.message);
+            start(command.id, command.message, command.__fallbackOwner);
+            if (timing === 'failed-before-http') end(command.id, 'failed');
+            if (timing === 'success-before-http') end(command.id);
+            if (timing === 'lost-http') throw Error('lost backup HTTP acknowledgement');
           }
           return { ok: true };
         },
@@ -784,13 +819,16 @@ module.exports = async function verifyRuntimeQueue({
         document.querySelector('#confirmCard button.primary').click(); await tick();
         assert.equal(commands.length, 2);
         assert.equal(commands[1].__fallbackOwner, commands[0].id);
-        const expected = duplicate ? ['same', 'same'] : ['same'];
+        if (timing === 'failed-after-http') end(commands[1].id, 'failed');
+        const remaining = duplicate ? ['independent'] : [];
+        if (timing !== 'success-before-http') remaining.push(commands[1].id);
+        const expected = remaining.map(() => 'same');
         assert.deepEqual(pending(), expected);
-        interruptPendingRun(record(), commands[1].id);
+        if (timing === 'running' || timing === 'lost-http') interruptPendingRun(record(), commands[1].id);
         open('reloaded');
         assert.deepEqual(texts(), expected);
-        const writers = captureRecoveredInputs(record(), 'reloaded').entries.map(entry => JSON.parse(JSON.parse(entry.source).writer)[3]);
-        assert.deepEqual(writers, duplicate ? ['independent', commands[1].id] : [commands[1].id]);
+        const writers = captureRecoveredInputs(record(), 'reloaded')?.entries.map(entry => JSON.parse(JSON.parse(entry.source).writer)[3]) || [];
+        assert.deepEqual(writers, remaining);
       } finally { fallback.dispose(); }
     });
   }

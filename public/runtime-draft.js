@@ -572,7 +572,7 @@ export function beginQueuedDelivery(record, id, text, promptId = id) {
 
 // Save the original at the first displacing edit. The store may replace
 // the owner before HTTP returns, and the next writer must never inherit it.
-export function watchSubmittedPrompt(record, text, lease, onFailure, { saved = false, recovered = false } = {}) {
+export function watchSubmittedPrompt(record, text, lease, onFailure, { saved = false } = {}) {
   if (!['project', 'worktree'].includes(record.item.kind) || !lease.promptId) return null;
   const origin = { item: record.item, owner: record.owner }, id = lease.promptId;
   let finished = false, warned = false;
@@ -585,9 +585,7 @@ export function watchSubmittedPrompt(record, text, lease, onFailure, { saved = f
     }
   };
   const onEdit = changed => {
-    // A manual resend still has its exact recovery copy. Do not create a
-    // second, apparently independent input before receiving a Pi receipt.
-    if (!recovered && changed === record && record.draft !== text && text) preserve();
+    if (changed === record && record.draft !== text && text) preserve();
   };
   const unsubscribe = onRuntimeTextChange(onEdit);
   // An edit can also precede dispatch during model and attachment checks.
@@ -608,9 +606,9 @@ export function watchSubmittedPrompt(record, text, lease, onFailure, { saved = f
       if (lease.interrupted) interruptPendingRun(origin, lease.promptId);
       return !saved || settlePendingRun(origin, id);
     }
-    if (accepted || (!recovered && record.draft !== text && text)) preserve();
+    if (accepted || (record.draft !== text && text)) preserve();
     if (saved && (!accepted || lease.interrupted)) interruptPendingRun(origin, id);
-    return saved || !accepted && (recovered || record.draft === text);
+    return saved || !accepted && record.draft === text;
   };
 }
 
