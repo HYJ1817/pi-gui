@@ -234,8 +234,8 @@ async function testStreamScroll(mod, anchor, w) {
   const style = document.createElement('style');
   style.textContent = fs.readFileSync(path.resolve(__dirname, '../public/ui3-composer.css'), 'utf8');
   document.head.append(style);
-  regression('Classic reserves the scrollbar before a streamed answer first overflows', () => {
-    assert.equal(w.getComputedStyle(stream).getPropertyValue('scrollbar-gutter'), 'stable');
+  regression('Classic reserves both edges to keep the reading column centered across first overflow', () => {
+    assert.equal(w.getComputedStyle(stream).getPropertyValue('scrollbar-gutter'), 'stable both-edges');
   });
   const current = { provider: 'fixture', id: 'a', reasoning: true };
   const state = { available: true, models: [current], current, levels: ['off', 'high'], currentLevel: 'high' };
