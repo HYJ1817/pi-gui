@@ -14,15 +14,19 @@ const readOnly = type => /^(get_state|get_messages|get_entries|get_tree|get_sess
 // Parent and follow-up factories share the same Registry. Expose only a
 // read-only view of its live attempts, never a second inventory or a journal scan.
 const liveAttempts = new WeakMap();
-// Once cleanup starts only the original launch's private anchor can retry it.
-// A replacement may resolve to the same persisted turn and branch.
-const selectedByParent = (run, anchor) => !run.finished && anchor
-  && (run.stopAnchor ? run.stopAnchor === anchor : same(run.task.parentAnchor, anchor));
+// Runtime follow-ups belong to the launch that accepted them. Classic still
+// selects by native anchor and pins the original object for cleanup retries.
+function selectedByParent(run, anchor, scope) {
+  if (run.finished) return false;
+  if (run.parentScope) return run.parentScope === scope;
+  return anchor && (run.stopAnchor ? run.stopAnchor === anchor : same(run.task.parentAnchor, anchor));
+}
 export function appendConversationImpact(registry, impact, owned, anchor) {
   const runs = liveAttempts.get(registry);
   if (!runs) return;
   for (const run of runs.values()) {
-    if (!run.work || !(run.stopAnchor ? owned.has(run.stopAnchor) : selectedByParent(run, anchor))) continue;
+    const owner = run.parentScope || run.stopAnchor;
+    if (!run.work || !(owner ? owned.has(owner) : selectedByParent(run, anchor))) continue;
     impact.tasks.push(run.scope);
     if (run.row.cleanup === 'unknown' || run.stopAnchor || run.finishing && !run.cleanup) impact.unknown = true;
   }
@@ -150,7 +154,7 @@ export function createSubagentConversations({ journal, getRegistry, prepareWorks
     }
   }
   function query(task) { target(task); return project(task); }
-  function send(task, {requestId,message}, assertCurrent) {
+  function send(task, {requestId,message}, assertCurrent, captureParent = null) {
     if (!uuid(requestId) || typeof message !== 'string' || !message.trim() || Buffer.byteLength(message) > 48 * 1024) fail('invalid_request');
     const submitted = message.trim(), existing = journal.read(requestId);
     if (existing) {
@@ -161,9 +165,13 @@ export function createSubagentConversations({ journal, getRegistry, prepareWorks
     if (!project(task).canSend) fail('conversation_busy');
     const proof = target(task);
     validateSubagentExecutionProfile({ kind:'subagent', taskId:task.taskId, access:task.access, builtinTools:task.executionPolicy?.builtinTools, leaf:task.executionPolicy?.leaf }, task.taskId);
+    // Bind only a newly accepted attempt. A replay must never transfer the
+    // original launch's cleanup responsibility to another runtime.
+    const parentScope = captureParent?.();
+    if (captureParent && (!parentScope || parentScope.nativeSessionId !== task.parentAnchor.nativeSessionId)) fail('stale_parent_scope');
     const row = journal.save({ version:1, attemptId:requestId, taskId:task.taskId, conversationId:task.childConversationId,
       nativeSessionId:proof.history.sessionId, messageDigest:digest(submitted), state:'accepted', cleanup:'not_started', revision:1 });
-    const run = { row, task:structuredClone(task), workspace:proof.workspace, locator:proof.history.sessionLocator,
+    const run = { row, parentScope, task:structuredClone(task), workspace:proof.workspace, locator:proof.history.sessionLocator,
       identity:proof.history.sessionIdentity, assertCurrent, scope:Object.freeze({id:requestId}), controller:new AbortController(),
       owner:null, lease:null, permit:false, launchStarted:false, prompted:false, finishing:false, finished:false, sequence:0 };
     liveAttempts.set(proof.ownerRegistry, runs);
@@ -232,9 +240,9 @@ export function createSubagentConversations({ journal, getRegistry, prepareWorks
       const hasAttempt = journal.list().some(row => row.taskId === record.requestId);
       return hasAttempt && !allowedCommands.has(command) ? 'runtime_busy' : null;
     },
-    stopParent(anchor) {
-      const selected = [...runs.values()].filter(run => selectedByParent(run, anchor));
-      for (const run of selected) { run.stopAnchor ||= anchor; run.cancelled = true; run.permit = false; run.controller.abort(); }
+    stopParent(anchor, scope) {
+      const selected = [...runs.values()].filter(run => selectedByParent(run, anchor, scope));
+      for (const run of selected) { run.stopAnchor ||= run.parentScope || anchor; run.cancelled = true; run.permit = false; run.controller.abort(); }
       return Promise.allSettled(selected.map(async run => {
         // stop() returns a UI projection even when cleanup is still pending.
         // Confirm the exact attempt, independent of any later journal entry.

@@ -64,15 +64,11 @@ export function createSubagentParent({ launch, kind, conversationId = null, work
     }
   }
   function cleanupConfirmed(value) { return value?.confirmed === true; }
-  function parentAnchor(scope) {
-    try { return scope.parentAnchor; } catch { return null; }
-  }
   function stopFollowups(scope) {
-    const anchor = parentAnchor(scope);
-    if (!anchor || typeof engine.stopConversationsConfirmed !== 'function') {
+    if (typeof engine.stopConversationsConfirmed !== 'function') {
       return Promise.resolve({ confirmed: true, result: [] });
     }
-    return Promise.resolve().then(() => engine.stopConversationsConfirmed(anchor));
+    return Promise.resolve().then(() => engine.stopConversationsConfirmed(scope));
   }
   function trackCleanup(scope, cleanup) {
     const existing = cleanupByScope.get(scope);
@@ -136,6 +132,12 @@ export function createSubagentParent({ launch, kind, conversationId = null, work
   });
   return Object.freeze({
     available:()=>bridge.available(),
+    // The GUI can revisit a historical task before the first tool call (or
+    // hello) on this launch. Never turn its old anchor into a new tool root.
+    followupScope(nativeSessionId) {
+      if (kind !== 'runtime' || disposed || paused || active && !valid(active.scope, nativeSessionId)) fail('stale_parent_scope');
+      return captureScope(nativeSessionId);
+    },
     restartImpact() {
       const impact = engine.service.restartImpact(owned, active?.anchor);
       if (stopping.size || retained.size || disposed) impact.unknown = true;

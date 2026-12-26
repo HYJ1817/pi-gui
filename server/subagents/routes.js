@@ -217,7 +217,8 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
     if (operation === 'send') {
       const child = await resolveChild(row.task);
       if (!await current(parent) || !await current(child) || !activePath(child.entries,child.leafId)) fail('history_unavailable');
-      return conversations.send(row.task, body, () => parent.isCurrent());
+      const capture = parent.request.kind === 'runtime' ? () => parent.followupScope?.() : null;
+      return conversations.send(row.task, body, () => parent.isCurrent(), capture);
     }
     if (!await current(parent)) fail('stale_parent_scope');
     if (operation === 'stop') return conversations.stop(row.task, body.attemptId);

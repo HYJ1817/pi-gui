@@ -26,7 +26,9 @@ async function sharedFixture(t, kind, followup) {
   const store = createSubagentStore({ dataDir: dir });
   const journal = createSubagentConversationStore({ dataDir: dir });
   const conversations = createSubagentConversations({ ...common, journal });
-  const engine = createNativeSubagents({ ...common, store, stopConversations: anchor => conversations.stopParent(anchor) });
+  const engine = createNativeSubagents({ ...common, store, stopConversations: conversations.stopParent });
+  // A resumed parent still sees the original native tool call on its branch.
+  const parentEntries = [{ id: 'turn', parentId: null, type: 'message', message: { role: 'user', content: 'start' } }];
   registry = createRuntimeRegistry({
     dataDir: path.join(dir, 'store'), sharedAdmission: assertSharedSessionTools,
     resolveExecutionProfile: args => conversations.resolveExecutionProfile(args) || engine.resolveExecutionProfile(args),
@@ -38,7 +40,7 @@ async function sharedFixture(t, kind, followup) {
     },
     factory: async (context, emit) => {
       const { conversationId } = context.owner, sessionId = context.sessionId || randomUUID();
-      const entries = [{ id: 'turn', parentId: null, type: 'message', message: { role: 'user', content: 'start' } }];
+      const entries = context.executionProfile ? [] : parentEntries;
       let disposed = false, parent, transport, scope, rpc;
       if (!context.executionProfile) {
         parent = engine.createParent({
@@ -59,6 +61,19 @@ async function sharedFixture(t, kind, followup) {
       }
       return {
         emit,
+        async hello() { scope = await createSubagentAuthority(transport).verifyHello(sessionId); },
+        async status() {
+          const toolCallId = randomUUID(), tool = 'gui_subagent_status';
+          entries.push({ type: 'message', parentId: entries.at(-1).id, id: randomUUID(), message: {
+            role: 'assistant', content: [{ type: 'toolCall', id: toolCallId, name: tool, arguments: {} }],
+          } });
+          await transport.dispatch(scope, { tool, toolCallId, input: {} });
+        },
+        executionBranch(_owner, branchEpoch, _detail, capture) {
+          capture(entries, { leafId: entries.at(-1).id });
+          return { branchEpoch };
+        },
+        followupScope: id => parent.followupScope(id),
         async spawn() {
           scope = await createSubagentAuthority(transport).verifyHello(sessionId);
           const toolCallId = randomUUID(), tool = 'gui_subagent_spawn';
@@ -105,6 +120,39 @@ async function sharedFixture(t, kind, followup) {
     await until(() => f.commands.length === 2);
   }
   f.impact = () => registry.restartImpact(current());
+  f.reopenAndAsk = async mode => {
+    const { createSubagentDisplaySources } = await import('../server/subagents/display-source.js');
+    const { createSubagentRoutes } = await import('../server/subagents/routes.js');
+    const sources = createSubagentDisplaySources({ getRegistry: () => registry });
+    const routes = createSubagentRoutes({ store, conversations, resolveParent: sources.resolveParent,
+      resolveChild: async () => ({ entries: [{ id: 'child', type: 'message', parentId: null,
+        message: { role: 'assistant', content: 'done' } }], leafId: 'child', isCurrent: () => true }) });
+    await f.restart();
+    const next = current(), adapter = registry.getAdapter(next);
+    assert.notEqual(next.runtimeId, owner.runtimeId);
+    if (mode !== 'before hello') await adapter.hello();
+    if (mode === 'other anchor') await adapter.status();
+    const idle = f.impact();
+    assert.deepEqual(idle.impact, { turn: false, compaction: false, approvals: 0, processes: 0,
+      writes: false, children: 0, deliveries: 0, unknown: false });
+    const requestId = randomUUID();
+    const result = await routes.conversationSend({ parent: { kind: 'runtime', conversationId },
+      taskId, requestId, message: 'after restart' });
+    assert.equal(result.accepted, true);
+    await until(() => f.commands.length === 3);
+    assert.equal(journal.read(requestId).state, 'running');
+    assert.equal(f.impact().impact.children, 1);
+    await assert.rejects(registry.restart(next, { version: idle.version, confirmed: false }), { code: 'restart_impact_changed' });
+    await assert.rejects(registry.restart(next, { version: f.impact().version, confirmed: false }), { code: 'restart_confirmation_required' });
+    assert.equal(current().runtimeId, next.runtimeId);
+    return () => {
+      assert.notEqual(current().runtimeId, next.runtimeId);
+      assert.equal(registry.getOwner(childId), null);
+      assert.equal(journal.read(requestId).cleanup, 'confirmed');
+      assert.equal(journal.read(requestId).state, 'cancelled');
+      assert.equal(f.commands.length, 3);
+    };
+  };
   f.restart = () => {
     const before = f.impact();
     assert.equal(before.impact.children, 1);
@@ -119,6 +167,21 @@ async function sharedFixture(t, kind, followup) {
     assert.equal(f.commands.length, followup ? 2 : 1);
   };
   return f;
+}
+
+for (const kind of ['shared', 'worktree']) for (const mode of ['before hello', 'hello only', 'other anchor']) {
+  test(kind + ' historical follow-up after restart (' + mode + ') belongs to the new parent', async t => {
+    const f = await sharedFixture(t, kind, true);
+    const verify = await f.reopenAndAsk(mode);
+    let attempts = 0;
+    f.closing = () => { if (++attempts === 1) throw Error('fixture failure'); };
+    await assert.rejects(f.restart(), { code: 'cleanup_pending' });
+    assert.equal(f.impact().impact.unknown, true);
+    assert.equal(attempts, 1);
+    assert.equal((await f.restart()).ok, true);
+    assert.equal(attempts, 2);
+    verify();
+  });
 }
 
 for (const kind of ['shared', 'worktree']) for (const followup of [false, true]) {

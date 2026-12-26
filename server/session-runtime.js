@@ -1237,6 +1237,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       ...(changes ? changes.restartWrites() : []),
       ...rpc.restartWrites(),
     ],
+    followupScope: sessionId => nativeParent?.followupScope(sessionId),
     restartChildren: () => nativeParent?.restartImpact() ?? { tasks: [], deliveries: [], unknown: false },
     updateBusy: () => rpc.updateBusy(),
     dispose() {

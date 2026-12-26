@@ -335,9 +335,11 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
     }
     fail('stale_parent_scope');
   }
-  async function stopConversationsConfirmed(anchor) {
+  async function stopConversationsConfirmed(scope) {
+    let anchor = null;
+    try { anchor = scope.parentAnchor; } catch { /* A historical follow-up needs only its live scope. */ }
     try {
-      const result = await stopConversations(anchor);
+      const result = await stopConversations(anchor, scope);
       return { confirmed: Array.isArray(result)
         && result.every(item => item?.status === 'fulfilled' && item.value?.confirmed === true), result };
     } catch {
@@ -364,10 +366,7 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
       try{service.freeze(scope);}catch{ /* Memory authority was already revoked by the RPC parent. */ }
       parents.delete(scope);
       if (info.reason === 'parent_stopped') return;
-      const followups = Promise.resolve().then(() => {
-        try { return stopConversationsConfirmed(scope.parentAnchor); }
-        catch { return { confirmed: true, result: [] }; }
-      });
+      const followups = Promise.resolve().then(() => stopConversationsConfirmed(scope));
       return Promise.all([followups, service.stopScope(scope)]).then(([conversations, result]) => ({
         ...result, conversations: conversations.result,
         confirmed: conversations.confirmed && result.confirmed === true,

@@ -63,7 +63,7 @@ async function fixture(t) {
     publish(event) { effects.push(event.type); f.onPublish?.(event); } };
   const conversations = createSubagentConversations({ ...common, journal: observed(journal) });
   const engine = createNativeSubagents({ ...common, store: observed(disk),
-    stopConversations: anchor => conversations.stopParent(anchor) });
+    stopConversations: conversations.stopParent });
   async function open(conversationId = randomUUID(), nativeSessionId = randomUUID()) {
     let transport, scope;
     const entries = [{ id: 'turn', parentId: null, type: 'message', message: { role: 'user', content: 'start' } }];
@@ -278,6 +278,31 @@ test('回执写成后报错先标未知，正常重读确认后不再列作待�
   assert.equal(a.impact().deliveries.length, 1);
   assert.equal((await confirm()).state, 'recorded');
   assert.deepEqual(a.impact(), idle);
+});
+
+test('同锚点重开与重放发送不转移正在执行的追问', async t => {
+  const f = await fixture(t), a = await f.open();
+  f.entryId = randomUUID();
+  const id = await a.spawn();
+  await until(() => f.commands.length === 1);
+  f.emit(id, 'agent_start'); f.emit(id, 'agent_settled');
+  await until(() => f.task(id).cleanup === 'confirmed');
+  const b = await f.open(a.conversationId, a.nativeSessionId);
+  await b.status();
+  assert.deepEqual(b.scope.parentAnchor, a.scope.parentAnchor);
+  const body = { requestId: randomUUID(), message: 'again' };
+  const send = capture => f.conversations.send(f.task(id), body, () => true, capture);
+  assert.throws(() => send(() => null), { code: 'stale_parent_scope' });
+  assert.equal(send(() => a.parent.followupScope(a.nativeSessionId)).accepted, true);
+  await until(() => f.commands.length === 2);
+  assert.equal(send(() => assert.fail('replay cannot rebind')).accepted, true);
+  assert.equal(a.impact().tasks.length, 1);
+  assert.deepEqual(b.impact(), idle);
+  await b.parent.dispose();
+  assert.equal(f.owners.size, 1);
+  assert.equal(f.commands.length, 2);
+  await a.parent.dispose();
+  assert.equal(f.owners.size, 0);
 });
 
 test('同锚点的新实例不能代替原实例重试追问清理', async t => {
