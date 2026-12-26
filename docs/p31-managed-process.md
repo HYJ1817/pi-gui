@@ -19,6 +19,8 @@
 
 ## 所有权与生命周期
 
+[手动重启会话](runtime-recovery.md#手动重启会话)用管理器的只读 `restartImpact()` 核对仍占用资源的运行记录，包含正在启动、重启预留以及尚未确认停止的记录。它不调用会切换属主、清理或裁剪记录的状态接口。工作区代次变化或清理未确认时保留未知。启动变就绪和日志推进仍是同一次运行，等数量替换、同 ID 新修订或新重启预留都需要新决定。面板切换会话、断线或运行换代后清除旧进程行和日志，迟到响应无权恢复旧操作。
+
 manager 的 owner 是后端权威 cwd、单调 workspace generation、bridgeRun、session generation。公开 generation 是随机 UUID；进程 ID 是另一个随机 UUID。每次启动有私有 spawn identity，绑定到实际 ChildProcess、私有 stdin 管道及其 guardian。restart 保留受控 spec/ID，revision 单调增加并更换 spawn identity。stop/log/status/restart 的 ID 操作必须同时匹配当前 generation、ID、revision。PID 不作为公开标识或终止凭据。
 
 工作区、Pi 重启/维护、会话切换会清理旧进程并关闭 Process 权限。Chat Stop 取消在途动作、清理尚未 ready 的启动/重启动作；已 ready/running 的服务留待显式 stop。Stop barrier 挂起期间拒绝新进程动作。应用正常退出等待清理；backend 突然退出关闭 guardian 管道。Windows Job 的 KILL_ON_JOB_CLOSE 覆盖 guardian 突然退出。

@@ -41,6 +41,10 @@
 
 ## 多会话并行专项验证
 
+手动重启影响核验的离线回归包括 `node --test tests/runtime-restart-impact.cjs`、`node --test tests/subagent-restart-impact.cjs tests/subagent-restart-failsafe.cjs`、`node --test tests/session-runtime-actions.cjs` 和 `node tests/runtime-ui.cjs`。这些检查随默认链执行，分别验证登记表、子任务、追问清理重试、侧栏与独立会话面板。`node tests/runtime-conversation.cjs` 还覆盖短轮结束到本地交付之间的重启、取消及计时到期。
+
+Windows 另运行 `npm run test:runtime-restart:electron`。它把本机已安装的 Electron 复制到临时目录，在正常沙箱里打开生产面板，接入生产路由、登记表、适配器、Process 管理器和真实计数子进程。Pi 协议和会话历史使用临时夹具。独立管道和顺序落盘证明工作是否继续。六组依次覆盖取消、已结束但仍显示就绪、确认中断、纯空闲、同数量换进程和同一进程 ID 换代。后两组在确认框打开期间替换工作，要求旧决定被拒绝、界面告知原因、新工作完整执行。摘要见[手动重启验收](runtime-restart-acceptance.md)。
+
 离线 POSIX 退出专项：准备项目已有依赖与预览资源后运行
 `node tests/fixtures/owned-shutdown-posix.cjs`。在临时目录启动实际后端和夹具 Pi，分别验证
 SIGTERM、拒绝停止、桌面父子握手后再收到信号。观察同组命令、单独分组命令和无关对照进程；
