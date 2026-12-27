@@ -2558,7 +2558,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!record.owner) return record === base.record ? base : null;
     const change = observationChange(base.payload.origin, observeHistory(record));
     if (change === 'handoff' || change === 'branch') return null;
-    if (change === 'starting') base.payload.origin = observeHistory(record);
+    if (change === 'starting') Object.assign(base.payload.origin, observeHistory(record));
     return base;
   }
 
@@ -2675,7 +2675,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       // The last saved leaf can be a sibling of the active leaf. Once that
       // conflict is known, reopening must not briefly display it on every click.
       const branchOnly = earlier && record.owner && sameStableLocator(expectedLocator, view.conflictingHistory);
-      const result = branchOnly ? await historyPages.readBranch(record, expectedLocator, controller)
+      // An explicit open without a search position can use the active branch.
+      // A search ordinal, in contrast, belongs to the saved snapshot.
+      const preferBranch = !channel && search && !search.match && historyPages.canVerify(record);
+      const branch = branchOnly || preferBranch ? await historyPages.readBranch(record, expectedLocator, controller) : null;
+      const result = branchOnly || branch?.ok ? branch
         : await boundedHistoryRead(controller, signal => fetchRuntimeHistory(target, { signal }));
       /* 代次对不上（同一会话又发了一次）或已销毁 → 丢弃这个响应。 */
       const latest = store.get(target);
@@ -2702,10 +2706,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         toolSummary: result.toolSummary || null, execution: result.execution || null, match: search?.match || null };
       /* 只写 **target** 的历史：中央已经切到别的会话时，B 的 DOM 一个字都不动。 */
       payload.page = earlier ? { from: 0 } : retainedHistoryPage(payload);
+      if (branch?.ok) payload.source = 'verified';
       if (!channel && search && !payload.page) payload.searchSnapshot = true;
       if (earlier) payload.returnToLive = true;
       view.history = payload;
-      if (!channel && payload.page) historyPages.begin(view, latest, Boolean(branchOnly));
+      if (!channel && payload.page) historyPages.begin(view, latest, Boolean(branch?.ok));
       succeeded = true;
       /* 成功的历史读取只清**历史读取自己**的失败提示。历史上这里是无条件清空，
        * 会把同时异步完成的附件草稿恢复降级提示（P2）一起吃掉 —— 用户因此以为
@@ -3264,7 +3269,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const transport = getRuntimeTransport();
     if (!transport.online || transport.recovering) return true;
     if (history.page) return !['saved', 'verified'].includes(history.source);
-    return Boolean(record?.owner) || history.origin?.transport !== transport.epoch;
+    if (history.origin?.transport !== transport.epoch) return true;
+    if (history.source === 'verified') return !record?.owner || record.owner.sessionId !== history.sessionId
+      || Boolean(observationChange(history.origin, observeHistory(record)));
+    return Boolean(record?.owner);
   }
   function restrictSnapshotActions(row) {
     for (const link of row.querySelectorAll('a')) link.replaceWith(...link.childNodes);
@@ -3289,7 +3297,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const awaitingBinding = Boolean(liveOwner) && (lifecycle === 'starting' || (lifecycle === 'ready' && !liveOwner.sessionId));
     if (history) {
       const historySessionId = view?.history?.sessionId || null;
-      if (unverifiedSnapshot(record, view.history)) return { scope: null, deferred: true, key: 'snapshot:' + conversationId };
+      // During automatic resume the HTML endpoint independently verifies the
+      // artifact on the bound owner's active branch before and after its read.
+      // This grants no authority to other actions on the saved snapshot.
+      const transport = getRuntimeTransport();
+      const resumed = view.autoHistoryOrdinary && !view.history.page && lifecycle === 'ready'
+        && historySessionId && historySessionId === liveOwner?.sessionId
+        && transport.online && !transport.recovering && view.history.origin.transport === transport.epoch
+        && !observationChange(view.history.origin, observeHistory(record));
+      if (!resumed && unverifiedSnapshot(record, view.history)) return { scope: null, deferred: true, key: 'snapshot:' + conversationId };
       if (liveOwner) {
         if (awaitingBinding) {
           return { scope: null, deferred: true, key: `pending:${conversationId}:${liveOwner.runtimeId}:${liveOwner.runtimeGeneration}` };
@@ -5307,6 +5323,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       // the destination; the server response does not know the UI's match.
       let search = view.search;
       if (search && view.pendingHistory && view.historyToken === search.token
+        && Boolean(search.match) === Boolean(match)
         && view.historyRecord === store.get(id) && view.historyStamp === historyStamp(store.get(id))
         && search.backendEpoch === store.backendEpoch() && sameStableLocator(search.locator, expected)) {
         search.match = match;

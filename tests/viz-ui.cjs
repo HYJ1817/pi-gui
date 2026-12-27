@@ -50,7 +50,7 @@ async function main() {
   const { buildVizSummaryMarkdown, validateSessionScope, calculateSeriesStats, openVizPanel } = await import('../public/viz-panel.js');
   const { calculateBounds, renderVizChart } = await import('../public/viz-chart.js');
   const { setGitConversationScope } = await import('../public/api.js');
-  const { runtimeStore, seedRuntimeSnapshot } = await import('../public/runtime-state.js');
+  const { runtimeStore, seedRuntimeSnapshot, setRuntimeTransport } = await import('../public/runtime-state.js');
   const { showRuntimeConversation, showChat } = await import('../public/ui/workspace-surface.js');
   const { rebuildFromMessages } = await import('../public/messages.js');
   const { createRuntimeConversation } = await import('../public/runtime-conversation.js');
@@ -483,30 +483,40 @@ async function main() {
     workspaceId: 'ws',
     workspaceEpoch: 'epoch',
   };
-  global.fetch = async () => ({
-    json: async () => ({
-      ok: true,
-      locator: histLocator,
-      messages: [
-        { messageId: 'hist-msg-1', role: 'user', text: '请给出历史报表' },
-        { messageId: 'hist-msg-2', role: 'assistant', text: '历史报表：\n' + closedMd },
-      ],
-    }),
-  });
-  // 恢复可用的 owner 并写入 locator
-  seedRuntimeSnapshot({
-    backendInstance: 'fixture-backend',
-    items: [{
-      conversationId: 'conv-runtime-100',
-      nativeSessionId: 'fixture-backend',
-      workspace: { projectId: 'project', workspaceId: 'ws', workspaceEpoch: 'epoch' },
-      owner: { runtimeId: 'agent-z3-worker', runtimeGeneration: '1' },
-      lifecycle: 'ready',
-      activity: 'idle',
-      revision: 4,
-    }],
-  });
+  const { conversationId, nativeSessionId, ...workspace } = histLocator;
+  const owner = { ...workspace, backendInstance: 'fixture-backend', repoId: 'repo', conversationId, runtimeId: 'agent-z3-worker',
+    runtimeGeneration: '3', sessionId: nativeSessionId };
+  const messages = [
+    { messageId: 'hist-msg-1', role: 'user', userIndex: 0, text: '请给出历史报表' },
+    { messageId: 'hist-msg-2', role: 'assistant', text: '历史报表：\n' + closedMd },
+  ];
+  const history = { ok: true, locator: histLocator, sessionId: nativeSessionId, messages,
+    execution: { timeline: messages.map(({ role, ...row }) => ({ ...row, kind: role, id: row.messageId, state: 'complete' })) } };
+  let branchReads = 0, branchEpoch = 1;
+  global.fetch = async (url, init) => {
+    const body = init?.body && JSON.parse(init.body);
+    if (body?.action === 'branch-history') {
+      assert.deepEqual(body.owner, owner);
+      branchReads++;
+      return { status: 200, json: async () => ({ ...history, owner, branchEpoch, cursor: 0 }) };
+    }
+    return { status: 200, json: async () => init?.body ? { ok: true } : history };
+  };
+  const item = { conversationId, nativeSessionId, workspace, execution: { branchEpoch: 0 }, activity: 'idle' };
+  seedRuntimeSnapshot({ backendInstance: owner.backendInstance, items: [
+    { ...item, owner: { ...owner, sessionId: null }, lifecycle: 'starting', revision: 4 },
+  ] });
   await runtimeComponent.openHistory(histLocator);
+  const inert = () => rtcOutput.querySelector('.viz-card') && !rtcOutput.querySelector('[data-viz-open]');
+  ok('unbound runtime history keeps the chart inert', inert() && branchReads === 0);
+  seedRuntimeSnapshot({ backendInstance: owner.backendInstance, items: [
+    { ...item, owner, lifecycle: 'ready', revision: 5 },
+  ] });
+  await runtimeComponent.openHistory(histLocator);
+  ok('a mismatched branch cannot enable a chart in saved history', inert() && branchReads === 1);
+  branchEpoch = 0;
+  await runtimeComponent.openHistory(histLocator);
+  ok('a fresh active branch read enables the chart', branchReads === 2 && rtcOutput.querySelector('[data-viz-open]'));
 
   const historyCard = rtcOutput.querySelector('.viz-card');
   ok('runtime history renders viz-card', Boolean(historyCard));
@@ -526,6 +536,13 @@ async function main() {
   ok('history message row disconnected', !historyRow.isConnected);
   historyQuoteBtn.click();
   ok('disconnected history message rejects quote using history panel button', runtimeInput.value === valBeforeHistoryRemove);
+
+  await runtimeComponent.openHistory(histLocator);
+  ok('reopened verified history offers the chart', rtcOutput.querySelector('[data-viz-open]'));
+  setRuntimeTransport({ online: false });
+  ok('disconnect revokes chart actions', inert());
+  setRuntimeTransport({ online: true });
+  ok('reconnect alone cannot restore a stale chart action', inert());
 
   // 恢复状态并清理
   pane.close();
