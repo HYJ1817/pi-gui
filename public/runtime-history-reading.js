@@ -25,6 +25,17 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
     return scope && current && scope.transport === current.transport && scope.backend === current.backend
       && completeHistoryMessages(packet) ? scope : null;
   }
+  // Remember a witnessed fork even after the visible page is gone. Agreement
+  // with the disk only holds for the connection and branch that proved it.
+  function noteFork(view) {
+    view.historyConflict = { locator: view.historyLocator };
+  }
+  function needsActiveBranch(view, record, locator) {
+    const conflict = view.historyConflict;
+    if (!record?.owner || !sameStableLocator(locator, conflict?.locator)) return false;
+    const proof = conflict.aligned;
+    return !proof || proof.transport !== getTransport().epoch || Boolean(observationChange(proof, observe(record)));
+  }
   function begin(view, record, verified = false) {
     const history = view.history;
     const transport = getTransport();
@@ -78,6 +89,7 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
       || ['projectId', 'workspaceId', 'workspaceEpoch'].some(key => item.workspace?.[key] !== locator[key])
       || record.owner?.sessionId && record.owner.sessionId !== locator.nativeSessionId || change === 'branch') {
       cancel(history);
+      if (change === 'branch') noteFork(view);
       retire(view, change === 'branch');
       return false;
     }
@@ -110,7 +122,7 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
       packet.execution.p5 ? packet.messagesTruncated : packet.truncated);
     if (window === false) {
       // Replacing the displayed window leaves the saved snapshot unchanged.
-      if (record.owner) view.conflictingHistory = view.historyLocator;
+      if (record.owner) noteFork(view);
       if (record.owner && !record.needsNativeHistory && (record.timeline?.length || record.text)) return retire(view, true);
       // A proved fork with no Store body must replace, never splice or
       // discard, the only readable window.
@@ -123,12 +135,12 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
     // to establish that the two complete transcripts now match.
     const current = savedReadScope();
     const snapshot = history.completeSnapshot;
-    if (record.owner && sameStableLocator(view.historyLocator, view.conflictingHistory)
+    if (record.owner && sameStableLocator(view.historyLocator, view.historyConflict?.locator)
       && snapshot && current && snapshot.transport === current.transport && snapshot.backend === current.backend
       && completeHistoryMessages(packet)
       && history.messages.length === packet.messages.length
       && history.messages.every((row, i) => row.text === packet.messages[i].text)) {
-      view.conflictingHistory = null;
+      view.historyConflict.aligned = { ...observe(record), transport: snapshot.transport };
     }
     // All rows, attachments, tool positions and future pages now come from the
     // newly witnessed branch. Never splice together a GET and a runtime cut.
@@ -214,7 +226,8 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
     else fail(history);
     redraw();
   }
-  return { begin, sync, verify, canVerify, canRefreshSaved, readBranch, savedReadScope, savedSnapshot, cancel, fail, dispose: unsubscribe };
+  return { begin, sync, verify, canVerify, canRefreshSaved, readBranch, savedReadScope, savedSnapshot,
+    needsActiveBranch, cancel, fail, dispose: unsubscribe };
 }
 
 // Keep endpoints only across this synchronous redraw. The toolbar and tool

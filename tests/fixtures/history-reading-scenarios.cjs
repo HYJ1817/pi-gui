@@ -679,7 +679,7 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
       check(atLatest(after) && requests().map(c => c.action).join('/') === 'branch-history', 'late response leaves latest content in place');
     } finally { release(); }
   }
-  async function browseAfterSavedBranchCatchesUp() {
+  async function alignSavedBranch() {
     await compareFork();
     state.fork(true);
     const startCall = state.calls.length;
@@ -689,6 +689,10 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
     const verified = await stage('verified', true);
     check(samePage(verified, 20, 'B') && requests() === 'native/branch-history', 'a fresh saved page agrees with the active branch');
     await click('recent');
+    return requests;
+  }
+  async function browseAfterSavedBranchCatchesUp() {
+    const requests = await alignSavedBranch();
     state.item.activity = 'streaming';
     await seed();
     const live = await snapshot();
@@ -701,6 +705,45 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
     const opened = await stage('opened', true);
     check(samePage(opened, 0) && opened.links === 0 && requests() === 'native/branch-history/native',
       'read earlier saved messages without waiting for an idle proof or making unverified links actionable');
+  }
+  async function expireSavedAlignment(reason) {
+    await alignSavedBranch();
+    const before = await snapshot();
+    if (reason === 'reconnect') await call('setRuntimeTransport', { online: false });
+    try {
+      state.resumeOriginalOnDisk();
+      assert.equal(state.disk.messages[39].messageId, 'entry-A039');
+      assert.equal(state.active.messages[39].messageId, 'entry-B039');
+    } finally {
+      if (reason === 'reconnect') await call('setRuntimeTransport', { online: true });
+    }
+    if (reason === 'backend') {
+      state.owner.backendInstance = 'replacement';
+      await seed('ready');
+      await call('hydrate');
+    }
+    const startCall = state.calls.length;
+    state.item.activity = 'streaming';
+    await seed();
+    const live = await snapshot();
+    if (live.scrollTop > 0) await wheel(-live.scrollHeight);
+    const waiting = await stage('waiting', true);
+    check(reason === 'reconnect' ? waiting.transport.epoch !== before.transport.epoch && waiting.backend === before.backend
+      : waiting.backend !== before.backend && waiting.transport.epoch === before.transport.epoch, 'only the intended scope changed');
+    const button = waiting.controls.earlier;
+    check(!waiting.page && waiting.last === 'B319' && button?.disabled && !button.hidden && !button.clipped && !button.hit,
+      'streaming cannot use agreement from before the change');
+    assert.ok(button && button.width && button.height);
+    for (const type of ['mousePressed', 'mouseReleased']) await pointer(type, button, { button: 'left', clickCount: 1 });
+    await call('paint');
+    check(state.calls.length === startCall && !(await snapshot()).page, 'no saved sibling read while waiting');
+    state.item.activity = 'idle';
+    await seed();
+    await earlier();
+    await click('next');
+    const active = await stage('active', true);
+    check(samePage(active, 20, 'B') && state.calls.slice(startCall).map(c => c.action).join('/') === 'branch-history',
+      'idle navigation uses the active branch, including the first different row');
   }
   // Regression cases from the first independent rendering review. Real input
   // creates the selection and moves focus. Probes only read layout and state.
@@ -905,6 +948,9 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
     await run('short', 'short', short);
     if (i >= 2) await run('exitTitleReopen', 'exit-title-reopen-live', () => exitDuringTitleReopen(false));
     if (i >= 2) await run('savedBranchCatchup', 'saved-branch-catchup', browseAfterSavedBranchCatchesUp);
+    if (i >= 2) for (const reason of ['reconnect', 'backend']) {
+      await run('expiredAlignment', 'expired-' + reason, () => expireSavedAlignment(reason));
+    }
     await run('shortSearch', 'search', shortSearch);
     await run('selection', 'selection', () => interaction(false));
     await run('copyFocus', 'copy', () => interaction(true));
@@ -925,7 +971,8 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
   for (const [group, expected] of Object.entries({ stable: 4, recovery: 4, unchanged: 8, revision: 8,
     navigation: 4, stream: 4, branch: 4, append: 4, fallback: 4, late: 4, offline: 4, generation: 4, backend: 4, switch: 8,
     nativeSwitch: 8, timeout: 1, proofTimeout: 2, forkProofTimeout: 2, short: 4, shortSearch: 4, handoffFork: 4,
-    recheckedForkTimeout: 2, exitTitleReopen: 4, savedBranchCatchup: 2, selection: 4, copyFocus: 4, worktreeFile: 4, splitReading: 2, reflowUser: 4, reconnectExit: 6 })) {
+    recheckedForkTimeout: 2, exitTitleReopen: 4, savedBranchCatchup: 2, expiredAlignment: 4,
+    selection: 4, copyFocus: 4, worktreeFile: 4, splitReading: 2, reflowUser: 4, reconnectExit: 6 })) {
     const cases = report.cases.filter(t => t.group === group);
     assert.equal(cases.length, expected);
     report.totals[group] = { planned: expected, passed: cases.filter(t => !t.failures.length).length };

@@ -398,7 +398,6 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     selected: () => presented() ? current() : null, visit: () => focusEpoch, redraw: () => draw(),
     retire(view, branchChanged) {
       cancelHistoryRead(view);
-      if (branchChanged) view.conflictingHistory = view.historyLocator;
       view.history = view.historyPosition = view.nativeHistory = null;
       view.autoHistoryRecord = null;
       view.notice = branchChanged ? '历史分支已变化，已返回当前会话。' : '会话历史身份已变化，请重新搜索。';
@@ -2664,8 +2663,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const preferBranch = openWithoutMatch && historyPages.canVerify(record);
     // A search ordinal belongs to the saved snapshot. A title-only open
     // cannot use a saved sibling whose conflict is already known.
-    const branchOnly = (earlier || openWithoutMatch) && record?.owner
-      && sameStableLocator(expectedLocator, view.conflictingHistory);
+    const branchOnly = (earlier || openWithoutMatch) && historyPages.needsActiveBranch(view, record, expectedLocator);
     const prior = view.history;
     const keepPage = branchOnly && prior?.page && prior.source === 'verified' && view.historyRecord === record
       && sameStableLocator(expectedLocator, view.historyLocator) && transport.online && !transport.recovering
@@ -4565,7 +4563,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       : record.timelineTruncated && record.owner?.sessionId;
     const transport = getRuntimeTransport();
     const offline = !transport.online || transport.recovering;
-    const waiting = record.owner && sameStableLocator(extractStableLocator(record.item, record.owner), view.conflictingHistory)
+    const waiting = historyPages.needsActiveBranch(view, record, extractStableLocator(record.item, record.owner))
       && !historyPages.canVerify(record);
     earlierButton.disabled = Boolean(view.pendingHistory || offline || waiting);
     earlierButton.textContent = view.pendingHistory ? uiText('正在读取…', 'Loading…')
@@ -4591,7 +4589,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!presented() || !canBrowseEarlier(record, view) || earlierButton.disabled) return;
     view.returnToLiveIntent = false;
     const history = view.history;
-    if (history && (history.transport ?? history.origin?.transport) === getRuntimeTransport().epoch) {
+    const locator = extractStableLocator(record.item, record.owner);
+    if (history && (history.transport ?? history.origin?.transport) === getRuntimeTransport().epoch
+      && !historyPages.needsActiveBranch(view, record, locator)) {
       view.history.page = { from: 0 };
       view.history.match = null;
       historyPages.begin(view, record);
@@ -4600,7 +4600,6 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       focusHistoryPage();
       void historyPages.verify(view, record);
     } else {
-      const locator = extractStableLocator(record.item, record.owner);
       if (locator) void loadHistory(locator, null, { earlier: true });
     }
   };

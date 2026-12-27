@@ -61,10 +61,10 @@ function createBackend({ readSessionMessages, projectExecutionHistory, workspace
     const header = { type: 'session', version: 3, id: sessionId, cwd };
     const file = path.join(cwd, 'session.jsonl');
     const save = (rows, flag) => {
-      fs.writeFileSync(file, [header, ...rows].map(row => JSON.stringify(row) + '\n').join(''), { flag });
+      fs.writeFileSync(file, rows.map(row => JSON.stringify(row) + '\n').join(''), { flag });
       state.disk = { ...readSessionMessages(file, { nativeBranch: true }), sessionId, locator };
     };
-    save(initial, 'wx');
+    save([header, ...initial], 'wx');
     const disk = state.disk;
     assert.ok(disk.ok && disk.messages.length === count);
     assert.equal(disk.execution.timeline.length, Math.min(count, 240));
@@ -82,8 +82,9 @@ function createBackend({ readSessionMessages, projectExecutionHistory, workspace
     state.fork = (persist = false) => {
       const rows = [...initial.slice(0, 20), ...entries(320, config.language, { from: 20, prefix: 'B', parent: initial[19].id })];
       state.project(rows);
-      if (persist) save(rows, 'w');
+      if (persist) save(rows.slice(20), 'a');
     };
+    state.resumeOriginalOnDisk = () => save(entries(count + 1, config.language, { from: count, parent: initial.at(-1).id }), 'a');
     const releases = [];
     state.hold = action => {
       const { promise, resolve } = Promise.withResolvers();

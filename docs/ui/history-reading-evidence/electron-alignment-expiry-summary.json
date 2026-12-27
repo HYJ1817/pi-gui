@@ -1,0 +1,301 @@
+{
+  "scope": "Offline Electron, working tree against baseHead. Source hashes identify the tested code.",
+  "runs": [
+    {
+      "created": "2026-12-27T23:08:53.950Z",
+      "baseHead": "a6921a3888c9cd5f7118774dfa7c9799a9072647",
+      "command": "node tests/history-reading-electron.cjs",
+      "scope": "Production index, CSS, native v3 reader, execution projection, Store, recovery and conversation. Synthetic registry, protocol responses and runtime events. No live Pi or SSE.",
+      "platform": [
+        "win32",
+        "10.0.26300",
+        "x64"
+      ],
+      "electron": "44.4.3",
+      "chrome": "152.0.7977.130",
+      "sandboxed": true,
+      "blocked": 0,
+      "errors": [],
+      "disposed": true,
+      "passed": true,
+      "exitCode": 0,
+      "reportSHA256": "0e3cb2655b885a5f09061a9e9e6a2421fc87fa36d6591cf3038ed42c0f441cb5",
+      "sourceSHA256": {
+        "tests/history-reading-electron.cjs": "2a6f00b5bcd338a51edec91488a14b547d1dcdf0e5746d9be6906893f350445f",
+        "tests/fixtures/history-reading-scenarios.cjs": "e49e51dc139ee1cf016c34088878c6debcea56f73f2db30a6192c4812b70f1ec",
+        "tests/fixtures/history-reading-restart.cjs": "0eb22fc54a828c954b449cd71aa8d516210a1639797250f0388fed7c1dbe9ee9",
+        "tests/fixtures/history-reading-backend.cjs": "3a4d2fe0f96d22ad48ad8cd8f91611b4cc6156500ab47865e7d9e62024253012",
+        "server/session-history.js": "3d581d7c48f30dd289108a5db7cdba67366cd52f032f1c6a4ca984888142c1b9",
+        "server/execution-timeline-history.js": "f1cf93a29e2669aba347553726338bfc9a6e0ba348abe5019df4c13d902a1164",
+        "public/index.html": "00a01855b6be9dce845ac89ee278da188bc5c0dbdd2012ecd819d8a98bc709c9",
+        "public/runtime-conversation.css": "f5d885722de26b6937f6a4c43416255cfa433d28215cb6c96b80b88b37c5583b",
+        "tests/fixtures/history-reading-page.js": "05d0c6238f3c92844d7bf771aa64b37b9eee603b0d2952cac18daaec635553bf",
+        "public/runtime-conversation.js": "fc7bbc1a52fee568e56ba161a8358ff229afb5a404d2c1d39e192f1f1a7e15f9",
+        "public/runtime-recovery.js": "9925e308e18b0338e4a76fc6d9491e76a577e3f1e03a86ab1b8f4d0ad4f9c592",
+        "public/runtime-state.js": "8db7626e053fa99f2a5b14c90f19390a6b6eaf6e13f39b6a6b876a7a8f2a579b",
+        "public/runtime-store.js": "9bc610b95feb276d16bdf1661799e664d211fa8a07945a41ffaa8f8093ae45a9",
+        "public/runtime-history-reading.js": "d31d02618271252dd30ae6259923c0615200159a67debb8dd1944fcaf7a1a105"
+      },
+      "groups": 31,
+      "planned": 129,
+      "passedCases": 129,
+      "cases": [
+        {
+          "id": "narrow-light-en-expired-reconnect",
+          "width": 700,
+          "height": 600,
+          "dpr": 1,
+          "theme": "light",
+          "language": "en",
+          "scale": "1.00",
+          "assertions": 11,
+          "failures": [],
+          "calls": [
+            "native",
+            "events",
+            "execution-history",
+            "native",
+            "branch-history",
+            "branch-history"
+          ],
+          "trustedClicks": [
+            "earlier",
+            "recent",
+            "rtc-output",
+            "earlier",
+            "next"
+          ],
+          "aligned": {
+            "first": "B020",
+            "last": "B039",
+            "connection": 3,
+            "backend": "offline"
+          },
+          "streaming": {
+            "first": "B080",
+            "last": "B319",
+            "connection": 5,
+            "backend": "offline",
+            "disabled": true,
+            "clipped": false,
+            "hit": false,
+            "label": "Earlier messages available when idle",
+            "overflow": 0,
+            "screenshot": {
+              "name": "narrow-light-en-expired-reconnect-waiting.png",
+              "sha256": "b31096a4be913659eff7816e708e486aba459a195a0ba4b7cc477649ed8d0b7c"
+            }
+          },
+          "idle": {
+            "first": "B020",
+            "last": "B039",
+            "count": 20,
+            "overflow": 0,
+            "screenshot": {
+              "name": "narrow-light-en-expired-reconnect-active.png",
+              "sha256": "d0887c9a31160f3a35ffb3255fd6618c1a8298581fc1112b5fd9e37279938f00"
+            }
+          }
+        },
+        {
+          "id": "narrow-light-en-expired-backend",
+          "width": 700,
+          "height": 600,
+          "dpr": 1,
+          "theme": "light",
+          "language": "en",
+          "scale": "1.00",
+          "assertions": 11,
+          "failures": [],
+          "calls": [
+            "native",
+            "events",
+            "execution-history",
+            "native",
+            "branch-history",
+            "events",
+            "execution-history",
+            "branch-history"
+          ],
+          "trustedClicks": [
+            "earlier",
+            "recent",
+            "rtc-output",
+            "earlier",
+            "next"
+          ],
+          "aligned": {
+            "first": "B020",
+            "last": "B039",
+            "connection": 5,
+            "backend": "offline"
+          },
+          "streaming": {
+            "first": "B080",
+            "last": "B319",
+            "connection": 5,
+            "backend": "replacement",
+            "disabled": true,
+            "clipped": false,
+            "hit": false,
+            "label": "Earlier messages available when idle",
+            "overflow": 0
+          },
+          "idle": {
+            "first": "B020",
+            "last": "B039",
+            "count": 20,
+            "overflow": 0
+          }
+        },
+        {
+          "id": "narrow-dark-zh-expired-reconnect",
+          "width": 700,
+          "height": 600,
+          "dpr": 1,
+          "theme": "dark",
+          "language": "zh-CN",
+          "scale": "1.00",
+          "assertions": 11,
+          "failures": [],
+          "calls": [
+            "native",
+            "events",
+            "execution-history",
+            "native",
+            "branch-history",
+            "branch-history"
+          ],
+          "trustedClicks": [
+            "earlier",
+            "recent",
+            "rtc-output",
+            "earlier",
+            "next"
+          ],
+          "aligned": {
+            "first": "B020",
+            "last": "B039",
+            "connection": 3,
+            "backend": "offline"
+          },
+          "streaming": {
+            "first": "B080",
+            "last": "B319",
+            "connection": 5,
+            "backend": "offline",
+            "disabled": true,
+            "clipped": false,
+            "hit": false,
+            "label": "会话空闲后可查看更早消息",
+            "overflow": 0
+          },
+          "idle": {
+            "first": "B020",
+            "last": "B039",
+            "count": 20,
+            "overflow": 0
+          }
+        },
+        {
+          "id": "narrow-dark-zh-expired-backend",
+          "width": 700,
+          "height": 600,
+          "dpr": 1,
+          "theme": "dark",
+          "language": "zh-CN",
+          "scale": "1.00",
+          "assertions": 11,
+          "failures": [],
+          "calls": [
+            "native",
+            "events",
+            "execution-history",
+            "native",
+            "branch-history",
+            "events",
+            "execution-history",
+            "branch-history"
+          ],
+          "trustedClicks": [
+            "earlier",
+            "recent",
+            "rtc-output",
+            "earlier",
+            "next"
+          ],
+          "aligned": {
+            "first": "B020",
+            "last": "B039",
+            "connection": 5,
+            "backend": "offline"
+          },
+          "streaming": {
+            "first": "B080",
+            "last": "B319",
+            "connection": 5,
+            "backend": "replacement",
+            "disabled": true,
+            "clipped": false,
+            "hit": false,
+            "label": "会话空闲后可查看更早消息",
+            "overflow": 0,
+            "screenshot": {
+              "name": "narrow-dark-zh-expired-backend-waiting.png",
+              "sha256": "dbfbfafa0bf0ea8b5fdbb21bb27777d60368a6e7ebe8dfcde2917c38aead0d13"
+            }
+          },
+          "idle": {
+            "first": "B020",
+            "last": "B039",
+            "count": 20,
+            "overflow": 0,
+            "screenshot": {
+              "name": "narrow-dark-zh-expired-backend-active.png",
+              "sha256": "20a40336307704feca218df01eca388f514992f793212b8193aa61dd1847c4ca"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "created": "2026-12-27T23:09:59.427Z",
+      "baseHead": "a6921a3888c9cd5f7118774dfa7c9799a9072647",
+      "command": "node tests/history-reading-electron.cjs --restart",
+      "scope": "Production index, CSS, native v3 reader, execution projection, Store, recovery and conversation. Synthetic registry, protocol responses and runtime events. No live Pi or SSE.",
+      "platform": [
+        "win32",
+        "10.0.26300",
+        "x64"
+      ],
+      "electron": "44.4.3",
+      "chrome": "152.0.7977.130",
+      "sandboxed": true,
+      "blocked": 0,
+      "errors": [],
+      "disposed": true,
+      "passed": true,
+      "exitCode": 0,
+      "reportSHA256": "e929b47f66f6150e898af7d04b9ae236daf39726c60de49e1d910a5be9d79e24",
+      "sourceSHA256": {
+        "tests/history-reading-electron.cjs": "2a6f00b5bcd338a51edec91488a14b547d1dcdf0e5746d9be6906893f350445f",
+        "tests/fixtures/history-reading-scenarios.cjs": "e49e51dc139ee1cf016c34088878c6debcea56f73f2db30a6192c4812b70f1ec",
+        "tests/fixtures/history-reading-restart.cjs": "0eb22fc54a828c954b449cd71aa8d516210a1639797250f0388fed7c1dbe9ee9",
+        "tests/fixtures/history-reading-backend.cjs": "3a4d2fe0f96d22ad48ad8cd8f91611b4cc6156500ab47865e7d9e62024253012",
+        "server/session-history.js": "3d581d7c48f30dd289108a5db7cdba67366cd52f032f1c6a4ca984888142c1b9",
+        "server/execution-timeline-history.js": "f1cf93a29e2669aba347553726338bfc9a6e0ba348abe5019df4c13d902a1164",
+        "public/index.html": "00a01855b6be9dce845ac89ee278da188bc5c0dbdd2012ecd819d8a98bc709c9",
+        "public/runtime-conversation.css": "f5d885722de26b6937f6a4c43416255cfa433d28215cb6c96b80b88b37c5583b",
+        "tests/fixtures/history-reading-page.js": "05d0c6238f3c92844d7bf771aa64b37b9eee603b0d2952cac18daaec635553bf",
+        "public/runtime-conversation.js": "fc7bbc1a52fee568e56ba161a8358ff229afb5a404d2c1d39e192f1f1a7e15f9",
+        "public/runtime-recovery.js": "9925e308e18b0338e4a76fc6d9491e76a577e3f1e03a86ab1b8f4d0ad4f9c592",
+        "public/runtime-state.js": "8db7626e053fa99f2a5b14c90f19390a6b6eaf6e13f39b6a6b876a7a8f2a579b",
+        "public/runtime-store.js": "9bc610b95feb276d16bdf1661799e664d211fa8a07945a41ffaa8f8093ae45a9",
+        "public/runtime-history-reading.js": "d31d02618271252dd30ae6259923c0615200159a67debb8dd1944fcaf7a1a105"
+      },
+      "groups": 1,
+      "planned": 4,
+      "passedCases": 4
+    }
+  ]
+}

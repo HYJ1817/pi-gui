@@ -1868,6 +1868,66 @@ test('P3 a reconnect cannot clear a known fork using a GET from before disconnec
   assert.ok(!page('earlier').disabled);
 });
 
+for (const change of ['reconnect', 'backend', 'generation', 'branch']) {
+  test('P3 a previously aligned fork requires new evidence after ' + change, async t => {
+    const { a, view, snapshot, reads, history, tick, page, bind, recover, messages, held, output, runtimeStore,
+      update, setRuntimeTransport, calls } = await readingSurface(t, 'aligned-' + change);
+    reads[0].resolve(history()); await tick();
+    page('earlier').click(); bind();
+    const branch = messages.map((row, i) => i < 20 ? row : { ...row, messageId: 'live' + i, text: 'active ' + i });
+    await recover(branch);
+    const key = 'branch-history:' + a.conversationId;
+    const align = async owner => {
+      const pending = defer();
+      held.set(key, pending);
+      const opening = view.openHistory(locator(owner), { userIndex: 30 });
+      await tick();
+      const saved = { ...history(branch, owner), truncated: false };
+      reads.at(-1).resolve(saved);
+      assert.ok(await opening);
+      const r = runtimeStore.get(owner.conversationId);
+      pending.resolve({ ...saved, branchEpoch: r.item.execution.branchEpoch, cursor: r.cursor, owner });
+      await tick();
+      assert.ok(page('prev') && !page('prev').disabled);
+      page('recent').click();
+      update({ activity: 'streaming' });
+      assert.ok(page('earlier') && !page('earlier').disabled, 'the current proof enables streaming reads');
+    };
+    await align(a);
+    assert.equal(reads.length, 2);
+    update({ activity: 'idle' });
+    let owner = a;
+    if (change === 'reconnect') {
+      setRuntimeTransport({ online: false });
+      setRuntimeTransport({ online: true });
+    } else if (change === 'branch') {
+      update({ execution: { ...snapshot.items[0].execution, branchEpoch: 2 } });
+    } else {
+      owner = change === 'backend' ? { ...a, backendInstance: a.backendInstance + '-next' }
+        : { ...a, runtimeGeneration: 'replacement' };
+      snapshot.backendInstance = owner.backendInstance;
+      bind(owner);
+      await recover(branch, owner);
+    }
+    update({ activity: 'streaming' });
+    assert.ok(page('earlier') && page('earlier').disabled, 'the aligned disk may have switched back to the sibling');
+    page('earlier').click(); await tick();
+    assert.equal(reads.length, 2);
+    assert.match(output.textContent, /active 319/);
+    update({ activity: 'idle' });
+    const before = calls.filter(c => c.action === 'branch-history').length;
+    const failed = defer();
+    held.set(key, failed);
+    const title = view.openHistory(locator(owner)); await tick();
+    failed.resolve({ ok: false, code: 'history_unavailable' }); await tick();
+    assert.equal(calls.filter(c => c.action === 'branch-history').length, before + 1);
+    assert.equal(reads.length, 2, 'title-only fallback must also respect the expired proof');
+    assert.equal(await title, false);
+    await align(owner);
+    assert.equal(reads.length, 3, 'a new saved search can reestablish alignment');
+  });
+}
+
 test('P3 one revision-only race during recheck gets a single new cut without reusing old authority', async t => {
   const { a, reads, history, tick, page, bind, recover, messages, update, held, calls, output, runtimeStore } =
     await readingSurface(t, 'revision-proof');
