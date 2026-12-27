@@ -2702,6 +2702,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         toolSummary: result.toolSummary || null, execution: result.execution || null, match: search?.match || null };
       /* 只写 **target** 的历史：中央已经切到别的会话时，B 的 DOM 一个字都不动。 */
       payload.page = earlier ? { from: 0 } : retainedHistoryPage(payload);
+      if (!channel && search && !payload.page) payload.searchSnapshot = true;
       if (earlier) payload.returnToLive = true;
       view.history = payload;
       if (!channel && payload.page) historyPages.begin(view, latest, Boolean(branchOnly));
@@ -4443,7 +4444,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (working.textContent !== text) working.textContent = text;
       nodes.push(working);
     }
-    if (canBrowseEarlier(record, view)) nodes.unshift(earlierButton);
+    const historyNav = historyNavigation(record, view);
+    if (historyNav) nodes.unshift(historyNav);
     view.timeline.flow.render(output, nodes, { frozenAt });
     const tail = blocks.at(-1);
     view.timeline.stream = !history && tail?.state === 'streaming' && tail === record?.assistant?.tail
@@ -4493,6 +4495,42 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const earlierButton = el('button', 'btn ghost tiny');
   earlierButton.type = 'button';
   earlierButton.dataset.historyPage = 'earlier';
+  // A search inside the execution window has no paging bar. Leave the disk
+  // snapshot read-only and return to the Store's own, already recovered rows.
+  function canLeaveSearch(view, record) {
+    return view?.history?.searchSnapshot && !view.history.page && !view.pendingHistory
+      && record?.owner?.sessionId && !record.needsNativeHistory && record === view.historyRecord
+      && matchesLocator(record.item, view.historyLocator);
+  }
+  function leaveSearch(view) {
+    view.history = view.historyPosition = view.nativeHistory = null;
+    view.historyOnly = false;
+    view.returnToLiveIntent = true;
+  }
+  const searchNav = el('nav', 'runtime-controls rtc-history-pages');
+  const searchLabel = el('span', 'modal-desc');
+  const latestButton = el('button', 'btn ghost tiny');
+  searchNav.append(searchLabel, latestButton);
+  function historyNavigation(record, view) {
+    const earlier = canBrowseEarlier(record, view);
+    if (!canLeaveSearch(view, record)) return earlier ? earlierButton : null;
+    const label = uiText('只读历史', 'Read-only history');
+    searchNav.setAttribute('aria-label', label);
+    searchLabel.textContent = label;
+    latestButton.textContent = uiText('返回最新', 'Latest');
+    if (earlier && !searchNav.contains(earlierButton)) searchNav.insertBefore(earlierButton, latestButton);
+    if (!earlier && searchNav.contains(earlierButton)) earlierButton.remove();
+    return searchNav;
+  }
+  latestButton.type = 'button';
+  latestButton.dataset.historyPage = 'recent';
+  latestButton.onclick = () => {
+    if (!presented() || !output.contains(latestButton) || !canLeaveSearch(current(), store.get(id))) return;
+    leaveSearch(current());
+    resetOutputNavigation();
+    draw();
+    output.focus({ preventScroll: true });
+  };
   function canBrowseEarlier(record, view) {
     if (channel || view.history?.page || !record?.item.nativeSessionId) return false;
     const available = view.history
@@ -4567,6 +4605,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           : key === 'prev' ? { from, size: page.from - from } : { from };
         history.match = null;
         if (from === null && !keepSnapshot && (history.returnToLive || history.source === 'frozen')) {
+          if (latestRecord?.owner?.sessionId) view.historyOnly = false;
           view.history = view.nativeHistory = null;
           view.autoHistoryRecord = null;
           view.autoHistoryAttemptRecord = null;
@@ -4795,7 +4834,6 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         const snapshot = restricted;
         if (page) messageImages.clear();
         if (page) appendHistoryPages(view, page, messages.length);
-        else if (canBrowseEarlier(r, view)) output.append(earlierButton);
         const toolSummary = view.history.toolSummary;
         const toolItems = Array.isArray(toolSummary?.items) ? toolSummary.items : [];
 
@@ -4876,6 +4914,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         } else if (!messages.length) {
           output.append(el('span', 'rtc-history-empty', uiText('（没有可显示的正文）', '(No content to display)')));
         }
+        const historyNav = historyNavigation(r, view);
+        if (historyNav) output.prepend(historyNav);
         renderedHistory = view.history; delete output.dataset.historyMatch; delete output.dataset.historyMatchState;
       }
       if (!channel && view.history.page) updatePageStatus(view.history, r, pageFocus);
@@ -5207,6 +5247,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       renderedAttachments = null;
       modelPicker.close();
       const nextView = next && !channel ? viewOf(next) : null;
+      if (automaticHistory && canLeaveSearch(nextView, store.get(next))) leaveSearch(nextView);
       if ((next !== id || !active) && nextView?.pendingHistory) {
         cancelHistoryRead(nextView);
         nextView.autoHistoryRecord = null;

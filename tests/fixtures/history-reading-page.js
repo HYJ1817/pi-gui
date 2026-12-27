@@ -34,6 +34,7 @@ async function configure(config, cwd) {
   Object.assign(S, { cwd, hasProject: true, bridgeState: 'ready' });
   hydrateIcons(document);
   view = createRuntimeConversation({ host: find('#runtimeView'), batchToolUpdates: true,
+    hydrate: config.autoHydrate ? (key, owner) => recover.one(key, owner) : null,
     onTitle: title => { find('#title').textContent = title; } });
   showRuntimeConversation();
   output = find('#runtimeView .rtc-output');
@@ -184,5 +185,10 @@ function restart() {
   void restartRuntimeSession({ ...record.owner }, () => runtimeStore.get(id) === record)
     .then(result => { window.reading.restarted = result.ok; });
 }
-window.reading = { configure, seed, select, hydrate, paint, snapshot, inputs, start, delta, end, applyFontScale, enlarge, emit, restart,
+async function search(locator, userIndex) {
+  if (!await view.openHistory(locator, { userIndex })) throw Error('search rejected');
+  await paint();
+  return output.dataset.historyMatchState;
+}
+window.reading = { configure, seed, select, search, hydrate, paint, snapshot, inputs, start, delta, end, applyFontScale, enlarge, emit, restart,
   point: selector => point(find(selector)), setRuntimeTransport, dispose: () => view.dispose() };

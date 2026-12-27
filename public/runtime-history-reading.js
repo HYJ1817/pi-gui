@@ -82,6 +82,7 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
     // branch proof for the saved page. Only explicit Latest may switch to it.
     if (view.returnToLiveIntent && record.owner && !record.needsNativeHistory && (record.timeline?.length || record.text)) {
       cancel(history);
+      view.historyOnly = false;
       view.history = view.historyPosition = view.nativeHistory = null;
       return false;
     }
@@ -93,7 +94,7 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
     const window = compareHistoryWindow(history.messages, packet.messages, history.page,
       packet.execution.p5 ? packet.messagesTruncated : packet.truncated);
     if (window === false) {
-      if (record.owner && (record.timeline?.length || record.text)) return retire(view, true);
+      if (record.owner && !record.needsNativeHistory && (record.timeline?.length || record.text)) return retire(view, true);
       // A proved fork with no Store body must replace, never splice or
       // discard, the only readable window.
       if (record.owner) return installCurrentBranch(view, record, packet) || fail(history);

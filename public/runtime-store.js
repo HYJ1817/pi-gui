@@ -884,6 +884,8 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
           priorRecord.owner = item.owner;
           priorRecord.item = item;
           priorRecord.cursor = 0;
+          // Branch epochs, like event cursors, belong to one backend only.
+          priorRecord.branchEpoch = branchEpochOf({ item });
           priorRecord.truncated = true;
           // Even an idle handoff drops the old execution timeline below.
           // Its retained text is a reading aid, not a recovered live window.

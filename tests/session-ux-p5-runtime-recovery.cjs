@@ -1162,6 +1162,36 @@ test('a live search survives the focus acknowledgement but never a new execution
   assert.equal(await next, false, 'a simultaneous cursor change cannot be treated as focus alone');
 });
 
+test('P3 short search can return to the live links without trusting snapshot links', async t => {
+  const { a, view, reads, tick, host, runtimeStore } = await sessionSurfaces(t, 'short-search');
+  const record = runtimeStore.get(a.conversationId);
+  const current = packet(a);
+  current.messages[1].text = current.execution.timeline[1].text = '[file](src/live.js) [web](https://example.org)';
+  assert.ok(runtimeStore.recoverExecutionHistory(record, { owner: a, cursor: 0, branchEpoch: 1 }, current));
+  const output = host.querySelector('.rtc-output');
+  const links = () => [...output.querySelectorAll('a[href]')].map(link => link.textContent);
+  view.show(a.conversationId);
+  assert.deepEqual(links(), ['file', 'web']);
+  for (const reselect of [false, true]) {
+    const search = view.openHistory(locator(a), { userIndex: 0 });
+    await tick();
+    const disk = packet(a);
+    disk.messages[1].text = disk.execution.timeline[1].text = '[other](src/other.js)';
+    if (reselect) disk.execution.timeline = [];
+    reads.at(-1).resolve(disk);
+    assert.equal(await search, true);
+    assert.equal(output.dataset.historyMatchState, 'found');
+    assert.deepEqual(links(), []);
+    const latest = output.querySelector('[data-history-page="recent"]');
+    assert.ok(latest);
+    if (reselect) view.show(a.conversationId);
+    else latest.click();
+    assert.deepEqual(links(), ['file', 'web']);
+    assert.equal(output.querySelector('[data-history-page="recent"]'), null);
+    assert.equal(output.dataset.historyMatchState, undefined);
+  }
+});
+
 test('pending prompt gives explicit feedback for pasted and dropped files without appending them', async t => {
   const { a, w, view, tick, host, type, calls, held } = await sessionSurfaces(t, 'paste');
   const ack = defer();
@@ -1707,6 +1737,68 @@ for (const epoch of [1, 2]) test('P3 a proved branch after failed hydration repl
   page('next').click();
   assert.equal(ids()[0], 'live20');
   assert.match(output.textContent, /live 20/);
+});
+
+for (const path of ['short', 'paged', 'earlier']) test('P3 explicit Latest restores exit recovery after search: ' + path, async t => {
+  const { observeRuntimeFrame } = await import('../public/runtime-state.js');
+  const { a, reads, history, tick, page, bind, recover, held, view, runtimeStore, host, calls } =
+    await readingSurface(t, 'search-exit-' + path);
+  reads[0].resolve(history()); await tick();
+  bind(); await recover();
+  const disk = path === 'short' ? packet(a) : history();
+  const proof = defer();
+  held.set('branch-history:' + a.conversationId, proof);
+  const search = view.openHistory(locator(a), { userIndex: path === 'earlier' ? 150 : 0 });
+  await tick();
+  reads.at(-1).resolve(disk);
+  assert.equal(await search, true);
+  if (path === 'earlier') page('earlier').click();
+  const record = runtimeStore.get(a.conversationId);
+  proof.resolve({ ...disk, owner: a, branchEpoch: 1, cursor: record.cursor });
+  await tick();
+  assert.equal(calls.some(c => c.action === 'resume'), false);
+  page('recent').click();
+  const fail = defer();
+  held.set('resume:' + a.conversationId, fail);
+  const item = { ...record.item, revision: record.item.revision + 1, lifecycle: 'dormant', owner: null, error: 'runtime_unavailable' };
+  assert.ok(observeRuntimeFrame({ type: 'runtime_closed', backendInstance: a.backendInstance, conversationId: a.conversationId,
+    owner: a, item }));
+  fail.resolve({ ok: false, code: 'runtime_unavailable' });
+  await tick();
+  assert.equal(calls.filter(c => c.action === 'resume' && c.conversationId === a.conversationId).length, 1);
+  assert.equal(host.querySelector('.rtc-retry-resume').hidden, false);
+});
+
+for (const epoch of [1, 0]) test('P3 a proved fork supersedes the retained summary after handoff at epoch ' + epoch, async t => {
+  const { a, snapshot, reads, history, tick, page, bind, recover, messages, held, output, update, runtimeStore, ids } =
+    await readingSurface(t, 'handoff-fork-' + epoch, 'project', async () => false);
+  reads[0].resolve(history()); await tick();
+  page('earlier').click();
+  page('next').click();
+  bind(); await recover();
+  assert.equal(ids()[0], 'a20');
+  const replacement = { ...a, backendInstance: a.backendInstance + '-new' };
+  snapshot.backendInstance = replacement.backendInstance;
+  update({ owner: { ...replacement, sessionId: null }, lifecycle: 'starting', hasHistory: true,
+    execution: { ...snapshot.items[0].execution, branchEpoch: epoch } });
+  bind(replacement); await tick();
+  const record = runtimeStore.get(a.conversationId);
+  assert.ok(record.needsNativeHistory && record.text.includes('original 319'));
+  const branch = messages.map((row, i) => i < 20 ? row : { ...row, messageId: 'b' + i, text: 'new ' + i });
+  const proof = defer();
+  held.set('branch-history:' + a.conversationId, proof);
+  page('recheck').click(); await tick();
+  proof.resolve({ ...history(branch, replacement), owner: replacement, branchEpoch: epoch, cursor: record.cursor });
+  await tick();
+  update({ focused: true });
+  await tick();
+  assert.doesNotMatch(output.textContent, /original 319/);
+  assert.equal(ids()[0], 'a0');
+  page('next').click();
+  assert.equal(ids()[0], 'b20');
+  page('recent').click();
+  assert.equal(ids().at(-1), 'b319');
+  assert.ok(record.needsNativeHistory, 'a read-only proof does not write into the live reducer');
 });
 
 for (const paged of [false, true]) test('P3 a restarted backend cannot authorize the retained text summary, paged=' + paged, async t => {

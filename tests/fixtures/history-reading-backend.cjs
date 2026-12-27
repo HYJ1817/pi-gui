@@ -109,7 +109,9 @@ function createBackend({ readSessionMessages, projectExecutionHistory, workspace
     if (action === 'native') result = state.disk;
     else if (action === 'events') result = { ok: true, owner, item, cursor: scope.cursor, events: [], approvals: [], historyRequired: true };
     else if (action === 'execution-history') result = state.fallback ? { ok: false, code: 'history_unavailable' } : { ...state.active, ...scope };
-    else if (action === 'read' && state.fallback && body.command?.type === 'get_messages') result = { ok: true, data: { messages: state.raw } };
+    else if (action === 'read' && state.fallback && body.command?.type === 'get_messages') {
+      result = state.failMessages ? { ok: false, code: 'runtime_unavailable' } : { ok: true, data: { messages: state.raw } };
+    }
     else if (action === 'branch-history') result = state.failBranch ? { ok: false, code: 'history_unavailable' }
       : { ...state.active, ...scope };
     else if (state.restart && action === 'command' && body.command?.type === 'prompt') {

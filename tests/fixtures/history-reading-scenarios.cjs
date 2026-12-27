@@ -81,8 +81,9 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
     });
     await call('paint');
   };
-  async function open(phase, { change, ...options } = {}) {
+  async function open(phase, { change, branchEpoch, ...options } = {}) {
     state = backend.create(trial.id, config, phase, options);
+    if (branchEpoch !== undefined) state.item.execution.branchEpoch = branchEpoch;
     trial.calls = state.calls;
     const release = change && state.hold('native');
     await seed(null, false);
@@ -282,6 +283,48 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
     check(samePage(old, 0) && !current.page && !current.controls.next && current.first === 'B080' && current.last === 'B319'
       && current.visible?.startsWith('B'), 'shared first page cannot keep old branch navigation');
     check(!state.calls.some(call => call.action === 'branch-history'), 'no second branch read after execution history');
+  }
+  async function handoffFork() {
+    await open('ready', { branchEpoch: 1 });
+    await earlier();
+    await until(async () => (await snapshot()).links === 1, 'verified before handoff');
+    await click('next');
+    check(samePage(await stage('old'), 20), 'second page before handoff');
+    state.fork();
+    state.fallback = state.failMessages = true;
+    state.owner.backendInstance = 'replacement';
+    state.item.execution.branchEpoch = 0;
+    await seed('starting');
+    await seed('ready');
+    await until(async () => (await snapshot()).controls.recheck?.hit, 'recheck after failed recovery');
+    const frozen = await stage('frozen');
+    check(frozen.needsNative && !frozen.actions && state.calls.some(c => c.action === 'read'), 'both recovery paths failed');
+    await click('recheck');
+    await until(async () => !(await snapshot()).controls.recheck, 'new branch verified');
+    state.item.focused = true;
+    await seed(null);
+    check(samePage(await stage('verified'), 0), 'fresh read-only page at the common prefix');
+    await click('next');
+    const fork = await stage('fork', true);
+    check(fork.first === 'B020' && fork.last === 'B039', 'second page now on the new branch');
+    await click('recent');
+    const tail = await stage('tail', true);
+    check(tail.needsNative && tail.last === 'B319' && tail.gap <= 1, 'no return to previous backend summary');
+  }
+  async function shortSearch() {
+    const initial = await open('ready', { count: 6 });
+    check(initial.links === 1, 'current link before search');
+    for (const reselect of [false, true]) {
+      check(await call('search', state.disk.locator, 1) === 'found', 'located the requested question');
+      const result = await stage(reselect ? 'repeat' : 'match', !reselect);
+      check(!result.links && result.controls.recent?.hit && result.controls.recent.exposed && !result.controls.recent.clipped && result.overflow <= 1,
+        'unverified links inert and exit available');
+      if (reselect) await call('select', state.id);
+      else await click('recent');
+      const live = await stage(reselect ? 'selected' : 'latest', !reselect);
+      check(live.links === 1 && !live.controls.recent && live.last === 'A005' && live.gap <= 1
+        && (reselect || live.focus === 'output'), 'return restores only live links and latest position');
+    }
   }
   async function append() {
     await open('dormant', { change: 'handoff' });
@@ -731,6 +774,7 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
     await run('nativeSwitch', 'native-new-first', () => switchDuringGet(false));
     if (i === 2) await run('timeout', 'timeout', timeoutAndRetry);
     await run('short', 'short', short);
+    await run('shortSearch', 'search', shortSearch);
     await run('selection', 'selection', () => interaction(false));
     await run('copyFocus', 'copy', () => interaction(true));
     await run('worktreeFile', 'file', worktreeFile);
@@ -740,11 +784,15 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
       await run('reconnectExit', phase + (early ? '-early' : '-late'), () => reconnectExit(phase, early));
     }
     await call('dispose');
+    await render({ ...config, autoHydrate: true });
+    await run('handoffFork', 'handoff-fork', handoffFork);
+    await call('dispose');
   }
   report.totals = {};
   for (const [group, expected] of Object.entries({ stable: 4, recovery: 4, unchanged: 8, revision: 8,
     navigation: 4, stream: 4, branch: 4, append: 4, fallback: 4, late: 4, offline: 4, generation: 4, backend: 4, switch: 8,
-    nativeSwitch: 8, timeout: 1, short: 4, selection: 4, copyFocus: 4, worktreeFile: 4, splitReading: 2, reflowUser: 4, reconnectExit: 6 })) {
+    nativeSwitch: 8, timeout: 1, short: 4, shortSearch: 4, handoffFork: 4, selection: 4, copyFocus: 4, worktreeFile: 4,
+    splitReading: 2, reflowUser: 4, reconnectExit: 6 })) {
     const cases = report.cases.filter(t => t.group === group);
     assert.equal(cases.length, expected);
     report.totals[group] = { planned: expected, passed: cases.filter(t => !t.failures.length).length };
