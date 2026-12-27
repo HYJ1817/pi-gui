@@ -1031,6 +1031,7 @@ function multiBackend({ workspace = { id: 'w1', generation: '1' }, maxPerWorkspa
       assert.equal(host.querySelector('#term-view-' + firstId).hidden, false);
     });
 
+    backend.model.get(firstId).session.signal = 0;
     backend.setState(firstId, 'exited', 7);
     await until(() => host.querySelector('.rp-head-sub')?.textContent.includes('已退出'), 'exit state');
     ok('a real shell exit is reflected in the tab and the header', () => {
@@ -1055,6 +1056,13 @@ function multiBackend({ workspace = { id: 'w1', generation: '1' }, maxPerWorkspa
       assert.deepEqual(backend.calls.create.at(-1), { cols: 100, rows: 30 });
       assert.equal(host.querySelector('.terminal-tab-label').textContent, '终端 1');
       assert.equal(host.querySelector('.terminal-tab').dataset.state, 'running');
+    });
+
+    backend.model.get(restartedId).session.signal = 9;
+    backend.setState(restartedId, 'exited', 0);
+    await until(() => host.querySelector('.terminal-tab').dataset.state === 'exited', 'signal exit state');
+    ok('the header reports a PTY signal instead of a successful exit', () => {
+      assert.equal(host.querySelector('.rp-head-sub').textContent, '被信号 9 终止');
     });
 
     host.querySelector('.terminal-tab-close').click();

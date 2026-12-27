@@ -378,10 +378,11 @@ export function createTerminal({
     session.signal = event?.signal ?? null;
     session.exitedAt = Date.now();
     if (!disposed) {
-      const suffix = session.exitCode !== null
-        ? ` (${session.exitCode})`
-        : session.signal !== null ? ` (${String(session.signal)})` : '';
-      append(session, `\r\n[进程已退出${suffix}]\r\n`);
+      // POSIX node-pty reports exitCode 0 even for a fatal signal. Signal 0
+      // means a normal exit, so keep the original exit code in that case.
+      const reason = session.signal ? `被信号 ${session.signal} 终止`
+        : session.exitCode !== null ? `已退出 (${session.exitCode})` : '已退出';
+      append(session, `\r\n[进程${reason}]\r\n`);
     }
     disposeSessionHandles(session);
     resolveWaiters(session);

@@ -446,6 +446,20 @@ const noSweep = (limits) => ({ ...limits, scopeSweepMs: 0 });
       assert.equal(TERMINAL_LIMITS.minCols, 20);
       assert.equal(TERMINAL_LIMITS.maxRows, 200);
     });
+    await check('POSIX PTY signal takes precedence over code zero and signal zero preserves normal exit', async () => {
+      for (const signal of [9, 11, 0]) {
+        const start = await app.request('/api/terminal', { method: 'POST', headers: scoped(), body: { action: 'start' } });
+        assert.equal(start.status, 200);
+        spawned.at(-1).pty.emitExit(0, signal);
+        const result = await app.request('/api/terminal?' + new URLSearchParams({ id: start.body.session.id, since: '0' }), { headers: scoped() });
+        assert.equal(result.body.state, 'exited');
+        assert.equal(result.body.session.signal, signal);
+        if (signal) {
+          assert.ok(result.body.text.includes(`[进程被信号 ${signal} 终止]`));
+          assert.ok(!result.body.text.includes('已退出 (0)'));
+        } else assert.ok(result.body.text.includes('[进程已退出 (0)]'));
+      }
+    });
   } finally {
     await terminal.dispose();
     await app.close();
