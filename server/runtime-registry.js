@@ -848,7 +848,9 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     }
     record.sessionId = state.sessionId;
     record.sessionLocator = locator;
-    record.sessionIdentity = identity;
+    // Reads pin this object across RPCs. A concurrent settlement that just
+    // revalidated the same file must not invalidate those reads.
+    record.sessionIdentity ??= identity;
     if (identity) provisional.delete(record.conversationId);
     if (identity) delete record.unflushedBranch;
     live.providerSessionIdentity ??= identity;

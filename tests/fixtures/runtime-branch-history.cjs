@@ -206,6 +206,19 @@ module.exports = async function branchHistoryTests(check) {
       assert.deepEqual([published.length, sent.length, factories], before);
       assert.deepEqual(fs.readFileSync(a.state.sessionFile), bytes);
     });
+    await check('并发结算重新核对同一原生文件不撤销消息读取，替换文件仍拒绝', async () => {
+      const read = () => registry.read(owner, { type: 'get_messages' });
+      const file = a.state.sessionFile, moved = path.join(root, 'original-while-reading.jsonl');
+      try {
+        a.afterMessages = () => a.emit({ type: 'agent_settled', bridgeRun: 1 });
+        assert.equal((await read()).messages.length, 320);
+        a.afterMessages = () => { fs.renameSync(file, moved); a.save(); };
+        await assert.rejects(read(), { code: 'history_unavailable' });
+      } finally {
+        a.afterMessages = null;
+        if (fs.existsSync(moved)) { fs.unlinkSync(file); fs.renameSync(moved, file); }
+      }
+    });
     await check('普通消息回退前后都核对原生文件和会话归属', async () => {
       const read = () => registry.read(owner, { type: 'get_messages' });
       const saved = a.state;
