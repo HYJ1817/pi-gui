@@ -7,6 +7,7 @@
 | 文件 | 内容 |
 | --- | --- |
 | [electron-review-summary.json](electron-review-summary.json) | 修复后 25 组、113 个场景和重启专项 4 个场景全部通过，含新增场景的阶段数据与源码哈希 |
+| [feedback-review-summary.json](feedback-review-summary.json) | 沙箱 Electron 浅色与深色各验证一次，含[空白回复与终端信号](feedback-light.png)和[快捷键录制提示](shortcut-dark.png) |
 | [electron-final-report.json](electron-final-report.json) | 原提交的 Electron 主矩阵，23 个分组、105 个场景全部通过 |
 | [electron-restart-report.json](electron-restart-report.json) | Electron 重启与排队输入专项，4 个场景全部通过 |
 | [electron-integrated-report.json](electron-integrated-report.json) | 早期集成矩阵 |

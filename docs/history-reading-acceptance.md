@@ -27,7 +27,24 @@
 
 空会话读取前后均核对实例、原生 ID、分支、预分配路径、文件绑定、消息数、队列和活动状态，仅允许返回空数组。已落盘记录仍核对原生文件身份。换代时保留的旧摘要不能证明当前正文可用。搜索复用已有历史工具栏和按钮，不改变通用 UI 规则。首次窄窗渲染发现返回入口会随定位滚出视口，改用吸顶工具栏后四种组合均可直接点击。
 
-新增回归在修复前分别复现重连失败、旧摘要残留和返回入口缺失。修复后执行下表及相邻套件共 23 个 `node tests/<名称>.cjs` 入口，退出码均为 0。相邻套件为 `file-links-ui`、`runtime-registry`、`ordinary-session-runtime`、`session-runtime`、`runtime-history-search`、`history-tool-summary`、`history-tool-summary-http`、`runtime-nav`、`runtime-ui`、`runtime-events`。
+新增回归在修复前分别复现重连失败、旧摘要残留和返回入口缺失。修复后复跑原有的 25 个离线定向入口，退出码均为 0。
+
+### PR 首轮 CI 修复
+
+[运行 52132562948](https://github.com/HYJ1817/pi-gui/actions/runs/52132562948) 第 1 次运行对应 `dac1726a`，三个失败在本地复现并通过回归。
+
+| 组 | 失败与修复 | 复测 |
+| --- | --- | --- |
+| integration | 并发结算重新核对原生文件时，曾用相同字段的新对象撤销正在读的消息。保留已校验的身份对象，实际替换仍拒绝。 | Runtime HTTP 47/47，并发集成 54/54 |
+| faults | 直接打开活动历史时，图表操作一直冻结。可核对时先读取活动分支，核对失败时保存的快照保持只读。保留搜索定位语义。 | 图表 77/77，覆盖未绑定、分支不符、断线和重连 |
+| ui | 自动恢复的历史 HTML 卡片永久等待。仅在同一绑定且传输未变化时允许专用端点重新核对活动分支的引用。 | HTML 界面 29/29，325 条断言。后端、分支和读取专项 41/41、17/17、12/12 |
+
+### 追加验收
+
+- A1 的空白回复处理已在 `6b52482f` 实现。补强反馈用例，逐项核对空格、换行、全角空格和流式纯空白都显示「模型未返回内容」，保留正文空白和错误、停止时的原有行为。反馈 55/55，模型备用 99/99。
+- A2 保留快捷键录制规则，拒绝普通键或仅带 Shift 的组合时给出可用修饰键提示。Windows 和 Linux 显示 Ctrl 或 Alt，macOS 还显示 Command。快捷键 29/29。
+- A3 的终端输出与面板优先显示终止信号。正常退出仍显示退出码，POSIX 的信号值 0 按普通退出处理。后端 116/116，界面 106/106，Windows Job Object 10/10。用离线 fixture 注入 POSIX 的退出事件，未运行真实 POSIX PTY。
+- 实际渲染使用行为提交 `225d2f7d`。沙箱 Electron 以浅色和深色验证提示、录制状态、xterm 输出和面板标题。见[反馈与终端复验摘要](ui/history-reading-evidence/feedback-review-summary.json)。
 
 ### 原提交的改动
 
@@ -70,7 +87,7 @@
 | `runtime-store.cjs` | 145/145 |
 | `session-ux-p5-recovery.cjs` | 14/14 |
 | `runtime-conversation.cjs` | 513/513 |
-| `runtime-http.cjs` | 46/46 |
+| `runtime-http.cjs` | 47/47 |
 | `runtime-message-images.cjs` | 13/13 |
 | `runtime-draft.cjs` | 82/82 |
 | `runtime-feedback.cjs` | 55/55 |

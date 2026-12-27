@@ -2,8 +2,8 @@
   "scope": "Extract of offline source runs including all group totals, changed code identities and case measurements for the two review scenarios. Only representative images are included.",
   "runs": [
     {
-      "created": "2026-12-27T15:40:19.009Z",
-      "baseHead": "6b52482fbf7e2605978c6029c70d469556bf5fd0",
+      "created": "2026-12-27T16:08:04.851Z",
+      "baseHead": "225d2f7d61b2c357b509cfe83112bd0ac466df80",
       "command": "node tests/history-reading-electron.cjs",
       "scope": "Production index, CSS, native v3 reader, execution projection, Store, recovery and conversation. Synthetic registry, protocol responses and runtime events. No live Pi or SSE.",
       "platform": [
@@ -21,14 +21,14 @@
       "sourceSHA256": {
         "public/runtime-store.js": "9bc610b95feb276d16bdf1661799e664d211fa8a07945a41ffaa8f8093ae45a9",
         "public/runtime-recovery.js": "9925e308e18b0338e4a76fc6d9491e76a577e3f1e03a86ab1b8f4d0ad4f9c592",
-        "public/runtime-conversation.js": "2262b6918ea6424797a0da42290b3bfe4eace52a77cfd634ee584323aa1255cb",
+        "public/runtime-conversation.js": "3a5600b598ab0fbec472b35c54092ea8dc6cd08498bb022526aa085018833897",
         "public/runtime-history-reading.js": "5437c97abe4477d5aa76cb56a756ec0ba20e99a942a2d782e2bbedd29a23a42b",
         "tests/fixtures/history-reading-backend.cjs": "ae1c1199afcdbf75b041cd2348a79d2aa42336dc25917f8a4f250c3f13fa28e2",
         "tests/fixtures/history-reading-scenarios.cjs": "512f89d82771fed37c542e66b04c9f4acd242d5cefd23b4df44d589b2dc6a537",
         "tests/fixtures/history-reading-page.js": "1894571aa4b7d29ce28ff7c7e04e79abfb4eba463ed1cc229a16a3863619ec7b",
         "tests/history-reading-electron.cjs": "2a6f00b5bcd338a51edec91488a14b547d1dcdf0e5746d9be6906893f350445f"
       },
-      "reportSHA256": "588d19a1b339faa2a04cc1cf67c3179da7ec522d516197f63c0cb486f959953d",
+      "reportSHA256": "22b00e35570d7646e0f5e100adf38bd49aea487af88eb91677e072e10c27724c",
       "totals": {
         "stable": {
           "planned": 4,
@@ -950,8 +950,8 @@
       ]
     },
     {
-      "created": "2026-12-27T15:40:19.031Z",
-      "baseHead": "6b52482fbf7e2605978c6029c70d469556bf5fd0",
+      "created": "2026-12-27T16:08:04.826Z",
+      "baseHead": "225d2f7d61b2c357b509cfe83112bd0ac466df80",
       "command": "node tests/history-reading-electron.cjs --restart",
       "scope": "Production index, CSS, native v3 reader, execution projection, Store, recovery and conversation. Synthetic registry, protocol responses and runtime events. No live Pi or SSE.",
       "platform": [
@@ -969,14 +969,14 @@
       "sourceSHA256": {
         "public/runtime-store.js": "9bc610b95feb276d16bdf1661799e664d211fa8a07945a41ffaa8f8093ae45a9",
         "public/runtime-recovery.js": "9925e308e18b0338e4a76fc6d9491e76a577e3f1e03a86ab1b8f4d0ad4f9c592",
-        "public/runtime-conversation.js": "2262b6918ea6424797a0da42290b3bfe4eace52a77cfd634ee584323aa1255cb",
+        "public/runtime-conversation.js": "3a5600b598ab0fbec472b35c54092ea8dc6cd08498bb022526aa085018833897",
         "public/runtime-history-reading.js": "5437c97abe4477d5aa76cb56a756ec0ba20e99a942a2d782e2bbedd29a23a42b",
         "tests/fixtures/history-reading-backend.cjs": "ae1c1199afcdbf75b041cd2348a79d2aa42336dc25917f8a4f250c3f13fa28e2",
         "tests/fixtures/history-reading-scenarios.cjs": "512f89d82771fed37c542e66b04c9f4acd242d5cefd23b4df44d589b2dc6a537",
         "tests/fixtures/history-reading-page.js": "1894571aa4b7d29ce28ff7c7e04e79abfb4eba463ed1cc229a16a3863619ec7b",
         "tests/history-reading-electron.cjs": "2a6f00b5bcd338a51edec91488a14b547d1dcdf0e5746d9be6906893f350445f"
       },
-      "reportSHA256": "c90930d2fa861068b128be00369ce412b2d442f47e9343ee690ac4a523ee09bc",
+      "reportSHA256": "66cc1641174fb1786fe47b0ec48aaa3eb562a940fa684ee53943b3200e371137",
       "totals": {
         "restart": {
           "planned": 4,
@@ -1031,8 +1031,8 @@
   ],
   "screenshots": {
     "narrow-light-en-search-match.png": "c2248b82e8933010648e767055ae819e364e909d7431a0bd84d6414678402d6b",
-    "narrow-dark-zh-search-latest.png": "c083918b6a30a7681d8dca1a9c3850f981c7896a937ec53ca5aaac9508d58199",
-    "narrow-dark-zh-handoff-fork-fork.png": "fd53d9e0be1f5a07a32b1cbb2c0791c794261d7b3fdb51cfac60c01623eb629a",
-    "wide-light-zh-handoff-fork-tail.png": "b6cb68a20cb06867c9dffcf324ccc98d28ee92dd7f1203e416e65a3b3722f870"
+    "narrow-dark-zh-search-latest.png": "d0977e517eaf7514b1eb801990ce442fd6a2c3de61f27d20a48680c8ba27c552",
+    "narrow-dark-zh-handoff-fork-fork.png": "90e27fb088b2d06bc51067da9312ade35234d0914dc6445ff506cc9d3c08703e",
+    "wide-light-zh-handoff-fork-tail.png": "1b1a7af87ec2ecadc90c66be1fc0a77b71b127ce99d11fc5dff564726e08e0a3"
   }
 }
