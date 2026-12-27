@@ -525,10 +525,15 @@ function plainEvent(init = {}) {
     assert.equal(recorder('shortcut-help').getAttribute('aria-pressed'), 'true');
     press(recorder('shortcut-help'), { key: 'Escape', code: 'Escape' });
     recorder('shortcut-help').click();
-    press(recorder('shortcut-help'), { key: 'k', code: 'KeyK' });
-    assert.equal(errorBox('shortcut-help').hidden, false);
-    assert.ok(errorBox('shortcut-help').textContent.includes('需要配合'));
-    assert.equal(recorder('shortcut-help').getAttribute('aria-pressed'), 'true');
+    for (const event of [{ key: 'k', code: 'KeyK' }, { key: 'K', code: 'KeyK', shiftKey: true },
+      { key: '!', code: 'Digit1', shiftKey: true }]) {
+      press(recorder('shortcut-help'), event);
+      assert.equal(errorBox('shortcut-help').hidden, false);
+      const hint = errorBox('shortcut-help').textContent;
+      assert.ok(hint.includes(w.IS_MAC ? '需要配合 Ctrl、Alt 或 Command' : '需要配合 Ctrl 或 Alt'));
+      assert.ok(!hint.includes('Shift') && hint.includes('F1–F12'));
+      assert.equal(recorder('shortcut-help').getAttribute('aria-pressed'), 'true');
+    }
     press(recorder('shortcut-help'), { key: 'Escape', code: 'Escape' });
   });
   await check('C5 IME 组合不录制、不 preventDefault；失去焦点安全退出', () => {

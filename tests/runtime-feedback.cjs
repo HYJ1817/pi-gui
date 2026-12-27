@@ -194,7 +194,8 @@ const item = (id, generation, revision = 1) => ({ conversationId: id, workspace:
       const end = turn.settle();
       emit('A', end); view.draw();
       check(name + ' yields one notice and no blank assistant row', end.generationResult.hasVisibleOutput === false
-        && notices().length === count + 1 && record.timeline.at(-1) === input && record.timelineChars === chars
+        && notices().length === count + 1 && notices()[count].querySelector('[role=status]')?.textContent.includes('模型未返回内容')
+        && record.timeline.at(-1) === input && record.timelineChars === chars
         && (!deltas || record.text.endsWith(deltas.join(''))));
     }
     const before = notices().length;
