@@ -60,11 +60,14 @@ function createBackend({ readSessionMessages, projectExecutionHistory, workspace
     }
     const header = { type: 'session', version: 3, id: sessionId, cwd };
     const file = path.join(cwd, 'session.jsonl');
-    fs.writeFileSync(file, [header, ...initial].map(row => JSON.stringify(row) + '\n').join(''), { flag: 'wx' });
-    const disk = readSessionMessages(file, { nativeBranch: true });
+    const save = (rows, flag) => {
+      fs.writeFileSync(file, [header, ...rows].map(row => JSON.stringify(row) + '\n').join(''), { flag });
+      state.disk = { ...readSessionMessages(file, { nativeBranch: true }), sessionId, locator };
+    };
+    save(initial, 'wx');
+    const disk = state.disk;
     assert.ok(disk.ok && disk.messages.length === count);
     assert.equal(disk.execution.timeline.length, Math.min(count, 240));
-    state.disk = { ...disk, sessionId, locator };
     state.project = rows => {
       const [input, answer] = rows.slice(-2);
       const turn = { inputId: input.id, beforeLeafId: input.parentId, leafId: answer.id, finalResponseId: answer.id,
@@ -76,7 +79,11 @@ function createBackend({ readSessionMessages, projectExecutionHistory, workspace
     };
     state.project(initial);
     state.append = () => state.project([...initial, ...entries(count + 2, config.language, { from: count, parent: initial.at(-1).id })]);
-    state.fork = () => state.project([...initial.slice(0, 20), ...entries(320, config.language, { from: 20, prefix: 'B', parent: initial[19].id })]);
+    state.fork = (persist = false) => {
+      const rows = [...initial.slice(0, 20), ...entries(320, config.language, { from: 20, prefix: 'B', parent: initial[19].id })];
+      state.project(rows);
+      if (persist) save(rows, 'w');
+    };
     const releases = [];
     state.hold = action => {
       const { promise, resolve } = Promise.withResolvers();

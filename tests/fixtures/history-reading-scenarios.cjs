@@ -679,6 +679,29 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
       check(atLatest(after) && requests().map(c => c.action).join('/') === 'branch-history', 'late response leaves latest content in place');
     } finally { release(); }
   }
+  async function browseAfterSavedBranchCatchesUp() {
+    await compareFork();
+    state.fork(true);
+    const startCall = state.calls.length;
+    const requests = () => state.calls.slice(startCall).map(c => c.action).join('/');
+    await call('search', state.disk.locator, 12);
+    await until(async () => (await snapshot()).links === 1, 'saved branch verified');
+    const verified = await stage('verified', true);
+    check(samePage(verified, 20, 'B') && requests() === 'native/branch-history', 'a fresh saved page agrees with the active branch');
+    await click('recent');
+    state.item.activity = 'streaming';
+    await seed();
+    const live = await snapshot();
+    if (live.scrollTop > 0) await wheel(-live.scrollHeight);
+    const available = await stage('available', true);
+    check(available.controls.earlier?.hit && !available.controls.earlier.disabled, 'earlier messages remain available while streaming');
+    if (!available.controls.earlier?.hit || available.controls.earlier.disabled) return;
+    await click('earlier');
+    await until(async () => (await snapshot()).page, 'saved page while streaming');
+    const opened = await stage('opened', true);
+    check(samePage(opened, 0) && opened.links === 0 && requests() === 'native/branch-history/native',
+      'read earlier saved messages without waiting for an idle proof or making unverified links actionable');
+  }
   // Regression cases from the first independent rendering review. Real input
   // creates the selection and moves focus. Probes only read layout and state.
   async function interaction(copy) {
@@ -881,6 +904,7 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
     if (i >= 2) await run('forkProofTimeout', 'fork-proof-timeout', openKnownForkAfterProofTimeout);
     await run('short', 'short', short);
     if (i >= 2) await run('exitTitleReopen', 'exit-title-reopen-live', () => exitDuringTitleReopen(false));
+    if (i >= 2) await run('savedBranchCatchup', 'saved-branch-catchup', browseAfterSavedBranchCatchesUp);
     await run('shortSearch', 'search', shortSearch);
     await run('selection', 'selection', () => interaction(false));
     await run('copyFocus', 'copy', () => interaction(true));
@@ -901,7 +925,7 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
   for (const [group, expected] of Object.entries({ stable: 4, recovery: 4, unchanged: 8, revision: 8,
     navigation: 4, stream: 4, branch: 4, append: 4, fallback: 4, late: 4, offline: 4, generation: 4, backend: 4, switch: 8,
     nativeSwitch: 8, timeout: 1, proofTimeout: 2, forkProofTimeout: 2, short: 4, shortSearch: 4, handoffFork: 4,
-    recheckedForkTimeout: 2, exitTitleReopen: 4, selection: 4, copyFocus: 4, worktreeFile: 4, splitReading: 2, reflowUser: 4, reconnectExit: 6 })) {
+    recheckedForkTimeout: 2, exitTitleReopen: 4, savedBranchCatchup: 2, selection: 4, copyFocus: 4, worktreeFile: 4, splitReading: 2, reflowUser: 4, reconnectExit: 6 })) {
     const cases = report.cases.filter(t => t.group === group);
     assert.equal(cases.length, expected);
     report.totals[group] = { planned: expected, passed: cases.filter(t => !t.failures.length).length };

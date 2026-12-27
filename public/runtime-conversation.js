@@ -2687,6 +2687,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const branch = branchOnly || preferBranch ? await historyPages.readBranch(record, expectedLocator, controller) : null;
       if (!branchOnly && preferBranch && !branch?.ok && (controller.signal.aborted || !alive || !active || id !== target
         || search.visit !== focusEpoch || getRuntimeTransport().epoch !== origin.transport)) return;
+      const savedScope = !channel && !branchOnly && !branch?.ok ? historyPages.savedReadScope() : null;
       const result = branchOnly || branch?.ok ? branch
         : await boundedHistoryRead(controller.signal, signal => fetchRuntimeHistory(target, { signal }));
       /* 代次对不上（同一会话又发了一次）或已销毁 → 丢弃这个响应。 */
@@ -2712,6 +2713,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       const payload = { origin, messages: result.messages, truncated: result.truncated === true, sessionId: result.sessionId,
         toolSummary: result.toolSummary || null, execution: result.execution || null, match: search?.match || null };
+      if (savedScope) payload.completeSnapshot = historyPages.savedSnapshot(result, savedScope);
       /* 只写 **target** 的历史：中央已经切到别的会话时，B 的 DOM 一个字都不动。 */
       payload.page = earlier ? { from: 0 } : retainedHistoryPage(payload);
       if (branch?.ok) payload.source = 'verified';

@@ -1748,6 +1748,126 @@ for (const mode of ['timeout', 'busy', 'ordinal']) test('P3 search after a witne
   assert.equal(reads.length, 1);
 });
 
+for (const mode of ['aligned', 'stored projection', 'omitted prefix', 'truncated saved', 'bounded text',
+  'lossy saved projection', 'lossy active projection', 'lossy projections on both sides']) {
+  test('P3 rechecking a fresh saved snapshot after a known fork: ' + mode, async t => {
+    const { a, view, reads, history, tick, page, bind, recover, messages, held, output, runtimeStore, update } =
+      await readingSurface(t, 'resolved-fork-' + mode);
+    reads[0].resolve(history()); await tick();
+    page('earlier').click(); bind();
+    const branch = messages.map((row, i) => i < 20 ? row : { ...row, messageId: 'live' + i, text: 'active ' + i });
+    const savedRows = mode === 'bounded text' ? branch.toSpliced(2, 1, { ...branch[2], text: 'x'.repeat(70000) }) : branch;
+    const { boundUserText } = await import('../public/runtime-timeline.js');
+    const activeRows = mode === 'omitted prefix' ? branch.slice(20)
+      : mode === 'bounded text' ? branch.toSpliced(2, 1, { ...branch[2], text: boundUserText(savedRows[2].text).text }) : branch;
+    await recover(activeRows);
+    assert.match(output.textContent, /active 319/);
+
+    const latest = defer();
+    held.set('branch-history:' + a.conversationId, latest);
+    const opening = view.openHistory(locator(a), { userIndex: 30 });
+    await tick();
+    assert.equal(reads.length, 2);
+    const saved = { ...history(savedRows), truncated: mode === 'truncated saved' || mode === 'stored projection' };
+    if (mode === 'stored projection' || mode === 'lossy saved projection' || mode === 'lossy projections on both sides') {
+      saved.execution.p5 = {};
+      saved.messagesTruncated = false;
+      saved.messagesComplete = mode === 'stored projection';
+    }
+    reads[1].resolve(saved);
+    assert.equal(await opening, true);
+    const proof = { ...history(activeRows), truncated: mode === 'omitted prefix', branchEpoch: 1,
+      cursor: runtimeStore.get(a.conversationId).cursor, owner: a };
+    if (mode === 'lossy active projection' || mode === 'lossy projections on both sides') {
+      proof.execution.p5 = {};
+      proof.messagesTruncated = false;
+      proof.messagesComplete = false;
+    }
+    latest.resolve(proof); await tick();
+    assert.equal(page('recheck'), null);
+    assert.ok(page('prev') && !page('prev').disabled, 'the opened page was verified');
+    page('recent').click();
+    assert.match(output.textContent, /active 319/);
+    update({ activity: 'streaming' });
+    const cleared = mode === 'aligned' || mode === 'stored projection';
+    assert.ok(page('earlier') && !page('earlier').hidden);
+    assert.equal(page('earlier').disabled, !cleared);
+    page('earlier').click(); await tick();
+    assert.equal(reads.length, cleared ? 3 : 2);
+    if (cleared) {
+      reads[2].resolve(saved); await tick();
+      assert.equal(output.querySelector('[data-history-message-id="a0"]')?.textContent.includes('original 0'), true);
+    }
+    if (mode === 'aligned') {
+      page('recent').click();
+      update({ activity: 'idle' });
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      held.set('branch-history:' + a.conversationId, defer());
+      const title = view.openHistory(locator(a));
+      await tick();
+      assert.equal(reads.length, 3);
+      t.mock.timers.tick(15000); await tick();
+      assert.equal(reads.length, 4, 'a new timeout may use the rechecked saved transcript');
+      reads[3].resolve(saved);
+      assert.equal(await title, true);
+      assert.match(output.textContent, /active 319/);
+      assert.equal(output.querySelector('a[href]'), null);
+    }
+  });
+}
+
+test('P3 a reconnect cannot clear a known fork using a GET from before disconnect', async t => {
+  const { a, view, reads, history, tick, page, bind, recover, messages, held, output, runtimeStore, update,
+    setRuntimeTransport, calls } = await readingSurface(t, 'resolved-fork-disconnect');
+  reads[0].resolve(history()); await tick();
+  page('earlier').click(); bind();
+  const branch = messages.map((row, i) => i < 20 ? row : { ...row, messageId: 'live' + i, text: 'active ' + i });
+  await recover(branch);
+  const key = 'branch-history:' + a.conversationId;
+  const pending = defer();
+  held.set(key, pending);
+  const opening = view.openHistory(locator(a), { userIndex: 30 });
+  await tick();
+  reads[1].resolve({ ...history(branch), truncated: false });
+  assert.ok(await opening);
+  const proof = () => ({ ...history(branch), truncated: false, branchEpoch: 1,
+    cursor: runtimeStore.get(a.conversationId).cursor, owner: a });
+  assert.equal(calls.filter(c => c.action === 'branch-history').length, 1);
+  setRuntimeTransport({ online: false });
+  pending.resolve(proof()); await tick();
+  assert.ok(page('prev').disabled, 'the late response did not unfreeze the page');
+  // The persisted leaf reverted to the sibling while disconnected. A new
+  // active proof can restore the old page, but cannot validate that stale GET.
+  const reconnected = defer();
+  held.set(key, reconnected);
+  setRuntimeTransport({ online: true });
+  await tick();
+  assert.equal(calls.filter(c => c.action === 'branch-history').length, 2);
+  reconnected.resolve(proof()); await tick();
+  assert.ok(page('prev') && !page('prev').disabled);
+  page('recent').click();
+  assert.match(output.textContent, /active 319/);
+  update({ activity: 'streaming' });
+  assert.ok(page('earlier').disabled);
+  page('earlier').click(); await tick();
+  assert.equal(reads.length, 2);
+
+  // Once a fresh GET sees the aligned saved branch, the same proof can
+  // enable read-only access while the next turn is streaming.
+  update({ activity: 'idle' });
+  const fresh = defer();
+  held.set(key, fresh);
+  const reopening = view.openHistory(locator(a), { userIndex: 30 });
+  await tick();
+  assert.equal(reads.length, 3);
+  reads[2].resolve({ ...history(branch), truncated: false });
+  assert.ok(await reopening);
+  fresh.resolve(proof()); await tick();
+  page('recent').click();
+  update({ activity: 'streaming' });
+  assert.ok(!page('earlier').disabled);
+});
+
 test('P3 one revision-only race during recheck gets a single new cut without reusing old authority', async t => {
   const { a, reads, history, tick, page, bind, recover, messages, update, held, calls, output, runtimeStore } =
     await readingSurface(t, 'revision-proof');

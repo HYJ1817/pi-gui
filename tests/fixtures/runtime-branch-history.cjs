@@ -28,7 +28,7 @@ module.exports = async function branchHistoryTests(check) {
   const { readSessionMessages } = await import('../../server/session-history.js');
   const { readExecutionBranch } = await import('../../server/execution-timeline.js');
   const { createExecutionTimelineStore } = await import('../../server/execution-timeline-store.js');
-  const { RUNTIME_HISTORY_LIMITS, runtimeExecutionIdentity } = await import('../../server/execution-timeline-history.js');
+  const { RUNTIME_HISTORY_LIMITS, runtimeExecutionIdentity, readStoredExecutionHistory } = await import('../../server/execution-timeline-history.js');
   const root = testTemp('pi-runtime-branch-history-');
   const dataDir = path.join(root, 'data');
   const executionStore = createExecutionTimelineStore({ dataDir });
@@ -86,8 +86,10 @@ module.exports = async function branchHistoryTests(check) {
         }),
         dispose: async () => {}, cleanupConfirmed: () => true };
     } });
+  let projectSaved = false;
   const routes = createRuntimeRoutes({ registry,
-    readHistory: (file, expected) => readSessionMessages(file, { expected, nativeBranch: true,
+    readHistory: (file, expected) => (projectSaved && readStoredExecutionHistory(file, expected,
+      executionStore.list(runtimeExecutionIdentity(expected.locator)))) || readSessionMessages(file, { expected, nativeBranch: true,
       maxMessages: RUNTIME_HISTORY_LIMITS.messages, maxBytes: RUNTIME_HISTORY_LIMITS.bytes }) });
   async function request(owner, action = 'branch-history', fields = {}) {
     const req = Readable.from([Buffer.from(JSON.stringify({ action, owner, ...fields }))]);
@@ -122,6 +124,7 @@ module.exports = async function branchHistoryTests(check) {
     const id = opening.conversationId;
     const previous = (await request({ conversationId: id }, null)).body;
     assert.equal(previous.messages.length, 320);
+    assert.equal(previous.messagesTruncated, undefined);
     assert.equal(factories, 0);
     await registry.resume(id);
     const other = await registry.start({ id: b.workspace.workspaceId, epoch: 'epoch' });
@@ -268,6 +271,32 @@ module.exports = async function branchHistoryTests(check) {
       const verified = await current(owner);
       assert.equal(verified.execution.p5.leafId, 'A319');
       assert.deepEqual(verified, (await request(owner, 'execution-history')).body);
+      const priorEntries = a.entries;
+      projectSaved = true;
+      try {
+        a.entries = original; a.save();
+        const disk = (await request(owner, null)).body;
+        assert.equal(disk.execution.p5.leafId, 'A319');
+        assert.equal(disk.truncated, true, 'only the execution timeline is truncated');
+        assert.equal(disk.messagesTruncated, false, 'GET preserves completeness of the separate message projection');
+        assert.equal(disk.messagesComplete, true);
+        assert.equal(verified.messagesComplete, true);
+        assert.deepEqual(disk.messages, verified.messages);
+      } finally { projectSaved = false; a.entries = priorEntries; a.save(); }
+      const userPart = original[0].message.content[0], userText = userPart.text;
+      projectSaved = true;
+      try {
+        userPart.text = 'x'.repeat(70000);
+        a.entries = original; a.save();
+        const active = await current(owner);
+        const disk = (await request(owner, null)).body;
+        for (const history of [active, disk]) {
+          assert.equal(history.execution.p5.leafId, 'A319');
+          assert.equal(history.messagesTruncated, false);
+          assert.equal(history.messagesComplete, false, 'a bounded body is not full message evidence');
+          assert.notEqual(history.messages[0].text, userPart.text);
+        }
+      } finally { userPart.text = userText; projectSaved = false; a.entries = priorEntries; a.save(); }
       const part = original[21].message.content[0], saved = part.text;
       try {
         for (const size of [49152, 49153, 52000]) {

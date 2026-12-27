@@ -7,9 +7,24 @@ import { boundText, boundUserText, MAX_BLOCK_TEXT } from './runtime-timeline.js'
 
 export const HISTORY_PAGE_SIZE = 20;
 
+function completeHistoryMessages(packet) {
+  return packet.execution?.p5 ? packet.messagesComplete === true : packet.truncated === false;
+}
+
 // Own only the lifetime of a displayed page, not a parallel session cache.
 export function createHistoryPages({ store, getTransport, selected, visit, redraw, retire }) {
   const observe = record => runtimeObservation(record, store.backendEpoch());
+  // A retained page can outlive a connection. Its evidence about the disk
+  // must keep the scope of the GET, even when sync updates the displayed page.
+  function savedReadScope() {
+    const transport = getTransport();
+    return transport.online && !transport.recovering ? { transport: transport.epoch, backend: store.backendEpoch() } : null;
+  }
+  function savedSnapshot(packet, scope) {
+    const current = savedReadScope();
+    return scope && current && scope.transport === current.transport && scope.backend === current.backend
+      && completeHistoryMessages(packet) ? scope : null;
+  }
   function begin(view, record, verified = false) {
     const history = view.history;
     const transport = getTransport();
@@ -31,12 +46,13 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
     history?.check?.abort();
     if (history) history.check = null;
   }
-  function installVerified(view, record, packet, page) {
+  function installVerified(view, record, packet, page, scope = null) {
     const prior = view.history;
     if (view.returnToLiveIntent) page = { from: Math.max(0, packet.messages.length - HISTORY_PAGE_SIZE) };
     const next = { origin: observe(record), transport: getTransport().epoch, source: record.owner ? 'verified' : 'saved',
       page, returnToLive: Boolean(record.owner), messages: packet.messages, sessionId: packet.sessionId,
       execution: packet.execution, truncated: packet.truncated, toolSummary: packet.toolSummary };
+    if (!record.owner) next.completeSnapshot = savedSnapshot(packet, scope);
     view.history = next;
     view.nativeHistory = record.owner ? null : { record, payload: next, locator: view.historyLocator };
     if (view.historyPosition?.history === prior) view.historyPosition.history = next;
@@ -87,7 +103,7 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
     }
     return true;
   }
-  function accept(view, record, packet) {
+  function accept(view, record, packet, scope = null) {
     const history = view.history;
     cancel(history);
     const window = compareHistoryWindow(history.messages, packet.messages, history.page,
@@ -99,12 +115,24 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
       // A proved fork with no Store body must replace, never splice or
       // discard, the only readable window.
       if (record.owner) return installCurrentBranch(view, record, packet) || fail(history);
-      return installVerified(view, record, packet, { from: 0 });
+      return installVerified(view, record, packet, { from: 0 }, scope);
     }
     if (!window) return fail(history);
+    // Only a fresh saved transcript can disprove a known conflict. Paging
+    // also accepts a sliding window or normalized text, which is insufficient
+    // to establish that the two complete transcripts now match.
+    const current = savedReadScope();
+    const snapshot = history.completeSnapshot;
+    if (record.owner && sameStableLocator(view.historyLocator, view.conflictingHistory)
+      && snapshot && current && snapshot.transport === current.transport && snapshot.backend === current.backend
+      && completeHistoryMessages(packet)
+      && history.messages.length === packet.messages.length
+      && history.messages.every((row, i) => row.text === packet.messages[i].text)) {
+      view.conflictingHistory = null;
+    }
     // All rows, attachments, tool positions and future pages now come from the
     // newly witnessed branch. Never splice together a GET and a runtime cut.
-    return installVerified(view, record, packet, window);
+    return installVerified(view, record, packet, window, scope);
   }
   function canVerify(record) {
     const transport = getTransport();
@@ -158,6 +186,7 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
     const locator = view.historyLocator;
     const controller = history.check = new AbortController();
     redraw();
+    const scope = saved ? savedReadScope() : null;
     const packet = saved ? await boundedHistoryRead(controller.signal, signal => fetchRuntimeHistory(locator.conversationId, { signal }))
       : await readBranch(record, locator, controller);
     if (history.check !== controller || view.history !== history) return;
@@ -180,12 +209,12 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
     if (selected() !== view) return;
     if (saved && latest === record && canRefreshSaved(latest) && packet?.ok && sameStableLocator(locator, packet.locator)
       && packet.sessionId === locator.nativeSessionId && Array.isArray(packet.messages) && Array.isArray(packet.execution?.timeline)) {
-      accept(view, latest, packet);
+      accept(view, latest, packet, scope);
     } else if (!saved && packet?.ok && canVerify(latest)) accept(view, latest, packet);
     else fail(history);
     redraw();
   }
-  return { begin, sync, verify, canVerify, canRefreshSaved, readBranch, cancel, fail, dispose: unsubscribe };
+  return { begin, sync, verify, canVerify, canRefreshSaved, readBranch, savedReadScope, savedSnapshot, cancel, fail, dispose: unsubscribe };
 }
 
 // Keep endpoints only across this synchronous redraw. The toolbar and tool

@@ -1802,7 +1802,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         || projectBranchMessages(pathEntries, RUNTIME_HISTORY_LIMITS.messages);
       return { ok: true, sessionId, locator: target.locator, owner: owner(live), cursor, branchEpoch,
         messages: history.messages, truncated: history.truncated, execution: history.execution,
-        ...(history.execution.p5 && { messagesTruncated: history.messagesTruncated }),
+        ...(history.execution.p5 && { messagesTruncated: history.messagesTruncated, messagesComplete: history.messagesComplete }),
         ...(history.toolSummary ? { toolSummary: history.toolSummary } : {}) };
     } catch { return unavailable; }
   }

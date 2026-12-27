@@ -33,6 +33,7 @@ const checkpoint = {
 test('returns one bounded native history turn with safe metadata, exact block and message membership', async () => {
   const { projectExecutionHistory } = await import('../server/execution-timeline-history.js');
   const history = projectExecutionHistory(entries, [checkpoint], { sessionId: 'native', leafId: 'a2' });
+  assert.equal(history.messagesComplete, true);
   const { p5, timeline } = history.execution;
   assert.equal(p5.version, 1);
   assert.equal(p5.sessionId, 'native');
@@ -88,6 +89,8 @@ test('large widget submissions are compacted before P5 message bounds', async ()
   const native = [message('u1', null, 'user', [text(raw)]), ...entries.slice(1)];
   const history = projectExecutionHistory(native, [checkpoint], { sessionId: 'native', leafId: 'a2' });
   const shown = parseWidgetSubmission(history.messages[0].text);
+  assert.equal(history.messagesTruncated, false);
+  assert.equal(history.messagesComplete, false);
   assert.equal(shown.summary, value.summary); assert.equal(shown.dataOmitted, true);
   assert.equal(history.messages[0].text, history.execution.timeline.find(block => block.kind === 'user').text);
   assert.equal(parseWidgetSubmission(native[0].message.content[0].text).data.notes.length, 20000);

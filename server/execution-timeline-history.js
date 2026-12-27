@@ -209,6 +209,7 @@ export function projectExecutionHistory(entries, records, { sessionId, leafId, c
   const shown = [], messageLines = [];
   let bytes = 0;
   let omittedPrefix = false;
+  let projectedText = false;
   let truncated = execution.truncated;
   for (let index = rows.length - 1; index >= 0; index--) {
     const { body, id, userIndex, timestamp } = rows[index];
@@ -217,6 +218,7 @@ export function projectExecutionHistory(entries, records, { sessionId, leafId, c
     // Keep the same assistant body as the native reader under the transcript
     // byte budget. A 48 KiB execution block is a tail, not a message identity.
     const text = body.role === 'user' ? boundUserText(value) : { text: value, truncated: false };
+    projectedText ||= text.text !== value;
     if (!text.text && !raw[index]?.imageRefs?.length) continue;
     bytes += Buffer.byteLength(text.text);
     if (shown.length >= limits.messages || bytes > limits.bytes) { omittedPrefix = truncated = true; break; }
@@ -228,7 +230,8 @@ export function projectExecutionHistory(entries, records, { sessionId, leafId, c
   const p5 = { version: 1, sessionId, leafId, completeness: truncated || turns.some(turn => turn.completeness === 'partial')
     ? 'partial' : 'complete', turns };
   return { ok: true, sessionId, messages: classic ? raw : shown.reverse(), truncated,
-    ...(!classic && { messagesTruncated: omittedPrefix, toolSummary: projectHistoryTools([null, ...branch], {
+    ...(!classic && { messagesTruncated: omittedPrefix, messagesComplete: !omittedPrefix && !projectedText,
+      toolSummary: projectHistoryTools([null, ...branch], {
       messageLines: messageLines.reverse(), historyTruncated: truncated, discardedMessages: omittedPrefix ? 1 : 0,
     }) }),
     execution: { timeline: execution.blocks, planBoundary: execution.planBoundary, truncated, p5 } };
