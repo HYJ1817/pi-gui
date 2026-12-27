@@ -38,14 +38,15 @@ module.exports = async function branchHistoryTests(check) {
     fs.mkdirSync(cwd);
     const workspace = { projectId: 'project', repoId: 'repo', workspaceId: id, workspaceEpoch: 'epoch',
       cwd, root: cwd, branch: id.startsWith('project-') ? '' : id };
-    const sessionId = 'native-' + id, sessionFile = path.join(cwd, 'private-session.jsonl');
-    const session = { workspace, entries, leafId: entries.at(-1).id,
-      state: { sessionId, sessionFile, isStreaming: false, isCompacting: false, pendingMessageCount: 0 },
+    const sessionId = entries.length ? 'native-' + id : require('node:crypto').randomUUID();
+    const sessionFile = path.join(cwd, 'private-session.jsonl');
+    const session = { workspace, entries, leafId: entries.at(-1)?.id ?? null,
+      state: { sessionId, sessionFile, messageCount: entries.length, isStreaming: false, isCompacting: false, pendingMessageCount: 0 },
       save() {
         const header = { type: 'session', version: 3, cwd, id: sessionId };
         fs.writeFileSync(sessionFile, [header, ...session.entries].map(JSON.stringify).join('\n') + '\n');
       } };
-    session.save();
+    if (entries.length) session.save();
     sessions.set(id, session);
     return session;
   }
@@ -63,7 +64,8 @@ module.exports = async function branchHistoryTests(check) {
       const s = sessions.get(context.workspace.workspaceId);
       s.emit = emit;
       return { start: () => emit({ type: 'bridge_status', state: 'ready', bridgeRun: 1 }),
-        getState: () => ({ state: 'ready' }), sessionLocator: () => s.state.sessionFile,
+        getState: () => ({ state: 'ready' }),
+        sessionLocator: () => s.holdBinding?.promise ?? (fs.existsSync(s.state.sessionFile) ? s.state.sessionFile : null),
         readBranchState: () => ({ ...s.state }),
         request: cmd => {
           sent.push(cmd.type);
@@ -87,8 +89,8 @@ module.exports = async function branchHistoryTests(check) {
   const routes = createRuntimeRoutes({ registry,
     readHistory: (file, expected) => readSessionMessages(file, { expected, nativeBranch: true,
       maxMessages: RUNTIME_HISTORY_LIMITS.messages, maxBytes: RUNTIME_HISTORY_LIMITS.bytes }) });
-  async function request(owner, action = 'branch-history') {
-    const req = Readable.from([Buffer.from(JSON.stringify({ action, owner }))]);
+  async function request(owner, action = 'branch-history', fields = {}) {
+    const req = Readable.from([Buffer.from(JSON.stringify({ action, owner, ...fields }))]);
     req.url = '/api/runtime-sessions?conversationId=' + owner.conversationId;
     req.method = action ? 'POST' : 'GET';
     const response = {};
@@ -126,6 +128,71 @@ module.exports = async function branchHistoryTests(check) {
     await tick();
     const owner = registry.getOwner(id), peer = registry.getOwner(other.conversationId);
     assert.ok(owner.sessionId && peer.sessionId);
+    const { createRuntimeStore } = await import('../../public/runtime-store.js');
+    const { createRuntimeRecovery } = await import('../../public/runtime-recovery.js');
+    function recovery() {
+      const store = createRuntimeStore();
+      const recover = createRuntimeRecovery({ readSnapshot: async () => registry.snapshot(), seed: store.seed,
+        store, observe: frame => store.apply(frame), read: async ({ owner, action, ...fields }) => (await request(owner, action, fields)).body });
+      return { store, recover };
+    }
+    await check('尚未绑定时仅同步事件，绑定后才允许读取正文', async () => {
+      const pending = setup('project-binding', messages('own', 0, 2));
+      pending.holdBinding = Promise.withResolvers();
+      const item = await registry.openProjectSession({ workspace: pending.workspace,
+        sessionId: pending.state.sessionId, sessionLocator: pending.state.sessionFile });
+      await tick();
+      const reserved = registry.getOwner(item.conversationId);
+      assert.equal(reserved.sessionId, null);
+      const { store, recover } = recovery();
+      try {
+        await assert.rejects(registry.read(reserved, { type: 'get_messages' }), { code: 'history_unavailable' });
+        assert.equal(await recover(1), true);
+        assert.equal(store.get(item.conversationId).text, '');
+        assert.equal(store.get(item.conversationId).needsNativeHistory, true);
+      } finally {
+        pending.holdBinding.resolve(pending.state.sessionFile);
+        pending.holdBinding = null;
+      }
+      await tick();
+      assert.equal(await recover(2), true);
+      assert.match(store.get(item.conversationId).text, /own 1/);
+      await registry.close(registry.getOwner(item.conversationId));
+    });
+    for (const kind of ['project-empty', 'worktree-empty', 'project-fork']) await check(kind + ' 首次落盘前不阻塞其他会话重连，拒绝无证据的空结果', async () => {
+      const empty = setup(kind, []);
+      let draft;
+      if (kind === 'project-fork') {
+        draft = await registry.openProjectSession({ workspace: empty.workspace, sessionId: empty.state.sessionId,
+          readOnly: true, unflushedBranch: true });
+        await registry.resume(draft.conversationId);
+      } else if (kind === 'project-empty') {
+        draft = await registry.openProjectSession({ workspace: empty.workspace, requestId: require('node:crypto').randomUUID() });
+      } else draft = await registry.start({ id: kind, epoch: 'epoch' });
+      await tick();
+      const bound = registry.getOwner(draft.conversationId);
+      assert.equal(bound.sessionId, empty.state.sessionId);
+      const { store, recover } = recovery();
+      for (let attempt = 0; attempt < 3; attempt++) assert.equal(await recover(1), true);
+      assert.match(store.get(id).text, /A 319/);
+      assert.equal(store.get(bound.conversationId).timeline.length, 0);
+      const read = () => registry.read(bound, { type: 'get_messages' });
+      const saved = empty.state;
+      assert.deepEqual(await read(), { messages: [] });
+      for (const change of [{ sessionFile: b.state.sessionFile }, { sessionId: peer.sessionId }, { messageCount: 1 },
+        { messageCount: undefined }, { isStreaming: true }, { pendingMessageCount: 1 }, { isCompacting: true }]) {
+        empty.afterMessages = () => { empty.state = { ...saved, ...change }; };
+        await assert.rejects(read(), { code: 'history_unavailable' });
+        empty.state = saved;
+      }
+      empty.afterMessages = null;
+      empty.entries = messages('unexpected', 0, 2);
+      await assert.rejects(read(), { code: 'history_unavailable' });
+      empty.entries = [];
+      empty.save();
+      await assert.rejects(read(), { code: 'history_unavailable' });
+      await registry.close(bound);
+    });
     await check('普通会话复核与工作树隔离，无执行记录也能读取 320 条且不产生写入', async () => {
       const before = [published.length, sent.length, factories];
       const bytes = fs.readFileSync(a.state.sessionFile);

@@ -316,7 +316,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       if (!alive || token !== intent || selected !== id || !transportReady(transport.epoch) || !same(store.get(id)?.owner, owner)) return;
       if (!focused.ok) { notice.textContent = focused.error; return; }
       focusView?.(id);
-      if (r.text && (!r.truncated || r.item.activity !== 'idle')) return;
+      if (!owner.sessionId || r.text && (!r.truncated || r.item.activity !== 'idle')) return;
       const cursor = r.cursor, result = await runtimeSessionAction({ action: 'read', owner, command: { type: 'get_messages' } });
       if (alive && token === intent && selected === id && transportReady(transport.epoch) && result.ok && store.history(id, result.data?.messages, owner, cursor)) draw();
     }

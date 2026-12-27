@@ -79,10 +79,12 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
     // Cursor equality refuses a history response overtaken by newer streaming.
     const current = store.get(id);
     if (!generationActive(generation) || !current || !same(current.owner, owner)) return false;
-    if (fresh || result.historyRequired || current?.truncated) {
+    // A reserved runtime can replay owner-scoped events, but its native
+    // session is not yet known. Leave hydration pending until binding.
+    if (owner.sessionId && (fresh || result.historyRequired || current.truncated)) {
       const cursor = current.cursor;
       const branchEpoch = current.item.execution?.branchEpoch;
-      if (Number.isSafeInteger(branchEpoch) && owner.sessionId) {
+      if (Number.isSafeInteger(branchEpoch)) {
         const serverCursor = result.cursor;
         const expected = { owner, cursor, serverCursor, branchEpoch, revision: current.item.revision,
           idleItem: Array.isArray(result.approvals) && !result.approvals.length ? result.item : null };

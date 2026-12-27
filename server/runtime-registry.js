@@ -1626,25 +1626,38 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (!['get_state', 'get_messages', 'get_entries', 'get_tree', 'get_session_stats', 'get_available_models', 'get_available_thinking_levels', 'get_commands'].includes(cmd?.type)) throw fail('invalid_command');
     const live = resolve(expected); await validateWorkspace(live.record.workspace); resolve(expected);
     if (!live.adapter) throw fail('runtime_not_ready');
-    if (cmd.type === 'get_messages' && live.sessionId && live.adapter.readBranchState) {
+    if (cmd.type === 'get_messages' && !live.sessionId) throw fail('history_unavailable');
+    if (cmd.type === 'get_messages' && live.adapter.readBranchState) {
       // Legacy messages have no entry IDs or session ID. Check the native
       // binding on both sides of the RPC before releasing the projected body.
       const target = historyTarget(live.record, true), epoch = live.executionBranchEpoch;
-      const verify = async () => {
+      const verify = async (file = target.sessionLocator) => {
         const state = await live.adapter.readBranchState();
-        if (resolve(expected) !== live || live.executionBranchEpoch !== epoch || state?.__error
-          || state?.sessionId !== target.sessionId || live.sessionId !== target.sessionId
+        if (!state || Object.hasOwn(state, '__error') || state.sessionId !== target.sessionId
+          || typeof state.sessionFile !== 'string' || !path.isAbsolute(state.sessionFile)
+          || file && rootKey(state.sessionFile) !== rootKey(file)) throw fail('history_unavailable');
+        // Pi allocates a path before flushing the first turn. This exception
+        // proves only an empty draft, never authority to expose message data.
+        if (!target.sessionLocator && (target.sessionIdentity
+          || state.messageCount !== 0 || state.pendingMessageCount !== 0
+          || state.isStreaming !== false || state.isCompacting !== false
+          || await live.adapter.sessionLocator?.(state) !== null)) throw fail('history_unavailable');
+        if (resolve(expected) !== live || live.executionBranchEpoch !== epoch
+          || live.sessionId !== target.sessionId || live.record.sessionId !== target.sessionId
           || live.record.sessionLocator !== target.sessionLocator || live.record.sessionIdentity !== target.sessionIdentity
-          || !target.sessionLocator || typeof state.sessionFile !== 'string' || !path.isAbsolute(state.sessionFile)
-          || rootKey(state.sessionFile) !== rootKey(target.sessionLocator)
           || target.sessionIdentity && !readSessionText(target.sessionLocator, { expected: target, maxBytes: 0, stable: true }).ok) {
           throw fail('history_unavailable');
         }
+        return state.sessionFile;
       };
-      await verify();
+      const file = await verify();
       const result = await live.adapter.request(cmd);
       await validateWorkspace(live.record.workspace);
-      await verify();
+      await verify(file);
+      if (!target.sessionLocator) {
+        if (!Array.isArray(result?.messages) || result.messages.length || Object.hasOwn(result, '__error')) throw fail('history_unavailable');
+        return { messages: [] };
+      }
       return result;
     }
     const result = await live.adapter.request(cmd); resolve(expected);
