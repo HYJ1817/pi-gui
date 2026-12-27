@@ -1488,9 +1488,17 @@ for (const from of ['main', 'modal']) {
     pick(b);
     await tick();
     assert.equal(button('重启').disabled, false);
+    const version = '2'.repeat(64);
+    held.set('restart-impact:' + b.conversationId, { promise: Promise.resolve({
+      ok: true, version, impact: { turn: false, compaction: false, writes: false, unknown: false,
+        processes: 0, approvals: 0, children: 0, deliveries: 0 },
+    }) });
     button('重启').click();
     await tick();
     assert.equal(lifecycleCalls(b).length, 1);
+    assert.deepEqual(calls.filter(r => r.owner?.conversationId === b.conversationId && r.action?.startsWith('restart'))
+      .map(r => r.action), ['restart-impact', 'restart']);
+    assert.deepEqual(lifecycleCalls(b)[0].args, { version, confirmed: false });
     const record = { ...snapshot.items[0], revision: 2, activity: 'running' };
     snapshot.items[0] = record; seedRuntimeSnapshot(snapshot);
     pick(a);

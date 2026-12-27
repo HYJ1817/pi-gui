@@ -35,6 +35,10 @@ export function createSubagentDisplaySources({ getRegistry, classic } = {}) {
       branchEpoch = branch?.branchEpoch;
       if (!branch || !native || owner.sessionId !== target.sessionId || !isCurrent()) fail();
       return { ...native, sessionId: target.sessionId, identity, isCurrent, legacyClassicHistory,
+        followupScope() {
+          if (taskId || target.restricted || !isCurrent()) fail();
+          return registry.getAdapter(owner).followupScope(owner.sessionId);
+        },
         canControl: !taskId && !target.restricted && Number.isSafeInteger(branchEpoch) && branchEpoch >= 0 };
     }
     const native = readSubagentNativeHistory(target.sessionLocator, target);

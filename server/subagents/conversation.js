@@ -11,6 +11,27 @@ const digest = text => createHash('sha256').update(text).digest('hex');
 const active = row => !['completed','failed','cancelled'].includes(row.state) || row.cleanup !== 'confirmed';
 const readOnly = type => /^(get_state|get_messages|get_entries|get_tree|get_session_stats|get_available_models|get_available_thinking_levels|get_commands)$/.test(type);
 
+// Parent and follow-up factories share the same Registry. Expose only a
+// read-only view of its live attempts, never a second inventory or a journal scan.
+const liveAttempts = new WeakMap();
+// Runtime follow-ups belong to the launch that accepted them. Classic still
+// selects by native anchor and pins the original object for cleanup retries.
+function selectedByParent(run, anchor, scope) {
+  if (run.finished) return false;
+  if (run.parentScope) return run.parentScope === scope;
+  return anchor && (run.stopAnchor ? run.stopAnchor === anchor : same(run.task.parentAnchor, anchor));
+}
+export function appendConversationImpact(registry, impact, owned, anchor) {
+  const runs = liveAttempts.get(registry);
+  if (!runs) return;
+  for (const run of runs.values()) {
+    const owner = run.parentScope || run.stopAnchor;
+    if (!run.work || !(owner ? owned.has(owner) : selectedByParent(run, anchor))) continue;
+    impact.tasks.push(run.scope);
+    if (run.row.cleanup === 'unknown' || run.stopAnchor || run.finishing && !run.cleanup) impact.unknown = true;
+  }
+}
+
 // Explicit user follow-ups are separate executions, not a transition of the
 // original terminal task. Registry remains the sole process/session owner and
 // the existing workspace coordinator remains the sole resource scheduler.
@@ -19,12 +40,13 @@ export function createSubagentConversations({ journal, getRegistry, prepareWorks
   let disposed = false;
   const registry = () => getRegistry();
   function target(task) {
-    const reservation = registry().findByRequestId(task.taskId), history = registry().historyTarget(task.childConversationId);
+    const ownerRegistry = registry();
+    const reservation = ownerRegistry.findByRequestId(task.taskId), history = ownerRegistry.historyTarget(task.childConversationId);
     if (!reservation || reservation.conversationId !== task.childConversationId || !history?.sessionId
       || history.locator?.conversationId !== task.childConversationId
       || task.workspaceRef?.id !== reservation.item?.workspace?.workspaceId
       || task.workspaceRef?.epoch !== reservation.item?.workspace?.workspaceEpoch) fail('history_unavailable');
-    return { reservation, history, workspace: reservation.item.workspace };
+    return { ownerRegistry, reservation, history, workspace: reservation.item.workspace };
   }
   function pending(taskId) { return journal.list().find(row => row.taskId === taskId && active(row)) || null; }
   function canStopAttempt(task, row, run) {
@@ -132,7 +154,7 @@ export function createSubagentConversations({ journal, getRegistry, prepareWorks
     }
   }
   function query(task) { target(task); return project(task); }
-  function send(task, {requestId,message}, assertCurrent) {
+  function send(task, {requestId,message}, assertCurrent, captureParent = null) {
     if (!uuid(requestId) || typeof message !== 'string' || !message.trim() || Buffer.byteLength(message) > 48 * 1024) fail('invalid_request');
     const submitted = message.trim(), existing = journal.read(requestId);
     if (existing) {
@@ -143,11 +165,16 @@ export function createSubagentConversations({ journal, getRegistry, prepareWorks
     if (!project(task).canSend) fail('conversation_busy');
     const proof = target(task);
     validateSubagentExecutionProfile({ kind:'subagent', taskId:task.taskId, access:task.access, builtinTools:task.executionPolicy?.builtinTools, leaf:task.executionPolicy?.leaf }, task.taskId);
+    // Bind only a newly accepted attempt. A replay must never transfer the
+    // original launch's cleanup responsibility to another runtime.
+    const parentScope = captureParent?.();
+    if (captureParent && (!parentScope || parentScope.nativeSessionId !== task.parentAnchor.nativeSessionId)) fail('stale_parent_scope');
     const row = journal.save({ version:1, attemptId:requestId, taskId:task.taskId, conversationId:task.childConversationId,
       nativeSessionId:proof.history.sessionId, messageDigest:digest(submitted), state:'accepted', cleanup:'not_started', revision:1 });
-    const run = { row, task:structuredClone(task), workspace:proof.workspace, locator:proof.history.sessionLocator,
+    const run = { row, parentScope, task:structuredClone(task), workspace:proof.workspace, locator:proof.history.sessionLocator,
       identity:proof.history.sessionIdentity, assertCurrent, scope:Object.freeze({id:requestId}), controller:new AbortController(),
       owner:null, lease:null, permit:false, launchStarted:false, prompted:false, finishing:false, finished:false, sequence:0 };
+    liveAttempts.set(proof.ownerRegistry, runs);
     runs.set(requestId,run);
     // Durable intent precedes every workspace/process effect; never replay it on startup.
     run.work = Promise.resolve().then(() => execute(run, submitted));
@@ -213,10 +240,16 @@ export function createSubagentConversations({ journal, getRegistry, prepareWorks
       const hasAttempt = journal.list().some(row => row.taskId === record.requestId);
       return hasAttempt && !allowedCommands.has(command) ? 'runtime_busy' : null;
     },
-    stopParent(anchor) {
-      const selected = [...runs.values()].filter(run => !run.finished && same(run.task.parentAnchor,anchor));
-      for (const run of selected) { run.cancelled = true; run.permit = false; run.controller.abort(); }
-      return Promise.allSettled(selected.map(run => stop(run.task,run.row.attemptId)));
+    stopParent(anchor, scope) {
+      const selected = [...runs.values()].filter(run => selectedByParent(run, anchor, scope));
+      for (const run of selected) { run.stopAnchor ||= run.parentScope || anchor; run.cancelled = true; run.permit = false; run.controller.abort(); }
+      return Promise.allSettled(selected.map(async run => {
+        // stop() returns a UI projection even when cleanup is still pending.
+        // Confirm the exact attempt, independent of any later journal entry.
+        await stop(run.task, run.row.attemptId);
+        if (!run.finished || run.row.cleanup !== 'confirmed') fail('cleanup_pending');
+        return { confirmed: true };
+      }));
     },
     async dispose() { disposed = true; await Promise.allSettled([...runs.values()].filter(run => !run.finished).map(run => stop(run.task,run.row.attemptId))); },
   });

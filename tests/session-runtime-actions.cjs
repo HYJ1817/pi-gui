@@ -11,6 +11,8 @@ const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'public/index.html'), 'utf8');
 const code = bundle(path.join(root, 'public/sessions.js')).code;
 const backendInstance = 'menu-fixture';
+const version = 'a'.repeat(64);
+const idle = { turn: false, compaction: false, approvals: 0, processes: 0, writes: false, children: 0, deliveries: 0, unknown: false };
 const A = '00000000-0000-4000-8000-00000000000a';
 const B = '00000000-0000-4000-8000-00000000000b';
 const project = { path: '/fixture/project', name: 'Fixture' };
@@ -35,6 +37,7 @@ function deferred() { let resolve, reject; const promise = new Promise((a, b) =>
 async function fixture(liveA = false, liveB = true) {
   const archived = new Set(), writes = [];
   const errors = [], requests = [], reads = [], posted = [], heldReads = [], shown = [];
+  const probes = [], replies = [];
   const console = new VirtualConsole(); console.on('jsdomError', error => errors.push(error.message));
   const dom = new JSDOM(html, { url: 'http://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: console });
   const w = dom.window, d = w.document;
@@ -49,7 +52,12 @@ async function fixture(liveA = false, liveB = true) {
     if (options.body) writes.push(url.pathname);
     if (url.pathname === '/api/runtime-sessions') {
       if (options.body) {
-        const body = JSON.parse(options.body), gate = deferred(); requests.push(body); posted.push(gate);
+        const body = JSON.parse(options.body);
+        if (body.action === 'restart-impact') {
+          probes.push(body);
+          return json(await (replies.shift() || { ok: true, version, impact: idle }));
+        }
+        const gate = deferred(); requests.push(body); posted.push(gate);
         return gate.promise;
       }
       reads.push(url.pathname);
@@ -89,6 +97,7 @@ async function fixture(liveA = false, liveB = true) {
   };
   return {
     w, d, errors, requests, reads, shown, selection, row, open, menuItem, patch, archived, writes,
+    probes, replies, impact: (changes, v = version) => replies.push({ ok: true, version: v, impact: { ...idle, ...changes } }),
     async confirmClose() {
       await until(() => !d.getElementById('confirmLayer').hidden, 'close confirmation');
       d.querySelector('#confirmCard button.danger').click();
@@ -276,7 +285,8 @@ test('close waits for an explicit decision and rechecks its owner', () => run(tr
 test('restart locks close too, captures the full owner and waits for authoritative replacement', () => run(true, true, async f => {
   const menu = f.open(A), restart = f.menuItem(menu, '重启会话'), close = f.menuItem(menu, '关闭会话');
   f.hold(); restart.click(); close.click(); restart.click(); await f.settle();
-  equal(f.requests, [{ action: 'restart', owner: owner(A) }], 'all lifecycle actions share the same conversation lock');
+  equal(f.probes, [{ action: 'restart-impact', owner: owner(A) }]);
+  equal(f.requests, [{ action: 'restart', owner: owner(A), args: { version, confirmed: false } }], 'all lifecycle actions share the same conversation lock');
   const busyMenu = f.open(A);
   ok(['重启会话', '关闭会话'].every(label => f.menuItem(busyMenu, label).disabled), 'both reopened live controls are disabled');
   f.patch(A, { owner: owner(A, 'two') }); await f.respond(0, { ok: true, owner: owner(A, 'two') });
@@ -380,7 +390,7 @@ test('a retained resume menu never resumes a conversation that became live', () 
 test('late success for A reconciles A but cannot select, clear or notify in B', () => run(true, true, async f => {
   f.record(A).draft = 'draft A';
   const b = f.record(B); b.draft = 'new draft B'; b.timeline.push({ kind: 'assistant', text: 'message B' });
-  f.menuItem(f.open(A), '重启会话').click(); f.selection.select(B);
+  f.menuItem(f.open(A), '重启会话').click(); await until(() => f.requests.length === 1, 'restart in flight'); f.selection.select(B);
   const bState = JSON.stringify({ owner: b.owner, draft: b.draft, timeline: b.timeline });
   f.patch(A, { owner: owner(A, 'two'), focused: true });
   await f.respond(0, { ok: true, conversationId: A, owner: owner(A, 'two') }); await f.settle();
@@ -463,3 +473,119 @@ test('workspace replacement also suppresses late errors even if selection ID is 
 }));
 
 after(() => console.log(`Session runtime actions: ${assertions} assertions passed; skipped=0; jsdom is not pixel acceptance`));
+
+test('restart of background B names the affected work, cancel does not mutate anything', () => run(true, true, async f => {
+  f.impact({ processes: 1, approvals: 2, writes: true, deliveries: 1, children: 1 });
+  f.menuItem(f.open(B), '重启会话').click(); await f.settle();
+  equal(f.probes, [{ action: 'restart-impact', owner: owner(B) }]);
+  const layer = f.d.getElementById('confirmLayer'), card = f.d.getElementById('confirmCard');
+  ok(!layer.hidden && card.textContent.includes('Title ' + B));
+  for (const word of ['进程', '审批', '写入', '子任务', '结果']) ok(card.textContent.includes(word), word);
+  equal(f.d.activeElement.textContent, '取消'); f.d.activeElement.click(); await f.settle();
+  equal(f.requests, []); equal(f.reads, []); equal(f.selection.selected, A);
+  ok(!f.menuItem(f.open(B), '重启会话').disabled);
+}));
+
+test('unknown impact can be rechecked and explicitly accepted using the latest evidence only', () => run(true, true, async f => {
+  f.impact({ unknown: true }); f.impact({ unknown: true, compaction: true }, 'b'.repeat(64));
+  f.menuItem(f.open(A), '重启会话').click(); await f.settle();
+  const card = f.d.getElementById('confirmCard');
+  ok(card.querySelector('button.alt')); card.querySelector('button.alt').click(); await f.settle();
+  equal(f.probes.length, 2); equal(f.requests, []); ok(card.textContent.includes('压缩'));
+  card.querySelector('button.danger').click(); await f.settle();
+  equal(f.requests, [{ action: 'restart', owner: owner(A), args: { version: 'b'.repeat(64), confirmed: true } }]);
+  await f.respond(0, { ok: false, code: 'restart_impact_changed' }); await f.settle();
+  equal(f.requests.length, 1); equal(f.probes.length, 2); ok(f.d.getElementById('toasts').textContent.includes('变化'));
+}));
+
+test('each explicit recheck that becomes idle has a visible receipt and never restarts', () => run(true, true, async f => {
+  for (const id of [A, B]) {
+    f.impact({ unknown: true }); f.impact({});
+    f.menuItem(f.open(id), '重启会话').click(); await f.settle();
+    f.d.querySelector('#confirmCard button.alt').click(); await f.settle();
+    equal(f.requests, []);
+    ok(f.d.getElementById('confirmLayer').hidden);
+    const message = f.d.querySelector('#toasts [role="status"]');
+    ok(message?.textContent.includes('没有会被中断的工作'), 'the previous check was already dismissed');
+    message.remove();
+  }
+  equal(f.probes.length, 4);
+}));
+
+test('an explicit retry retires its previous warning and the same failure is still reported', () => run(true, true, async f => {
+  const visible = () => [...f.d.querySelectorAll('#toasts .toast:not([data-leaving="true"])')];
+  for (let index = 0; index < 2; index++) {
+    f.impact({ processes: 1 });
+    f.menuItem(f.open(A), '重启会话').click(); await f.settle();
+    equal(visible().length, 0, 'obsolete error during a new decision');
+    f.d.querySelector('#confirmCard button.danger').click();
+    await f.respond(index, { ok: false, code: 'restart_impact_changed' }); await f.settle();
+    equal(visible().length, 1);
+    ok(visible()[0].textContent.includes('变化'));
+  }
+  equal(f.requests.length, 2);
+}));
+
+test('a missing or malformed report never becomes idle or opens a blind proceed button', () => run(true, true, async f => {
+  for (const response of [{ ok: true }, { ok: true, version, impact: {} }, { ok: false, network: true },
+    { ok: true, version, impact: { ...idle, processes: -1 } }, { ok: true, version, impact: { ...idle, future: true } }]) {
+    f.replies.push(response); f.menuItem(f.open(A), '重启会话').click(); await f.settle();
+    equal(f.requests, []); ok(f.d.getElementById('confirmLayer').hidden);
+  }
+  ok(f.d.getElementById('toasts').textContent.includes('核对'));
+}));
+
+test('owner change, transport loss, selection change and a pending send each withdraw the active restart decision', () => run(true, true, async f => {
+  const layer = f.d.getElementById('confirmLayer');
+  for (const invalidate of [() => { f.patch(A, { owner: owner(A, 'two') }); f.seed(); },
+    () => { f.patch(A, { execution: { branchEpoch: 1, startSequence: 1 } }); f.seed(); },
+    () => { f.w.setRuntimeTransport({ online: false }); f.w.setRuntimeTransport({ online: true }); },
+    () => { f.selection.select(B); f.selection.select(A); },
+    () => f.w.beginRuntimeSubmission(A)]) {
+    f.impact({ turn: true }); f.menuItem(f.open(A), '重启会话').click(); await f.settle();
+    ok(!layer.hidden); const oldYes = f.d.querySelector('#confirmCard button.danger');
+    invalidate(); await f.settle(); ok(layer.hidden); oldYes.click(); await f.settle(); equal(f.requests, []);
+  }
+}));
+
+test('a late idle probe cannot restart A after A → B → A, and does not replace an unrelated approval', () => run(true, true, async f => {
+  const gate = deferred(); f.replies.push(gate.promise);
+  f.menuItem(f.open(A), '重启会话').click(); await f.settle();
+  f.selection.select(B); f.selection.select(A); gate.resolve({ ok: true, version, impact: idle }); await f.settle();
+  equal(f.requests, []);
+  const other = f.w.confirmModal({ title: 'Other approval', meta: { id: 'other' } });
+  f.impact({ processes: 1 }); f.menuItem(f.open(A), '重启会话').click(); await f.settle();
+  equal(f.w.confirmSurfaceMeta().id, 'other'); equal(f.requests, []); f.w.dismissConfirm(); equal(await other, false);
+}));
+
+test('a stale target rejection reads back the new owner before an explicit retry', () => run(true, true, async f => {
+  f.replies.push({ ok: false, code: 'stale_runtime' });
+  f.patch(A, { owner: owner(A, 'new') });
+  f.menuItem(f.open(A), '重启会话').click(); await f.settle();
+  equal(f.requests, []); equal(f.reads.length, 1); equal(f.record(A).owner.runtimeGeneration, 'new');
+  f.menuItem(f.open(A), '重启会话').click(); await f.settle();
+  equal(f.requests[0].owner, owner(A, 'new')); await f.respond(0);
+}));
+
+test('unknown to idle recheck does not restart, and an uncertain write receipt is never replayed', () => run(true, true, async f => {
+  f.impact({ unknown: true });
+  f.menuItem(f.open(A), '重启会话').click(); await f.settle();
+  f.d.querySelector('#confirmCard button.alt').click(); await f.settle();
+  equal(f.probes.length, 2); equal(f.requests.length, 0);
+  ok(f.d.getElementById('confirmLayer').hidden);
+  f.menuItem(f.open(A), '重启会话').click(); await f.settle();
+  f.patch(A, { owner: owner(A, 'two') });
+  await f.reject(0); await f.settle();
+  equal(f.reads.length, 1); equal(f.record(A).owner.runtimeGeneration, 'two');
+  equal(f.requests.length, 1); ok(f.d.getElementById('toasts').textContent.includes('未确认'));
+}));
+
+test('an interrupted restart does not replace a waiting approval or send a response to it', () => run(true, true, async f => {
+  f.impact({ approvals: 1 });
+  f.menuItem(f.open(A), '重启会话').click(); await f.settle();
+  const old = f.d.querySelector('#confirmCard button.danger');
+  const approval = f.w.confirmModal({ title: 'New approval', surface: 'approval', meta: { id: 'approval' } });
+  f.patch(A, { owner: owner(A, 'two') }); f.seed(); old.click(); await f.settle();
+  equal(f.w.confirmSurfaceMeta().id, 'approval'); equal(f.requests.length, 0);
+  f.w.dismissConfirm(); equal(await approval, false);
+}));

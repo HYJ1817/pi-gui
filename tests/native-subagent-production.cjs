@@ -98,7 +98,7 @@ rl.on('line',async line=>{
 });
 `;
 
-async function fixture(t,{kind='classic',prepareGate=null,prepareFails=false,closeFails=false,reserveFails=false,withConversations=false,
+async function fixture(t,{kind='classic',prepareGate=null,prepareFails=false,getLease,closeFails=false,reserveFails=false,withConversations=false,
   parentBuiltins=['read','ls','find','grep'],thinkingLevel='high',lateHistory=false}={}) {
   const [{createNativeSubagents},{createSubagentStore},{createRuntimeRegistry},{createSessionRuntime},
     {createSessionToolScheduler},{createSessionToolBridge},policy] = await Promise.all([
@@ -121,8 +121,8 @@ async function fixture(t,{kind='classic',prepareGate=null,prepareFails=false,clo
   const workspace={projectId:'fixture-project',repoId:'fixture-repo',workspaceId:'project-fixture',workspaceEpoch:'epoch',cwd,root:cwd,branch:''};
   const frames=[],releases=[],adapters=[],parents=[],preparing=[],emitters=new Map();
   let registry,engine,conversations=null,currentCloseFails=closeFails;
-  engine=createNativeSubagents({store,getRegistry:()=>registry,publish:event=>frames.push(event),
-    stopConversations:anchor=>conversations?.stopParent(anchor),
+  engine=createNativeSubagents({store,getLease,getRegistry:()=>registry,publish:event=>frames.push(event),
+    stopConversations:anchor=>conversations ? conversations.stopParent(anchor) : [],
     prepareWorkspace:async(_scope,task)=>{
       preparing.push(task.taskId);if(prepareGate)await prepareGate.promise;
       if(prepareFails)throw Object.assign(Error('fixture partial creation remains coordinator-owned'),{code:'partial_creation'});
@@ -716,12 +716,25 @@ test('immediate natural completion creates one terminal result and racing cancel
 });
 
 test('a failed partial workspace preparation is not an authority to release coordinator-owned unknown resources',async t=>{
-  const f=await fixture(t,{prepareFails:true}),row=(await f.parent.spawn([input('partial')])).tasks[0];
+  let releasedId;
+  const f=await fixture(t,{prepareFails:true,getLease:id=>id===releasedId ? {status:()=> 'released'} : null});
+  const row=(await f.parent.spawn([input('partial')])).tasks[0];
   await until(()=>getTask(f,row.taskId).state==='failed');
   assert.equal(getTask(f,row.taskId).errorCode,'partial_creation');assert.deepEqual(f.releases,[]);
   assert.equal(getTask(f,row.taskId).cleanup,'unknown','a missing returned workspace is not proof of no retained resources');
   assert.equal(f.engine.canCancelTask(getTask(f,row.taskId)),true,'live parent retains a cleanup retry capability');
   assert.equal(f.registry.findByRequestId(row.taskId),null);assert.equal(f.trace().length,0);
+  try {
+    await assert.rejects(f.parent.parent.dispose(),{code:'cleanup_pending'});
+    assert.equal(getTask(f,row.taskId).cleanup,'unknown');
+    assert.deepEqual(f.releases,[]);
+  } finally {
+    // Only a subsequent release by the actual workspace coordinator permits disposal.
+    releasedId=row.taskId;
+  }
+  await f.parent.parent.dispose();
+  assert.equal(getTask(f,row.taskId).cleanup,'confirmed');
+  assert.deepEqual(f.releases,[]);
 });
 
 test('cold engine and Registry preserve active task history without relaunching or acquiring cancellation authority',async t=>{

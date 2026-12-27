@@ -1417,6 +1417,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 
 .cfg-cmds{display:flex;flex-direction:column;gap:6px;margin-bottom:7px}
 .cfg-cmd{display:flex;gap:6px;align-items:center}
+.cfg-field > label{overflow-wrap:anywhere}
 .cfg-field textarea{resize:none}
 .cfg-cmd textarea{flex:1;min-width:0}
 .cfg-cmd .cfg-cmd-name{flex:0 0 28%;font-family:inherit}

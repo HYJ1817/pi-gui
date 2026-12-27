@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createSubagentService } from './service.js';
 import { isRejectedPrompt, isTaskCleanupRetry } from './protocol.js';
 import { createSubagentParent } from './parent.js';
+import { appendConversationImpact } from './conversation.js';
 import { messageText } from './result.js';
 import { taskCreationSettled } from '../worktree-task-scope.js';
 import { isSubagentRequestId } from '../runtime-subagent-reservation.js';
@@ -110,6 +111,7 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
     return record.stopping;
   }
   const service = createSubagentService({store,
+    conversationImpact:(impact,owned,anchor)=>appendConversationImpact(getRegistry(),impact,owned,anchor),
     validateScope:scope=>{try{return parent(scope).valid()===true;}catch{return false;}},
     captureSelection:async scope=>{
       const record=parent(scope), state=await record.read('get_state');parent(scope);
@@ -333,7 +335,19 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
     }
     fail('stale_parent_scope');
   }
-  const engine={service,observe,stopConversations,
+  async function stopConversationsConfirmed(scope) {
+    let anchor = null;
+    try { anchor = scope.parentAnchor; } catch { /* A historical follow-up needs only its live scope. */ }
+    try {
+      const result = await stopConversations(anchor, scope);
+      return { confirmed: Array.isArray(result)
+        && result.every(item => item?.status === 'fulfilled' && item.value?.confirmed === true), result };
+    } catch {
+      // Still drain the parent's other children before reporting failure.
+      return { confirmed: false, result: [] };
+    }
+  }
+  const engine={service,observe,stopConversations,stopConversationsConfirmed,
     canCancelTask(task) { return service.canStopFromUi(task); },
     async cancelFromUi(parentAnchor,taskIds,selected) {
       if (selected?.length && selected.every(isTaskCleanupRetry)) {
@@ -350,9 +364,13 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
     registerParent(scope,record) {if(disposed||parents.has(scope))fail('stale_parent_scope');parents.set(scope,record);},
     invalidateParent(scope, info = {}) {
       try{service.freeze(scope);}catch{ /* Memory authority was already revoked by the RPC parent. */ }
-      try { void Promise.resolve(stopConversations(scope.parentAnchor)).catch(()=>{}); } catch { /* An unanchored parent has no followups. */ }
       parents.delete(scope);
-      if (info.reason !== 'parent_stopped') return service.stopScope(scope);
+      if (info.reason === 'parent_stopped') return;
+      const followups = Promise.resolve().then(() => stopConversationsConfirmed(scope));
+      return Promise.all([followups, service.stopScope(scope)]).then(([conversations, result]) => ({
+        ...result, conversations: conversations.result,
+        confirmed: conversations.confirmed && result.confirmed === true,
+      }));
     },
     createParent(options) {return createSubagentParent({...options,engine});},
     async dispatch(scope,command,options) {

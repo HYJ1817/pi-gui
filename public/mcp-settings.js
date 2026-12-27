@@ -1637,7 +1637,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
   async function restartRuntime() {
     const workspace = getWorkspace();
     const result = await restart(workspace);
-    if (!isCurrentWorkspace(workspace)) return;
+    if (result?.cancelled || !isCurrentWorkspace(workspace)) return;
     if (result?.ok === false && !disposed) toast(result.error || '会话重启未获确认。', 'warn');
   }
 

@@ -55,6 +55,7 @@ import { samePath } from './lib/git-worktree.js';
 import { createProjectConfig, createProjectConfigScope } from './server/project-config.js';
 import { createSpecs } from './server/specs.js';
 import { createFiles } from './server/files.js';
+import { createFileSearchScope } from './server/file-search-scope.js';
 import { createFileEditor } from './server/file-editor.js';
 import { createExternalGrants, projectExternalGrantError } from './server/external-grants.js';
 import { createTerminal } from './server/terminal.js';
@@ -653,7 +654,7 @@ const primaryNativeParent = createSubagentParent({launch:piLaunch,kind:'classic'
   readPersisted:async scope=>{const target=await sessions.resolveByUuidAsync(scope.nativeSessionId);return readSubagentNativeHistory(target?.file,target);},
   engine:{registerParent:(...args)=>nativeSubagentsRef.registerParent(...args),invalidateParent:(...args)=>nativeSubagentsRef.invalidateParent(...args),
     dispatch:(...args)=>nativeSubagentsRef.dispatch(...args),confirmReceipt:(...args)=>nativeSubagentsRef.confirmReceipt(...args),
-    stopConversations:anchor=>nativeConversationsRef?.stopParent(anchor),get service(){return nativeSubagentsRef.service;}},
+    stopConversationsConfirmed:scope=>nativeSubagentsRef.stopConversationsConfirmed(scope),get service(){return nativeSubagentsRef.service;}},
 });
 const primaryToolLaunch = primaryToolGuard;
 const processAdmission = () => !toolScheduler.coordinating()
@@ -1077,6 +1078,11 @@ const fileEditor = createFileEditor({
 });
 const files = createFiles({
   scopeForRequest: workspaceScopeForRequest,
+  scopeForSearch: createFileSearchScope({
+    getProjects: () => projects.read().items,
+    getRegistry: () => runtimeRegistryRef,
+    fallback: workspaceScopeForRequest,
+  }),
   protectedRoots: [uploads.uploadDir],
   grants: externalGrants,
   mainOwnedPersistence: Boolean(desktopEnvironment),
@@ -2132,7 +2138,7 @@ nativeWorkspaceRef = createSubagentWorkspaceCoordinator({scheduler:toolScheduler
   },
 });
 const nativeSubagents=nativeSubagentsRef=createNativeSubagents({store:nativeSubagentStore,getRegistry:()=>runtimeRegistryRef,
-  stopConversations:anchor=>nativeConversationsRef?.stopParent(anchor),
+  stopConversations:(anchor,scope)=>nativeConversationsRef?.stopParent(anchor,scope),
   prepareWorkspace:nativeWorkspaceRef.prepareWorkspace,getLease:nativeWorkspaceRef.taskLease,
   publish:(event,scope)=>{let anchor=null;try{anchor=scope.parentAnchor;}catch{}
     if(anchor)sse.publish({...event,parent:anchor});},

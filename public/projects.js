@@ -23,7 +23,7 @@ import { openModal, confirmModal } from './ui/modal.js';
 import { openActionMenu, MENU_ICONS } from './ui/action-menu.js';
 import { openProjectSettings } from './project-config.js';
 import { toast } from './ui/toast.js';
-import { applyProjectState, loadStatus, setBridgeState, setTitleText, syncTitleProject } from './shell.js';
+import { applyProjectState, loadStatus, setBridgeState, setTitleText, syncTitleProject, setWorktreeProjectResolver } from './shell.js';
 import { refreshGitNow, resetChanges } from './git.js';
 import { classicThreadSessionId, clearThread, saveClassicReadingPosition, setStreaming } from './messages.js';
 import { clearSessionPlans } from './session-plans.js';
@@ -65,6 +65,14 @@ export function projectForConversation(item) {
   }
   return registeredProject(item?.workspace?.cwd);
 }
+
+// A managed Classic worktree has a distinct cwd and active parent in the
+// same inventory response. Never infer that relation from a UUID-like path.
+setWorktreeProjectResolver((cwd, workspace) => {
+  if (workspace) return projectForConversation({ kind: 'worktree', workspace });
+  if (samePath(cwd, projectData.cwd) && !samePath(cwd, projectData.active)) return registeredProject(projectData.active);
+  return null;
+});
 
 export function setConversationProject(project) {
   const next = project?.path || '';
@@ -249,7 +257,7 @@ export async function loadProjects(generation = S.workspaceGeneration, { animate
   try { hadSelection = Boolean(localStorage.getItem(sessionSelectionKey)); } catch { /* optional */ }
   projectLoadError = '';
   if (j && j.ok !== false) {
-    projectData = { active: j.active || '', items: j.items || [] };
+    projectData = { active: j.active || '', cwd: j.cwd || '', items: j.items || [] };
     // A missing file returns an empty list. Retain evidence of the prior
     // manifest without keeping stale project rows available for activation.
     manifestExpected = j.manifestMissing ? manifestExpected || hadSelection : projectData.items.length > 0;

@@ -2,7 +2,7 @@
  * commands are correlated with accepted runtime events; an HTTP write ack only
  * confirms transport. Credentials and raw response diagnostics never live here. */
 import { runtimeSessionAction, fetchDraftModelOptions } from './api.js';
-import { runtimeStore, onRuntimeChange } from './runtime-state.js';
+import { runtimeStore, onRuntimeChange, getRuntimeTransport } from './runtime-state.js';
 import { modelIdentity, modelCapability } from './model-capabilities.js';
 import { isThinkingLevel, thinkingAvailability } from './thinking-availability.js';
 import { uiText } from './ui-language.js';
@@ -34,7 +34,7 @@ function draftSelection(draft, model) {
 }
 
 export function createRuntimeModels({ store = runtimeStore, request = runtimeSessionAction,
-  draftRequest = fetchDraftModelOptions, subscribe = onRuntimeChange, onChange = () => {}, timeoutMs = 10000 } = {}) {
+  draftRequest = fetchDraftModelOptions, subscribe = onRuntimeChange, onChange = () => {}, isActive = () => false, timeoutMs = 10000 } = {}) {
   const entries = new Map(), drafts = new Map(); let alive = true;
   const backendEpoch = () => store.backendEpoch?.();
   function draftFor(id) {
@@ -141,6 +141,27 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
   }
   function current(id, entry, token) { return alive && entries.get(id) === entry && entry.token === token && same(store.get(id)?.owner, entry.owner); }
   function notify(id) { if (alive) onChange(id); }
+  function connected() {
+    const transport = getRuntimeTransport();
+    return transport.online && !transport.recovering;
+  }
+  // Only the visible conversation should issue reads. A local write owns its
+  // confirmation until it finishes; its own read may consume this invalidation.
+  function refreshStale(id, entry) {
+    if (entry.value.readStatus !== 'stale' || entry.scheduled) return;
+    entry.scheduled = true;
+    queueMicrotask(() => {
+      entry.scheduled = false;
+      if (current(id, entry, entry.token) && entry.value.readStatus === 'stale' && !entry.writeTail
+        && !entry.blocked && entry.owner.sessionId && store.get(id).item.lifecycle === 'ready' && connected() && isActive(id)) void refresh(id);
+    });
+  }
+  function markStale(id, entry) {
+    entry.confirmedIntent = null;
+    entry.value.readStatus = 'stale';
+    notify(id);
+    refreshStale(id, entry);
+  }
   function begin(id, entry) { retire(entry); entry.value.pending = true; entry.value.notice = ''; notify(id); return entry.token; }
   function finish(id, entry, token, notice = '') {
     if (!current(id, entry, token)) return;
@@ -149,6 +170,7 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
     notify(id);
   }
   async function readback(id, entry, token, signal) {
+    if (!connected()) { entry.value.readStatus = 'stale'; return false; }
     // Keep the last reliable model/value on failure, but revoke its permission
     // to write until a new state + levels pair has been confirmed.
     entry.value.readStatus = 'error';
@@ -159,7 +181,8 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
       read('get_state'), read('get_available_thinking_levels'),
       entry.catalogValid ? null : read('get_available_models').catch(() => null),
     ]);
-    if (signal?.aborted || !current(id, entry, token)) return false;
+    // An external write or a transport cut can invalidate a pair in flight.
+    if (signal?.aborted || !current(id, entry, token) || entry.value.readStatus === 'stale') return false;
     if (!state?.ok || !state.data || !Object.hasOwn(state.data, 'model')) return false;
     const model = safeModel(state.data.model);
     if (state.data.model && !model) return false;
@@ -185,9 +208,9 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
   }
   function refresh(id, { signal, force = false } = {}) {
     const entry = alive && !signal?.aborted && entryFor(id); if (!entry) return false;
-    if (entry.blocked) return Promise.resolve(false);
+    if (entry.blocked || !connected()) return Promise.resolve(false);
     if (entry.writeTail) return entry.writeTail;
-    if (!force && entry.refresh) return entry.refresh;
+    if (!force && entry.refresh && entry.value.readStatus !== 'stale') return entry.refresh;
     if (force) { entry.catalogValid = false; entry.catalogEpoch++; }
     const token = begin(id, entry);
     const flight = (async () => {
@@ -248,7 +271,11 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
     const run = () => mutateNow(id, entry, command, intent);
     const flight = previous ? previous.then(run, run) : run();
     entry.writeTail = flight;
-    void flight.then(() => { if (entry.writeTail === flight) entry.writeTail = null; });
+    void flight.then(() => {
+      if (entry.writeTail !== flight) return;
+      entry.writeTail = null;
+      refreshStale(id, entry);
+    });
     return flight;
   }
   function invalidate() {
@@ -264,6 +291,10 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
   const unsubscribe = subscribe(frame => {
     for (const [id, entry] of [...entries]) {
       if (!same(store.get(id)?.owner, entry.owner)) { retire(entry); entries.delete(id); notify(id); }
+      else if (frame?.type === 'runtime_transport') {
+        if (!connected()) markStale(id, entry);
+        else refreshStale(id, entry);
+      }
     }
     if (frame?.type !== 'runtime_event' || frame.event?.type !== 'response') return;
     const id = frame.owner?.conversationId, entry = entries.get(id), waiter = entry?.waiter;
@@ -272,7 +303,7 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
       entry.waiter = null; waiter.resolve({ success: frame.event.success === true });
       if (entry.blocked === waiter.id) { entry.blocked = null; void refresh(id); }
     } else if (frame.event.success === true && ['set_model', 'cycle_model', 'set_thinking_level', 'cycle_thinking_level'].includes(frame.event.command)) {
-      entry.confirmedIntent = null; entry.value.readStatus = 'stale'; notify(id);
+      markStale(id, entry);
     }
   });
   function captureSendIntent(id) {

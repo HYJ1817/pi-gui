@@ -14,6 +14,17 @@
  */
 const BLANK_TITLES = new Set(['（还没有消息）', '新会话（还没有消息）']);
 
+export function generatedWorktreeBranch(workspace) {
+  return Boolean(workspace?.workspaceId && workspace.branch === 'pi-gui/p32/' + workspace.workspaceId);
+}
+
+// Only a generated branch used as a fallback is a placeholder. A native
+// or manually chosen title always belongs to the user, even when identical.
+export function runtimeDisplayTitle(item, title, unnamed) {
+  return item?.kind === 'worktree' && (item.titleSource === 'fallback' || !item.title && !item.sessionName)
+    && generatedWorktreeBranch(item.workspace) && title === item.workspace.branch ? unnamed : title;
+}
+
 /** 列表条目真正要显示的标题。
  *  空会话在磁盘上可能已经被写成 `（还没有消息）`，那不是用户起的名字，
  *  顶部标题仍应显示「新会话」；pending 条目同理。 */

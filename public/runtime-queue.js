@@ -1,4 +1,5 @@
 import { uiText } from './ui-language.js';
+import { foldPreviousInputs } from './runtime-recovery-cards.js';
 import { beginQueuedDelivery, interruptPendingRun, markPendingRun, captureRecoveredInputs, recoveredInputTexts,
   runtimePromptId, pendingRunRevision, settlePendingRun, textDraftKey, sameRecoveredInputs } from './runtime-draft.js';
 
@@ -7,6 +8,22 @@ import { beginQueuedDelivery, interruptPendingRun, markPendingRun, captureRecove
 const HOLD_MS = 8000;
 const MAX_HELD = 12;
 
+// After a short turn the backend can be idle while this window still owes
+// a delivery. Read the existing timers, never the persisted recovery cards.
+const queueFor = new WeakMap();
+export function localQueueVersion(record) {
+  return queueFor.get(record)?.pendingIds(record) || '';
+}
+
+// Retire the confirmed timers before the restart request can yield. A
+// rejected or lost response must not turn saved input back into a send.
+export function retainLocalQueueForRestart(record, version) {
+  const queue = queueFor.get(record);
+  if (!version || queue?.pendingIds(record) !== version) return false;
+  queue.retain(record);
+  return true;
+}
+
 function node(tag, className, text) {
   const element = document.createElement(tag);
   element.className = className;
@@ -14,7 +31,7 @@ function node(tag, className, text) {
   return element;
 }
 
-export function createRuntimeQueue({ host, current, deliver, refresh }) {
+export function createRuntimeQueue({ host, owns, current, deliver, refresh }) {
   const held = new Set();
   const list = node('div', 'rtc-queue-items');
   host.prepend(list);
@@ -29,8 +46,24 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
   };
   storageWindow.addEventListener('storage', onStorage);
 
+  function pendingRows(record) {
+    // A temporary read can block dispatch without cancelling the timer.
+    // Restart covers all unsent rows still owned by this runtime.
+    return [...held].filter(row => row.record === record && !row.dispatched && owns(row));
+  }
+  const localQueue = {
+    pendingIds: record => pendingRows(record).map(row => row.id).join(','),
+    retain(record) {
+      for (const row of pendingRows(record)) remove(row, true);
+      queueMicrotask(refresh);
+    },
+  };
+
   function remove(row, retain, transferred = false) {
     if (!held.delete(row)) return;
+    if (queueFor.get(row.record) === localQueue && ![...held].some(other => other.record === row.record)) {
+      queueFor.delete(row.record);
+    }
     clearTimeout(row.timer);
     clearTimeout(row.waitTimer);
     // A restored entry already owns a durable copy. Cancelling only detaches
@@ -96,7 +129,7 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
     try { accepted = await deliver(row); }
     finally {
       // The turn can end during the asynchronous model preflight. Only an
-      // unsent row can change from a follow_up to an ordinary prompt here.
+      // unsent row can change from an in-turn command to a new prompt here.
       if (!row.dispatched && !row.preflightFailed && !after && row.after && held.has(row)) {
         row.sending = false;
         void dispatch(row);
@@ -125,7 +158,47 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
     return true;
   }
 
+  // Snapshot only cards that predate this live request. A new copy appearing
+  // during the turn, or a held input with no attempt, must stay in sight.
+  const continuations = new WeakMap();
+  function observeContinuation(record, { event, eventSequence }) {
+    if (!event || event._replay) return;
+    const backend = record.owner?.backendInstance;
+    if (event.type === 'execution_submission' && event.command === 'prompt') {
+      continuations.delete(record);
+      const snapshot = event.id && captureRecoveredInputs(record, backend);
+      if (snapshot?.entries.some(entry => !entry.held)) continuations.set(record, {
+        request: event.id, snapshot, owner: record.owner, branch: record.branchEpoch, sequence: eventSequence,
+      });
+      return;
+    }
+    const prior = continuations.get(record);
+    if (!prior) return;
+    if (prior.sequence + 1 !== eventSequence || prior.branch !== record.branchEpoch
+      || Object.keys(prior.owner).some(key => prior.owner[key] !== record.owner?.[key])
+      || ['execution_branch', 'stop_state', 'execution_stop', 'bridge_status'].includes(event.type)
+      || event.type === 'response' && event.id === prior.request && event.success === false) {
+      continuations.delete(record);
+      return;
+    }
+    prior.sequence = eventSequence;
+    if (event.type !== 'agent_settled') return;
+    continuations.delete(record);
+    if (event.aborted || event.generationResult?.outcome !== 'success'
+      || event.generationResult.requestId !== prior.request
+      || event.generationRequestId && event.generationRequestId !== prior.request) return;
+    // If a concurrent interruption changed the set under review, keep the
+    // whole set visible. Ordinary in-flight backups are not recovery cards.
+    const latest = captureRecoveredInputs(record, backend);
+    if (latest?.key !== prior.snapshot.key || latest.entries.length !== prior.snapshot.entries.length
+      || latest.entries.some((entry, i) => entry.source !== prior.snapshot.entries[i].source
+        || entry.index !== prior.snapshot.entries[i].index || entry.held !== prior.snapshot.entries[i].held)) return;
+    foldPreviousInputs(prior.snapshot);
+    if (scope?.key === textDraftKey(record)) { scope.runs = -1; recovered = null; }
+  }
+
   function observe(record, frame) {
+    observeContinuation(record, frame);
     for (const row of held) {
       if (row.record !== record || row.dispatched) continue;
       const event = frame.event;
@@ -146,7 +219,9 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
         }
         if (event.type === 'agent_settled') {
           const attempt = record.turnStates.get(row.turn);
-          if (row.type !== 'follow_up' || row.successor || row.after || !row.request || event.aborted
+          // Both delivery modes still belong to this window until dispatch.
+          // A successful short turn leaves the original undo timer in charge.
+          if (!['steer', 'follow_up'].includes(row.type) || row.successor || row.after || !row.request || event.aborted
             || event.generationResult?.outcome !== 'success' || event.generationResult.requestId !== row.request
             || event.generationRequestId && event.generationRequestId !== row.request
             || !attempt?.settled || attempt.stopped || attempt.failure || attempt.branchEpoch !== row.branch) {
@@ -183,6 +258,7 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
       ? holdsEntry(row.restored) : !markPendingRun(row.origin, text, row.id, { held: true }))) return false;
     row.predecessor = [...held].find(other => other.sending && other.record === row.record && other.turn === row.turn)?.id;
     held.add(row);
+    queueFor.set(row.record, localQueue);
     row.timer = setTimeout(() => dispatch(row), HOLD_MS);
     revision++;
     return true;

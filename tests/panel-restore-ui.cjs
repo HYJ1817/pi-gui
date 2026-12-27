@@ -9,7 +9,7 @@ const { bundle } = require('./esm-bundle.cjs');
 async function checkRuntimeRestore(html, ok) {
   const code = bundle(path.resolve(__dirname, '../public/app.js')).code;
   const project = { path: 'C:\\fixture\\example', name: 'example', skillsProjectId: '12345678abcdef00', worktreeProjectId: 'p' };
-  const worktree = { path: 'C:\\fixture\\worktree', name: 'worktree', skillsProjectId: '12345678abcdef01', worktreeProjectId: 'other' };
+  const worktree = { path: 'C:\\fixture\\4a11669b-8f05-45c1-b712-69fc81bfb7f6', name: 'worktree', skillsProjectId: '12345678abcdef01', worktreeProjectId: 'other' };
   const id = 'fdb2a6e7-e18d-4cb7-a0d5-90b6771199d4';
   const workspace = { projectId: 'p', repoId: 'repo', workspaceId: 'project-ws', workspaceEpoch: 'epoch', cwd: project.path };
   const owner = { backendInstance: 'backend', projectId: 'p', repoId: 'repo', workspaceId: 'project-ws', workspaceEpoch: 'epoch',
@@ -20,7 +20,7 @@ async function checkRuntimeRestore(html, ok) {
   const worktreeOwner = { ...owner, conversationId: '98e79ae3-cdac-4a4d-b388-93fe1faa6dc0', workspaceId: 'worktree-ws',
     runtimeId: 'worktree-rt', sessionId: 'a4657d77-8d1f-47a6-9110-be96833fae77' };
   const worktreeItem = { ...item, kind: 'worktree', conversationId: worktreeOwner.conversationId, owner: worktreeOwner,
-    nativeSessionId: worktreeOwner.sessionId, workspace: { ...workspace, cwd: worktree.path, workspaceId: worktreeOwner.workspaceId } };
+    nativeSessionId: worktreeOwner.sessionId, workspace: { ...workspace, cwd: worktree.path, branch: 'fix/search', workspaceId: worktreeOwner.workspaceId } };
   const key = 'pi-gui:secondary-tabs:v1';
   const scope = JSON.stringify([id, workspace.workspaceId, owner.sessionId]);
   const checkpoint = (view, target = scope) => JSON.stringify([[target, { tabs: [{ id: 'tab', view }], active: 'tab' }]]);
@@ -29,7 +29,7 @@ async function checkRuntimeRestore(html, ok) {
     && Object.keys(b).every(key => Object.hasOwn(a, key) && a[key] === b[key]);
   const launch = async (tabs, paneState = '', projects = [project], recovery = 'current') => {
     const { window: w } = new JSDOM(html, { url: 'http://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true });
-    const requests = [], restarts = [], writes = [], eventReads = [], historyReads = [];
+    const requests = [], restarts = [], writes = [], eventReads = [], historyReads = [], probes = [];
     w.localStorage.setItem('pi-gui.selected-conversation.v1', id);
     w.sessionStorage.setItem(key, tabs);
     w.sessionStorage.setItem('pi-gui:secondary-pane-state:v2', paneState);
@@ -45,6 +45,11 @@ async function checkRuntimeRestore(html, ok) {
       if (url === '/api/runtime-sessions') {
         if (!options.body) return json({ backendInstance: 'backend', items: registered });
         const body = JSON.parse(options.body);
+        if (body.action === 'restart-impact') {
+          probes.push(body.owner);
+          return json({ version: 'a'.repeat(64), impact: { turn: false, compaction: false, approvals: 0,
+            processes: probes.length === 1 ? 1 : 0, writes: false, children: 0, deliveries: 0, unknown: false } });
+        }
         if (body.action === 'events' || body.action === 'execution-history') {
           const target = registered.find(row => sameOwner(body.owner, row.owner));
           if (!target) return json({ ok: false, code: 'stale_runtime' });
@@ -82,7 +87,7 @@ async function checkRuntimeRestore(html, ok) {
     };
     w.eval(code);
     await new Promise(resolve => w.requestAnimationFrame(() => w.requestAnimationFrame(resolve)));
-    return { w, requests, restarts, writes, eventReads, historyReads, find: selector => w.document.querySelector(selector) };
+    return { w, requests, restarts, writes, probes, eventReads, historyReads, find: selector => w.document.querySelector(selector) };
   };
 
   const state = JSON.stringify([[scope, { changes: { lastChangesListScroll: 600 } }]]);
@@ -173,6 +178,12 @@ async function checkRuntimeRestore(html, ok) {
     try {
       await app.w.focusRuntimeById(worktreeItem.conversationId);
       ok('Worktree stays grouped under the parent project', app.w.projectForConversation(worktreeItem)?.path === project.path);
+      ok('Worktree crumb identifies the project and branch while its tooltip retains the real cwd',
+        app.find('#titleProject').textContent === 'example · fix/search' && app.find('#titleProjectContext').title === worktree.path);
+      app.w.document.dispatchEvent(new app.w.CustomEvent('pi-gui:runtime-title', {
+        detail: { conversationId: worktreeItem.conversationId, title: 'New title' },
+      }));
+      ok('Worktree label survives a title update', app.find('#titleProject').textContent === 'example · fix/search');
       app.find('#navSkills').click();
       await tick();
       const expected = registered ? '/api/skills?project=' + worktree.skillsProjectId : '/api/skills';
@@ -196,7 +207,14 @@ async function checkRuntimeRestore(html, ok) {
           && write.url === '/api/skills/aaaaaaaaaaaaa001?project=' + worktree.skillsProjectId);
         return [...app.w.document.querySelectorAll('.skills-notice-actions button')].find(button => button.textContent === '重启 pi');
       };
-      (await toggle()).click();
+      const first = await toggle(); first.click();
+      await tick();
+      ok('skill notice checks the exact owner and pauses for its running process', app.probes.length === 1
+        && app.probes[0].runtimeId === worktreeOwner.runtimeId && !app.restarts.length && !app.find('#confirmLayer').hidden);
+      app.find('#confirmCard button').click(); await tick();
+      ok('cancel keeps the skill notice, restores retry and sends no restart', first.isConnected && !first.disabled
+        && !first.hasAttribute('aria-busy') && !app.restarts.length);
+      first.click();
       await tick();
       ok('restart reaches only the Worktree owner', app.restarts.length === 1
         && app.restarts[0].workspaceId === worktreeOwner.workspaceId && app.restarts[0].conversationId === worktreeItem.conversationId);

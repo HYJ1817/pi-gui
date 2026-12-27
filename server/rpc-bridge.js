@@ -227,28 +227,65 @@ export function createRpcBridge({
   const pending = new Map();
   const updateApprovals = new Map();
   const updateCommands = new Map();
+  // Private write replies may arrive after the caller's deadline. Keep only
+  // their identity and command, never the request, callback or payload.
+  const privateWrites = new Map();
+  const sessionMutation = type => ['new_session', 'switch_session', 'fork', 'clone'].includes(type);
+  // Turns, compaction, approvals and Stop have their own Registry identities.
+  const otherWrites = new Set([
+    'set_model', 'cycle_model', 'set_thinking_level', 'cycle_thinking_level', 'set_session_name',
+    'set_steering_mode', 'set_follow_up_mode', 'set_auto_compaction', 'set_auto_retry',
+    'bash', 'export_html', 'navigate_tree',
+  ]);
   // Request `command` is payload for bash (and may be an extra caller field).
   // Only request.type and response.command name the RPC operation.
   const updateKey = (id, command) => JSON.stringify([typeof id, id ?? null, command]);
   let nextRequestId = 1;
   function trackCommand(cmd, publicMutation = false, publicId = undefined) {
     const key = updateKey(cmd.id, cmd.type), previous = updateCommands.get(key);
+    // Reusing a public id can leave several writes under one wire key. Keep
+    // their identities in place of the aggregate count, without retaining cmd.
+    if (otherWrites.has(cmd.type)) {
+      const entry = previous || { command: cmd.type, writes: new Set() };
+      const write = {};
+      entry.writes.add(write);
+      updateCommands.set(key, entry);
+      return { key, entry, write };
+    }
     const entry = { command: cmd.type, count: (previous?.count || 0) + 1, publicMutation, publicId, uncertain: false };
     updateCommands.set(key, entry);
     return { key, entry };
   }
   function untrackCommand(ticket) {
     if (!ticket || updateCommands.get(ticket.key) !== ticket.entry) return;
-    if (ticket.entry.count > 1) ticket.entry.count--;
+    const { writes } = ticket.entry;
+    if (writes) {
+      // A failed write has its own ticket. A Pi reply only echoes the key.
+      writes.delete(ticket.write ?? writes.values().next().value);
+      if (writes.size) return;
+      updateCommands.delete(ticket.key);
+    } else if (ticket.entry.count > 1) ticket.entry.count--;
     else updateCommands.delete(ticket.key);
+  }
+  function restartWrites() {
+    const writes = [...privateWrites.values()];
+    // Session changes already use the mutation ledger, including after a timeout.
+    for (const entry of updateCommands.values()) {
+      if (sessionMutation(entry.command)) writes.push(entry);
+      else if (entry.writes) {
+        for (const write of entry.writes) writes.push(write);
+      }
+    }
+    return writes;
   }
   // A timeout or partial write is result-unknown, not proof that Pi kept the
   // native session. Keep the mutation visible but never call it still pending.
   function markUnknown(ticket) {
-    if (ticket && updateCommands.get(ticket.key) === ticket.entry) ticket.entry.uncertain = true;
+    if (ticket && updateCommands.get(ticket.key) === ticket.entry) (ticket.write || ticket.entry).uncertain = true;
   }
   function commandResponse(msg) {
     if (typeof msg.success !== 'boolean') return null;
+    if (msg.command && privateWrites.get(msg.id)?.command === msg.command) privateWrites.delete(msg.id);
     const key = updateKey(msg.id, msg.command), entry = updateCommands.get(key);
     if (!entry) return null;
     untrackCommand({ key, entry });
@@ -270,6 +307,7 @@ export function createRpcBridge({
       entry.resolve(value);
     }
     pending.clear();
+    privateWrites.clear();
     clearApprovals();
     updateCommands.clear();
   }
@@ -325,7 +363,6 @@ export function createRpcBridge({
   const classicTree = !isWin && spawnProcess === spawn && typeof killProcessTree === 'function';
   let providerLaunch = null;
   let providerSessionEpoch = 0;
-  const sessionMutation = type => ['new_session', 'switch_session', 'fork', 'clone'].includes(type);
   function spawnPi(target, args, browser = null, witness = null) {
     /* 把访问令牌从 pi 的环境里摘掉。
      *
@@ -678,7 +715,8 @@ export function createRpcBridge({
           const entry = pending.get(msg.id);
           // A matching id with another command or no authoritative result cannot
           // settle a mutation. Keep its unknown ownership through the timeout.
-          if (msg.command !== entry.command || sessionMutation(entry.command) && typeof msg.success !== 'boolean') continue;
+          if (msg.command !== entry.command || (sessionMutation(entry.command) || privateWrites.has(msg.id))
+            && typeof msg.success !== 'boolean') continue;
           pending.delete(msg.id);
           clearTimeout(entry.timer);
           if (entry.maxResponseBytes && Buffer.byteLength(line) > entry.maxResponseBytes) {
@@ -902,8 +940,11 @@ export function createRpcBridge({
       // fake Pi reply cannot be mistaken for a different Stop generation.
       if (typeof onId === 'function') onId(id);
       let ticket = null;
+      const write = otherWrites.has(cmd.type) ? { command: cmd.type } : null;
+      if (write) privateWrites.set(id, write);
       const timer = setTimeout(() => {
         pending.delete(id);
+        if (write) write.uncertain = true;
         markUnknown(ticket);
         safeLog('bridge.request_timeout', { operation: operationOf(cmd), durationMs: timeoutMs, bridgeRun });
         resolve(null);
@@ -921,6 +962,10 @@ export function createRpcBridge({
       }
       const writeFailed = error => {
         const definitelyNotSent = unqueuedWrite(error);
+        if (write && privateWrites.get(id) === write) {
+          if (definitelyNotSent) privateWrites.delete(id);
+          else write.uncertain = true;
+        }
         // A delayed write callback may arrive after request timeout. It may
         // release only this exact ticket, never another operation or process.
         if (definitelyNotSent) untrackCommand(ticket);
@@ -1606,7 +1651,7 @@ export function createRpcBridge({
   }
 
   return { start, send, request, abortAndWait, stopState, captureCommandGuard, confirmCompactionStop, retireCompaction,
-    restart, stop, prepareShutdown, getState, buildArgs, pauseForMaintenance, resumeFromMaintenance, maintenanceState,
+    restart, stop, restartWrites, prepareShutdown, getState, buildArgs, pauseForMaintenance, resumeFromMaintenance, maintenanceState,
     // Backend-only proof: a projected bridge_status is not itself an exit receipt.
     lostRunner: run => !pi && !maintenance && !restartRequested && !runtime.isShuttingDown()
       && run === bridgeRun && lastTree?.run === run && lastTree.unexpected,

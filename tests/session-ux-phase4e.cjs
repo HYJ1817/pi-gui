@@ -305,6 +305,9 @@ const { JSDOM } = require('jsdom');
     if (!options.body) return url === '/api/sessions' ? { ok: true, sessions: [] } : snapshot();
     const body = JSON.parse(options.body);
     requests.push(body);
+    if (body.action === 'restart-impact') return { ok: true, version: 'a'.repeat(64), impact: {
+      turn: false, compaction: false, approvals: 0, processes: 0, writes: false, children: 0, deliveries: 0, unknown: false,
+    } };
     if (body.action === 'focus') {
       const target = body.owner.conversationId;
       const row = items.find(entry => entry.conversationId === target);

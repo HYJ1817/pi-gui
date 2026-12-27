@@ -999,7 +999,8 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
         });
         await check('已有多个执行线时重启只换目标 owner，其他回合保持运行', async () => {
           const peers = ids.slice(1, 5).map(id => many.getOwner(id)), old = many.getOwner(ids[0]);
-          await many.restart(old); await tick(); const current = many.getOwner(ids[0]);
+          const report = many.restartImpact(old); assert.equal(report.impact.turn, true);
+          await many.restart(old, { version: report.version, confirmed: true }); await tick(); const current = many.getOwner(ids[0]);
           assert.notEqual(current.runtimeId, old.runtimeId); assert.equal(current.sessionId, old.sessionId);
           assert.equal(many.liveCount(), 5); assert.equal(many.runningCount(), 4);
           assert.deepEqual(ids.slice(1, 5).map(id => many.getOwner(id)), peers);
@@ -1347,7 +1348,8 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
         try {
           const previous = await f.bind(); gate = f.gate(); await f.settleGate(gate);
           gate.result.reject(lookupFailure()); await tick();
-          await f.instance.restart(previous); await tick();
+          const report = f.instance.restartImpact(previous); assert.equal(report.impact.unknown, true);
+          await f.instance.restart(previous, { version: report.version, confirmed: true }); await tick();
           const current = f.instance.getOwner(previous.conversationId), item = f.instance.snapshot().items[0];
           assert.equal(f.children[0].disposeCalls, 1); assert.equal(f.children.length, 2); assert.equal(f.children[1].disposeCalls, 0);
           assert.notEqual(current.runtimeId, previous.runtimeId); assert.notEqual(current.runtimeGeneration, previous.runtimeGeneration);

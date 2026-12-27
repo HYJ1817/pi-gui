@@ -185,12 +185,26 @@ async function main() {
   const app = bundle(path.join(pub, 'app.js')).code;
   async function browser(state, { status, pendingHistory, historyTimers } = {}) {
     const dom = new JSDOM(fs.readFileSync(path.join(pub, 'index.html'), 'utf8'), { url: 'http://fixture', runScripts: 'outside-only', pretendToBeVisual: true });
-    const w = dom.window, calls = [], recoveryTimers = [];
-    const nativeTimer = w.setTimeout.bind(w);
+    const w = dom.window, calls = [], recoveryTimers = new Map();
+    const nativeTimer = w.setTimeout.bind(w), cancelTimer = w.clearTimeout.bind(w);
     w.setTimeout = (fn, ms, ...args) => {
       if (historyTimers && ms === 5000) historyTimers.push(fn);
-      if (ms === 10000 || ms === 20000) { recoveryTimers.push(fn); return nativeTimer(() => {}, 60000); }
+      if (ms === 10000 || ms === 20000) {
+        const id = nativeTimer(() => {}, 60000);
+        recoveryTimers.set(id, { ms, run: () => fn(...args) });
+        return id;
+      }
       return nativeTimer(fn, ms, ...args);
+    };
+    w.clearTimeout = id => { recoveryTimers.delete(id); cancelTimer(id); };
+    // Other requests have 10 s AbortSignals too. Advance the deadline,
+    // not a particular registration index, and leave the 20 s probe alone.
+    const advanceRecovery = ms => {
+      for (const [id, timer] of [...recoveryTimers]) {
+        if (timer.ms !== ms || !recoveryTimers.has(id)) continue;
+        w.clearTimeout(id);
+        timer.run();
+      }
     };
     let current = { ok: true, cwd: 'C:\\fixture', hasProject: true, bridgeInstance: 'fixture-server-1', bridgeRun: 5, bridgeRevision: 10,
       bridgeState: state, piRunning: true, maintenance: state === 'maintenance' ? { reason: 'pi-update' } : null,
@@ -210,7 +224,7 @@ async function main() {
       return { ok: true, json: async () => value };
     };
     w.eval(app); await new Promise(r => setTimeout(r, 20));
-    return { dom, w, calls, recoveryTimers, setStatus: x => { current = { ...current, ...x }; } };
+    return { dom, w, calls, advanceRecovery, setStatus: x => { current = { ...current, ...x }; } };
   }
   // Match primaryOwner() and publishClassicExecution(). All of these sessions
   // and branches can share one bridge run, including the stale backlog.
@@ -924,7 +938,9 @@ async function main() {
     active.dom.window.close();
   }
   const delayedBrowser = await browser('starting');
-  delayedBrowser.recoveryTimers[0](); await new Promise(r => setTimeout(r, 20));
+  const initialReads = delayedBrowser.calls.filter(([u]) => u === '/api/status').length;
+  delayedBrowser.advanceRecovery(10000); await new Promise(r => setTimeout(r, 20));
+  check(delayedBrowser.calls.filter(([u]) => u === '/api/status').length === initialReads + 1, 'first recovery deadline performs one status probe');
   check(delayedBrowser.w.document.querySelector('#stageNotice').textContent.includes('Pi 状态同步时间过长'), 'overdue notice is visible in real Renderer state machine');
   const buttons = [...delayedBrowser.w.document.querySelectorAll('#stageNotice button')];
   /* 先验证「重启 Pi」仍走确认框。重新同步成功后 notice 会正确消失，

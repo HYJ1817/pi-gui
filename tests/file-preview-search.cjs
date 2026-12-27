@@ -24,7 +24,7 @@ module.exports = async function checkSearch({ createFiles, world, check, eq, ok 
     onResolve?.();
     return req.headers['x-pi-gui-conversation'] === owner ? current : null;
   } });
-  const request = async route => {
+  const request = async (route, handler = files) => {
     const req = { method: 'GET', url: route, headers: { 'x-pi-gui-conversation': owner } };
     const result = {};
     const res = { setHeader() {}, writeHead(status) { result.status = status; }, end(text) { result.body = JSON.parse(text); } };
@@ -37,14 +37,14 @@ module.exports = async function checkSearch({ createFiles, world, check, eq, ok 
       dir.read = async () => {
         const entry = await read();
         reads++;
-        onRead?.(req, res);
+        onRead?.(req, res, args[0], entry);
         return entry;
       };
       dir.close = async () => { await close(); closed++; onClose?.(); };
       return dir;
     };
     try {
-      await files.handle(req, res, new URL(route, 'http://files.local'));
+      await handler.handle(req, res, new URL(route, 'http://files.local'));
       eq(closed, opened, 'release every directory even when access is lost');
       return result;
     } finally {
@@ -69,6 +69,121 @@ module.exports = async function checkSearch({ createFiles, world, check, eq, ok 
     eq(body.matches, [{ name: 'Needle.ts', path: 'docs/area-99/Needle.ts', type: 'file', bytes: 7 }]);
     eq(body.workspace, listed.body.workspace); eq(body.truncated, false); eq(body.moreMatches, false);
     ok(resolves >= 3 && resolves <= 8, 'expected initial, bounded in-walk and final checks, got ' + resolves);
+  });
+  await check('ordinary filename search stays in the registered subdirectory and rechecks identity at publication', async () => {
+    const { createFileSearchScope } = await import('../server/file-search-scope.js');
+    const { createOrdinarySessions } = await import('../server/ordinary-sessions.js');
+    let registered = true, identity, fullResolutions = 0;
+    const getProjects = () => registered ? [{ path: small }] : [];
+    const ordinary = createOrdinarySessions({ getProjects, resolveRoot: () => root });
+    const workspace = await ordinary.workspaceFor(small);
+    identity = { id: workspace.workspaceId, epoch: workspace.workspaceEpoch };
+    const fallback = req => {
+      fullResolutions++;
+      return { root: small, scopeId: workspace.workspaceId, generation: workspace.workspaceEpoch,
+        conversationId: req.headers['x-pi-gui-conversation'] };
+    };
+    const scopeForSearch = createFileSearchScope({ getProjects, fallback, getRegistry: () => ({
+      workspaceIdentityOf: id => id === owner ? identity : null,
+    }) });
+    const handler = createFiles({ scopeForRequest: fallback, scopeForSearch });
+    const { body } = await request('/api/files?links=metadata', handler);
+    const route = '/api/files/search?' + new URLSearchParams({ q: 'index', workspace: body.workspace.id,
+      generation: body.workspace.generation });
+    const hit = await request(route, handler);
+    eq(hit.status, 200); eq(hit.body.matches.map(m => m.path), ['index.js']);
+    eq(hit.body.workspace, body.workspace); eq(fullResolutions, 1);
+    onClose = () => { registered = false; };
+    const removed = await request(route, handler);
+    eq(removed.status, 409); eq(removed.body.code, 'workspace_changed'); eq(removed.body.matches, undefined);
+    registered = true;
+    onClose = () => { identity = { ...identity, epoch: 'replaced' }; };
+    const replaced = await request(route, handler);
+    eq(replaced.status, 409); eq(replaced.body.code, 'stale_workspace'); eq(replaced.body.matches, undefined);
+    identity = null;
+    const lost = await request(route, handler);
+    eq(lost.status, 409); eq(lost.body.code, 'unknown_conversation'); eq(opened, 0);
+    eq(fullResolutions, 1);
+  });
+  await check('Classic and worktree searches retain their original authority including lock failures', async () => {
+    const { createFileSearchScope } = await import('../server/file-search-scope.js');
+    const requested = [];
+    const resolve = createFileSearchScope({
+      getProjects: () => { throw Error('ordinary lookup not expected'); },
+      getRegistry: () => ({ workspaceIdentityOf: () => ({ id: 'worktree', epoch: 'one' }) }),
+      fallback(req) { requested.push(req); if (req.headers['x-pi-gui-conversation']) throw Error('lock lost'); return scope; },
+    });
+    const classic = { headers: {} }, worktree = { headers: { 'x-pi-gui-conversation': owner } };
+    eq(await resolve(classic), scope);
+    await require('node:assert/strict').rejects(resolve(worktree), /lock lost/);
+    eq(requested, [classic, worktree]);
+  });
+  await check('canonicalization scales with directories and matches, not each rejected filename', async () => {
+    const native = fs.realpathSync.native;
+    let calls = 0;
+    fs.realpathSync.native = (...args) => { calls++; return native(...args); };
+    try {
+      const { status, body } = await search();
+      eq(status, 200); eq(body.matches.length, 1); eq(body.visited, 502);
+      ok(calls <= 5 * opened + 2 * resolves + 4, 'excessive realpath calls: ' + calls);
+    } finally { fs.realpathSync.native = native; }
+  });
+  await check('search uses its own fresh scope for admission, batches and publication only', async () => {
+    let ordinary = 0, lookups = 0;
+    const handler = createFiles({
+      scopeForRequest: () => { ordinary++; return scope; },
+      scopeForSearch: req => {
+        eq(req.headers['x-pi-gui-conversation'], owner);
+        lookups++;
+        return current;
+      },
+    });
+    const list = await request('/api/files?links=metadata', handler);
+    eq(list.body.workspace, listed.body.workspace); eq(ordinary, 1); eq(lookups, 0);
+    const route = '/api/files/search?' + new URLSearchParams({ q: 'needle', workspace: id, generation });
+    const result = await request(route, handler);
+    eq(result.status, 200); eq(result.body.matches.length, 1); eq(ordinary, 1); ok(lookups >= 5 && lookups <= 8);
+    onRead = () => { if (reads === 1) current = null; };
+    const revoked = await request(route, handler);
+    eq(revoked.status, 409); eq(revoked.body.matches, undefined); ok(reads <= 160);
+    onClose = () => { if (closed === 103) current = { ...scope, generation: 'changed' }; };
+    const stale = await request(route, handler);
+    eq(stale.status, 409); eq(stale.body.code, 'workspace_changed'); eq(stale.body.matches, undefined);
+  });
+  await check('repeat queries observe create, rename, size changes and removal without a cached listing', async () => {
+    const extra = path.join(small, 'needle-copy.txt'), renamed = path.join(small, 'needle-new.txt');
+    fs.writeFileSync(extra, 'a');
+    eq((await searchSmall()).body.matches.length, 2);
+    fs.renameSync(extra, renamed); fs.appendFileSync(renamed, 'bc');
+    const matches = (await searchSmall()).body.matches;
+    eq(matches.length, 2); eq(matches.find(m => m.name === 'needle-new.txt')?.bytes, 3);
+    fs.unlinkSync(renamed);
+    eq((await searchSmall()).body.matches.map(m => m.name), ['Needle.ts']);
+  });
+  await check('a matched file removed during final scope resolution is not published as current', async () => {
+    const extra = path.join(small, 'needle-removed.txt');
+    fs.writeFileSync(extra, 'fixture');
+    onResolve = () => { if (closed) fs.unlinkSync(extra); };
+    const { status, body } = await searchSmall();
+    eq(status, 200); eq(body.matches.map(m => m.name), ['Needle.ts']); eq(body.truncated, true);
+  });
+  await check('a junction replacing an ancestor during read is rejected even when the open directory is unchanged', async () => {
+    const project = path.join(world, 'replace-parent'), parent = path.join(project, 'parent');
+    const child = path.join(parent, 'child'), moved = path.join(world, 'moved');
+    fs.mkdirSync(child, { recursive: true }); fs.writeFileSync(path.join(child, 'needle.txt'), 'fixture');
+    current = { ...scope, root: project };
+    let swapped = false;
+    onRead = (req, res, dir, entry) => {
+      if (!swapped && dir === child && entry) {
+        // Windows permits moving the open child but locks its parent until then.
+        const parked = path.join(world, 'parked');
+        fs.renameSync(child, parked); fs.renameSync(parent, moved);
+        fs.renameSync(parked, path.join(moved, 'child'));
+        fs.symlinkSync(moved, parent, 'junction'); swapped = true;
+      }
+    };
+    const { status, body } = await request('/api/files/search?' + new URLSearchParams({ q: 'needle', root: project }));
+    ok(swapped); eq(status, 403); eq(body.code, 'unsafe_path'); eq(body.matches, undefined);
   });
   await check('an unreadable entry is reported as an incomplete search, even with no visible matches', async () => {
     for (const blocked of [small, path.join(small, 'Needle.ts')]) {

@@ -34,7 +34,7 @@ function headerOf(options, name) {
   return headers[name] || headers[name.toLowerCase()] || headers[Object.keys(headers).find(key => key.toLowerCase() === name.toLowerCase())];
 }
 
-async function fixture() {
+async function fixture(restartImpact = {}) {
   const errors = [], calls = [];
   const items = [item('A'), item('B'), item('D', false)];
   const skills = { A: { total: 2, enabled: 2 }, B: { total: 7, enabled: 7 } };
@@ -73,6 +73,9 @@ async function fixture() {
     if (url.pathname === '/api/projects') return Promise.resolve(json({ ok: true, active: '/fixture/classic', items: [{ path: '/fixture/classic', name: 'Classic' }] }));
     if (url.pathname === '/api/runtime-sessions') {
       if (!body) return Promise.resolve(json({ ok: true, backendInstance: 'scope-fixture', items }));
+      if (body.action === 'restart-impact') return Promise.resolve(json({ ok: true, version: 'a'.repeat(64), impact: {
+        turn: false, compaction: false, approvals: 0, processes: 0, writes: false, children: 0, deliveries: 0, unknown: false, ...restartImpact,
+      } }));
       if (body.action === 'read') {
         return Promise.resolve(json({ ok: true, data: body.command?.type === 'get_messages' ? { messages: [] } : { models: [] } }));
       }
@@ -139,8 +142,30 @@ const menuItem = (d, text) => [...d.querySelectorAll('[role="menuitem"]')].find(
       restart.click(); await tick(40);
       const posts = f.calls.filter(call => call.path === '/api/runtime-sessions' && call.body?.action === 'restart');
       assert.equal(posts.length, 1, 'expected one Runtime restart');
+      assert.equal(f.calls.filter(call => call.body?.action === 'restart-impact').length, 1);
+      assert.deepEqual(posts[0].body.args, { version: 'a'.repeat(64), confirmed: false });
       assert.deepEqual(JSON.parse(JSON.stringify(posts[0].body.owner)), owner('A'));
       assert.equal(f.calls.some(call => call.path === '/api/restart'), false, 'must not fall into Classic restart');
+    } finally { await f.close(); }
+  });
+
+  await check('扩展页重启有写入的会话只提示一次，取消后不刷新或切到 Classic', async () => {
+    const f = await fixture({ writes: true });
+    try {
+      f.select('A'); await tick();
+      f.d.getElementById('navExtensions').click(); await tick(40);
+      const more = f.d.querySelector('.extensions-more');
+      more.click(); await tick();
+      const before = f.calls.length;
+      menuItem(f.d, '重启 Pi').click(); await tick();
+      const layer = f.d.getElementById('confirmLayer');
+      assert.ok(!layer.hidden && layer.textContent.includes('待完成的写入'));
+      assert.equal(f.d.activeElement.textContent, '取消');
+      f.d.activeElement.click(); await tick();
+      assert.ok(layer.hidden && more.isConnected);
+      assert.deepEqual(f.calls.slice(before).filter(call => call.path === '/api/runtime-sessions'
+        || call.path === '/api/restart' || call.path === '/api/extensions').map(call => call.body?.action), ['restart-impact']);
+      assert.equal(f.w.runtimeLifecyclePending(f.ids.A), false);
     } finally { await f.close(); }
   });
 

@@ -271,6 +271,7 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
         disabledReason: busy ? '等待当前 Pi 操作完成' : (state.reason || '当前会话没有可重启的 Pi'),
         onClick: async () => {
           const result = await restart();
+          if (result?.cancelled) return;
           if (!disposed && live()) {
             if (result?.ok === false) toast(result.error || '重启未获确认，请重试。', 'warn');
             await load();

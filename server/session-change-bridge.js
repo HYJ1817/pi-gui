@@ -215,6 +215,8 @@ export function createSessionChangeBridge({ store, launch, resolveScope, withAut
     // Prepare is deliberately always attempted, including unsupported versions:
     // disabled capture keeps chat usable; enabled capture is guarded separately.
     available: () => true,
+    // Each IO bracket owns one release function. Only use its identity here.
+    restartWrites: () => [...writers.values()],
     report: () => ({ bundled: true, bridgeReady: Boolean(token), sourceVerified, reason }),
     async prepare() {
       token = null; sourceVerified = false; userDisabled = null; reason = 'extension_unavailable';

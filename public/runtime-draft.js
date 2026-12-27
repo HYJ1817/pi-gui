@@ -12,6 +12,7 @@
  */
 
 import {
+  hashKey,
   readDraftText,
   writeDraftText,
   removeDraft,
@@ -458,6 +459,45 @@ function deliveryWriter(key, row) {
   return JSON.stringify(parts);
 }
 
+// Only this tab may reconnect its last manual resend to a live receipt.
+// The immutable journal slot identifies the input. The fingerprint is an
+// additional change check. No input text is copied into session storage.
+export function rememberRecoveredDelivery(record, entry, request) {
+  try {
+    const row = JSON.parse(entry.source);
+    const name = entry.key + ':recovery';
+    if (!row.slot) { window.sessionStorage.removeItem(name); return; }
+    window.sessionStorage.setItem(name, JSON.stringify({ request, slot: row.slot, writer: row.writer,
+      index: entry.index, fingerprint: hashKey(entry.source), owner: record.owner, branch: record.branchEpoch }));
+  } catch { /* A late receipt after reload cannot consume the original without this link. */ }
+}
+
+export function readRecoveredDelivery(record, backend, request) {
+  if (!request) return null;
+  try {
+    const key = runScope(record);
+    const link = key && JSON.parse(window.sessionStorage.getItem(key + ':recovery'));
+    if (!link || link.request !== request || link.branch !== record.branchEpoch
+      || JSON.stringify(link.owner) !== JSON.stringify(record.owner)) return null;
+    return captureRecoveredInputs(record, backend)?.entries.find(entry => {
+      if (entry.index !== link.index || hashKey(entry.source) !== link.fingerprint) return false;
+      const row = JSON.parse(entry.source);
+      return row.slot && row.slot === link.slot && row.writer === link.writer;
+    });
+  } catch { return null; }
+}
+
+export function clearRecoveredDelivery(record, request = null) {
+  try {
+    const key = runScope(record);
+    if (!key) return;
+    const name = key + ':recovery';
+    if (!request || JSON.parse(window.sessionStorage.getItem(name))?.request === request) {
+      window.sessionStorage.removeItem(name);
+    }
+  } catch { /* Never clear the durable input or its attempt marker here. */ }
+}
+
 // Keep original row indices even when two steers have identical text. Never
 // pass a partially filtered row to a journal writer: it would invalidate its
 // own discard marker or change the identity of a sibling input.
@@ -532,7 +572,7 @@ export function beginQueuedDelivery(record, id, text, promptId = id) {
 
 // Save the original at the first displacing edit. The store may replace
 // the owner before HTTP returns, and the next writer must never inherit it.
-export function watchSubmittedPrompt(record, text, lease, onFailure, { saved = false, recovered = false } = {}) {
+export function watchSubmittedPrompt(record, text, lease, onFailure, { saved = false } = {}) {
   if (!['project', 'worktree'].includes(record.item.kind) || !lease.promptId) return null;
   const origin = { item: record.item, owner: record.owner }, id = lease.promptId;
   let finished = false, warned = false;
@@ -545,9 +585,7 @@ export function watchSubmittedPrompt(record, text, lease, onFailure, { saved = f
     }
   };
   const onEdit = changed => {
-    // A manual resend still has its exact recovery copy. Do not create a
-    // second, apparently independent input before receiving a Pi receipt.
-    if (!recovered && changed === record && record.draft !== text && text) preserve();
+    if (changed === record && record.draft !== text && text) preserve();
   };
   const unsubscribe = onRuntimeTextChange(onEdit);
   // An edit can also precede dispatch during model and attachment checks.
@@ -568,9 +606,9 @@ export function watchSubmittedPrompt(record, text, lease, onFailure, { saved = f
       if (lease.interrupted) interruptPendingRun(origin, lease.promptId);
       return !saved || settlePendingRun(origin, id);
     }
-    if (accepted || (!recovered && record.draft !== text && text)) preserve();
+    if (accepted || (record.draft !== text && text)) preserve();
     if (saved && (!accepted || lease.interrupted)) interruptPendingRun(origin, id);
-    return saved || !accepted && (recovered || record.draft === text);
+    return saved || !accepted && record.draft === text;
   };
 }
 

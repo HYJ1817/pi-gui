@@ -227,6 +227,7 @@ function decodeText(buffer) {
 
 export function createFiles({
   scopeForRequest = async () => null,
+  scopeForSearch = scopeForRequest,
   /* 桌面版的长期授权由 Electron 主进程的系统设置文件持有；HTTP 撤销只能
    * 移除运行期副本，重启后主进程会把它恢复。显式拒绝，避免“撤销了但重启又回来”。 */
   mainOwnedPersistence = false,
@@ -661,8 +662,8 @@ export function createFiles({
 
   /* ---------- Unified preview: same owner, stricter byte/object binding ---------- */
 
-  async function assertWorkspaceCurrent(req, expected) {
-    const current = workspaceFor(await resolveScope(req));
+  async function assertWorkspaceCurrent(req, expected, resolve = resolveScope) {
+    const current = workspaceFor(await resolve(req));
     if (!current || current.id !== expected.id || current.conversationId !== expected.conversationId
       || !sameStatIdentity(current.rootIdentity, expected.rootIdentity)) throw fail('workspace_changed');
   }
@@ -779,7 +780,8 @@ export function createFiles({
       if (url.searchParams.getAll('q').length !== 1 || url.searchParams.getAll('hidden').length > 1) throw fail('invalid_request');
       const query = String(url.searchParams.get('q') || '').trim();
       if (!query || query.length > 200 || /[\u0000-\u001f\u007f]/.test(query)) throw fail('invalid_request');
-      const workspace = workspaceFor(await resolveScope(req));
+      const resolveSearch = request => scopeForSearch(requestForFileScope(request));
+      const workspace = workspaceFor(await resolveSearch(req));
       workspaceBinding(workspace, url);
       // Full scope resolution can invoke Git. Between lookups, keep checking
       // the original directory object and cancellation at each I/O boundary.
@@ -792,7 +794,7 @@ export function createFiles({
         hidden: url.searchParams.get('hidden') === '1',
         maxEntries: Math.min(limits.maxFindEntries, 4000), maxDepth: Math.min(limits.maxFindDepth, 8), maxResults: 100,
         assertStep,
-        assertAccess: () => assertWorkspaceCurrent(req, workspace),
+        assertAccess: () => assertWorkspaceCurrent(req, workspace, resolveSearch),
       });
       return json(res, 200, { ok: true, q: query, workspace: publicWorkspace(workspace), ...result });
     } catch (error) {

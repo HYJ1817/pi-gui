@@ -422,6 +422,35 @@ async function unit() {
     }
   });
 
+  await check('an earlier toast cannot intercept an inline command or the restart decision', () => {
+    const style = d.createElement('style');
+    style.textContent = ['styles.css', 'ui3-inline-commands.css', 'ui4-feedback.css'].map(name =>
+      fs.readFileSync(path.join(ROOT, 'public', name), 'utf8')).join('\n');
+    const menu = d.createElement('div'), modal = d.getElementById('confirmLayer'), card = d.getElementById('confirmCard');
+    menu.className = 'ui3-inline-menu';
+    menu.hidden = true;
+    d.head.append(style);
+    d.body.append(menu);
+    const layer = node => Number(w.getComputedStyle(node).zIndex);
+    try {
+      const initial = layer(host);
+      menu.hidden = false;
+      assert.ok(layer(host) < layer(menu));
+      menu.hidden = true;
+      assert.equal(layer(host), initial);
+      card.dataset.surface = 'runtime-restart';
+      modal.hidden = false;
+      assert.ok(layer(host) < layer(modal));
+      modal.hidden = true;
+      assert.equal(layer(host), initial);
+    } finally {
+      delete card.dataset.surface;
+      modal.hidden = true;
+      menu.remove();
+      style.remove();
+    }
+  });
+
   await check('CSS keeps the legacy notice/toast hooks used by existing suites', () => {
     const css = fs.readFileSync(path.join(ROOT, 'public/ui4-feedback.css'), 'utf8');
     assert.ok(css.includes('.stage-notice'));

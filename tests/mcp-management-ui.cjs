@@ -2624,13 +2624,21 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
       needsApproval();
       w.openMcpSettings({ workspace: current,
         present: (build, dispose) => { close = dispose; build(card); },
-        restart: async workspace => { restarts.push(workspace); return { ok: true }; } });
+        restart: async workspace => {
+          restarts.push(workspace);
+          return restarts.length === 1 ? { ok: false, cancelled: true, error: 'cancel-is-not-failure' } : { ok: true };
+        } });
       await tick(120);
       await grant(current.projectPath);
       assert.deepEqual(target(), { conversationId: current.conversationId });
       assert.ok(restartButton());
       restartButton().click();
       assert.deepEqual(restarts, [current]);
+      await tick(30);
+      assert.ok(restartButton() && !restartButton().disabled);
+      assert.ok(!d.body.textContent.includes('cancel-is-not-failure'));
+      restartButton().click(); await tick(30);
+      assert.deepEqual(restarts, [current, current]);
       needsApproval();
       const trigger = card.querySelector('.project-picker-trigger');
       trigger.getBoundingClientRect = () => ({
@@ -2644,7 +2652,7 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
       assert.deepEqual(target(), { project: 'C:\\second' });
       assert.match(card.textContent, /请打开该项目的 Pi 会话.*如果会话已经在运行，请先重启它/);
       assert.equal(restartButton(), undefined);
-      assert.deepEqual(restarts, [current]);
+      assert.deepEqual(restarts, [current, current]);
     } finally {
       close?.();
       card.remove();

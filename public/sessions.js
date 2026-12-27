@@ -46,7 +46,7 @@ import { fetchSessions, switchSession, renameSession, archiveSession, deleteSess
 import { afterSessionSwitch } from './rpc.js';
 import { S, el as shellElements, ownsWorkspace } from './state.js';
 import { setTitleText } from './shell.js';
-import { isNewSessionEntry, projectSessionTitle, sessionDisplayTitle } from './session-title.js';
+import { isNewSessionEntry, projectSessionTitle, sessionDisplayTitle, runtimeDisplayTitle } from './session-title.js';
 import { fmtTime, sameProjectPath as samePath } from './util.js';
 import { feedbackContext, toast } from './ui/toast.js';
 import { confirmModal } from './ui/modal.js';
@@ -83,6 +83,7 @@ import {
   runtimeLifecyclePending, runRuntimeLifecycleAction, runtimeClosePrompt,
 } from './runtime-resources.js';
 import { runtimeSessionAction } from './api.js';
+import { restartRuntimeSession, showRestartNotice } from './runtime-restart.js';
 import { createLayoutMotion } from './ui/layout-motion.js';
 import { createSessionOrbit } from './ui/session-orbit.js';
 import { approvalSnapshot } from './approval.js';
@@ -497,8 +498,8 @@ function runtimeMenu(s) {
   const target = s.conversationId;
   async function run(action, captured) {
     if (runtimeLifecyclePending(target)) return;
-    const selected = selectedConversation, generation = S.workspaceGeneration;
-    const stillCurrent = () => selected === selectedConversation && ownsWorkspace(generation);
+    const selection = selectionRevision, generation = S.workspaceGeneration;
+    const stillCurrent = () => selection === selectionRevision && ownsWorkspace(generation);
     return runRuntimeLifecycleAction(target, async () => {
       // The shared flight starts in a microtask. Recheck immediately before the
       // POST, not before waiting for that handoff or using an old menu's owner.
@@ -515,15 +516,21 @@ function runtimeMenu(s) {
         return;
       }
       try {
-        const result = await (captured ? runtimeSessionAction({ action, owner: captured })
+        const result = await (action === 'restart' ? restartRuntimeSession(captured, stillCurrent)
+          : captured ? runtimeSessionAction({ action, owner: captured })
           : launchRuntimeSession({ action: 'resume', conversationId: target }));
+        if (result?.cancelled) return result;
         // Resume's launcher already reads back once. Restart can close successfully
         // before its new launch fails, so owner actions reconcile on either outcome.
-        if (captured) {
+        if (captured && !result?.checkedOnly) {
           try { await refreshRuntimeResources({ afterMutation: true }); }
           catch { /* Best-effort readback; never hide or retry the actual outcome. */ }
         }
-        if (result?.ok !== true && stillCurrent()) toast(runtimeActionNotice(result, action) || result?.error || '会话操作未完成。', 'warn');
+        if (result?.ok !== true && stillCurrent()) {
+          const message = runtimeActionNotice(result, action) || result?.error || '会话操作未完成。';
+          if (action === 'restart') showRestartNotice(target, message);
+          else toast(message, 'warn');
+        }
         return result;
       } catch {
         if (stillCurrent()) toast('会话操作未完成，请重试。', 'warn');
@@ -984,7 +991,8 @@ export function projectSessionRows(sessions, project, worktreeProjectId = null, 
       id: native?.id || item.conversationId, conversationId: item.conversationId, sessionId: item.nativeSessionId,
       pending: false, provisional: item.provisional === true, current: item.conversationId === selectedConversation, lifecycle: item.lifecycle, activity: item.activity,
       withoutHistory: !native && belongsToWithoutHistory(record),
-      title: item.title, titleSource: item.titleSource, titleRevision: item.titleRevision, createdAt: native?.createdAt || item.createdAt,
+      title: runtimeDisplayTitle(item, item.title, uiText('未命名会话', 'Untitled session')),
+      titleSource: item.titleSource, titleRevision: item.titleRevision, createdAt: native?.createdAt || item.createdAt,
       attention: item.attention, outcome: item.outcome?.kind, approval: record.approvals.length > 0, error: item.error,
       runtimeOwner: item.owner, pullRequestUrl: item.pullRequestUrl, nativeListed: Boolean(native), updatedAt: native?.updatedAt || Date.parse(item.createdAt),
     };
