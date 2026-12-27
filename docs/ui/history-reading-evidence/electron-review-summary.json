@@ -1,0 +1,1038 @@
+{
+  "scope": "Extract of offline source runs including all group totals, changed code identities and case measurements for the two review scenarios. Only representative images are included.",
+  "runs": [
+    {
+      "created": "2026-12-27T15:40:19.009Z",
+      "baseHead": "6b52482fbf7e2605978c6029c70d469556bf5fd0",
+      "command": "node tests/history-reading-electron.cjs",
+      "scope": "Production index, CSS, native v3 reader, execution projection, Store, recovery and conversation. Synthetic registry, protocol responses and runtime events. No live Pi or SSE.",
+      "platform": [
+        "win32",
+        "10.0.26300",
+        "x64"
+      ],
+      "electron": "44.4.3",
+      "chrome": "152.0.7977.130",
+      "sandboxed": true,
+      "blocked": 0,
+      "errors": [],
+      "disposed": true,
+      "passed": true,
+      "sourceSHA256": {
+        "public/runtime-store.js": "9bc610b95feb276d16bdf1661799e664d211fa8a07945a41ffaa8f8093ae45a9",
+        "public/runtime-recovery.js": "9925e308e18b0338e4a76fc6d9491e76a577e3f1e03a86ab1b8f4d0ad4f9c592",
+        "public/runtime-conversation.js": "2262b6918ea6424797a0da42290b3bfe4eace52a77cfd634ee584323aa1255cb",
+        "public/runtime-history-reading.js": "5437c97abe4477d5aa76cb56a756ec0ba20e99a942a2d782e2bbedd29a23a42b",
+        "tests/fixtures/history-reading-backend.cjs": "ae1c1199afcdbf75b041cd2348a79d2aa42336dc25917f8a4f250c3f13fa28e2",
+        "tests/fixtures/history-reading-scenarios.cjs": "512f89d82771fed37c542e66b04c9f4acd242d5cefd23b4df44d589b2dc6a537",
+        "tests/fixtures/history-reading-page.js": "1894571aa4b7d29ce28ff7c7e04e79abfb4eba463ed1cc229a16a3863619ec7b",
+        "tests/history-reading-electron.cjs": "2a6f00b5bcd338a51edec91488a14b547d1dcdf0e5746d9be6906893f350445f"
+      },
+      "reportSHA256": "588d19a1b339faa2a04cc1cf67c3179da7ec522d516197f63c0cb486f959953d",
+      "totals": {
+        "stable": {
+          "planned": 4,
+          "passed": 4,
+          "entered": 4,
+          "advanced": 4,
+          "preserved": 4
+        },
+        "recovery": {
+          "planned": 4,
+          "passed": 4,
+          "entered": 4,
+          "advanced": 4,
+          "preserved": 4
+        },
+        "unchanged": {
+          "planned": 8,
+          "passed": 8,
+          "entered": 8,
+          "advanced": 8,
+          "preserved": 8
+        },
+        "revision": {
+          "planned": 8,
+          "passed": 8,
+          "entered": 8,
+          "advanced": 8,
+          "preserved": 8
+        },
+        "navigation": {
+          "planned": 4,
+          "passed": 4
+        },
+        "stream": {
+          "planned": 4,
+          "passed": 4
+        },
+        "branch": {
+          "planned": 4,
+          "passed": 4
+        },
+        "append": {
+          "planned": 4,
+          "passed": 4
+        },
+        "fallback": {
+          "planned": 4,
+          "passed": 4
+        },
+        "late": {
+          "planned": 4,
+          "passed": 4
+        },
+        "offline": {
+          "planned": 4,
+          "passed": 4
+        },
+        "generation": {
+          "planned": 4,
+          "passed": 4
+        },
+        "backend": {
+          "planned": 4,
+          "passed": 4
+        },
+        "switch": {
+          "planned": 8,
+          "passed": 8
+        },
+        "nativeSwitch": {
+          "planned": 8,
+          "passed": 8
+        },
+        "timeout": {
+          "planned": 1,
+          "passed": 1
+        },
+        "short": {
+          "planned": 4,
+          "passed": 4
+        },
+        "shortSearch": {
+          "planned": 4,
+          "passed": 4
+        },
+        "handoffFork": {
+          "planned": 4,
+          "passed": 4
+        },
+        "selection": {
+          "planned": 4,
+          "passed": 4
+        },
+        "copyFocus": {
+          "planned": 4,
+          "passed": 4
+        },
+        "worktreeFile": {
+          "planned": 4,
+          "passed": 4
+        },
+        "splitReading": {
+          "planned": 2,
+          "passed": 2
+        },
+        "reflowUser": {
+          "planned": 4,
+          "passed": 4
+        },
+        "reconnectExit": {
+          "planned": 6,
+          "passed": 6
+        }
+      },
+      "assertions": 1142,
+      "sessions": [
+        {
+          "id": "wide-light-zh",
+          "autoHydrate": false,
+          "width": 1320,
+          "height": 820,
+          "dpr": 1,
+          "theme": "light",
+          "language": "zh-CN",
+          "scale": "1.00"
+        },
+        {
+          "id": "wide-light-zh",
+          "autoHydrate": true,
+          "width": 1320,
+          "height": 820,
+          "dpr": 1,
+          "theme": "light",
+          "language": "zh-CN",
+          "scale": "1.00"
+        },
+        {
+          "id": "wide-dark-en",
+          "autoHydrate": false,
+          "width": 1320,
+          "height": 820,
+          "dpr": 1,
+          "theme": "dark",
+          "language": "en",
+          "scale": "1.00"
+        },
+        {
+          "id": "wide-dark-en",
+          "autoHydrate": true,
+          "width": 1320,
+          "height": 820,
+          "dpr": 1,
+          "theme": "dark",
+          "language": "en",
+          "scale": "1.00"
+        },
+        {
+          "id": "narrow-light-en",
+          "autoHydrate": false,
+          "width": 700,
+          "height": 600,
+          "dpr": 1,
+          "theme": "light",
+          "language": "en",
+          "scale": "1.00"
+        },
+        {
+          "id": "narrow-light-en",
+          "autoHydrate": true,
+          "width": 700,
+          "height": 600,
+          "dpr": 1,
+          "theme": "light",
+          "language": "en",
+          "scale": "1.00"
+        },
+        {
+          "id": "narrow-dark-zh",
+          "autoHydrate": false,
+          "width": 700,
+          "height": 600,
+          "dpr": 1,
+          "theme": "dark",
+          "language": "zh-CN",
+          "scale": "1.00"
+        },
+        {
+          "id": "narrow-dark-zh",
+          "autoHydrate": true,
+          "width": 700,
+          "height": 600,
+          "dpr": 1,
+          "theme": "dark",
+          "language": "zh-CN",
+          "scale": "1.00"
+        }
+      ],
+      "review": [
+        {
+          "id": "wide-light-zh-search",
+          "assertions": 9,
+          "failures": [],
+          "calls": [
+            "events",
+            "execution-history",
+            "native",
+            "native"
+          ],
+          "trustedInput": true,
+          "stages": {
+            "initial": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 1,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 0
+            },
+            "match": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 0,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 0
+            },
+            "latest": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 1,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 0
+            },
+            "repeat": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 0,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 0
+            },
+            "selected": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 1,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 0
+            }
+          }
+        },
+        {
+          "id": "wide-light-zh-handoff-fork",
+          "assertions": 8,
+          "failures": [],
+          "calls": [
+            "events",
+            "execution-history",
+            "native",
+            "branch-history",
+            "events",
+            "execution-history",
+            "read",
+            "branch-history"
+          ],
+          "trustedInput": true,
+          "stages": {
+            "initial": {
+              "first": "A080",
+              "last": "A319",
+              "backend": "offline",
+              "branch": 1,
+              "needsNative": false,
+              "links": 0,
+              "focus": "BODY",
+              "overflow": 0,
+              "gap": 0
+            },
+            "entered": {
+              "first": "A000",
+              "last": "A019",
+              "backend": "offline",
+              "branch": 1,
+              "needsNative": false,
+              "links": 1,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "next",
+              "overflow": 0,
+              "gap": 738
+            },
+            "old": {
+              "first": "A020",
+              "last": "A039",
+              "backend": "offline",
+              "branch": 1,
+              "needsNative": false,
+              "links": 1,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "next",
+              "overflow": 0,
+              "gap": 738
+            },
+            "frozen": {
+              "first": "A020",
+              "last": "A039",
+              "backend": "replacement",
+              "branch": 0,
+              "needsNative": true,
+              "links": 0,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "recent",
+              "overflow": 0,
+              "gap": 738
+            },
+            "verified": {
+              "first": "A000",
+              "last": "A019",
+              "backend": "replacement",
+              "branch": 0,
+              "needsNative": true,
+              "links": 1,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "recent",
+              "overflow": 0,
+              "gap": 738
+            },
+            "fork": {
+              "first": "B020",
+              "last": "B039",
+              "backend": "replacement",
+              "branch": 0,
+              "needsNative": true,
+              "links": 1,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "next",
+              "overflow": 0,
+              "gap": 738
+            },
+            "tail": {
+              "first": "B300",
+              "last": "B319",
+              "backend": "replacement",
+              "branch": 0,
+              "needsNative": true,
+              "links": 0,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 0
+            }
+          }
+        },
+        {
+          "id": "wide-dark-en-search",
+          "assertions": 9,
+          "failures": [],
+          "calls": [
+            "events",
+            "execution-history",
+            "native",
+            "native"
+          ],
+          "trustedInput": true,
+          "stages": {
+            "initial": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 1,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 0
+            },
+            "match": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 0,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 0
+            },
+            "latest": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 1,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 0
+            },
+            "repeat": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 0,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 0
+            },
+            "selected": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 1,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 0
+            }
+          }
+        },
+        {
+          "id": "wide-dark-en-handoff-fork",
+          "assertions": 8,
+          "failures": [],
+          "calls": [
+            "events",
+            "execution-history",
+            "native",
+            "branch-history",
+            "events",
+            "execution-history",
+            "read",
+            "branch-history"
+          ],
+          "trustedInput": true,
+          "stages": {
+            "initial": {
+              "first": "A080",
+              "last": "A319",
+              "backend": "offline",
+              "branch": 1,
+              "needsNative": false,
+              "links": 0,
+              "focus": "BODY",
+              "overflow": 0,
+              "gap": 0
+            },
+            "entered": {
+              "first": "A000",
+              "last": "A019",
+              "backend": "offline",
+              "branch": 1,
+              "needsNative": false,
+              "links": 1,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "next",
+              "overflow": 0,
+              "gap": 738
+            },
+            "old": {
+              "first": "A020",
+              "last": "A039",
+              "backend": "offline",
+              "branch": 1,
+              "needsNative": false,
+              "links": 1,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "next",
+              "overflow": 0,
+              "gap": 738
+            },
+            "frozen": {
+              "first": "A020",
+              "last": "A039",
+              "backend": "replacement",
+              "branch": 0,
+              "needsNative": true,
+              "links": 0,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "recent",
+              "overflow": 0,
+              "gap": 738
+            },
+            "verified": {
+              "first": "A000",
+              "last": "A019",
+              "backend": "replacement",
+              "branch": 0,
+              "needsNative": true,
+              "links": 1,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "recent",
+              "overflow": 0,
+              "gap": 738
+            },
+            "fork": {
+              "first": "B020",
+              "last": "B039",
+              "backend": "replacement",
+              "branch": 0,
+              "needsNative": true,
+              "links": 1,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "next",
+              "overflow": 0,
+              "gap": 738
+            },
+            "tail": {
+              "first": "B300",
+              "last": "B319",
+              "backend": "replacement",
+              "branch": 0,
+              "needsNative": true,
+              "links": 0,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 0
+            }
+          }
+        },
+        {
+          "id": "narrow-light-en-search",
+          "assertions": 9,
+          "failures": [],
+          "calls": [
+            "events",
+            "execution-history",
+            "native",
+            "native"
+          ],
+          "trustedInput": true,
+          "stages": {
+            "initial": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 1,
+              "focus": "BODY",
+              "overflow": 0,
+              "gap": 0
+            },
+            "match": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 0,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "BODY",
+              "overflow": 0,
+              "gap": 206
+            },
+            "latest": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 1,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 0
+            },
+            "repeat": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 0,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 206
+            },
+            "selected": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 1,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 0
+            }
+          }
+        },
+        {
+          "id": "narrow-light-en-handoff-fork",
+          "assertions": 8,
+          "failures": [],
+          "calls": [
+            "events",
+            "execution-history",
+            "native",
+            "branch-history",
+            "events",
+            "execution-history",
+            "read",
+            "branch-history"
+          ],
+          "trustedInput": true,
+          "stages": {
+            "initial": {
+              "first": "A080",
+              "last": "A319",
+              "backend": "offline",
+              "branch": 1,
+              "needsNative": false,
+              "links": 0,
+              "focus": "BODY",
+              "overflow": 0,
+              "gap": 0
+            },
+            "entered": {
+              "first": "A000",
+              "last": "A019",
+              "backend": "offline",
+              "branch": 1,
+              "needsNative": false,
+              "links": 1,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "next",
+              "overflow": 0,
+              "gap": 1439
+            },
+            "old": {
+              "first": "A020",
+              "last": "A039",
+              "backend": "offline",
+              "branch": 1,
+              "needsNative": false,
+              "links": 1,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "next",
+              "overflow": 0,
+              "gap": 1439
+            },
+            "frozen": {
+              "first": "A020",
+              "last": "A039",
+              "backend": "replacement",
+              "branch": 0,
+              "needsNative": true,
+              "links": 0,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "recent",
+              "overflow": 0,
+              "gap": 1439
+            },
+            "verified": {
+              "first": "A000",
+              "last": "A019",
+              "backend": "replacement",
+              "branch": 0,
+              "needsNative": true,
+              "links": 1,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "recent",
+              "overflow": 0,
+              "gap": 1439
+            },
+            "fork": {
+              "first": "B020",
+              "last": "B039",
+              "backend": "replacement",
+              "branch": 0,
+              "needsNative": true,
+              "links": 1,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "next",
+              "overflow": 0,
+              "gap": 1439
+            },
+            "tail": {
+              "first": "B300",
+              "last": "B319",
+              "backend": "replacement",
+              "branch": 0,
+              "needsNative": true,
+              "links": 0,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 0
+            }
+          }
+        },
+        {
+          "id": "narrow-dark-zh-search",
+          "assertions": 9,
+          "failures": [],
+          "calls": [
+            "events",
+            "execution-history",
+            "native",
+            "native"
+          ],
+          "trustedInput": true,
+          "stages": {
+            "initial": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 1,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 0
+            },
+            "match": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 0,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 158
+            },
+            "latest": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 1,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 0
+            },
+            "repeat": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 0,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 158
+            },
+            "selected": {
+              "first": "A000",
+              "last": "A005",
+              "backend": "offline",
+              "branch": 0,
+              "needsNative": false,
+              "links": 1,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 0
+            }
+          }
+        },
+        {
+          "id": "narrow-dark-zh-handoff-fork",
+          "assertions": 8,
+          "failures": [],
+          "calls": [
+            "events",
+            "execution-history",
+            "native",
+            "branch-history",
+            "events",
+            "execution-history",
+            "read",
+            "branch-history"
+          ],
+          "trustedInput": true,
+          "stages": {
+            "initial": {
+              "first": "A080",
+              "last": "A319",
+              "backend": "offline",
+              "branch": 1,
+              "needsNative": false,
+              "links": 0,
+              "focus": "BODY",
+              "overflow": 0,
+              "gap": 0
+            },
+            "entered": {
+              "first": "A000",
+              "last": "A019",
+              "backend": "offline",
+              "branch": 1,
+              "needsNative": false,
+              "links": 1,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "next",
+              "overflow": 0,
+              "gap": 1079
+            },
+            "old": {
+              "first": "A020",
+              "last": "A039",
+              "backend": "offline",
+              "branch": 1,
+              "needsNative": false,
+              "links": 1,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "next",
+              "overflow": 0,
+              "gap": 1199
+            },
+            "frozen": {
+              "first": "A020",
+              "last": "A039",
+              "backend": "replacement",
+              "branch": 0,
+              "needsNative": true,
+              "links": 0,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "recent",
+              "overflow": 0,
+              "gap": 1199
+            },
+            "verified": {
+              "first": "A000",
+              "last": "A019",
+              "backend": "replacement",
+              "branch": 0,
+              "needsNative": true,
+              "links": 1,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "recent",
+              "overflow": 0,
+              "gap": 1079
+            },
+            "fork": {
+              "first": "B020",
+              "last": "B039",
+              "backend": "replacement",
+              "branch": 0,
+              "needsNative": true,
+              "links": 1,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "next",
+              "overflow": 0,
+              "gap": 1199
+            },
+            "tail": {
+              "first": "B300",
+              "last": "B319",
+              "backend": "replacement",
+              "branch": 0,
+              "needsNative": true,
+              "links": 0,
+              "latestHit": true,
+              "latestClipped": false,
+              "focus": "output",
+              "overflow": 0,
+              "gap": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "created": "2026-12-27T15:40:19.031Z",
+      "baseHead": "6b52482fbf7e2605978c6029c70d469556bf5fd0",
+      "command": "node tests/history-reading-electron.cjs --restart",
+      "scope": "Production index, CSS, native v3 reader, execution projection, Store, recovery and conversation. Synthetic registry, protocol responses and runtime events. No live Pi or SSE.",
+      "platform": [
+        "win32",
+        "10.0.26300",
+        "x64"
+      ],
+      "electron": "44.4.3",
+      "chrome": "152.0.7977.130",
+      "sandboxed": true,
+      "blocked": 0,
+      "errors": [],
+      "disposed": true,
+      "passed": true,
+      "sourceSHA256": {
+        "public/runtime-store.js": "9bc610b95feb276d16bdf1661799e664d211fa8a07945a41ffaa8f8093ae45a9",
+        "public/runtime-recovery.js": "9925e308e18b0338e4a76fc6d9491e76a577e3f1e03a86ab1b8f4d0ad4f9c592",
+        "public/runtime-conversation.js": "2262b6918ea6424797a0da42290b3bfe4eace52a77cfd634ee584323aa1255cb",
+        "public/runtime-history-reading.js": "5437c97abe4477d5aa76cb56a756ec0ba20e99a942a2d782e2bbedd29a23a42b",
+        "tests/fixtures/history-reading-backend.cjs": "ae1c1199afcdbf75b041cd2348a79d2aa42336dc25917f8a4f250c3f13fa28e2",
+        "tests/fixtures/history-reading-scenarios.cjs": "512f89d82771fed37c542e66b04c9f4acd242d5cefd23b4df44d589b2dc6a537",
+        "tests/fixtures/history-reading-page.js": "1894571aa4b7d29ce28ff7c7e04e79abfb4eba463ed1cc229a16a3863619ec7b",
+        "tests/history-reading-electron.cjs": "2a6f00b5bcd338a51edec91488a14b547d1dcdf0e5746d9be6906893f350445f"
+      },
+      "reportSHA256": "c90930d2fa861068b128be00369ce412b2d442f47e9343ee690ac4a523ee09bc",
+      "totals": {
+        "restart": {
+          "planned": 4,
+          "passed": 4
+        }
+      },
+      "assertions": 42,
+      "sessions": [
+        {
+          "id": "wide-light-zh",
+          "autoHydrate": false,
+          "width": 1320,
+          "height": 820,
+          "dpr": 1,
+          "theme": "light",
+          "language": "zh-CN",
+          "scale": "1.00"
+        },
+        {
+          "id": "wide-dark-en",
+          "autoHydrate": false,
+          "width": 1320,
+          "height": 820,
+          "dpr": 1,
+          "theme": "dark",
+          "language": "en",
+          "scale": "1.00"
+        },
+        {
+          "id": "narrow-light-en",
+          "autoHydrate": false,
+          "width": 700,
+          "height": 600,
+          "dpr": 1,
+          "theme": "light",
+          "language": "en",
+          "scale": "1.00"
+        },
+        {
+          "id": "narrow-dark-zh",
+          "autoHydrate": false,
+          "width": 700,
+          "height": 600,
+          "dpr": 1,
+          "theme": "dark",
+          "language": "zh-CN",
+          "scale": "1.00"
+        }
+      ],
+      "review": []
+    }
+  ],
+  "screenshots": {
+    "narrow-light-en-search-match.png": "c2248b82e8933010648e767055ae819e364e909d7431a0bd84d6414678402d6b",
+    "narrow-dark-zh-search-latest.png": "c083918b6a30a7681d8dca1a9c3850f981c7896a937ec53ca5aaac9508d58199",
+    "narrow-dark-zh-handoff-fork-fork.png": "fd53d9e0be1f5a07a32b1cbb2c0791c794261d7b3fdb51cfac60c01623eb629a",
+    "wide-light-zh-handoff-fork-tail.png": "b6cb68a20cb06867c9dffcf324ccc98d28ee92dd7f1203e416e65a3b3722f870"
+  }
+}

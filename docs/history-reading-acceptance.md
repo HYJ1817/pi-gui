@@ -2,7 +2,7 @@
 
 ## 结论
 
-当前工作区为 `C:\pi-GUI`，分支 `fix/history-reading-p3`，基线 HEAD 为 `73de90e4dbf6a0d23dd05b36ece3db4f56f22d1b`。P3 源码、定向回归和真实 Electron fixture 验收已经完成，改动仍处于未提交、未推送、未合并、未发版状态。
+工作区为 `C:\pi-GUI`，分支 `fix/history-reading-p3`，基线为 `73de90e4dbf6a0d23dd05b36ece3db4f56f22d1b`。复验覆盖原提交 `6b52482fbf7e2605978c6029c70d469556bf5fd0` 加本次修复，实际渲染输入摘要见[复验记录](ui/history-reading-evidence/electron-review-summary.json)。PR 中记录提交身份、独立复审和完整 CI。
 
 本轮没有运行 `npm test`，也没有用等价全量分组替代它。所有写盘测试均使用临时 fixture，没有对真实项目或真实会话做写操作。
 
@@ -16,6 +16,20 @@
 6. 排队输入、暂存卡、重启确认和成功重发后的精确退役存在相邻回归风险。
 
 ## 已完成修复
+
+### 提交后复验
+
+| 复现条件 | 修复前 | 修复后 |
+| --- | --- | --- |
+| 已有会话与首次落盘前的普通或工作树会话一起重连 | 未绑定文件导致整批恢复失败 | 两类空会话各连续重连 3/3，已有正文正常恢复 |
+| 后端换代，两条自动读取路径均失败，手动核对发现第 21 条分叉 | 退回旧摘要 A319 | 保留已核对的只读窗口，第二页从 B020 开始，返回最新到 B319 |
+| 搜索已就绪的短会话 | 链接失效，重选仍无法恢复 | 快照保持只读，点击「返回最新」或重选会话恢复当前正文及链接 |
+
+空会话读取前后均核对实例、原生 ID、分支、预分配路径、文件绑定、消息数、队列和活动状态，仅允许返回空数组。已落盘记录仍核对原生文件身份。换代时保留的旧摘要不能证明当前正文可用。搜索复用已有历史工具栏和按钮，不改变通用 UI 规则。首次窄窗渲染发现返回入口会随定位滚出视口，改用吸顶工具栏后四种组合均可直接点击。
+
+新增回归在修复前分别复现重连失败、旧摘要残留和返回入口缺失。修复后执行下表及相邻套件共 23 个 `node tests/<名称>.cjs` 入口，退出码均为 0。相邻套件为 `file-links-ui`、`runtime-registry`、`ordinary-session-runtime`、`session-runtime`、`runtime-history-search`、`history-tool-summary`、`history-tool-summary-http`、`runtime-nav`、`runtime-ui`、`runtime-events`。
+
+### 原提交的改动
 
 - 增加 `branch-history` 显式复核路径，服务端核对 owner、工作区身份、运行实例、运行代次、活动分支、cursor、文件身份、文件预算、原生状态和活动末节点。
 - 为历史页面绑定生命周期和请求身份。迟到响应、旧运行实例和旧会话选择不能重新取得当前页面权限。
@@ -37,7 +51,7 @@
 | 恢复中分页 | 0/4 | 4/4 |
 | 修订号保持 | 8/8 | 8/8 |
 | 仅推进修订号 | 0/8 | 8/8 |
-| 最终 Electron 主矩阵 | 未建立 | 105/105 |
+| 复验 Electron 主矩阵 | 原提交 105/105 | 113/113 |
 | Electron 重启与排队专项 | 未建立 | 4/4 |
 
 主矩阵覆盖 320 条长历史、短历史、普通会话、恢复中分页、连续分页、失败重试、迟到响应、正常追加、同文不同节点、前 20 条相同第 21 条分叉、运行实例换代、后端换代（同会话、同代次）、A→B→A 两种响应顺序、流式增长、工具记录、字体重排、复制焦点和用户主动上翻。
@@ -52,11 +66,11 @@
 | --- | ---: |
 | `ui2-classic.cjs` | 69/69 |
 | `session-ux-phase2.cjs` | 137/137 |
-| `session-ux-p5-runtime-recovery.cjs` | 86/86 |
+| `session-ux-p5-runtime-recovery.cjs` | 92/92 |
 | `runtime-store.cjs` | 145/145 |
 | `session-ux-p5-recovery.cjs` | 14/14 |
 | `runtime-conversation.cjs` | 513/513 |
-| `runtime-http.cjs` | 40/40 |
+| `runtime-http.cjs` | 46/46 |
 | `runtime-message-images.cjs` | 13/13 |
 | `runtime-draft.cjs` | 82/82 |
 | `runtime-feedback.cjs` | 55/55 |
@@ -66,13 +80,13 @@
 
 ## 真实渲染验收
 
-主报告为 [electron-final-report.json](ui/history-reading-evidence/electron-final-report.json)，生成于 `2026-12-27T13:04:28.154Z`，当前 HEAD 为 `73de90e4dbf6a0d23dd05b36ece3db4f56f22d1b`。报告中的 21 个分组、105 个场景全部通过，`errors` 为空，`blocked` 为 `0`，sandbox 为 `true`，窗口保持隐藏且渲染器已释放。
+原提交的 [electron-final-report.json](ui/history-reading-evidence/electron-final-report.json) 生成于 `2026-12-27T13:04:28.154Z`，记录 23 个分组、105 个场景全部通过。对应提交的 `runtime-http` 实测为 42/42。
 
-重启专项为 [electron-restart-report.json](ui/history-reading-evidence/electron-restart-report.json)，4 个场景全部通过，同样没有错误或被拦截请求。
+复验运行 `node tests/history-reading-electron.cjs` 和同入口的 `--restart`，主矩阵 25 组、113 个场景全部通过，重启专项 4/4。两次均开启沙箱，`errors` 为空，`blocked` 为 0，窗口保持隐藏且渲染器已释放。新增 `shortSearch` 和 `handoffFork` 各 4 个场景，对照数据及输入哈希见[复验摘要](ui/history-reading-evidence/electron-review-summary.json)。
 
 代表性截图、修复前后滚动数据和原速录像位于 [history-reading-evidence](ui/history-reading-evidence/README.md)。
 
-## 独立审查与异常恢复
+## 原提交的独立审查与异常恢复
 
 第一轮独立审查发现 1 个 Blocker、3 个 Important、1 个 Nit 和 1 个 Pre-existing。已修复项包括 P5 恢复适配器字段透传、分支确认失败后的旧页撤销、返回最新意图保留、图表拆分后的正文块选区恢复、A→B→A 旧搜索响应隔离，以及普通会话和工作树 Electron 覆盖边界。
 
@@ -84,8 +98,7 @@
 
 - 未运行完整 `npm test`，也未运行等价全量分组。
 - 未连接真实 Pi、真实账号或真实 SSE。Electron 使用离线临时 fixture 和拦截的本地协议响应。
-- Electron 渲染矩阵覆盖普通会话 `kind: project`、`workspaceId: main`。工作树历史由 HTTP、jsdom 和定向回归覆盖，没有把工作树写成 Electron 真实渲染结论。
-- 未运行远端 CI。当前改动仍未提交、未推送、未合并、未发版。
+- Electron 覆盖普通会话及 4 个 `worktreeFile` 工作树附件场景。新增搜索和分叉场景使用普通会话。未在真实 Pi 或打包应用中复现。
 
 ## 复核入口
 
@@ -93,5 +106,3 @@
 - [Runtime 会话界面](../public/runtime-conversation.js)
 - [阅读位置模块](../public/reading-position.js)
 - [P3 Electron 证据索引](ui/history-reading-evidence/README.md)
-
-
