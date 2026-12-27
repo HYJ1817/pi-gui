@@ -71,6 +71,7 @@ const item = (id, generation, revision = 1) => ({ conversationId: id, workspace:
     && !host.querySelector('.rtc-model-notice').textContent;
   const output = () => host.querySelector('.rtc-output');
   const notices = () => output().querySelectorAll('.turn-outcome[data-state="empty"]');
+  const textPart = text => ({ type: 'text', text });
   const wire = (id, requestId) => {
     const generation = createModelGeneration();
     const send = event => emit(id, generation.observe(event));
@@ -81,9 +82,15 @@ const item = (id, generation, revision = 1) => ({ conversationId: id, workspace:
     send({ type: 'message_end', message: { role: 'user', content: '你好' } });
     return {
       send,
-      assistant(content, stopReason = 'stop', extra) {
+      assistant(content, stopReason = 'stop', deltas = []) {
         send({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'pending' } });
-        send({ type: 'message_end', message: { role: 'assistant', content, stopReason, ...extra } });
+        let text = '';
+        for (const delta of deltas) {
+          text += delta;
+          const partial = { role: 'assistant', content: [textPart(text)] };
+          send({ type: 'message_update', message: partial, assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta, partial } });
+        }
+        send({ type: 'message_end', message: { role: 'assistant', content, stopReason } });
       },
       settle(aborted = false, extra = {}) {
         const terminal = generation.observe({ type: 'agent_settled', aborted });
@@ -173,6 +180,23 @@ const item = (id, generation, revision = 1) => ({ conversationId: id, workspace:
     setUiLanguage('en');
     check('the existing status line follows the UI language', notices().length === 2 && notices()[0].textContent.includes('no content'));
     setUiLanguage('zh-CN');
+    for (const [name, content, reason, deltas] of [
+      ['spaces', '   '], ['line-breaks', '\r\n\t'], ['full-width', '\u3000'],
+      ['parts', [textPart(' '), textPart('\n'), textPart('\u3000')], 'length'],
+      ['streamed', [textPart(' \n\u3000')], 'stop', [' ', '\n', '\u3000']],
+      ['streamed-empty-end', [], 'stop', ['\t', '\n']],
+    ]) {
+      const count = notices().length;
+      const turn = wire('A', name);
+      const record = store.get('A'), input = record.timeline.at(-1), chars = record.timelineChars;
+      turn.assistant(content, reason, deltas);
+      check(name + ' waits for settlement', notices().length === count);
+      const end = turn.settle();
+      emit('A', end); view.draw();
+      check(name + ' yields one notice and no blank assistant row', end.generationResult.hasVisibleOutput === false
+        && notices().length === count + 1 && record.timeline.at(-1) === input && record.timelineChars === chars
+        && (!deltas || record.text.endsWith(deltas.join(''))));
+    }
     const before = notices().length;
     for (const [name, content, reason, cancelled, overrides] of [
       ['text', 'visible', 'stop'], ['thinking', [{ type: 'thinking', thinking: 'analysis' }], 'stop'],
@@ -180,11 +204,35 @@ const item = (id, generation, revision = 1) => ({ conversationId: id, workspace:
       ['cancelled', '', 'stop', true], ['aborted', [], 'aborted'], ['failed', [], 'error'],
       ['unknown outcome', [], 'pending'], ['incomplete projection', [null], 'stop'], ['missing result', [], 'stop', false, { generationResult: null }],
       ['different prompt', [], 'stop', false, { generationRequestId: 'older' }],
+      ['blank stopped', ' \t', 'stop', true], ['blank failed', [textPart('\n')], 'error'],
+      ['blank with thinking', [textPart(' '), { type: 'thinking', thinking: 'analysis' }], 'stop'],
+      ['blank with tool', [textPart(' '), { type: 'toolCall', id: 'read-1', name: 'read', arguments: {} }], 'stop'],
+      ['blank with unknown part', [textPart('\n'), null], 'stop'],
     ]) {
       const turn = wire('A', 'test-' + name.replaceAll(' ', '-'));
       turn.assistant(content, reason); turn.settle(cancelled, overrides);
       check(name + ' does not claim a successful empty reply', notices().length === before);
     }
+    for (const [name, content, expected, deltas] of [
+      ['indented string', '  answer  \n', '  answer  \n'],
+      ['mixed parts', [textPart(' '), textPart('  正文'), textPart('\u3000')], ' \n  正文\n\u3000'],
+      ['streamed text', [textPart('  ok\n')], '  ok\n', [' ', ' ok', '\n']],
+      ['blank after text', [textPart('\u3000')], '  earlier\n', ['  earlier', '\n']],
+    ]) {
+      const turn = wire('A', name.replaceAll(' ', '-'));
+      turn.assistant(content, 'stop', deltas);
+      const end = turn.settle();
+      check(name + ' keeps its original spacing and suppresses empty feedback', end.generationResult.hasVisibleOutput === true
+        && notices().length === before && store.get('A').timeline.at(-1).text === expected);
+    }
+    const tools = wire('A', 'tool-and-text');
+    tools.assistant([textPart('  before  '), { type: 'toolCall', id: 'read-2', name: 'read', arguments: {} }], 'toolUse');
+    tools.send({ type: 'tool_execution_start', toolCallId: 'read-2', toolName: 'read' });
+    tools.send({ type: 'tool_execution_end', toolCallId: 'read-2', toolName: 'read', isError: false });
+    tools.assistant([textPart('\n')]); tools.settle();
+    const tail = store.get('A').timeline.slice(-3);
+    check('a blank final message cannot discard preceding text or tool activity', notices().length === before
+      && tail[0].text === '  before  ' && tail[1].tools?.[0].id === 'read-2' && tail[2].text === '\n');
     const mixed = wire('A', 'mixed');
     mixed.assistant([]); mixed.send({ type: 'agent_end', willRetry: true });
     mixed.send({ type: 'agent_start' }); mixed.assistant([{ type: 'text', text: 'done' }]); mixed.settle();

@@ -2,16 +2,17 @@
  * The sidecar proves boundaries; content is read from Pi every time. */
 import { activePath } from './session-edit-target.js';
 import { projectHtmlArtifacts } from './html-artifact-projection.js';
-import { readSessionText } from './session-history.js';
+import { historyMessageText, readSessionText } from './session-history.js';
+import { projectHistoryTools } from './history-tool-summary.js';
 import { projectRuntimeMessageImages } from './message-image-references.js';
 import { sessionMessageBody } from './pi-compat.js';
 import { matchExecutionTimelineRecords } from './execution-timeline-store.js';
-import { createExecutionToolProjection, historyToolFacts } from './execution-timeline.js';
-import { boundText, boundUserText, contentText, interruptedToolResults, MAX_BLOCK_TEXT, MAX_CONTENT_SEGMENTS,
+import { createExecutionToolProjection, historyToolFacts, RUNTIME_HISTORY_LIMITS } from './execution-timeline.js';
+import { boundUserText, interruptedToolResults, MAX_CONTENT_SEGMENTS,
   safeToolName, timelineFromMessages, usageProjection } from '../public/runtime-timeline.js';
 import { PLAN_TOOL_NAME } from '../lib/execution-timeline-contract.js';
 
-export const RUNTIME_HISTORY_LIMITS = Object.freeze({ entries: 32768, messages: 4096, bytes: 24 * 1024 * 1024 });
+export { RUNTIME_HISTORY_LIMITS };
 // Classic returns the raw interval, so keep its smaller original bounds.
 const CLASSIC_LIMITS = { entries: 4096, messages: 800, bytes: 4 * 1024 * 1024 };
 const ROLES = new Set(['user', 'assistant', 'toolResult']);
@@ -128,13 +129,14 @@ export function projectExecutionHistory(entries, records, { sessionId, leafId, c
   const rows = [];
   const rowById = new Map();
   let userIndex = -1;
-  for (const entry of branch) {
+  for (const [index, entry] of branch.entries()) {
     const body = sessionMessageBody(entry);
     // Classic compares the entire native interval with get_messages. Keep
     // system messages in its source indices, outside the displayed turn.
     if (entry.type !== 'message' || !(ROLES.has(body?.role) || classic && body?.role === 'system')) continue;
     if (body.role === 'user') userIndex++;
-    const row = { id: entry.id, body, userIndex: Math.max(0, userIndex), index: rows.length, timestamp: entry.timestamp || null };
+    const row = { id: entry.id, body, userIndex: Math.max(0, userIndex), index: rows.length,
+      line: index + 1, timestamp: entry.timestamp || null };
     rows.push(row);
     if (ROLES.has(body.role)) rowById.set(row.id, row);
   }
@@ -204,17 +206,21 @@ export function projectExecutionHistory(entries, records, { sessionId, leafId, c
     });
   }
   if (!turns.length) return null;
-  const shown = [];
+  const shown = [], messageLines = [];
   let bytes = 0;
+  let omittedPrefix = false;
   let truncated = execution.truncated;
   for (let index = rows.length - 1; index >= 0; index--) {
     const { body, id, userIndex, timestamp } = rows[index];
     if (body.role === 'toolResult') continue;
-    const text = body.role === 'user' ? boundUserText(contentText(body.content))
-      : boundText(contentText(body.content), MAX_BLOCK_TEXT);
+    const value = historyMessageText(body.content);
+    // Keep the same assistant body as the native reader under the transcript
+    // byte budget. A 48 KiB execution block is a tail, not a message identity.
+    const text = body.role === 'user' ? boundUserText(value) : { text: value, truncated: false };
     if (!text.text && !raw[index]?.imageRefs?.length) continue;
     bytes += Buffer.byteLength(text.text);
-    if (shown.length >= limits.messages || bytes > limits.bytes) { truncated = true; break; }
+    if (shown.length >= limits.messages || bytes > limits.bytes) { omittedPrefix = truncated = true; break; }
+    messageLines.push(rows[index].line);
     shown.push({ role: body.role, text: text.text, messageId: id, userIndex, timestamp,
       ...(raw[index]?.imageRefs?.length ? { imageRefs: raw[index].imageRefs } : {}) });
     truncated ||= text.truncated;
@@ -222,6 +228,9 @@ export function projectExecutionHistory(entries, records, { sessionId, leafId, c
   const p5 = { version: 1, sessionId, leafId, completeness: truncated || turns.some(turn => turn.completeness === 'partial')
     ? 'partial' : 'complete', turns };
   return { ok: true, sessionId, messages: classic ? raw : shown.reverse(), truncated,
+    ...(!classic && { messagesTruncated: omittedPrefix, toolSummary: projectHistoryTools([null, ...branch], {
+      messageLines: messageLines.reverse(), historyTruncated: truncated, discardedMessages: omittedPrefix ? 1 : 0,
+    }) }),
     execution: { timeline: execution.blocks, planBoundary: execution.planBoundary, truncated, p5 } };
 }
 

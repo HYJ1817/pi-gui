@@ -176,7 +176,8 @@ export async function fetchRuntimeSessions({ signal } = {}) {
   return snapshot;
 }
 /* P32.4：只读历史。只传 conversationId —— 路径由后端从 registry 记录里取。 */
-export const fetchRuntimeHistory = conversationId => getJSON('/api/runtime-sessions?' + new URLSearchParams({ conversationId }));
+export const fetchRuntimeHistory = (conversationId, { signal } = {}) =>
+  getJSON('/api/runtime-sessions?' + new URLSearchParams({ conversationId }), undefined, { signal });
 
 export async function fetchRuntimeMessageImage(scope, image, { signal } = {}) {
   try {

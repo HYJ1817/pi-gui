@@ -279,6 +279,7 @@ export function confirmModal({
   risk = '',
   surface = '',
   meta = null,
+  bindInvalidation = null,
   onDecide = null,
   onDefer = null,
   submittingText = '正在发送…',
@@ -313,10 +314,12 @@ export function confirmModal({
       el.confirmCard.appendChild(src);
     }
 
-    if (message) {
-      const p = document.createElement('div');
+    const description = message && document.createElement('div');
+    if (description) {
+      const p = description;
       p.className = 'modal-desc';
       p.id = 'ui4ConfirmMessage';
+      if (bindInvalidation) p.setAttribute('aria-live', 'polite');
       p.textContent = message;
       el.confirmCard.appendChild(p);
     }
@@ -477,6 +480,30 @@ export function confirmModal({
     no.onclick = () => decide(false, no);
     if (alt) alt.onclick = () => decide('alt', alt);
     yes.onclick = () => decide(true, yes);
+    // A plain confirmation can lose its basis while open. Retire the old
+    // controls permanently, without closing the layer or stealing focus back
+    // from a newer dialog. Only a fresh decision may offer confirmation again.
+    if (bindInvalidation && description && !onDecide && !defer) {
+      let recheck;
+      bindInvalidation(({ message, label, disabled }) => {
+        if (confirmResolve !== resolve || settled) return;
+        if (!recheck) {
+          yes.onclick = null;
+          yes.disabled = true;
+          if (alt) { alt.onclick = null; alt.disabled = true; }
+          recheck = document.createElement('button');
+          recheck.type = 'button';
+          recheck.className = 'btn';
+          recheck.textContent = label;
+          recheck.onclick = () => { if (!recheck.disabled) decide('alt', recheck); };
+          actions.replaceChildren(no, recheck);
+          no.focus();
+        }
+        if (description.textContent !== message) description.textContent = message;
+        if (disabled && document.activeElement === recheck) no.focus();
+        recheck.disabled = disabled;
+      });
+    }
     if (defer) defer.onclick = () => {
       if (confirmResolve !== resolve || busy || settled) return;
       onDefer();

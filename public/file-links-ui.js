@@ -104,6 +104,10 @@ function scopeMatches(meta) {
   return sameScope(meta?.conversationId || null, gitConversationScope() || null);
 }
 
+function currentReference(meta, link) {
+  return scopeMatches(meta) && (!link || link.isConnected && !link.closest('[hidden], [inert]'));
+}
+
 function displayAbsolute(meta, absolutePath) {
   const value = String(absolutePath || meta.absolutePath || '');
   return /^[A-Za-z]:[\\/]/.test(meta.cwd || '') ? value.replace(/\//g, '\\') : value;
@@ -504,7 +508,7 @@ async function openExternalReference(meta, link = null) {
       if (!result?.cancelled) toast(result?.error || '没有取得访问授权。', 'error');
       return false;
     }
-    if (epoch !== cacheEpoch || !scopeMatches(meta)) {
+    if (epoch !== cacheEpoch || !currentReference(meta, link)) {
       // 授权窗口打开期间会话/工作区变了；这次结果不能用于当前链接。
       return false;
     }
@@ -528,19 +532,19 @@ async function openExternalReference(meta, link = null) {
   return true;
 }
 
-function openInternal(meta) {
+function openInternal(meta, link = null) {
   if (!scopeMatches(meta)) {
     toast('这个文件引用属于其它会话，请先切换到那个会话。', 'warn');
     return;
   }
   if (meta.external) {
-    void openExternalReference(meta);
+    void openExternalReference(meta, link);
     return;
   }
   openFileReference(meta);
 }
 
-async function grantFolderFor(meta) {
+async function grantFolderFor(meta, link) {
   if (!scopeMatches(meta)) {
     toast('这个文件引用属于其它会话，请先切换到那个会话。', 'warn');
     return;
@@ -555,7 +559,7 @@ async function grantFolderFor(meta) {
     if (!result?.cancelled) toast(result?.error || '没有取得文件夹授权。', 'error');
     return;
   }
-  if (epoch !== cacheEpoch || !scopeMatches(meta)) return;
+  if (epoch !== cacheEpoch || !currentReference(meta, link)) return;
   rememberGrant(meta, result.grant);
   document.dispatchEvent(new window.CustomEvent('pi-gui:external-grants', { detail: { created: result.grant?.id } }));
   toast('已授权该文件夹，可以继续打开目录内的文件。', 'success', { important: true });
@@ -585,12 +589,16 @@ function menuItems(meta, link) {
    * 复制相对路径/完整路径也属于会暴露其它工作区内容的动作。 */
   const guard = (item) => mismatch
     ? { ...item, disabled: true, disabledReason: '这个文件引用属于其它会话' }
-    : item;
+    : { ...item, onClick: () => {
+      // The menu lives outside the transcript. Its source can be retired by
+      // a reconnect, a page change or a branch replacement while it is open.
+      if (currentReference(meta, link)) item.onClick();
+    } };
   const items = [
     guard({
       label: '在文件面板中打开',
       icon: iconMarkup('eye'),
-      onClick: () => openInternal(meta),
+      onClick: () => openInternal(meta, link),
     }),
     guard({
       label: '用外部编辑器打开',
@@ -612,7 +620,7 @@ function menuItems(meta, link) {
     items.push(guard({
       label: '授权所在文件夹…',
       icon: iconMarkup('folder'),
-      onClick: () => void grantFolderFor(meta),
+      onClick: () => void grantFolderFor(meta, link),
     }));
   }
   items.push({ separator: true });
@@ -686,6 +694,7 @@ async function openSameNamePicker(link) {
 }
 
 function chooseMatch(link, meta, match) {
+  if (!currentReference(meta, link)) return;
   const linked = withResolvedMatch(meta, match);
   if (!linked) {
     toast('这个文件已经不可用。', 'warn');

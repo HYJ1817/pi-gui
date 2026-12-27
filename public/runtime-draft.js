@@ -697,6 +697,24 @@ export function discardRecoveredInputs(record, backend, snapshot, entry = null) 
   } catch { return 'unavailable'; }
 }
 
+// A confirmed resend transfers one exact, independently stored input to its
+// new backup. Retire that slot directly so success does not need another
+// full-text discard marker. Legacy rows and shared multi-text rows still use
+// the immutable marker path.
+export function retireRecoveredInput(record, backend, entry) {
+  invalidateJournal();
+  if (!backend || !entry?.key || entry.key !== runScope(record) || record?.item.draftUnavailable) return false;
+  try {
+    const { key, source, index, text } = entry, state = readRunState(key);
+    if (!state?.known || state.omitted.get(source)?.has(index)) return false;
+    const matches = state.rows.filter(row => JSON.stringify(row) === source);
+    const row = matches[0];
+    if (matches.length !== 1 || !Number.isSafeInteger(index) || !text?.trim() || row.texts[index] !== text
+      || row.backend === backend && !isInterrupted(key, row)) return false;
+    return row.texts.length === 1 ? retireRuns(key, state, [row]) : writeDiscard(key, [source], index);
+  } catch { return false; }
+}
+
 export function interruptPendingRun(record, requestId) {
   const key = runScope(record), writer = runWriter(record, requestId);
   if (!key || !writer) return;

@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { activePath } from './session-edit-target.js';
 import { projectHtmlToolResult } from './html-artifact-projection.js';
 import { safeToolName } from '../public/runtime-timeline.js';
 import { createExecutionCallIndex, diffStatOf, labelFor, summarize, subagentActivity } from '../lib/execution-tool-contract.js';
 
 const MAX_NATIVE_ENTRIES = 4096;
+export const RUNTIME_HISTORY_LIMITS = Object.freeze({ entries: 32768, messages: 4096, bytes: 24 * 1024 * 1024 });
 const MAX_PARTS = 200;
 const MAX_ACTIVITY_CALLS = 512;
 const MAX_DETAIL_ENTRIES = 64;
@@ -185,15 +187,17 @@ export function createExecutionToolProjection({ edits = null } = {}) {
 /* Closed intra-server branch witness. get_entries is the private Pi read;
  * callers never supply a locator, and any identity drift returns null. */
 export async function readExecutionBranch({ scope, readState, readEntries, isCurrent, branchEpoch = 0,
-  detailTarget = null, onVerifiedPath = null, pathOnly = false }) {
+  detailTarget = null, onVerifiedPath = null, pathOnly = false, verifyHistoryState = null }) {
   const expected = normalizeScope(scope);
   if (!expected || number(branchEpoch) === undefined || typeof isCurrent !== 'function') return null;
   try {
     if (!await isCurrent(expected)) return null;
     const first = await readState();
-    if (first?.__error || first?.sessionId !== sessionOf(expected)) return null;
+    if (first?.__error || first?.sessionId !== sessionOf(expected) || verifyHistoryState && !verifyHistoryState(first)) return null;
     const native = await readEntries();
-    if (!native || native.__error || !Array.isArray(native.entries) || native.entries.length > MAX_NATIVE_ENTRIES
+    // Only the bounded Runtime history RPC verifies native state and file size.
+    const entryLimit = expected.kind === 'runtime' && verifyHistoryState ? RUNTIME_HISTORY_LIMITS.entries : MAX_NATIVE_ENTRIES;
+    if (!native || native.__error || !Array.isArray(native.entries) || native.entries.length > entryLimit
       || !Object.hasOwn(native, 'leafId') || native.leafId !== null && !validId(native.leafId)) return null;
     // A null leaf with entries is not a useful active path; it must prove an empty native tree.
     if (native.leafId === null && native.entries.length) return null;
@@ -239,8 +243,12 @@ export async function readExecutionBranch({ scope, readState, readEntries, isCur
         || row.type === 'compaction' && (row.firstKeptEntryId !== prior.firstKeptEntryId
           || row.summary !== prior.summary || row.fromHook !== prior.fromHook);
     }))) return null;
+    // Explicit history reads also consume the message bodies. Older Pi may
+    // repeat the full tree, in which case identity alone cannot prove them.
+    if (verifyHistoryState && again.entries.length && !isDeepStrictEqual(again.entries, native.entries)) return null;
     const last = await readState();
-    if (last?.__error || last?.sessionId !== sessionOf(expected) || !await isCurrent(expected)) return null;
+    if (last?.__error || last?.sessionId !== sessionOf(expected) || verifyHistoryState && !verifyHistoryState(last)
+      || !await isCurrent(expected)) return null;
     if (pathOnly) {
       // Never register this as a timeline witness: tool IDs were not verified.
       const cut = Object.freeze({ branchEpoch, leafId: native.leafId });

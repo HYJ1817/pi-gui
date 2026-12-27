@@ -8,9 +8,20 @@ export function safeMessage(message) {
   if(typeof message.errorMessage!=='string') return message;
   return {...message,errorMessage:classifyGenerationError({message:message.errorMessage,source:'pi-assistant',stopReason:message.stopReason}).reason};
 }
-function visible(message) {
-  return message?.role==='assistant' && Array.isArray(message.content) && message.content.some(c=>c?.type==='toolCall'
-    || (c?.type==='text' && typeof c.text==='string' && c.text.length>0) || (c?.type==='thinking' && typeof c.thinking==='string' && c.thinking.length>0));
+function noteText(owner, text) {
+  if(typeof text!=='string' || !text) return;
+  if(/\S/.test(text)) owner.visible=true;
+  else owner.whitespace=true;
+}
+function noteContent(owner, message) {
+  if(owner.visible || message?.role!=='assistant') return;
+  if(typeof message.content==='string') return noteText(owner,message.content);
+  if(!Array.isArray(message.content)) return;
+  for(const part of message.content) {
+    if(part?.type==='text') noteText(owner,part.text);
+    if(part?.type==='toolCall' || (part?.type==='thinking' && typeof part.thinking==='string' && part.thinking)) owner.visible=true;
+    if(owner.visible) return;
+  }
 }
 function safeTree(tree) {
   const clone=node=>({...node,...(node?.entry?.message?{entry:{...node.entry,message:safeMessage(node.entry.message)}}:{})});
@@ -26,8 +37,12 @@ export function createModelGeneration({ subagent = false } = {}) {
   // generation observation until Pi settles so its outcome remains attributable.
   function revokeReplay() { replayOwner=null; if(owner) owner.replayRevoked=true; }
   function finishOwner(result) {
-    replayOwner=owner.replayRevoked || owner.visible
+    // Whitespace alone is not a successful answer. Keep the conservative
+    // no-replay rule for partial output, including failed or unknown turns.
+    const anyOutput=owner.visible || owner.whitespace;
+    replayOwner=owner.replayRevoked || anyOutput
       || result.outcome==='failed' && !result.failure?.retryable ? null : owner.id;
+    return {requestId:owner.id,...result,hasVisibleOutput:result.outcome==='success'?owner.visible:anyOutput};
   }
   function guardCommand(cmd) {
     if(!cmd?.__fallbackOwner) return;
@@ -41,7 +56,7 @@ export function createModelGeneration({ subagent = false } = {}) {
       // for preflight errors without granting slash commands fallback replay.
       const slash = cmd.message?.trimStart().startsWith('/');
       owner=typeof cmd.id==='string' && (!slash || subagent === true)
-        ? {id:cmd.id,started:false,visible:false,last:null,replayRevoked:slash} : null;
+        ? {id:cmd.id,started:false,visible:false,whitespace:false,last:null,replayRevoked:slash} : null;
       busy=true;
     } else if(['steer','follow_up','abort','new_session','switch_session','fork','clone','set_model'].includes(cmd.type)) {
       if(cmd.type==='set_model' && cmd.__fallbackOwner===replayOwner && replayOwner) return;
@@ -61,14 +76,20 @@ export function createModelGeneration({ subagent = false } = {}) {
     if(owner && (TURN_EVENTS.has(event.type) || ownedApproval)) out.generationRequestId=owner.id;
     if(event.type==='message_update') {
       const ae=event.assistantMessageEvent;
-      if(owner && ((['text_delta','thinking_delta'].includes(ae?.type) && typeof ae.delta==='string' && ae.delta.length)
-        || ae?.type==='toolcall_start' || visible(event.message) || visible(ae?.partial))) owner.visible=true;
+      if(owner && !owner.visible) {
+        if(ae?.type==='text_delta') noteText(owner,ae.delta);
+        if(ae?.type==='toolcall_start' || (ae?.type==='thinking_delta' && typeof ae.delta==='string' && ae.delta)) owner.visible=true;
+        noteContent(owner,ae?.partial);
+      }
       if(ae) out.assistantMessageEvent={...ae,...(ae.partial?{partial:safeMessage(ae.partial)}:{}),...(ae.error?{error:safeMessage(ae.error)}:{})};
     }
     if(event.message) out.message=safeMessage(event.message);
     if(Array.isArray(event.messages)) out.messages=event.messages.map(safeMessage);
     for(const key of ['errorMessage','finalError']) if(typeof event[key]==='string') out[key]=classifyGenerationError({message:event[key],source:'pi-assistant'}).reason;
-    if(owner && (visible(event.message) || ['tool_execution_start','compaction_start','extension_error'].includes(event.type))) owner.visible=true;
+    if(owner && !owner.visible) {
+      if(['tool_execution_start','compaction_start','extension_error'].includes(event.type)) owner.visible=true;
+      noteContent(owner,event.message);
+    }
     if(owner && event.type==='message_end' && event.message?.role==='assistant') {
       const m=event.message;
       owner.last=m.stopReason==='error' || m.stopReason==='aborted'
@@ -87,13 +108,13 @@ export function createModelGeneration({ subagent = false } = {}) {
       if(event.success===false) out.error=classifyGenerationError({message:event.error,source:'pi-prompt-preflight'}).reason;
       if(owner && event.command==='prompt' && event.id===owner.id) {
         if(event.success===true && event.data?.disposition==='started') owner.started=true;
-        else if(event.success===false){out.generationResult={requestId:owner.id,outcome:'failed',hasVisibleOutput:owner.visible,
-          failure:classifyGenerationError({message:event.error,source:'pi-prompt-preflight'})};finishOwner(out.generationResult);owner=null;busy=false;}
+        else if(event.success===false){out.generationResult=finishOwner({outcome:'failed',
+          failure:classifyGenerationError({message:event.error,source:'pi-prompt-preflight'})});owner=null;busy=false;}
         else {reset();if(event.data?.disposition==='handled')busy=false;}
       }
     }
     if(event.type==='agent_settled') {
-      if(owner?.started){out.generationResult={requestId:owner.id,...(owner.last||{outcome:'unknown'}),hasVisibleOutput:owner.visible};finishOwner(out.generationResult);}
+      if(owner?.started) out.generationResult=finishOwner(owner.last||{outcome:'unknown'});
       owner=null;busy=false;
     }
     // History carries no ownership; normalize error fields there too.

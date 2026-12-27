@@ -9,16 +9,17 @@ const validId = value => typeof value === 'string' && value.length > 0 && value.
 const safeName = value => typeof value === 'string' && /^[a-zA-Z][a-zA-Z0-9_]{0,31}$/.test(value)
   && NAMES.has(value) ? value : 'unknown_tool';
 
-/** lines and messageLines come from the same fd window; source positions stay private. */
+/** Both inputs refer to one file window or one verified RPC path. Index 0 is reserved for the header. */
 export function projectHistoryTools(lines, { historyTruncated = false, messageLines = [], discardedMessages = 0 } = {}) {
   const end = lines.length - (lines.at(-1) === '' ? 1 : 0);
   const start = Math.max(1, end - MAX_LINES);
   const nodes = new Map(), calls = [], callCounts = new Map(), results = new Map();
   let invalid = false, foreignHeader = false;
   for (let index = start; index < end; index++) {
-    if (!lines[index].trim()) continue;
+    const line = lines[index];
+    if (typeof line === 'string' && !line.trim()) continue;
     let entry;
-    try { entry = JSON.parse(lines[index]); } catch { invalid = true; continue; }
+    try { entry = typeof line === 'string' ? JSON.parse(line) : line; } catch { invalid = true; continue; }
     if (!entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry.type !== 'string') { invalid = true; continue; }
     if (entry.type === 'session') { foreignHeader = true; continue; }
     // Unlike the legacy text reader, only the audited nested message is evidence.

@@ -64,19 +64,34 @@ function restartPrompt(i, title, token, localQueue) {
 export async function restartRuntimeSession(owner, stillCurrent, signal) {
   const id = owner.conversationId, { epoch } = getRuntimeTransport();
   const branch = runtimeStore.get(id)?.branchEpoch;
-  const localQueue = localQueueVersion(runtimeStore.get(id));
+  let localQueue = localQueueVersion(runtimeStore.get(id));
   const probe = new AbortController();
   const token = {}, cancelled = { ok: false, cancelled: true };
-  const current = () => {
+  const sameTarget = () => {
     const transport = getRuntimeTransport(), record = runtimeStore.get(id), latest = record?.owner;
     return !signal?.aborted && !probe.signal.aborted && record?.branchEpoch === branch
       && transport.online && !transport.recovering && epoch === transport.epoch
       && latest && Object.keys(owner).length === Object.keys(latest).length
-      && Object.keys(owner).every(k => latest[k] === owner[k])
-      && localQueueVersion(record) === localQueue && !runtimeSubmissionBlocksLifecycle(owner) && stillCurrent();
+      && Object.keys(owner).every(k => latest[k] === owner[k]) && stillCurrent();
   };
+  let invalidate, changed = false;
+  const current = () => sameTarget() && !changed && !runtimeSubmissionBlocksLifecycle(owner)
+    && localQueueVersion(runtimeStore.get(id)) === localQueue;
   function withdraw() {
     if (current()) return;
+    // Delivery takes the submission lease before removing the held ID. Once
+    // either changes, releasing the lease must never revive the old consent.
+    if (sameTarget() && invalidate && confirmSurfaceMeta()?.restart === token
+      && (changed || localQueue || localQueueVersion(runtimeStore.get(id)))) {
+      const sending = runtimeSubmissionBlocksLifecycle(owner);
+      changed = true;
+      invalidate({ label: uiText('重新核对', 'Recheck'), disabled: sending,
+        message: sending ? uiText('本地队列已变化，消息正在发送。发送结束后可重新核对重启影响。',
+          'The local queue changed. You can recheck the impact once the message finishes sending.')
+          : uiText('本地队列已变化，会话尚未重启。请重新核对影响后再决定。',
+            'The local queue changed. The session has not restarted. Recheck the impact before deciding.') });
+      return;
+    }
     probe.abort();
     if (confirmSurfaceMeta()?.restart === token) dismissConfirm();
   }
@@ -98,9 +113,17 @@ export async function restartRuntimeSession(owner, stillCurrent, signal) {
       if (confirmed) {
         const { item } = runtimeStore.get(id);
         const title = runtimeDisplayTitle(item, item.title || '', uiText('未命名会话', 'Untitled session'));
-        const answer = await confirmModal(restartPrompt(report.impact, title, token, localQueue));
-        if (!current() || !answer) return cancelled;
-        if (answer === 'alt') { recheck = true; continue; }
+        const answer = await confirmModal({ ...restartPrompt(report.impact, title, token, localQueue),
+          bindInvalidation: update => { invalidate = update; } });
+        invalidate = null;
+        if (!answer || !sameTarget() || runtimeSubmissionBlocksLifecycle(owner)) return cancelled;
+        if (answer === 'alt') {
+          localQueue = localQueueVersion(runtimeStore.get(id));
+          changed = false;
+          recheck = true;
+          continue;
+        }
+        if (!current()) return cancelled;
       } else if (recheck) {
         showRestartNotice(id, uiText('目前没有会被中断的工作。需要重启时请再次点击重启。', 'No work would be interrupted now. Select Restart again to proceed.'), 'info');
         return cancelled;

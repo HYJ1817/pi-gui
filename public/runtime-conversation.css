@@ -18,7 +18,7 @@
 .runtime-conversation[data-channel="subagent"] .rtc-title{overflow-wrap:anywhere}
 .runtime-conversation[data-channel="subagent"] .rtc-composer-note{font-size:var(--text-xs);line-height:var(--leading-caption)}
 .runtime-conversation-view{overflow:hidden;align-items:stretch;padding:0 24px 16px}
-.runtime-conversation{position:relative;font-weight:var(--font-weight-normal);height:100%;--rtc-gap:10px;gap:var(--rtc-gap);min-width:0}
+.runtime-conversation{position:relative;font-weight:var(--font-weight-normal);height:100%;--rtc-gap:10px;gap:var(--rtc-gap);min-width:0;container-type:inline-size}
 .rtc-convo-nav{left:4px}
 .runtime-conversation .rtc-head{flex-shrink:0;gap:4px 10px}
 .runtime-conversation .rtc-title{font-size:13px;font-weight:500}
@@ -74,6 +74,12 @@
   background:var(--ds-bg-primary);padding-block:var(--ui-space-2);margin-block-end:var(--ui-space-3)
 }
 .rtc-history-pages .modal-desc{margin:0;margin-inline-end:auto}
+.rtc-history-pages .rtc-history-source{color:var(--ds-text-secondary)}
+@container (max-width:520px){
+  .runtime-conversation .rtc-history-pages{gap:4px;flex-wrap:nowrap}
+  .runtime-conversation .rtc-history-pages .modal-desc{flex:1 1 80px;min-width:0;margin-inline-end:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .runtime-conversation .rtc-history-pages>.btn.tiny{padding-inline:6px}
+}
 .rtc-history-role{display:none} /* Accessible identity is on the message row. */
 .rtc-history-user-text{white-space:pre-wrap;overflow-wrap:anywhere;max-width:min(82%,600px);padding:10px 15px;border-radius:var(--radius-lg-plus);border-bottom-right-radius:var(--radius-xs);background:var(--ui-user-surface);font-weight:var(--font-weight-normal);line-height:var(--leading-message)}
 .runtime-conversation .rtc-history-message[data-role="user"]{display:flex;flex-direction:column;align-items:flex-end;width:100%;padding:0;border:0;background:transparent}

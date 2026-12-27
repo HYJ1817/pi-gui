@@ -102,6 +102,10 @@ export function createRuntimeRoutes({ registry, validateWorkspace = async () => 
           if (!closed(body, ['action', 'owner']) || !registry.executionHistory) fail();
           result = await registry.executionHistory(body.owner);
           break;
+        case 'branch-history':
+          if (!closed(body, ['action', 'owner']) || !registry.branchHistory) fail();
+          result = await registry.branchHistory(body.owner);
+          break;
         case 'edit-preflight': result = await registry.editPreflight(body.owner, body.edit); break;
         case 'edit-resend': result = await registry.editResend(body.owner, body.edit); break;
         case 'edit-status': result = await registry.editStatus(body.owner, body.requestId); break;

@@ -1,0 +1,1351 @@
+{
+  "mode": "film",
+  "label": "baseline02",
+  "engineVerifiedFiles": 73,
+  "exeSha256": "bf0fe749904ca9f713ccfb2427c519fa39d0bbd0337ba411ba08785802e8d548",
+  "sha": "73de90e4dbf6a0d23dd05b36ece3db4f56f22d1b",
+  "dateUTC": "2026-12-27T05:44:44.220Z",
+  "cpu": "13th Gen Intel(R) Core(TM) i7-13620H",
+  "OS": "Windows_NT 10.0.26300",
+  "arch": "x64",
+  "node": "v24.21.0",
+  "scope": "hidden offscreen Electron, no GPU, app.js omitted; renderer modules loaded on original index; synthetic runtime frames; localhost intercepted via CDP, no live server",
+  "errors": [],
+  "api": {
+    "/api/prompt-suggestions": 1
+  },
+  "missing": [],
+  "cases": [
+    {
+      "conf": {
+        "id": "wc1",
+        "width": 1320,
+        "height": 820,
+        "theme": "dark",
+        "reduce": false,
+        "language": "zh-CN"
+      },
+      "observations": {},
+      "env": {
+        "boot": {
+          "aBody": true,
+          "anchor": [
+            "b26",
+            36
+          ],
+          "answerEnd": false,
+          "answerLength": 0,
+          "arrowDisplay": "block",
+          "away": 0,
+          "bBody": false,
+          "button": [
+            769.5,
+            648,
+            44,
+            44
+          ],
+          "client": 714,
+          "composer": [
+            417.5,
+            696,
+            748,
+            108
+          ],
+          "dot": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "dotDisplay": "none",
+          "dots": [],
+          "events": {
+            "A": 64,
+            "B": 20
+          },
+          "firstGlyph": null,
+          "floats": [],
+          "focus": "BODY",
+          "h": 3074,
+          "hit": false,
+          "opacity": "0",
+          "orbit": {
+            "animations": [
+              "session-orbit-turn",
+              "session-orbit-size",
+              "session-orbit-turn",
+              "session-orbit-size"
+            ],
+            "area": [
+              216,
+              174,
+              16,
+              16
+            ],
+            "label": "切换会话：A · 会话阅读与代码审查，运行中",
+            "playing": "true"
+          },
+          "out": [
+            417.5,
+            46,
+            760,
+            714
+          ],
+          "overflow": 0,
+          "phase": "triangle",
+          "released": false,
+          "selected": 0,
+          "session": "A",
+          "stamp": 2677.5,
+          "timeline": 32,
+          "top": 2360,
+          "tracked": "false",
+          "transition": "",
+          "visible": false
+        },
+        "composerBg": "color(srgb 0.0681953 0.0682112 0.0682127 / 0.8)",
+        "css": [
+          "/tokens.css",
+          "/ui/surface-materials.css",
+          "/ui/primitives.css",
+          "/styles.css",
+          "/message-edit.css",
+          "/mcp.css",
+          "/skills/skills.css",
+          "/extensions/extensions.css",
+          "/thinking-dots.css",
+          "/thinking-float.css",
+          "/agent-execution.css",
+          "/app-shell.css",
+          "/sidebar-layout.css",
+          "/runtime-conversation.css",
+          "/browser-live-preview.css",
+          "/ui3-composer.css",
+          "/extension-ui.css",
+          "/compaction.css",
+          "/attachments.css",
+          "/ui3-model.css",
+          "/ui3-inline-commands.css",
+          "/process.css",
+          "/vendor/xterm/xterm.css",
+          "/ui4-pane.css",
+          "/specs.css",
+          "/ui4-approval.css",
+          "/ui4-feedback.css",
+          "/ui5-logs.css",
+          "/viz.css",
+          "/collab.css",
+          "/collab-panel.css",
+          "/collab-productivity.css",
+          "/provider-management.css",
+          "/provider-management/oauth-login.css",
+          "/environment-setup.css",
+          "/system-settings.css",
+          "/file-links.css",
+          "/html-artifact.css",
+          "/subagent-tasks.css"
+        ],
+        "fontScale": "1",
+        "fonts": [
+          "Allo 100 900",
+          "MiSans 300",
+          "MiSans 400",
+          "MiSans 500",
+          "MiSans 600",
+          "OpenMono 400"
+        ],
+        "language": "zh-CN",
+        "reduced": false,
+        "theme": "dark",
+        "tokens": {
+          "--ds-bg-primary": "#000",
+          "--ds-glass-opacity": "80%",
+          "--ds-material-opacity": "",
+          "--motion-duration-disclosure": "270ms",
+          "--motion-duration-overlay": "240ms",
+          "--ui-duration-fast": "60ms"
+        },
+        "view": [
+          1320,
+          820,
+          1
+        ],
+        "visibility": "visible"
+      },
+      "plan": [
+        "flat",
+        "serial"
+      ],
+      "trials": [
+        {
+          "kind": "flat",
+          "i": 0,
+          "before": {
+            "top": 1244,
+            "away": 1300,
+            "anchor": [
+              "b14",
+              42
+            ],
+            "client": 710,
+            "h": 3254,
+            "released": true,
+            "session": "A",
+            "aBody": true,
+            "bBody": false,
+            "hit": true,
+            "tracked": "false",
+            "answerLength": 5,
+            "answerEnd": true,
+            "orbit": {
+              "animations": [
+                "session-orbit-turn",
+                "session-orbit-size",
+                "session-orbit-turn",
+                "session-orbit-size"
+              ],
+              "area": [
+                216,
+                174,
+                16,
+                16
+              ],
+              "label": "切换会话：A · 会话阅读与代码审查，运行中",
+              "playing": "true"
+            },
+            "dotDisplay": "none",
+            "phase": "triangle"
+          },
+          "clickAt": 379,
+          "pointer": {
+            "hit": true,
+            "owner": "scroll-bottom is-visible",
+            "x": 791.5,
+            "y": 660
+          },
+          "track": {
+            "end": [
+              1181.1,
+              2544,
+              3254,
+              710,
+              "A"
+            ],
+            "events": [
+              [
+                25.2,
+                1246,
+                3254,
+                710,
+                "A"
+              ],
+              [
+                41.4,
+                1254,
+                3254,
+                710,
+                "A"
+              ],
+              [
+                58.2,
+                1269,
+                3254,
+                710,
+                "A"
+              ],
+              [
+                75.2,
+                1293,
+                3254,
+                710,
+                "A"
+              ],
+              [
+                91.2,
+                1332,
+                3254,
+                710,
+                "A"
+              ],
+              [
+                108.5,
+                1392,
+                3254,
+                710,
+                "A"
+              ],
+              [
+                125.9,
+                1484,
+                3254,
+                710,
+                "A"
+              ],
+              [
+                142.2,
+                1619,
+                3254,
+                710,
+                "A"
+              ],
+              [
+                925.1,
+                2544,
+                3254,
+                710,
+                "A"
+              ]
+            ],
+            "inputs": [],
+            "kind": "flat",
+            "motions": [
+              [
+                925.2,
+                2544,
+                3254,
+                710,
+                "A"
+              ]
+            ],
+            "releaseAtClick": false,
+            "releaseAtEnd": false,
+            "start": [
+              0,
+              1244,
+              3254,
+              710,
+              "A"
+            ],
+            "trusted": true,
+            "updates": [
+              {
+                "after": [
+                  126.4,
+                  1484,
+                  3254,
+                  710,
+                  "A"
+                ],
+                "at": [
+                  126.2,
+                  1484,
+                  3254,
+                  710,
+                  "A"
+                ],
+                "n": 1
+              }
+            ],
+            "writes": []
+          },
+          "after": {
+            "top": 2544,
+            "away": 0,
+            "anchor": [
+              "b28",
+              37
+            ],
+            "client": 710,
+            "h": 3254,
+            "released": false,
+            "session": "A",
+            "aBody": true,
+            "bBody": false,
+            "hit": false,
+            "tracked": "false",
+            "answerLength": 6,
+            "answerEnd": true,
+            "orbit": {
+              "animations": [
+                "session-orbit-turn",
+                "session-orbit-size",
+                "session-orbit-turn",
+                "session-orbit-size"
+              ],
+              "area": [
+                216,
+                174,
+                16,
+                16
+              ],
+              "label": "切换会话：A · 会话阅读与代码审查，运行中",
+              "playing": "true"
+            },
+            "dotDisplay": "none",
+            "phase": "triangle"
+          },
+          "hasMarker": true
+        },
+        {
+          "kind": "serial",
+          "i": 1,
+          "before": {
+            "top": 1268,
+            "away": 1300,
+            "anchor": [
+              "b14",
+              18
+            ],
+            "client": 710,
+            "h": 3278,
+            "released": true,
+            "session": "A",
+            "aBody": true,
+            "bBody": false,
+            "hit": true,
+            "tracked": "false",
+            "answerLength": 21,
+            "answerEnd": false,
+            "orbit": {
+              "animations": [
+                "session-orbit-turn",
+                "session-orbit-size",
+                "session-orbit-turn",
+                "session-orbit-size"
+              ],
+              "area": [
+                216,
+                174,
+                16,
+                16
+              ],
+              "label": "切换会话：A · 会话阅读与代码审查，运行中",
+              "playing": "true"
+            },
+            "dotDisplay": "none",
+            "phase": "triangle"
+          },
+          "clickAt": 1982,
+          "pointer": {
+            "hit": true,
+            "owner": "scroll-bottom is-visible",
+            "x": 791.5,
+            "y": 660
+          },
+          "track": {
+            "end": [
+              1199.1,
+              2904,
+              3614,
+              710,
+              "A"
+            ],
+            "events": [
+              [
+                42.4,
+                1270,
+                3278,
+                710,
+                "A"
+              ],
+              [
+                58.1,
+                1278,
+                3278,
+                710,
+                "A"
+              ],
+              [
+                75.3,
+                1293,
+                3278,
+                710,
+                "A"
+              ],
+              [
+                91.4,
+                1317,
+                3278,
+                710,
+                "A"
+              ],
+              [
+                108.6,
+                1356,
+                3278,
+                710,
+                "A"
+              ],
+              [
+                125.5,
+                1416,
+                3278,
+                710,
+                "A"
+              ],
+              [
+                141.5,
+                1508,
+                3278,
+                710,
+                "A"
+              ],
+              [
+                925.2,
+                2904,
+                3614,
+                710,
+                "A"
+              ]
+            ],
+            "inputs": [],
+            "kind": "serial",
+            "motions": [
+              [
+                925.3,
+                2904,
+                3614,
+                710,
+                "A"
+              ]
+            ],
+            "releaseAtClick": false,
+            "releaseAtEnd": false,
+            "start": [
+              0.1,
+              1268,
+              3278,
+              710,
+              "A"
+            ],
+            "trusted": true,
+            "updates": [
+              {
+                "after": [
+                  126.5,
+                  1416,
+                  3278,
+                  710,
+                  "A"
+                ],
+                "at": [
+                  126.4,
+                  1416,
+                  3278,
+                  710,
+                  "A"
+                ],
+                "n": 1
+              },
+              {
+                "after": [
+                  176.4,
+                  1508,
+                  3302,
+                  710,
+                  "A"
+                ],
+                "at": [
+                  176.3,
+                  1508,
+                  3302,
+                  710,
+                  "A"
+                ],
+                "n": 2
+              },
+              {
+                "after": [
+                  227.5,
+                  1508,
+                  3326,
+                  710,
+                  "A"
+                ],
+                "at": [
+                  227.2,
+                  1508,
+                  3326,
+                  710,
+                  "A"
+                ],
+                "n": 3
+              },
+              {
+                "after": [
+                  274.9,
+                  1508,
+                  3350,
+                  710,
+                  "A"
+                ],
+                "at": [
+                  274.7,
+                  1508,
+                  3350,
+                  710,
+                  "A"
+                ],
+                "n": 4
+              },
+              {
+                "after": [
+                  321.5,
+                  1508,
+                  3374,
+                  710,
+                  "A"
+                ],
+                "at": [
+                  321.4,
+                  1508,
+                  3374,
+                  710,
+                  "A"
+                ],
+                "n": 5
+              },
+              {
+                "after": [
+                  368.5,
+                  1508,
+                  3398,
+                  710,
+                  "A"
+                ],
+                "at": [
+                  368.2,
+                  1508,
+                  3398,
+                  710,
+                  "A"
+                ],
+                "n": 6
+              },
+              {
+                "after": [
+                  415,
+                  1508,
+                  3422,
+                  710,
+                  "A"
+                ],
+                "at": [
+                  414.6,
+                  1508,
+                  3422,
+                  710,
+                  "A"
+                ],
+                "n": 7
+              },
+              {
+                "after": [
+                  461.6,
+                  1508,
+                  3446,
+                  710,
+                  "A"
+                ],
+                "at": [
+                  461.3,
+                  1508,
+                  3446,
+                  710,
+                  "A"
+                ],
+                "n": 8
+              },
+              {
+                "after": [
+                  508.9,
+                  1508,
+                  3470,
+                  710,
+                  "A"
+                ],
+                "at": [
+                  508.3,
+                  1508,
+                  3470,
+                  710,
+                  "A"
+                ],
+                "n": 9
+              },
+              {
+                "after": [
+                  555.1,
+                  1508,
+                  3494,
+                  710,
+                  "A"
+                ],
+                "at": [
+                  554.8,
+                  1508,
+                  3494,
+                  710,
+                  "A"
+                ],
+                "n": 10
+              },
+              {
+                "after": [
+                  601.8,
+                  1508,
+                  3518,
+                  710,
+                  "A"
+                ],
+                "at": [
+                  601.2,
+                  1508,
+                  3518,
+                  710,
+                  "A"
+                ],
+                "n": 11
+              },
+              {
+                "after": [
+                  647.2,
+                  1508,
+                  3542,
+                  710,
+                  "A"
+                ],
+                "at": [
+                  646.9,
+                  1508,
+                  3542,
+                  710,
+                  "A"
+                ],
+                "n": 12
+              },
+              {
+                "after": [
+                  693.9,
+                  1508,
+                  3566,
+                  710,
+                  "A"
+                ],
+                "at": [
+                  693.6,
+                  1508,
+                  3566,
+                  710,
+                  "A"
+                ],
+                "n": 13
+              },
+              {
+                "after": [
+                  739.6,
+                  1508,
+                  3590,
+                  710,
+                  "A"
+                ],
+                "at": [
+                  739.5,
+                  1508,
+                  3590,
+                  710,
+                  "A"
+                ],
+                "n": 14
+              }
+            ],
+            "writes": []
+          },
+          "after": {
+            "top": 2904,
+            "away": 0,
+            "anchor": [
+              "b32",
+              47
+            ],
+            "client": 710,
+            "h": 3614,
+            "released": false,
+            "session": "A",
+            "aBody": true,
+            "bBody": false,
+            "hit": false,
+            "tracked": "false",
+            "answerLength": 348,
+            "answerEnd": true,
+            "orbit": {
+              "animations": [
+                "session-orbit-turn",
+                "session-orbit-size",
+                "session-orbit-turn",
+                "session-orbit-size"
+              ],
+              "area": [
+                216,
+                174,
+                16,
+                16
+              ],
+              "label": "切换会话：A · 会话阅读与代码审查，运行中",
+              "playing": "true"
+            },
+            "dotDisplay": "none",
+            "phase": "triangle"
+          },
+          "hasMarker": true
+        }
+      ],
+      "marks": [
+        {
+          "label": "flat-before",
+          "t": 378,
+          "at": {
+            "top": 1244,
+            "away": 1300,
+            "anchor": [
+              "b14",
+              42
+            ],
+            "client": 710,
+            "h": 3254,
+            "released": true,
+            "session": "A",
+            "aBody": true,
+            "bBody": false,
+            "hit": true,
+            "tracked": "false",
+            "answerLength": 5,
+            "answerEnd": true,
+            "orbit": {
+              "animations": [
+                "session-orbit-turn",
+                "session-orbit-size",
+                "session-orbit-turn",
+                "session-orbit-size"
+              ],
+              "area": [
+                216,
+                174,
+                16,
+                16
+              ],
+              "label": "切换会话：A · 会话阅读与代码审查，运行中",
+              "playing": "true"
+            },
+            "dotDisplay": "none",
+            "phase": "triangle"
+          },
+          "paint": 23
+        },
+        {
+          "label": "flat-middle",
+          "t": 767,
+          "at": {
+            "top": 1619,
+            "away": 925,
+            "anchor": [
+              "b18",
+              37
+            ],
+            "client": 710,
+            "h": 3254,
+            "released": false,
+            "session": "A",
+            "aBody": true,
+            "bBody": false,
+            "hit": true,
+            "tracked": "false",
+            "answerLength": 6,
+            "answerEnd": true,
+            "orbit": {
+              "animations": [
+                "session-orbit-turn",
+                "session-orbit-size",
+                "session-orbit-turn",
+                "session-orbit-size"
+              ],
+              "area": [
+                216,
+                174,
+                16,
+                16
+              ],
+              "label": "切换会话：A · 会话阅读与代码审查，运行中",
+              "playing": "true"
+            },
+            "dotDisplay": "none",
+            "phase": "triangle"
+          },
+          "paint": 46
+        },
+        {
+          "label": "flat-old-end",
+          "t": 1088,
+          "at": {
+            "top": 1619,
+            "away": 925,
+            "anchor": [
+              "b18",
+              37
+            ],
+            "client": 710,
+            "h": 3254,
+            "released": false,
+            "session": "A",
+            "aBody": true,
+            "bBody": false,
+            "hit": true,
+            "tracked": "false",
+            "answerLength": 6,
+            "answerEnd": true,
+            "orbit": {
+              "animations": [
+                "session-orbit-turn",
+                "session-orbit-size",
+                "session-orbit-turn",
+                "session-orbit-size"
+              ],
+              "area": [
+                216,
+                174,
+                16,
+                16
+              ],
+              "label": "切换会话：A · 会话阅读与代码审查，运行中",
+              "playing": "true"
+            },
+            "dotDisplay": "none",
+            "phase": "triangle"
+          },
+          "paint": 65
+        },
+        {
+          "label": "flat-end",
+          "t": 1570,
+          "at": {
+            "top": 2544,
+            "away": 0,
+            "anchor": [
+              "b28",
+              37
+            ],
+            "client": 710,
+            "h": 3254,
+            "released": false,
+            "session": "A",
+            "aBody": true,
+            "bBody": false,
+            "hit": false,
+            "tracked": "false",
+            "answerLength": 6,
+            "answerEnd": true,
+            "orbit": {
+              "animations": [
+                "session-orbit-turn",
+                "session-orbit-size",
+                "session-orbit-turn",
+                "session-orbit-size"
+              ],
+              "area": [
+                216,
+                174,
+                16,
+                16
+              ],
+              "label": "切换会话：A · 会话阅读与代码审查，运行中",
+              "playing": "true"
+            },
+            "dotDisplay": "none",
+            "phase": "triangle"
+          },
+          "paint": 94
+        },
+        {
+          "label": "serial-before",
+          "t": 1981,
+          "at": {
+            "top": 1268,
+            "away": 1300,
+            "anchor": [
+              "b14",
+              18
+            ],
+            "client": 710,
+            "h": 3278,
+            "released": true,
+            "session": "A",
+            "aBody": true,
+            "bBody": false,
+            "hit": true,
+            "tracked": "false",
+            "answerLength": 21,
+            "answerEnd": false,
+            "orbit": {
+              "animations": [
+                "session-orbit-turn",
+                "session-orbit-size",
+                "session-orbit-turn",
+                "session-orbit-size"
+              ],
+              "area": [
+                216,
+                174,
+                16,
+                16
+              ],
+              "label": "切换会话：A · 会话阅读与代码审查，运行中",
+              "playing": "true"
+            },
+            "dotDisplay": "none",
+            "phase": "triangle"
+          },
+          "paint": 119
+        },
+        {
+          "label": "serial-middle",
+          "t": 2370,
+          "at": {
+            "top": 1508,
+            "away": 1180,
+            "anchor": [
+              "b17",
+              38
+            ],
+            "client": 710,
+            "h": 3398,
+            "released": false,
+            "session": "A",
+            "aBody": true,
+            "bBody": false,
+            "hit": true,
+            "tracked": "false",
+            "answerLength": 159,
+            "answerEnd": false,
+            "orbit": {
+              "animations": [
+                "session-orbit-turn",
+                "session-orbit-size",
+                "session-orbit-turn",
+                "session-orbit-size"
+              ],
+              "area": [
+                216,
+                174,
+                16,
+                16
+              ],
+              "label": "切换会话：A · 会话阅读与代码审查，运行中",
+              "playing": "true"
+            },
+            "dotDisplay": "none",
+            "phase": "triangle"
+          },
+          "paint": 142
+        },
+        {
+          "label": "serial-old-end",
+          "t": 2705,
+          "at": {
+            "top": 1508,
+            "away": 1372,
+            "anchor": [
+              "b17",
+              38
+            ],
+            "client": 710,
+            "h": 3590,
+            "released": false,
+            "session": "A",
+            "aBody": true,
+            "bBody": false,
+            "hit": true,
+            "tracked": "false",
+            "answerLength": 324,
+            "answerEnd": true,
+            "orbit": {
+              "animations": [
+                "session-orbit-turn",
+                "session-orbit-size",
+                "session-orbit-turn",
+                "session-orbit-size"
+              ],
+              "area": [
+                216,
+                174,
+                16,
+                16
+              ],
+              "label": "切换会话：A · 会话阅读与代码审查，运行中",
+              "playing": "true"
+            },
+            "dotDisplay": "none",
+            "phase": "triangle"
+          },
+          "paint": 162
+        },
+        {
+          "label": "serial-end",
+          "t": 3194,
+          "at": {
+            "top": 2904,
+            "away": 0,
+            "anchor": [
+              "b32",
+              47
+            ],
+            "client": 710,
+            "h": 3614,
+            "released": false,
+            "session": "A",
+            "aBody": true,
+            "bBody": false,
+            "hit": false,
+            "tracked": "false",
+            "answerLength": 348,
+            "answerEnd": true,
+            "orbit": {
+              "animations": [
+                "session-orbit-turn",
+                "session-orbit-size",
+                "session-orbit-turn",
+                "session-orbit-size"
+              ],
+              "area": [
+                216,
+                174,
+                16,
+                16
+              ],
+              "label": "切换会话：A · 会话阅读与代码审查，运行中",
+              "playing": "true"
+            },
+            "dotDisplay": "none",
+            "phase": "triangle"
+          },
+          "paint": 191
+        }
+      ],
+      "frames": [
+        17,
+        24,
+        38,
+        55,
+        72,
+        88,
+        105,
+        121,
+        139,
+        161,
+        177,
+        195,
+        209,
+        227,
+        243,
+        261,
+        276,
+        293,
+        309,
+        326,
+        344,
+        359,
+        372,
+        389,
+        411,
+        426,
+        443,
+        459,
+        477,
+        493,
+        509,
+        528,
+        543,
+        561,
+        577,
+        595,
+        607,
+        624,
+        639,
+        657,
+        674,
+        689,
+        706,
+        723,
+        739,
+        756,
+        772,
+        788,
+        806,
+        823,
+        839,
+        857,
+        872,
+        889,
+        906,
+        923,
+        938,
+        955,
+        974,
+        989,
+        1006,
+        1024,
+        1039,
+        1056,
+        1072,
+        1089,
+        1106,
+        1123,
+        1139,
+        1156,
+        1172,
+        1188,
+        1205,
+        1222,
+        1240,
+        1256,
+        1273,
+        1289,
+        1305,
+        1322,
+        1348,
+        1363,
+        1376,
+        1396,
+        1409,
+        1426,
+        1443,
+        1461,
+        1478,
+        1494,
+        1509,
+        1527,
+        1538,
+        1557,
+        1571,
+        1588,
+        1606,
+        1627,
+        1644,
+        1657,
+        1671,
+        1690,
+        1706,
+        1722,
+        1744,
+        1760,
+        1776,
+        1794,
+        1809,
+        1826,
+        1844,
+        1859,
+        1876,
+        1892,
+        1909,
+        1926,
+        1942,
+        1960,
+        1973,
+        1988,
+        2006,
+        2030,
+        2044,
+        2060,
+        2077,
+        2093,
+        2111,
+        2127,
+        2145,
+        2161,
+        2178,
+        2193,
+        2205,
+        2230,
+        2239,
+        2256,
+        2278,
+        2289,
+        2310,
+        2322,
+        2339,
+        2363,
+        2372,
+        2394,
+        2405,
+        2422,
+        2448,
+        2457,
+        2472,
+        2494,
+        2506,
+        2527,
+        2538,
+        2556,
+        2576,
+        2589,
+        2606,
+        2627,
+        2638,
+        2656,
+        2679,
+        2688,
+        2706,
+        2730,
+        2740,
+        2762,
+        2773,
+        2790,
+        2805,
+        2822,
+        2839,
+        2855,
+        2872,
+        2889,
+        2905,
+        2922,
+        2945,
+        2961,
+        2976,
+        2993,
+        3010,
+        3027,
+        3046,
+        3059,
+        3077,
+        3093,
+        3109,
+        3127,
+        3139,
+        3155,
+        3172,
+        3189
+      ],
+      "duration": 3197,
+      "encoding": {
+        "exit": 0,
+        "bytes": 481943
+      }
+    }
+  ],
+  "stage": "scenario-wc1",
+  "overlay": false,
+  "sourceHashes": {
+    "reading-position.js": "08d021a5d305525fd102c76d709d2c15da228eadb3f09625f61fe89b6f2fa8d7",
+    "scroll-button.js": "20e76e41280551d401844f69bb1864e109d054a08dc8af4871d10bb41c14ef52",
+    "runtime-conversation.js": "f522d2b04d09c38a3ef2d6dfb56b9d80247d56aac2421649f128f25c7220ff9b",
+    "runtime-store.js": "7ae6631d9c8ad4ae2df0a740516508b73e93f358529fde4fa7ea2356647c00bd",
+    "agent-execution.css": "26107a3576307dedddbd58f914bc89a297419846ef5d27b9eb6cf628fc228857",
+    "ui/disclosure-motion.js": "b594caf66e7419068536b0a6bba02ec3916da1381ea2cb1d2ea58f12c0740636",
+    "thinking-dots.js": "e38d9a69fce2db53bf8db22f9fa2d0b4c42a1c1331aeb72a7f5183263a837e03",
+    "thinking-float.js": "56b129ec0d24d5604f0bc128750a80ce5f045e6a743de62b0d297193ece8e05b"
+  },
+  "extraFiles": [],
+  "frameRate": 60,
+  "electron": "44.4.3",
+  "chrome": "152.0.7977.130",
+  "flags": {
+    "offscreen": true,
+    "hidden": true,
+    "sandbox": true,
+    "backgroundThrottling": false,
+    "hardwareAcceleration": false
+  },
+  "browser": "Chromium/152.0.7977.130",
+  "complete": true,
+  "tempRemoved": true,
+  "exitStatus": 0
+}

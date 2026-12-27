@@ -132,6 +132,31 @@ async function main() {
     worker.stdout.emit('data', JSON.stringify({ type: 'response', id: worker.command.id, command: 'get_state', success: true, data: {} }) + '\n');
     return { bridge, worker, observed, stopped: () => stopped };
   }
+  for (const first of ['shutdown', 'user']) {
+    const { bridge, worker, observed } = outputFixture(256);
+    try {
+      const acknowledge = (type, data) => {
+        assert.equal(worker.command.type, type);
+        worker.stdout.emit('data', JSON.stringify({ type: 'response', id: worker.command.id, command: type, success: true, data }) + '\n');
+      };
+      const interactive = () => bridge.abortAndWait({ type: 'abort' });
+      const earlier = first === 'user' ? interactive() : bridge.prepareShutdown();
+      const queueId = worker.command.id;
+      const later = first === 'user' ? bridge.prepareShutdown() : interactive();
+      assert.equal(worker.command.id, queueId);
+      worker.stdout.emit('data', JSON.stringify({ type: 'stop_state', state: 'stopped', pending: false, stopOrigin: 'user' }) + '\n');
+      assert.equal(observed.filter(event => event.type === 'stop_state').length, 1);
+      assert.equal(bridge.stopState().pending, true, 'only the bridge can confirm its stop barrier');
+      acknowledge('clear_queue', { steering: [], followUp: [] });
+      await new Promise(resolve => setImmediate(resolve));
+      acknowledge('abort');
+      const [user, shutdown] = await Promise.all(first === 'user' ? [earlier, later] : [later, earlier]);
+      check(user.ok && shutdown, 'overlapping Stop and exit share confirmation: ' + first);
+      const stops = observed.filter(event => event.type === 'stop_state');
+      assert.deepEqual(stops.map(event => event.state), ['stopping', 'stopped']);
+      check(stops.every(event => event.stopOrigin === first), 'first stop origin survives overlap: ' + first);
+    } finally { await bridge.stop(); }
+  }
   const dying = outputFixture(256, 60), independent = outputFixture(256);
   const receipt = dying.bridge.prepareShutdown();
   const reply = ({id, type}) => dying.worker.stdout.emit('data', JSON.stringify({ type: 'response', id, command: type, success: true, data: {} }) + '\n');

@@ -961,14 +961,15 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
        * 结果，不能让它继续以「已启动」返回。历史恢复仍走事件推进。 */
       if (result?.ok === false && result.code === 'runtime_start_failed') throw fail('runtime_start_failed');
     },
-    executionBranch: (scope, branchEpoch, detailTarget, onVerifiedPath, { pathOnly = false } = {}) => readExecutionBranch({
-      scope, branchEpoch, detailTarget, onVerifiedPath, pathOnly,
+    executionBranch: (scope, branchEpoch, detailTarget, onVerifiedPath,
+      { pathOnly = false, verifyHistoryState, maxResponseBytes } = {}) => readExecutionBranch({
+      scope, branchEpoch, detailTarget, onVerifiedPath, pathOnly, verifyHistoryState,
       readState: () => rpc.request({ type: 'get_state' }, { timeoutMs: 3000, strict: true }),
       readEntries: options => rpc.request(
         typeof options?.since === 'string' && options.since
           ? { type: 'get_entries', since: options.since }
           : { type: 'get_entries' },
-        { timeoutMs: 3000, strict: true },
+        { timeoutMs: 3000, strict: true, maxResponseBytes },
       ),
       isCurrent: expected => !disposed && context.isCurrent() && expected.kind === 'runtime' &&
         Object.entries(expected.owner).every(([key, value]) => context.getOwner?.()?.[key] === value),

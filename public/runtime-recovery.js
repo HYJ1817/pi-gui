@@ -67,6 +67,7 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
     const fresh = record.cursor === 0 || record.needsNativeHistory;
     const id = owner.conversationId;
     if (!same(store.get(id)?.owner, owner)) return false;
+    const readers = store.captureHistoryReaders?.(record);
     const p5Cursor = executionCursor(owner);
     const result = await read({ action: 'events', owner, cursor: p5Cursor === null ? record.cursor : Math.min(record.cursor, p5Cursor) });
     if (!generationActive(generation) || !result?.ok || !same(store.get(id)?.owner, owner) || !same(result.owner, owner)) return false;
@@ -106,7 +107,7 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
           }
           const history = await read({ action: 'execution-history', owner });
           if (!generationActive(generation)) return false;
-          let recovered = store.recoverExecutionHistory(current, expected, history);
+          let recovered = store.recoverExecutionHistory(current, expected, history, readers);
           if (recovered && current.recoveredExecution && unchanged()) {
             cuts.set(current, { owner, cursor: serverCursor, branchEpoch, revision: expected.revision,
               installed: current.recoveredExecution });

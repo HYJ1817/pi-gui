@@ -137,7 +137,7 @@ export async function readSessionTextAsync(file, { expected = null, maxBytes = D
   finally { if (handle) try { await handle.close(); } catch {} }
 }
 
-function parts(content) {
+export function historyMessageText(content) {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   const out = [];
@@ -204,7 +204,15 @@ export function readSessionMessages(file, { maxBytes = DEFAULT_MAX_BYTES, maxMes
   const framed = frameSessionJsonl(text, { offset: read.offset ?? (truncatedBySize ? 1 : 0) });
   const window = !framed.ok ? null : nativeBranch ? nativeHistoryWindow(text, truncatedBySize, framed) : framed;
   if (!window) return { ok: false, code: 'history_unavailable' };
-  const { lines, values } = window;
+  return projectMessages(window, { maxMessages, nativeBranch, truncatedBySize });
+}
+
+/** Runtime 已按活动末节点核验的父链。与文件窗口共用投影，不再从磁盘选一次分支。 */
+export function projectBranchMessages(entries, maxMessages) {
+  return projectMessages({ values: [null, ...entries] }, { maxMessages, nativeBranch: true, truncatedBySize: false });
+}
+
+function projectMessages({ lines, values, incompleteTail = false }, { maxMessages, nativeBranch, truncatedBySize }) {
   /* 第 0 行是 header（`{type:'session'}`），一律跳过；按字节预算从尾部截断时，
    * 被切掉的那一行本来就是半行，同样被这一跳丢掉 —— 两种情况下 start 都是 1。 */
   const start = 1;
@@ -213,9 +221,8 @@ export function readSessionMessages(file, { maxBytes = DEFAULT_MAX_BYTES, maxMes
   const nativeMessages = [];
   const nativeMeta = [];
   let userCount = 0;
-  for (let i = start; i < lines.length; i++) {
-    const line = lines[i];
-    if (!line || line.indexOf('"message"') === -1) continue;
+  for (let i = start; i < values.length; i++) {
+    if (lines && !lines[i].includes('"message"')) continue;
     const entry = values[i];
     if (!entry || entry.type !== 'message') continue;
     const body = sessionMessageBody(entry);
@@ -230,7 +237,7 @@ export function readSessionMessages(file, { maxBytes = DEFAULT_MAX_BYTES, maxMes
       userIndex: truncatedBySize ? null : userIndex,
     });
     if (!['user', 'assistant'].includes(body.role)) continue;
-    const value = parts(body.content);
+    const value = historyMessageText(body.content);
     if (!value && !imageRefs.length) continue;
     messages.push({ role: body.role, text: value, timestamp: entry.timestamp || null,
       messageId: typeof entry.id === 'string' ? entry.id : null, userIndex: truncatedBySize ? null : userIndex,
@@ -242,9 +249,9 @@ export function readSessionMessages(file, { maxBytes = DEFAULT_MAX_BYTES, maxMes
   const discardedMessages = messages.length - retainedMessages.length;
   const execution = timelineFromMessages(nativeMessages, { messageMeta: nativeMeta,
     ...(nativeBranch ? { nativePath: true, toolSummary: historyToolFacts } : {}) });
-  return { ok: true, messages: retainedMessages, truncated, incompleteTail: framed.incompleteTail,
+  return { ok: true, messages: retainedMessages, truncated, incompleteTail,
     execution: { timeline: execution.blocks, truncated: truncated || execution.truncated,
       planBoundary: execution.planBoundary },
-    toolSummary: projectHistoryTools(lines, { historyTruncated: truncated,
+    toolSummary: projectHistoryTools(lines ?? values, { historyTruncated: truncated,
       messageLines: messageLines.slice(discardedMessages), discardedMessages }) };
 }
