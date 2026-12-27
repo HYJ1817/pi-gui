@@ -31,7 +31,7 @@ function node(tag, className, text) {
   return element;
 }
 
-export function createRuntimeQueue({ host, current, deliver, refresh }) {
+export function createRuntimeQueue({ host, owns, current, deliver, refresh }) {
   const held = new Set();
   const list = node('div', 'rtc-queue-items');
   host.prepend(list);
@@ -47,7 +47,9 @@ export function createRuntimeQueue({ host, current, deliver, refresh }) {
   storageWindow.addEventListener('storage', onStorage);
 
   function pendingRows(record) {
-    return [...held].filter(row => row.record === record && !row.dispatched && current(row));
+    // A temporary read can block dispatch without cancelling the timer.
+    // Restart covers all unsent rows still owned by this runtime.
+    return [...held].filter(row => row.record === record && !row.dispatched && owns(row));
   }
   const localQueue = {
     pendingIds: record => pendingRows(record).map(row => row.id).join(','),

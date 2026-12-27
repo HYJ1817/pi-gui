@@ -211,6 +211,50 @@ module.exports = async function verifyRuntimeQueue({
     });
   }
 
+  for (const running of [false, true]) for (const mode of ['confirm', 'process', 'cancel']) {
+    await scenario('restart-during-history-' + mode + '-' + running, async ({ start, record, commands, advance, end, target, pending }) => {
+      const { restartRuntimeSession } = await import('../../public/runtime-restart.js');
+      const { runRuntimeLifecycleAction } = await import('../../public/runtime-resources.js');
+      const send = global.fetch, requests = [], history = Promise.withResolvers(), restart = Promise.withResolvers();
+      global.fetch = async (url, options) => {
+        if (!options?.body && String(url).includes('conversationId=')) {
+          requests.push('history');
+          await history.promise;
+          return { json: async () => ({ ok: false, code: 'history_unavailable' }) };
+        }
+        const body = options?.body && JSON.parse(options.body);
+        if (!body || body.command) return send(url, options);
+        requests.push(body.action);
+        if (body.action === 'restart') {
+          await restart.promise;
+          return { json: async () => ({ ok: true }) };
+        }
+        return { json: async () => ({ ok: true, version: '3'.repeat(64), impact: { turn: running, writes: false,
+          compaction: false, unknown: false, approvals: 0, processes: mode === 'process' ? 1 : 0, children: 0, deliveries: 0 } }) };
+      };
+      assert.ok(runtimeStore.history(target, [], record().owner, record().cursor, { timeline: [], truncated: true }));
+      start('first', 'initial'); enter('scheduled');
+      if (!running) end('first');
+      await advance(7900);
+      host.querySelector('[data-history-page="earlier"]').click(); await tick();
+      assert.deepEqual(requests, ['history']);
+      const result = runRuntimeLifecycleAction(target, () => restartRuntimeSession({ ...record().owner }, () => true));
+      await tick();
+      const card = document.querySelector('#confirmCard'), shown = !document.querySelector('#confirmLayer').hidden;
+      const warned = shown && card.textContent.includes('本地排队');
+      if (shown) card.querySelector(mode === 'cancel' ? 'button:not(.danger)' : 'button.danger').click();
+      try {
+        await tick();
+        history.resolve(); await tick();
+        await advance(100);
+        assert.deepEqual(commands.map(c => c.type), mode === 'cancel' ? [running ? 'steer' : 'prompt'] : []);
+        assert.ok(warned, 'history loading must not hide this window’s pending timers');
+        assert.deepEqual(requests, mode === 'cancel' ? ['history', 'restart-impact'] : ['history', 'restart-impact', 'restart']);
+        if (mode !== 'cancel') assert.deepEqual(pending(), ['scheduled']);
+      } finally { restart.resolve(); await result; }
+    });
+  }
+
   await scenario('restart', async ({ start, open, record, commands, advance, end }) => {
     start('submitted', 'received');
     assert.ok(markPendingRun(record(), 'received', 'submitted'));
@@ -778,8 +822,12 @@ module.exports = async function verifyRuntimeQueue({
     });
   }
   const timings = ['running', 'failed-before-http', 'failed-after-http', 'success-before-http', 'lost-http'];
-  for (const timing of timings) for (const duplicate of [false, true]) {
-    await scenario('manual-resend-fallback-' + timing + '-' + duplicate, async ({ record, open, commands, start, end, emit, pending }) => {
+  const retries = timings.flatMap(timing => [false, true].map(duplicate => ({ timing, duplicate })));
+  for (const timing of ['lost-before-failure', 'lost-after-failure']) {
+    for (const edit of ['unchanged', 'new-draft', 'retyped']) retries.push({ timing, edit });
+  }
+  for (const { timing, duplicate, edit } of retries) {
+    await scenario('manual-resend-fallback-' + timing + '-' + (edit || duplicate), async ({ record, open, commands, start, end, emit, pending }) => {
       const { createRuntimeFallback } = await import('../../public/runtime-fallback.js');
       const { onRuntimeChange } = await import('../../public/runtime-state.js');
       const { captureRecoveredInputs } = await import('../../public/runtime-draft.js');
@@ -797,16 +845,19 @@ module.exports = async function verifyRuntimeQueue({
             emit({ type: 'response', command: 'set_model', id: command.id, success: true });
           } else {
             commands.push(command);
+            if (edit === 'new-draft') type('keep this edit');
+            if (edit === 'retyped') { type('new'); type('same'); }
             start(command.id, command.message, command.__fallbackOwner);
-            if (timing === 'failed-before-http') end(command.id, 'failed');
+            if (timing === 'failed-before-http' || timing === 'lost-after-failure') end(command.id, 'failed');
             if (timing === 'success-before-http') end(command.id);
-            if (timing === 'lost-http') throw Error('lost backup HTTP acknowledgement');
+            if (timing.startsWith('lost-')) throw Error('lost backup HTTP acknowledgement');
           }
           return { ok: true };
         },
       });
       try {
         open('retry', { fallback });
+        const send = global.fetch;
         global.fetch = async (_, options) => {
           const { command } = JSON.parse(options.body);
           commands.push(command);
@@ -815,11 +866,29 @@ module.exports = async function verifyRuntimeQueue({
               failure: { class: 'rate_limited', retryable: true, source: 'pi-prompt-preflight', statusCode: 429 } } });
           return { json: async () => ({ ok: true }) };
         };
-        cards().at(-1).querySelector('.rtc-recovery-resend').click(); await tick();
-        document.querySelector('#confirmCard button.primary').click(); await tick();
+        if (edit) {
+          cards()[0].querySelector('.rtc-recovery-edit').click();
+          assert.equal(editor().value, 'same');
+          host.querySelector('.rtc-send').click(); await tick();
+        } else {
+          cards().at(-1).querySelector('.rtc-recovery-resend').click(); await tick();
+          document.querySelector('#confirmCard button.primary').click(); await tick();
+        }
         assert.equal(commands.length, 2);
         assert.equal(commands[1].__fallbackOwner, commands[0].id);
-        if (timing === 'failed-after-http') end(commands[1].id, 'failed');
+        if (timing === 'failed-after-http' || timing === 'lost-before-failure') end(commands[1].id, 'failed');
+        if (edit) {
+          const draft = edit === 'new-draft' ? 'keep this edit' : edit === 'retyped' ? 'same' : '';
+          assert.equal(editor().value, draft);
+          assert.equal(record().draft, draft);
+          assert.deepEqual(texts(), ['same']);
+          global.fetch = send;
+          if (!draft) type('same');
+          host.querySelector('.rtc-send').click(); await tick();
+          assert.equal(commands.length, 3);
+          assert.equal(commands[2].message, draft || 'same');
+          end(commands[2].id);
+        }
         const remaining = duplicate ? ['independent'] : [];
         if (timing !== 'success-before-http') remaining.push(commands[1].id);
         const expected = remaining.map(() => 'same');

@@ -651,6 +651,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     } else return;
     if (view.unconfirmedPromptId === id && view.notice === '发送未获确认，草稿已保留。') view.notice = '';
     attempt.confirmed = true;
+    // A restored editor can outlive a lost HTTP reply. Clear only the
+    // submitted projection, never a later edit (even with identical text).
+    if (attempt.editor && view.restoredInput === attempt.editor) {
+      attempt.cleared = clearSubmittedDraft(record.item.conversationId, attempt.owner,
+        attempt.locator, attempt.entry.text, attempt.editor.revision, true);
+    }
     retireSavedEntry(record, attempt.entry, view);
   }
   function trackSubmittedRun(record, event) {
@@ -1614,7 +1620,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   // Keep navigation and the reading area clear. Non-turn notices belong to the composer.
   const queueStatus = el('div', 'rtc-queue');
   const queue = channel ? null : createRuntimeQueue({
-    host: composer, current: currentQueuedInput,
+    host: composer, owns: ownsQueuedInput, current: currentQueuedInput,
     deliver: row => submitOrdinary(row.target, row.record, row.text.trim(), [], row),
     refresh: () => { if (alive && active) draw(); },
   });
@@ -1937,14 +1943,19 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       && Boolean(resumeWorkspace(record.item));
   }
 
-  function currentQueuedInput(row) {
+  function ownsQueuedInput(row) {
     const record = store.get(row.target), transport = getRuntimeTransport();
-    return alive && record === row.record && record?.item.conversationId === row.target && record.item.lifecycle === 'ready'
-      && !record.item.draftUnavailable
-      && !record.needsNativeHistory && transport.online && !transport.recovering && transport.epoch === row.transport
+    return alive && record === row.record && record?.item.conversationId === row.target
+      && transport.epoch === row.transport
       && store.backendEpoch() === row.backend && record.branchEpoch === row.branch
       && record.compactionRevision === row.compaction && same(row.owner, record.owner) && same(record.owner, row.owner)
-      && textDraftKey(record) === row.key && (row.after
+      && textDraftKey(record) === row.key;
+  }
+
+  function currentQueuedInput(row) {
+    const { record } = row, transport = getRuntimeTransport();
+    return ownsQueuedInput(row) && record.item.lifecycle === 'ready' && !record.item.draftUnavailable
+      && !record.needsNativeHistory && transport.online && !transport.recovering && (row.after
         ? !record.item.error && !record.pendingEdit && !stoppingRun(record, row.view) && !isRuntimeCompacting(record)
           && !row.view.pendingHistory && !isBlockingHistory(row.view)
           && (row.successor ? !record.activePromptId || record.activePromptId === row.successor
@@ -2080,6 +2091,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const view = viewOf(target), draft = held?.text ?? resend?.text ?? input.value, revision = record.draftRevision;
     const restored = held ? held.restored : resend || restoredEditorEntry(record, view, draft);
     if (restored === false) { draw(); return; }
+    const editor = restored && !held && !resend ? view.restoredInput : null;
     if (held && (firstProjectSend || !currentQueuedInput(held))) return false;
     const transportAtStart = channel ? { online: true, recovering: false, epoch: null } : getRuntimeTransport();
     if (!transportAtStart.online || transportAtStart.recovering) return;
@@ -2297,7 +2309,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (restored && !restored.detached && !steer) {
         rememberRecoveredDelivery(currentRecord, restored, command.id);
         attempt = view.recoveryAttempt = { entry: restored, request: command.id, owner, record: currentRecord,
-          branch: currentRecord.branchEpoch, epoch: backendEpoch };
+          branch: currentRecord.branchEpoch, epoch: backendEpoch, editor, locator: submittedLocator };
       }
       if (spokenRun?.lease === lease && lease.promptId) {
         Object.assign(spokenRun, { requestId: lease.promptId, originalRequestId: lease.promptId, owner, branch: currentRecord.branchEpoch });
@@ -2384,7 +2396,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           return backedUp;
         }
         if (resend) return;
-        const cleared = clearSubmittedDraft(target, owner, submittedLocator, draft, revision, restored);
+        const cleared = attempt?.cleared ?? clearSubmittedDraft(target, owner, submittedLocator, draft, revision, restored);
         suggestionReceipt = cleared && !steer && !attachments.length;
         if (firstProjectSend) {
           clearRuntimeDraft(firstProjectSend, draft);
