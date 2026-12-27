@@ -428,6 +428,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         const change = observationChange(view.readOrigin, observeHistory(record));
         if (change === 'branch' || change === 'handoff' || view.readOrigin.transport !== getRuntimeTransport().epoch) {
           cancelHistoryRead(view);
+          if (view.history?.page) historyPages.sync(view, record);
           if (view.autoHistoryOrdinary) view.autoHistoryRecord = view.autoHistoryAttemptRecord = null;
           continue;
         }
@@ -2657,11 +2658,22 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!ordinary) view.returnToLiveIntent = false;
     view.historyController?.abort();
     if (!channel) historyPages.cancel(view.history);
-    if (expectedLocator && !earlier) view.history = null;
-    view.locateNotice = '';
     const record = store.get(target), stamp = historyStamp(record), backendEpoch = store.backendEpoch();
+    const transport = getRuntimeTransport();
+    const openWithoutMatch = !channel && search && !search.match;
+    const preferBranch = openWithoutMatch && historyPages.canVerify(record);
+    // A search ordinal belongs to the saved snapshot. A title-only open
+    // cannot use a saved sibling whose conflict is already known.
+    const branchOnly = (earlier || openWithoutMatch) && record?.owner
+      && sameStableLocator(expectedLocator, view.conflictingHistory);
+    const prior = view.history;
+    const keepPage = branchOnly && prior?.page && prior.source === 'verified' && view.historyRecord === record
+      && sameStableLocator(expectedLocator, view.historyLocator) && transport.online && !transport.recovering
+      && prior.transport === transport.epoch && !observationChange(prior.origin, observeHistory(record));
+    if (expectedLocator && !earlier && !keepPage) view.history = null;
+    view.locateNotice = '';
     const controller = view.historyController = new AbortController();
-    const origin = view.readOrigin = { ...observeHistory(record), transport: getRuntimeTransport().epoch };
+    const origin = view.readOrigin = { ...observeHistory(record), transport: transport.epoch };
     view.historyRecord = record; view.historyStamp = stamp;
     view.earlierScope = earlier ? pageScope(record) : null;
     view.searchCut = !channel && search ? searchCut(record) : null;
@@ -2672,15 +2684,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     let succeeded = false;
     view.pendingHistory = true; if (id === target) draw();
     try {
-      // The last saved leaf can be a sibling of the active leaf. Once that
-      // conflict is known, reopening must not briefly display it on every click.
-      const branchOnly = earlier && record.owner && sameStableLocator(expectedLocator, view.conflictingHistory);
-      // An explicit open without a search position can use the active branch.
-      // A search ordinal, in contrast, belongs to the saved snapshot.
-      const preferBranch = !channel && search && !search.match && historyPages.canVerify(record);
       const branch = branchOnly || preferBranch ? await historyPages.readBranch(record, expectedLocator, controller) : null;
+      if (!branchOnly && preferBranch && !branch?.ok && (controller.signal.aborted || !alive || !active || id !== target
+        || search.visit !== focusEpoch || getRuntimeTransport().epoch !== origin.transport)) return;
       const result = branchOnly || branch?.ok ? branch
-        : await boundedHistoryRead(controller, signal => fetchRuntimeHistory(target, { signal }));
+        : await boundedHistoryRead(controller.signal, signal => fetchRuntimeHistory(target, { signal }));
       /* 代次对不上（同一会话又发了一次）或已销毁 → 丢弃这个响应。 */
       const latest = store.get(target);
       if (!alive || !channelCurrent() || view.historyToken !== token || !latest || store.backendEpoch() !== backendEpoch
@@ -2731,6 +2739,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           ? { record, blocks: payload.execution.timeline.map((block, index) => ({ ...block, id: 'child-history:' + index })) }
           : null;
       }
+      return true;
     } catch {
       if (alive && view.historyToken === token && store.backendEpoch() === backendEpoch) {
         view.notice = channel ? '暂时无法读取子会话历史，请刷新记录重试。' : '读取历史失败。';
@@ -5334,9 +5343,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         search.read = loadHistory(expected, search);
         search.token = view.historyToken;
       }
-      try { await search.read; }
+      let opened;
+      try { opened = await search.read; }
       finally { if (view.search === search) view.search = null; }
-      if (!stillSelected() || view.historyToken !== search.token || !view.history) return false;
+      if (!opened || !stillSelected() || view.historyToken !== search.token || !view.history) return false;
       void resumeRuntimePendingEdit(expected.conversationId);
       return true;
     },

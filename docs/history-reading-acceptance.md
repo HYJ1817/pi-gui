@@ -46,6 +46,12 @@
 - A3 的终端输出与面板优先显示终止信号。正常退出仍显示退出码，POSIX 的信号值 0 按普通退出处理。后端 116/116，界面 106/106，Windows Job Object 10/10。用离线 fixture 注入 POSIX 的退出事件，未运行真实 POSIX PTY。
 - 实际渲染使用行为提交 `225d2f7d`。沙箱 Electron 以浅色和深色验证提示、录制状态、xterm 输出和面板标题。见[反馈与终端复验摘要](ui/history-reading-evidence/feedback-review-summary.json)。
 
+### 历史读取超时与快照回退
+
+- 从搜索标题无序号打开活动会话时，分支核对超时曾同时取消整次打开，保存快照无法读取。现在单独取消到期的请求，在会话访问和传输仍有效时允许回退到只读快照。切换、断线或换代撤销该回退。迟到的分支响应不接管快照，也不恢复其链接权限。
+- 如果同一会话的磁盘快照已确认和活动分支冲突，「查看更早」和搜索标题都只读活动分支。核对超时或暂不可用时保留当前会话，下一次显式打开可重新核对。带序号的搜索仍定位到它索引的保存快照。
+- 在未限制快照回退的工作区复现了超时和忙碌各多发一次 GET，增加限制后通过。最终定向验证包括 Runtime 恢复 99/99、Runtime Conversation 513/513、图表界面 77/77 及 HTML 界面 29/29（325 条断言）。
+
 ### 原提交的改动
 
 - 增加 `branch-history` 显式复核路径，服务端核对 owner、工作区身份、运行实例、运行代次、活动分支、cursor、文件身份、文件预算、原生状态和活动末节点。
@@ -68,7 +74,7 @@
 | 恢复中分页 | 0/4 | 4/4 |
 | 修订号保持 | 8/8 | 8/8 |
 | 仅推进修订号 | 0/8 | 8/8 |
-| 复验 Electron 主矩阵 | 原提交 105/105 | 113/113 |
+| 复验 Electron 主矩阵 | 原提交 105/105 | 119/119 |
 | Electron 重启与排队专项 | 未建立 | 4/4 |
 
 主矩阵覆盖 320 条长历史、短历史、普通会话、恢复中分页、连续分页、失败重试、迟到响应、正常追加、同文不同节点、前 20 条相同第 21 条分叉、运行实例换代、后端换代（同会话、同代次）、A→B→A 两种响应顺序、流式增长、工具记录、字体重排、复制焦点和用户主动上翻。
@@ -83,7 +89,7 @@
 | --- | ---: |
 | `ui2-classic.cjs` | 69/69 |
 | `session-ux-phase2.cjs` | 137/137 |
-| `session-ux-p5-runtime-recovery.cjs` | 92/92 |
+| `session-ux-p5-runtime-recovery.cjs` | 99/99 |
 | `runtime-store.cjs` | 145/145 |
 | `session-ux-p5-recovery.cjs` | 14/14 |
 | `runtime-conversation.cjs` | 513/513 |
@@ -99,7 +105,9 @@
 
 原提交的 [electron-final-report.json](ui/history-reading-evidence/electron-final-report.json) 生成于 `2026-12-27T13:04:28.154Z`，记录 23 个分组、105 个场景全部通过。对应提交的 `runtime-http` 实测为 42/42。
 
-复验运行 `node tests/history-reading-electron.cjs` 和同入口的 `--restart`，主矩阵 25 组、113 个场景全部通过，重启专项 4/4。两次均开启沙箱，`errors` 为空，`blocked` 为 0，窗口保持隐藏且渲染器已释放。新增 `shortSearch` 和 `handoffFork` 各 4 个场景，对照数据及输入哈希见[复验摘要](ui/history-reading-evidence/electron-review-summary.json)。
+首次复验运行 `node tests/history-reading-electron.cjs` 和同入口的 `--restart`，主矩阵 25 组、113 个场景全部通过，重启专项 4/4。新增 `shortSearch` 和 `handoffFork` 各 4 个场景，对照数据及输入哈希见[复验摘要](ui/history-reading-evidence/electron-review-summary.json)。
+
+超时修复后复跑相同入口，主矩阵 28 组、119 个场景全部通过，重启专项 4/4。在 700×600 的英文浅色和中文深色窗口验证分支请求实际超时。未知冲突时可读快照但链接不可点，已知冲突时优先保留活动分支，有无实时正文的两条路径均已验证。前两轮均为 117/119，失败来自分支标签断言和贴底状态的判断，复验仍核对具体正文、页范围、锚点、跟随状态、请求次数和迟到响应。最终两次运行均启用沙箱，`errors` 为空，`blocked` 为 0，窗口保持隐藏且渲染器已释放。详见[超时复验摘要](ui/history-reading-evidence/electron-proof-timeout-summary.json)。
 
 代表性截图、修复前后滚动数据和原速录像位于 [history-reading-evidence](ui/history-reading-evidence/README.md)。
 

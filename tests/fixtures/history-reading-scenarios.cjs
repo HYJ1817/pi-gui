@@ -3,8 +3,8 @@ const assert = require('node:assert/strict');
 const { tag, createBackend } = require('./history-reading-backend.cjs');
 
 const sequence = (first, count = 20, prefix = 'A') => Array.from({ length: count }, (_, i) => tag(first + i, prefix));
-const samePage = (snapshot, first) => snapshot.page && snapshot.count === 20 && snapshot.visible !== null
-  && sequence(first).every((label, i) => snapshot.sequence[i] === label);
+const samePage = (snapshot, first, prefix) => snapshot.page && snapshot.count === 20 && snapshot.visible !== null
+  && sequence(first, 20, prefix).every((label, i) => snapshot.sequence[i] === label);
 const samePosition = (a, b) => a.visible && a.visible === b.visible && a.messageId && a.messageId === b.messageId
   && Math.abs(a.offset - b.offset) <= 1;
 const sameReading = (a, b) => samePosition(a, b) && a.focus === b.focus && b.focusHit;
@@ -575,6 +575,81 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
       && after.focus === 'recent' && after.links === 1, 'late fork rejected after retry');
     check(state.calls.filter(c => c.action === 'branch-history').length === 2, 'one user retry');
   }
+  async function openAfterProofTimeout() {
+    const initial = await open('ready', { count: 6 });
+    check(initial.links === 1, 'current link is actionable before opening history');
+    const startCall = state.calls.length;
+    const release = state.hold('branch-history');
+    const start = performance.now();
+    const opened = call('search', state.disk.locator).then(() => true, error => {
+      trial.failures.push(error.message);
+      return false;
+    });
+    try {
+      const requests = () => state.calls.slice(startCall);
+      await until(() => requests().some(c => c.action === 'branch-history'), 'branch proof pending');
+      check(requests().map(c => c.action).join('/') === 'branch-history', 'no saved read before timeout');
+      if (!await opened) return;
+      trial.elapsedMs = Math.round(performance.now() - start);
+      const saved = await stage('saved', true);
+      check(trial.elapsedMs >= 15000 && requests().map(c => c.action).join('/') === 'branch-history/native'
+        && requests()[0].returnOrder === undefined, 'saved read starts after branch timeout without retry');
+      check(saved.first === 'A000' && saved.last === 'A005' && saved.count === 6 && saved.links === 0
+        && saved.controls.recent?.hit && saved.overflow === 0, 'saved text and return control are visible without the link');
+      release();
+      await until(() => requests()[0].returnOrder, 'late branch response');
+      const after = await stage('late');
+      check(after.first === saved.first && after.last === saved.last && after.count === saved.count
+        && after.links === 0 && after.controls.recent?.hit, 'late proof cannot replace or authorize the snapshot');
+      await click('recent');
+      check((await stage('recent')).links === 1, 'return to current conversation restores the link');
+    } finally { release(); }
+  }
+  async function openKnownForkAfterProofTimeout() {
+    await compareFork();
+    const startCall = state.calls.length;
+    const requests = () => state.calls.slice(startCall);
+    const release = state.hold('branch-history');
+    const start = performance.now();
+    try {
+      const opened = await call('openHistory', state.disk.locator);
+      trial.elapsedMs = Math.round(performance.now() - start);
+      const retained = await stage('retained', true);
+      check(!opened && trial.elapsedMs >= 15000 && requests().map(c => c.action).join('/') === 'branch-history'
+        && requests()[0].returnOrder === undefined, 'known fork timeout does not read the saved sibling');
+      check(!retained.page && retained.first === 'B080' && retained.last === 'B319', 'current branch remains visible');
+      release();
+      await until(() => requests()[0].returnOrder, 'late branch response');
+      const after = await stage('late');
+      check(!after.page && after.first === retained.first && after.last === retained.last, 'late response does not open history');
+      state.gate = null;
+      check(await call('openHistory', state.disk.locator), 'another explicit open verifies the active branch');
+      const reopened = await stage('reopened');
+      check(reopened.last === 'B319' && requests().map(c => c.action).join('/') === 'branch-history/branch-history',
+        'a fresh verification opens the current branch without a snapshot read');
+    } finally { release(); }
+  }
+  async function reopenRecheckedForkAfterProofTimeout() {
+    await handoffFork();
+    const before = await snapshot();
+    const startCall = state.calls.length;
+    const requests = () => state.calls.slice(startCall);
+    const release = state.hold('branch-history');
+    const start = performance.now();
+    try {
+      const opened = await call('openHistory', state.disk.locator);
+      trial.elapsedMs = Math.round(performance.now() - start);
+      const retained = await stage('retained', true);
+      check(!opened && trial.elapsedMs >= 15000 && requests().map(c => c.action).join('/') === 'branch-history'
+        && requests()[0].returnOrder === undefined, 'rechecked fork timeout does not reopen the saved sibling');
+      check(samePage(retained, 300, 'B') && retained.needsNative && retained.gap <= 1
+        && retained.messageId === before.messageId, 'keep the proved page pinned to latest without a live Store body');
+      release();
+      await until(() => requests()[0].returnOrder, 'late proof after rechecked fork');
+      const after = await stage('late');
+      check(samePage(after, 300, 'B'), 'late proof cannot replace the page');
+    } finally { release(); }
+  }
   // Regression cases from the first independent rendering review. Real input
   // creates the selection and moves focus. Probes only read layout and state.
   async function interaction(copy) {
@@ -773,6 +848,8 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
     await run('nativeSwitch', 'native-old-first', () => switchDuringGet(true));
     await run('nativeSwitch', 'native-new-first', () => switchDuringGet(false));
     if (i === 2) await run('timeout', 'timeout', timeoutAndRetry);
+    if (i >= 2) await run('proofTimeout', 'proof-timeout', openAfterProofTimeout);
+    if (i >= 2) await run('forkProofTimeout', 'fork-proof-timeout', openKnownForkAfterProofTimeout);
     await run('short', 'short', short);
     await run('shortSearch', 'search', shortSearch);
     await run('selection', 'selection', () => interaction(false));
@@ -786,13 +863,14 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
     await call('dispose');
     await render({ ...config, autoHydrate: true });
     await run('handoffFork', 'handoff-fork', handoffFork);
+    if (i >= 2) await run('recheckedForkTimeout', 'rechecked-fork-timeout', reopenRecheckedForkAfterProofTimeout);
     await call('dispose');
   }
   report.totals = {};
   for (const [group, expected] of Object.entries({ stable: 4, recovery: 4, unchanged: 8, revision: 8,
     navigation: 4, stream: 4, branch: 4, append: 4, fallback: 4, late: 4, offline: 4, generation: 4, backend: 4, switch: 8,
-    nativeSwitch: 8, timeout: 1, short: 4, shortSearch: 4, handoffFork: 4, selection: 4, copyFocus: 4, worktreeFile: 4,
-    splitReading: 2, reflowUser: 4, reconnectExit: 6 })) {
+    nativeSwitch: 8, timeout: 1, proofTimeout: 2, forkProofTimeout: 2, short: 4, shortSearch: 4, handoffFork: 4,
+    recheckedForkTimeout: 2, selection: 4, copyFocus: 4, worktreeFile: 4, splitReading: 2, reflowUser: 4, reconnectExit: 6 })) {
     const cases = report.cases.filter(t => t.group === group);
     assert.equal(cases.length, expected);
     report.totals[group] = { planned: expected, passed: cases.filter(t => !t.failures.length).length };

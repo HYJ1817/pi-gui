@@ -186,9 +186,10 @@ function restart() {
     .then(result => { window.reading.restarted = result.ok; });
 }
 async function search(locator, userIndex) {
-  if (!await view.openHistory(locator, { userIndex })) throw Error('search rejected');
+  if (!await view.openHistory(locator, userIndex === undefined ? null : { userIndex })) throw Error('search rejected');
   await paint();
   return output.dataset.historyMatchState;
 }
 window.reading = { configure, seed, select, search, hydrate, paint, snapshot, inputs, start, delta, end, applyFontScale, enlarge, emit, restart,
+  openHistory: locator => view.openHistory(locator),
   point: selector => point(find(selector)), setRuntimeTransport, dispose: () => view.dispose() };

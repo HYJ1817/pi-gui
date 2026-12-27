@@ -37,7 +37,6 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
     const next = { origin: observe(record), transport: getTransport().epoch, source: record.owner ? 'verified' : 'saved',
       page, returnToLive: Boolean(record.owner), messages: packet.messages, sessionId: packet.sessionId,
       execution: packet.execution, truncated: packet.truncated, toolSummary: packet.toolSummary };
-    view.conflictingHistory = null;
     view.history = next;
     view.nativeHistory = record.owner ? null : { record, payload: next, locator: view.historyLocator };
     if (view.historyPosition?.history === prior) view.historyPosition.history = next;
@@ -94,6 +93,8 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
     const window = compareHistoryWindow(history.messages, packet.messages, history.page,
       packet.execution.p5 ? packet.messagesTruncated : packet.truncated);
     if (window === false) {
+      // Replacing the displayed window leaves the saved snapshot unchanged.
+      if (record.owner) view.conflictingHistory = view.historyLocator;
       if (record.owner && !record.needsNativeHistory && (record.timeline?.length || record.text)) return retire(view, true);
       // A proved fork with no Store body must replace, never splice or
       // discard, the only readable window.
@@ -133,9 +134,9 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
       if (controller.signal.aborted || !canVerify(record)) return unavailable;
       const expected = { owner: { ...record.owner }, cursor: record.cursor, branchEpoch: record.item.execution.branchEpoch,
         revision: record.item.revision };
-      const packet = await boundedHistoryRead(controller, signal =>
+      const packet = await boundedHistoryRead(controller.signal, signal =>
         runtimeSessionAction({ action: 'branch-history', owner: expected.owner }, { signal }));
-      if (controller.signal.aborted || getTransport().epoch !== transport || !canVerify(record)) return unavailable;
+      if (packet.aborted || controller.signal.aborted || getTransport().epoch !== transport || !canVerify(record)) return unavailable;
       if (store.canRecoverExecutionHistory(record, expected)) {
         return matchesBranchRead(packet, expected, locator) ? packet : unavailable;
       }
@@ -157,7 +158,7 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
     const locator = view.historyLocator;
     const controller = history.check = new AbortController();
     redraw();
-    const packet = saved ? await boundedHistoryRead(controller, signal => fetchRuntimeHistory(locator.conversationId, { signal }))
+    const packet = saved ? await boundedHistoryRead(controller.signal, signal => fetchRuntimeHistory(locator.conversationId, { signal }))
       : await readBranch(record, locator, controller);
     if (history.check !== controller || view.history !== history) return;
     const latest = store.get(locator.conversationId);
@@ -327,14 +328,16 @@ function validRow(row) {
 }
 
 // Some transports can finish parsing a response even after abort. Settle the
-// UI separately and leave ownership checks in the caller for both outcomes.
-export async function boundedHistoryRead(controller, read) {
-  const { signal } = controller;
+// UI separately. A timeout cancels this request while the caller retains
+// ownership of the read, including any subsequent snapshot fallback.
+export async function boundedHistoryRead(ownerSignal, read) {
+  const request = new AbortController();
+  const signal = AbortSignal.any([ownerSignal, request.signal]);
   if (signal.aborted) return { ok: false, aborted: true };
   let finish;
   const cancelled = new Promise(resolve => { finish = () => resolve({ ok: false, aborted: true }); });
   signal.addEventListener('abort', finish, { once: true });
-  const timer = setTimeout(() => controller.abort(), 15000);
+  const timer = setTimeout(() => request.abort(), 15000);
   try { return await Promise.race([read(signal), cancelled]); }
   catch { return { ok: false }; }
   finally {

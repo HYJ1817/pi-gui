@@ -1162,6 +1162,60 @@ test('a live search survives the focus acknowledgement but never a new execution
   assert.equal(await next, false, 'a simultaneous cursor change cannot be treated as focus alone');
 });
 
+for (const turn of ['timeout', 'leave-before-timeout', 'disconnect-before-timeout', 'replace-during-fallback']) {
+  test('P3 explicit history keeps the snapshot fallback scoped after branch proof: ' + turn, async t => {
+    const { a, b, view, reads, calls, tick, host, held, setRuntimeTransport } =
+      await sessionSurfaces(t, 'proof-fallback-' + turn);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const proof = defer(), originalFetch = global.fetch;
+    const signals = { proof: [], snapshot: [] };
+    held.set('branch-history:' + a.conversationId, proof);
+    t.mock.method(global, 'fetch', (url, options = {}) => {
+      if (options.body && JSON.parse(options.body).action === 'branch-history') signals.proof.push(options.signal);
+      if (!options.body && String(url).includes('conversationId=')) signals.snapshot.push(options.signal);
+      return originalFetch(url, options);
+    });
+    const opening = view.openHistory(locator(a));
+    await tick();
+    assert.equal(calls.filter(c => c.action === 'branch-history').length, 1);
+    assert.equal(reads.length, 0);
+    if (turn === 'leave-before-timeout') view.show(b.conversationId, { automaticHistory: false, autoResume: false });
+    if (turn === 'disconnect-before-timeout') setRuntimeTransport({ online: false });
+    t.mock.timers.tick(15000);
+    await tick();
+    assert.equal(signals.proof[0].aborted, true);
+    if (turn === 'leave-before-timeout' || turn === 'disconnect-before-timeout') {
+      assert.equal(reads.length, 0, 'an obsolete visit or transport may not start the snapshot request');
+      assert.equal(await opening, false);
+      return;
+    }
+
+    assert.equal(reads.length, 1, 'the proof timeout must leave room for a saved snapshot read');
+    assert.equal(signals.snapshot[0].aborted, false);
+    if (turn === 'replace-during-fallback') {
+      view.show(b.conversationId, { automaticHistory: false, autoResume: false });
+      view.show(a.conversationId, { automaticHistory: false, autoResume: false });
+      assert.equal(signals.snapshot[0].aborted, true);
+    }
+    const disk = packet(a);
+    disk.messages[1].text = disk.execution.timeline[1].text = '[saved](src/snapshot.js)';
+    reads[0].resolve(disk);
+    assert.equal(await opening, turn === 'timeout');
+    const active = packet(a);
+    active.messages[1].text = active.execution.timeline[1].text = 'Late active branch';
+    proof.resolve({ ...active, owner: a, cursor: 0, branchEpoch: 1 });
+    await tick();
+    const output = host.querySelector('.rtc-output');
+    assert.doesNotMatch(output.textContent, /Late active branch/);
+    if (turn === 'timeout') {
+      assert.match(output.textContent, /saved/);
+      assert.equal(output.querySelector('a[href]'), null, 'a saved snapshot does not authorize links');
+      assert.ok(output.querySelector('[data-history-page="recent"]'));
+      assert.doesNotMatch(host.querySelector('.rtc-notice').textContent, /读取历史失败/);
+    } else assert.doesNotMatch(output.textContent, /saved/);
+  });
+}
+
 test('P3 short search can return to the live links without trusting snapshot links', async t => {
   const { a, view, reads, tick, host, runtimeStore } = await sessionSurfaces(t, 'short-search');
   const record = runtimeStore.get(a.conversationId);
@@ -1426,10 +1480,15 @@ test('P3 a timeout releases the reader even when the transport ignores abort', a
   const { boundedHistoryRead } = await import('../public/runtime-history-reading.js');
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const controller = new AbortController(), response = defer();
-  const read = boundedHistoryRead(controller, () => response.promise);
+  let requestSignal;
+  const read = boundedHistoryRead(controller.signal, signal => {
+    requestSignal = signal;
+    return response.promise;
+  });
   t.mock.timers.tick(15000);
   assert.deepEqual(await read, { ok: false, aborted: true });
-  assert.equal(controller.signal.aborted, true);
+  assert.equal(requestSignal.aborted, true);
+  assert.equal(controller.signal.aborted, false);
   response.resolve({ ok: true });
   assert.equal((await read).ok, false);
 });
@@ -1613,6 +1672,51 @@ test('P3 after a witnessed fork, reopening uses the active path instead of the k
   assert.deepEqual(ids(), branch.slice(20, 40).map(m => m.messageId));
 });
 
+for (const mode of ['timeout', 'busy', 'ordinal']) test('P3 search after a witnessed fork: ' + mode, async t => {
+  const { a, view, reads, history, tick, page, bind, recover, messages, held, calls, output, runtimeStore, update } =
+    await readingSurface(t, 'search-fork-' + mode);
+  reads[0].resolve(history()); await tick();
+  page('earlier').click(); bind();
+  const branch = messages.map((row, i) => i < 20 ? row : { ...row, messageId: 'live' + i, text: 'active ' + i });
+  await recover(branch);
+  assert.match(output.textContent, /active 319/);
+  assert.equal(page('next'), null);
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const key = 'branch-history:' + a.conversationId, late = defer();
+  const branchReads = () => calls.filter(c => c.action === 'branch-history').length;
+  held.set(key, late);
+  if (mode === 'busy') update({ activity: 'streaming' });
+  const opening = view.openHistory(locator(a), mode === 'ordinal' ? { userIndex: 30 } : null);
+  await tick();
+  assert.equal(branchReads(), mode === 'timeout' ? 1 : 0);
+  if (mode === 'ordinal') {
+    assert.equal(reads.length, 2, 'an ordinal still addresses the saved snapshot');
+    reads[1].resolve(history());
+    assert.equal(await opening, true);
+    assert.equal(output.querySelector('a[href]'), null);
+    return;
+  }
+
+  t.mock.timers.tick(15000); await tick();
+  assert.equal(reads.length, 1, 'a known sibling is never a fallback for a title-only open');
+  assert.equal(await opening, false);
+  assert.match(output.textContent, /active 319/);
+  assert.doesNotMatch(output.textContent, /original 319/);
+  const proof = () => ({ ...history(branch), branchEpoch: 1, cursor: runtimeStore.get(a.conversationId).cursor, owner: a });
+  late.resolve({ ...proof(), ...history(branch.map(row => ({ ...row, text: 'late branch body' }))) });
+  await tick();
+  assert.doesNotMatch(output.textContent, /late branch body/);
+  if (mode === 'busy') update({ activity: 'idle' });
+  const fresh = defer(); held.set(key, fresh);
+  const retry = view.openHistory(locator(a)); await tick();
+  assert.equal(branchReads(), mode === 'timeout' ? 2 : 1);
+  fresh.resolve(proof());
+  assert.equal(await retry, true);
+  assert.match(output.textContent, /active 319/);
+  assert.equal(reads.length, 1);
+});
+
 test('P3 one revision-only race during recheck gets a single new cut without reusing old authority', async t => {
   const { a, reads, history, tick, page, bind, recover, messages, update, held, calls, output, runtimeStore } =
     await readingSurface(t, 'revision-proof');
@@ -1714,7 +1818,7 @@ test('P3 a failed branch recheck keeps the page readable but freezes paging', as
 });
 
 for (const epoch of [1, 2]) test('P3 a proved branch after failed hydration replaces the retired page at epoch ' + epoch, async t => {
-  const { a, reads, history, tick, page, bind, held, ids, output, runtimeStore, messages } =
+  const { a, view, reads, history, tick, page, bind, held, ids, output, runtimeStore, messages, calls } =
     await readingSurface(t, 'failed-hydration-branch-' + epoch, 'project', async () => false);
   reads[0].resolve(history()); await tick();
   page('earlier').click();
@@ -1737,6 +1841,28 @@ for (const epoch of [1, 2]) test('P3 a proved branch after failed hydration repl
   page('next').click();
   assert.equal(ids()[0], 'live20');
   assert.match(output.textContent, /live 20/);
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const key = 'branch-history:' + a.conversationId;
+  const late = defer();
+  held.set(key, late);
+  const opening = view.openHistory(locator(a));
+  await tick();
+  assert.equal(calls.filter(c => c.action === 'branch-history').length, 2);
+  t.mock.timers.tick(15000); await tick();
+  assert.equal(reads.length, 1, 'replacing the page does not make the saved sibling a valid fallback');
+  assert.equal(await opening, false);
+  assert.deepEqual(ids(), branch.slice(20, 40).map(row => row.messageId), 'keep the proved page when there is no Store body');
+  assert.doesNotMatch(output.textContent, /original 39/);
+  late.resolve({ ...history(branch), owner: a, branchEpoch: epoch, cursor: record.cursor });
+  await tick();
+  assert.equal(ids()[0], 'live20', 'the late response cannot replace the retained page');
+
+  const ordinal = view.openHistory(locator(a), { userIndex: 30 });
+  await tick();
+  assert.equal(reads.length, 2, 'a search ordinal can still open the saved snapshot');
+  reads[1].resolve(history());
+  assert.equal(await ordinal, true);
 });
 
 for (const path of ['short', 'paged', 'earlier']) test('P3 explicit Latest restores exit recovery after search: ' + path, async t => {
