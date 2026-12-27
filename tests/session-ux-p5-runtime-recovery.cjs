@@ -1672,6 +1672,37 @@ test('P3 after a witnessed fork, reopening uses the active path instead of the k
   assert.deepEqual(ids(), branch.slice(20, 40).map(m => m.messageId));
 });
 
+test('P3 return to latest cancels a title reopen of an already verified fork', async t => {
+  const { a, view, reads, history, tick, page, bind, recover, messages, held, output, runtimeStore } =
+    await readingSurface(t, 'return-during-title-reopen');
+  reads[0].resolve(history()); await tick();
+  page('earlier').click(); bind();
+  const branch = messages.map((row, i) => i < 20 ? row : { ...row, messageId: 'live' + i, text: 'active ' + i });
+  await recover(branch);
+  const proof = { ...history(branch), branchEpoch: 1, cursor: runtimeStore.get(a.conversationId).cursor, owner: a };
+  const key = 'branch-history:' + a.conversationId;
+  const fresh = defer(); held.set(key, fresh);
+  page('earlier').click(); await tick();
+  fresh.resolve(proof); await tick();
+  page('next').click();
+  assert.match(output.textContent, /active 39/);
+
+  const late = defer(); held.set(key, late);
+  const fetch = t.mock.method(global, 'fetch');
+  const reopening = view.openHistory(locator(a)); await tick();
+  const request = fetch.mock.calls.find(({ arguments: [, options] }) => JSON.parse(options?.body || '{}').action === 'branch-history');
+  const signal = request.arguments[1].signal;
+  assert.equal(signal.aborted, false);
+  page('recent').click();
+  assert.match(output.textContent, /active 319/);
+  late.resolve(proof);
+  assert.equal(await reopening, false);
+  assert.equal(signal.aborted, true);
+  assert.equal(page('recent'), null);
+  assert.match(output.textContent, /active 319/);
+  assert.equal(reads.length, 1);
+});
+
 for (const mode of ['timeout', 'busy', 'ordinal']) test('P3 search after a witnessed fork: ' + mode, async t => {
   const { a, view, reads, history, tick, page, bind, recover, messages, held, calls, output, runtimeStore, update } =
     await readingSurface(t, 'search-fork-' + mode);

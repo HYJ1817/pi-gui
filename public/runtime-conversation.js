@@ -4620,6 +4620,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       button.dataset.historyPage = key;
       button.onclick = () => {
         if (!ownsPage() || from !== null && history.source === 'frozen') return;
+        // A title reopen can keep this page visible while checking the branch.
+        // Returning to latest supersedes that read even if we keep a snapshot.
+        if (from === null && view.historyController && !view.autoHistoryOrdinary) cancelHistoryRead(view);
         const latestRecord = from === null ? store.get(id) : null;
         const awaitingLatest = from === null && !latestRecord?.timeline?.length
           && (!latestRecord?.text || latestRecord.needsNativeHistory);

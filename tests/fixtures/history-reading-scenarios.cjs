@@ -284,7 +284,7 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
       && current.visible?.startsWith('B'), 'shared first page cannot keep old branch navigation');
     check(!state.calls.some(call => call.action === 'branch-history'), 'no second branch read after execution history');
   }
-  async function handoffFork() {
+  async function handoffFork(returnToLatest = true) {
     await open('ready', { branchEpoch: 1 });
     await earlier();
     await until(async () => (await snapshot()).links === 1, 'verified before handoff');
@@ -307,6 +307,7 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
     await click('next');
     const fork = await stage('fork', true);
     check(fork.first === 'B020' && fork.last === 'B039', 'second page now on the new branch');
+    if (!returnToLatest) return;
     await click('recent');
     const tail = await stage('tail', true);
     check(tail.needsNative && tail.last === 'B319' && tail.gap <= 1, 'no return to previous backend summary');
@@ -650,6 +651,34 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
       check(samePage(after, 300, 'B'), 'late proof cannot replace the page');
     } finally { release(); }
   }
+  async function exitDuringTitleReopen(keepSnapshot) {
+    if (keepSnapshot) await handoffFork(false);
+    else {
+      await compareFork();
+      await earlier();
+      await until(async () => (await snapshot()).links === 1, 'verified fork');
+      await click('next');
+    }
+    const startCall = state.calls.length;
+    const requests = () => state.calls.slice(startCall);
+    const release = state.hold('branch-history');
+    const reopening = call('openHistory', state.disk.locator);
+    try {
+      await until(() => requests()[0]?.action === 'branch-history', 'pending title reopen');
+      const pending = await stage('pending');
+      check(samePage(pending, 20, 'B') && pending.controls.recent?.hit, 'reopening leaves the verified page and exit available');
+      await click('recent');
+      const exited = await stage('latest', true);
+      const atLatest = snap => (keepSnapshot ? samePage(snap, 300, 'B') : !snap.page && snap.first === 'B080')
+        && snap.last === 'B319' && snap.focus === 'output' && snap.gap <= 1;
+      check(atLatest(exited), 'return to the latest active branch content');
+      release();
+      await until(() => requests()[0].returnOrder, 'late response from the title reopen');
+      check(!await reopening, 'the superseded title reopen reports cancellation');
+      const after = await stage('late', true);
+      check(atLatest(after) && requests().map(c => c.action).join('/') === 'branch-history', 'late response leaves latest content in place');
+    } finally { release(); }
+  }
   // Regression cases from the first independent rendering review. Real input
   // creates the selection and moves focus. Probes only read layout and state.
   async function interaction(copy) {
@@ -851,6 +880,7 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
     if (i >= 2) await run('proofTimeout', 'proof-timeout', openAfterProofTimeout);
     if (i >= 2) await run('forkProofTimeout', 'fork-proof-timeout', openKnownForkAfterProofTimeout);
     await run('short', 'short', short);
+    if (i >= 2) await run('exitTitleReopen', 'exit-title-reopen-live', () => exitDuringTitleReopen(false));
     await run('shortSearch', 'search', shortSearch);
     await run('selection', 'selection', () => interaction(false));
     await run('copyFocus', 'copy', () => interaction(true));
@@ -864,13 +894,14 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
     await render({ ...config, autoHydrate: true });
     await run('handoffFork', 'handoff-fork', handoffFork);
     if (i >= 2) await run('recheckedForkTimeout', 'rechecked-fork-timeout', reopenRecheckedForkAfterProofTimeout);
+    if (i >= 2) await run('exitTitleReopen', 'exit-title-reopen-snapshot', () => exitDuringTitleReopen(true));
     await call('dispose');
   }
   report.totals = {};
   for (const [group, expected] of Object.entries({ stable: 4, recovery: 4, unchanged: 8, revision: 8,
     navigation: 4, stream: 4, branch: 4, append: 4, fallback: 4, late: 4, offline: 4, generation: 4, backend: 4, switch: 8,
     nativeSwitch: 8, timeout: 1, proofTimeout: 2, forkProofTimeout: 2, short: 4, shortSearch: 4, handoffFork: 4,
-    recheckedForkTimeout: 2, selection: 4, copyFocus: 4, worktreeFile: 4, splitReading: 2, reflowUser: 4, reconnectExit: 6 })) {
+    recheckedForkTimeout: 2, exitTitleReopen: 4, selection: 4, copyFocus: 4, worktreeFile: 4, splitReading: 2, reflowUser: 4, reconnectExit: 6 })) {
     const cases = report.cases.filter(t => t.group === group);
     assert.equal(cases.length, expected);
     report.totals[group] = { planned: expected, passed: cases.filter(t => !t.failures.length).length };
