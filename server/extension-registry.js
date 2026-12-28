@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createExtensionStartupObserver, extensionIdOf as idOf, runtimeExtensionFailures } from './extension-startup-diagnostics.js';
 import { json } from './http-utils.js';
 import { readExtensionJson as readJson, resolveExtensionPaths, resolvePackageExtensionPaths,
   applyExtensionPatterns, containedExtensionPath } from '../lib/extension-paths.js';
@@ -12,7 +12,6 @@ import { readExtensionJson as readJson, resolveExtensionPaths, resolvePackageExt
 const MAX_ENTRIES = 300;
 const cmp = (p) => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
 const key = (p) => cmp(p);
-const idOf = (p) => createHash('sha256').update(key(p)).digest('hex').slice(0, 20);
 const fileExists = (p) => {
   try { return fs.lstatSync(p).isFile(); } catch { return false; }
 };
@@ -57,6 +56,7 @@ export function createExtensionRegistry({ runtime, rpc, env = process.env, readT
   const home = env.HOME || os.homedir();
   const agentDir = env.PI_CODING_AGENT_DIR || path.join(home, '.pi', 'agent');
   let runtimeErrors = new Map();
+  const observeStartup = createExtensionStartupObserver();
   let observedCwd = null;
   let observedRun = null;
   /* P23：上一次算出的索引（同步只读视图）。
@@ -67,23 +67,29 @@ export function createExtensionRegistry({ runtime, rpc, env = process.env, readT
   let lastIndex = null;
 
   function observe(event) {
-    if (event?.type === 'bridge_status') {
-      if (event.state === 'starting' || event.state === 'restarting' || event.state === 'no-project') {
-        runtimeErrors = new Map();
-        observedCwd = event.cwd || null;
-        observedRun = event.bridgeRun ?? null;
-      }
+    if (!event) return;
+    if (event.type === 'bridge_status' && ['starting', 'restarting', 'no-project'].includes(event.state)) {
+      runtimeErrors = new Map();
+      observedCwd = event.cwd || null;
+      observedRun = event.bridgeRun ?? null;
+      observeStartup(event);
       return;
     }
-    if (event?.type !== 'extension_error' || typeof event.extensionPath !== 'string') return;
     if (observedCwd && event.cwd && cmp(event.cwd) !== cmp(observedCwd)) return;
     if (observedRun !== null && event.bridgeRun !== undefined && event.bridgeRun !== observedRun) return;
-    runtimeErrors.set(key(event.extensionPath), { phase: 'load', message: 'Pi 报告扩展执行或加载错误；详情请在本机 Pi 日志中查看。' });
+    if (event.type === 'bridge_stderr' || event.type === 'bridge_status') {
+      const failures = observeStartup(event);
+      if (failures?.size) runtimeErrors = failures;
+      return;
+    }
+    if (event.type !== 'extension_error' || typeof event.extensionPath !== 'string') return;
+    runtimeErrors.set(idOf(event.extensionPath), { phase: 'load', message: 'Pi 报告扩展执行或加载错误；详情请在本机 Pi 日志中查看。' });
   }
 
-  async function readIndex() {
+  async function readIndex(conversationId = null) {
     const cwd = runtime.getCurrentCwd();
     const bridgeRun = rpc?.getState?.()?.bridgeRun ?? null;
+    const epoch = runtime.getWorkspaceGeneration?.();
     const diagnostics = [];
     const extensions = [];
     const seen = new Map();
@@ -210,7 +216,13 @@ export function createExtensionRegistry({ runtime, rpc, env = process.env, readT
       try { const answer = await rpc.request({ type: 'get_commands' }); if (Array.isArray(answer?.commands)) commands = answer.commands; }
       catch { /* discovery must not affect Pi or chat */ }
     }
-    if (runtime.getCurrentCwd() !== cwd || (rpc?.getState?.()?.bridgeRun ?? null) !== bridgeRun) commands = null;
+    const current = runtime.getCurrentCwd() === cwd && (rpc?.getState?.()?.bridgeRun ?? null) === bridgeRun
+      && runtime.getWorkspaceGeneration?.() === epoch;
+    if (!current) commands = null;
+    const classicScope = (observedRun === null || observedRun === bridgeRun)
+      && (!observedCwd || (cwd && cmp(cwd) === cmp(observedCwd)));
+    const failures = conversationId ? runtimeExtensionFailures(conversationId, cwd, epoch, bridgeRun)
+      : classicScope ? runtimeErrors : null;
     const capabilityCommands = [];
     for (const command of commands || []) {
       if (command?.source !== 'extension' || typeof command.name !== 'string') continue;
@@ -224,8 +236,8 @@ export function createExtensionRegistry({ runtime, rpc, env = process.env, readT
     }
     for (const item of extensions) {
       if (inheritedPaths.has(key(item.source.location)) && !(item.scope === 'project' && trusted === false)) item.state.enabled = null;
-      const failure = runtimeErrors.get(key(item.source.location));
-      if (failure && (!observedCwd || (cwd && cmp(cwd) === cmp(observedCwd)))) {
+      const failure = current && failures?.get(item.id);
+      if (failure) {
         item.state.loaded = false;
         item.state.error = { extensionId: item.id, ...failure };
       }
@@ -235,7 +247,7 @@ export function createExtensionRegistry({ runtime, rpc, env = process.env, readT
       extensions, diagnostics,
       capabilityRegistry: { commands: capabilityCommands, tools: [], toolRegistryAvailable: false },
       actions: { install: false, toggle: false, remove: false, refresh: true, restart: true } };
-    lastIndex = { cwd: cwd || null, bridgeRun: bridgeRun ?? null, data: report };
+    if (current && !conversationId) lastIndex = { cwd: cwd || null, bridgeRun: bridgeRun ?? null, data: report };
     return report;
   }
 
@@ -255,7 +267,8 @@ export function createExtensionRegistry({ runtime, rpc, env = process.env, readT
   }
   async function handle(req, res) {
     if (req.method !== 'GET') return json(res, 405, { ok: false, error: '扩展管理动作尚未集成；请使用 Pi 官方 CLI' });
-    try { return json(res, 200, await readIndex()); }
+    // capability.run has already verified the conversation and its workspace.
+    try { return json(res, 200, await readIndex(req.headers?.['x-pi-gui-conversation'])); }
     catch { return json(res, 200, { ok: false, error: '扩展发现失败', extensions: [], diagnostics: [] }); }
   }
   return { readIndex, observe, peek, handle };

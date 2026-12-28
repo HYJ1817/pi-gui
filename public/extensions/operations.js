@@ -12,6 +12,17 @@ export function extensionScopeKey() {
   return JSON.stringify([S.workspaceGeneration, conversationId, workspace?.workspaceId || '', workspace?.workspaceEpoch || '']);
 }
 
+// Pi startup evidence belongs to one instance. Package operations and the
+// marketplace remain scoped to the workspace across a Runtime restart.
+export function extensionInstanceKey() {
+  const conversationId = gitConversationScope();
+  if (!conversationId) return '';
+  const record = runtimeStore.get(conversationId);
+  const owner = record?.owner;
+  return JSON.stringify([runtimeStore.backendEpoch(), conversationId, owner?.backendInstance,
+    owner?.runtimeId, owner?.runtimeGeneration, owner?.sessionId, record?.item?.lifecycle]);
+}
+
 export function createExtensionOperations({ isLive, onChange }) {
   const owner = {};
   let pending = null;

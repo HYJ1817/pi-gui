@@ -296,6 +296,44 @@ rl.on('line',line=>{const c=JSON.parse(line);
       const {projectRuntimeEvent}=await import('../server/session-runtime.js');
       assert.deepEqual(projectRuntimeEvent({type:'extension_error',extensionPath:path.join(dir,'private-extension.js'),event:'tool_call',error:'private fixture payload',bridgeRun:4}),
         {type:'extension_error',error:'扩展执行或加载失败',bridgeRun:4});
+      assert.deepEqual(projectRuntimeEvent({ type: 'bridge_stderr', text: 'ParseError: Unexpected token', bridgeRun: 4 }),
+        { type: 'bridge_stderr', bridgeRun: 4 });
+    });
+    await check('Pi 在就绪前报告语法错误并退出，释放进程后仅原会话的扩展页保留安全原因', async () => {
+      const fx = await require('./extension-startup-fixture.cjs')(path.join(dir, 'syntax'), { hold: true });
+      const { runtimes, workspace, events, logs, read } = fx;
+      try {
+        const { conversationId } = await fx.draft();
+        const { owner } = await runtimes.resume(conversationId);
+        await until(() => events.some(e => e.event?.type === 'bridge_status' && e.event.state === 'starting'));
+        const run = runtimes.getAdapter(owner).getState().bridgeRun;
+        assert.ok(Number.isInteger(run) && typeof owner.runtimeId === 'string');
+        assert.deepEqual(await fx.scopeFor(conversationId), { bridgeRun: owner.runtimeId, epoch: workspace.workspaceEpoch });
+        assert.equal(owner.workspaceEpoch, workspace.workspaceEpoch);
+        fx.release();
+        await until(() => !runtimes.getOwner(conversationId));
+        assert.ok(events.some(e => e.event?.type === 'bridge_status' && e.event.state === 'exited'
+          && e.event.bridgeRun === run && e.event.code === 1));
+        assert.deepEqual(await fx.scopeFor(conversationId), { bridgeRun: undefined, epoch: workspace.workspaceEpoch });
+        assert.equal(runtimes.snapshot().items.find(item => item.conversationId === conversationId).lifecycle, 'dormant');
+        assert.doesNotMatch(JSON.stringify({ events, logs }), /private-fixture-secret|broken-syntax|ParseError|Unexpected token/);
+        const report = await read(conversationId);
+        assert.equal(report.piReachable, false);
+        const broken = report.extensions.find(e => e.scope === 'global');
+        assert.equal(broken.name, 'broken-syntax');
+        assert.equal(broken.state.error?.message, 'ParseError: Unexpected token (2:8)');
+        assert.equal(broken.state.loaded, false);
+        assert.equal(report.extensions.find(e => e.scope === 'project').state.error, null);
+        assert.doesNotMatch(JSON.stringify(report), /private-fixture-secret|Start without extensions/);
+        const peer = await fx.peerDraft();
+        for (const id of [undefined, peer.conversationId]) {
+          assert.ok((await read(id)).extensions.every(e => !e.state.error));
+        }
+        fs.writeFileSync(fx.cli, 'process.exit(1)');
+        await runtimes.resume(conversationId);
+        await until(() => !runtimes.getOwner(conversationId));
+        assert.ok((await read(conversationId)).extensions.every(e => !e.state.error));
+      } finally { await runtimes.dispose(); }
     });
     await check('未证明工具源契约的项目发送保持输入且不写 Pi prompt，不影响 B',async()=>{
       const {createSessionToolScheduler}=await import('../server/session-tool-scheduler.js');const scheduler=createSessionToolScheduler(),cwd=path.join(dir,'P');fs.mkdirSync(cwd);

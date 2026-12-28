@@ -1,10 +1,11 @@
 /* 扩展清单：包配置和磁盘事实来自清单，加载证据来自只读 Registry。 */
 import { S, ownsWorkspace } from '../state.js';
 import { fetchExtensions, fetchExtensionPackages } from '../api.js';
+import { onRuntimeChange } from '../runtime-state.js';
 import { openActionMenu } from '../ui/action-menu.js';
 import { restartPi } from '../providers.js';
 import { toast } from '../ui/toast.js';
-import { extensionScopeKey } from './operations.js';
+import { extensionInstanceKey, extensionScopeKey } from './operations.js';
 import { SURFACE_COPY } from '../status-copy.js';
 import { createIcon } from '../ui/icons.js';
 import { createBadge } from '../ui/primitives.js';
@@ -61,6 +62,7 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
   let stale = false;
   let disposed = false;
   let request = 0;
+  let loadedInstance = extensionInstanceKey();
   let detailSeq = 0;
   const expanded = new Set();
   const detailIds = new Map();
@@ -187,7 +189,10 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
       return;
     }
     const projectOpen = Boolean(S.hasProject || registry?.hasProject);
-    if (!loading && registry && !registry.piReachable && projectOpen) notes.append(note('Pi 未应答，无法确认实际加载状态。', 'warn'));
+    if (!loading && registry && !registry.piReachable && projectOpen) {
+      const failed = registry.extensions?.some(entry => entry.state?.error?.code === 'startup-syntax');
+      notes.append(note(failed ? 'Pi 启动失败。请修复或停用报错的扩展，然后重试。' : 'Pi 未应答，无法确认实际加载状态。', 'warn'));
+    }
     if (!loading && !inventory && registry) notes.append(note('包清单未能读取，暂时只显示探测到的扩展入口。', 'warn'));
     if (!loading && inventory && !registry) notes.append(note('扩展入口读取失败，包的加载状态未知。', 'warn'));
     if (!loading && !projectOpen) notes.append(note('还没有打开项目，只显示全局扩展与 pi 自带的能力。', 'dim'));
@@ -226,13 +231,14 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
     const token = ++request;
     const generation = S.workspaceGeneration;
     const scope = extensionScopeKey();
+    const instance = loadedInstance = extensionInstanceKey();
     stale = false;
     loading = true;
     render();
     const [nextRegistry, nextInventory] = await Promise.all([fetchExtensions(), fetchExtensionPackages()]);
     if (!live() || token !== request) return;
     loading = false;
-    if (!ownsWorkspace(generation) || scope !== extensionScopeKey()) { stale = true; render(); return; }
+    if (!ownsWorkspace(generation) || scope !== extensionScopeKey() || instance !== extensionInstanceKey()) { stale = true; render(); return; }
     registry = nextRegistry?.ok === true ? nextRegistry : null;
     inventory = nextInventory?.ok === true ? nextInventory : null;
     units = buildExtensionUnits(registry, inventory);
@@ -261,8 +267,18 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
     const allowed = typeof canRestart === 'function' ? canRestart() === true : S.hasProject && !S.switching;
     return { allowed, reason: allowed ? '' : '当前会话没有可重启的 Pi' };
   };
-  const onScope = () => { if (!disposed) void load(); };
+  const onScope = () => {
+    if (disposed) return;
+    invalidate();
+    void load();
+  };
   document.addEventListener('pi-gui:git-scope', onScope);
+  const stopRuntimeObservation = onRuntimeChange(() => {
+    if (disposed || loadedInstance === extensionInstanceKey()) return;
+    loadedInstance = extensionInstanceKey();
+    invalidate();
+    void load();
+  });
   more.onclick = () => {
     const state = restartNow();
     const busy = Boolean(operations?.busyFor(null, inventory?.operations?.running));
@@ -289,6 +305,6 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
   return {
     toolbar, actions, sync: render, reload: load, invalidate,
     activate() { if (inventory?.operations?.running && !loading) void load(); },
-    dispose() { disposed = true; request++; document.removeEventListener('pi-gui:git-scope', onScope); layoutMotion.dispose(); },
+    dispose() { disposed = true; request++; stopRuntimeObservation?.(); document.removeEventListener('pi-gui:git-scope', onScope); layoutMotion.dispose(); },
   };
 }
