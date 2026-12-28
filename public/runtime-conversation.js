@@ -165,7 +165,7 @@ function appendRuntimeContent(container, text, { isBlock = false, fileLinks = nu
   const appendMarkdown = value => {
     if (!value) return;
     const body = el('div', 'rtc-markdown msg-body');
-    body.innerHTML = md(value, { fileLinks }); // Existing escape-first renderer; never raw model HTML.
+    body.innerHTML = md(value, { fileLinks, message: true }); // Existing escape-first renderer; never raw model HTML.
     container.append(body);
   };
   VIZ_BLOCK_RE.lastIndex = 0;

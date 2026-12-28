@@ -170,8 +170,11 @@ function inline(text, ctx = {}) {
     if (c.startsWith(' ') && c.endsWith(' ') && /[^ ]/.test(c)) c = c.slice(1, -1);
     let html;
     const meta = links && !c.includes('`') ? fileLinkFromInlineCode(c, links.cwd, { allowExternal: true }) : null;
-    if (!meta) html = `<code>${esc(c)}</code>`;
-    else if (meta.candidate) html = fileCandidate(c, meta, links);
+    if (!meta) {
+      // Keep short commands inline so the line breaker also sees the following punctuation.
+      const short = ctx.message && c.includes(' ') && /^[ -~]{1,16}$/.test(c);
+      html = short ? `<code class="msg-short-code">${esc(c)}</code>` : `<code>${esc(c)}</code>`;
+    } else if (meta.candidate) html = fileCandidate(c, meta, links);
     else html = fileChip(meta, links);
     codes.push(html);
     codeMetas.push(meta);
@@ -547,8 +550,14 @@ function renderBlocks(lines, ctx) {
  *  返回值里所有标签都由本文件生成，模型原文只以转义后的形式出现。
  *  `fileLinks` 只在“这条消息知道自己属于哪个工作区”时传入；不传就完全不
  *  识别文件，避免 Specs、更新说明等共享渲染器误把普通文本当成文件。 */
-export function md(src, { headingIds = false, documentHeadings = false, fileLinks = null } = {}) {
-  const ctx = { headingIds: headingIds === true, documentHeadings: documentHeadings === true, headingSlugs: new Map(), fileLinks };
+export function md(src, { headingIds = false, documentHeadings = false, fileLinks = null, message = false } = {}) {
+  const ctx = {
+    headingIds: headingIds === true,
+    documentHeadings: documentHeadings === true,
+    headingSlugs: new Map(),
+    fileLinks,
+    message: message === true,
+  };
   return renderBlocks(String(src ?? '').split(/\r?\n/), ctx).join('');
 }
 
@@ -596,7 +605,7 @@ export function updateMessageMarkdown(container, source, { fileLinks = null, str
     return;
   }
 
-  const blocks = renderBlocks(text.split(/\r?\n/), { fileLinks });
+  const blocks = renderBlocks(text.split(/\r?\n/), { fileLinks, message: true });
   // 比较转义后的渲染结果。候选文件可能已升级为链接，图表可能已展开，
   // 直接比较 DOM 的 outerHTML 会丢失这些交互以及用户焦点。
   let keep = 0;

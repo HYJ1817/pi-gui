@@ -53,6 +53,8 @@ Allo 使用官方完整变量 WOFF2：`font-weight` 驱动 `wght`、`font-optica
 
 **不随 UI 默认替换的边界：**代码、Diff、命令、模型 ID、路径使用 `--font-mono` / `--ui-font-mono`，终端独立使用 `--font-terminal` / `--ui-font-terminal`；品牌 π、图标、KaTeX、Office/PDF/PPTX 原稿及外部网页保留自身字体。原生菜单由系统持有。常规数值列按需用 `font-variant-numeric: tabular-nums`（`--numeric-ui`），不把整个界面改成等宽。
 
+**Classic 与 Runtime 消息阅读。** [聊天样式](../../public/styles.css)按 `#stream` 和 `#runtimeView` 限定范围。小节标题与正文同字号，均衡折行，段前间距大于段后间距。行内代码和表格正文用 `--text-sm-plus`，代码块用 `--text-sm`，表头用 `--text-xs-plus`，随产品字号缩放一次。中西文混排由浏览器处理，代码、路径链接内禁用自动间距，避免改变复制文本。[消息渲染器](../../public/markdown.js)只标记含空格且不超过 16 个可打印 ASCII 字符的普通行内代码。段落、列表和标题里的短命令尽量整段换行并保留紧随的标点，长命令仍能在列内折行。验收应覆盖大字号窄窗、流式追加和文件链接。
+
 空间紧张时复用现有换行/菜单机制；长路径或标识截断后保留键盘可获得的全文或复制入口。改动后的实际生效字重、字库命中、裁切、深浅主题、窄窗及缩放仍须按文末真实渲染要求验收，jsdom 不能代替。Allo + MiSans 阶段证据见[全局字体接入记录](global-typography-acceptance.md)，本轮代码/终端接入、产物重建及未验证项见 [OpenMono 验收记录](openmono-acceptance.md)。
 
 ## 色彩与主题
@@ -333,6 +335,8 @@ Classic 与 Runtime 的工作记录标题、当前步骤或动作摘要、展开
 浮层在即时关闭、减少动态效果或缺少动画支持时直接清理，退出动画可用时才生成视觉副本。模型搜索在数据刷新时保留正在组合输入的控件、焦点和光标。实测范围见 [P1 验收记录](global-motion-p1-acceptance.md)。
 
 默认不为窗口拖拽/resize、侧栏或面板调宽、响应式断点、流式文本/Thinking 增量、后台刷新、历史恢复、Runtime/Classic 会话快速切换、滚动事件及搜索每个字符引入装饰动画。列表项只有在稳定业务身份确实进入/离开时才考虑入场/退出；纯消息 payload 更新不重播。
+
+**上下文百分比。** [用量展示](../../public/usage.js)为三位等宽数字和百分号分别留位，避免 `99% → 100%` 挤动相邻按钮或触发工具栏换行。仅在同一会话、已确认模型和相同容量的连续有效读数之间，[数字动效](../../public/ui/number-motion.js)才从个位对齐，按增减方向滚动变化位。真值和无障碍名称立即更新，装饰层不参与朗读和点击。首次显示、来源变化、未知值、连续打断及减少动态效果时直接显示最新值，未知与真实零分开处理。验收同时检查进退位、读屏名称、焦点、滚动位置及中断后清理。
 
 **已经实现的规则与保护项。** 项目会话块已有箭头、`interpolate-size`/离散 `display` 展开和 `prefers-reduced-motion` 分支（`public/app-shell.css`）；本次 P0 Chromium fixture 观察记录见[专项审计报告](global-motion-p0-audit.md)，其他环境尚未验证。六个 UI Moments 的状态与关闭规则见[局部动效文档](ui-moments-effects.md)，该文档中的历史录屏/截图只证明其标注过的旧代码身份。复制、发送纸飞机、通知铃铛、技能扫描、更新进度、欢迎页吉祥物和已经验收的项目展开效果均按现有状态 owner 保留；相关技术问题只登记证据和建议，不随本专项的 Token 整理间接改动。
 
