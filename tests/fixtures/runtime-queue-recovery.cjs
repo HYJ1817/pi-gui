@@ -120,7 +120,8 @@ module.exports = async function verifyRuntimeQueue({
   const { projectRuntimeEvent } = await import('../../server/session-runtime.js');
   const { captureRecoveredInputs } = await import('../../public/runtime-draft.js');
   for (const mode of ['steer', 'follow_up', 'partial', 'anonymous', 'late-http', 'aborted', 'expired', 'expired-21',
-    'mixed-short', 'mixed-long', 'mixed-partial', 'mixed-stop', 'mixed-delayed', 'mixed-double-delay']) {
+    'mixed-short', 'mixed-long', 'mixed-partial', 'mixed-stop', 'mixed-delayed', 'mixed-double-delay',
+    'mixed-click-timeout', 'mixed-click-split', 'mixed-click-in-time', 'mixed-click-stalled']) {
     await scenario('native-' + mode, async ({ record, emit, state, advance, open, pending, commands }) => {
       const generation = createModelGeneration();
       const rpc = event => emit(projectRuntimeEvent(generation.observe({ bridgeRun: 1, ...event })));
@@ -133,6 +134,7 @@ module.exports = async function verifyRuntimeQueue({
       for (let i = 0; i < unproven; i++) assert.ok(markPendingRun(old, 'same', 'old-' + i, { held: i === 0 }));
       const kept = snapshot().map(entry => entry.source);
       const late = Promise.withResolvers();
+      const clicked = mode.startsWith('mixed-click-');
       const native = { steering: [], followUp: [] };
       global.fetch = async (_, options) => {
         const { command, cursor } = JSON.parse(options.body);
@@ -150,6 +152,7 @@ module.exports = async function verifyRuntimeQueue({
         rpc({ type: 'response', command: command.type, id, success: true, data: { disposition: prompt ? 'started' : 'queued' } });
         if (prompt) { rpc({ type: 'agent_start' }); state('running'); rpc(user); }
         if (['late-http', 'mixed-delayed', 'mixed-double-delay'].includes(mode) && commands.length === 3) await late.promise;
+        if (clicked && commands.length === 2) await late.promise;
         return { json: async () => ({ ok: true, disposition: prompt ? 'started' : 'queued' }) };
       };
       if (mode.startsWith('mixed-')) {
@@ -163,9 +166,43 @@ module.exports = async function verifyRuntimeQueue({
           rpc(assistant);
           rpc({ type: 'agent_end', messages: [], willRetry: false });
           rpc({ type: 'agent_settled', aborted: mode === 'mixed-stop' });
-          if (mode !== 'mixed-double-delay') state('idle');
+          if (mode !== 'mixed-double-delay' && !clicked) state('idle');
         };
         type('parent'); host.querySelector('.rtc-send').click(); await tick();
+        if (clicked) {
+          // A direct submission owns the composer lease, but has no row in held.
+          enter('queued'); await advance(1000);
+          chooseAfter(); type('immediate'); host.querySelector('.rtc-send').click(); await tick();
+          assert.deepEqual(commands.map(c => c.type), ['prompt', 'follow_up']);
+          consume(native.followUp); finish();
+          await advance(7000);
+          if (mode === 'mixed-click-stalled') {
+            // After renderer suspension, receipt microtasks can beat expired timers.
+            const now = performance.now.bind(performance);
+            performance.now = () => now() + 16000;
+            try {
+              late.resolve();
+              state('idle'); await tick();
+            } finally { delete performance.now; }
+          } else {
+            await advance(mode === 'mixed-click-timeout' ? 15500 : 14000);
+            assert.equal(commands.length, 2);
+            late.resolve(); await tick();
+            await advance(mode === 'mixed-click-split' ? 2000 : 100);
+            state('idle'); await tick();
+          }
+          const expired = mode !== 'mixed-click-in-time';
+          assert.deepEqual(commands.map(c => c.message), expired ? ['parent', 'immediate'] : ['parent', 'immediate', 'queued']);
+          if (!expired) {
+            assert.equal(commands[2].type, 'prompt');
+            finish(); state('idle');
+          }
+          assert.equal(texts().includes('queued'), expired);
+          open('restarted'); await advance(16000);
+          assert.equal(texts().includes('queued'), expired);
+          assert.equal(commands.length, expired ? 2 : 3);
+          return;
+        }
         enter('first'); await advance(1000);
         chooseAfter(); enter('second'); await advance(1000);
         host.querySelector('.composer-delivery').click();

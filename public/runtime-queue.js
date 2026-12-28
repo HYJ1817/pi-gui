@@ -6,6 +6,7 @@ import { beginQueuedDelivery, interruptPendingRun, markPendingRun, captureRecove
 // Pi has no per-message removal. Hold plain text before handing it to Pi.
 // Timers belong to this renderer only. Stored copies are never scheduled.
 const HOLD_MS = 8000;
+const WAIT_MS = 15000;
 const MAX_HELD = 12;
 
 // After a short turn the backend can be idle while this window still owes
@@ -88,17 +89,20 @@ export function createRuntimeQueue({ host, owns, current, deliver, refresh }) {
   }
 
   function armWaitTimer(row) {
-    row.waitTimer ??= setTimeout(() => {
+    if (row.waitTimer != null) return;
+    row.waitDeadline = performance.now() + WAIT_MS;
+    row.waitTimer = setTimeout(() => {
       row.waitTimer = null;
       retainFrom(row);
       refresh();
-    }, 15000);
+    }, WAIT_MS);
   }
 
   async function dispatch(row) {
     if (!held.has(row) || row.sending) return;
     clearTimeout(row.timer);
-    if (!current(row)) {
+    // A receipt can wake this continuation before an overdue timeout task.
+    if (!current(row) || row.waitDeadline != null && performance.now() >= row.waitDeadline) {
       retainFrom(row);
       refresh();
       return;
@@ -111,13 +115,17 @@ export function createRuntimeQueue({ host, owns, current, deliver, refresh }) {
       armWaitTimer(row);
       return;
     }
-    if (row.waiting && !row.successor && !(row.after && row.record.item.activity !== 'idle')) {
-      clearTimeout(row.waitTimer);
-      row.waitTimer = null;
-    }
     row.waiting = false;
-    if (row.view.submission) {
-      await row.view.submission.done;
+    const submission = row.view.submission;
+    if (submission) {
+      // A direct click has no held row. Its receipt and the eventual idle
+      // snapshot share the same deadline as any queued predecessor.
+      armWaitTimer(row);
+      if (row.waitingFor === submission) return;
+      row.waitingFor = submission;
+      await submission.done;
+      if (row.waitingFor !== submission) return;
+      row.waitingFor = null;
       return dispatch(row);
     }
     // The terminal event precedes the idle summary. A successor's admission
@@ -128,6 +136,7 @@ export function createRuntimeQueue({ host, owns, current, deliver, refresh }) {
     }
     clearTimeout(row.waitTimer);
     row.waitTimer = null;
+    row.waitDeadline = null;
     const after = row.after;
     row.sending = true;
     // Establish ordering before model/storage checks and before a prompt ID
