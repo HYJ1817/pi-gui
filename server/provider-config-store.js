@@ -451,6 +451,16 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
     }
     operations.push(operation);
   }
+  // Compare the same file identity used by readSyncEvidence, under the config
+  // lock. Never read credentials. Unknown evidence cannot rule out a write.
+  function oauthFileStamp() {
+    try {
+      const directory = path.dirname(files.models);
+      if (!parents(directory)) return undefined;
+      const file = plain(path.join(directory, 'auth.json'));
+      return file ? stamp(file) : null;
+    } catch { return undefined; }
+  }
   async function acquireOAuthWrite(providerId) {
     if (!isProviderId(providerId)) fail('config_busy');
     const release = await acquireLock();
@@ -466,16 +476,22 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       release();
       throw error;
     }
+    const before = oauthFileStamp();
     let active = true;
-    return async (stopped, attempted) => {
+    return async (stopped, attempted, { login = false } = {}) => {
       if (!active) return;
       active = false;
       try {
-        if (stopped === true) await updateOperations(operations => {
+        if (stopped !== true) return; // Keep the unresolved write marker.
+        // Cancellation can still arrive during the mandatory readback. Decide
+        // from the native write evidence, not a transient dialog state, and
+        // settle the marker and any new generation in one locked journal edit.
+        const unchanged = login && before !== undefined && before === oauthFileStamp();
+        await updateOperations(operations => {
           const index = operations.findIndex(item => item.requestId === requestId && item.phase === 'oauth-writing');
           if (index < 0) fail('config_recovery_required');
           operations.splice(index, 1);
-        }, attempted === true ? randomUUID() : null);
+        }, attempted === true && !unchanged ? randomUUID() : null);
       } finally { release(); }
     };
   }

@@ -95,7 +95,21 @@ export function createProviderAuth({ adapter, busyReason = () => null, synchroni
     data = { capability: result.capability, providers: [...providers.values()] };
     return snapshot();
   }
-  function read() { return refresh().then(() => { if (!runtimeSync) void sync(); return snapshot(); }); }
+  async function read() {
+    // Cancel acknowledges the user's choice immediately. The dialog's next
+    // GET must not treat the still-held config lock as a saved configuration.
+    const draining = active;
+    if (draining?.flow.state === 'cancelled' && runtimeSync) {
+      let timer;
+      try {
+        await Promise.race([draining.done, new Promise(resolve => { timer = setTimeout(resolve, 5000); })]);
+      } finally { clearTimeout(timer); }
+      if (active === draining) return { ...snapshot(), readbackFresh: false };
+    }
+    await refresh();
+    if (!runtimeSync) void sync();
+    return snapshot();
+  }
   function notify(flow, event) {
     if (!owns(flow)) return;
     if (event?.type === 'auth_url' || event?.type === 'device_code') {
@@ -163,7 +177,8 @@ export function createProviderAuth({ adapter, busyReason = () => null, synchroni
       // completed write into a login timeout and invite a duplicate retry.
       // Keep ownership until release and the mandatory readback both finish.
       clearTimeout(op.timer);
-      try { await release?.(stopped, attempted); } catch { stopped = false; errorCode = 'unconfirmed'; }
+      try { await release?.(stopped, attempted, { login: flow.operation === 'login' }); }
+      catch { stopped = false; errorCode = 'unconfirmed'; }
       if (op.answer) { op.answer.reject(new Error('auth ended')); op.answer = null; }
       if (active === op && !disposed) {
         await refresh();
@@ -193,7 +208,7 @@ export function createProviderAuth({ adapter, busyReason = () => null, synchroni
     const flow = current = { id: randomUUID(), generation: ++generation, revision: ++revision, providerId, operation, state: 'starting', url: null, userCode: null, prompt: null, errorCode: null, notice: operation === 'login' ? '正在启动 Pi 原生登录…' : '正在请求 Pi 移除保存的认证…' };
     const op = active = { flow, identity: identity(), controller: new AbortController(), answer: null };
     op.timer = setTimeout(() => terminate(flow, 'timeout'), Math.max(1, timeoutMs)); op.timer.unref?.();
-    void execute(op);
+    op.done = execute(op);
     return snapshot();
   }
   function respond(flowId, promptId, value) {

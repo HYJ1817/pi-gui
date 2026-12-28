@@ -394,6 +394,8 @@ scenario('cancel drains native login, denies late callback and retry obtains a d
   assert.equal((await post(f, 'cancel', { flowId: pending.flow.id })).body.ok, true);
   const cancelled = await f.settled();
   assert.equal(cancelled.flow.state, 'cancelled');
+  assert.equal(cancelled.sync.state, 'idle');
+  assert.equal((await managementGet(f)).body.sync.state, 'idle');
   f.patchControl({ release: true });
   assert.equal(Object.hasOwn(f.readCredentials(), 'openai'), false);
   const retry = await post(f, 'login', { providerId: 'openai', authType: 'oauth' });
@@ -404,6 +406,77 @@ scenario('cancel drains native login, denies late callback and retry obtains a d
   assert.equal(f.sdkEvents().filter(event => event.kind === 'stored').length, 1);
   assert.equal(f.sdkEvents().filter(event => event.kind === 'login').length, 2);
   noLeaks(f);
+});
+
+for (const mode of ['unchanged', 'already-pending', 'write-before-cancel']) {
+  scenario('cancelled OAuth sync evidence survives reopening: ' + mode, async t => {
+    const f = await fixture(t, { control: { scenario: 'browser' } });
+    if (mode === 'already-pending') await (await f.store.acquireOAuthWrite('other'))(true, true);
+    const before = await f.store.readAuthSyncIntent();
+    await post(f, 'login', { providerId: 'openai', authType: 'oauth' });
+    const pending = await f.state('waiting-browser');
+    if (mode === 'write-before-cancel') f.setCredentials({ openai: credential('oauth') });
+    await post(f, 'cancel', { flowId: pending.flow.id });
+    // The dialog reads immediately after Cancel, while the worker and the
+    // operations journal can still be draining. Do not pre-wait for settled().
+    const expected = mode === 'unchanged' ? 'idle' : 'pending';
+    const terminal = (await authGet(f)).body;
+    assert.equal(terminal.flow.id, pending.flow.id);
+    assert.equal(terminal.readbackFresh, true);
+    assert.equal(terminal.sync.state, expected);
+    assert.equal((await managementGet(f)).body.sync.state, expected);
+    assert.equal((await f.settled()).flow.state, 'cancelled');
+    const after = await f.store.readAuthSyncIntent();
+    if (mode === 'write-before-cancel') assert.ok(after.generation && !after.unconfirmed);
+    else assert.deepEqual(after, before);
+    noLeaks(f);
+    await f.close({ preserve: true });
+    const restarted = await fixture(t, { world: f.world });
+    assert.equal((await managementGet(restarted)).body.sync.state, expected);
+    assert.deepEqual(await restarted.store.readAuthSyncIntent(), after);
+    noLeaks(restarted);
+  });
+}
+
+scenario('cancel arriving during OAuth lock release keeps an unchanged native login idle', async t => {
+  const f = await fixture(t, { control: { scenario: 'no-commit', release: true, holdOAuthRelease: true } });
+  const before = await f.store.readAuthSyncIntent();
+  const started = await post(f, 'login', { providerId: 'openai', authType: 'oauth' });
+  await f.waitOAuthRelease();
+  try { await post(f, 'cancel', { flowId: started.body.flow.id }); }
+  finally { f.releaseOAuth(); }
+  const done = await f.settled();
+  assert.equal(done.flow.state, 'cancelled');
+  assert.deepEqual(await f.store.readAuthSyncIntent(), before);
+  assert.deepEqual(f.readCredentials(), {});
+  noLeaks(f);
+});
+
+for (const noCommit of [true, false]) scenario('cancel arriving during forced OAuth readback preserves ' + (noCommit ? 'idle' : 'a saved credential'), async t => {
+  const f = await fixture(t, { control: { scenario: 'browser', noCommit } });
+  const before = await f.store.readAuthSyncIntent();
+  const started = await post(f, 'login', { providerId: 'openai', authType: 'oauth' });
+  await f.state('waiting-browser');
+  const waits = f.sdkEvents().filter(event => event.kind === 'list-waiting').length;
+  f.patchControl({ holdList: true, release: true });
+  try {
+    await until(() => f.sdkEvents().filter(event => event.kind === 'list-waiting').length > waits, 'forced OAuth readback gate');
+    await post(f, 'cancel', { flowId: started.body.flow.id });
+  } finally { f.patchControl({ holdList: false }); }
+  const done = await f.settled();
+  assert.equal(done.flow.state, 'cancelled');
+  const after = await f.store.readAuthSyncIntent();
+  const expected = noCommit ? 'idle' : 'pending';
+  assert.equal(done.sync.state, expected);
+  if (noCommit) assert.deepEqual(after, before);
+  else assert.ok(after.generation && !after.unconfirmed);
+  assert.equal(Object.hasOwn(f.readCredentials(), 'openai'), !noCommit);
+  noLeaks(f);
+  await f.close({ preserve: true });
+  const restarted = await fixture(t, { world: f.world });
+  assert.equal((await managementGet(restarted)).body.sync.state, expected);
+  assert.deepEqual(await restarted.store.readAuthSyncIntent(), after);
+  noLeaks(restarted);
 });
 
 scenario('timeout releases prompt and native write authority, then explicit retry can succeed', async t => {

@@ -135,7 +135,7 @@ export class ModelRuntime {
     }
     if (signal?.aborted) throw abortError();
     const credential = { type: 'oauth', access: SECRET, refresh: SECRET, expires: Date.now() + 3_600_000 };
-    if (scenario !== 'no-commit') {
+    if (scenario !== 'no-commit' && control.noCommit !== true) {
       // Provider-local serialized storage is represented only in this disposable
       // fake SDK. Product code never reads/writes these raw credentials.
       const credentials = read(this.authPath);
