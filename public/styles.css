@@ -1608,8 +1608,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .tip-row .tip-speed{color:var(--t1);font-variant-numeric:tabular-nums}
 .tip-sec-title{font-size:11px;font-weight:600;color:var(--t2);margin-bottom:4px;letter-spacing:0.2px}
 .tip-quota-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:4px}
-.tip-refresh-btn{background:transparent;border:1px solid var(--control-border);border-radius:4px;color:var(--t2);font-size:10.5px;padding:1px 6px;cursor:pointer}
-.tip-refresh-btn:hover{background:var(--hover);color:var(--t1)}
+.tip-quota-head .tip-sec-title{overflow-wrap:anywhere}
 .tip-warn{color:var(--ds-text-warning)}
 
 /* 附件托盘的布局、预览与状态统一由 attachments.css 持有。 */

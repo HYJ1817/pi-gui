@@ -19,7 +19,7 @@ import { classicHistoryFence, classicHistoryHasLiveChanges, classicThreadSession
   onMessageStart, onMessageUpdate, onMessageEnd, interruptActive, finishClassicHistoryBeforeLive, showWorking,
   saveClassicReadingPosition, setClassicThinking, setStreaming } from './messages.js';
 import { applyTree } from './tree.js';
-import { applyState, applyStats, onModels, onThinkingLevels, renderUsageState } from './usage.js';
+import { applyState, applyStats, onModels, onThinkingLevels, renderUsageState, invalidateClassicQuota } from './usage.js';
 import { invalidateSessionStats, requestSessionStats, takeSessionStatsRequest } from './session-stats.js';
 import { autoGrow, updateSendState, renderModelControls, imageInputBlocked, playSendFlight, classicDelivery } from './composer.js';
 import { attachmentImages, buildMessage, renderAttachments, retainSubmittedUploads } from './attachments.js';
@@ -568,6 +568,7 @@ export function refreshModelState({ pending = true, completion = null, afterStat
   S.thinkingLevels = [];
   S.thinkingReadStatus = 'pending';
   S.modelSwitchPending = pending;
+  if (pending) renderUsageState();
   renderModelControls();
   const generation = ++modelGeneration;
   const prefix = modelRequestPrefix + generation;
@@ -679,6 +680,7 @@ function acceptModelResponse(evt) {
         const state = refresh.stateResult.data || {};
         applyState(refresh.streamingAfterRead === undefined ? state : { ...state, isStreaming: refresh.streamingAfterRead });
       }
+      else renderUsageState();
       if (refresh.stateResult.success && refresh.levelsResult.success) onThinkingLevels(refresh.levelsResult.data || {});
       else S.thinkingReadStatus = 'error';
       modelRefresh = null;
@@ -715,6 +717,8 @@ export function onResponse(evt) {
   }
   // Replayed mutation acknowledgements must not initiate another session rebuild.
   if (evt._replay && ['new_session', 'fork', 'set_model'].includes(evt.command)) return;
+  // 另一页也能切换 Classic 的模型。先撤下旧额度，再按本页的命令代号分发。
+  if (!evt._replay && evt.success && ['set_model', 'cycle_model'].includes(evt.command)) invalidateClassicQuota();
   const modelHandled = acceptModelResponse(evt);
   if (acceptHistoryResponse(evt) || modelHandled) return;
   if (!evt.success) {
@@ -754,6 +758,9 @@ export function onResponse(evt) {
     case 'set_model':
       toast('已切换到 ' + (d.name || d.id), 'info');
       refreshModelState();
+      return;
+    case 'cycle_model':
+      if (!evt._replay) refreshModelState();
       return;
     case 'new_session':
       if (d.cancelled) return;

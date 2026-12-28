@@ -511,11 +511,62 @@ export function resolveQuotaAdapter(providerId, config) {
   return null;
 }
 
+// context 仅隔离本地查询，不能替代配置身份。只保留定长摘要，不交给远端 adapter。
+export function quotaContextKey(context) {
+  return typeof context === 'string' && context ? hashOf(context) : null;
+}
+
+// 每个供应商只保留当前 context 和最近确认的配置身份，凭据 A→B→A 也要重新查。
+// Worker 在异步解析认证前登记顺序。被越过的调用仍独立完成，不能替换新槽位。
+function createQuotaCache(now) {
+  const providers = new Map();
+  function begin(providerId, { context, force, ttlMs }) {
+    let owner = providers.get(providerId);
+    if (!owner || owner.context !== context) {
+      owner = { context, started: 0, resolved: 0 };
+      providers.set(providerId, owner);
+    }
+    const order = ++owner.started;
+    function read(identity, load) {
+      if (providers.get(providerId) !== owner || order < owner.resolved) return load();
+      if (owner.slot?.identity !== identity) owner.slot = { identity };
+      owner.resolved = order;
+      const slot = owner.slot;
+      if (!force && slot.result && now() - slot.cachedAt < ttlMs) {
+        return { ...slot.result, cached: true };
+      }
+      if (!slot.pending) {
+        slot.pending = load().then(result => {
+          if (providers.get(providerId) === owner && owner.slot === slot) {
+            slot.cachedAt = now();
+            slot.result = result;
+          }
+          return result;
+        }).finally(() => { slot.pending = null; });
+      }
+      return slot.pending;
+    }
+    // 最新一次认证没有得到可用身份（含供应商不存在），不能再复用上一次的结果。
+    function finish() {
+      if (order <= owner.resolved || providers.get(providerId) !== owner) return;
+      owner.resolved = order;
+      owner.slot = null;
+      if (order === owner.started) providers.delete(providerId);
+    }
+    return { read, finish };
+  }
+  function clear(providerId) {
+    return providerId ? providers.delete(providerId) : providers.clear();
+  }
+  return { begin, clear };
+}
+
 /* Fixed worker code, serialized from the SAME adapters used for custom config.
  * A bundled/SEA backend has no source-file URL to import inside an eval worker. */
 export function nativeQuotaWorkerSource() {
   // Explicit aliases survive esbuild renaming top-level function bindings.
-  return [cleanNumber, timestampOrNull, scrubQuotaSecret, fetchOpenRouterQuota, fetchDeepSeekQuota, resolveQuotaAdapter].map(fn => fn.toString()).join('\n')
+  return [cleanNumber, timestampOrNull, scrubQuotaSecret, fetchOpenRouterQuota, fetchDeepSeekQuota, resolveQuotaAdapter, createQuotaCache].map(fn => fn.toString()).join('\n')
+    + `\nconst quotaCache=${createQuotaCache.name}(Date.now);`
     + `\nconst nativeAdapters={openrouter:${fetchOpenRouterQuota.name},deepseek:${fetchDeepSeekQuota.name},resolve:${resolveQuotaAdapter.name},scrub:${scrubQuotaSecret.name}};`;
 }
 
@@ -543,11 +594,9 @@ export function createQuotaManager({
   ttlMs = DEFAULT_TTL_MS,
   nativeAdapter = null,
 }) {
-  const cache = new Map();
-  const inFlight = new Map();
+  const cache = createQuotaCache(now);
 
-  async function fetchQuotaDirect(providerId, config) {
-    const adapter = resolveQuotaAdapter(providerId, config);
+  async function fetchQuotaDirect(providerId, config, adapter, keyRes) {
     if (!adapter) {
       return {
         providerId,
@@ -563,7 +612,6 @@ export function createQuotaManager({
       };
     }
 
-    const keyRes = resolveApiKey(config?.apiKey);
     if (keyRes.error) {
       return {
         providerId,
@@ -575,7 +623,7 @@ export function createQuotaManager({
         resetAt: null,
         source: 'config',
         updatedAt: new Date(now()).toISOString(),
-        message: scrubSecret(keyRes.error, keyRes.value),
+        message: 'API Key 配置无效',
       };
     }
     if (!keyRes.value) {
@@ -632,67 +680,43 @@ export function createQuotaManager({
    *     API key 原文不进 Map key、不进日志、不进 HTTP 响应、不进诊断。
    *     `$ENV_VAR` 写法尤其要注意 —— 原文不变而环境变量变了，身份也必须变。
    */
-  function identityOf(providerId, config) {
-    const adapter = resolveQuotaAdapter(providerId, config) || 'unsupported';
-    const keyRes = resolveApiKey(config?.apiKey);
+  function identityOf(providerId, config, adapter, keyRes) {
     const credential = keyRes.value ? hashOf(keyRes.value) : '';
     const compatUser = adapter === 'newapi' && config?.quotaUserId ? String(config.quotaUserId) : '';
     return hashOf([
       String(providerId || ''),
-      adapter,
+      adapter || 'unsupported',
       endpointIdentity(adapter, config),
       credential,
       compatUser,
     ].join('|'));
   }
 
-  async function getQuota(providerId, { force = false } = {}) {
+  async function getQuota(providerId, { force = false, context = null } = {}) {
     const cfgAll = readModelsConfig() || {};
     const config = cfgAll.providers?.[providerId];
     if (!config) {
-      if (nativeAdapter?.quota) return nativeAdapter.quota(providerId, { force, ttlMs });
+      // 刚从自定义配置切回原生，不能重新命中覆盖前的原生缓存。
+      if (cache.clear(providerId)) nativeAdapter?.clearQuotaCache?.(providerId);
+      if (nativeAdapter?.quota) return nativeAdapter.quota(providerId, { force, ttlMs, context });
       return { ok: false, error: `供应商 ${providerId} 不存在`, quota: null, providerExists: false, quotaSupported: false, credentialAvailable: null, quotaQuerySucceeded: false };
     }
 
-    const configKey = identityOf(providerId, config);
-
-    const t = now();
-    const hit = cache.get(configKey);
-    if (!force && hit && t - hit.cachedAt < ttlMs) {
-      return { ok: true, quota: hit.quota, cached: true, ...quotaFacts(hit.quota, hit.quota.credentialAvailable) };
-    }
-
-    if (inFlight.has(configKey)) {
-      const q = await inFlight.get(configKey);
-      return { ok: true, quota: q, cached: false, ...quotaFacts(q, q.credentialAvailable) };
-    }
-
-    const p = fetchQuotaDirect(providerId, config)
-      .then((q) => {
-        const key = resolveApiKey(config?.apiKey);
-        Object.assign(q, quotaFacts(q, Boolean(!key.error && key.value)));
-        cache.set(configKey, { providerId, quota: q, cachedAt: now() });
-        return q;
-      })
-      .finally(() => {
-        inFlight.delete(configKey);
-      });
-
-    inFlight.set(configKey, p);
-    const quota = await p;
-    return { ok: true, quota, cached: false, ...quotaFacts(quota, quota.credentialAvailable) };
+    const adapter = resolveQuotaAdapter(providerId, config);
+    const key = resolveApiKey(config.apiKey);
+    const identity = identityOf(providerId, config, adapter, key);
+    const lookup = cache.begin(providerId, { force, ttlMs, context: quotaContextKey(context) });
+    return lookup.read(identity, async () => {
+      const quota = await fetchQuotaDirect(providerId, config, adapter, key);
+      const facts = quotaFacts(quota, Boolean(!key.error && key.value));
+      Object.assign(quota, facts);
+      return { ok: true, quota, cached: false, ...facts };
+    });
   }
 
-  /** 清缓存：给了 providerId 就只清它的（缓存按身份哈希存，所以按 providerId 过滤）。 */
+  /** 同时撤销缓存和在途写回资格，给了 providerId 就只清它的。 */
   function clearCache(providerId = null) {
-    if (!providerId) {
-      cache.clear();
-      nativeAdapter?.clearQuotaCache?.();
-      return;
-    }
-    for (const [key, entry] of [...cache]) {
-      if (entry?.providerId === providerId) cache.delete(key);
-    }
+    cache.clear(providerId);
     nativeAdapter?.clearQuotaCache?.(providerId);
   }
 
@@ -713,13 +737,13 @@ export function createQuotaManager({
       /* 内部异常只回统一安全文案：不把 exception message / headers / 文件路径 / stack 交给 renderer。 */
       if (req.method === 'GET' && !isRefresh) {
         const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
-        return getQuota(providerId, { force })
+        return getQuota(providerId, { force, context: url.searchParams.get('context') })
           .then((out) => json(res, out.ok ? 200 : 404, out))
           .catch(() => json(res, 500, { ok: false, error: SAFE_ERROR }));
       }
 
       if (req.method === 'POST' && (isRefresh || url.searchParams.get('force') === '1')) {
-        return getQuota(providerId, { force: true })
+        return getQuota(providerId, { force: true, context: url.searchParams.get('context') })
           .then((out) => json(res, out.ok ? 200 : 404, out))
           .catch(() => json(res, 500, { ok: false, error: SAFE_ERROR }));
       }

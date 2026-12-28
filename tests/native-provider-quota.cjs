@@ -4,14 +4,166 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
+const { randomUUID } = require('node:crypto');
 const SECRET = 'native-quota-private-key-fixture';
 let pass = 0;
 function check(name, fn) { fn(); pass++; console.log('  ok ' + name); }
+
+async function checkNativeCache({ manager, providers, adapter, state, gates, wires, changeInstance }) {
+  const a = randomUUID(), b = randomUUID();
+  const sample = amount => ({ payload: { is_available: true, balance_infos: [{ currency: 'CNY', total_balance: String(amount) }] } });
+  async function read(context, force = false) {
+    const response = { writeHead(code) { this.code = code; }, end(body) { this.body = body; } };
+    await manager.handle({ method: 'GET' }, response, new URL('http://fixture/api/quota/deepseek?context=' + context + (force ? '&force=1' : '')));
+    assert.equal(response.code, 200);
+    assert.ok(!response.body.includes(context) && !response.body.includes(SECRET));
+    return JSON.parse(response.body);
+  }
+  // Explicit checkpoints avoid racing worker startup, credential reads and HTTP.
+  async function hold(context, stage, amount, index = 0, extra = {}) {
+    Atomics.store(gates, index, 0);
+    state({ ...sample(amount), stage, index, ...extra });
+    const request = read(context, extra.force);
+    await Atomics.waitAsync(gates, index, 0, 5000).value;
+    assert.equal(Atomics.load(gates, index), 1, stage + ' checkpoint');
+    return { request, release() { Atomics.store(gates, index, 2); Atomics.notify(gates, index); } };
+  }
+  const slow = await hold(a, 'auth', 11);
+  state(sample(22));
+  const fast = await read(b);
+  state(sample(11));
+  slow.release();
+  const late = await slow.request;
+  const reopened = await read(b);
+  check('native slow authentication keeps its own result without replacing another context', () => {
+    assert.equal(fast.quota.balance.amount, 22);
+    assert.equal(late.quota.balance?.amount, 11);
+    assert.equal(reopened.cached, true);
+    assert.equal(reopened.quota.balance.amount, 22);
+  });
+
+  for (const oldFirst of [true, false]) {
+    const old = await hold(a, 'fetch', 11);
+    const current = await hold(b, 'fetch', 33, 1);
+    (oldFirst ? old : current).release();
+    await (oldFirst ? old : current).request;
+    (oldFirst ? current : old).release();
+    const results = await Promise.all([old.request, current.request]);
+    const latest = await read(b);
+    check('native context isolation, ' + (oldFirst ? 'old' : 'new') + ' finishes first', () => {
+      assert.deepEqual(results.map(r => r.quota.balance.amount), [11, 33]);
+      assert.equal(latest.cached, true);
+      assert.equal(latest.quota.balance.amount, 33);
+    });
+  }
+
+  for (const stage of ['auth', 'fetch']) {
+    const old = await hold(a, stage, 11);
+    manager.clearCache(stage === 'auth' ? undefined : 'deepseek');
+    old.release();
+    await old.request;
+    state(sample(44));
+    const current = await read(a);
+    check('native clear during ' + stage + ' revokes late cache writes', () => {
+      assert.equal(current.cached, false);
+      assert.equal(current.quota.balance.amount, 44);
+    });
+    manager.clearCache();
+  }
+
+  const results = [];
+  for (const [key, amount] of [['A', 11], ['B', 22], ['A', 33], ['A', 44]]) {
+    state({ key: SECRET + key, ...sample(amount) });
+    results.push(await read(a));
+  }
+  check('native same context rechecks resolved A/B/A credentials before reusing cache', () => {
+    assert.deepEqual(results.map(r => r.quota.balance.amount), [11, 22, 33, 33]);
+    assert.deepEqual(results.map(r => r.cached), [false, false, false, true]);
+  });
+  const expired = await adapter.quota('deepseek', { context: a, ttlMs: 0 });
+  check('native context does not override TTL', () => assert.equal(expired.quota.balance.amount, 44));
+  state({ missing: true });
+  const missing = await read(a);
+  state({ key: SECRET + 'A', ...sample(55) });
+  const restored = await read(a);
+  check('native missing credential invalidates the previous successful query', () => {
+    assert.equal(missing.quota.status, 'auth_error');
+    assert.equal(restored.cached, false);
+    assert.equal(restored.quota.balance.amount, 55);
+  });
+
+  const earlier = await hold(a, 'auth', 11);
+  state({ key: SECRET + 'B', ...sample(22) });
+  await read(a);
+  state(sample(11));
+  earlier.release();
+  const earlierResult = await earlier.request;
+  state({ key: SECRET + 'B', ...sample(33) });
+  const stillB = await read(a);
+  check('out-of-order credential resolution cannot evict the newer identity', () => {
+    assert.equal(earlierResult.quota.balance.amount, 11);
+    assert.equal(stillB.cached, true);
+    assert.equal(stillB.quota.balance.amount, 22);
+  });
+  providers.deepseek = {};
+  const custom = await read(a);
+  delete providers.deepseek;
+  const nativeAgain = await read(a);
+  check('native to custom to native invalidates the original native slot', () => {
+    assert.equal(custom.quota.status, 'auth_error');
+    assert.equal(nativeAgain.cached, false);
+    assert.equal(nativeAgain.quota.balance.amount, 33);
+  });
+  const delayed = await hold(a, 'auth', 11, 0, { force: true });
+  state(sample(33));
+  await read(a, true);
+  state({ status: 503 });
+  delayed.release();
+  await delayed.request;
+  const valid = await read(a);
+  check('older force with slow auth cannot cache a late error over newer success', () => {
+    assert.equal(valid.cached, true);
+    assert.equal(valid.quota.balance?.amount, 33);
+  });
+  const lost = await hold(a, 'auth', 0, 0, { authError: true });
+  const overlapping = await hold(a, 'auth', 55, 1);
+  lost.release();
+  const rejected = await lost.request;
+  state(sample(55));
+  overlapping.release();
+  const confirmed = await overlapping.request;
+  check('overlapping auth failure revokes cached credentials before recovery', () => {
+    assert.equal(rejected.quota.status, 'auth_error');
+    assert.equal(confirmed.cached, false);
+    assert.equal(confirmed.quota.balance?.amount, 55);
+  });
+  const oldWorker = await hold(b, 'fetch', 11);
+  changeInstance();
+  oldWorker.release();
+  const stale = await oldWorker.request;
+  check('SDK identity change without another call still rejects the old result', () =>
+    assert.equal(stale.quota.status, 'unavailable'));
+  manager.clearCache();
+  const pending = await hold(b, 'fetch', 11);
+  changeInstance();
+  state(sample(55));
+  const fresh = await read(b);
+  const replaced = await pending.request;
+  check('native SDK instance change retires pending work and cache', () => {
+    assert.equal(replaced.quota.status, 'unavailable');
+    assert.equal(fresh.cached, false);
+    assert.equal(fresh.quota.balance.amount, 55);
+    assert.ok([a, b].every(id => !JSON.stringify(wires).includes(id)));
+  });
+}
+
 (async () => {
   const { createQuotaManager } = await import('../server/quota.js');
   const { createAuthSdk, publicNativeQuota } = await import('../server/provider-auth-sdk.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-native-quota-'));
   const wires = [], streams = [], parentLogs = [];
+  const gates = new Int32Array(new SharedArrayBuffer(8));
+  let instance = 'fixture';
   let adapter;
   const originalStdout = process.stdout.write, originalStderr = process.stderr.write;
   process.stdout.write = function(chunk, ...args) { parentLogs.push(String(chunk)); return originalStdout.call(this, chunk, ...args); };
@@ -21,12 +173,21 @@ function check(name, fn) { fn(); pass++; console.log('  ok ' + name); }
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.0.0', type: 'module', exports: { '.': './index.js' } }));
     fs.writeFileSync(path.join(dir, 'index.js'), `
 import fs from 'node:fs';
+import { workerData } from 'node:worker_threads';
 const secret=${JSON.stringify(SECRET)};
 const stateFile=${JSON.stringify(path.join(dir, 'state.json'))};
 function state(){return JSON.parse(fs.readFileSync(stateFile,'utf8'));}
+async function checkpoint({stage,index},target){
+ if(stage!==target)return;
+ const gates=workerData.gates;
+ Atomics.store(gates,index,1); Atomics.notify(gates,index);
+ if(await Atomics.waitAsync(gates,index,1,8000).value==='timed-out')throw Error('fixture stalled');
+}
 globalThis.fetch=async(url,options)=>{
  const s=state(); if(options.headers.Authorization!=='Bearer '+(s.key||secret))throw Error(secret);
  if(!['https://api.deepseek.com/user/balance','https://openrouter.ai/api/v1/key'].includes(url))throw Error('wrong endpoint');
+ if(Object.keys(options).some(k=>!['headers','signal'].includes(k))||Object.keys(options.headers).some(k=>!['Authorization','Accept'].includes(k)))throw Error('unexpected request field');
+ await checkpoint(s,'fetch');
  fs.appendFileSync(${JSON.stringify(path.join(dir, 'requests'))},url+'\\n');
  console.log(secret); console.error(secret);
  if(s.delay)await new Promise(r=>setTimeout(r,s.delay));
@@ -38,18 +199,20 @@ export class ModelRuntime{
  getProviders(){return [{id:'deepseek',name:'DeepSeek',baseUrl:'https://api.deepseek.com',auth:{apiKey:{name:'Key'}}},{id:'openrouter',name:'OpenRouter',baseUrl:'https://openrouter.ai/api/v1',auth:{apiKey:{name:'Key'}}},...${JSON.stringify(unsupported)}.map(id=>({id,name:id,auth:{apiKey:{name:'Key'}}}))];}
  async listCredentials(){return [];}
  async checkAuth(id,{signal}={}){const s=state();if(s.checkHang)await new Promise((r,j)=>{signal.addEventListener('abort',()=>j(Error(secret)),{once:true});});if(s.checkError)throw Error(secret);return s.missing?undefined:{type:s.other?'other':s.oauth?'oauth':'api_key'};}
- async getAuth(){const s=state();if(s.authError)throw Error(secret);return {auth:s.noApiKey?{headers:{Authorization:secret}}:{apiKey:s.key||secret},env:{SECRET:secret},source:secret};}
+ async getAuth(){const s=state();await checkpoint(s,'auth');if(s.authError)throw Error(secret);return {auth:s.noApiKey?{headers:{Authorization:secret}}:{apiKey:s.key||secret},env:{SECRET:secret},source:secret};}
  async login(id,type,{notify}){notify({type:'progress'});await new Promise(r=>setTimeout(r,150));} async logout(){}
 }
 `);
     function state(s = {}) { fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ payload: { is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '0' }, { currency: 'USD', total_balance: '2' }] }, ...s })); }
     state();
-    adapter = createAuthSdk({ resolvePackageDir: () => dir, identityKey: () => 'fixture', env: { ...process.env, PI_GUI_TOKEN: SECRET }, workerFactory(source, entry, env) {
-      const instrumented = source.replace('quotaCache.set(identity,{providerId,time:Date.now(),result:out});', `parentPort.postMessage({type:'fixture-cache',hashed:/^[a-f0-9]{64}$/.test(identity),containsSecret:JSON.stringify({identity,result:out}).includes(${JSON.stringify(SECRET)})});quotaCache.set(identity,{providerId,time:Date.now(),result:out});`);
-      const worker = new Worker(instrumented, { eval: true, workerData: entry, env, stdout: true, stderr: true });
+    adapter = createAuthSdk({ resolvePackageDir: () => dir, identityKey: () => instance, env: { ...process.env, PI_GUI_TOKEN: SECRET }, workerFactory(source, entry, env) {
+      const instrumented = source.replace('slot.result = result;', `slot.result = result; parentPort.postMessage({type:'fixture-cache',hashed:/^[a-f0-9]{64}$/.test(slot.identity)&&(owner.context===null||/^[a-f0-9]{64}$/.test(owner.context)),containsSecret:JSON.stringify(owner).includes(${JSON.stringify(SECRET)})});`);
+      const worker = new Worker(instrumented, { eval: true, workerData: { ...entry, gates }, env, stdout: true, stderr: true });
       worker.on('message', m => wires.push(m)); worker.stdout.on('data', b => streams.push(String(b))); worker.stderr.on('data', b => streams.push(String(b))); return worker;
     } });
-    const manager = createQuotaManager({ readModelsConfig: () => ({ providers: {} }), nativeAdapter: adapter });
+    const providers = {};
+    const manager = createQuotaManager({ readModelsConfig: () => ({ providers }), nativeAdapter: adapter,
+      fetchFn: async () => { throw Error('unexpected custom request'); } });
     const native = await manager.getQuota('deepseek');
     check('native DeepSeek exists without models.json and queries in worker', () => { assert.equal(native.ok, true); assert.equal(native.quota.status, 'ok'); assert.equal(native.providerExists, true); assert.equal(native.quotaSupported, true); assert.equal(native.credentialAvailable, true); assert.equal(native.quotaQuerySucceeded, true); });
     check('native real zero and currencies stay separate', () => { assert.equal(native.quota.balance.amount, 0); assert.equal(native.quota.balances.length, 2); });
@@ -61,9 +224,11 @@ export class ModelRuntime{
     await Promise.all([manager.getQuota('deepseek', { force: true }), manager.getQuota('deepseek', { force: true })]);
     const afterCount = fs.readFileSync(path.join(dir, 'requests'), 'utf8').trim().split('\n').length;
     check('native same credential concurrent requests share private fetch', () => assert.equal(afterCount - beforeCount, 1));
+    await checkNativeCache({ manager, providers, adapter, state, gates, wires, changeInstance() { instance += '-replacement'; } });
+    const beforeUnsupported = fs.readFileSync(path.join(dir, 'requests'), 'utf8').trim().split('\n').length;
     for (const id of unsupported) { const result = await manager.getQuota(id); check(id + ' exists but has no verified adapter', () => { assert.equal(result.ok, true); assert.equal(result.quota.status, 'unsupported'); assert.equal(result.providerExists, true); assert.equal(result.quotaSupported, false); assert.equal(result.quotaQuerySucceeded, false); }); }
     const unknown = await manager.getQuota('not-a-provider'); check('unknown provider is not found', () => { assert.equal(unknown.ok, false); assert.equal(unknown.providerExists, false); });
-    check('unsupported and unknown states do not query HTTP', () => assert.equal(fs.readFileSync(path.join(dir, 'requests'), 'utf8').trim().split('\n').length, afterCount));
+    check('unsupported and unknown states do not query HTTP', () => assert.equal(fs.readFileSync(path.join(dir, 'requests'), 'utf8').trim().split('\n').length, beforeUnsupported));
     for (const [name, s, expected] of [
       ['401', { status: 401 }, 'auth_error'], ['403', { status: 403 }, 'auth_error'],
       ['500', { status: 500 }, 'unavailable'], ['timeout', { error: 'AbortError' }, 'unavailable'],

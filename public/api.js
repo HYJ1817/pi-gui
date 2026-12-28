@@ -17,9 +17,31 @@ import { isOpaqueId, providerContractError, validateProviderRequest } from './pr
  * 只传 /api/... 路由与状态码，不传 URL 查询串或错误正文。 */
 let requestFailureReporter = null;
 let modelCatalogAuthRevision = '';
+// 复用现有读回，不额外轮询。只比较公开认证事实和管理修订号，不保留凭据或账户信息。
+let quotaAuthFacts, quotaConfigRevision;
+let quotaAuthReadSerial = 0;
+let quotaManagementReadSerial = 0;
+function observeQuotaSource(auth, revision) {
+  let changed = false;
+  if (Array.isArray(auth?.providers)) {
+    // 与 server/provider-management.js 的 projectAuth 使用共同的公开字段。
+    const facts = JSON.stringify(auth.providers.map(p => [p?.providerId, p?.source === 'native-oauth',
+      ['oauth', 'api-key', 'environment'].includes(p?.authType) ? p.authType : null,
+      p?.authenticated, p?.credentialStored, p?.authConfigured]).sort());
+    changed = quotaAuthFacts !== undefined && quotaAuthFacts !== facts;
+    quotaAuthFacts = facts;
+  }
+  if (typeof revision === 'string') {
+    changed ||= quotaConfigRevision !== undefined && quotaConfigRevision !== revision;
+    quotaConfigRevision = revision;
+  }
+  if (changed && globalThis.document) document.dispatchEvent(new window.CustomEvent('pi-gui:quota-source-change'));
+}
+
 function observeModelCatalogResponse(url, result, mutation = false) {
   if (result?.ok !== true) return;
   const route = requestRoute(url);
+  if (route === '/api/provider-auth') observeQuotaSource(result);
   const flow = result.flow;
   let changed = mutation && (['/api/project-config', '/api/project-config/scoped', '/api/restart', '/api/provider-management/commit', '/api/provider-management/sync'].includes(route)
     || /^\/api\/providers(?:\/[^/]+)?$/.test(route));
@@ -28,8 +50,18 @@ function observeModelCatalogResponse(url, result, mutation = false) {
     changed = revision !== modelCatalogAuthRevision;
     modelCatalogAuthRevision = revision;
   }
-  if (changed && globalThis.document) document.dispatchEvent(new window.CustomEvent('pi-gui:model-catalog-change'));
+  if (changed) {
+    quotaAuthReadSerial++;
+    quotaManagementReadSerial++;
+    if (globalThis.document) document.dispatchEvent(new window.CustomEvent('pi-gui:model-catalog-change'));
+  }
 }
+export function confirmProviderAuth(event) {
+  if (event.state === 'success' && event.readbackFresh === true && event.snapshot?.readbackFresh === true) {
+    observeModelCatalogResponse('/api/provider-auth', event.snapshot);
+  }
+}
+
 export function setRequestFailureReporter(fn) { requestFailureReporter = typeof fn === 'function' ? fn : null; }
 function requestRoute(url) {
   try {
@@ -45,6 +77,10 @@ function reportRequestFailure(url, status) {
 /* App-wide read-only metadata, independent of workspace generations. */
 export const fetchSystemStorage = () => getJSON('/api/system/storage');
 /* 用户级认证不携带 workspace/model generation。 */
+export const readRemoteQuota = (providerId, context, force, signal) =>
+  getJSON('/api/quota/' + encodeURIComponent(providerId) + '?context=' + encodeURIComponent(context) + (force ? '&force=1' : ''),
+    { Accept: 'application/json' }, { signal });
+
 export const fetchProviderAuth = () => getJSON('/api/provider-auth');
 export const loginProviderAuth = (providerId) => sendJSON('/api/provider-auth/login', { body: { providerId, authType: 'oauth' }, applicationScoped: true });
 export const logoutProviderAuth = (providerId) => sendJSON('/api/provider-auth/logout', { body: { providerId }, applicationScoped: true });
@@ -73,6 +109,8 @@ export async function downloadSessionHtml(owner = null) {
 
 /** GET 一个 JSON 接口。网络层失败返回 {ok:false, network:true}。 */
 export async function getJSON(url, headers, { signal } = {}) {
+  const route = requestRoute(url);
+  const quotaSerial = route === '/api/provider-auth' ? ++quotaAuthReadSerial : null;
   try {
     const init = {};
     if (headers) init.headers = headers;
@@ -80,7 +118,7 @@ export async function getJSON(url, headers, { signal } = {}) {
     const r = await fetch(url, init);
     if (r.status >= 500) reportRequestFailure(url, r.status);
     const result = await r.json();
-    if (r.ok !== false) observeModelCatalogResponse(url, result);
+    if (r.ok !== false && (route !== '/api/provider-auth' || quotaSerial === quotaAuthReadSerial)) observeModelCatalogResponse(url, result);
     return result;
   } catch (err) {
     const aborted = err?.name === 'AbortError';
@@ -468,6 +506,8 @@ async function providerManagementPost(route, kind, body) {
  * 后者绝不能降级到旧 /api/providers 写入。失败原因只保留固定结构，
  * 不把响应正文或网络异常文本当成能力判断依据。 */
 export async function fetchProviderManagement({ signal } = {}) {
+  const quotaSerial = ++quotaManagementReadSerial;
+  const authSerial = ++quotaAuthReadSerial;
   try {
     const response = await fetch(providerManagementRoot, signal ? { signal } : undefined);
     if (response.status >= 500) reportRequestFailure(providerManagementRoot, response.status);
@@ -479,6 +519,9 @@ export async function fetchProviderManagement({ signal } = {}) {
     }
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return { ok: false, code: 'invalid_response', message: '供应商管理接口返回了无法识别的响应。', status: response.status };
+    }
+    if (response.status === 200 && body.ok && !signal?.aborted && quotaSerial === quotaManagementReadSerial) {
+      observeQuotaSource(authSerial === quotaAuthReadSerial ? body.auth : null, body.revision);
     }
     return { ...body, status: response.status };
   } catch (err) {

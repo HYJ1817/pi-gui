@@ -256,6 +256,30 @@ test('logout close-before-start cleans late logout and never closes account moda
   } finally { fx.dom.window.close(); }
 });
 
+test('same-provider reauthorization signals one catalog change after verified readback', async () => {
+  const dom = new JSDOM(fs.readFileSync(path.join(pub, 'index.html'), 'utf8'), {
+    runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://127.0.0.1:7788/',
+  });
+  const { window } = dom;
+  try {
+    const previous = snapshot(flow({ state: 'success', id: 'previous', url: null }));
+    previous.flow = null;
+    const next = snapshot(flow({ state: 'success', id: 'replacement', revision: 7, url: null }));
+    let started = false, changes = 0;
+    window.fetch = async url => {
+      if (url === '/api/provider-auth/login') started = true;
+      else assert.equal(url, '/api/provider-auth');
+      return { status: 200, json: async () => structuredClone(started ? next : previous) };
+    };
+    window.eval(bundle(path.join(pub, 'provider-management/oauth-login.js')).code);
+    window.document.addEventListener('pi-gui:model-catalog-change', () => { changes++; });
+    const handle = window.openProviderOAuthLogin({ providerId: 'fixture', pollInterval: 5 });
+    await until(() => changes > 0);
+    assert.equal((await handle.finished).state, 'success');
+    assert.equal(changes, 1);
+  } finally { window.close(); }
+});
+
 test('auth mutations omit workspace owner while unrelated sendJSON retains its scope', async () => {
   const fx = boot();
   try {
