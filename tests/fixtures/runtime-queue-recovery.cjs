@@ -120,7 +120,7 @@ module.exports = async function verifyRuntimeQueue({
   const { projectRuntimeEvent } = await import('../../server/session-runtime.js');
   const { captureRecoveredInputs } = await import('../../public/runtime-draft.js');
   for (const mode of ['steer', 'follow_up', 'partial', 'anonymous', 'late-http', 'aborted', 'expired', 'expired-21',
-    'mixed-short', 'mixed-long', 'mixed-partial', 'mixed-stop', 'mixed-delayed']) {
+    'mixed-short', 'mixed-long', 'mixed-partial', 'mixed-stop', 'mixed-delayed', 'mixed-double-delay']) {
     await scenario('native-' + mode, async ({ record, emit, state, advance, open, pending, commands }) => {
       const generation = createModelGeneration();
       const rpc = event => emit(projectRuntimeEvent(generation.observe({ bridgeRun: 1, ...event })));
@@ -149,7 +149,7 @@ module.exports = async function verifyRuntimeQueue({
         }
         rpc({ type: 'response', command: command.type, id, success: true, data: { disposition: prompt ? 'started' : 'queued' } });
         if (prompt) { rpc({ type: 'agent_start' }); state('running'); rpc(user); }
-        if (['late-http', 'mixed-delayed'].includes(mode) && commands.length === 3) await late.promise;
+        if (['late-http', 'mixed-delayed', 'mixed-double-delay'].includes(mode) && commands.length === 3) await late.promise;
         return { json: async () => ({ ok: true, disposition: prompt ? 'started' : 'queued' }) };
       };
       if (mode.startsWith('mixed-')) {
@@ -163,7 +163,7 @@ module.exports = async function verifyRuntimeQueue({
           rpc(assistant);
           rpc({ type: 'agent_end', messages: [], willRetry: false });
           rpc({ type: 'agent_settled', aborted: mode === 'mixed-stop' });
-          state('idle');
+          if (mode !== 'mixed-double-delay') state('idle');
         };
         type('parent'); host.querySelector('.rtc-send').click(); await tick();
         enter('first'); await advance(1000);
@@ -179,12 +179,17 @@ module.exports = async function verifyRuntimeQueue({
         await advance(999);
         assert.equal(commands.length, 3);
         await advance(1);
-        if (mode === 'mixed-delayed') {
+        if (mode === 'mixed-delayed' || mode === 'mixed-double-delay') {
           await advance(15000);
           assert.equal(commands.length, 3, 'delayed predecessor must keep the successor local');
           assert.ok(pending().includes('third'), 'delayed predecessor keeps the successor in recovery');
           late.resolve();
           await advance(1);
+          if (mode === 'mixed-double-delay') {
+            await advance(999);
+            state('idle');
+            await advance(1);
+          }
           assert.equal(commands.length, 3, 'a successor released after its wait deadline must stay local');
           assert.ok(pending().includes('third'), 'a successor released after its wait deadline remains staged');
         } else if (mode === 'mixed-stop' || mode === 'mixed-partial') {
