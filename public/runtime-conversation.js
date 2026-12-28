@@ -2665,6 +2665,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     // cannot use a saved sibling whose conflict is already known.
     const branchOnly = (earlier || openWithoutMatch) && historyPages.needsActiveBranch(view, record, expectedLocator);
     const prior = view.history;
+    const savedSearch = branchOnly && earlier && prior?.searchSnapshot && prior.completeSnapshot
+      && sameStableLocator(expectedLocator, view.historyLocator);
     const keepPage = branchOnly && prior?.page && prior.source === 'verified' && view.historyRecord === record
       && sameStableLocator(expectedLocator, view.historyLocator) && transport.online && !transport.recovering
       && prior.transport === transport.epoch && !observationChange(prior.origin, observeHistory(record));
@@ -2685,7 +2687,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const branch = branchOnly || preferBranch ? await historyPages.readBranch(record, expectedLocator, controller) : null;
       if (!branchOnly && preferBranch && !branch?.ok && (controller.signal.aborted || !alive || !active || id !== target
         || search.visit !== focusEpoch || getRuntimeTransport().epoch !== origin.transport)) return;
-      const savedScope = !channel && !branchOnly && !branch?.ok ? historyPages.savedReadScope() : null;
+      // A saved search snapshot may predate a disk change. Lifting the conflict
+      // requires a fresh saved read after the active branch was confirmed.
+      const searchScope = savedSearch && branch?.ok ? historyPages.savedReadScope(record) : null;
+      const searchRead = searchScope ? await boundedHistoryRead(controller.signal,
+        signal => fetchRuntimeHistory(target, { signal })) : null;
+      const savedScope = !channel && !branchOnly && !branch?.ok ? historyPages.savedReadScope(record) : null;
       const result = branchOnly || branch?.ok ? branch
         : await boundedHistoryRead(controller.signal, signal => fetchRuntimeHistory(target, { signal }));
       /* 代次对不上（同一会话又发了一次）或已销毁 → 丢弃这个响应。 */
@@ -2711,6 +2718,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       const payload = { origin, messages: result.messages, truncated: result.truncated === true, sessionId: result.sessionId,
         toolSummary: result.toolSummary || null, execution: result.execution || null, match: search?.match || null };
+      // A recent search hit has no page yet. Compare its saved rows before
+      // displaying the active branch, but never use the older search snapshot
+      // as proof that the disk still agrees.
+      if (searchRead?.ok === true && Array.isArray(searchRead.messages)
+        && expectedLocator && sameStableLocator(searchRead.locator, expectedLocator)
+        && searchRead.sessionId === expectedLocator.nativeSessionId) {
+        historyPages.compareSaved(view, latest, searchRead, searchScope, branch);
+      }
       if (savedScope) payload.completeSnapshot = historyPages.savedSnapshot(result, savedScope);
       /* 只写 **target** 的历史：中央已经切到别的会话时，B 的 DOM 一个字都不动。 */
       payload.page = earlier ? { from: 0 } : retainedHistoryPage(payload);

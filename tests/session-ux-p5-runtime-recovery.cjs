@@ -1928,6 +1928,59 @@ for (const change of ['reconnect', 'backend', 'generation', 'branch']) {
   });
 }
 
+for (const mode of ['recent aligned', 'recent sibling', 'recent clipped', 'recent reverted', 'replacement']) {
+  test('P3 a known fork uses only a complete saved read from this runtime: ' + mode, async t => {
+    const { a, view, reads, history, tick, page, bind, recover, messages, held, runtimeStore, update,
+      setRuntimeTransport, calls, output } = await readingSurface(t, 'saved-scope-' + mode);
+    reads[0].resolve(history()); await tick();
+    page('earlier').click(); bind();
+    const branch = messages.map((row, i) => i < 20 ? row : { ...row, messageId: 'live' + i, text: 'active ' + i });
+    await recover(branch);
+    const pending = defer();
+    held.set('branch-history:' + a.conversationId, pending);
+    const replacement = mode === 'replacement';
+    setRuntimeTransport({ online: false });
+    setRuntimeTransport({ online: true });
+    const opening = view.openHistory(locator(a), { userIndex: replacement ? 12 : 150 });
+    await tick();
+    reads[1].resolve({ ...history(mode === 'recent sibling' ? messages : branch), truncated: mode === 'recent clipped' });
+    assert.ok(await opening);
+    const branchProof = () => ({ ...history(branch), truncated: false, branchEpoch: 1,
+      cursor: runtimeStore.get(a.conversationId).cursor, owner: a });
+    if (replacement) {
+      assert.equal(calls.filter(c => c.action === 'branch-history').length, 1);
+      const other = { ...a, runtimeGeneration: 'replacement' };
+      bind(other);
+      const record = runtimeStore.get(a.conversationId);
+      const cut = { owner: other, branchEpoch: 1, cursor: record.cursor, revision: record.item.revision };
+      assert.ok(runtimeStore.recoverExecutionHistory(record, cut, { ...history(branch, other), ...cut, truncated: false }));
+      (await import('../public/runtime-state.js')).refreshRuntimeViews();
+      pending.resolve(branchProof());
+      await tick();
+    } else {
+      assert.equal(page('next'), null, 'the search hit is inside the recent timeline');
+      page('earlier').click(); await tick();
+      assert.equal(calls.filter(c => c.action === 'branch-history').length, 1);
+      pending.resolve(branchProof());
+      await tick();
+      if (mode !== 'recent clipped') {
+        assert.equal(reads.length, 3, 'lifting the conflict requires a fresh saved read');
+        reads[2].resolve({ ...history(mode === 'recent aligned' ? branch : messages), truncated: false });
+        await tick();
+      } else {
+        assert.equal(reads.length, 2, 'a clipped search snapshot cannot establish alignment');
+      }
+      page('next').click();
+    }
+    assert.match(output.textContent, /active 39/);
+    assert.doesNotMatch(output.textContent, /original 39/);
+    page('recent').click();
+    update({ activity: 'streaming' });
+    assert.equal(page('earlier').disabled, mode !== 'recent aligned');
+    assert.equal(reads.length, mode === 'recent clipped' || replacement ? 2 : 3);
+  });
+}
+
 test('P3 one revision-only race during recheck gets a single new cut without reusing old authority', async t => {
   const { a, reads, history, tick, page, bind, recover, messages, update, held, calls, output, runtimeStore } =
     await readingSurface(t, 'revision-proof');

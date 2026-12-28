@@ -679,20 +679,29 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
       check(atLatest(after) && requests().map(c => c.action).join('/') === 'branch-history', 'late response leaves latest content in place');
     } finally { release(); }
   }
-  async function alignSavedBranch() {
+  async function alignSavedBranch(recent = false) {
     await compareFork();
     state.fork(true);
     const startCall = state.calls.length;
     const requests = () => state.calls.slice(startCall).map(c => c.action).join('/');
-    await call('search', state.disk.locator, 12);
+    await call('search', state.disk.locator, recent ? 150 : 12);
+    if (recent) {
+      const hit = await snapshot();
+      check(hit.last === 'B319' && !hit.controls.next && requests() === 'native', 'search hit in the recent timeline');
+      if (hit.scrollTop > 0) await wheel(-hit.scrollHeight);
+      await click('earlier');
+      await until(async () => (await snapshot()).controls.next?.hit, 'active branch opened from a recent hit');
+      await click('next');
+    }
     await until(async () => (await snapshot()).links === 1, 'saved branch verified');
     const verified = await stage('verified', true);
-    check(samePage(verified, 20, 'B') && requests() === 'native/branch-history', 'a fresh saved page agrees with the active branch');
+    const expected = recent ? 'native/branch-history/native' : 'native/branch-history';
+    check(samePage(verified, 20, 'B') && requests() === expected, 'a fresh saved page agrees with the active branch');
     await click('recent');
     return requests;
   }
-  async function browseAfterSavedBranchCatchesUp() {
-    const requests = await alignSavedBranch();
+  async function browseAfterSavedBranchCatchesUp(recent = false) {
+    const requests = await alignSavedBranch(recent);
     state.item.activity = 'streaming';
     await seed();
     const live = await snapshot();
@@ -703,8 +712,40 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
     await click('earlier');
     await until(async () => (await snapshot()).page, 'saved page while streaming');
     const opened = await stage('opened', true);
-    check(samePage(opened, 0) && opened.links === 0 && requests() === 'native/branch-history/native',
+    const expected = recent ? 'native/branch-history/native/native' : 'native/branch-history/native';
+    check(samePage(opened, 0) && opened.links === 0 && requests() === expected,
       'read earlier saved messages without waiting for an idle proof or making unverified links actionable');
+  }
+  async function rejectRevertedRecentSnapshot() {
+    await compareFork();
+    state.fork(true);
+    const startCall = state.calls.length;
+    const requests = () => state.calls.slice(startCall).map(c => c.action).join('/');
+    await call('search', state.disk.locator, 150);
+    const hit = await snapshot();
+    check(hit.last === 'B319' && !hit.controls.next && requests() === 'native', 'recent search first reads the saved branch B');
+    state.resumeOriginalOnDisk();
+    if (hit.scrollTop > 0) await wheel(-hit.scrollHeight);
+    await click('earlier');
+    await until(async () => (await snapshot()).page, 'idle earlier reads the active branch');
+    const active = await stage('active', true);
+    check(samePage(active, 0) && active.links === 1 && requests() === 'native/branch-history/native',
+      'the fresh disk read keeps the reverted snapshot from lifting the conflict');
+    await click('next');
+    check(samePage(await snapshot(), 20, 'B'), 'the active branch page continues past the shared prefix');
+    await click('recent');
+    state.item.activity = 'streaming';
+    await seed();
+    const live = await snapshot();
+    if (live.scrollTop > 0) await wheel(-live.scrollHeight);
+    const waiting = await stage('waiting', true);
+    const button = waiting.controls.earlier;
+    check(!waiting.page && waiting.last === 'B319' && button?.disabled && !button.hidden && !button.clipped
+      && button.width && button.height, 'a reverted disk cannot reopen earlier while streaming');
+    const before = state.calls.length;
+    if (button) for (const type of ['mousePressed', 'mouseReleased']) await pointer(type, button, { button: 'left', clickCount: 1 });
+    await call('paint');
+    check(state.calls.length === before && !(await snapshot()).page, 'the disabled earlier control performs no read');
   }
   async function expireSavedAlignment(reason) {
     await alignSavedBranch();
@@ -948,6 +989,8 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
     await run('short', 'short', short);
     if (i >= 2) await run('exitTitleReopen', 'exit-title-reopen-live', () => exitDuringTitleReopen(false));
     if (i >= 2) await run('savedBranchCatchup', 'saved-branch-catchup', browseAfterSavedBranchCatchesUp);
+    if (i >= 2) await run('recentAlignment', 'recent-alignment', () => browseAfterSavedBranchCatchesUp(true));
+    if (i >= 2) await run('revertedAlignment', 'reverted-alignment', rejectRevertedRecentSnapshot);
     if (i >= 2) for (const reason of ['reconnect', 'backend']) {
       await run('expiredAlignment', 'expired-' + reason, () => expireSavedAlignment(reason));
     }
@@ -971,7 +1014,8 @@ async function exercise({ report, backend, call, page, render, capture, send, sa
   for (const [group, expected] of Object.entries({ stable: 4, recovery: 4, unchanged: 8, revision: 8,
     navigation: 4, stream: 4, branch: 4, append: 4, fallback: 4, late: 4, offline: 4, generation: 4, backend: 4, switch: 8,
     nativeSwitch: 8, timeout: 1, proofTimeout: 2, forkProofTimeout: 2, short: 4, shortSearch: 4, handoffFork: 4,
-    recheckedForkTimeout: 2, exitTitleReopen: 4, savedBranchCatchup: 2, expiredAlignment: 4,
+    recheckedForkTimeout: 2, exitTitleReopen: 4, savedBranchCatchup: 2, recentAlignment: 2, revertedAlignment: 2,
+    expiredAlignment: 4,
     selection: 4, copyFocus: 4, worktreeFile: 4, splitReading: 2, reflowUser: 4, reconnectExit: 6 })) {
     const cases = report.cases.filter(t => t.group === group);
     assert.equal(cases.length, expected);

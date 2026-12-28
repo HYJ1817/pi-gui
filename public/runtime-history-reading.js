@@ -16,14 +16,15 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
   const observe = record => runtimeObservation(record, store.backendEpoch());
   // A retained page can outlive a connection. Its evidence about the disk
   // must keep the scope of the GET, even when sync updates the displayed page.
-  function savedReadScope() {
+  function savedReadScope(record) {
     const transport = getTransport();
-    return transport.online && !transport.recovering ? { transport: transport.epoch, backend: store.backendEpoch() } : null;
+    return transport.online && !transport.recovering ? { ...observe(record), transport: transport.epoch } : null;
+  }
+  function currentProof(scope, record) {
+    return scope && scope.transport === getTransport().epoch && !observationChange(scope, observe(record));
   }
   function savedSnapshot(packet, scope) {
-    const current = savedReadScope();
-    return scope && current && scope.transport === current.transport && scope.backend === current.backend
-      && completeHistoryMessages(packet) ? scope : null;
+    return completeHistoryMessages(packet) ? scope : null;
   }
   // Remember a witnessed fork even after the visible page is gone. Agreement
   // with the disk only holds for the connection and branch that proved it.
@@ -33,8 +34,7 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
   function needsActiveBranch(view, record, locator) {
     const conflict = view.historyConflict;
     if (!record?.owner || !sameStableLocator(locator, conflict?.locator)) return false;
-    const proof = conflict.aligned;
-    return !proof || proof.transport !== getTransport().epoch || Boolean(observationChange(proof, observe(record)));
+    return !currentProof(conflict.aligned, record);
   }
   function begin(view, record, verified = false) {
     const history = view.history;
@@ -115,11 +115,30 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
     }
     return true;
   }
+  function compareAligned(view, record, messages, page, snapshot, packet) {
+    const window = compareHistoryWindow(messages, packet.messages, page,
+      packet.execution?.p5 ? packet.messagesTruncated : packet.truncated);
+    // Paging accepts a sliding window or normalized text. Only matching
+    // complete transcripts from the same runtime can lift a known conflict.
+    if (window && record.owner && sameStableLocator(view.historyLocator, view.historyConflict?.locator)
+      && currentProof(snapshot, record) && completeHistoryMessages(packet)
+      && messages.length === packet.messages.length
+      && messages.every((row, i) => row.text === packet.messages[i].text)) {
+      view.historyConflict.aligned = snapshot;
+    }
+    return window;
+  }
+  function comparePage(view, record, history, packet) {
+    return compareAligned(view, record, history.messages, history.page || { from: 0 },
+      history.completeSnapshot, packet);
+  }
+  function compareSaved(view, record, packet, scope, branch) {
+    return compareAligned(view, record, packet.messages, { from: 0 }, savedSnapshot(packet, scope), branch);
+  }
   function accept(view, record, packet, scope = null) {
     const history = view.history;
     cancel(history);
-    const window = compareHistoryWindow(history.messages, packet.messages, history.page,
-      packet.execution.p5 ? packet.messagesTruncated : packet.truncated);
+    const window = comparePage(view, record, history, packet);
     if (window === false) {
       // Replacing the displayed window leaves the saved snapshot unchanged.
       if (record.owner) noteFork(view);
@@ -130,18 +149,6 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
       return installVerified(view, record, packet, { from: 0 }, scope);
     }
     if (!window) return fail(history);
-    // Only a fresh saved transcript can disprove a known conflict. Paging
-    // also accepts a sliding window or normalized text, which is insufficient
-    // to establish that the two complete transcripts now match.
-    const current = savedReadScope();
-    const snapshot = history.completeSnapshot;
-    if (record.owner && sameStableLocator(view.historyLocator, view.historyConflict?.locator)
-      && snapshot && current && snapshot.transport === current.transport && snapshot.backend === current.backend
-      && completeHistoryMessages(packet)
-      && history.messages.length === packet.messages.length
-      && history.messages.every((row, i) => row.text === packet.messages[i].text)) {
-      view.historyConflict.aligned = { ...observe(record), transport: snapshot.transport };
-    }
     // All rows, attachments, tool positions and future pages now come from the
     // newly witnessed branch. Never splice together a GET and a runtime cut.
     return installVerified(view, record, packet, window, scope);
@@ -198,7 +205,7 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
     const locator = view.historyLocator;
     const controller = history.check = new AbortController();
     redraw();
-    const scope = saved ? savedReadScope() : null;
+    const scope = saved ? savedReadScope(record) : null;
     const packet = saved ? await boundedHistoryRead(controller.signal, signal => fetchRuntimeHistory(locator.conversationId, { signal }))
       : await readBranch(record, locator, controller);
     if (history.check !== controller || view.history !== history) return;
@@ -227,7 +234,7 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
     redraw();
   }
   return { begin, sync, verify, canVerify, canRefreshSaved, readBranch, savedReadScope, savedSnapshot,
-    needsActiveBranch, cancel, fail, dispose: unsubscribe };
+    needsActiveBranch, compareSaved, cancel, fail, dispose: unsubscribe };
 }
 
 // Keep endpoints only across this synchronous redraw. The toolbar and tool
