@@ -1,6 +1,6 @@
 /* Targeted OAuth dialog. Credentials remain in Pi; this renderer only answers
  * the backend's closed public prompt contract and observes definitive states. */
-import { loginProviderAuth, logoutProviderAuth, respondProviderAuth, cancelProviderAuth } from '../api.js';
+import { confirmProviderAuth, loginProviderAuth, logoutProviderAuth, respondProviderAuth, cancelProviderAuth } from '../api.js';
 import { safeAuthUrl } from '../provider-auth.js';
 import { t as defaultTranslate } from '../provider-auth-copy.js';
 import { openModal } from '../ui/modal.js';
@@ -80,7 +80,9 @@ export function openProviderOAuthLogin({ providerId, providerName = providerId, 
       lastReadback = event;
       if (event.state === 'success' && event.readbackFresh === true && event.snapshot?.readbackFresh === true) {
         // Release the owned modal before callbacks can open another surface.
-        finish(event); invoke(onReadback, event); invoke(onAuthenticated, event);
+        finish(event);
+        confirmProviderAuth(event);
+        invoke(onReadback, event); invoke(onAuthenticated, event);
       } else invoke(onReadback, event);
     },
   });
@@ -247,6 +249,7 @@ export function startProviderOAuthLogout({ providerId, onReadback = () => {}, ap
   }
   function observe(event) {
     latestOutcome = event;
+    confirmProviderAuth(event);
     invoke(onReadback, event);
     if (event.state === 'unconfirmed') { resolveFinished(event); return event; }
     if (ended) return ended;

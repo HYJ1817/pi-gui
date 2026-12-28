@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { nativeQuotaWorkerSource } from './quota.js';
+import { nativeQuotaWorkerSource, quotaContextKey } from './quota.js';
 import { mergeModelCapabilities } from '../lib/model-capabilities.js';
 import { systemWorkerProxy, systemWorkerProxyPrelude } from './system-network-agent.js';
 import { scrubInternalEnv } from './child-env.js';
@@ -190,7 +190,6 @@ const { pathToFileURL } = require('node:url');
 ` + nativeQuotaWorkerSource() + String.raw`
 let sdk, runtime, initialization, runtimeInitialization, sdkReady=false;
 const operations = new Map(); const answers = new Map(); let promptSequence = 0;
-const quotaCache = new Map(), quotaInFlight = new Map();
 function createRuntime(){
   // 自定义供应商只存在于 models.json；只传 authPath 时 SDK 的 getProviders
   // 看不到它们，已保存的原生 Key 就会被误报成未配置。modelsStore 把 SDK
@@ -206,7 +205,7 @@ function emptyQuota(providerId,status,message,credentialAvailable=null,quotaSupp
   const facts={providerExists:true,quotaSupported,credentialAvailable,quotaQuerySucceeded:false};
   return {ok:true,...facts,cached:false,quota:{providerId,status,balance:null,balances:null,windows:null,rateLimit:null,resetAt:null,source:'none',updatedAt:new Date().toISOString(),message,...facts}};
 }
-async function quota(providerId, options, signal) {
+async function quota(providerId, lookup, signal) {
   const snapshot=await createRuntime();
   const p=snapshot.getProviders().find(p=>p.id===providerId);
   if(!p)return {ok:false,error:'供应商不存在',quota:null,providerExists:false,quotaSupported:false,credentialAvailable:null,quotaQuerySucceeded:false};
@@ -223,19 +222,14 @@ async function quota(providerId, options, signal) {
   if(typeof key!=='string'||!key)return emptyQuota(providerId,'unsupported','当前认证类型不适用于此额度接口',available,true);
   signal.throwIfAborted();
   const identity=createHash('sha256').update(providerId+'|'+adapter+'|'+key).digest('hex');
-  const hit=quotaCache.get(identity);
-  if(!options.force&&hit&&Date.now()-hit.time<options.ttlMs)return {...hit.result,cached:true};
-  if(quotaInFlight.has(identity))return quotaInFlight.get(identity);
-  const task=(async()=>{
+  return lookup.read(identity, async () => {
     const result=await nativeAdapters[adapter]({apiKey:key,fetchFn:fetch,now:Date.now});
     signal.throwIfAborted();
     // Response-controlled strings can reflect secrets; scrub before crossing.
     const safe=nativeAdapters.scrub(result,key);
     const facts={providerExists:true,quotaSupported:true,credentialAvailable:true,quotaQuerySucceeded:safe.status==='ok'};
-    const out={ok:true,...facts,cached:false,quota:{providerId,...safe,...facts}};
-    quotaCache.set(identity,{providerId,time:Date.now(),result:out});return out;
-  })().finally(()=>quotaInFlight.delete(identity));
-  quotaInFlight.set(identity,task);return task;
+    return {ok:true,...facts,cached:false,quota:{providerId,...safe,...facts}};
+  });
 }
 async function initialize() {
   sdk = await import(workerData.entry);
@@ -396,9 +390,12 @@ parentPort.on('message', async m => {
   try {
     await ready(); signal.throwIfAborted();
     if (m.type==='quota') {
-      parentPort.postMessage({id:m.id,type:'result',ok:true,result:await quota(m.providerId,m.options,signal)});
+      const lookup = quotaCache.begin(m.providerId, m.options);
+      try {
+        parentPort.postMessage({id:m.id,type:'result',ok:true,result:await quota(m.providerId,lookup,signal)});
+      } finally { lookup.finish(); }
     } else if(m.type==='clear-quota') {
-      for(const [key,entry] of quotaCache)if(!m.providerId||entry.providerId===m.providerId)quotaCache.delete(key);
+      quotaCache.clear(m.providerId);
       parentPort.postMessage({id:m.id,type:'result',ok:true});
     } else if (m.type==='list') {
       parentPort.postMessage({id:m.id,type:'result',ok:true,providers:await list(signal)});
@@ -496,7 +493,9 @@ export function createAuthSdk({ resolvePackageDir, identityKey = () => '', env =
         if(type==='quota'){finish({ok:false,code:'unavailable'});return;}
         timer = setTimeout(() => dispose(), 2000); timer.unref?.();
       };
-      const finish = result => { clearTimeout(timer); signal?.removeEventListener('abort', abort); pending.delete(id); resolve(result); };
+      const finish = result => {
+        clearTimeout(timer); signal?.removeEventListener('abort', abort); pending.delete(id); resolve(result);
+      };
       const mutation = type === 'login' || type === 'logout';
       pending.set(id, { finish, abortedPrompts: new Set(), ...callbacks, mutation });
       if (type === 'list' || type === 'catalog' || type === 'quota') { timer = setTimeout(() => { worker?.postMessage({ type: 'abort', id }); finish({ ok: false, code: 'unavailable' }); }, type === 'quota' ? quotaTimeoutMs : listTimeoutMs); timer.unref?.(); }
@@ -516,9 +515,14 @@ export function createAuthSdk({ resolvePackageDir, identityKey = () => '', env =
       return { ok: result.ok === true, models, implicitDefaultModel: implicit ? { provider: implicit.provider, id: implicit.id } : null,
         thinkingLevel: implicit ? level(result.thinkingLevel) : null, modelOverride: result.modelOverride === true, thinkingOverride: level(result.thinkingOverride) };
     },
-    async quota(providerId, { force = false, ttlMs = 60_000, signal } = {}) {
-      const result = await call('quota', { providerId, options: { force: force === true, ttlMs: Number.isFinite(ttlMs) ? Math.max(0, ttlMs) : 60_000 } }, { signal });
-      if (result.ok && result.result) return publicNativeQuota(result.result, providerId);
+    async quota(providerId, { force = false, ttlMs = 60_000, context = null, signal } = {}) {
+      const options = { force: force === true, ttlMs: Number.isFinite(ttlMs) ? Math.max(0, ttlMs) : 60_000, context: quotaContextKey(context) };
+      const request = call('quota', { providerId, options }, { signal });
+      const source = worker;
+      const result = await request;
+      if (result.ok && result.result && worker === source && workerKey === identityKey()) {
+        return publicNativeQuota(result.result, providerId);
+      }
       // SDK capability failure does not establish nonexistence.
       const facts = { providerExists: null, quotaSupported: null, credentialAvailable: null, quotaQuerySucceeded: false };
       return { ok: true, ...facts, cached: false, quota: { providerId, status: 'unavailable', balance: null, balances: null, windows: null, rateLimit: null, resetAt: null, source: 'none', updatedAt: new Date().toISOString(), message: '无法读取 Pi 原生额度能力（未知）', ...facts } };

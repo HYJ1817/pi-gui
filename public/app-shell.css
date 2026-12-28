@@ -250,6 +250,11 @@ button.pj-sess-primary { cursor: pointer; }
 .quota>summary:hover { background: var(--ds-bg-sidebar-hover); }
 .quota>summary:active { background: var(--ds-bg-sidebar-active); }
 .quota-detail { padding: 0 8px 8px; }
+.quota-rows > .quota-remote { align-items: center; gap: 4px; }
+.quota-remote > span { flex: none; }
+.quota-remote > b { margin-left: auto; text-align: right; min-width: 0; overflow-wrap: anywhere; }
+.quota-remote > button { flex: none; }
+.quota-source { color: var(--t2); font-size: 11px; line-height: 1.5; text-align: right; overflow-wrap: anywhere; }
 .sidebar-preferences { display: flex; align-items: center; gap: 4px; padding: 7px 8px 8px; }
 .sidebar-preferences #navGlobalMore { flex: 0 0 var(--ds-control-size); width: var(--ds-control-size); height: var(--ds-control-size); padding: 0; justify-content: center; }
 /* 设置入口与上游 v0.22.0 一致：14px 图形，点击区仍是 28×28。 */

@@ -542,7 +542,14 @@ const NEWAPI_KEY = 'sk-newapi-secret-key-88888';
   global.navigator = dom.window.navigator;
 
   const quotaResponses = [];
-  const fetchStub = async (url) => {
+  const fetchStub = async (url, init) => {
+    if (url === '/api/command' && init?.body) {
+      const command = JSON.parse(init.body);
+      if (command.type === 'get_state' && command.id?.startsWith('quota-state-')) {
+        queueMicrotask(() => usage.acceptQuotaState({ command: command.type, id: command.id, success: true, data: S.state }));
+        return { json: async () => ({ ok: true }) };
+      }
+    }
     if (String(url).startsWith('/api/quota/')) {
       const body = quotaResponses.shift() ?? { ok: false, error: 'no fixture' };
       return { json: async () => body };
@@ -618,6 +625,7 @@ const NEWAPI_KEY = 'sk-newapi-secret-key-88888';
   beginWorkspaceSwitch('C:/other');
   check('切项目: DOM 上的旧数字立刻消失', $('uTok').textContent === '—' && $('uCost').textContent === '—');
   S.switching = false;
+  S.modelSwitchPending = false;
 
   // 11.4 session A → B：会话用量立刻清
   usage.applyStats({ sessionId: 'session-A', tokens: { input: 100, output: 5 }, cost: 2, contextUsage: { tokens: 50, contextWindow: 100, percent: 50 } });
@@ -634,7 +642,10 @@ const NEWAPI_KEY = 'sk-newapi-secret-key-88888';
   // 11.5 provider 无法解析 → 清旧 quota，且旧请求回来也写不回
   quotaResponses.length = 0;
   quotaResponses.push({ ok: true, quota: { providerId: 'openrouter', status: 'ok', balance: { amount: 20, currency: 'USD' }, balances: null, windows: null, rateLimit: null, resetAt: null, source: 'x', updatedAt: null, message: null } });
-  await usage.syncRemoteQuota('openrouter');
+  S.bridgeState = 'ready';
+  usage.applyState({ sessionId: 'session-B', model: { id: 'm', provider: 'openrouter' } });
+  $('usageDetails').open = true;
+  await tick(); await tick();
   check('provider A: 侧栏显示 $20.00', $('uQuota').textContent === '$20.00');
   const epochA = S.quotaEpoch;
   usage.applyState({ sessionId: 'session-B', model: { id: 'unknown-model-xyz', name: 'unknown-model-xyz' } });
@@ -643,9 +654,11 @@ const NEWAPI_KEY = 'sk-newapi-secret-key-88888';
   check('provider unknown: DOM 显示 —', $('uQuota').textContent === '—');
   check('provider unknown: epoch 自增（在途应答失效）', S.quotaEpoch > epochA);
 
+  $('usageDetails').open = false;
+  await tick();
+
   // 11.6 DeepSeek 多币种渲染（原来会 ReferenceError）
-  S.currentProviderId = 'deepseek';
-  S.quotaLoading = false;
+  usage.applyState({ sessionId: 'session-B', model: { id: 'm', provider: 'deepseek' } });
   S.remoteQuota = {
     providerId: 'deepseek', status: 'ok',
     balance: { amount: 110, currency: 'CNY', granted: 10, toppedUp: 100 },
@@ -661,9 +674,11 @@ const NEWAPI_KEY = 'sk-newapi-secret-key-88888';
   check('多币种侧栏摘要：¥110.00 | $15.00', $('uQuota').textContent === '¥110.00 | $15.00');
   check('多币种不相加（没有 125）', !$('uQuota').textContent.includes('125'));
 
+  quotaResponses.push({ ok: true, quota: S.remoteQuota });
   let tipErr = null;
   try { usage.openCtxTip(); } catch (e) { tipErr = e; }
   check('多币种 Popover 渲染不抛错', tipErr === null);
+  await tick();
   const quotaSection = document.querySelector('.tip-quota-section');
   check('Popover 逐币种展示 CNY 与 USD', quotaSection && quotaSection.textContent.includes('剩余额度 (CNY)') && quotaSection.textContent.includes('剩余额度 (USD)'));
   check('Popover 显示赠送/充值（DOM 构建，无 innerHTML 插值）', quotaSection.textContent.includes('赠送额度 (CNY)') && quotaSection.textContent.includes('充值额度 (CNY)'));
@@ -927,7 +942,7 @@ const NEWAPI_KEY = 'sk-newapi-secret-key-88888';
     global.fetch = realFetch;
     S.modelSwitchPending = false;
     S.stats = null;
-    /* applyState 跨 Provider 时可能已经发起额度请求；让它在下一段之前失效。 */
+    /* 后续格式化断言使用独立的额度 fixture。 */
     S.quotaEpoch++;
     S.quotaLoading = false;
     S.currentProviderId = 'deepseek';
@@ -1014,7 +1029,7 @@ const NEWAPI_KEY = 'sk-newapi-secret-key-88888';
 
   // 11.7 恶意币种/金额字符串：只当文本
   S.remoteQuota = {
-    ...S.remoteQuota,
+    providerId: 'deepseek', status: 'ok',
     balances: [{ amount: 1, currency: '<img onerror="evil()">', granted: null, toppedUp: null }],
   };
   usage.renderRemoteQuota();
@@ -1031,6 +1046,9 @@ const NEWAPI_KEY = 'sk-newapi-secret-key-88888';
   check('fmtMaybeNumber: 0 → 0', usage.fmtMaybeNumber(0) === '0');
   check('fmtMaybeNumber: 1234 → 1.23k（沿用 fmt 的紧凑写法）', usage.fmtMaybeNumber(1234) === '1.23k');
   check('fmtMaybeMoney: null → —', usage.fmtMaybeMoney(null, 'CNY') === '—');
+
+  await require('./fixtures/quota-cache.cjs')({ createQuotaManager, check });
+  await require('./fixtures/quota-lifecycle.cjs')({ usage, S, check, resetUsageState });
 
   console.log('=== 12. Live Provider Opt-in 隔离（默认离线） ===');
   check('默认不跑 live（LIVE_PROVIDER_TEST != 1 时不访问公网）', process.env.LIVE_PROVIDER_TEST !== '1');

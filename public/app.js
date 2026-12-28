@@ -101,6 +101,7 @@ import { onToolEnd, onToolStart, onToolUpdate, onToolWait } from './tools.js';
 import { openBranchPanel, setForkHandler, setRuntimeForkHandler } from './tree.js';
 import {
   openCtxTip, renderCtxChip, onTurnUsage, contextUsage, nativeContextUsage, setRuntimeUsageScope,
+  observeRuntimeQuotaModel, invalidateQuota, renderRemoteQuota, acceptQuotaState, quotaLabel,
   beginUsageTurn, onAssistantMessageStart, onAssistantMessageEnd, onTurnThroughputSettled,
 } from './usage.js';
 import { requestSessionStats } from './session-stats.js';
@@ -208,7 +209,11 @@ setSessionsSlot(renderSidebarSessions);
  * Browser/attention 等资源，不决定中央视图，也不启动或停止会话。 */
 const runtimeModels = createRuntimeModels({
   isActive: id => runtimeConversation.activeConversationId === id,
-  onChange: id => { if (runtimeConversation.conversationId === id) runtimeConversation.draw(); },
+  onChange: id => {
+    if (runtimeConversation.conversationId !== id) return;
+    observeRuntimeQuotaModel(id, runtimeModels.get(id));
+    runtimeConversation.draw();
+  },
 });
 setRuntimeModelCatalog(runtimeModels);
 /* P1 自动备用：逐会话故障转移协调器。与 Classic fallback.js 同源的安全重试
@@ -284,7 +289,11 @@ function syncSelectedFocus(frame) {
   const refreshStats = event?.type === 'message_end' && event.message?.role === 'assistant'
     || event?.type === 'response' && event.success && ['set_model', 'cycle_model'].includes(event.command)
     || ['agent_settled', 'compaction_end'].includes(event?.type);
-  setRuntimeUsageScope(showingRuntime ? (owner?.sessionId ? owner : null) : undefined, recovered || refreshStats);
+  setRuntimeUsageScope(showingRuntime ? (owner?.sessionId ? owner : null) : undefined, recovered || refreshStats, {
+    lifecycle: record?.item.lifecycle,
+    modelState: () => owner && runtimeModels.get(owner.conversationId),
+    modelChanged: event?.type === 'response' && event.success && ['set_model', 'cycle_model'].includes(event.command),
+  });
   if (showingRuntime) {
     void refreshSessionPlans(record?.item.nativeSessionId, record?.item.conversationId);
   }
@@ -417,6 +426,7 @@ setRuntimeHistoryHandler((locator, match) => {
 });
 
 document.addEventListener('pi-gui:workspace-view', event => {
+  invalidateQuota();
   if (event.detail?.view === 'runtime') return;
   /* 覆盖页（planner/settings）保留归属作用域，但**资源焦点**仍随离开
    * runtime 视图解除：离开期间完成的轮次要能点亮侧栏注意力，返回时重新
@@ -858,6 +868,7 @@ function finishProjectSync() {
   }
   S.switching = false;
   S.syncPending = null;
+  renderRemoteQuota();
   if (pending.retryAvailable) syncNotice();
   applyProjectState();
   flushProjectSessionAction();
@@ -914,6 +925,7 @@ function handleEvent(evt, frameLength) {
       || Number(evt.legacyOwner.runtimeGeneration) !== S.bridgeRun)) return;
   if (evt._replay && evt.type === 'response' && evt.command === 'clone') return;
   if (!acceptsSwitchRead(evt)) return;
+  if (evt.type === 'response' && acceptQuotaState(evt)) return;
   // A late compact reply or lifecycle event cannot establish a new owner.
   if (evt.type === 'compaction_start' || evt.type === 'compaction_end' || evt.type === 'response' && evt.command === 'compact') {
     if (evt._replay || S.switching || !S.legacyOwner || !evt.legacyOwner ||
@@ -1261,6 +1273,8 @@ export function reconcileBridgeSnapshot(snapshot) {
     document.dispatchEvent(new CustomEvent('pi-gui:session-evidence-context'));
   }
   S.hasProject = evt.hasProject ?? Boolean(S.cwd);
+  if (workspaceView() === 'chat' && (classicOwnerChanged || evt.state !== 'ready')) invalidateQuota();
+  else renderRemoteQuota();
   // Classic children share the backend budget with independent conversations.
   // Refresh only after this snapshot passed the bridge authority guards.
   void refreshRuntimeResources().catch(() => {});
@@ -1495,28 +1509,15 @@ function renderStatsPanel(card, s, { classic = true } = {}) {
   }
 
   if (classic && S.remoteQuota) {
-    const q = S.remoteQuota;
-    rows.push(['模型供应商', q.providerId || '—']);
-    if (q.status === 'ok') {
-      if (q.balance && typeof q.balance.amount === 'number') {
-        const cur = q.balance.currency === 'CNY' ? '¥' : '$';
-        rows.push(['远端额度', `${cur}${q.balance.amount.toFixed(2)}`]);
-      }
-    } else if (q.status === 'unsupported') {
-      rows.push(['远端额度', '不支持']);
-    } else if (q.status === 'auth_error') {
-      rows.push(['远端额度', '未认证']);
-    } else if (q.status === 'unavailable') {
-      rows.push(['远端额度', '不可用']);
-    } else {
-      rows.push(['远端额度', '查询失败']);
-    }
+    // Reuse the same formatting and revoke these two snapshot rows together.
+    rows.push(['模型供应商', S.remoteQuota.providerId || '—', true], ['远端额度', quotaLabel(S.remoteQuota), true]);
   }
 
   const box = document.createElement('div');
   box.className = 'stat-rows';
-  for (const [k, v] of rows) {
+  for (const [k, v, quota] of rows) {
     const r = document.createElement('div');
+    if (quota) r.dataset.quotaSnapshot = '';
     const a = document.createElement('span');
     a.textContent = k;
     const b = document.createElement('b');
@@ -2364,6 +2365,7 @@ defineCommands([
   { id: 'view.usage', title: '用量与额度', group: '视图', keywords: 'usage quota 用量 额度 token 上下文', run: () => {
     if (!conversationScopeActive()) return openCtxTip();
     const details = $('usageDetails');
+    if (sidebar.hidden) setSidebarCollapsed(false);
     details.open = true;
     details.querySelector('summary')?.focus();
   } },

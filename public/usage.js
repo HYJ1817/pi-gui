@@ -10,7 +10,7 @@
 import { el, S, setUsageRenderHook } from './state.js';
 import { fmt } from './util.js';
 import { onUiLanguageChange, uiText } from './ui-language.js';
-import { openPop, pop } from './ui/popover.js';
+import { openPop, pop, currentAnchor, popVisible, closePop } from './ui/popover.js';
 import { setStreaming } from './messages.js';
 import { draftSync } from './draft.js';
 import { withModelCapability, modelCapability, modelIdentity } from './model-capabilities.js';
@@ -22,7 +22,8 @@ import { logRendererEvent } from './log-client.js';
 import { setTitleText } from './shell.js';
 import { titleKey, titleSnapshot } from './title-revision.js';
 import { requestSessionStats } from './session-stats.js';
-import { getJSON, runtimeSessionAction } from './api.js';
+import { readRemoteQuota, runtimeSessionAction, sendCommand } from './api.js';
+import { getRuntimeTransport, onRuntimeChange } from './runtime-state.js';
 import {
   beginThroughputTurn,
   noteAssistantStart,
@@ -198,133 +199,261 @@ function resolveProvider(modelObj) {
 
 /* ---------- 远端额度 (Remote Quota) 管理与拉取 ---------- */
 
-/**
- * 拉取指定 Provider 的远端额度。
- * 防竞态：利用 S.quotaEpoch 与当前 Provider 核验，丢弃过期的异步应答。
- */
-export async function syncRemoteQuota(providerId, { force = false } = {}) {
-  if (!providerId) {
-    S.currentProviderId = null;
-    S.remoteQuota = null;
-    renderRemoteQuota();
-    return;
+/* 一次只展示当前视图的一份额度。金额仍由 Classic S 或 Runtime scope
+ * 持有。query 只记录本次读取的资格，成功后仅允许同一来源重开复核缓存。 */
+const details = document.getElementById('usageDetails');
+const quotaButton = document.getElementById('uQuotaRefresh');
+const quotaSource = document.getElementById('uQuotaSource');
+const quotaScope = () => runtimeUsage || S;
+const tipOpen = () => popVisible() && currentAnchor() === el.btnCtx && pop.classList.contains('tip-mode');
+const sidebar = document.getElementById('projectSidebar');
+const detailsOpen = () => details?.open && !sidebar?.hidden;
+const expanded = () => detailsOpen() || (!runtimeUsage && tipOpen());
+let query = null;
+let classicReadback = null;
+let quotaRequestSequence = 0;
+const quotaNonce = () => globalThis.crypto?.randomUUID?.() || `quota-${Date.now()}-${++quotaRequestSequence}`;
+
+function online() {
+  const transport = getRuntimeTransport();
+  return transport.online && !transport.recovering && S.transportOnline !== false && !S.transportRecovering;
+}
+
+function classicSource() {
+  const { providerId, modelId } = modelIdentity(S.state?.model);
+  return JSON.stringify([S.workspaceGeneration, S.bridgeInstance, S.bridgeRun, S.state?.sessionId,
+    S.legacyOwner?.sessionId, providerId, modelId, getRuntimeTransport().epoch]);
+}
+
+function canQuery() {
+  if (!online()) return false;
+  const view = document.getElementById('workspace')?.dataset.workspaceView;
+  if (view && view !== (runtimeUsage ? 'runtime' : 'chat')) return false;
+  if (runtimeUsage) return Boolean(runtimeUsage.owner?.sessionId && runtimeUsage.ready && !runtimeUsage.modelPending);
+  return S.bridgeState === 'ready' && !S.switching && !S.modelSwitchPending && !S.modelWriteUnconfirmed
+    && Boolean(S.state?.sessionId && S.currentProviderId && modelIdentity(S.state.model).modelId)
+    && (!S.legacyOwner || S.legacyOwner.sessionId === S.state.sessionId);
+}
+
+function ownsQuery(ticket) {
+  return ticket === query && ticket.scope === quotaScope() && ticket.epoch === S.quotaEpoch
+    && ticket.connection === getRuntimeTransport().epoch && (runtimeUsage || ticket.source === classicSource())
+    && canQuery();
+}
+
+function retireQuota(stale = true) {
+  const scope = quotaScope();
+  const previous = query;
+  query = null;
+  if (previous) {
+    clearTimeout(previous.timer);
+    previous.controller.abort();
+    previous.resolveState?.(null);
   }
+  scope.quotaStale = stale && Boolean(previous || scope.remoteQuota || scope.quotaStale);
+  scope.quotaLoading = false;
+  scope.remoteQuota = null;
+  // 已打开的会话统计是快照，只撤销其中已过期的额度，不动成本等本地数据。
+  for (const row of document.querySelectorAll('[data-quota-snapshot]')) row.remove();
+}
 
-  S.currentProviderId = providerId;
-  const epoch = ++S.quotaEpoch;
-  S.quotaLoading = true;
+export function invalidateQuota() {
+  S.quotaEpoch++;
+  retireQuota();
   renderRemoteQuota();
+}
 
+export function invalidateClassicQuota() {
+  if (!runtimeUsage) invalidateQuota();
+}
+
+// 普通状态可能来自另一页或上次连接。单独匹配本次只读 RPC，不让迟到的
+// get_state 进入通用 applyState，改动标题、草稿或正在进行的模型切换。
+export function acceptQuotaState(event) {
+  if (event.command !== 'get_state' || !event.id?.startsWith?.('quota-state-')) return false;
+  if (!event._replay && query?.stateId === event.id && ownsQuery(query)) {
+    query.resolveState?.(event.success ? event.data : null);
+    query.resolveState = null;
+  }
+  return true;
+}
+
+function readClassicState(ticket) {
+  ticket.stateId = 'quota-state-' + quotaNonce();
+  return new Promise(resolve => {
+    ticket.resolveState = resolve;
+    void sendCommand({ type: 'get_state', id: ticket.stateId }, { notify: false, signal: ticket.controller.signal })
+      .then(result => { if (!result.ok) resolve(null); });
+  });
+}
+
+function finishQuota(ticket, result) {
+  if (!ownsQuery(ticket) || !ticket.scope.quotaLoading) return;
+  if (!expanded()) return invalidateQuota();
+  clearTimeout(ticket.timer);
+  ticket.resolveState = null;
+  ticket.scope.quotaLoading = false;
+  ticket.scope.remoteQuota = result;
+  renderRemoteQuota();
+}
+
+async function syncRemoteQuota(force = false) {
+  const scope = quotaScope();
+  if (!expanded() || !canQuery() || scope.quotaLoading) return;
+  const previous = !force && query && ownsQuery(query) && scope.remoteQuota?.status === 'ok' ? query : null;
+  retireQuota(false);
+  const ticket = query = { scope, epoch: ++S.quotaEpoch, connection: getRuntimeTransport().epoch,
+    source: runtimeUsage ? null : classicSource(), controller: new AbortController() };
+  scope.quotaLoading = true;
+  renderRemoteQuota();
+  const signal = ticket.controller.signal;
+  ticket.timer = setTimeout(() => {
+    if (query !== ticket) return;
+    ticket.controller.abort();
+    ticket.resolveState?.(null);
+    finishQuota(ticket, { status: 'timeout' });
+  }, 20_000);
   try {
-    const url = `/api/quota/${encodeURIComponent(providerId)}${force ? '?force=1' : ''}`;
-    const res = await fetch(url, { headers: { Accept: 'application/json' } });
-    const data = await res.json().catch(() => null);
-
-    // 过期检查：如果已切走或有了更新的请求，直接丢弃
-    if (epoch !== S.quotaEpoch || S.currentProviderId !== providerId) {
-      return;
-    }
-
-    S.quotaLoading = false;
-    if (data && data.ok && data.quota) {
-      S.remoteQuota = data.quota;
-    } else {
-      S.remoteQuota = {
-        providerId,
-        status: 'error',
-        balance: null,
-        windows: null,
-        rateLimit: null,
-        resetAt: null,
-        source: 'none',
-        updatedAt: new Date().toISOString(),
-        message: data?.error || '无法获取额度信息',
-      };
-    }
-  } catch (err) {
-    if (epoch !== S.quotaEpoch || S.currentProviderId !== providerId) return;
-    S.quotaLoading = false;
-    S.remoteQuota = {
-      providerId,
-      status: 'unavailable',
-      balance: null,
-      windows: null,
-      rateLimit: null,
-      resetAt: null,
-      source: 'none',
-      updatedAt: new Date().toISOString(),
-      message: '网络异常或服务未响应',
-    };
-  }
-
-  renderRemoteQuota();
-  // 若 Popover 展开中，重新渲染弹层
-  if (pop && pop.querySelector('.tip-quota-section')) {
-    openCtxTip();
+    const state = runtimeUsage
+      ? await runtimeSessionAction({ action: 'read', owner: scope.owner, command: { type: 'get_state' } }, { signal })
+        .then(result => result.ok ? result.data : null)
+      : await readClassicState(ticket);
+    if (!ownsQuery(ticket) || signal.aborted) return;
+    if (!expanded()) return invalidateQuota();
+    const session = runtimeUsage ? scope.owner.sessionId : S.state.sessionId;
+    if (!state || state.sessionId !== session) return finishQuota(ticket, { status: 'error' });
+    const model = ticket.model = modelIdentity(state.model);
+    const { providerId, modelId } = model;
+    if (!providerId || !modelId) return finishQuota(ticket, null);
+    if (!runtimeUsage) S.currentProviderId = providerId;
+    ticket.context = previous && identityCompatible(previous.model, model) ? previous.context : quotaNonce();
+    const result = await readRemoteQuota(providerId, ticket.context, force, signal);
+    const quota = result.ok && result.quota;
+    if (result.providerExists === false) return finishQuota(ticket, null);
+    if (!quota || quota.providerId !== providerId) return finishQuota(ticket, { status: 'error', providerId });
+    const empty = quota.status === 'ok' && !Number.isFinite(quota.balance?.amount)
+      && !quota.balances?.some?.(balance => Number.isFinite(balance?.amount))
+      && !Number.isFinite(quota.windows?.used) && !Number.isFinite(quota.windows?.limit);
+    finishQuota(ticket, empty ? { ...quota, status: 'empty', providerId } : quota);
+  } catch {
+    finishQuota(ticket, { status: 'error' });
   }
 }
 
-/** 渲染侧栏 Remote Quota 摘要 */
+export function quotaLabel(q) {
+  if (!online()) return uiText('已断开', 'Offline');
+  if (quotaScope().quotaLoading) return uiText('查询中…', 'Loading…');
+  if (!q) return quotaScope().quotaStale ? uiText('已失效', 'Expired') : '—';
+  if (q.status === 'unsupported') return uiText('不支持', 'Unsupported');
+  if (q.status === 'auth_error') return uiText('认证失败', 'Auth failed');
+  if (q.status === 'unavailable') return uiText('不可用', 'Unavailable');
+  if (q.status === 'timeout') return uiText('查询超时', 'Timed out');
+  if (q.status === 'empty') return uiText('暂无数据', 'No data');
+  if (q.status !== 'ok') return uiText('查询失败', 'Failed');
+  const balances = Array.isArray(q.balances) ? q.balances.filter(b => Number.isFinite(b?.amount)) : [];
+  if (balances.length) return balances.map(b => fmtBalanceShort(b.amount, b.currency)).join(' | ');
+  if (Number.isFinite(q.balance?.amount)) return fmtBalanceShort(q.balance.amount, q.balance.currency);
+  if (Number.isFinite(q.windows?.limit) || Number.isFinite(q.windows?.used)) {
+    return `${fmtMaybeNumber(q.windows?.used)} / ${fmtMaybeNumber(q.windows?.limit)}`;
+  }
+  return '—';
+}
+
+function updateQuotaButton(button, scope) {
+  if (!button) return;
+  const status = scope.remoteQuota?.status;
+  const retry = ['error', 'unavailable', 'timeout', 'empty', 'auth_error'].includes(status);
+  if (!scope.quotaLoading || !button.textContent) {
+    button.textContent = retry ? uiText('重试', 'Retry') : uiText('刷新', 'Refresh');
+  }
+  const hide = status === 'unsupported' || !canQuery();
+  if (hide && button === quotaButton && document.activeElement === button) {
+    details.querySelector('summary').focus({ preventScroll: true });
+  }
+  button.hidden = hide;
+  button.setAttribute('aria-disabled', String(scope.quotaLoading));
+  button.onclick = event => {
+    event.stopPropagation();
+    if (!button.hidden && !scope.quotaLoading) void syncRemoteQuota(true);
+  };
+}
+
+// 另一窗口切换模型后，专用读回可能比本页模型控件更新。只标明金额来源，不改写选择。
+function quotaSourceLabel() {
+  const model = query?.model;
+  if (!model || quotaScope().remoteQuota?.status !== 'ok') return '';
+  const displayed = runtimeUsage ? runtimeUsage.displayModel : modelIdentity(S.state?.model);
+  return identityCompatible(model, displayed) ? '' : `${model.providerId} / ${model.modelId}`;
+}
+
 export function renderRemoteQuota() {
-  if (!el.uQuota) return;
-
-  if (runtimeUsage ? runtimeUsage.quotaLoading : S.quotaLoading) {
-    el.uQuota.textContent = uiText('查询中…', 'Loading…');
-    return;
+  if (!runtimeUsage && S.modelSwitchPending) classicReadback = null;
+  if (query && !ownsQuery(query)) retireQuota();
+  const scope = quotaScope();
+  if (el.uQuota) el.uQuota.textContent = quotaLabel(scope.remoteQuota);
+  if (quotaSource) {
+    const label = quotaSourceLabel();
+    quotaSource.textContent = label;
+    quotaSource.hidden = !label;
   }
-
-  const q = runtimeUsage ? runtimeUsage.quota : S.remoteQuota;
-  if (!q) {
-    el.uQuota.textContent = '—';
-    return;
-  }
-
-  if (q.status === 'ok') {
-    /* 多币种（DeepSeek 的 balance_infos 可能同时有 CNY 与 USD）：
-     * 只做并排摘要，**绝不相加**，也不在这里引入任何临时变量。 */
-    const balances = Array.isArray(q.balances)
-      ? q.balances.filter((b) => b && typeof b.amount === 'number')
-      : [];
-    if (balances.length > 0) {
-      el.uQuota.textContent = balances.map((b) => fmtBalanceShort(b.amount, b.currency)).join(' | ');
-    } else if (q.balance && typeof q.balance.amount === 'number') {
-      /* 不写 `currency || 'USD'`：单位未知就是未知，不能默认成美元。 */
-      el.uQuota.textContent = fmtBalanceShort(q.balance.amount, q.balance.currency);
-    } else if (typeof q.windows?.limit === 'number' || typeof q.windows?.used === 'number') {
-      el.uQuota.textContent = `${fmtMaybeNumber(q.windows?.used)} / ${fmtMaybeNumber(q.windows?.limit)}`;
-    } else {
-      /* ok 但没有任何可用数值（amount/limit/used 全是 null）：如实显示「—」，
-       * 不写「可用」—— 那会让人以为已经查到了额度。 */
-      el.uQuota.textContent = '—';
-    }
-    return;
-  }
-
-  if (q.status === 'unsupported') {
-    el.uQuota.textContent = uiText('不支持', 'Unsupported');
-    return;
-  }
-  if (q.status === 'auth_error') {
-    el.uQuota.textContent = uiText('未认证', 'Not signed in');
-    return;
-  }
-  if (q.status === 'unavailable') {
-    el.uQuota.textContent = uiText('不可用', 'Unavailable');
-    return;
-  }
-  if (q.status === 'error') {
-    el.uQuota.textContent = uiText('错误', 'Error');
-    return;
-  }
-
-  el.uQuota.textContent = '—';
+  updateQuotaButton(quotaButton, scope);
+  if (tipOpen()) paintCtxTip();
 }
+
+function collapseQuota() {
+  if (!expanded() && quotaScope().quotaLoading) invalidateQuota();
+}
+
+pop.addEventListener('pi-gui:popover-close', collapseQuota);
+// 浮层挂在 body 末尾，键盘从原按钮直接进入其中的唯一操作。
+el.btnCtx?.addEventListener('keydown', event => {
+  if (!tipOpen() || event.key !== 'Tab' || event.shiftKey) return;
+  const action = pop.querySelector('.tip-refresh-btn:not([hidden])');
+  if (action) { event.preventDefault(); action.focus(); }
+});
+pop.addEventListener('keydown', event => {
+  if (tipOpen() && event.key === 'Tab' && event.shiftKey) {
+    event.preventDefault();
+    el.btnCtx.focus();
+  }
+});
+// 折叠整个侧栏也结束这次展开。之后仍可单独打开输入区浮层。
+if (sidebar) new window.MutationObserver(records => {
+  if (!records.some(record => record.oldValue === null)) return;
+  if (tipOpen()) closePop();
+  if (details?.open) details.open = false;
+  collapseQuota();
+}).observe(sidebar, { attributes: true, attributeFilter: ['hidden'], attributeOldValue: true });
+// 原生 toggle 会把同一轮事件中的关→开合并为一次。仍要先撤销旧请求。
+if (details) new window.MutationObserver(records => {
+  if (details.open && !records.some(record => record.oldValue === null)) return;
+  if (details.open && records.some(record => record.oldValue !== null) && !tipOpen() && quotaScope().quotaLoading) invalidateQuota();
+  if (!detailsOpen()) return collapseQuota();
+  if (runtimeUsage) setRuntimeUsageScope(runtimeUsage.owner, true);
+  if (!tipOpen() || runtimeUsage || !query) void syncRemoteQuota();
+}).observe(details, { attributes: true, attributeFilter: ['open'], attributeOldValue: true });
+document.addEventListener('pi-gui:model-catalog-change', invalidateQuota);
+document.addEventListener('pi-gui:quota-source-change', invalidateQuota);
+document.addEventListener('pi-gui:classic-transport', renderRemoteQuota);
+document.addEventListener('pi-gui:session-switch', () => {
+  if (runtimeUsage) return;
+  classicReadback = null;
+  S.currentProviderId = null;
+  invalidateQuota();
+});
+document.addEventListener('pi-gui:session-evidence-context', () => {
+  if (!runtimeUsage && query && !ownsQuery(query)) invalidateQuota();
+});
+onRuntimeChange(frame => {
+  if (frame?.type === 'runtime_transport') invalidateQuota();
+});
 
 /* ---------- Local Usage 更新 ---------- */
 
 /** 会话身份变了（new / switch / fork）→ 会话级用量必须**立刻**清掉。
- *  远端额度不在这里清：它归 Provider identity 管，换会话不等于换供应商。 */
+ *  旧会话的额度也随读取资格一起撤下。 */
 export function clearSessionUsage() {
+  if (!runtimeUsage) retireQuota();
   resetThroughput();
   S.stats = null;
   statsRecord = null;
@@ -424,21 +553,7 @@ export function applyState(d) {
     el.btnModel.setAttribute('aria-label', `切换模型：${modelName}`);
 
     S.localUsage.modelId = d.model.id || d.model.name || null;
-    const providerId = resolveProvider(d.model);
-    if (providerId) {
-      S.localUsage.providerId = providerId;
-      if (providerId !== S.currentProviderId) {
-        syncRemoteQuota(providerId);
-      }
-    } else {
-      /* 新模型解析不出 Provider：旧供应商的额度不能继续挂在界面上，
-       * 同时 ++epoch 让在途的旧应答回来也写不进来。 */
-      S.quotaEpoch++;
-      S.currentProviderId = null;
-      S.remoteQuota = null;
-      S.quotaLoading = false;
-      renderRemoteQuota();
-    }
+    S.localUsage.providerId = resolveProvider(d.model);
   }
 
   if (!d.model) {
@@ -447,12 +562,14 @@ export function applyState(d) {
     el.btnModel.setAttribute('aria-label', '切换模型');
     S.localUsage.modelId = null;
     S.localUsage.providerId = null;
-    S.quotaEpoch++;
-    S.currentProviderId = null;
-    S.remoteQuota = null;
-    S.quotaLoading = false;
-    renderRemoteQuota();
   }
+  S.currentProviderId = S.localUsage.providerId;
+  const source = classicSource();
+  if (!runtimeUsage && (classicReadback !== source || !S.currentProviderId)) {
+    S.quotaEpoch++;
+    retireQuota(Boolean(S.currentProviderId));
+  }
+  classicReadback = source;
 
   renderModelControls();
   renderAttachments();
@@ -473,21 +590,43 @@ export function applyState(d) {
  * 缺失一律显示「—」，**0 只可能来自真实数字 0**。
  */
 let runtimeUsage = null;
-const sameUsageOwner = (a, b) => a === b || Boolean(a && b && Object.keys(a).every(key => a[key] === b[key]));
+const sameUsageOwner = (a, b) => a === b || Boolean(a && b && Object.keys(a).length === Object.keys(b).length
+  && Object.keys(a).every(key => a[key] === b[key]));
 
-export function setRuntimeUsageScope(owner, refresh = false) {
+export function observeRuntimeQuotaModel(id, value) {
+  const scope = runtimeUsage;
+  if (!scope?.owner || scope.owner.conversationId !== id) return;
+  const pending = Boolean(value?.pending || value?.writeUnconfirmed);
+  scope.displayModel = modelIdentity(value?.model);
+  const changed = query?.model && !identityCompatible(query.model, scope.displayModel);
+  scope.modelPending = pending;
+  if (query && (pending || changed || value?.readStatus === 'stale')) invalidateQuota();
+  else renderRemoteQuota();
+}
+
+export function setRuntimeUsageScope(owner, refresh = false, { modelChanged = false, lifecycle, modelState } = {}) {
   // undefined leaves Runtime; null is an ordinary conversation without a live owner.
   if (owner === undefined) {
-    if (runtimeUsage) { runtimeUsage = null; renderUsageState(); }
+    if (runtimeUsage) { retireQuota(); runtimeUsage = null; renderUsageState(); }
     return;
   }
   const changed = !runtimeUsage || !sameUsageOwner(runtimeUsage.owner, owner);
   if (changed) {
-    runtimeUsage = { owner, stats: null, quota: null, quotaLoading: false, statsRequest: 0 };
+    if (tipOpen()) closePop();
+    retireQuota();
+    const model = typeof modelState === 'function' ? modelState() : modelState;
+    runtimeUsage = { owner: owner && { ...owner }, stats: null, remoteQuota: null, quotaLoading: false,
+      displayModel: modelIdentity(model?.model),
+      statsRequest: 0, ready: lifecycle == null || lifecycle === 'ready', modelPending: Boolean(model?.pending || model?.writeUnconfirmed) };
     paintUsageTotals(nativeContextUsage(null), null);
     renderRemoteQuota();
   }
   const scope = runtimeUsage;
+  const ready = lifecycle == null ? scope.ready : lifecycle === 'ready';
+  if (modelChanged || ready !== scope.ready) {
+    scope.ready = ready;
+    invalidateQuota();
+  }
   if (!owner || !changed && !refresh) return;
   const revision = ++scope.statsRequest;
   void runtimeSessionAction({ action: 'read', owner, command: { type: 'get_session_stats' } }).then(result => {
@@ -498,31 +637,7 @@ export function setRuntimeUsageScope(owner, refresh = false) {
     scope.statsFailed = !verified;
     paintUsageTotals(nativeContextUsage(scope.stats), scope.stats);
   });
-  if (changed && document.getElementById('usageDetails')?.open) void loadRuntimeQuota();
 }
-
-async function loadRuntimeQuota() {
-  const scope = runtimeUsage;
-  if (!scope?.owner || scope.quotaLoading) return;
-  scope.quotaLoading = true;
-  renderRemoteQuota();
-  try {
-    const state = await runtimeSessionAction({ action: 'read', owner: scope.owner, command: { type: 'get_state' } });
-    const provider = state.ok ? modelIdentity(state.data?.model).providerId : null;
-    if (!provider || scope !== runtimeUsage || state.data?.sessionId !== scope.owner.sessionId) return;
-    const result = await getJSON('/api/quota/' + encodeURIComponent(provider));
-    if (runtimeUsage === scope) scope.quota = result.ok ? result.quota : { status: 'error' };
-  } finally {
-    scope.quotaLoading = false;
-    if (runtimeUsage === scope) renderRemoteQuota();
-  }
-}
-document.getElementById('usageDetails')?.addEventListener('toggle', event => {
-  if (event.currentTarget.open && runtimeUsage) {
-    setRuntimeUsageScope(runtimeUsage.owner, true);
-    void loadRuntimeQuota();
-  }
-});
 
 export function renderUsageState() {
   const view = contextUsage();
@@ -538,7 +653,6 @@ export function renderUsageState() {
   if (!runtimeUsage) paintUsageTotals(view, S.stats);
   renderCtxChip();
   renderRemoteQuota();
-  if (!runtimeUsage && pop && pop.querySelector('.tip-quota-section')) openCtxTip();
 }
 
 function paintUsageTotals(view, stats) {
@@ -619,7 +733,7 @@ export function applyStats(d, meta = null) {
  * 以及让已经打开的上下文浮层跟着刷新。 */
 
 function refreshUsagePopover() {
-  if (pop && pop.querySelector('.tip-quota-section')) openCtxTip();
+  if (tipOpen()) paintCtxTip();
 }
 
 function syncThroughputToLastTurn() {
@@ -742,6 +856,14 @@ function throughputDisplay(snapshot) {
 
 /** 弹出上下文与额度明细 Tip */
 export function openCtxTip() {
+  if (runtimeUsage || el.btnCtx.closest('[hidden]')) return;
+  const opening = !tipOpen();
+  paintCtxTip();
+  if (opening && (!detailsOpen() || !query)) void syncRemoteQuota();
+}
+
+function paintCtxTip() {
+  const restoreFocus = pop.contains(document.activeElement) && document.activeElement.classList.contains('tip-refresh-btn');
   const view = contextUsage();
 
   pop.innerHTML = '';
@@ -868,20 +990,15 @@ export function openCtxTip() {
   qHead.className = 'tip-quota-head';
   const qTitle = document.createElement('span');
   qTitle.className = 'tip-sec-title';
-  const pid = S.currentProviderId || resolveProvider(S.state?.model) || '当前供应商';
-  qTitle.textContent = `远端额度 (${pid})`;
+  const source = quotaSourceLabel() || query?.model?.providerId || S.currentProviderId || resolveProvider(S.state?.model) || '当前供应商';
+  qTitle.textContent = uiText(`远端额度 (${source})`, `Remote quota (${source})`);
   qHead.appendChild(qTitle);
 
   if (S.currentProviderId) {
     const btnRefresh = document.createElement('button');
     btnRefresh.type = 'button';
-    btnRefresh.className = 'tip-refresh-btn';
-    btnRefresh.textContent = S.quotaLoading ? '刷新中…' : '刷新';
-    btnRefresh.disabled = Boolean(S.quotaLoading);
-    btnRefresh.onclick = (e) => {
-      e.stopPropagation();
-      syncRemoteQuota(S.currentProviderId, { force: true });
-    };
+    btnRefresh.className = 'btn ghost micro tip-refresh-btn';
+    updateQuotaButton(btnRefresh, S);
     qHead.appendChild(btnRefresh);
   }
   quotaSec.appendChild(qHead);
@@ -890,13 +1007,18 @@ export function openCtxTip() {
   if (S.quotaLoading) {
     const r = document.createElement('div');
     r.className = 'tip-dim';
-    r.textContent = '正在获取供应商额度…';
+    r.textContent = uiText('正在获取供应商额度…', 'Loading quota…');
     quotaSec.appendChild(r);
   } else if (!q) {
     const r = document.createElement('div');
     r.className = 'tip-dim';
-    r.textContent = '暂无远端额度信息';
+    r.textContent = !online() || S.quotaStale ? quotaLabel(null) : uiText('暂无远端额度信息', 'Quota unknown');
     quotaSec.appendChild(r);
+  } else if (q.status === 'empty' || q.status === 'timeout') {
+    const dim = document.createElement('div');
+    dim.className = 'tip-dim';
+    dim.textContent = quotaLabel(q);
+    quotaSec.appendChild(dim);
   } else if (q.status === 'ok') {
     /* 行一律用 DOM 构建：这里出现过 innerHTML 插值，动态值（币种/金额/限额）
      * 都来自远端响应，绝不能拼进 HTML。 */
@@ -919,12 +1041,12 @@ export function openCtxTip() {
       : [];
     if (balances.length > 0) {
       for (const b of balances) {
-        addRow(label('剩余额度', b.currency), fmtCurrency(b.amount, b.currency));
+        addRow(label(uiText('剩余额度', 'Remaining'), b.currency), fmtCurrency(b.amount, b.currency));
         if (b.granted != null) addRow(label('赠送额度', b.currency), fmtCurrency(b.granted, b.currency));
         if (b.toppedUp != null) addRow(label('充值额度', b.currency), fmtCurrency(b.toppedUp, b.currency));
       }
     } else if (q.balance && typeof q.balance.amount === 'number') {
-      addRow(label(q.kind === 'key-quota' ? 'Key 剩余额度' : '剩余额度', q.balance.currency), fmtCurrency(q.balance.amount, q.balance.currency));
+      addRow(label(q.kind === 'key-quota' ? uiText('Key 剩余额度', 'Key remaining') : uiText('剩余额度', 'Remaining'), q.balance.currency), fmtCurrency(q.balance.amount, q.balance.currency));
       if (q.balance.granted != null) addRow(label('赠送额度', q.balance.currency), fmtCurrency(q.balance.granted, q.balance.currency));
       if (q.balance.toppedUp != null) addRow(label('充值额度', q.balance.currency), fmtCurrency(q.balance.toppedUp, q.balance.currency));
     }
@@ -951,16 +1073,6 @@ export function openCtxTip() {
       note.textContent = '单位未知：由供应商站点的展示单位设置决定，Pi GUI 不猜货币';
       quotaSec.appendChild(note);
     }
-    if (q.rateLimit && q.rateLimit.requests != null) {
-      const row = document.createElement('div');
-      row.className = 'tip-row';
-      const name = document.createElement('span');
-      name.textContent = '速率限制';
-      const val = document.createElement('span');
-      val.textContent = `${fmtMaybeNumber(q.rateLimit.requests)} req / ${q.rateLimit.interval || ''}`;
-      row.append(name, val);
-      quotaSec.appendChild(row);
-    }
   } else if (q.status === 'unsupported') {
     const dim = document.createElement('div');
     dim.className = 'tip-dim';
@@ -983,10 +1095,22 @@ export function openCtxTip() {
     quotaSec.appendChild(dim);
   }
 
+  // 余额未知时，接口仍可能提供有效的速率限制。
+  if (['ok', 'empty'].includes(q?.status) && Number.isFinite(q.rateLimit?.requests)) {
+    const row = document.createElement('div');
+    row.className = 'tip-row';
+    const name = document.createElement('span');
+    name.textContent = '速率限制';
+    const val = document.createElement('span');
+    val.textContent = `${fmtMaybeNumber(q.rateLimit.requests)} req / ${q.rateLimit.interval || ''}`;
+    row.append(name, val);
+    quotaSec.appendChild(row);
+  }
   box.appendChild(quotaSec);
 
   pop.appendChild(box);
   openPop(el.btnCtx, { tip: true });
+  if (restoreFocus) (pop.querySelector('.tip-refresh-btn:not([hidden])') || el.btnCtx).focus({ preventScroll: true });
 }
 
 /* ---------- 可用模型 / 思考档位 ---------- */
@@ -1042,7 +1166,7 @@ export function onThinkingLevels(d) {
 
 /* 注册用量 DOM 渲染钩子：workspace reset（state.js 的 resetUsageState）
  * 与正常更新走**同一条**渲染路径，不存在第二份 reset 逻辑。 */
-setUsageRenderHook(() => renderUsageState());
+setUsageRenderHook(() => { retireQuota(false); classicReadback = null; renderUsageState(); });
 onUiLanguageChange(() => {
   // Reuse the selected owner's last reading. A language change neither
   // requests provider data nor clears a failed or pending observation.

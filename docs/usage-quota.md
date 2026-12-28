@@ -222,15 +222,28 @@ interface RemoteQuota {
    只有**真的会改变请求**的字段才进身份：`quotaUserId` 仅在 newapi 且配置了它时进入
    （那时会发 `New-Api-User` 头）；没配就不会让它无意义地 miss 缓存。
 
-   默认 TTL 60s；`force=true` / POST `.../refresh` 穿透缓存；同一身份的并发请求合并成一个
-   in-flight Promise。`clearCache(providerId)` 按 providerId 清（缓存按身份哈希存，
-   所以需要靠条目里记录的 providerId 过滤）。
+   默认 TTL 为 60 秒。服务端每个供应商保留一个当前查询上下文，记录本地 `context` 的摘要与上述配置身份。
+   相同上下文与配置的并发读取可合并。切换上下文、配置或清缓存会撤销旧请求写回资格。
+   旧调用可以独立完成，结果只交给原调用方。原生 SDK 在异步认证开始前登记先后顺序，
+   在响应时核对 Worker 实例。凭据不可用也会撤销上一份缓存。`context` 不传给远端供应商。
 
-2. **前端切换防护 (Stale Request Guard)**：
-   - 前端维护 `S.quotaEpoch` 与 `S.currentProviderId`；
-   - 切换模型/供应商、workspace 切换、以及**新模型解析不出 Provider**时，epoch 递增；
-     旧 Provider 的迟到响应在返回时校验不匹配，被直接丢弃，**保证旧请求结果绝不覆盖新状态**；
-   - 后端 in-flight 也按身份隔离：配置 A 的在途请求最终只落回 A 的身份，B 永远读不到它。
+2. **何时读取**
+
+   用户展开侧栏的上下文详情、打开 Classic 输入区浮层，或主动点击刷新时，先用本次只读
+   `get_state` 确认会话、供应商和模型，再读额度。只有同一有效来源的成功结果允许重开时
+   带回原上下文复核缓存。手动刷新、失败后重试和换代均使用新代号。整个过程的前端超时为 20 秒。
+   收起最后一个展开入口会终止在途读取。重新绘制、切模型、连接恢复和统计更新都不自动查额度。
+
+3. **如何撤销**
+
+   Classic 复用 `S`，Runtime 复用选中 owner 的用量作用域。每次读取核对对象、`S.quotaEpoch`、
+   连接代次、会话与模型资格。旧响应无权更改金额、错误和加载状态。身份来自 Runtime Registry、
+   Classic 桥接实例与运行代次、当前模型和认证读回。凭据只在后端解析。
+   失效后同时撤下侧栏、浮层和已打开的统计面板中的过期金额。本地 token、成本和吞吐量各按原有规则更新。
+     如果额度专用读回确认的 provider / model 与当前页面模型控件不一致，金额下方会显示已确认的来源。
+     这只是来源说明，不会替换模型选择，也不会改变草稿、发送或费用计算。
+
+   详见[战略 P4 验收记录](quota-lifecycle-acceptance.md)和[渲染证据](ui/quota-evidence/README.md)。
 
 ---
 
@@ -238,13 +251,12 @@ interface RemoteQuota {
 
 | 触发 | 规则 |
 |---|---|
-| **workspace 切换**（`beginWorkspaceSwitch`） | `resetUsageState()`：清 `S.stats` / `S.remoteQuota` / `S.currentProviderId` / LocalUsage 全部字段，`S.quotaLoading = false`，`S.quotaEpoch++`，并**立刻**把侧栏与 ctx chip 归零（`renderUsageState()`）—— 不等下一次 RPC 应答 |
-| **session 身份变化**（new / switch / fork，`sessionId` 变了） | 覆盖旧 state **之前**就清掉会话级用量：`S.stats = null`、session totals、`lastTurn`，并立刻重绘。**远端额度不跟着清** —— 它归 Provider identity 管，换会话不等于换供应商 |
+| **workspace 切换**（`beginWorkspaceSwitch`） | 额度读取资格随当前工作区和 Runtime/Classic owner 失效。清除旧额度并立即重绘，不等待下一次 RPC 应答。 |
+| **session 身份变化**（new / switch / fork，`sessionId` 变了） | 会话级本地统计按现有规则清除。额度读取资格同时需要当前 session、connection、Runtime owner、model 和 query context，换会话后旧额度不能继续作为当前确认值。 |
 | **新模型解析不出 Provider** | `S.quotaEpoch++`、`S.currentProviderId = null`、`S.remoteQuota = null`、`S.quotaLoading = false`，并立刻重绘。旧供应商的在途应答回来也写不进去 |
-| **Provider 变了** | `syncRemoteQuota(newProviderId)`；旧身份的结果不会命中（后端身份隔离 + 前端 epoch 双重防护）|
-
-> `renderUsageState()` 是**唯一**一处「把用量画到 DOM」的实现：
-> workspace reset、session 切换、正常 stats 更新都走它，不存在第二份 reset 逻辑。
+| **Provider 变了** | 旧额度立即失效。重新展开或明确刷新后，按当前 provider、实例、连接、Runtime、模型、认证和查询代号重新判断是否可查询或复用缓存。 |
+| **断线或恢复中** | 立即撤数，标记已断开。恢复后只在用户操作时重新确认。 |
+| **认证、配置读回变化** | 依据现有认证快照、登录退出终态、配置修订和目录变更信号撤销，不增加后台轮询。 |
 
 ---
 
