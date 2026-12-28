@@ -2,7 +2,36 @@
 
 2026-12-28，Windows，本地源码与离线夹具。作者自测由 Codex 执行。行为见[运行恢复](runtime-recovery.md)，风险与独立复审按 [REVIEW](../REVIEW.md) 记录。涉及会话归属、停止、未发送输入和认证持久化，按高风险处理。
 
-## 交付范围
+## 对 `3037ffc2` 的追加验收与修复
+
+验收复现 1 项 Blocker、2 项 Important。按用户要求修复并提交 PR。下列两笔修复经独立功能、故障与安全复核，范围内剩余 Blocker 0、Important 0。完整回归以 PR 对应提交的 CI 为准。未授权合并、打 Tag 或发布，未升版本。追加报告提交仅更新文档，可用 `git log -1 --format=%H -- docs/reconnection-exits-acceptance.md` 定位。
+
+| 验收发现 | 修复与验证 |
+| --- | --- |
+| Blocker，排队后直接点击追加，回执迟到。原版在 Enter 后 23.721 秒仍自动发出新请求 | `8fa778455ced28f2077af150ce267c4ee61f5009`，`public/runtime-queue.js`。回执与空闲快照共用 15 秒期限，异步恢复时复核截止时间。超期、分段超期、窗口暂停反例先失败再通过，期限内对照通过。真实计时分别延迟约 15.5 + 0.1 秒、14 + 2 秒，均只见原请求和直接追加，排队输入保留暂存 |
+| Important，侧栏新建、旧启动或停止压缩回执抢读清单。启动时曾有两次成功的 GET，事件和历史各读 0 次 | `a6e4ccdf3dab87b67a81f9db825259c50c5c8e8c`，`public/runtime-resources.js`、`reconnection.js`、`session-selection.js`。首次核对成功后才登记。隔离连接、后端和压缩目标。核对期间的旧读回、新连接同一或不同 owner、断线与取消均有回归 |
+| Important，换代后手动重查的补读触发 `focus` | 同一提交的 `public/app.js` 及会话选择逻辑。重查、补读及重绘保持只读。新导航仍可聚焦核实后的目标。面板反例先失败再通过，生产入口鼠标交互另见下文 |
+
+两位独立审查者针对 `3037ffc2` 之后的行为差异复核。首轮 Mencius 发现 3 项 Important，涉及首开前断线与失败提示、首发等待跨取消、重查期间主动选择丢失焦点。Aristotle 发现 1 项 Important，旧启动列表或登记迟到可引发恢复或失焦写入。均补反例并修复。功能复核通过，覆盖新建、首发、导航及旧启动返回。故障与安全复核通过，旧启动探针 3/3、面板相关检查 7/7，另查混排超时 4/4、旧读回 8/8。复核范围不含原报告列出的两项历史问题或后续文档。
+
+### 追加验证
+
+Windows、Node 24.22.1，离线临时夹具。命令为 `node tests/<套件>.cjs`。以下按实际输出列各套件结果，最终定向运行均退出 0。提交前运行覆盖对应工作区修改，提交后核对文件树。日志在本机 `%TEMP%\p5-fix-7vsPOw\`，原验收反例在 `%TEMP%\p5-review-bwLpdL\`。
+
+- 队列和恢复通过 `runtime-conversation` 536/536、`panel-restore-ui` 69/69、`runtime-resources` 75/75、`session-selection` 12/12、`bridge-state-recovery` 228/228。
+- 相邻入口通过 `smoke` 1380/1380、`sidebar-project-interaction` 42/42、`ux-state` 15/15、`session-tree-scope` 37/37、`session-actions` 19/19、`worktrees-ui` 93/93、`runtime-scope-ui` 9/9、`ui-ia` 36/36。前三项初跑分别停在 smoke 第 6806 行、40/42、13/15。夹具没有发出 SSE 打开事件，补上异步 `onopen` 后通过，保留原断言。
+- 最后一次导航调整前通过 `conversation-flow` 61/61、`session-ux-p5-runtime-recovery` 140/140、`runtime-store` 145/145、`project-config-scope` 40/40（274 项断言）。原验收扩展 UI 初跑 9/10，RPC 超时，单跑 10/10，原因未定。临时计时探针初次抽取时相对引用错误，修正路径后完成上述两次实测。
+
+在 `a6e4ccdf` 上用 Windows Electron 44.4.3 和 Chromium 152.0.7977.130 正常沙箱渲染。两份报告均 `errors=[]`、`blocked=0`，运行结束已销毁，文件 SHA-256 全部匹配。沿用既有提示和焦点规则，未新增通用 UI 规范。
+
+- `node tests/reconnection-exits-electron.cjs` 通过 12/12，68 张 PNG。生产页面与 Runtime 模块，替换启动装配。覆盖宽窄窗口、明暗主题及中英文的取消、单读和整轮超时。报告在 `%TEMP%\pi-reconnection-exits-bNNiEY\report.json`，核对文件 200 份。标准错误有 Chromium Mojo 的 `WidgetHost` 拒收信息，原因未定，场景未失败。
+- 临时驱动 `%TEMP%\p5-fix-7vsPOw\prod-render.cjs` 加载生产 `app.js`，替换 HTTP 和 EventSource，真实鼠标交互通过 3/3，10 张 PNG。1320×820 浅色中文侧栏新建仅发一次。700×600 深色英文、浅色中文结束等待后显示提示，重查只读。报告在 `%TEMP%\pi-reconnection-exits-9sSUhh\report.json`，核对文件 365 份。截图见同目录 `evidence/retry-zh-unavailable.png` 等。临时文件可能被清理。
+
+本轮未在本地运行全量或等价分组、真实 Pi、账号、模型、打包安装或长时间压力测试。回退本轮时先撤回追加文档，再依次回退 `a6e4ccdf`、`8fa77845`。回退会重新暴露超时误发风险，须先结束发送、保留暂存并核对未决输入。整体回退继续按原记录执行。
+
+## 原交付范围（历史记录）
+
+以下各节保留原报告 `3037ffc25a5a0df2935ff68429c794934619ddce` 的提交范围、复审结论、当时授权和验证边界。
 
 分支 `codex/p5-reconnection`，检出位于 `%USERPROFILE%\.codex\worktrees\pi-gui-p5-reconnection`。基线为已合并 P4 的 `0ef80578aaf720e86396c4b8d574f3b6ba622b07`。保留交接的全部修改和新文件。共享检出只读。以下提交按先后排列。
 
