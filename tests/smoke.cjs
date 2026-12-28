@@ -350,7 +350,7 @@ window.localStorage.setItem('pi-group-open', '0');
 window.addEventListener('error', (e) => errors.push('window.error: ' + e.message));
 
 class FakeES {
-  constructor(url) { this.url = url; es = this; }
+  constructor(url) { this.url = url; es = this; setImmediate(() => this.onopen?.()); }
   close() {}
   emit(obj) { this.onmessage?.({ data: JSON.stringify(obj) }); }
 }

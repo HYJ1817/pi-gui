@@ -277,12 +277,19 @@ const syncRuntimeFocus = createSessionFocus({
   focus: owner => runtimeSessionAction({ action: 'focus', owner }),
   blur: owner => runtimeSessionAction({ action: 'blur', owner }),
 });
-function syncSelectedFocus(frame) {
+let navigatedDuringRecovery = false;
+function syncSelectedFocus(frame, navigation = false) {
   const showingRuntime = workspaceView() === 'runtime';
   const record = showingRuntime ? runtimeStore.get(sessionSelection.selected) : null;
   const owner = record?.owner;
   const transport = getRuntimeTransport();
-  if (transport.online && !transport.recovering && !frame?.readOnly) syncRuntimeFocus(owner?.sessionId ? owner : null);
+  // A manual recheck is read-only through trailing snapshots and redraws.
+  // Selecting or leaving a view explicitly resumes ordinary focus tracking.
+  if (frame?.type === 'runtime_transport' && transport.recovering) navigatedDuringRecovery = false;
+  if (navigation) navigatedDuringRecovery = true;
+  if (transport.online && !transport.recovering && (!transport.readOnly || navigatedDuringRecovery)) {
+    syncRuntimeFocus(owner?.sessionId ? owner : null);
+  }
   // 同一 owner 在离线期间也可能完成一轮，恢复快照不会重放全部收尾事件。
   const recovered = frame?.type === 'runtime_transport' && frame.online && !frame.recovering;
   const event = frame?.type === 'runtime_event' && !frame._replay && owner
@@ -312,6 +319,12 @@ let draftWaitingNotice = null;
 const sessionSelection = createSessionSelection({
   lookup: id => runtimeStore.get(id),
   pendingDraftSubmission: projectDraftSubmission,
+  pendingRecovery() {
+    if (getRuntimeTransport().failed) {
+      toast(uiText('请先重新核对会话，再打开对话。', 'Check sessions again before opening a conversation.'), 'warn');
+    }
+    return reconnection.pending();
+  },
   onDraftOpening(phase) {
     // While the old conversation remains readable, it is no longer the
     // intended input destination. Never queue input into the old or new chat.
@@ -393,10 +406,13 @@ const sessionSelection = createSessionSelection({
       runtimeSecondary?.focus(target.id);
       void refreshGitNow();
     }
-    syncSelectedFocus();
+    syncSelectedFocus(null, true);
   },
 });
 onRuntimeChange(syncSelectedFocus);
+onRuntimeChange(frame => {
+  if (frame?.type === 'runtime_transport' && !frame.online && !frame.recovering) sessionSelection.invalidateRegistrations();
+});
 onRuntimeChange(() => {
   const id = sessionSelection.selected;
   const returnToChat = workspaceView() === 'runtime' && sessionSelection.selectionIsLatest();
@@ -436,7 +452,7 @@ document.addEventListener('pi-gui:workspace-view', event => {
    * 否则页面按普通会话应答、徽标却回落 Classic。
    * 归属解除时同时复位会话项目 —— conversationProjectPath 不归零会让
    * Classic 的「项目设置」入口错指到那条会话所属的项目。 */
-  syncSelectedFocus();
+  syncSelectedFocus(null, true);
   if (event.detail?.view !== 'chat') return;
   sessionSelection.cancelPending();
   setConversationProject(null);

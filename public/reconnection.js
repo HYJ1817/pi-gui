@@ -13,6 +13,8 @@ export function createReconnection({ recover, setRuntimeTransport, setTransportO
   button.className = 'btn tiny ghost';
   panel.append(status, button);
   let current = null;
+  // Navigation while disconnected may join only the next SSE opening.
+  let nextOpen = Promise.withResolvers();
   function show(attempt, waiting, code) {
     panel.classList.toggle('warn', !waiting);
     status.textContent = waiting
@@ -34,8 +36,15 @@ export function createReconnection({ recover, setRuntimeTransport, setTransportO
       else document.body.prepend(panel);
     }
   }
-  async function start(epoch, retry = false) {
+  function start(epoch, retry = false) {
     const attempt = current = { epoch };
+    attempt.promise = verify(attempt, retry);
+    nextOpen?.resolve(attempt.promise);
+    nextOpen = null;
+    return attempt.promise;
+  }
+  async function verify(attempt, retry) {
+    const { epoch } = attempt;
     setRuntimeTransport({ online: false, recovering: true });
     if (!retry) setTransportOnline(true, true);
     const promise = recover(epoch);
@@ -59,11 +68,13 @@ export function createReconnection({ recover, setRuntimeTransport, setTransportO
     return true;
   }
   function disconnect(epoch) {
+    nextOpen?.resolve(false);
+    nextOpen = Promise.withResolvers();
     current = null;
     panel.remove();
     recover.invalidate(epoch);
     setTransportOnline(false, false);
     setRuntimeTransport({ online: false, recovering: false });
   }
-  return { start, disconnect };
+  return { start, disconnect, pending: () => current?.promise ?? nextOpen?.promise };
 }

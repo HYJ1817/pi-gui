@@ -296,6 +296,37 @@ const { JSDOM } = require('jsdom');
   state.seedRuntimeSnapshot(null); state.seedRuntimeSnapshot({ ok: true });
   ok('malformed snapshot preserves confirmed running count', state.runtimeStore.resources().totalCount === 100);
 
+  const { launchRuntimeSession, stopRuntimeCompaction, compactionStopPending } = await import('../public/runtime-resources.js');
+  const stale = [];
+  for (const operation of ['resume', 'stop-compaction']) for (const phase of ['action', 'readback']) {
+    const gate = Promise.withResolvers();
+    const id = operation + '-' + phase, compact = operation === 'stop-compaction';
+    const active = { ...item(id, true), compacting: compact, compactionId: compact ? 'compact-' + id : null };
+    state.seedRuntimeSnapshot({ ...uiSnapshot(), items: [compact ? active : item(id)] });
+    const record = state.runtimeStore.get(id);
+    let reads = 0;
+    global.fetch = async (_, options = {}) => {
+      if (options.body) {
+        if (phase === 'action') await gate.promise;
+        return Response.json({ ok: true, conversationId: id, owner: active.owner });
+      }
+      reads++;
+      await gate.promise;
+      return Response.json({ ...uiSnapshot(), totalCount: 999, items: [
+        { ...active, revision: active.revision + 1, compacting: false, compactionId: null },
+      ] });
+    };
+    const action = compact ? stopRuntimeCompaction(record) : launchRuntimeSession({ action: 'resume', conversationId: id });
+    if (phase === 'readback') await until(() => reads === 1);
+    state.setRuntimeTransport({ online: false, recovering: true });
+    gate.resolve();
+    const receipt = await action;
+    if (reads !== Number(phase === 'readback') || state.runtimeStore.resources().totalCount === 999
+      || (compact ? !record.item.compacting || compactionStopPending(record) : record.owner || !receipt?.ok)) stale.push(id);
+    state.setRuntimeTransport({ online: true, recovering: false });
+  }
+  ok('neither an old receipt nor an old GET can race recovery: ' + stale.join(', '), !stale.length);
+
   global.fetch = baseFetch;
   includeLegacyLimits = true;
   for (const count of [2, 3, 4, 100]) {

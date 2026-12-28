@@ -70,7 +70,8 @@ export function runtimeActionNotice(result, action) {
 const compactionStops = new WeakMap();
 function currentCompactionStop(record) {
   const attempt = compactionStops.get(record);
-  if (!attempt || attempt.id !== runtimeCompactionId(record) || attempt.revision !== record.compactionRevision) return null;
+  if (!attempt || attempt.epoch !== getRuntimeTransport().epoch
+    || attempt.id !== runtimeCompactionId(record) || attempt.revision !== record.compactionRevision) return null;
   return Object.keys(attempt.owner).every(key => attempt.owner[key] === record.owner?.[key]) ? attempt : null;
 }
 
@@ -105,7 +106,7 @@ export async function stopRuntimeCompaction(record) {
   if (!transport.online || transport.recovering) return;
   if (!record?.owner || !isRuntimeCompacting(record) || compactionStopPending(record)) return;
   const owner = { ...record.owner };
-  const attempt = { owner, id: runtimeCompactionId(record), revision: record.compactionRevision, pending: true };
+  const attempt = { owner, epoch: transport.epoch, id: runtimeCompactionId(record), revision: record.compactionRevision, pending: true };
   const current = () => runtimeStore.get(owner.conversationId) === record && isRuntimeCompacting(record)
     && currentCompactionStop(record) === attempt;
   compactionStops.set(record, attempt);
@@ -154,20 +155,23 @@ export function readOnlyOpenIdentity(store, transport, payload, receipt, capture
   return seed({ backendInstance, items: [item] }) === true;
 }
 
-export function createResourceLauncher({ read, send, seed = () => {}, capture, accept, refresh }) {
+export function createResourceLauncher({ read, send, seed = () => {}, capture, accept, refresh, canRead = () => true }) {
   return async (payload, options) => {
     const captured = capture?.();
     const result = await send(payload, options);
-    if (!options?.signal?.aborted && accept?.(payload, result, captured)) {
+    // Keep the operation result, but never let its readback compete with
+    // recovery or install an old connection's owner in the new registry.
+    const current = () => !options?.signal?.aborted && canRead(captured);
+    if (!current()) return result;
+    if (accept?.(payload, result, captured)) {
       void refresh().catch(() => {});
       return result;
     }
     // Readback updates counts and owners, never authorizes or repeats a launch.
     // A failed readback must not hide the actual operation result.
     try {
-      if (options?.signal?.aborted) return result;
       const snapshot = await read(options);
-      if (!options?.signal?.aborted && snapshot?.ok !== false) seed(snapshot);
+      if (current() && snapshot?.ok !== false) seed(snapshot);
     } catch { /* Best-effort readback; lifecycle refresh reconciles later. */ }
     return result;
   };
@@ -235,6 +239,11 @@ onRuntimeLifecycle(() => {
 export const launchRuntimeSession = createResourceLauncher({
   read: fetchRuntimeSessions, send: runtimeSessionAction, seed: seedRuntimeSnapshot,
   capture: () => readOnlyOpenIdentity(runtimeStore, getRuntimeTransport()),
+  canRead: captured => {
+    const transport = getRuntimeTransport();
+    return transport.online && !transport.recovering && transport.epoch === captured.transportEpoch
+      && runtimeStore.backendEpoch() === captured.backendEpoch;
+  },
   accept: (payload, receipt, captured) => readOnlyOpenIdentity(runtimeStore, getRuntimeTransport(), payload, receipt, captured, seedRuntimeSnapshot),
   refresh: () => refreshRuntimeResources({ afterMutation: true }),
 });

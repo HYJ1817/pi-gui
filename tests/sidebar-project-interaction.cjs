@@ -46,7 +46,7 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
   w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   w.ResizeObserver = class { observe() {} disconnect() {} };
   w.HTMLElement.prototype.scrollIntoView = () => {};
-  w.EventSource = class { constructor() { w.fixtureEvents = this; } close() {} };
+  w.EventSource = class { constructor() { w.fixtureEvents = this; setImmediate(() => this.onopen?.()); } close() {} };
 
   const A = 'C:\\fixture-project-a';
   const B = 'C:\\fixture-project-b';

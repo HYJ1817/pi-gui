@@ -38,7 +38,11 @@ async function main() {
   w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   w.ResizeObserver = class { observe() {} disconnect() {} };
   w.HTMLElement.prototype.scrollIntoView = () => {};
-  w.EventSource = class { constructor() { sources.push(this); } emit(e) { this.onmessage({ data: JSON.stringify(e) }); } close() {} };
+  w.EventSource = class {
+    constructor() { sources.push(this); setImmediate(() => this.onopen?.()); }
+    emit(e) { this.onmessage({ data: JSON.stringify(e) }); }
+    close() {}
+  };
   let active = 'A';
   w.fetch = async (url, opts = {}) => {
     const u = String(url); calls.push([u, opts]);

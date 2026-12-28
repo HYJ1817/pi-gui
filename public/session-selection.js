@@ -1,7 +1,9 @@
 ﻿/** A view selection is a renderer intent. An HTTP startup/focus receipt never
  * becomes a second selected session or changes the target of an earlier send. */
-export function createSessionSelection({ lookup, register, present, failed = () => {}, pendingDraftSubmission = () => null, onDraftOpening = () => {}, requestId = () => crypto.randomUUID() }) {
+export function createSessionSelection({ lookup, register, present, failed = () => {}, pendingDraftSubmission = () => null,
+  pendingRecovery = () => null, onDraftOpening = () => {}, requestId = () => crypto.randomUUID() }) {
   let intent = 0;
+  let registrationEpoch = 0;
   let selected = null;
   let selectedAt = null;
   let openingProject = null, openingPhase = null;
@@ -16,9 +18,9 @@ export function createSessionSelection({ lookup, register, present, failed = () 
   }
 
   function nextIntent(keepOpeningFor = null) {
-    const token = ++intent;
+    const token = ++intent, epoch = registrationEpoch;
     if (openingProject !== keepOpeningFor) setDraftOpening(null);
-    return token;
+    return () => token === intent && epoch === registrationEpoch;
   }
 
   function show(id, userIndex = null, focusComposer = false, history = false) {
@@ -33,14 +35,16 @@ export function createSessionSelection({ lookup, register, present, failed = () 
     catch { return { ok: false, code: 'session_unavailable' }; }
   }
 
-  function presentRegistered(result, userIndex, token, focusComposer = false, draftProject = null) {
-    if (token !== intent) return false;
+  function presentRegistered(result, userIndex, current, focusComposer = false, draftProject = null) {
+    if (!current()) return false;
     if (result?.ok === true && lookup(result.conversationId)) return show(result.conversationId, userIndex, focusComposer);
     failed(result, draftProject);
     return false;
   }
 
-  async function open(project, session, userIndex, token, readOnly = false) {
+  async function open(project, session, userIndex, current, readOnly = false) {
+    const recovery = pendingRecovery();
+    if (recovery && (!await recovery || !current())) return false;
     if (session) {
       const key = `${project.path}\u0000${session.id}`;
       let pending = pendingOpens.get(key);
@@ -49,19 +53,24 @@ export function createSessionSelection({ lookup, register, present, failed = () 
           .finally(() => { if (pendingOpens.get(key) === pending) pendingOpens.delete(key); });
         pendingOpens.set(key, pending);
       }
-      return presentRegistered(await pending, userIndex, token);
+      return presentRegistered(await pending, userIndex, current);
     }
     const args = { project: project.path, requestId: requestId(), ...(readOnly ? { readOnly: true } : {}) };
-    return presentRegistered(await registerSession(args), userIndex, token);
+    return presentRegistered(await registerSession(args), userIndex, current);
   }
 
   async function openDraft(project, focusComposer = true) {
-    const token = nextIntent(project.path);
+    const current = nextIntent(project.path);
     try {
+      const recovery = pendingRecovery();
+      if (recovery) {
+        if (focusComposer) setDraftOpening(project.path, 'opening');
+        if (!await recovery || !current()) return false;
+      }
       for (let submitting; (submitting = pendingDraftSubmission(project.path));) {
         if (focusComposer) setDraftOpening(project.path, 'waiting');
         await submitting;
-        if (token !== intent) return false;
+        if (!current()) return false;
       }
       if (focusComposer) setDraftOpening(project.path, 'opening');
       let pending = pendingDrafts.get(project.path);
@@ -69,16 +78,16 @@ export function createSessionSelection({ lookup, register, present, failed = () 
         const previous = lookup(selected)?.item;
         const fresh = focusComposer && previous?.projectDraft === true && previous.workspace?.cwd === project.path;
         pending = registerSession({ project: project.path, requestId: requestId(), readOnly: true, ...(fresh ? { freshDraft: true } : { reuseDraft: true }) })
-          .finally(() => pendingDrafts.delete(project.path));
+          .finally(() => { if (pendingDrafts.get(project.path) === pending) pendingDrafts.delete(project.path); });
         pendingDrafts.set(project.path, pending);
       }
       const result = await pending;
       // The next view can focus its editable composer immediately. This is
       // synchronous with presentation: no user event can hit the old target.
-      if (token === intent) setDraftOpening(null);
-      return presentRegistered(result, null, token, focusComposer, project);
+      if (current()) setDraftOpening(null);
+      return presentRegistered(result, null, current, focusComposer, project);
     } finally {
-      if (token === intent) setDraftOpening(null);
+      if (current()) setDraftOpening(null);
     }
   }
 
@@ -89,6 +98,14 @@ export function createSessionSelection({ lookup, register, present, failed = () 
       return () => token === intent;
     },
     cancelPending() { nextIntent(); },
+    // Retire the whole open chain, including a listing or first-send wait
+    // before registration. Keep the visible selection and user intent intact.
+    invalidateRegistrations() {
+      registrationEpoch++;
+      pendingDrafts.clear();
+      pendingOpens.clear();
+      setDraftOpening(null);
+    },
     selectionIsLatest() { return selectedAt === intent; },
     forget(id) {
       if (!id || selected !== id) return false;
@@ -111,15 +128,15 @@ export function createSessionSelection({ lookup, register, present, failed = () 
     },
     openDraft,
     async openLatest(project, readLatest) {
-      const token = nextIntent();
+      const current = nextIntent();
       let latest;
       try { latest = await readLatest(); }
       catch {
-        if (token === intent) failed({ ok: false, code: 'session_unavailable' });
+        if (current()) failed({ ok: false, code: 'session_unavailable' });
         return false;
       }
-      if (token !== intent) return false;
-      return latest ? open(project, latest, null, token, true) : openDraft(project, false);
+      if (!current()) return false;
+      return latest ? open(project, latest, null, current, true) : openDraft(project, false);
     },
   };
 }
