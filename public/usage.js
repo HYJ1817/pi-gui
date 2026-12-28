@@ -24,6 +24,7 @@ import { titleKey, titleSnapshot } from './title-revision.js';
 import { requestSessionStats } from './session-stats.js';
 import { readRemoteQuota, runtimeSessionAction, sendCommand } from './api.js';
 import { getRuntimeTransport, onRuntimeChange } from './runtime-state.js';
+import { renderPercent, resetNumberMotion } from './ui/number-motion.js';
 import {
   beginThroughputTurn,
   noteAssistantStart,
@@ -457,8 +458,17 @@ if (details) new window.MutationObserver(records => {
 document.addEventListener('pi-gui:model-catalog-change', invalidateQuota);
 document.addEventListener('pi-gui:quota-source-change', invalidateQuota);
 document.addEventListener('pi-gui:classic-transport', renderRemoteQuota);
+function stopPercentMotion() {
+  resetNumberMotion(el.uPct);
+  resetNumberMotion(el.ctxPct);
+}
+// These labels, like the usage render hook, live for the whole renderer.
+for (const event of ['resize', 'blur', 'pagehide']) window.addEventListener(event, stopPercentMotion);
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopPercentMotion(); });
+document.addEventListener('pi-gui:workspace-view', stopPercentMotion);
 document.addEventListener('pi-gui:session-switch', () => {
   if (runtimeUsage) return;
+  stopPercentMotion();
   classicReadback = null;
   S.currentProviderId = null;
   invalidateQuota();
@@ -508,6 +518,7 @@ export function applyState(d) {
   const changedModel = previousModel.modelId !== nextModel.modelId
     || previousModel.providerId !== nextModel.providerId;
   if (changedModel) {
+    if (statsRecord) statsRecord.motionSource = null;
     S.thinkingLevels = [];
     S.thinkingReadStatus = 'unconfirmed';
     /* 换模型就换了计时口径：旧模型未收尾的响应不能把时长记到新模型头上。 */
@@ -617,11 +628,24 @@ let runtimeUsage = null;
 const sameUsageOwner = (a, b) => a === b || Boolean(a && b && Object.keys(a).length === Object.keys(b).length
   && Object.keys(a).every(key => a[key] === b[key]));
 
+// Bind the animation to the model at read time. A language change can repaint
+// cached statistics after a switch, but cannot qualify them for the new model.
+function observePercentModel(scope, value) {
+  const model = modelIdentity(value?.model);
+  const confirmed = !value?.pending && !value?.writeUnconfirmed && value?.readStatus === 'success'
+    && model.providerId && model.modelId;
+  if (!confirmed || !scope.motionSource || !identityCompatible(scope.displayModel, model)) {
+    scope.motionSource = confirmed ? {} : null;
+    resetNumberMotion(el.uPct);
+  }
+  scope.displayModel = model;
+}
+
 export function observeRuntimeQuotaModel(id, value) {
   const scope = runtimeUsage;
   if (!scope?.owner || scope.owner.conversationId !== id) return;
   const pending = Boolean(value?.pending || value?.writeUnconfirmed);
-  scope.displayModel = modelIdentity(value?.model);
+  observePercentModel(scope, value);
   const changed = query?.model && !identityCompatible(query.model, scope.displayModel);
   scope.modelPending = pending;
   if (query && (pending || changed || value?.readStatus === 'stale')) invalidateQuota();
@@ -638,26 +662,31 @@ export function setRuntimeUsageScope(owner, refresh = false, { modelChanged = fa
   if (changed) {
     if (tipOpen()) closePop();
     retireQuota();
+    resetNumberMotion(el.ctxPct);
     const model = typeof modelState === 'function' ? modelState() : modelState;
     runtimeUsage = { owner: owner && { ...owner }, stats: null, remoteQuota: null, quotaLoading: false,
-      displayModel: modelIdentity(model?.model),
       statsRequest: 0, ready: lifecycle == null || lifecycle === 'ready', modelPending: Boolean(model?.pending || model?.writeUnconfirmed) };
+    observePercentModel(runtimeUsage, model);
     paintUsageTotals(nativeContextUsage(null), null);
     renderRemoteQuota();
   }
   const scope = runtimeUsage;
   const ready = lifecycle == null ? scope.ready : lifecycle === 'ready';
   if (modelChanged || ready !== scope.ready) {
+    if (scope.motionSource) scope.motionSource = {};
+    resetNumberMotion(el.uPct);
     scope.ready = ready;
     invalidateQuota();
   }
   if (!owner || !changed && !refresh) return;
   const revision = ++scope.statsRequest;
+  const source = scope.ready ? scope.motionSource : null;
   void runtimeSessionAction({ action: 'read', owner, command: { type: 'get_session_stats' } }).then(result => {
     if (runtimeUsage !== scope || scope.statsRequest !== revision) return;
     // 最新统计未能读取或身份不符时，旧轮次的数值不再代表当前窗口。
     const verified = result.ok && result.data?.sessionId === owner.sessionId;
     scope.stats = verified ? result.data : null;
+    scope.statsSource = source;
     scope.statsFailed = !verified;
     paintUsageTotals(nativeContextUsage(scope.stats), scope.stats);
   });
@@ -679,9 +708,18 @@ export function renderUsageState() {
   renderRemoteQuota();
 }
 
+function classicPercentSource() {
+  if (S.switching || S.modelSwitchPending || S.modelWriteUnconfirmed || !S.state?.sessionId
+    || !statsRecord?.motionSource || statsRecord.object !== S.stats) return null;
+  return statsRecord.motionSource === classicSource() ? statsRecord.motionSource : null;
+}
+
 function paintUsageTotals(view, stats) {
   const pct = view.percent, t = stats?.tokens;
-  if (el.uPct) el.uPct.textContent = pct == null ? '—' : Math.round(pct) + '%';
+  const source = runtimeUsage
+    ? (runtimeUsage.statsSource === runtimeUsage.motionSource ? runtimeUsage.motionSource : null)
+    : classicPercentSource();
+  renderPercent(el.uPct, pct == null ? null : Math.round(pct), source, view.limit);
   if (el.uCtxBar) {
     const clamped = pct == null ? 0 : Math.max(0, Math.min(100, pct));
     el.uCtxBar.style.width = clamped + '%';
@@ -719,10 +757,14 @@ export function applyStats(d, meta = null) {
   const previous = currentStatsRecord();
   if (meta && previous?.seq && meta.seq < previous.seq) return;
 
-  const identity = meta?.identity || modelIdentity(S.state?.model);
+  // The display fallback for replies without an id must not qualify them
+  // for motion. Only a retained request can attest to the original model.
+  const currentModel = modelIdentity(S.state?.model);
   statsRecord = {
     object: d,
-    identity,
+    identity: meta?.identity || currentModel,
+    motionSource: !S.modelSwitchPending && !S.modelWriteUnconfirmed && !S.switching
+      && meta?.sessionId === S.state?.sessionId && identityCompatible(meta?.identity, currentModel) ? classicSource() : null,
     seq: meta?.seq ?? 0,
     workspace: meta?.workspace ?? S.workspaceGeneration,
     sessionId: d.sessionId || meta?.sessionId || null,
@@ -832,7 +874,7 @@ export function renderCtxChip() {
   const pct = view.percent;
 
   if (pct == null) {
-    el.ctxPct.textContent = '—';
+    renderPercent(el.ctxPct, null);
     el.ctxRing.style.strokeDashoffset = String(RING_LEN);
     el.btnCtx.className = 'ctx-chip';
     el.btnCtx.setAttribute('aria-label', view.used == null
@@ -843,10 +885,11 @@ export function renderCtxChip() {
   }
 
   const clamped = Math.max(0, Math.min(100, pct));
-  el.ctxPct.textContent = Math.round(clamped) + '%';
+  const rounded = Math.round(clamped);
+  renderPercent(el.ctxPct, rounded, runtimeUsage ? null : classicPercentSource(), view.limit);
   el.ctxRing.style.strokeDashoffset = String(RING_LEN * (1 - clamped / 100));
   el.btnCtx.className = 'ctx-chip' + (clamped > 85 ? ' hot' : clamped > 65 ? ' warn' : '');
-  el.btnCtx.setAttribute('aria-label', uiText('上下文占用：', 'Context usage: ') + Math.round(clamped) + '%');
+  el.btnCtx.setAttribute('aria-label', uiText('上下文占用：', 'Context usage: ') + rounded + '%');
 }
 
 /* 生成速度只从「本轮累计输出 / 本轮累计响应时长」算；任何一边缺证据

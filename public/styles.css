@@ -280,8 +280,33 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
 .quota-head{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--t1)}
 .quota-ic{width:13px;height:13px;color:var(--t2);flex:0 0 auto}
 .quota-head b{margin-left:auto;font-size:12px;font-weight:500;color:var(--t1);font-family:var(--mono)}
+/* Reserve the actual suffix separately. A proportional % can be wider than 1ch. */
+#uPct,#ctxPct{
+  position:relative;min-inline-size:calc(3ch + 1em);text-align:end;
+  font-variant-numeric:var(--numeric-ui);white-space:nowrap;
+}
+.number-motion-roll{display:none}
+@media (prefers-reduced-motion:no-preference){
+  .number-motion-roll{
+    position:absolute;inset:0 0 0 auto;display:flex;align-items:center;line-height:1.25;
+    pointer-events:none;user-select:none;--digit-step:100%;
+  }
+  .number-motion-roll+span{opacity:0}
+  .number-motion-down{--digit-step:-100%}
+  .number-motion-roll::after{content:"%"}
+  .number-motion-roll>span{position:relative;inline-size:1ch;overflow:hidden;text-align:center}
+  .number-motion-roll>span::after{content:attr(data-next);display:block;min-block-size:1lh}
+  .number-motion-roll>[data-old]::before{
+    content:attr(data-old);position:absolute;inset:0;
+    animation:digit-out var(--motion-duration-normal) var(--motion-ease-out) both;
+  }
+  .number-motion-roll>[data-old]::after{animation:digit-in var(--motion-duration-normal) var(--motion-ease-out) both}
+}
+@keyframes digit-out{to{transform:translateY(calc(-1 * var(--digit-step)))}}
+@keyframes digit-in{from{transform:translateY(var(--digit-step))}}
 .bar{height:4px;border-radius:2px;background:var(--ui-selected);margin:9px 0 8px;overflow:hidden}
 .bar span{display:block;height:100%;width:0;background:var(--t2);border-radius:2px;transition:width .3s,background .3s}
+@media (prefers-reduced-motion:reduce){#uCtxBar{transition:none}}
 .quota-note{font-size:11px;color:var(--t3);line-height:1.5;margin-bottom:9px}
 .quota-rows{display:flex;flex-direction:column;gap:3px}
 .quota-rows>div{display:flex;align-items:baseline;justify-content:space-between;font-size:11px;color:var(--t3)}
@@ -510,10 +535,17 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
 .msg-body a{color:var(--ui-link);text-decoration:none;border-bottom:1px solid var(--control-border)}
 .msg-body a:hover{color:var(--ui-link);border-bottom-color:var(--ui-link)}
 /* Specs and update notes share the base prose rules above. Phase D is chat-only. */
-:is(#stream,#runtimeView) .msg-body h4{font-size:var(--text-base);color:var(--ds-text-primary)}
-:is(#stream,#runtimeView) .msg-body code{background:var(--ds-tile);border:0}
-:is(#stream,#runtimeView) .msg-body pre.code{border:0;border-radius:var(--radius-md)}
-:is(#stream,#runtimeView) .msg-body pre.code code{background:none}
+:is(#stream,#runtimeView) .msg-body h4{font-size:var(--text-base);color:var(--ds-text-primary);text-wrap:balance;margin:1.4em 0 .45em}
+:is(#stream,#runtimeView) .msg-body h4:first-child{margin-top:0}
+:is(#stream,#runtimeView) .msg-body h4:last-child{margin-bottom:0}
+:is(#stream,#runtimeView) .msg-body :is(p,li,h4){text-autospace:normal}
+:is(#stream,#runtimeView) .msg-body :is(code,pre,.md-file-link){text-autospace:no-autospace}
+:is(#stream,#runtimeView) .msg-body :is(p,li,h4) code.msg-short-code{white-space:pre}
+:is(#stream,#runtimeView) .msg-body code{background:var(--ds-tile);border:0;font-size:var(--text-sm-plus)}
+:is(#stream,#runtimeView) .msg-body pre.code{border:0;border-radius:var(--radius-md);font-size:var(--text-sm)}
+:is(#stream,#runtimeView) .msg-body pre.code code{background:none;font-size:inherit}
+:is(#stream,#runtimeView) .msg-body .md-table table{font-size:var(--text-sm-plus)}
+:is(#stream,#runtimeView) .msg-body .md-table thead th{font-size:var(--text-xs-plus)}
 :is(#stream,#runtimeView) .msg-body a:not(.md-file-link){color:var(--ds-text-primary);border:0;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;text-decoration-color:color-mix(in oklab,var(--ds-text-primary) 32%,transparent)}
 :is(#stream,#runtimeView) .msg-body a:not(.md-file-link):hover{color:var(--ds-text-primary);text-decoration-color:color-mix(in oklab,var(--ds-text-primary) 85%,transparent)}
 .msg-body em{font-style:italic;color:var(--t1)}

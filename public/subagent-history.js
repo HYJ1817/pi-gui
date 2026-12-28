@@ -39,7 +39,7 @@ export function renderSubagentHistoryBlock(block) {
   } else {
     row.append(el('div', 'rtc-history-role', block.kind === 'user' ? uiText('任务', 'Task') : uiText('助手', 'Assistant')));
     const body = el('div', 'msg-body rtc-markdown');
-    if (block.kind === 'assistant') body.innerHTML = md(block.text); // Existing escape-first renderer.
+    if (block.kind === 'assistant') body.innerHTML = md(block.text, { message: true }); // Existing escape-first renderer.
     else body.textContent = block.text;
     row.append(body);
   }

@@ -137,6 +137,43 @@ check('file Markdown prose preserves inherited axes and numeric semantics withou
   assert.equal(ownerStyle('file-preview/preview.css', '.files-surface .fp-markdown-body code').getPropertyValue('font-family'), 'var(--font-mono)');
   assert.match(ownerStyle('file-preview/preview.css', '.files-surface .fp-markdown-body pre').getPropertyValue('font'), /var\(--font-mono\)/);
 });
+check('chat headings, code and tables use the product scale in both conversation surfaces', () => {
+  for (const [selector, size] of [
+    ['h4', 'var(--text-base)'], ['code', 'var(--text-sm-plus)'],
+    ['pre.code', 'var(--text-sm)'], ['pre.code code', 'inherit'],
+    ['.md-table table', 'var(--text-sm-plus)'], ['.md-table thead th', 'var(--text-xs-plus)'],
+  ]) {
+    const style = ownerStyle('styles.css', ':is(#stream,#runtimeView) .msg-body ' + selector);
+    assert.equal(style.getPropertyValue('font-size'), size, selector);
+  }
+});
+check('short inline commands keep their text and streaming nodes only in message Markdown', () => {
+  const runtimeSource = fs.readFileSync(path.join(PUB, 'runtime-conversation.js'), 'utf8');
+  const historySource = fs.readFileSync(path.join(PUB, 'subagent-history.js'), 'utf8');
+  assert.ok(runtimeSource.includes('md(value, { fileLinks, message: true })'));
+  assert.ok(historySource.includes('md(block.text, { message: true })'));
+  const dom = new JSDOM('<article></article>', { url: 'http://fixture/', runScripts: 'outside-only' });
+  const w = dom.window;
+  try {
+    w.eval(bundle(path.join(PUB, 'markdown.js')).code);
+    const host = w.document.querySelector('article');
+    const start = '## 运行 `npm test`\n\n执行 `git status`。\n\n- `echo <hi>&`';
+    const end = start + '\n\n`12345678 1234567` 和 `12345678 12345678` 及 `示例 命令`';
+    assert.doesNotMatch(w.md(end), /msg-short-code/);
+    assert.match(w.md(end, { message: true }), /class="msg-short-code"/);
+    w.updateMessageMarkdown(host, start, { streaming: true });
+    const heading = host.querySelector('h4 code.msg-short-code');
+    assert.equal(heading.textContent, 'npm test');
+    assert.equal(host.querySelector('p code.msg-short-code').nextSibling.textContent, '。');
+    assert.equal(host.querySelector('li code.msg-short-code').textContent, 'echo <hi>&');
+    assert.equal(host.querySelector('hi'), null);
+    w.updateMessageMarkdown(host, end, { streaming: true });
+    w.updateMessageMarkdown(host, end);
+    assert.equal(host.querySelector('h4 code'), heading);
+    assert.deepEqual([...host.querySelectorAll('p:last-child code')].map(n => n.className),
+      ['msg-short-code', '', '']);
+  } finally { w.close(); }
+});
 check('production Classic text plus toolCall uses the Regular work owner while final prose stays Light', () => {
   const dom = new JSDOM(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8'), {
     url: 'http://fixture.invalid/', pretendToBeVisual: true, runScripts: 'outside-only',

@@ -40,6 +40,7 @@
   /* Reserve the attachment control before wrapping this group internally. */
   max-width:calc(100% - var(--ui-space-6) - var(--ui-space-2));
 }
+#chatComposer .ctx-chip{flex:none;gap:3px;padding-inline:3px}
 #chatComposer .status-text {color:var(--ui-text-muted);font-size:var(--ui-font-caption)}
 #chatComposer button:focus-visible {outline:2px solid var(--ds-focus);outline-offset:2px}
 #chatComposer button:disabled {cursor:not-allowed}
@@ -47,7 +48,7 @@
 #chatComposer .ui3-composer-stopping #btnStop {color:var(--ui-text-muted);background:var(--ui-selected)}
 /* Attachment geometry and states are owned by attachments.css. */
 @media (prefers-reduced-motion:reduce) {
-  #chatComposer .composer-box,#chatComposer #input {transition:none}
+  #chatComposer .composer-box,#chatComposer #input,#chatComposer .ctx-ring .ring-fg {transition:none}
   #chatComposer .att-spin {animation:none}
 }
 
