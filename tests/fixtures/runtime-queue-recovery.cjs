@@ -84,6 +84,208 @@ module.exports = async function verifyRuntimeQueue({
     }
   }
 
+  for (const refusal of ['rejected', 'network', 'after-settlement']) {
+    await scenario('unconfirmed-peer-' + refusal, async ({ start, end, target, record, pending, open }) => {
+      const { writeRuntimeText } = await import('../../public/runtime-draft.js');
+      start('parent', 'start');
+      type('identical input'); host.querySelector('.rtc-send').click(); await tick();
+      assert.deepEqual(pending(), ['identical input']);
+      const gate = Promise.withResolvers();
+      let requests = 0;
+      global.fetch = async (_, options) => {
+        assert.equal(JSON.parse(options.body).command.type, 'steer');
+        requests++;
+        return gate.promise;
+      };
+      type('identical input'); host.querySelector('.rtc-send').click(); await tick();
+      assert.equal(requests, 1);
+      writeRuntimeText(record(), 'new peer draft');
+      if (refusal === 'after-settlement') end('parent');
+      if (refusal === 'rejected') gate.resolve({ json: async () => ({ ok: false, code: 'prompt_rejected' }) });
+      else gate.reject(new Error('fixture disconnected'));
+      await tick();
+      if (refusal !== 'after-settlement') end('parent');
+      assert.deepEqual(pending(), ['identical input'], 'only unconfirmed B remains');
+      assert.equal(record().draft, 'new peer draft');
+      open('replacement-' + target);
+      assert.deepEqual(texts(), ['identical input']);
+      assert.equal(requests, 1);
+    });
+  }
+
+  // Seven slow prompts plus two steers each. Drive the real composer, HTTP
+  // receipt handling and journal. Raw events go through both production
+  // projections so this fixture cannot invent a tagged terminal.
+  const { createModelGeneration } = await import('../../server/model-generation.js');
+  const { projectRuntimeEvent } = await import('../../server/session-runtime.js');
+  const { captureRecoveredInputs } = await import('../../public/runtime-draft.js');
+  for (const mode of ['steer', 'follow_up', 'partial', 'anonymous', 'late-http', 'aborted', 'expired', 'expired-21',
+    'mixed-short', 'mixed-long', 'mixed-partial', 'mixed-stop', 'mixed-delayed']) {
+    await scenario('native-' + mode, async ({ record, emit, state, advance, open, pending, commands }) => {
+      const generation = createModelGeneration();
+      const rpc = event => emit(projectRuntimeEvent(generation.observe({ bridgeRun: 1, ...event })));
+      const user = { type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: 'expanded' }], timestamp: 1 } };
+      const assistant = { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }], stopReason: 'stop' } };
+      const snapshot = () => captureRecoveredInputs(record(), 'next-boot').entries;
+      // An old backend's identical text has no execution proof in this run.
+      const old = { ...record(), owner: { ...record().owner, backendInstance: 'expired' } };
+      const unproven = mode === 'expired' ? 24 : mode === 'expired-21' ? 21 : 3;
+      for (let i = 0; i < unproven; i++) assert.ok(markPendingRun(old, 'same', 'old-' + i, { held: i === 0 }));
+      const kept = snapshot().map(entry => entry.source);
+      const late = Promise.withResolvers();
+      const native = { steering: [], followUp: [] };
+      global.fetch = async (_, options) => {
+        const { command, cursor } = JSON.parse(options.body);
+        const prompt = command.type === 'prompt';
+        const id = prompt ? command.id : 'server-' + commands.length;
+        commands.push(command);
+        if (!prompt) assert.ok(Number.isSafeInteger(cursor) && !command.id);
+        generation.revokeReplay();
+        generation.noteCommandAccepted({ ...command, id });
+        emit({ type: 'execution_submission', command: command.type, id });
+        if (!prompt) {
+          native[command.type === 'steer' ? 'steering' : 'followUp'].push('expanded');
+          rpc({ type: 'queue_update', ...native });
+        }
+        rpc({ type: 'response', command: command.type, id, success: true, data: { disposition: prompt ? 'started' : 'queued' } });
+        if (prompt) { rpc({ type: 'agent_start' }); state('running'); rpc(user); }
+        if (['late-http', 'mixed-delayed'].includes(mode) && commands.length === 3) await late.promise;
+        return { json: async () => ({ ok: true, disposition: prompt ? 'started' : 'queued' }) };
+      };
+      if (mode.startsWith('mixed-')) {
+        const consume = lane => {
+          rpc(assistant);
+          assert.equal(lane.shift(), 'expanded');
+          rpc({ type: 'queue_update', ...native });
+          rpc(user);
+        };
+        const finish = () => {
+          rpc(assistant);
+          rpc({ type: 'agent_end', messages: [], willRetry: false });
+          rpc({ type: 'agent_settled', aborted: mode === 'mixed-stop' });
+          state('idle');
+        };
+        type('parent'); host.querySelector('.rtc-send').click(); await tick();
+        enter('first'); await advance(1000);
+        chooseAfter(); enter('second'); await advance(1000);
+        host.querySelector('.composer-delivery').click();
+        document.querySelectorAll('#composerPopover .pop-item')[0].click();
+        enter('third'); await advance(6000);
+        consume(native.steering);
+        await advance(1000);
+        assert.deepEqual(commands.map(c => c.type), ['prompt', 'steer', 'follow_up']);
+        if (mode !== 'mixed-partial') consume(native.followUp);
+        if (mode !== 'mixed-long') finish();
+        await advance(999);
+        assert.equal(commands.length, 3);
+        await advance(1);
+        if (mode === 'mixed-delayed') {
+          await advance(15000);
+          assert.equal(commands.length, 3, 'delayed predecessor must keep the successor local');
+          assert.ok(pending().includes('third'), 'delayed predecessor keeps the successor in recovery');
+          late.resolve();
+          await advance(1);
+          assert.equal(commands.length, 3, 'a successor released after its wait deadline must stay local');
+          assert.ok(pending().includes('third'), 'a successor released after its wait deadline remains staged');
+        } else if (mode === 'mixed-stop' || mode === 'mixed-partial') {
+          assert.equal(commands.length, 3);
+          assert.ok(pending().includes('third'));
+        } else {
+          assert.deepEqual(commands.map(c => c.message), ['parent', 'first', 'second', 'third']);
+          assert.equal(commands[3].type, mode === 'mixed-long' ? 'steer' : 'prompt');
+          if (mode === 'mixed-long') consume(native.steering);
+          finish();
+          assert.deepEqual(snapshot().map(entry => entry.source), kept);
+        }
+        const count = commands.length;
+        open('restarted'); await advance(16000);
+        assert.equal(commands.length, count);
+        assert.equal(texts().includes('third'), count === 3);
+        return;
+      }
+      const rounds = mode === 'steer' ? 7 : 1;
+      let validRows = 0;
+      for (let round = 0; round < rounds; round++) {
+        const prior = pending().length;
+        type('same'); host.querySelector('.rtc-send').click(); await tick();
+        assert.equal(pending().length, prior + 1);
+        if (mode === 'follow_up') chooseAfter();
+        enter('same'); await advance(2000); enter('same'); await advance(5999);
+        const local = snapshot().slice(-3);
+        assert.deepEqual(local.map(row => row.held), [false, true, true]);
+        assert.equal(commands.length, round * 3 + 1);
+        await advance(1);
+        const first = snapshot().slice(-3);
+        // Acceptance appends a new slot under the parent request, then
+        // removes the first hold. The second hold is still the original.
+        assert.deepEqual(first.map(row => row.held), [false, true, false]);
+        assert.equal(first[1].source, local[2].source);
+        assert.equal(JSON.parse(first[2].source).writer, JSON.parse(local[0].source).writer);
+        assert.equal(record().queueCount, 1);
+        await advance(2000);
+        const kind = mode === 'follow_up' ? 'follow_up' : 'steer';
+        assert.deepEqual(commands.slice(-3).map(c => c.type), ['prompt', kind, kind]);
+        assert.equal(record().queueCount, 2);
+        const retained = snapshot().slice(-3).map(row => JSON.parse(row.source));
+        if (mode === 'late-http') {
+          assert.equal(retained[1].delivery, 'held');
+          assert.equal(snapshot().at(-2).held, false);
+        } else {
+          assert.ok(retained.every(row => row.writer === retained[0].writer && !row.delivery));
+          assert.deepEqual(retained.map(row => !!row.hasSteer), [false, true, true]);
+          assert.equal(host.querySelectorAll('.rtc-queue-cancel').length, 0);
+        }
+        assert.equal(pending().length, prior + 3);
+        const lane = mode === 'follow_up' ? native.followUp : native.steering;
+        while (lane.length) {
+          rpc(assistant);
+          lane.shift(); rpc({ type: 'queue_update', ...native }); rpc(user);
+          assert.equal(pending().length, prior + 3);
+          if (mode === 'partial') break;
+        }
+        rpc(assistant);
+        if (mode === 'anonymous') emit({ type: 'agent_settled', aborted: false });
+        else rpc({ type: 'agent_settled', aborted: mode === 'aborted' });
+        state('idle');
+        late.resolve(); await tick();
+        validRows += 3;
+      }
+      assert.equal(validRows, mode === 'steer' ? 21 : 3);
+      const expected = unproven + (['partial', 'anonymous', 'aborted'].includes(mode) ? 3 : 0);
+      assert.equal(pending().length, expected);
+      assert.deepEqual(snapshot().slice(0, unproven).map(entry => entry.source), kept);
+      open('restarted'); await advance(16000);
+      assert.equal(texts().length, expected);
+      assert.equal(commands.length, rounds * 3);
+    });
+  }
+  await scenario('rejected-steer-edited', async ({ record, start, state, emit, pending, open }) => {
+    const generation = createModelGeneration();
+    generation.noteCommandAccepted({ type: 'prompt', id: 'parent', message: 'initial' });
+    generation.observe({ type: 'response', id: 'parent', command: 'prompt', success: true, data: { disposition: 'started' } });
+    generation.observe({ type: 'agent_start' });
+    start('parent', 'initial');
+    assert.ok(markPendingRun(record(), 'initial', 'parent'));
+    const reject = Promise.withResolvers();
+    const rpc = event => emit(projectRuntimeEvent(generation.observe(event)));
+    global.fetch = async (_, options) => {
+      const { command } = JSON.parse(options.body);
+      generation.noteCommandAccepted({ ...command, id: 'rejected' });
+      emit({ type: 'execution_submission', command: 'steer', id: 'rejected' });
+      await reject.promise;
+      rpc({ type: 'response', command: 'steer', id: 'rejected', success: false });
+      return { json: async () => ({ ok: false, code: 'prompt_rejected' }) };
+    };
+    type('not delivered'); host.querySelector('.rtc-send').click(); await tick();
+    type('new draft'); reject.resolve(); await tick();
+    assert.deepEqual(pending(), ['initial', 'not delivered']);
+    rpc({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'stop' } });
+    rpc({ type: 'agent_settled', aborted: false }); state('idle');
+    open('replacement'); await tick();
+    assert.ok(texts().includes('not delivered'), 'parent success cannot retire a rejected steer');
+  });
+  ok('Runtime 原生排队结算及归属反例', await require('../model-generation.cjs')() > 0);
+
   for (const mode of ['short', 'cancel', 'long', 'now', 'lost']) {
     await scenario('default-steer-' + mode, async ({ start, end, commands, advance, pending }) => {
       start('initial', 'first');

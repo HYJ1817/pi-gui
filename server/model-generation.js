@@ -30,6 +30,69 @@ function safeTree(tree) {
     copy.children=node.children.map(clone);node.children.forEach((child,i)=>stack.push([child,copy.children[i]]));}
   return roots;
 }
+// Pi does not put a command ID on a queued user message. Prove delivery of
+// the whole set or none of it. Keep only RPC IDs and per-queue counts: an
+// extension may rewrite text, and different inputs can be identical.
+function admitSteering(owner, cmd) {
+  if (!owner?.started || !owner.observedStart || owner.unownedQueue
+    || typeof cmd.id !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/.test(cmd.id) || cmd.id === owner.id) return false;
+  const queue = owner.queue ??= {
+    pending: new Map(), steer: 0, follow_up: 0, awaitingUser: false,
+    added: { steer: 0, follow_up: 0 },
+  };
+  if (queue.pending.size >= 32 || queue.pending.has(cmd.id)) return false;
+  queue.pending.set(cmd.id, cmd.type);
+  return true;
+}
+
+function observeSteering(owner, event) {
+  const q = owner.queue;
+  // Sanitized diagnostic lines carry no bridge identity or queue evidence.
+  if (event.type === 'bridge_stderr') return true;
+  // Private state/history reads are projected here without a bridge tag.
+  if (event.type === 'response' && !['prompt', 'steer', 'follow_up'].includes(event.command)) return true;
+  if (event.bridgeRun !== owner.bridgeRun
+    || ['bridge_status', 'stop_state', 'bridge_parse_error', 'execution_branch'].includes(event.type)) return false;
+  if (event.type === 'queue_update') {
+    // Pi 1.12 emits one addition before the RPC receipt, and one removal
+    // before each user message_start. A clear_queue is not delivery.
+    if (!Array.isArray(event.steering) || !Array.isArray(event.followUp)) return false;
+    const s = event.steering.length - q.steer, f = event.followUp.length - q.follow_up;
+    if (Math.abs(s) + Math.abs(f) !== 1) return false;
+    const lane = s ? 'steer' : 'follow_up';
+    if (s + f === 1) {
+      const added = lane === 'steer' ? event.steering : event.followUp;
+      if (typeof added.at(-1) !== 'string' || q.added[lane] >= [...q.pending.values()].filter(type => type === lane).length) return false;
+      q.added[lane]++;
+    } else {
+      if (q.awaitingUser) return false;
+      q.awaitingUser = true;
+    }
+    q[lane] += s + f;
+  } else if (event.type === 'response' && ['steer', 'follow_up'].includes(event.command)) {
+    if (q.pending.get(event.id) !== event.command) return false;
+    const queued = event.success === true && event.data?.disposition === 'queued';
+    const handled = event.success === true && event.data?.disposition === 'handled';
+    if (queued) {
+      if (!q.added[event.command]) return false;
+      q.added[event.command]--;
+    } else if ((!handled && event.success !== false) || q.added[event.command]) return false;
+    q.pending.delete(event.id);
+  } else if (event.type === 'message_start' && event.message?.role === 'user') {
+    const { content } = event.message;
+    if (!q.awaitingUser || !(typeof content === 'string' || Array.isArray(content) && content.length)) return false;
+    q.awaitingUser = false;
+    owner.last = null; // An answer to the previous input cannot settle this one.
+  } else if (event.type === 'agent_start' || event.type === 'auto_retry_start'
+    || event.type === 'message_start' && event.message?.role === 'assistant') {
+    owner.last = null;
+  } else if (event.type === 'agent_settled') {
+    return event.aborted === false && owner.last?.outcome === 'success' && !q.pending.size
+      && !q.added.steer && !q.added.follow_up && !q.steer && !q.follow_up && !q.awaitingUser;
+  }
+  return true;
+}
+
 export function createModelGeneration({ subagent = false } = {}) {
   let owner=null,replayOwner=null,busy=false;
   function reset(){owner=null;replayOwner=null;}
@@ -58,7 +121,10 @@ export function createModelGeneration({ subagent = false } = {}) {
       owner=typeof cmd.id==='string' && (!slash || subagent === true)
         ? {id:cmd.id,started:false,visible:false,whitespace:false,last:null,replayRevoked:slash} : null;
       busy=true;
-    } else if(['steer','follow_up','abort','new_session','switch_session','fork','clone','set_model'].includes(cmd.type)) {
+    } else if(cmd.type==='steer' || cmd.type==='follow_up') {
+      revokeReplay();
+      if(!admitSteering(owner,cmd)) reset();
+    } else if(['abort','clear_queue','new_session','switch_session','fork','clone','set_model'].includes(cmd.type)) {
       if(cmd.type==='set_model' && cmd.__fallbackOwner===replayOwner && replayOwner) return;
       reset();
     }
@@ -66,14 +132,29 @@ export function createModelGeneration({ subagent = false } = {}) {
   function observe(event) {
     let out={...event};
     if(event.type==='bridge_status' && event.state!=='ready'){reset();busy=false;}
-    if(event.type==='agent_start'){busy=true;if(owner)owner.observedStart=true;else replayOwner=null;}
+    if(event.type==='agent_start'){
+      busy=true;
+      if(owner) {
+        if(!owner.observedStart) owner.bridgeRun=event.bridgeRun;
+        owner.observedStart=true;
+      } else replayOwner=null;
+    }
     if(event.type==='response' && ['new_session','fork','clone','switch_session'].includes(event.command) && event.success){reset();busy=false;}
+    if(owner?.queue) {
+      if(!observeSteering(owner,event)) reset();
+    } else if(owner && event.type==='queue_update') {
+      owner.unownedQueue = !Array.isArray(event.steering) || !Array.isArray(event.followUp)
+        || event.steering.length > 0 || event.followUp.length > 0;
+    }
     // Correlate an approval only to an already observed, host-admitted
     // prompt. A renderer may subscribe after agent_start. The relation is
     // retired by the same cuts as generation ownership (including Stop).
     const ownedApproval=event.type==='extension_ui_request' && INTERACTIVE_APPROVALS.has(event.method)
       && owner?.observedStart && !owner.replayRevoked;
-    if(owner && (TURN_EVENTS.has(event.type) || ownedApproval)) out.generationRequestId=owner.id;
+    // A queued echo is not the original prompt. Only a proven terminal can
+    // reclaim the prompt's journal scope after steering.
+    const ownedTurn = owner?.queue ? event.type === 'agent_settled' : TURN_EVENTS.has(event.type);
+    if(owner && (ownedTurn || ownedApproval)) out.generationRequestId=owner.id;
     if(event.type==='message_update') {
       const ae=event.assistantMessageEvent;
       if(owner && !owner.visible) {
@@ -94,7 +175,8 @@ export function createModelGeneration({ subagent = false } = {}) {
       const m=event.message;
       owner.last=m.stopReason==='error' || m.stopReason==='aborted'
         ? {outcome:'failed',failure:classifyGenerationError({message:m.errorMessage,source:'pi-assistant',stopReason:m.stopReason})}
-        : ['stop','toolUse','length'].includes(m.stopReason)?{outcome:'success'}:{outcome:'unknown'};
+        : ['stop','length'].includes(m.stopReason) || !owner.queue && m.stopReason==='toolUse'
+          ? {outcome:'success'} : {outcome:'unknown'};
     }
     if(owner && event.type==='auto_retry_end' && event.success===false && typeof event.finalError==='string') {
       // Some failed native retries end without another assistant message.

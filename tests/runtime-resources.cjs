@@ -6,7 +6,7 @@ const { JSDOM } = require('jsdom');
   const ownedViews = new Set();
   try {
   global.window = dom.window; global.document = dom.window.document;
-  const { createResourceLauncher, resourceText, runtimeActionNotice } = await import('../public/runtime-resources.js');
+  const { createResourceLauncher, refreshRuntimeResources, flushDeferredRuntimeResources, resourceText, runtimeActionNotice } = await import('../public/runtime-resources.js');
   const { createRuntimeStore } = await import('../public/runtime-store.js');
   let checks = 0;
   const ok = (label, value) => { assert.ok(value, label); checks++; console.log('  ok  ' + label); };
@@ -243,6 +243,36 @@ const { JSDOM } = require('jsdom');
     if (String(url) === '/api/runtime-sessions' && !options.body && held) { gets++; return { json: () => new Promise(resolve => { releaseRead = () => { held = false; resolve(uiSnapshot()); }; }) }; }
     return baseFetch(url, options);
   };
+  // Startup recovery owns the first authoritative registry read. Lifecycle
+  // notifications observed during that read must not start a competing GET.
+  const startupOwner = owner('created');
+  state.setRuntimeTransport({ online: true, recovering: true });
+  const beforeStartupGets = gets;
+  state.observeRuntimeFrame({ type: 'runtime_state', owner: startupOwner,
+    item: { ...item('created', true), lifecycle: 'starting', revision: revision + 1 } });
+  state.observeRuntimeFrame({ type: 'runtime_state', owner: startupOwner,
+    item: { ...item('created', true), lifecycle: 'ready', revision: revision + 2 } });
+  state.observeRuntimeFrame({ type: 'runtime_closed', backendInstance: 'ui', conversationId: 'created', owner: startupOwner,
+    item: { ...item('created'), lifecycle: 'dormant', revision: revision + 3 } });
+  await new Promise(resolve => setImmediate(resolve));
+  ok('startup lifecycle transitions do not compete with recovery registry read', gets === beforeStartupGets);
+  state.setRuntimeTransport({ online: true, recovering: false });
+  await flushDeferredRuntimeResources();
+  ok('registry read resumes once after recovery owns startup', gets === beforeStartupGets + 1);
+  held = true;
+  const priorTransport = refreshRuntimeResources();
+  await until(() => releaseRead);
+  held = false;
+  state.setRuntimeTransport({ online: false, recovering: true });
+  await refreshRuntimeResources({ afterMutation: true });
+  state.setRuntimeTransport({ online: true, recovering: false });
+  const tail = flushDeferredRuntimeResources();
+  await new Promise(resolve => setImmediate(resolve));
+  const startedTail = gets === beforeStartupGets + 3;
+  releaseRead();
+  await Promise.all([priorTransport, tail]);
+  ok('old transport GET cannot absorb a new lifecycle read after recovery', startedTail && gets === beforeStartupGets + 3);
+  releaseRead = null;
   state.seedRuntimeSnapshot(uiSnapshot()); const beforeGets = gets;
   for (let n = 1; n <= 100; n++) state.observeRuntimeFrame({ type: 'runtime_event', owner: owner('created'), eventSequence: n, event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'x' } } });
   ok('100 deltas trigger zero resource reads', gets === beforeGets);

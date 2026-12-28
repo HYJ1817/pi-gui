@@ -719,7 +719,7 @@ rl.on('line',async line=>{
             fallback.submissionResult(owner.conversationId, command.id, ack.ok);
           }));
           await until(() => enteredSwitch);
-          const cancelled = await action({ action:'command', owner:a, command:{ type:'abort' } });
+          const cancelled = await action({ action:'command', owner:a, stopTarget:store.get(a.conversationId).item.stopTarget, command:{ type:'abort' } });
           assert.equal(cancelled.ok,true);
           assert.equal(fallback.active(a.conversationId),false);
           releaseSwitch();

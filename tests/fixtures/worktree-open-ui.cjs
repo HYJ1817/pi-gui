@@ -117,6 +117,8 @@ module.exports = async function checkManagedOpen(ok) {
   }
   try {
     w.eval(bundle(path.join(pub, 'app.js')).code);
+    await until(() => source?.onopen);
+    source.onopen();
     await until(() => w.runtimeStore.get('A') && d.querySelector('.pj-row-menu-trigger'));
     w.S.bridgeState = 'ready';
     w.S.state = { sessionId: 'classic' };

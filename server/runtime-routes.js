@@ -56,7 +56,9 @@ export function createRuntimeRoutes({ registry, validateWorkspace = async () => 
       }
       if (req.method !== 'POST') return json(res, 405, { ok: false, code: 'invalid_request' });
       const body = parseJsonObject(await readRawBody(req, 96 * 1024 * 1024), { allowEmpty: false });
-      if (!closed(body, ['action', 'owner', 'args', 'conversationId', 'allowThird', 'command', 'cursor', 'edit', 'requestId'])) fail();
+      if (!closed(body, ['action', 'owner', 'args', 'conversationId', 'allowThird', 'command', 'cursor', 'edit', 'requestId', 'stopTarget'])) fail();
+      if (Object.hasOwn(body, 'stopTarget') && (body.action !== 'command' || body.command?.type !== 'abort'
+        || typeof body.stopTarget !== 'string' || Object.hasOwn(body.command, 'compactionId'))) fail();
       // Older renderers sent this quota confirmation flag. Accept at the
       // transport boundary, then deliberately discard it before backend calls.
       beforeAction(body);
@@ -87,6 +89,7 @@ export function createRuntimeRoutes({ registry, validateWorkspace = async () => 
           result = await registry.restart(body.owner, body.args, () => !req.aborted && !res.destroyed); break;
         case 'command':
           result = await registry.command(body.owner, body.command, {
+            stopTarget: body.stopTarget ?? null,
             requestConnected: () => !req.aborted && !res.destroyed,
             ...(['steer', 'follow_up'].includes(body.command?.type) && Object.hasOwn(body, 'cursor') ? { steerCursor: body.cursor } : {}),
           });

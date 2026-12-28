@@ -453,6 +453,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       outcome: outcome ? { kind: outcome.kind, reason: outcome.reason, sequence: outcome.sequence } : null,
       error: live?.error || (pendingChildBindings.has(record) ? 'metadata_write_failed' : exit ? 'runtime_unavailable' : null),
       stop: live?.adapter?.getState().stop || null,
+      ...(live?.stopTarget ? { stopTarget: live.stopTarget } : {}),
       ...(live?.cleanupState ? { cleanupState: live.cleanupState } : {}),
       ...(live ? { execution: executionMetadata(live) } : {}) };
   }
@@ -621,7 +622,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (executionBoundary) delete live.pendingTitleObservation;
     if (executionBoundary || event.type === 'bridge_status' && event.state !== 'ready') {
       clearCompaction(live);
-      live.stopAttempt = null;
+      live.stopAttempt = live.stopTarget = null;
       live.queuedInputs = 0;
     }
     event = observeCompaction(live, event);
@@ -660,6 +661,11 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     }
     if (event.type === 'stop_state' && !event.pending && event.queue === 'cleared') live.queuedInputs = 0;
     if (event.type === 'agent_start') {
+      // A continuation without prompt admission must also own a fresh Stop.
+      if (!live.stopTarget || live.activity === 'idle') {
+        live.stopTarget = randomUUID();
+        live.stopAttempt = null;
+      }
       if (!live.agentActive && !live.pendingTurns.size) live.turnRevision++;
       live.steerStart = live.sequence + 1;
       live.agentActive = true; live.runObserved = true;
@@ -963,7 +969,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (draining) throw fail('stale_runtime');
     const live = { record, id: randomUUID(), generation: randomUUID(), sessionId: null, lifecycle: 'starting', activity: 'idle', agentActive: false, pendingTurns: new Map(),
       turnRevision: 0, queuedInputs: 0, retirementRevision: 0,
-      steerStart: null, steerReceipts: new Map(), compactRequest: null, compactionRevision: 0, stopAttempt: null,
+      steerStart: null, steerReceipts: new Map(), compactRequest: null, compactionRevision: 0, stopAttempt: null, stopTarget: null,
       providerSessionIdentity: record.sessionIdentity,
       /* 启动时捕获的协调键：与闸门（Planner 互斥）使用同一份同步算法。
        * 同一仓库的所有工作树得到同一个键，路径包含之外的同库并发因此
@@ -1429,7 +1435,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (failure) throw fail(failure.code || 'branch_unconfirmed');
     return openProjectSession(native);
   }
-  async function command(expected, cmd, { requestConnected = () => true, steerCursor, queueIfBusy = false } = {}) {
+  async function command(expected, cmd, { requestConnected = () => true, steerCursor, stopTarget, queueIfBusy = false } = {}) {
     let live = resolve(expected);
     if (!cmd || !COMMANDS.has(cmd.type) || typeof cmd.id === 'number' || Object.hasOwn(cmd, 'sessionPath') || Object.hasOwn(cmd, '__owner')) throw fail('invalid_command');
     const compactEpoch = cmd.branchEpoch;
@@ -1445,6 +1451,11 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (cmd.type === 'abort' && Object.hasOwn(cmd, 'compactionId')) {
       if (!live.compactRequest || cmd.compactionId !== live.compactRequest.id) throw fail('stale_runtime');
       cmd = { type: 'abort' };
+    } else if (cmd.type === 'abort' && stopTarget !== undefined) {
+      // HTTP callers must name the observed run before revoking fallback or
+      // changing any state. In-process callers already hold a registry lease.
+      if (typeof stopTarget !== 'string' || stopTarget !== live.stopTarget || live.compactRequest) throw fail('stale_runtime');
+      if (live.stopAttempt || live.activity === 'stopping') throw fail('stop_in_progress');
     }
     const compactionRevision = live.compactionRevision;
     const enteringTurn = TURNS.has(cmd.type) || cmd.type === 'compact';
@@ -1518,6 +1529,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       if (live.stopAttempt !== attempt) return result;
       live.stopAttempt = null;
       if (result.ok) {
+        live.stopTarget = null;
         if (request && live.compactRequest === request) clearCompaction(live);
         live.activity = 'idle'; live.agentActive = false; live.pendingTurns.clear(); live.approvals.clear();
         /* 有些 adapter 的 abort 不保证补发 agent_settled；成功停下且此前确有
@@ -1559,6 +1571,9 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       cmd = { ...cmd, id: !confirmedSteer && typeof cmd.id === 'string' ? cmd.id : randomUUID() };
       if (live.pendingTurns.has(cmd.id)) throw fail('invalid_command');
       if (live.pendingTurns.size >= MAX_PENDING_TURNS) throw fail('runtime_request_limit');
+      // Additional input joins the same stoppable run. An idle fallback
+      // keeps its previous target until a successor is admitted.
+      if (!live.stopTarget || live.activity === 'idle') live.stopTarget = randomUUID();
       live.pendingTurns.set(cmd.id, cmd.type);
       live.turnRevision++;
       /* 新的一轮提交意味着上一轮结果已被用户处理；清掉旧终态与属于上一轮的

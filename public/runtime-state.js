@@ -106,20 +106,23 @@ export function beginRuntimeSubmission(id) {
 /* SSE 传输不是 Runtime 会话生命周期。连接短暂中断时，后端可能仍在执行，
  * 所以 Runtime 视图在权威同步完成前锁住发送与停止。这份状态
  * 由 app.js 的 EventSource 生命周期更新，视图只读并订阅同一个广播。 */
-const runtimeTransport = { online: true, recovering: false, epoch: 0, frozenAt: null };
+const runtimeTransport = { online: true, recovering: false, failed: false, readOnly: false, epoch: 0, frozenAt: null };
 export function getRuntimeTransport() { return { ...runtimeTransport }; }
-export function setRuntimeTransport({ online, recovering } = {}) {
+export function setRuntimeTransport({ online, recovering, failed = false, readOnly = false } = {}) {
   const nextOnline = online !== false;
   const nextRecovering = recovering === true;
-  if (runtimeTransport.online === nextOnline && runtimeTransport.recovering === nextRecovering) return false;
+  if (runtimeTransport.online === nextOnline && runtimeTransport.recovering === nextRecovering
+    && runtimeTransport.failed === failed && runtimeTransport.readOnly === readOnly) return false;
   // One presentation cut for all Runtime panes, including those mounted after
   // the disconnect. A reconnect attempt is not yet an authoritative snapshot.
   runtimeTransport.frozenAt = nextOnline && !nextRecovering ? null : runtimeTransport.frozenAt ?? Date.now();
   runtimeTransport.online = nextOnline;
   runtimeTransport.recovering = nextRecovering;
+  runtimeTransport.failed = failed;
+  runtimeTransport.readOnly = readOnly;
   runtimeTransport.epoch++;
   for (const lease of submissions.values()) lease.receipt?.cancel();
-  broadcast({ type: 'runtime_transport', online: nextOnline, recovering: nextRecovering, epoch: runtimeTransport.epoch });
+  broadcast({ type: 'runtime_transport', readOnly, online: nextOnline, recovering: nextRecovering, epoch: runtimeTransport.epoch });
   return true;
 }
 
@@ -137,8 +140,40 @@ runtimeStore.setApprovalExpiredObserver(({ owner, id, approvalDeadline }) => {
   syncApprovalNotice(runtimeStore.get(owner?.conversationId), runtimeStore.backendInstance());
   broadcast({ type: 'runtime_approval_expired', owner, id, approvalDeadline });
 });
+// All Stop surfaces share one request for this exact registry run. The
+// record may survive a reconnect or be reused for a successor in-place.
+const stops = new WeakMap();
+export function runtimeStopPending(record) {
+  const attempt = stops.get(record);
+  return Boolean(attempt && attempt.epoch === runtimeTransport.epoch && attempt.target === record.item.stopTarget
+    && attempt.owner === ownerIdentity(record.owner) && attempt.backend === runtimeStore.backendEpoch());
+}
+export async function stopRuntimeTurn(record, send) {
+  if (!record?.owner || !runtimeTransport.online || runtimeTransport.recovering || runtimeStopPending(record)
+    || record.item.activity === 'stopping' || record.item.stop?.pending) return null;
+  const owner = { ...record.owner };
+  const attempt = { owner: ownerIdentity(owner), backend: runtimeStore.backendEpoch(),
+    target: record.item.stopTarget, epoch: runtimeTransport.epoch };
+  const current = () => runtimeStore.get(owner.conversationId) === record
+    && stops.get(record) === attempt && runtimeStopPending(record);
+  stops.set(record, attempt);
+  try {
+    broadcast();
+    if (!current()) return null;
+    const result = await send({ action: 'command', owner, stopTarget: attempt.target, command: { type: 'abort' } });
+    return current() ? result : null;
+  } finally {
+    if (stops.get(record) === attempt) {
+      const redraw = current();
+      stops.delete(record);
+      if (redraw) broadcast();
+    }
+  }
+}
+
 // 共享待提交状态，防止中央/弹窗同时提交同一审批。后端仍是权限校验的唯一裁决者。
 export async function respondToRuntimeApproval(owner, approval, send) {
+  if (!runtimeTransport.online || runtimeTransport.recovering) return null;
   if (!runtimeStore.beginApproval(owner, approval)) { broadcast(); return null; }
   broadcast();
   let result;
@@ -178,6 +213,16 @@ export function patchRuntimeTitle(conversationId, payload) {
 
 /** SSE 帧入口：返回 true 表示这份帧真的改动了 store（视图据此重画）。 */
 export function observeRuntimeFrame(frame) {
+  return applyRuntimeFrame(frame, false);
+}
+
+// Registry history is authoritative for the store and execution cursor.
+// Only side-effect subscribers see a replay. A wire field cannot opt in.
+export function observeRecoveredRuntimeFrame(frame) {
+  return applyRuntimeFrame(frame, true);
+}
+
+function applyRuntimeFrame(frame, recovering) {
   const id = frame.owner?.conversationId || frame.conversationId;
   const prior = runtimeStore.get(id);
   const lifecycle = prior?.item?.lifecycle, owner = prior?.owner, error = prior?.item?.error;
@@ -197,7 +242,7 @@ export function observeRuntimeFrame(frame) {
   const lease = submissions.get(id);
   if (lease?.receipt) {
     if (!lease.current()) lease.receipt.cancel();
-    else if (frame.type === 'runtime_event' && !frame._replay && ownerIdentity(frame.owner) === ownerIdentity(next.owner)) {
+    else if (frame.type === 'runtime_event' && !recovering && !frame._replay && ownerIdentity(frame.owner) === ownerIdentity(next.owner)) {
       lease.receipt.observe(frame.event);
     }
   }
@@ -205,7 +250,7 @@ export function observeRuntimeFrame(frame) {
     if (frame.type === 'runtime_state') seedRuntimeExecution(next?.item);
     else if (frame.type === 'runtime_closed') retireRuntimeExecution(frame.owner);
   } catch { /* observation only */ }
-  broadcast(frame);
+  broadcast(recovering ? { ...frame, _replay: true, event: { ...frame.event, _replay: true } } : frame);
   if (frame.type === 'runtime_closed' || frame.type === 'runtime_state' &&
       (lifecycle !== next?.item?.lifecycle || owner?.runtimeGeneration !== next?.owner?.runtimeGeneration || error !== next?.item?.error)) {
     for (const fn of [...lifecycleListeners]) fn();

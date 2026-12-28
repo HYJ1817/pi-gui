@@ -671,6 +671,38 @@ async function main() {
       dom.window.close();
     }
   }
+  // Complete the real app entry with fetch returning a permanently pending
+  // JSON body. A manual recheck must neither reopen SSE nor issue commands.
+  {
+    const { w, dom } = await browser('ready');
+    const original = w.fetch, requests = [];
+    const snapshot = { ok: true, backendInstance: 'p5-fixture', items: [] };
+    let late;
+    w.fetch = async (url, options = {}) => {
+      if (url !== '/api/runtime-sessions') return original(url, options);
+      requests.push(options);
+      if (requests.length === 1) return { ok: true, json: () => new Promise(resolve => { late = resolve; }) };
+      return { ok: true, json: async () => snapshot };
+    };
+    const source = w.events;
+    source.onopen();
+    await new Promise(resolve => setTimeout(resolve, 420));
+    const button = () => w.document.querySelector('#runtime-reconnection button');
+    check(button()?.textContent === '结束等待' && w.S.transportRecovering && !!late, 'P5 app exposes a real exit during JSON parsing');
+    button().focus(); button().click();
+    await new Promise(resolve => setImmediate(resolve));
+    check(requests[0].signal.aborted && w.document.activeElement === button() && button().textContent === '重新核对',
+      'P5 cancellation releases the waiter while JSON remains pending, preserving retry focus');
+    check(w.S.transportOnline && !w.S.transportRecovering, 'P5 failed Runtime does not freeze Classic');
+    button().click();
+    await new Promise(resolve => setTimeout(resolve, 25));
+    check(w.events === source && !button() && requests.length === 2 && requests.every(o => !o.body),
+      'P5 same SSE retries with a single GET and no Runtime write');
+    late({ ok: false, code: 'registry_unavailable' });
+    await new Promise(resolve => setImmediate(resolve));
+    check(!button() && requests.length === 2, 'P5 late parsed error cannot reopen retry');
+    dom.window.close();
+  }
   for (const state of ['ready', 'starting', 'restarting', 'maintenance', 'exited', 'error', 'environment-required']) {
     const b = await browser(state);
     check(b.w.S.bridgeState === state, `refresh independently restores ${state}`);

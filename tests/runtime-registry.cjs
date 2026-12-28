@@ -73,6 +73,39 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
         await submit('after stop'); assert.equal(sent.length, 3);
       } finally { await f.instance.dispose(); }
     });
+    await check('P5 停止必须命中可见运行，重复和过期请求均不得触碰后继轮次', async () => {
+      const f = controlled('reconnect-stop');
+      try {
+        await f.instance.start({}); await tick();
+        const item = () => f.instance.snapshot().items[0], { owner } = item(), child = f.children[0];
+        let finish, calls = 0;
+        child.abortAndWait = cmd => {
+          assert.deepEqual(cmd, { type: 'abort' });
+          calls++;
+          return new Promise(resolve => { finish = resolve; });
+        };
+        const stop = stopTarget => f.instance.command(owner, { type: 'abort' }, { stopTarget });
+        await f.instance.command(owner, { type: 'prompt', message: 'first' });
+        const first = item().stopTarget;
+        assert.ok(first);
+        child.emit({ type: 'agent_start' });
+        assert.equal(item().stopTarget, first);
+        child.emit({ type: 'agent_settled' });
+        await f.instance.command(owner, { type: 'prompt', message: 'second' });
+        const second = item().stopTarget;
+        assert.notEqual(second, first);
+        await reject(() => stop(first), 'stale_runtime');
+        await reject(() => stop(null), 'stale_runtime');
+        assert.equal(calls, 0);
+        const pending = stop(second);
+        await reject(() => stop(second), 'stop_in_progress');
+        assert.equal(calls, 1);
+        finish({ ok: true });
+        await pending;
+        await reject(() => stop(second), 'stale_runtime');
+        assert.equal(calls, 1);
+      } finally { await f.instance.dispose(); }
+    });
     await check('手动压缩独占当前会话，匹配应答释放，失败不污染生成状态', async () => {
       const f = controlled('manual-compact');
       try {

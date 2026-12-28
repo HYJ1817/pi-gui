@@ -215,14 +215,20 @@ let quotaRequestSequence = 0;
 const quotaNonce = () => globalThis.crypto?.randomUUID?.() || `quota-${Date.now()}-${++quotaRequestSequence}`;
 
 function online() {
+  if (S.transportOnline === false || S.transportRecovering) return false;
+  if (!runtimeUsage) return true;
   const transport = getRuntimeTransport();
-  return transport.online && !transport.recovering && S.transportOnline !== false && !S.transportRecovering;
+  return transport.online && !transport.recovering;
 }
 
 function classicSource() {
   const { providerId, modelId } = modelIdentity(S.state?.model);
   return JSON.stringify([S.workspaceGeneration, S.bridgeInstance, S.bridgeRun, S.state?.sessionId,
-    S.legacyOwner?.sessionId, providerId, modelId, getRuntimeTransport().epoch]);
+    S.legacyOwner?.sessionId, providerId, modelId]);
+}
+
+function quotaConnection() {
+  return runtimeUsage ? getRuntimeTransport().epoch : null;
 }
 
 function canQuery() {
@@ -240,7 +246,7 @@ function canQuery() {
 
 function ownsQuery(ticket) {
   return ticket === query && ticket.scope === quotaScope() && ticket.epoch === S.quotaEpoch
-    && ticket.connection === getRuntimeTransport().epoch && (runtimeUsage || ticket.source === classicSource())
+    && ticket.connection === quotaConnection() && (runtimeUsage || ticket.source === classicSource())
     && canQuery();
 }
 
@@ -307,7 +313,7 @@ async function syncRemoteQuota(force = false) {
   if (!expanded() || !canQuery() || scope.quotaLoading) return;
   const previous = !force && query && ownsQuery(query) && scope.remoteQuota?.status === 'ok' ? query : null;
   retireQuota(false);
-  const ticket = query = { scope, epoch: ++S.quotaEpoch, connection: getRuntimeTransport().epoch,
+  const ticket = query = { scope, epoch: ++S.quotaEpoch, connection: quotaConnection(),
     source: runtimeUsage ? null : classicSource(), controller: new AbortController() };
   scope.quotaLoading = true;
   renderRemoteQuota();
@@ -343,6 +349,16 @@ async function syncRemoteQuota(force = false) {
   } catch {
     finishQuota(ticket, { status: 'error' });
   }
+}
+
+// A statistics dialog is a snapshot, never a new quota query. A late stats
+// read must not borrow the reading of another Runtime or the Classic window.
+export function statsQuota(owner, sessionId) {
+  if (!query || !ownsQuery(query)) return null;
+  if (owner) {
+    if (sessionId !== owner.sessionId || !sameUsageOwner(runtimeUsage?.owner, owner)) return null;
+  } else if (runtimeUsage || sessionId && sessionId !== S.state?.sessionId) return null;
+  return query.scope.remoteQuota;
 }
 
 export function quotaLabel(q) {
@@ -451,7 +467,9 @@ document.addEventListener('pi-gui:session-evidence-context', () => {
   if (!runtimeUsage && query && !ownsQuery(query)) invalidateQuota();
 });
 onRuntimeChange(frame => {
-  if (frame?.type === 'runtime_transport') invalidateQuota();
+  if (frame?.type !== 'runtime_transport') return;
+  if (runtimeUsage) invalidateQuota();
+  else renderRemoteQuota();
 });
 
 /* ---------- Local Usage 更新 ---------- */

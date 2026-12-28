@@ -116,12 +116,12 @@ export async function getJSON(url, headers, { signal } = {}) {
     if (headers) init.headers = headers;
     if (signal) init.signal = signal;
     const r = await fetch(url, init);
-    if (r.status >= 500) reportRequestFailure(url, r.status);
+    if (!signal?.aborted && r.status >= 500) reportRequestFailure(url, r.status);
     const result = await r.json();
     if (r.ok !== false && (route !== '/api/provider-auth' || quotaSerial === quotaAuthReadSerial)) observeModelCatalogResponse(url, result);
     return result;
   } catch (err) {
-    const aborted = err?.name === 'AbortError';
+    const aborted = signal?.aborted || err?.name === 'AbortError';
     if (!aborted) reportRequestFailure(url, 0);
     return { ok: false, error: err.message, network: true, ...(aborted ? { aborted: true } : {}) };
   }
@@ -144,14 +144,14 @@ export async function sendJSON(url, { method = 'POST', body, contentType, header
   if (headers) opts.headers = { ...opts.headers, ...headers };
   try {
     const r = await fetch(url, opts);
-    if (r.status >= 500) reportRequestFailure(url, r.status);
+    if (!signal?.aborted && r.status >= 500) reportRequestFailure(url, r.status);
     const result = await r.json();
     if (signal?.aborted) return { ok: false, network: true, aborted: true };
     if (r.ok !== false) observeModelCatalogResponse(url, result, true);
     return result;
   } catch (err) {
     // Intentional cancellation (pagehide, removal, switch) is not a network fault.
-    const aborted = err?.name === 'AbortError';
+    const aborted = signal?.aborted || err?.name === 'AbortError';
     if (!aborted) reportRequestFailure(url, 0);
     return { ok: false, error: err.message, network: true, ...(aborted ? { aborted: true } : {}) };
   }

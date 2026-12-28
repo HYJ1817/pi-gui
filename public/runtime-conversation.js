@@ -54,7 +54,7 @@ import { attachmentFileType, attachmentSendBlocked } from './attachment-types.js
 import { prepareAttachmentPreview } from './attachment-preview.js';
 import { renderAttachmentTray } from './attachment-view.js';
 import { runtimeStore as store, getRuntimeTransport, onRuntimeChange, respondToRuntimeApproval, refreshRuntimeViews,
-  beginRuntimeSubmission, runtimeSubmissionPending, onRuntimeSubmissionChange, settleRuntimeSubmission } from './runtime-state.js';
+  beginRuntimeSubmission, runtimeSubmissionPending, onRuntimeSubmissionChange, settleRuntimeSubmission, runtimeStopPending, stopRuntimeTurn } from './runtime-state.js';
 import { launchRuntimeSession, runtimeActionNotice, runRuntimeLifecycleAction, runtimeLifecyclePending,
   compactionStopPending, runtimeCompactionStatus, stopRuntimeCompaction } from './runtime-resources.js';
 import { createRuntimePromptSuggestion } from './runtime-prompt-suggestion.js';
@@ -122,7 +122,7 @@ import {
   clearRuntimeDraft,
   createRuntimeDraftCoordinator, textDraftKey, onRuntimeTextChange, editRuntimeText, writeRuntimeText,
   captureRuntimeTextDraft, textDraftPromoted,
-  runtimePromptId, watchSubmittedPrompt, markPendingRun, settlePendingRun, interruptPendingRun,
+  runtimePromptId, watchSubmittedPrompt, markPendingRun, preserveUnconfirmedSteer, settlePendingRun, interruptPendingRun,
   beginRecoveredDelivery, rememberRecoveredDelivery, readRecoveredDelivery, clearRecoveredDelivery,
   captureRecoveredInputs, discardRecoveredInputs, retireRecoveredInput, sameRecoveredInputs,
   DRAFT_MAX_CHARS,
@@ -374,7 +374,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   function viewOf(conversationId) {
     let view = views.get(conversationId);
     if (!view) {
-      view = { ...EMPTY, timeline: EMPTY_TIMELINE_VIEW(), attachments: [], attachmentRevision: 0 };
+      view = { ...EMPTY, get pendingStop() { return !channel && runtimeStopPending(store.get(conversationId)); }, timeline: EMPTY_TIMELINE_VIEW(), attachments: [], attachmentRevision: 0 };
       views.set(conversationId, view);
     }
     return view;
@@ -860,7 +860,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
     ensureModels(); draw();
     if (active && !channel) loadOrdinaryHistory();
-    if (!channel && active && id && (frame?.type === 'runtime_transport'
+    if (!channel && active && id && (frame?.type === 'runtime_transport' && !frame.readOnly
       || frame?.type === 'runtime_closed' && frame.conversationId === id && runnerExited(store.get(id)) && !current().resumeFailure)) {
       void autoResumeOrdinarySession(id);
     }
@@ -1949,7 +1949,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         view.autoResuming = false;
         if (alive && id === target) {
           draw();
-          if (active && reconnect) void autoResumeOrdinarySession(target);
+          if (active && reconnect && !getRuntimeTransport().readOnly) void autoResumeOrdinarySession(target);
         }
       }
     })();
@@ -2471,9 +2471,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (finishBackup?.() === false && view.submission === lease) {
         view.notice = uiText('发送原文未保存。', 'Original input not saved.');
       }
-      if (!held && !restored && steer && !accepted && ownsBackend() && view.dispatching && record.draft !== draft
-        && draft && lease.promptId && !lease.settled && ['project', 'worktree'].includes(record.item.kind)) {
-        if (markPendingRun(record, draft, lease.promptId, { steer: true })) interruptPendingRun(record, lease.promptId);
+      if (!held && !restored && steer && !accepted && ownsBackend() && view.dispatching && record.draftRevision !== revision
+        && draft && ['project', 'worktree'].includes(record.item.kind) && !preserveUnconfirmedSteer(record, draft)) {
+        view.notice = uiText('发送原文未保存。', 'Original input not saved.');
       }
       const owned = finishSubmission(view, lease);
       promptSuggestion?.confirm(lease, owned && suggestionReceipt);
@@ -2519,7 +2519,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     // A new dialog can arrive before the previous HTTP response.
     const approval = payload.command?.type === 'extension_ui_response';
     if (channel || !alive || !transport.online || transport.recovering || (view.pending && !stopping && !approval) || (stopping && stoppingRun(store.get(target), view))) return null;
-    const pendingKey = approval ? null : stopping ? 'pendingStop' : 'pending';
+    const pendingKey = approval || stopping ? null : 'pending';
     if (stopping) {
       const record = store.get(target);
       const ids = queue.interrupt(target, record);
@@ -2532,7 +2532,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     try {
       const currentTransport = channel ? transport : getRuntimeTransport();
       if (!channel && (currentTransport.epoch !== transport.epoch || !currentTransport.online || currentTransport.recovering)) return null;
-      const result = await runtimeSessionAction(payload);
+      const result = stopping ? await stopRuntimeTurn(store.get(target), runtimeSessionAction) : await runtimeSessionAction(payload);
+      if (!result || getRuntimeTransport().epoch !== transport.epoch) return null;
       const currentOwner = store.get(target)?.owner;
       if (store.backendEpoch() !== backendEpoch || !same(currentOwner, payload.owner)
         || !same(payload.owner, currentOwner)) return null;
@@ -5116,7 +5117,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       drawGenerationRetry(r, view);
       stop.hidden = !live || (r?.item?.activity === 'idle' && !fallbackActive && !compacting);
       stop.disabled = transportBlocked || stop.hidden || stopping || (compacting ? compactionStopPending(r) : busy && !fallbackActive && !view.pendingSteer);
-      stop.title = compacting ? uiText('停止上下文压缩', 'Stop context compaction')
+      stop.title = transportBlocked ? uiText('核对会话后可停止任务', 'Check sessions before stopping a task') : compacting ? uiText('停止上下文压缩', 'Stop context compaction')
         : r?.item?.activity === 'running' || r?.item?.activity === 'stopping' || view.pendingStop
           ? uiText('停止当前会话并清空全部排队消息（Esc）', 'Stop the current session and clear all queued messages (Esc)')
           : uiText('停止当前会话', 'Stop current session');
@@ -5133,7 +5134,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       send.setAttribute('aria-busy', String(busy));
     }
 
-    const key = JSON.stringify([id, r?.owner, r?.approvals]);
+    const key = JSON.stringify([id, r?.owner, r?.approvals, transportBlocked]);
     if (key !== approvalKey) {
       for (const row of approvals.children) {
         const field = row.querySelector('textarea');
@@ -5151,7 +5152,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       for (const a of channel ? [] : r?.approvals || []) {
         const priorRow = priorRows.get(a);
         if (priorRow && same(r.owner, priorRow._runtimeOwner) && same(priorRow._runtimeOwner, r.owner)) {
-          priorRow.querySelectorAll('button,textarea').forEach(control => { control.disabled = a.submitting === true; });
+          priorRow.querySelectorAll('button,textarea').forEach(control => { control.disabled = a.submitting === true || transportBlocked && control.tagName === 'BUTTON'; });
           approvals.append(priorRow); continue;
         }
         const approvalOwner = { ...r.owner }, approvalId = id;
@@ -5209,7 +5210,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           submit.type = 'button'; submit.onclick = () => respond({ value: value.value }); row.append(value); actions.append(submit);
         }
         const cancel = el('button', 'btn ghost', uiText('取消', 'Cancel')); cancel.type = 'button'; cancel.onclick = () => respond({ cancelled: true }); actions.append(cancel); row.append(actions);
-        row.querySelectorAll('button,textarea').forEach(control => { control.disabled = a.submitting === true; });
+        row.querySelectorAll('button,textarea').forEach(control => { control.disabled = a.submitting === true || transportBlocked && control.tagName === 'BUTTON'; });
         approvals.append(row);
       }
     }

@@ -87,6 +87,14 @@ export function createRuntimeQueue({ host, owns, current, deliver, refresh }) {
     }
   }
 
+  function armWaitTimer(row) {
+    row.waitTimer ??= setTimeout(() => {
+      row.waitTimer = null;
+      retainFrom(row);
+      refresh();
+    }, 15000);
+  }
+
   async function dispatch(row) {
     if (!held.has(row) || row.sending) return;
     clearTimeout(row.timer);
@@ -100,7 +108,12 @@ export function createRuntimeQueue({ host, owns, current, deliver, refresh }) {
     // predecessor cannot accidentally release the next message.
     if ([...held].some(other => other.record === row.record && other.sending)) {
       row.waiting = true;
+      armWaitTimer(row);
       return;
+    }
+    if (row.waiting && !row.successor && !(row.after && row.record.item.activity !== 'idle')) {
+      clearTimeout(row.waitTimer);
+      row.waitTimer = null;
     }
     row.waiting = false;
     if (row.view.submission) {
@@ -110,7 +123,7 @@ export function createRuntimeQueue({ host, owns, current, deliver, refresh }) {
     // The terminal event precedes the idle summary. A successor's admission
     // can likewise precede its first user block. Never guess across either gap.
     if (row.successor || row.after && row.record.item.activity !== 'idle') {
-      row.waitTimer ??= setTimeout(() => { retainFrom(row); refresh(); }, 15000);
+      armWaitTimer(row);
       return;
     }
     clearTimeout(row.waitTimer);

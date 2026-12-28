@@ -1,6 +1,6 @@
 import { fetchRuntimeSessions, runtimeSessionAction } from './api.js';
 import { getRuntimeTransport, runtimeStore as store, observeRuntimeFrame, onRuntimeChange, seedRuntimeSnapshot, respondToRuntimeApproval,
-  beginRuntimeSubmission, runtimeSubmissionPending, onRuntimeSubmissionChange } from './runtime-state.js';
+  beginRuntimeSubmission, runtimeSubmissionPending, onRuntimeSubmissionChange, runtimeStopPending, stopRuntimeTurn } from './runtime-state.js';
 import { restartRuntimeSession } from './runtime-restart.js';
 import { launchRuntimeSession, resourceText, runtimeActionNotice, runtimeClosePrompt, runRuntimeLifecycleAction, runtimeLifecyclePending,
   compactionStopPending, runtimeCompactionStatus, stopRuntimeCompaction } from './runtime-resources.js';
@@ -200,7 +200,9 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
     const stop = button(uiText('停止', 'Stop'), () => {
       const record = store.get(selected);
       if (isRuntimeCompacting(record)) return stopRuntimeCompaction(record);
-      return owned('command', { command: { type: 'abort' } });
+      return stopRuntimeTurn(record, runtimeSessionAction).then(result => {
+        if (result && alive && store.get(selected) === record) notice.textContent = runtimeActionNotice(result) || '';
+      });
     });
     stop.classList.add('ghost'); controls.append(stop);
     const restart = button(uiText('重启', 'Restart'), () => owned('restart')); restart.classList.add('ghost'); controls.append(restart);
@@ -236,20 +238,30 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
     };
     offLanguage = onUiLanguageChange(updateLanguage);
 
+    let pendingRegistryEpoch = null;
+    function selectFromRegistry() {
+      pendingRegistryEpoch = null;
+      if (intent || store.get(selected)) return;
+      const choices = selectable();
+      const match = workspace ? choices.find(r => workspaceMatches(r.item))
+        : initialSelected ? choices.find(r => r.item.conversationId === initialSelected) : choices[0];
+      selected = match?.item.conversationId || null;
+    }
     async function refresh({ preserveNotice = false } = {}) {
-      const n = ++request, snapshot = await fetchRuntimeSessions({ signal: AbortSignal.timeout(10000) });
-      if (!alive || n !== request) return;
+      const n = ++request, transport = getRuntimeTransport();
+      pendingRegistryEpoch = transport.epoch;
+      // Recovery owns the registry until it finishes. The shared Store
+      // broadcasts the accepted snapshot and the transport transition.
+      if (transport.recovering) { draw(); return; }
+      const snapshot = await fetchRuntimeSessions({ signal: AbortSignal.timeout(10000) });
+      if (!alive || n !== request || transport.epoch !== getRuntimeTransport().epoch) return;
+      pendingRegistryEpoch = null;
       if (!snapshot.ok) {
         if (!preserveNotice) notice.textContent = snapshot.error || uiText('无法读取会话', 'Unable to read sessions');
         return;
       }
       if (!seedRuntimeSnapshot(snapshot)) return;
-      if (!intent && !store.get(selected)) {
-        const choices = selectable();
-        const match = workspace ? choices.find(r => workspaceMatches(r.item))
-          : initialSelected ? choices.find(r => r.item.conversationId === initialSelected) : choices[0];
-        selected = match?.item.conversationId || null;
-      }
+      selectFromRegistry();
       draw();
     }
     async function action(payload, after, submission = null) {
@@ -354,6 +366,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       }
     }
     function draw() {
+      if (pendingRegistryEpoch !== null && pendingRegistryEpoch !== getRuntimeTransport().epoch && transportReady()) selectFromRegistry();
       resources.textContent = resourceText();
       notice.textContent = sessionNoticeText(notice.textContent);
       const focused = document.activeElement, focusId = focused?.dataset.conversationId;
@@ -401,10 +414,12 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       input.readOnly = Boolean(r.item.draftUnavailable);
       draftStatus();
       send.disabled = transportBlocked || busy || runtimeSubmissionPending(selected) || input.readOnly || r.item.lifecycle !== 'ready' || r.item.activity !== 'idle' || compacting;
-      stop.disabled = transportBlocked || busy || !r.owner || (compacting ? compactionStopPending(r) : r.item.activity === 'idle');
+      stop.disabled = transportBlocked || busy || !r.owner || (compacting ? compactionStopPending(r) : r.item.activity !== 'running' || runtimeStopPending(r));
       if (transportBlocked) {
         transportNotice = true;
-        notice.textContent = transport.recovering
+        notice.textContent = transport.failed
+          ? uiText('执行状态未知，重新核对后可停止任务。', 'Task status unknown. Check again before stopping.')
+          : transport.recovering
           ? uiText('正在重连并同步会话，执行状态未知。', 'Reconnecting and syncing sessions. Execution status is unknown.')
           : uiText('与后端断开，正在重连，执行状态未知。', 'Disconnected from the backend. Reconnecting. Execution status is unknown.');
       } else if (transportNotice) {
@@ -418,7 +433,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       processBox.querySelectorAll('button,textarea').forEach(control => { control.disabled = transportBlocked || busy; });
       if (!r.owner && !existingResume) { const resume = button(uiText('恢复会话', 'Resume session'), () => launch({ action: 'resume', conversationId: selected })); resume.dataset.resume = 'true'; resume.disabled = transportBlocked || busy; resume.classList.add('primary'); controls.append(resume); }
       if (r.owner) controls.querySelector('[data-resume]')?.remove();
-      const nextApprovalKey = JSON.stringify([selected, r.owner, r.approvals]);
+      const nextApprovalKey = JSON.stringify([selected, r.owner, r.approvals, transportBlocked]);
       if (nextApprovalKey === approvalKey) return;
       /* Rebuilding for a language change must keep an unfinished input tied to
        * its owner and request. A and B may reuse the same Pi request id. */
@@ -434,7 +449,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       for (const a of r.approvals) {
         const priorRow = priorRows.get(a);
         if (priorRow && same(r.owner, priorRow._runtimeOwner) && same(priorRow._runtimeOwner, r.owner)) {
-          priorRow.querySelectorAll('button,textarea').forEach(control => { control.disabled = a.submitting === true; });
+          priorRow.querySelectorAll('button,textarea').forEach(control => { control.disabled = a.submitting === true || transportBlocked && control.tagName === 'BUTTON'; });
           approvals.append(priorRow); continue;
         }
         const approvalOwner = { ...r.owner }, approvalConversation = selected;
@@ -471,7 +486,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
           const submit=button(uiText('提交', 'Submit'), () => respond({ value: value.value })); submit.classList.add('primary'); row.append(value); actions.append(submit);
         }
         const cancel=button(uiText('取消', 'Cancel'), () => respond({ cancelled: true })); cancel.classList.add('ghost'); actions.append(cancel); row.append(actions);
-        row.querySelectorAll('button,textarea').forEach(control => { control.disabled = a.submitting === true; }); approvals.append(row);
+        row.querySelectorAll('button,textarea').forEach(control => { control.disabled = a.submitting === true || transportBlocked && control.tagName === 'BUTTON'; }); approvals.append(row);
       }
     }
     render = draw;

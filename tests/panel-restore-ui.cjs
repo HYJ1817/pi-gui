@@ -27,7 +27,7 @@ async function checkRuntimeRestore(html, ok) {
   const registered = [item, worktreeItem];
   const sameOwner = (a, b) => a && b && Object.keys(a).length === Object.keys(b).length
     && Object.keys(b).every(key => Object.hasOwn(a, key) && a[key] === b[key]);
-  const launch = async (tabs, paneState = '', projects = [project], recovery = 'current') => {
+  const launch = async (tabs, paneState = '', projects = [project], recovery = 'current', concurrentPanel = false) => {
     const { window: w } = new JSDOM(html, { url: 'http://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true });
     const requests = [], restarts = [], writes = [], eventReads = [], historyReads = [], probes = [];
     w.localStorage.setItem('pi-gui.selected-conversation.v1', id);
@@ -36,13 +36,25 @@ async function checkRuntimeRestore(html, ok) {
     w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
     w.ResizeObserver = class { observe() {} disconnect() {} };
     w.HTMLElement.prototype.scrollIntoView = () => {};
-    w.EventSource = class { close() {} };
+    let opened = false, earlyRegistryReads = 0, registryReads = 0;
+    w.EventSource = class {
+      constructor() {
+        setTimeout(() => { opened = true; this.onopen?.(); }, 0);
+      }
+      close() {}
+    };
     w.fetch = async (url, options = {}) => {
       requests.push(url);
       const json = data => ({ ok: true, status: 200, json: async () => ({ ok: true, ...data }) });
       if (url === '/api/status') return json({ cwd: '', hasProject: false, state: 'no-project', bridgeState: 'no-project' });
       if (url === '/api/projects') return json({ items: projects });
       if (url === '/api/runtime-sessions') {
+        if (!options.body && !opened) earlyRegistryReads++;
+        if (!options.body && ++registryReads === 1 && concurrentPanel) {
+          // Hold recovery until a competing panel read has had time to seed.
+          w.openRuntimeSessions(project, null, { selectedId: worktreeOwner.conversationId });
+          await new Promise(resolve => setImmediate(resolve));
+        }
         if (!options.body) return json({ backendInstance: 'backend', items: registered });
         const body = JSON.parse(options.body);
         if (body.action === 'restart-impact') {
@@ -87,13 +99,14 @@ async function checkRuntimeRestore(html, ok) {
     };
     w.eval(code);
     await new Promise(resolve => w.requestAnimationFrame(() => w.requestAnimationFrame(resolve)));
-    return { w, requests, restarts, writes, probes, eventReads, historyReads, find: selector => w.document.querySelector(selector) };
+    return { w, requests, restarts, writes, probes, eventReads, historyReads, earlyRegistryReads, registryReads, find: selector => w.document.querySelector(selector) };
   };
 
   const state = JSON.stringify([[scope, { changes: { lastChangesListScroll: 600 } }]]);
-  const { w, find, requests, eventReads, historyReads } = await launch(checkpoint('changes'), state);
+  const { w, find, requests, eventReads, historyReads, earlyRegistryReads } = await launch(checkpoint('changes'), state);
   let closed;
   try {
+    ok('loadStatus does not race the EventSource recovery registry read', earlyRegistryReads === 0);
     ok('startup selects the saved Runtime', find('#workspace').dataset.workspaceView === 'runtime'
       && w.gitConversationScope() === id);
     ok('startup recovered the registered owner and its history before restoring the panel',
@@ -125,6 +138,16 @@ async function checkRuntimeRestore(html, ok) {
     await new Promise(resolve => w.requestAnimationFrame(resolve));
     ok('Skills navigation sends the registered Skills id', requests.includes('/api/skills?project=' + project.skillsProjectId));
   } finally { w.close(); }
+
+  const concurrent = await launch(checkpoint('changes'), state, [project], 'current', true);
+  try {
+    ok('opening isolated sessions during startup does not supersede the recovery GET',
+      concurrent.registryReads === 1 && concurrent.eventReads.length === 2 && concurrent.historyReads.length === 2
+      && concurrent.w.gitConversationScope() === id && !concurrent.find('#runtime-reconnection')
+      && !concurrent.find('#rightPane').hidden && concurrent.find('.chg-list')?.scrollTop === 600);
+    ok('the open dialog renders the recovered list and preserves its own preselection',
+      concurrent.find('#modalCard .runtime-list [aria-pressed="true"]')?.dataset.conversationId === worktreeOwner.conversationId);
+  } finally { concurrent.w.close(); }
 
   for (const recovery of ['missing', 'foreign']) {
     const rejected = await launch(checkpoint('changes'), state, [project], recovery);

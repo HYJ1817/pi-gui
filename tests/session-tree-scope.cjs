@@ -46,7 +46,10 @@ async function fixture(t) {
   w.addEventListener('error', event => errors.push(event.error?.stack || event.message));
   w.matchMedia = query => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} });
   w.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
-  w.EventSource = class { addEventListener() {} removeEventListener() {} close() {} };
+  w.EventSource = class {
+    constructor() { setImmediate(() => this.onopen?.()); }
+    addEventListener() {} removeEventListener() {} close() {}
+  };
   w.HTMLElement.prototype.scrollTo = function ({ top = 0 } = {}) { this.scrollTop = top; };
   const json = data => ({ ok: true, status: 200, json: async () => data });
   w.fetch = async (input, options = {}) => {
@@ -58,6 +61,11 @@ async function fixture(t) {
     if (url.pathname === '/api/projects') return json({ ok: true, active: '', items: [] });
     if (url.pathname === '/api/runtime-sessions') {
       if (!body) return json(readbackFailure ? { ok: false } : { ok: true, backendInstance: 'fixture-backend', items });
+      if (body.action === 'events') {
+        const target = items.find(entry => entry.owner && entry.conversationId === body.owner.conversationId);
+        return json(target ? { ok: true, owner: target.owner, item: target, cursor: 0, bytes: 0,
+          historyRequired: false, events: [], approvals: [] } : { ok: false, code: 'stale_runtime' });
+      }
       if (body.command?.type === 'get_tree') {
         const value = failure ? { ok: false, code: 'pi_request_failed' } : { ok: true,
           data: malformed ? {} : tree(body.owner.conversationId === ids.A ? 'Runtime A message' : 'Runtime B message') };

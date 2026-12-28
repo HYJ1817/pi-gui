@@ -116,6 +116,16 @@ let checks = 0; const check = async (name, fn) => { await fn(); checks++; consol
       assert.equal(wire.length, before);
     });
     await check('客户端未知控制字段拒绝', async () => assert.equal((await post({ action: 'command', owner, command: { type: 'prompt' }, pid: 1 })).body.ok, false));
+    await check('P5 HTTP 普通停止拒绝空目标和旧目标，只向 Pi 发一次当前停止', async () => {
+      const body = { action: 'command', owner, command: { type: 'abort' } };
+      const before = wire.length, stopTarget = registry.snapshot().items[0].stopTarget;
+      assert.ok(stopTarget);
+      assert.equal((await post(body)).body.code, 'stale_runtime');
+      assert.equal((await post({ ...body, stopTarget: 'stale' })).body.code, 'stale_runtime');
+      assert.equal((await post({ ...body, stopTarget })).body.ok, true);
+      assert.equal((await post({ ...body, stopTarget })).body.code, 'stale_runtime');
+      assert.deepEqual(wire.slice(before), [{ type: 'abort' }]);
+    });
     await check('经典scope正确仍可独立发命令', async () => { assert.equal((await post({ type: 'get_state' }, { 'X-Pi-Gui-Owner': JSON.stringify(legacy) }, '/api/command')).body.ok, true); assert.equal(wire.at(-1).legacy, true); });
     pendingHealth = new Promise(r => resolveHealth = r);
     const entered=new Promise(r=>healthEntered=r);

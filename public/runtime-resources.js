@@ -187,35 +187,49 @@ export function runRuntimeLifecycleAction(conversationId, run) {
   return task;
 }
 
-let pending = null, again = false;
+let pending = null, deferred = false;
 export function refreshRuntimeResources({ afterMutation = false } = {}) {
-  if (pending) {
-    // A read started before the mutation cannot confirm its resulting owner.
-    if (afterMutation) again = true;
-    return pending;
+  const transportAtStart = getRuntimeTransport();
+  if (transportAtStart.recovering) {
+    deferred = true;
+    return Promise.resolve(false);
   }
-  pending = (async () => {
+  if (pending?.epoch === transportAtStart.epoch) {
+    // A read started before the mutation cannot confirm its resulting owner.
+    if (afterMutation) pending.again = true;
+    return pending.promise;
+  }
+  // A late GET can neither consume the next connection's trailing refresh
+  // nor clear the new reader when its own cleanup eventually runs.
+  const reader = pending = { epoch: transportAtStart.epoch, again: false };
+  deferred = false;
+  reader.promise = (async () => {
     try {
       do {
-        again = false;
+        reader.again = false;
         try {
           const snapshot = await fetchRuntimeSessions({ signal: AbortSignal.timeout(10000) });
-          if (snapshot?.ok !== false && Array.isArray(snapshot?.items)) seedRuntimeSnapshot(snapshot);
+          const transport = getRuntimeTransport();
+          if (snapshot?.ok !== false && Array.isArray(snapshot?.items)
+            && transport.epoch === transportAtStart.epoch && !transport.recovering) seedRuntimeSnapshot(snapshot);
         } catch (error) {
           // Preserve a queued tail read even when the older request fails.
-          if (!again) throw error;
+          if (!reader.again) throw error;
         }
-      } while (again);
+      } while (reader.again && getRuntimeTransport().epoch === reader.epoch);
     } finally {
       // Clear synchronously with the last read, not in a later promise callback.
-      pending = null;
+      if (pending === reader) pending = null;
     }
   })();
-  return pending;
+  return reader.promise;
+}
+export function flushDeferredRuntimeResources() {
+  if (!deferred || getRuntimeTransport().recovering) return Promise.resolve(false);
+  return refreshRuntimeResources();
 }
 onRuntimeLifecycle(() => {
-  if (pending) again = true;
-  else void refreshRuntimeResources().catch(() => {});
+  void refreshRuntimeResources({ afterMutation: true }).catch(() => {});
 });
 
 export const launchRuntimeSession = createResourceLauncher({
