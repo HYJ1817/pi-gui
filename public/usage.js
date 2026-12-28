@@ -227,6 +227,9 @@ function classicSource() {
 
 function canQuery() {
   if (!online()) return false;
+  // Runtime model callbacks can settle after a test or surface has closed.
+  // Do not touch the detached page while deciding whether a refresh is usable.
+  if (!globalThis.document) return false;
   const view = document.getElementById('workspace')?.dataset.workspaceView;
   if (view && view !== (runtimeUsage ? 'runtime' : 'chat')) return false;
   if (runtimeUsage) return Boolean(runtimeUsage.owner?.sessionId && runtimeUsage.ready && !runtimeUsage.modelPending);
@@ -254,7 +257,9 @@ function retireQuota(stale = true) {
   scope.quotaLoading = false;
   scope.remoteQuota = null;
   // 已打开的会话统计是快照，只撤销其中已过期的额度，不动成本等本地数据。
-  for (const row of document.querySelectorAll('[data-quota-snapshot]')) row.remove();
+  if (globalThis.document) {
+    for (const row of document.querySelectorAll('[data-quota-snapshot]')) row.remove();
+  }
 }
 
 export function invalidateQuota() {
@@ -387,6 +392,7 @@ function quotaSourceLabel() {
 }
 
 export function renderRemoteQuota() {
+  if (!globalThis.document) return;
   if (!runtimeUsage && S.modelSwitchPending) classicReadback = null;
   if (query && !ownsQuery(query)) retireQuota();
   const scope = quotaScope();
