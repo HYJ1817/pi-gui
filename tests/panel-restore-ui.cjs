@@ -24,27 +24,69 @@ async function checkRuntimeRestore(html, ok) {
   const key = 'pi-gui:secondary-tabs:v1';
   const scope = JSON.stringify([id, workspace.workspaceId, owner.sessionId]);
   const checkpoint = (view, target = scope) => JSON.stringify([[target, { tabs: [{ id: 'tab', view }], active: 'tab' }]]);
-  const registered = [item, worktreeItem];
+  const draft = { ...item, conversationId: '5888ef24-89a2-42cc-9741-6f742514c8c6', owner: null,
+    nativeSessionId: null, provisional: true, projectDraft: true, lifecycle: 'dormant', error: null, hasHistory: false };
   const sameOwner = (a, b) => a && b && Object.keys(a).length === Object.keys(b).length
     && Object.keys(b).every(key => Object.hasOwn(a, key) && a[key] === b[key]);
-  const launch = async (tabs, paneState = '', projects = [project], recovery = 'current') => {
+  const launch = async (tabs, paneState = '', projects = [project], recovery = 'current', concurrentPanel = false, holdRead = 0) => {
+    const registered = [item, worktreeItem], gate = Promise.withResolvers(), calls = [];
+    const retryGate = Promise.withResolvers(), startupGate = Promise.withResolvers();
+    const lateStartup = recovery.startsWith('late-');
+    const dormant = { ...item, conversationId: draft.conversationId, owner: null, error: null, lifecycle: 'dormant',
+      nativeSessionId: 'fcc36e59-e410-4d48-b1e0-02c349ada7c1' };
+    if (lateStartup) registered.push(dormant);
     const { window: w } = new JSDOM(html, { url: 'http://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true });
     const requests = [], restarts = [], writes = [], eventReads = [], historyReads = [], probes = [];
-    w.localStorage.setItem('pi-gui.selected-conversation.v1', id);
+    if (!lateStartup) w.localStorage.setItem('pi-gui.selected-conversation.v1', id);
     w.sessionStorage.setItem(key, tabs);
     w.sessionStorage.setItem('pi-gui:secondary-pane-state:v2', paneState);
     w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
     w.ResizeObserver = class { observe() {} disconnect() {} };
     w.HTMLElement.prototype.scrollIntoView = () => {};
-    w.EventSource = class { close() {} };
+    let opened = false, earlyRegistryReads = 0, registryReads = 0;
+    w.EventSource = class {
+      constructor() {
+        w.fixtureEvents = this;
+        this.open = () => { opened = true; this.onopen?.(); };
+        if (holdRead !== 'before-open') setTimeout(this.open, 0);
+      }
+      close() {}
+    };
     w.fetch = async (url, options = {}) => {
       requests.push(url);
       const json = data => ({ ok: true, status: 200, json: async () => ({ ok: true, ...data }) });
+      if (lateStartup && url === '/api/status') return json({ cwd: project.path, hasProject: true, bridgeState: 'ready',
+        bridgeInstance: 'classic', bridgeRun: 1, bridgeRevision: 1 });
+      if (lateStartup && url.startsWith('/api/sessions?project=')) {
+        if (recovery === 'late-list') await startupGate.promise;
+        return json({ sessions: [{ id: dormant.nativeSessionId, title: 'Older conversation' }] });
+      }
       if (url === '/api/status') return json({ cwd: '', hasProject: false, state: 'no-project', bridgeState: 'no-project' });
       if (url === '/api/projects') return json({ items: projects });
       if (url === '/api/runtime-sessions') {
-        if (!options.body) return json({ backendInstance: 'backend', items: registered });
+        if (!options.body && !opened) earlyRegistryReads++;
+        if (!options.body && ++registryReads === 1 && concurrentPanel) {
+          // Hold recovery until a competing panel read has had time to seed.
+          w.openRuntimeSessions(project, null, { selectedId: worktreeOwner.conversationId });
+          await new Promise(resolve => setImmediate(resolve));
+        }
+        if (!options.body) {
+          const items = structuredClone(registered);
+          calls.push({ action: 'GET' });
+          if (registryReads === holdRead) await gate.promise;
+          if (registryReads === 3 && holdRead === 2) await retryGate.promise;
+          return json({ backendInstance: 'backend', items });
+        }
         const body = JSON.parse(options.body);
+        calls.push(body);
+        if (lateStartup && body.action === 'open-session') {
+          if (recovery === 'late-registration') await startupGate.promise;
+          return json({ backendInstance: 'backend', conversationId: dormant.conversationId, item: dormant, owner: null });
+        }
+        if (body.action === 'open-session' && body.args.readOnly && body.args.reuseDraft) {
+          registered.push(draft);
+          return json({ backendInstance: 'backend', conversationId: draft.conversationId, item: draft, owner: null });
+        }
         if (body.action === 'restart-impact') {
           probes.push(body.owner);
           return json({ version: 'a'.repeat(64), impact: { turn: false, compaction: false, approvals: 0,
@@ -55,7 +97,7 @@ async function checkRuntimeRestore(html, ok) {
           if (!target) return json({ ok: false, code: 'stale_runtime' });
           if (body.action === 'events') {
             eventReads.push(body);
-            const receiptOwner = target === item && recovery !== 'current'
+            const receiptOwner = target === item && ['foreign', 'missing'].includes(recovery)
               ? recovery === 'foreign' ? worktreeOwner : undefined
               : target.owner;
             return json({ owner: receiptOwner, item: target, cursor: target.eventSequence,
@@ -87,13 +129,15 @@ async function checkRuntimeRestore(html, ok) {
     };
     w.eval(code);
     await new Promise(resolve => w.requestAnimationFrame(() => w.requestAnimationFrame(resolve)));
-    return { w, requests, restarts, writes, probes, eventReads, historyReads, find: selector => w.document.querySelector(selector) };
+    return { w, requests, restarts, writes, probes, eventReads, historyReads, earlyRegistryReads, registryReads,
+      registered, gate, retryGate, startupGate, calls, find: selector => w.document.querySelector(selector) };
   };
 
   const state = JSON.stringify([[scope, { changes: { lastChangesListScroll: 600 } }]]);
-  const { w, find, requests, eventReads, historyReads } = await launch(checkpoint('changes'), state);
+  const { w, find, requests, eventReads, historyReads, earlyRegistryReads } = await launch(checkpoint('changes'), state);
   let closed;
   try {
+    ok('loadStatus does not race the EventSource recovery registry read', earlyRegistryReads === 0);
     ok('startup selects the saved Runtime', find('#workspace').dataset.workspaceView === 'runtime'
       && w.gitConversationScope() === id);
     ok('startup recovered the registered owner and its history before restoring the panel',
@@ -125,6 +169,137 @@ async function checkRuntimeRestore(html, ok) {
     await new Promise(resolve => w.requestAnimationFrame(resolve));
     ok('Skills navigation sends the registered Skills id', requests.includes('/api/skills?project=' + project.skillsProjectId));
   } finally { w.close(); }
+
+  const concurrent = await launch(checkpoint('changes'), state, [project], 'current', true);
+  try {
+    ok('opening isolated sessions during startup does not supersede the recovery GET',
+      concurrent.registryReads === 1 && concurrent.eventReads.length === 2 && concurrent.historyReads.length === 2
+      && concurrent.w.gitConversationScope() === id && !concurrent.find('#runtime-reconnection')
+      && !concurrent.find('#rightPane').hidden && concurrent.find('.chg-list')?.scrollTop === 600);
+    ok('the open dialog renders the recovered list and preserves its own preselection',
+      concurrent.find('#modalCard .runtime-list [aria-pressed="true"]')?.dataset.conversationId === worktreeOwner.conversationId);
+  } finally { concurrent.w.close(); }
+
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  for (const disconnected of [false, true]) {
+    const early = await launch(checkpoint('changes'), state, [project], 'current', false, 'before-open');
+    try {
+      const { w, find, calls } = early;
+      if (disconnected) w.fixtureEvents.onerror();
+      find('.pj-header-action[aria-label^="在「"]').click();
+      await settle();
+      ok('the sidebar waits for SSE before registration, disconnected=' + disconnected, calls.length === 0);
+      w.fixtureEvents.open();
+      await settle();
+      ok('a pre-open draft intent survives the verified snapshot once, disconnected=' + disconnected,
+        calls.filter(call => call.action === 'open-session').length === 1 && w.gitConversationScope() === draft.conversationId);
+    } finally { early.w.close(); }
+  }
+
+  const sidebar = await launch(checkpoint('changes'), state, [project], 'current', false, 1);
+  try {
+    const { w, find, calls, gate, eventReads, historyReads } = sidebar;
+    find('.pj-header-action[aria-label^="在「"]').click();
+    await settle();
+    const earlyGets = calls.filter(call => call.action === 'GET').length;
+    gate.resolve();
+    await settle();
+    ok('a sidebar draft cannot supersede the first registry GET or prevent startup recovery',
+      earlyGets === 1 && eventReads.length === 2 && historyReads.length === 2
+      && w.getRuntimeTransport().online && !find('#runtime-reconnection'));
+    ok('startup keeps the requested draft instead of the saved conversation',
+      calls.filter(call => call.action === 'open-session').length === 1 && w.gitConversationScope() === draft.conversationId);
+  } finally { sidebar.gate.resolve(); sidebar.w.close(); }
+
+  const retry = await launch(checkpoint('changes'), state, [project], 'current', false, 2);
+  try {
+    const { w, registered, calls, find } = retry;
+    const source = w.fixtureEvents;
+    const button = () => find('#runtime-reconnection button');
+    source.onerror();
+    source.onopen();
+    w.seedRuntimeSnapshot({ backendInstance: 'backend', items: [draft] });
+    const submission = w.beginRuntimeSubmission(draft.conversationId);
+    find('.pj-header-action[aria-label^="在「"]').click();
+    const next = { ...owner, runtimeGeneration: 'two', runtimeId: 'two' };
+    registered[0] = { ...item, revision: 3, owner: next };
+    for (const row of [{ ...item, lifecycle: 'starting', revision: 2, owner: { ...next, sessionId: null } }, registered[0]]) {
+      source.onmessage({ data: JSON.stringify({ type: 'runtime_state', owner: row.owner, item: row }) });
+    }
+    await new Promise(resolve => setTimeout(resolve, 420));
+    button().click();
+    await settle();
+    ok('cancelled recovery with a pending lifecycle refresh offers a recheck', w.getRuntimeTransport().failed && button());
+    calls.length = 0;
+    button().click();
+    retry.retryGate.resolve();
+    await settle();
+    submission.release();
+    retry.gate.resolve();
+    await settle();
+    ok('manual recheck verifies the new owner and flushes the deferred list',
+      w.getRuntimeTransport().online && w.getRuntimeTransport().readOnly && !button()
+      && calls.filter(call => call.action === 'GET').length === 2
+      && calls.some(call => call.action === 'events' && sameOwner(call.owner, next)));
+    ok('manual recheck and its trailing read never focus, blur or mutate',
+      w.gitConversationScope() === id && calls.every(call => ['GET', 'events', 'execution-history', 'read'].includes(call.action)));
+    await w.focusRuntimeById(worktreeOwner.conversationId);
+    await w.focusRuntimeById(id);
+    await settle();
+    ok('deliberate selection after recheck still focuses the verified owner',
+      calls.some(call => call.action === 'focus' && sameOwner(call.owner, next)));
+  } finally { retry.gate.resolve(); retry.retryGate.resolve(); retry.w.close(); }
+
+  const navigation = await launch(checkpoint('changes'), state, [project], 'current', false, 2);
+  try {
+    const { w, calls, find, retryGate } = navigation;
+    const source = w.fixtureEvents;
+    source.onerror(); source.onopen();
+    await new Promise(resolve => setTimeout(resolve, 420));
+    find('#runtime-reconnection button').click();
+    await settle();
+    calls.length = 0;
+    find('.pj-header-action[aria-label^="在「"]').click();
+    await settle();
+    ok('failed recovery explains why New Chat cannot register yet',
+      w.document.body.textContent.includes('请先重新核对会话') && !calls.some(call => call.action === 'open-session'));
+    find('#runtime-reconnection button').click();
+    await w.focusRuntimeById(worktreeOwner.conversationId);
+    ok('explicit navigation waits for recheck before focusing', !calls.some(call => call.action === 'focus'));
+    retryGate.resolve();
+    await settle();
+    w.refreshRuntimeViews();
+    await settle();
+    const focused = calls.filter(call => call.action === 'focus');
+    ok('a selection made during recheck focuses the final verified owner once',
+      w.gitConversationScope() === worktreeOwner.conversationId && focused.length === 1 && sameOwner(focused[0].owner, worktreeOwner));
+  } finally { navigation.gate.resolve(); navigation.retryGate.resolve(); navigation.w.close(); }
+
+  for (const mode of ['late-list', 'late-registration']) {
+    const startup = await launch('', '', [project], mode, false, 2);
+    try {
+      const { w, requests, calls, find, retryGate, startupGate } = startup;
+      const source = w.fixtureEvents;
+      ok('initial project restoration reached ' + mode, requests.some(url => url.startsWith('/api/sessions?project='))
+        && calls.filter(call => call.action === 'open-session').length === Number(mode === 'late-registration'));
+      source.onerror(); source.onopen();
+      await new Promise(resolve => setTimeout(resolve, 420));
+      find('#runtime-reconnection button').click();
+      await settle();
+      find('#runtime-reconnection button').click();
+      retryGate.resolve();
+      await settle();
+      calls.length = 0;
+      startupGate.resolve();
+      await settle();
+      ok('old startup cannot select, register or resume after manual verification: ' + mode,
+        w.getRuntimeTransport().online && w.getRuntimeTransport().readOnly && !w.gitConversationScope()
+        && !calls.some(call => ['open-session', 'focus', 'blur', 'resume'].includes(call.action)));
+      await w.focusRuntimeById(id);
+      await settle();
+      ok('explicit selection still works after ' + mode, w.gitConversationScope() === id);
+    } finally { startup.gate.resolve(); startup.retryGate.resolve(); startup.startupGate.resolve(); startup.w.close(); }
+  }
 
   for (const recovery of ['missing', 'foreign']) {
     const rejected = await launch(checkpoint('changes'), state, [project], recovery);

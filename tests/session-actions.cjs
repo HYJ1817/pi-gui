@@ -31,7 +31,10 @@ const item = id => ({ conversationId: ids[id] || id, kind: 'project', title: 'Ti
   w.addEventListener('error', event => errors.push(event.error?.stack || event.message));
   w.matchMedia = query => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} });
   w.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
-  w.EventSource = class { addEventListener() {} removeEventListener() {} close() {} };
+  w.EventSource = class {
+    constructor() { setImmediate(() => this.onopen?.()); }
+    addEventListener() {} removeEventListener() {} close() {}
+  };
   w.HTMLElement.prototype.scrollTo = function ({ top = 0 } = {}) { this.scrollTop = top; };
   w.HTMLAnchorElement.prototype.click = function () { downloads.push(this.download); };
   w.URL.createObjectURL = () => 'blob:http://127.0.0.1/session-fixture'; w.URL.revokeObjectURL = () => {};

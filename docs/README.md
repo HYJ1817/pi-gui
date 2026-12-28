@@ -51,6 +51,7 @@
 | Planner、Review、Verification | [Planner](planner.md)、[工作流与数据契约](workflows.md)、[人工审阅](reviews.md) | [审批](approvals.md)、[测试政策](testing.md#测试执行政策) |
 | 普通多会话统一运行时（阶段记录） | [会话](sessions.md)、[架构](architecture.md) | [固定源码对照](unified-session-runtime-reference.md)、[目标矩阵与验收记录](unified-session-runtime-acceptance.md)、[全局 UI/UX 设计规范](ui/design-system.md)、[测试政策](testing.md#测试执行政策)；专项证据不代表完整验收、合并或发布许可 |
 | Runtime、Worktree、多会话 | [会话](sessions.md)、[Worktree](worktrees.md)、[架构](architecture.md) | [运行恢复](runtime-recovery.md)、[进程管理](p31-managed-process.md)、[安全](security.md)、[并行专项验收与待验证项](parallel-runtime-acceptance.md)、[无数量上限增量验收](parallel-runtime-unlimited-acceptance.md)、[T3 源码参考](parallel-runtime-reference-t3.md)、[PI-Desktop 源码参考](parallel-runtime-reference-pi-desktop.md) |
+| 战略 P5 重连出口 | [重连与补充修复验收](reconnection-exits-acceptance.md) | [运行恢复](runtime-recovery.md)、[测试政策](testing.md#测试执行政策) |
 | P3 历史阅读体验与恢复可靠性 | [P3 历史阅读验收](history-reading-acceptance.md) | [历史阅读证据](ui/history-reading-evidence/README.md)、[运行恢复](runtime-recovery.md)、[会话界面](conversation-ui.md)、[测试政策](testing.md#测试执行政策) |
 | AI 会话标题（自动 / 手动） | [会话：AI 自动标题](sessions.md#ai-自动标题与手动标题的优先级) | [供应商认证](provider-auth.md)、[架构](architecture.md)、[验收记录](ai-session-title-acceptance.md) |
 | 历史消息编辑 / 重新发送 / 重新生成 | [会话界面：历史消息编辑](conversation-ui.md#历史消息编辑与重新生成)、[验收记录](message-edit-resend-acceptance.md) | [会话](sessions.md)、[安全](security.md)、[测试政策](testing.md#测试执行政策) |

@@ -101,7 +101,7 @@ import { onToolEnd, onToolStart, onToolUpdate, onToolWait } from './tools.js';
 import { openBranchPanel, setForkHandler, setRuntimeForkHandler } from './tree.js';
 import {
   openCtxTip, renderCtxChip, onTurnUsage, contextUsage, nativeContextUsage, setRuntimeUsageScope,
-  observeRuntimeQuotaModel, invalidateQuota, renderRemoteQuota, acceptQuotaState, quotaLabel,
+  observeRuntimeQuotaModel, invalidateQuota, renderRemoteQuota, acceptQuotaState, quotaLabel, statsQuota,
   beginUsageTurn, onAssistantMessageStart, onAssistantMessageEnd, onTurnThroughputSettled,
 } from './usage.js';
 import { requestSessionStats } from './session-stats.js';
@@ -138,15 +138,16 @@ import { createRuntimeSecondary } from './runtime-secondary.js';
 import { openBrowserSettings } from './browser-settings.js';
 import { setGitConversationScope, gitConversationScope, fetchFiles, searchWorkspaceFiles } from './api.js';
 import { setRuntimeFocusHandler } from './runtime-nav.js';
-import { refreshRuntimeResources, launchRuntimeSession, runtimeActionNotice, runRuntimeLifecycleAction,
+import { flushDeferredRuntimeResources, refreshRuntimeResources, launchRuntimeSession, runtimeActionNotice, runRuntimeLifecycleAction,
   compactionStopPending, stopRuntimeCompaction } from './runtime-resources.js';
 import { restartRuntimeSession, showRestartNotice } from './runtime-restart.js';
 import { isRuntimeCompacting } from './runtime-store.js';
 import { createRuntimeModels } from './runtime-models.js';
 import { createRuntimeFallback } from './runtime-fallback.js';
+import { createReconnection } from './reconnection.js';
 import { createRuntimeRecovery } from './runtime-recovery.js';
 import { extractStableLocator, syncApprovalNotice } from './runtime-draft.js';
-import { projectDraftSubmission, runtimeSubmissionBlocksLifecycle, onRuntimeChange, runtimeStore, setRuntimeApprovalObserver, setRuntimeStoreRejectObserver, seedRuntimeSnapshot, observeRuntimeFrame, refreshRuntimeViews, getRuntimeTransport, setRuntimeTransport } from './runtime-state.js';
+import { projectDraftSubmission, runtimeSubmissionBlocksLifecycle, onRuntimeChange, runtimeStore, setRuntimeApprovalObserver, setRuntimeStoreRejectObserver, seedRuntimeSnapshot, observeRuntimeFrame, observeRecoveredRuntimeFrame, refreshRuntimeViews, getRuntimeTransport, setRuntimeTransport, runtimeStopPending, stopRuntimeTurn } from './runtime-state.js';
 /* P24：日常使用面 —— 命令注册表、快捷键、草稿恢复、状态条。
  * 全部由这一层装配：它们要调的动作都在别的模块里，装配层是唯一同时认识
  * 「谁提供动作」与「谁需要动作」的地方。 */
@@ -276,11 +277,19 @@ const syncRuntimeFocus = createSessionFocus({
   focus: owner => runtimeSessionAction({ action: 'focus', owner }),
   blur: owner => runtimeSessionAction({ action: 'blur', owner }),
 });
-function syncSelectedFocus(frame) {
+let navigatedDuringRecovery = false;
+function syncSelectedFocus(frame, navigation = false) {
   const showingRuntime = workspaceView() === 'runtime';
   const record = showingRuntime ? runtimeStore.get(sessionSelection.selected) : null;
   const owner = record?.owner;
-  syncRuntimeFocus(owner?.sessionId ? owner : null);
+  const transport = getRuntimeTransport();
+  // A manual recheck is read-only through trailing snapshots and redraws.
+  // Selecting or leaving a view explicitly resumes ordinary focus tracking.
+  if (frame?.type === 'runtime_transport' && transport.recovering) navigatedDuringRecovery = false;
+  if (navigation) navigatedDuringRecovery = true;
+  if (transport.online && !transport.recovering && (!transport.readOnly || navigatedDuringRecovery)) {
+    syncRuntimeFocus(owner?.sessionId ? owner : null);
+  }
   // 同一 owner 在离线期间也可能完成一轮，恢复快照不会重放全部收尾事件。
   const recovered = frame?.type === 'runtime_transport' && frame.online && !frame.recovering;
   const event = frame?.type === 'runtime_event' && !frame._replay && owner
@@ -310,6 +319,12 @@ let draftWaitingNotice = null;
 const sessionSelection = createSessionSelection({
   lookup: id => runtimeStore.get(id),
   pendingDraftSubmission: projectDraftSubmission,
+  pendingRecovery() {
+    if (getRuntimeTransport().failed) {
+      toast(uiText('请先重新核对会话，再打开对话。', 'Check sessions again before opening a conversation.'), 'warn');
+    }
+    return reconnection.pending();
+  },
   onDraftOpening(phase) {
     // While the old conversation remains readable, it is no longer the
     // intended input destination. Never queue input into the old or new chat.
@@ -391,10 +406,13 @@ const sessionSelection = createSessionSelection({
       runtimeSecondary?.focus(target.id);
       void refreshGitNow();
     }
-    syncSelectedFocus();
+    syncSelectedFocus(null, true);
   },
 });
 onRuntimeChange(syncSelectedFocus);
+onRuntimeChange(frame => {
+  if (frame?.type === 'runtime_transport' && !frame.online && !frame.recovering) sessionSelection.invalidateRegistrations();
+});
 onRuntimeChange(() => {
   const id = sessionSelection.selected;
   const returnToChat = workspaceView() === 'runtime' && sessionSelection.selectionIsLatest();
@@ -434,7 +452,7 @@ document.addEventListener('pi-gui:workspace-view', event => {
    * 否则页面按普通会话应答、徽标却回落 Classic。
    * 归属解除时同时复位会话项目 —— conversationProjectPath 不归零会让
    * Classic 的「项目设置」入口错指到那条会话所属的项目。 */
-  syncSelectedFocus();
+  syncSelectedFocus(null, true);
   if (event.detail?.view !== 'chat') return;
   sessionSelection.cancelPending();
   setConversationProject(null);
@@ -597,8 +615,6 @@ document.addEventListener('pi-gui:open-split-workbench', (event) => {
 let sseWasDown = false;
 let sseDownAt = 0;
 let runtimeRecoveryEpoch = 0;
-let runtimeRecoveryRetryTimer = null;
-let runtimeRecoveryRetryAttempt = 0;
 const toolReplay = createToolReplay();
 function observeCapabilities(evt) {
   observeWebEvent(evt);
@@ -610,7 +626,8 @@ function observeCapabilities(evt) {
 }
 let reportedRegistryFailure = false;
 const recoverRuntimes = createRuntimeRecovery({ readSnapshot: fetchRuntimeSessions, read: runtimeSessionAction,
-  seed: seedRuntimeSnapshot, store: runtimeStore, observe: observeRuntimeFrame, changed: refreshRuntimeViews,
+  seed: seedRuntimeSnapshot, store: runtimeStore, changed: refreshRuntimeViews,
+  observe: observeRecoveredRuntimeFrame,
   executionCursor: runtimeExecutionCursor, executionReplay: acknowledgeRuntimeExecutionReplay,
   failed(code) {
     logRendererEvent('ui.action_failed', { action: 'runtime_resync', reason: 'read_failed' });
@@ -620,27 +637,9 @@ const recoverRuntimes = createRuntimeRecovery({ readSnapshot: fetchRuntimeSessio
       'The conversation state file could not be read or verified. Recover the file and restart the app.'),
     'error', { scope: 'application', persistent: true });
   } });
-function cancelRuntimeRecoveryRetry() {
-  if (runtimeRecoveryRetryTimer !== null) clearTimeout(runtimeRecoveryRetryTimer);
-  runtimeRecoveryRetryTimer = null;
-}
-function scheduleRuntimeRecoveryRetry(epoch) {
-  if (epoch !== runtimeRecoveryEpoch || runtimeRecoveryRetryTimer !== null) return;
-  const delay = Math.min(10000, 500 * (2 ** Math.min(runtimeRecoveryRetryAttempt++, 4)));
-  runtimeRecoveryRetryTimer = setTimeout(() => {
-    runtimeRecoveryRetryTimer = null;
-    if (epoch !== runtimeRecoveryEpoch) return;
-    void recoverRuntimes(epoch).then(ok => {
-      if (epoch !== runtimeRecoveryEpoch) return;
-      if (ok === true) {
-        runtimeRecoveryRetryAttempt = 0;
-        void restoreStartupProject(epoch);
-        setRuntimeTransport({ online: true, recovering: false });
-        setTransportOnline(true, false);
-      } else scheduleRuntimeRecoveryRetry(epoch);
-    });
-  }, delay);
-}
+const reconnection = createReconnection({ recover: recoverRuntimes, setRuntimeTransport, setTransportOnline,
+  onVerified: () => { void flushDeferredRuntimeResources().catch(() => {}); },
+  onReady: epoch => { void restoreStartupProject(epoch); } });
 function connect() {
   let source = null;
 
@@ -648,10 +647,7 @@ function connect() {
     if (S.transportOnline === false && !S.transportRecovering) return;
     toolReplay.clear();
     runtimeRecoveryEpoch++;
-    cancelRuntimeRecoveryRetry();
-    recoverRuntimes.invalidate(runtimeRecoveryEpoch);
-    setTransportOnline(false, false);
-    setRuntimeTransport({ online: false, recovering: false });
+    reconnection.disconnect(runtimeRecoveryEpoch);
     /* A Classic submit may be suspended while its fallback configuration is
      * read. Invalidate that intent before the read can resume and dispatch. */
     disconnectClassicSubmission();
@@ -673,22 +669,12 @@ function connect() {
     es.onopen = () => {
       if (source !== es) return;
       toolReplay.clear();
-      cancelRuntimeRecoveryRetry();
-      runtimeRecoveryRetryAttempt = 0;
       resetPromptSuggestionSettings();
       void loadPromptSuggestionSettings(true);
       const recoveryEpoch = ++runtimeRecoveryEpoch;
       /* EventSource 已连接只代表 SSE 通道可读，Runtime 的 owner/状态还要等
        * 权威快照和历史裁决完成。恢复期间继续锁住 Runtime 的发送/停止。 */
-      setRuntimeTransport({ online: false, recovering: true });
-      setTransportOnline(true, true);
-      void recoverRuntimes(recoveryEpoch).then(ok => {
-        if (ok === true && recoveryEpoch === runtimeRecoveryEpoch) {
-          void restoreStartupProject(recoveryEpoch);
-          setRuntimeTransport({ online: true, recovering: false });
-          setTransportOnline(true, false);
-        } else if (ok !== true && recoveryEpoch === runtimeRecoveryEpoch) scheduleRuntimeRecoveryRetry(recoveryEpoch);
-      });
+      void reconnection.start(recoveryEpoch);
       syncClassicSubagentTasks();
       void classicSubagentTasks.refresh();
       void runtimeConversation.refreshSubagents();
@@ -1276,8 +1262,9 @@ export function reconcileBridgeSnapshot(snapshot) {
   if (workspaceView() === 'chat' && (classicOwnerChanged || evt.state !== 'ready')) invalidateQuota();
   else renderRemoteQuota();
   // Classic children share the backend budget with independent conversations.
-  // Refresh only after this snapshot passed the bridge authority guards.
-  void refreshRuntimeResources().catch(() => {});
+  // Reconnection already owns the Registry read. A second list requested by
+  // the Classic bridge snapshot could overtake it and invalidate its seed.
+  if (!getRuntimeTransport().recovering) void refreshRuntimeResources().catch(() => {});
   bridgeRecovery.observe({ ...evt, hasProject: S.hasProject });
   observeCapabilities(evt);
   if (snapshot.type === 'bridge_snapshot') {
@@ -1487,7 +1474,8 @@ thinkingInfo.onclick = () => {
 
 /* ---------- 会话统计 / 重命名 / 更多 ---------- */
 
-function renderStatsPanel(card, s, { classic = true } = {}) {
+function renderStatsPanel(card, s, owner = null) {
+  const classic = !owner;
   const t = s.tokens || {};
   // Runtime stats are read from the captured Pi owner in one response.
   const ctx = classic ? contextUsage() : nativeContextUsage(s);
@@ -1508,9 +1496,10 @@ function renderStatsPanel(card, s, { classic = true } = {}) {
     rows.push(['思考 token', S.localUsage.lastTurn.reasoningTokens]);
   }
 
-  if (classic && S.remoteQuota) {
+  const quota = statsQuota(owner, s.sessionId);
+  if (quota) {
     // Reuse the same formatting and revoke these two snapshot rows together.
-    rows.push(['模型供应商', S.remoteQuota.providerId || '—', true], ['远端额度', quotaLabel(S.remoteQuota), true]);
+    rows.push(['模型供应商', quota.providerId || '—', true], ['远端额度', quotaLabel(quota), true]);
   }
 
   const box = document.createElement('div');
@@ -1579,7 +1568,11 @@ async function restartSelectedRuntime(target = selectedRuntimeActionTarget(), ch
   });
 }
 
-function transportReady() { return S.transportOnline !== false && S.transportRecovering !== true; }
+function transportReady() {
+  const runtime = getRuntimeTransport();
+  return S.transportOnline !== false && S.transportRecovering !== true
+    && (workspaceView() !== 'runtime' || runtime.online && !runtime.recovering);
+}
 
 function captureCompactionTarget(target = selectedRuntimeActionTarget()) {
   const intent = sessionSelection.captureIntent();
@@ -1637,7 +1630,10 @@ function dispatchSessionCommand(type, target = selectedRuntimeActionTarget(), cu
     if (record.item.activity !== 'idle') return toast('请等当前任务结束后再压缩上下文。', 'warn');
   }
   const command = { type, ...(type === 'compact' ? { branchEpoch } : {}), ...(customInstructions ? { customInstructions } : {}) };
-  return runtimeSessionAction({ action: 'command', owner: target.owner, command }).then(result => {
+  const request = type === 'abort' ? stopRuntimeTurn(record, runtimeSessionAction)
+    : runtimeSessionAction({ action: 'command', owner: target.owner, command });
+  return request.then(result => {
+    if (!result) return;
     if (!current() || workspaceView() !== 'runtime' || sessionSelection.selected !== target.id || !currentActionOwner(target)) return;
     const notice = runtimeActionNotice(result);
     if (!result.ok) toast(notice || '会话操作未获确认。', 'warn');
@@ -1691,7 +1687,7 @@ function openStatsPanel(target = selectedRuntimeActionTarget()) {
     void runtimeSessionAction({ action: 'read', owner: target.owner, command: { type: 'get_session_stats' } }).then(result => {
       if (!slot?.isConnected || workspaceView() !== 'runtime' || sessionSelection.selected !== target.id) return;
       slot.replaceChildren();
-      if (result.ok && result.data && currentActionOwner(target)) renderStatsPanel(slot, result.data, { classic: false });
+      if (result.ok && result.data?.sessionId === target.owner.sessionId && currentActionOwner(target)) renderStatsPanel(slot, result.data, target.owner);
       else slot.textContent = '会话已变化或统计读取失败。';
     });
     return;
@@ -2383,7 +2379,7 @@ defineCommands([
       if (!transportReady()) return false;
       if (workspaceView() !== 'runtime') return workspaceView() === 'chat' && (S.streaming || S.manualCompaction);
       const record = runtimeStore.get(sessionSelection.selected);
-      return isRuntimeCompacting(record) ? !compactionStopPending(record) : record?.item.activity === 'running';
+      return isRuntimeCompacting(record) ? !compactionStopPending(record) : record?.item.activity === 'running' && !runtimeStopPending(record);
     },
     run: () => dispatchSessionCommand('abort') },
   { id: 'run.compact', title: '压缩上下文', group: '执行', keywords: 'compact 压缩 context', when: canUseLiveSession, run: () => compactionAction('compact') },
@@ -2480,16 +2476,16 @@ el.input.focus();
 // 先拿到 cwd 再连事件流，保证导出提示里的路径一开始就是绝对的
 let startupProjectPending = true;
 const startupSelectionCurrent = sessionSelection.captureIntent();
-loadStatus().then(async () => {
+// The first Runtime registry read belongs to reconnection recovery. Prevent a
+// bridge-ready callback from seeding a competing snapshot before EventSource
+// recovery has established the new authority boundary.
+setRuntimeTransport({ online: true, recovering: true });
+loadStatus().then(() => {
   /* 草稿与状态条都依赖 cwd / hasProject / compat，等状态回来再对齐一次。 */
   draftSync();
   syncNotice();
   connect();
   void initEnvironmentSetup();
-  await projectsLoaded;
-  if (!startupProjectPending) return;
-  const epoch = runtimeRecoveryEpoch;
-  if (await recoverRuntimes(epoch)) await restoreStartupProject(epoch);
 });
 
 // A failed or superseded snapshot is not proof the previous draft vanished.

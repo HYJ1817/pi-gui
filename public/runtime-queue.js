@@ -6,6 +6,7 @@ import { beginQueuedDelivery, interruptPendingRun, markPendingRun, captureRecove
 // Pi has no per-message removal. Hold plain text before handing it to Pi.
 // Timers belong to this renderer only. Stored copies are never scheduled.
 const HOLD_MS = 8000;
+const WAIT_MS = 15000;
 const MAX_HELD = 12;
 
 // After a short turn the backend can be idle while this window still owes
@@ -87,10 +88,21 @@ export function createRuntimeQueue({ host, owns, current, deliver, refresh }) {
     }
   }
 
+  function armWaitTimer(row) {
+    if (row.waitTimer != null) return;
+    row.waitDeadline = performance.now() + WAIT_MS;
+    row.waitTimer = setTimeout(() => {
+      row.waitTimer = null;
+      retainFrom(row);
+      refresh();
+    }, WAIT_MS);
+  }
+
   async function dispatch(row) {
     if (!held.has(row) || row.sending) return;
     clearTimeout(row.timer);
-    if (!current(row)) {
+    // A receipt can wake this continuation before an overdue timeout task.
+    if (!current(row) || row.waitDeadline != null && performance.now() >= row.waitDeadline) {
       retainFrom(row);
       refresh();
       return;
@@ -100,21 +112,31 @@ export function createRuntimeQueue({ host, owns, current, deliver, refresh }) {
     // predecessor cannot accidentally release the next message.
     if ([...held].some(other => other.record === row.record && other.sending)) {
       row.waiting = true;
+      armWaitTimer(row);
       return;
     }
     row.waiting = false;
-    if (row.view.submission) {
-      await row.view.submission.done;
+    const submission = row.view.submission;
+    if (submission) {
+      // A direct click has no held row. Its receipt and the eventual idle
+      // snapshot share the same deadline as any queued predecessor.
+      armWaitTimer(row);
+      if (row.waitingFor === submission) return;
+      row.waitingFor = submission;
+      await submission.done;
+      if (row.waitingFor !== submission) return;
+      row.waitingFor = null;
       return dispatch(row);
     }
     // The terminal event precedes the idle summary. A successor's admission
     // can likewise precede its first user block. Never guess across either gap.
     if (row.successor || row.after && row.record.item.activity !== 'idle') {
-      row.waitTimer ??= setTimeout(() => { retainFrom(row); refresh(); }, 15000);
+      armWaitTimer(row);
       return;
     }
     clearTimeout(row.waitTimer);
     row.waitTimer = null;
+    row.waitDeadline = null;
     const after = row.after;
     row.sending = true;
     // Establish ordering before model/storage checks and before a prompt ID

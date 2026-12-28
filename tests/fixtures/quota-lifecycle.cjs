@@ -2,6 +2,7 @@
  * alone cannot prove ownership when JSON or an earlier read is already queued. */
 module.exports = async function exerciseQuota({ usage, S, check, resetUsageState }) {
   const { setRuntimeTransport } = await import('../../public/runtime-state.js');
+  const { setTransportOnline } = await import('../../public/shell.js');
   const { closePop, popVisible } = await import('../../public/ui/popover.js');
   const { getJSON, fetchProviderManagement } = await import('../../public/api.js');
   const prev = global.fetch;
@@ -33,6 +34,8 @@ module.exports = async function exerciseQuota({ usage, S, check, resetUsageState
   const authChange = () => document.dispatchEvent(new window.Event('pi-gui:model-catalog-change'));
   const disconnect = () => setRuntimeTransport({ online: false });
   const recover = () => setRuntimeTransport({ online: true });
+  const disconnectClassic = () => setTransportOnline(false, false);
+  const recoverClassic = () => setTransportOnline(true, false);
   closePop({ immediate: true });
   resetUsageState();
   Object.assign(S, { switching: false, modelSwitchPending: false, bridgeState: 'ready', bridgeInstance: 'classic', bridgeRun: 1 });
@@ -66,6 +69,9 @@ module.exports = async function exerciseQuota({ usage, S, check, resetUsageState
     await settle(requests.at(-1), ok(11));
     check('Classic 当前结果可见', text() === '$11.00');
     check('当前模型一致时不增加来源行', source() === '' && $('uQuotaSource').hidden);
+    setRuntimeTransport({ online: false, recovering: false, failed: true });
+    check('Runtime 单独核对失败不阻断 Classic 额度和刷新', text() === '$11.00' && !$('uQuotaRefresh').hidden);
+    setRuntimeTransport({ online: true, recovering: false });
     usage.applyState(state('b'));
     check('Classic 同服务换模型立即撤额，不自动查', text() === '已失效' && !S.remoteQuota && requests.length === 1);
     usage.applyState(state());
@@ -88,8 +94,12 @@ module.exports = async function exerciseQuota({ usage, S, check, resetUsageState
     check('同值来自当前授权的缓存读取', text() === '$11.00');
     await getJSON('/api/provider-auth');
     check('认证读回撤额', text() === '已失效');
+    setRuntimeTransport({ online: false, recovering: false, failed: true });
     await refresh();
     const auth = requests.at(-1);
+    check('Runtime 单独失败时 Classic 仍能发起刷新', auth !== reused && text() === '查询中…');
+    setRuntimeTransport({ online: true, recovering: true });
+    setRuntimeTransport({ online: true, recovering: false });
     await settle(auth, status('auth_error'));
     check('认证换代不能复用缓存', auth.context !== latest.context && text() === '认证失败');
     await refresh();
@@ -196,10 +206,10 @@ module.exports = async function exerciseQuota({ usage, S, check, resetUsageState
     await settle(prior, ok(56));
     check('同一任务关闭再展开，合并的 toggle 不恢复旧请求', prior !== requests.at(-1) && text() === '查询中…');
     holdClassic = true;
-    disconnect(); recover();
+    disconnectClassic(); recoverClassic();
     await refresh();
     const beforeCut = classicReads.at(-1);
-    disconnect(); recover();
+    disconnectClassic(); recoverClassic();
     await refresh();
     const afterCut = classicReads.at(-1);
     const respond = (command, data) => usage.acceptQuotaState({ ...command, command: 'get_state', success: true, data });
@@ -281,6 +291,21 @@ module.exports = async function exerciseQuota({ usage, S, check, resetUsageState
     await settle(beta, ok(22, 'deepseek'));
     check('重连重新核实当前服务', text() === '$22.00');
     check('Runtime 重连后标明实际来源', source() === 'deepseek / beta');
+    const statsReads = requests.length;
+    check('统计快照须匹配当前 Runtime 和会话', usage.statsQuota(owner, 's')?.balance.amount === 22
+      && !usage.statsQuota({ ...owner, runtimeGeneration: 'other' }, 's')
+      && !usage.statsQuota(owner, 'other') && !usage.statsQuota(null, 's'));
+    const peer = { ...owner, runtimeId: 'another', conversationId: 'd' };
+    usage.setRuntimeUsageScope(peer);
+    check('切换 Runtime 不借用前一个会话的额度', !usage.statsQuota(peer, 's') && !usage.statsQuota(owner, 's'));
+    usage.setRuntimeUsageScope(owner);
+    check('切回原 Runtime 不复活或重查旧额度', !usage.statsQuota(owner, 's') && requests.length === statsReads);
+    await refresh();
+    await settle(requests.at(-1), ok(0, 'deepseek'));
+    check('统计快照保留确认零额度', usage.statsQuota(owner, 's')?.balance.amount === 0);
+    await refresh();
+    check('重新确认期间统计快照立即失效', !usage.statsQuota(owner, 's'));
+    await settle(requests.at(-1), ok(22, 'deepseek'));
     usage.observeRuntimeQuotaModel('c', { pending: false, model: current.model });
     check('Runtime 模型同步后隐藏说明，保留确认金额', source() === '' && $('uQuotaSource').hidden && text() === '$22.00');
     await refresh();

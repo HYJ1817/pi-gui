@@ -61,6 +61,65 @@ const path = require('node:path');
     registry.observe({ type: 'bridge_status', state: 'starting', cwd: project, bridgeRun: 3 });
     const fresh = await registry.readIndex();
     check('Pi restart clears old runtime evidence', () => assert.equal(fresh.extensions.find(x => x.source.location === local).state.loaded, true));
+    // Pi 1.12 main.js exits before runRpcMode. Only its stderr header can link
+    // a Jiti error to an entry. Paths, source text and unrelated lines stay private.
+    const startup = createExtensionRegistry({ runtime: { getCurrentCwd: () => cwd },
+      rpc: { getState: () => ({ bridgeRun: run }), request: async () => null },
+      env: { HOME: root, PI_CODING_AGENT_DIR: agent } });
+    let run = 0;
+    const status = (state, code) => startup.observe({ type: 'bridge_status', state, code, cwd, bridgeRun: run });
+    const begin = () => { run++; status('starting'); };
+    const stderr = (text, extra) => startup.observe({ type: 'bridge_stderr', text, cwd, bridgeRun: run, ...extra });
+    const failure = (file, message) => 'Error: Failed to load extension "' + file + '": Failed to load extension: ' + message;
+    const errorFor = (report, file = local) => report.extensions.find(e => e.source.location === file).state.error;
+    begin();
+    const bad = path.join(agent, 'extensions/shared.ts');
+    const wrong = path.join(project, '.pi/extensions/shared.ts');
+    const sample = '\x1b[31m' + failure(bad, 'ParseError: C:\\: Unexpected token  ') + '\r\n '
+      + bad.replaceAll('\\', '/') + ':3:0\x1b[39m\r\n';
+    for (const char of sample) stderr(char);
+    stderr(failure(local, "SyntaxError: Unexpected token '}' (17:2)") + '\n');
+    stderr(failure(wrong, 'ParseError: Unexpected token') + '\n ' + bad + ':12:3\n', { bridgeRun: run - 1 });
+    stderr(failure(wrong, 'ParseError: Unexpected token') + '\n', { cwd: root });
+    const beforeExit = await startup.readIndex();
+    check('startup stderr alone is not a failure receipt', () => assert.equal(errorFor(beforeExit, bad), null));
+    status('exited', 1);
+    const failed = await startup.readIndex();
+    check('Classic splits, ANSI and CRLF preserve only safe syntax and matched coordinates', () => {
+      assert.equal(errorFor(failed, bad).message, 'ParseError: Unexpected token (3:0)');
+      assert.equal(errorFor(failed, wrong), null);
+      assert.equal(errorFor(failed).message, "SyntaxError: Unexpected token '}' (17:2)");
+      assert.equal(failed.piReachable, false);
+    });
+    const { buildExtensionUnits, extensionUnitErrorText } = await import('../public/extensions/model.js');
+    check('a package problem or another failed entry cannot mask the syntax failure', () => {
+      const [unit] = buildExtensionUnits(failed, { packages: [{ id: 'pkg', problem: { message: '包状态异常' },
+        extensionIds: [failed.extensions.find(e => e.name === 'broken').id, errorFor(failed, bad).extensionId] }] });
+      assert.match(extensionUnitErrorText(unit), /ParseError: Unexpected token \(3:0\).*包状态异常/);
+    });
+    begin();
+    stderr(failure(local, 'ParseError: Unexpected token, expected "secret-fixture"') + '\n');
+    stderr(failure(bad, 'ParseError: Missing semicolon.') + '\n ' + wrong + ':45:6\n');
+    stderr(failure(path.join(root, 'secret-fixture.ts'), 'SyntaxError: Unexpected end of input') + '\n');
+    stderr('Authorization: Bearer secret-fixture\n at secret-fixture\n');
+    stderr(failure(wrong, "SyntaxError: Unexpected token 'secret-fixture'"));
+    status('exited', 1);
+    const redacted = await startup.readIndex();
+    check('untrusted text, unrelated paths, stack, tokens and mismatched coordinates never enter diagnostics', () => {
+      assert.equal(errorFor(redacted).code, 'startup-load');
+      assert.equal(errorFor(redacted, wrong).code, 'startup-load');
+      assert.equal(errorFor(redacted, bad).message, 'ParseError: Missing semicolon.');
+      assert.doesNotMatch(JSON.stringify(redacted), /secret-fixture|Authorization|45:6|Failed to load extension/);
+    });
+    begin(); stderr(sample); status('ready'); stderr(sample); status('exited', 1);
+    const afterReady = await startup.readIndex();
+    begin(); stderr(sample); status('exited', 0);
+    const normalExit = await startup.readIndex();
+    begin(); stderr('x'.repeat(65536)); stderr(sample); status('exited', 1);
+    const overBudget = await startup.readIndex();
+    check('after ready, successful exit or exhausted startup budget never attributes an extension failure', () => {
+      for (const result of [afterReady, normalExit, overBudget]) assert.equal(errorFor(result, bad), null);
+    });
     put('project/.pi/extensions/only-project.ts', 'export default () => {}');
     const untrusted = createExtensionRegistry({ runtime: { getCurrentCwd: () => project }, rpc,
       env: { HOME: root, PI_CODING_AGENT_DIR: agent }, readTrust: async () => ({ trusted: false, requiresTrust: true }) });

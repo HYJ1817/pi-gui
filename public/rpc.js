@@ -1,3 +1,4 @@
+import { recoveryRead } from './recovery-read.js';
 /* pi 的 RPC 命令层：发命令、处理应答、以及由会话生命周期触发的动作。
  *
  * 约定（踩过的坑，别改回去）：
@@ -499,15 +500,14 @@ export async function recoverClassicExecutionHistory() {
   // nodes. Keep them intact until normal session-history hydration.
   if (S.transportOnline === false || !authority || historyLoad || reconnectRead || S.switching || classicHistoryHasLiveChanges()) return false;
   const controller = reconnectRead = new AbortController();
-  const timer = setTimeout(() => controller.abort(), HISTORY_SUPPLEMENT_TIMEOUT);
   try {
-    const response = await getClassicExecutionHistory(authority, { signal: controller.signal });
+    const response = await recoveryRead(controller, HISTORY_SUPPLEMENT_TIMEOUT,
+      signal => getClassicExecutionHistory(authority, { signal })).catch(() => null);
     if (controller.signal.aborted || reconnectRead !== controller || historyLoad || S.switching
         || !authorityStillCurrent(authority) || !useRecoveredHistory(response, authority)) return false;
     withNotificationSource('history', () => rebuildFromMessages(response, sessionId));
     return true;
   } finally {
-    clearTimeout(timer);
     if (reconnectRead === controller) reconnectRead = null;
   }
 }

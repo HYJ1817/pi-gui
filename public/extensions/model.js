@@ -155,7 +155,8 @@ export function buildExtensionUnits(registry, inventory) {
     }
     units.push({
       kind: 'package', id: pkg.id, pkg, entries: own, entryCount: ids.length,
-      loaded: unitLoaded(own), errorEntry: own.find((entry) => entry.state?.error) || null,
+      loaded: unitLoaded(own), errorEntry: own.find((entry) => entry.state?.error?.code === 'startup-syntax')
+        || own.find((entry) => entry.state?.error) || null,
     });
   }
   for (const entry of entries) {
@@ -251,14 +252,16 @@ export function extensionUnitChips(unit) {
   return extensionResourceParts(unit.pkg.resources).map((text) => ({ text, title: '包声明的资源', mono: false }));
 }
 
-/** 卡片上的问题一行：包自己的问题优先，其次是入口的发现 / 加载错误。没有问题回空串。 */
+/** 包状态不能遮住阻止 Pi 启动的语法错误。 */
 export function extensionUnitErrorText(unit) {
-  if (unit.pkg?.problem) return unit.pkg.problem.message || '这个包的状态需要处理';
   const entry = unit.errorEntry;
+  const problem = unit.pkg?.problem ? unit.pkg.problem.message || '这个包的状态需要处理' : '';
+  if (problem && entry?.state?.error?.code !== 'startup-syntax') return problem;
   if (!entry) return '';
   const text = `${extensionStateLabel(entry)}：${entry.state.error.message || '没有错误信息'}`;
   const count = unit.entries.filter((item) => item.state?.error).length;
-  return count > 1 ? `${text}（共 ${count} 个入口有问题）` : text;
+  const detail = count > 1 ? `${text}（共 ${count} 个入口有问题）` : text;
+  return problem ? detail + ' · ' + problem : detail;
 }
 
 /** 一组入口的同一个三值事实 → 一句话。全体一致就直接说；不一致逐类给数。 */

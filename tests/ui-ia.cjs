@@ -22,7 +22,10 @@ const tick = () => new Promise(r => setTimeout(r, 40));
   w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   w.ResizeObserver = class { observe() {} disconnect() {} };
   w.HTMLElement.prototype.scrollIntoView = () => {};
-  w.EventSource = class { constructor() { w.fixtureEvents = this; } close() {} };
+  w.EventSource = class {
+    constructor() { w.fixtureEvents = this; setImmediate(() => this.onopen?.()); }
+    close() {}
+  };
   w.fetch = async url => {
     const target = String(url);
     // 默认装配关闭管理接口；真实服务回 422 unsupported。旧列表是兼容路径，
@@ -32,6 +35,7 @@ const tick = () => new Promise(r => setTimeout(r, 40));
     }
     return { ok: true, json: async () => {
       if (target === '/api/status') return { ok: true, cwd: 'C:\\fixture', hasProject: true };
+      if (target === '/api/runtime-sessions') return { ok: true, backendInstance: 'fixture', items: [] };
       if (target === '/api/projects') return { ok: true, active: 'C:\\fixture', items: [{ name: 'Fixture', path: 'C:\\fixture' }] };
       if (target === '/api/git/status') return { ok: true, isRepo: true, files: [{ path: 'a.txt', status: 'M', working: 'M' }] };
       if (target.startsWith('/api/git/diff')) return { ok: true, working: '--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new', staged: '' };

@@ -208,7 +208,8 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
         await post({ action: 'command', owner: owners.A, command: { type: 'prompt', message: 'SOAK_' + n + '_5000' } });
         await post({ action: 'command', owner: owners.B, command: { type: 'prompt', message: 'SOAK_' + (n + 1) + '_2000' } });
         await until(async () => (await snapshot()).items.find(i => i.conversationId === owners.A.conversationId).activity === 'running', 15000, 'A running');
-        const stopped = await post({ action: 'command', owner: owners.A, command: { type: 'abort' } });
+        const stopTarget = (await snapshot()).items.find(i => i.conversationId === owners.A.conversationId).stopTarget;
+        const stopped = await post({ action: 'command', owner: owners.A, stopTarget, command: { type: 'abort' } });
         check(stopped.body.ok, 'round ' + round + ': Stop A accepted');
         const s = await snapshot();
         check(s.items.find(i => i.conversationId === owners.A.conversationId).activity === 'idle', 'round ' + round + ': A idle after authoritative Stop');
@@ -235,9 +236,12 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
         await until(async () => (await snapshot()).items.find(i => i.conversationId === owners.B.conversationId).activity === 'idle', 60000, 'B settle after A crash');
         check(fs.readFileSync(path.join(dirs.B, 'marker-B-' + (n + 1) + '.txt'), 'utf8').includes('B'), 'round ' + round + ': B finished while A crashed');
         const before = owners.A.sessionId;
-        const restarted = await post({ action: 'restart', owner: owners.A });
-        check(restarted.body.ok, 'round ' + round + ': restart A accepted');
-        await until(async () => (await snapshot()).items.find(i => i.conversationId === owners.A.conversationId).lifecycle === 'ready', 30000, 'A ready after restart');
+        const impact = await post({ action: 'restart-impact', owner: owners.A });
+        check(impact.body.ok && impact.body.version, 'round ' + round + ': restart A impact read');
+        const restarted = await post({ action: 'restart', owner: owners.A, args: { version: impact.body.version, confirmed: true } });
+        check(restarted.body.ok, 'round ' + round + ': restart A accepted' + (restarted.body.code ? ' (' + restarted.body.code + ')' : ''));
+        await until(async () => (await snapshot()).items.some(i => i.conversationId === owners.A.conversationId
+          && i.lifecycle === 'ready' && i.owner?.sessionId), 30000, 'A ready after restart');
         const after = (await snapshot()).items.find(i => i.conversationId === owners.A.conversationId).owner;
         check(after.sessionId === before && after.runtimeId !== owners.A.runtimeId && after.runtimeGeneration !== owners.A.runtimeGeneration, 'round ' + round + ': restart keeps native session, fresh runtime identity');
         owners.A = after;
@@ -250,18 +254,24 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
         for (const name of ['C', 'D', 'E']) {
           const started = await post({ action: 'start', args: { id: 'ws-' + name, epoch: 'epoch-1' } });
           check(started.body.ok, 'round ' + round + ': runtime ' + name + ' starts directly without admission metadata');
-          await until(async () => (await snapshot()).items.find(i => i.owner?.workspaceId === 'ws-' + name)?.lifecycle === 'ready', 30000, name + ' ready');
+          // The bridge can be ready before the native session identity is bound.
+          // Capture the same complete owner for both the prompt and the close.
+          await until(async () => (await snapshot()).items.some(i => i.owner?.workspaceId === 'ws-' + name
+            && i.lifecycle === 'ready' && i.owner.sessionId), 30000, name + ' ready');
           const current = await snapshot();
           check(current.totalCount === extraOwners.length + 3, 'round ' + round + ': actual total count includes runtime ' + name);
           const extraOwner = current.items.find(i => i.owner?.workspaceId === 'ws-' + name).owner;
           extraOwners.push(extraOwner);
           const n = round * 10 + name.charCodeAt(0);
-          await post({ action: 'command', owner: extraOwner, command: { type: 'prompt', message: 'SOAK_' + n + '_300' } });
+          const sent = await post({ action: 'command', owner: extraOwner, command: { type: 'prompt', message: 'SOAK_' + n + '_300' } });
+          check(sent.body.ok, 'round ' + round + ': bound runtime ' + name + ' accepts prompt');
           await until(async () => (await snapshot()).items.find(i => i.conversationId === extraOwner.conversationId).activity === 'idle', 30000, name + ' settle');
           check(fs.readFileSync(path.join(dirs[name], 'marker-' + name + '-' + n + '.txt'), 'utf8').includes(name), 'round ' + round + ': runtime ' + name + ' did real work in its own worktree');
         }
         for (const [index, extraOwner] of extraOwners.entries()) {
-          check((await post({ action: 'close', owner: extraOwner })).body.ok, 'round ' + round + ': close only extra runtime ' + ['C', 'D', 'E'][index]);
+          const closed = await post({ action: 'close', owner: extraOwner });
+          check(closed.body.ok, 'round ' + round + ': close only extra runtime ' + ['C', 'D', 'E'][index]
+            + (closed.body.code ? ' (' + closed.body.code + ')' : ''));
           await until(async () => (await snapshot()).totalCount === 4 - index, 20000, 'extra runtime count after close');
         }
         rounds.launchRange++;
@@ -363,7 +373,8 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
     check(after.liveCount === 0 && dormant && dormant.lifecycle === 'dormant' && dormant.owner === null, 'restart rediscovered conversations as dormant without spawning');
     const resumed = await post({ action: 'resume', conversationId: bOwner.conversationId });
     check(resumed.body.ok, 'resume after backend restart accepted');
-    await until(async () => (await snapshot()).items.find(i => i.conversationId === bOwner.conversationId)?.lifecycle === 'ready', 30000, 'resumed ready');
+    await until(async () => (await snapshot()).items.some(i => i.conversationId === bOwner.conversationId
+      && i.lifecycle === 'ready' && i.owner?.sessionId), 30000, 'resumed ready');
     const resumedOwner = (await snapshot()).items.find(i => i.conversationId === bOwner.conversationId).owner;
     check(resumedOwner.sessionId === bOwner.sessionId, 'resume rebound the same native Pi session');
     check(resumedOwner.runtimeGeneration !== bOwner.runtimeGeneration, 'resume allocated a fresh runtime generation');

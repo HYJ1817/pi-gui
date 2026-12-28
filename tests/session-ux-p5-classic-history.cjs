@@ -190,8 +190,21 @@ test('Classic mounts only owned history, keeps native tools, ordinals, answer an
   setTransportOnline(true, false);
 
   rebuildFromMessages(messages, sessionId);
+  const ignored = recoverClassicExecutionHistory(), oldResolve = resolveRead, oldSignal = readSignal;
+  assert.equal(await ignored, false, 'Classic releases the waiter even when fetch ignores abort');
+  assert.equal(oldSignal.aborted, true);
+  const fresh = recoverClassicExecutionHistory();
+  assert.notEqual(resolveRead, oldResolve, 'same connection immediately starts another read');
+  resolveRead({ ok: true, json: async () => newHistory });
+  assert.equal(await fresh, true);
+  oldResolve({ ok: true, json: async () => staleHistory });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.doesNotMatch(S.thread.textContent, /RETIRED TRANSPORT A/);
+  assert.match(S.thread.textContent, /RECOVERED TRANSPORT B/);
+
+  rebuildFromMessages(messages, sessionId);
   const staleBranch = recoverClassicExecutionHistory();
-  assert.equal(p5Reads, currentReads + 3);
+  assert.equal(p5Reads, currentReads + 5);
   observeClassicExecution({ type: 'response', command: 'get_state', success: true, _seq: 2,
     legacyOwner: owner, executionClassic: { branchEpoch: 1, sessionId } });
   resolveRead({ ok: true, json: async () => history });

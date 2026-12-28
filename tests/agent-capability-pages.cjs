@@ -1437,6 +1437,44 @@ function createWorld(label, entry) {
     }
   });
 
+  for (const order of ['old-first', 'new-first']) await extCheck('Extensions: reject late startup error after same-session Runtime replacement ' + order, async () => {
+    const conversationId = 'extension-same-conversation-' + order;
+    const broken = { ...EXT_BROKEN, state: { ...EXT_BROKEN.state,
+      error: { ...EXT_BROKEN.state.error, code: 'startup-syntax', message: 'SyntaxError: fixture' } } };
+    const failure = { ...registry([broken]), piReachable: false };
+    const owner = generation => ({ backendInstance: 'extension-backend', projectId: 'project', repoId: 'repo',
+      workspaceId: 'workspace', workspaceEpoch: 'workspace-1', conversationId, runtimeId: 'runtime', runtimeGeneration: generation, sessionId: 'same-session' });
+    const item = generation => ({ conversationId, nativeSessionId: 'same-session', createdAt: '2026-12-28', revision: generation === 'A' ? 1 : 2,
+      workspace: { cwd: 'C:/fixture/project', projectId: 'project', workspaceId: 'workspace', workspaceEpoch: 'workspace-1' },
+      owner: owner(generation), lifecycle: 'ready', activity: 'idle', error: null });
+    const snapshot = generation => ({ ok: true, backendInstance: 'extension-backend', totalCount: 1, liveCount: 1, items: [item(generation)] });
+    B.w.seedRuntimeSnapshot(snapshot('A'));
+    B.w.setGitConversationScope(conversationId);
+    B.hold('GET /api/extensions');
+    B.answer('GET /api/extensions/packages', { ok: true, packages: [], installRoot: 'C:/fixture/pi/npm/node_modules' });
+    B.w.openExtensions();
+    await tick();
+    assert.equal(B.pendingCount('GET /api/extensions'), 1);
+    try {
+      if (order === 'new-first') B.answer('GET /api/extensions', registry([EXT_OK]));
+      B.w.seedRuntimeSnapshot(snapshot('B'));
+      await tick();
+      const surface = B.$('workSurface');
+      if (order === 'old-first') assert.equal(B.pendingCount('GET /api/extensions'), 2, 'fresh Registry read');
+      else assert.equal(surface.querySelector('.ext-name').textContent, 'Sample Extension');
+      B.release('GET /api/extensions', failure);
+      await tick();
+      assert.doesNotMatch(surface.textContent, /Pi 启动失败|Broken Extension|SyntaxError/);
+      if (order === 'old-first') B.release('GET /api/extensions', registry([EXT_OK]));
+      await tick();
+      assert.equal(surface.querySelector('.ext-name').textContent, 'Sample Extension');
+      assert.doesNotMatch(surface.textContent, /Pi 启动失败|Broken Extension|SyntaxError/);
+    } finally {
+      B.w.showChat();
+      B.w.setGitConversationScope(null);
+    }
+  });
+
   await extCheck('Extensions: a project switch replaces the list with the switched prompt and clears the tab count', async () => {
     B.answer('GET /api/extensions', registry([EXT_OK, EXT_BROKEN]));
     B.w.openExtensions();

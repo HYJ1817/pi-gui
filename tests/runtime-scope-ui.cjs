@@ -48,7 +48,10 @@ async function fixture(restartImpact = {}) {
   w.addEventListener('error', event => errors.push(event.error?.stack || event.message));
   w.matchMedia = query => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} });
   w.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
-  w.EventSource = class { addEventListener() {} removeEventListener() {} close() {} };
+  w.EventSource = class {
+    constructor() { setTimeout(() => this.onopen?.(), 0); }
+    addEventListener() {} removeEventListener() {} close() {}
+  };
   w.HTMLElement.prototype.scrollTo = function ({ top = 0 } = {}) { this.scrollTop = top; };
 
   const marketItems = conversationId => {
@@ -79,7 +82,13 @@ async function fixture(restartImpact = {}) {
       if (body.action === 'read') {
         return Promise.resolve(json({ ok: true, data: body.command?.type === 'get_messages' ? { messages: [] } : { models: [] } }));
       }
-      if (body.action === 'events' || body.action === 'execution-history') return Promise.resolve(json({ ok: false, code: 'not_needed' }));
+      if (body.action === 'events') {
+        const target = items.find(entry => entry.owner && entry.conversationId === body.owner.conversationId);
+        if (!target) return Promise.resolve(json({ ok: false, code: 'stale_runtime' }));
+        return Promise.resolve(json({ ok: true, owner: target.owner, item: target, cursor: 0, bytes: 0,
+          historyRequired: false, events: [], approvals: [] }));
+      }
+      if (body.action === 'execution-history') return Promise.resolve(json({ ok: false, code: 'not_needed' }));
       return Promise.resolve(json({ ok: true }));
     }
     if (url.pathname === '/api/extensions') return Promise.resolve(json({ ok: true, hasProject: Boolean(conversationId || w.S.hasProject),

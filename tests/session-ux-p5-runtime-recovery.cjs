@@ -2602,3 +2602,253 @@ for (const switchToSibling of [false, true]) {
     assert.equal(restoreRuntimeDraft(runtimeDraftKey(locator(a))), 'A next');
   });
 }
+
+test('P5 读取不理会 signal 时仍结清并释放同代等待者', async t => {
+  const { createRuntimeRecovery } = await import('../public/runtime-recovery.js');
+  const o = owner('timeout'), record = { owner: o, item: liveItem(o), cursor: 1 };
+  const reads = [], failures = [], applied = [];
+  const recover = createRuntimeRecovery({
+    readTimeoutMs: 25, roundTimeoutMs: 250, readSnapshot: async () => ({ items: [] }), seed: () => true,
+    store: { get: () => record, values: () => [record], reconcileApprovals: () => true },
+    read: (body, { signal } = {}) => new Promise(resolve => reads.push({ body, signal, resolve })),
+    failed: code => failures.push(code), observe: event => applied.push(event),
+  });
+  const first = recover(2);
+  const outcome = await Promise.race([first, new Promise(resolve => {
+    const timer = setTimeout(() => resolve('still waiting'), 500);
+    t.after(() => clearTimeout(timer));
+  })]);
+  assert.equal(outcome, false);
+  assert.deepEqual(failures, ['read_timeout']);
+  assert.equal(reads[0].signal.aborted, true);
+  const next = recover(2);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads.length, 2);
+  const result = value => ({ ok: true, owner: o, cursor: 1, events: [value], approvals: [] });
+  reads[1].resolve(result('new'));
+  assert.equal(await next, true);
+  reads[0].resolve(result('late'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(applied, ['new']);
+});
+
+const flushRecovery = () => new Promise(resolve => setImmediate(resolve));
+async function recoveryFixture(t, options = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { createRuntimeRecovery } = await import('../public/runtime-recovery.js');
+  const records = new Map(['A', 'B', 'outside'].map(id => {
+    const o = owner(id);
+    return [id, { owner: o, item: liveItem(o), cursor: 1, approvals: [], draft: 'draft ' + id }];
+  }));
+  const reads = [], failures = [], applied = [];
+  const store = { get: id => records.get(id), values: () => [records.get('A'), records.get('B')],
+    reconcileApprovals(o, approvals) { records.get(o.conversationId).approvals = approvals; return true; } };
+  const recover = createRuntimeRecovery({
+    store, seed: () => true, readSnapshot: async () => ({ items: [] }),
+    readTimeoutMs: 1000, roundTimeoutMs: 4000, failed: code => failures.push(code),
+    read: (body, { signal }) => new Promise((resolve, reject) => {
+      reads.push({ body, signal, resolve, reject, id: body.owner.conversationId,
+        success: (text, approvals = []) => resolve({ ok: true, owner: body.owner, cursor: 1, events: [text], approvals }) });
+    }),
+    observe: event => applied.push(event), ...options,
+  });
+  const one = id => recover.one(id, records.get(id).owner);
+  return { reads, failures, applied, records, recover, one };
+}
+
+for (const stuck of ['A', 'B']) for (const oneFirst of [true, false]) {
+  test('P5 单读超时，另一条可成功，挂起 ' + stuck + ' / one 先加入 ' + oneFirst, async t => {
+    const { reads, failures, applied, recover, one } = await recoveryFixture(t);
+    let shared;
+    if (oneFirst) { shared = one(stuck); await flushRecovery(); t.mock.timers.tick(600); }
+    const round = recover();
+    await flushRecovery();
+    if (!oneFirst) { t.mock.timers.tick(600); shared = one(stuck); }
+    assert.equal(recover(), round);
+    assert.equal(reads.length, 2);
+    const old = reads.find(r => r.id === stuck);
+    reads.find(r => r !== old).success('healthy');
+    await flushRecovery();
+    assert.deepEqual(applied, ['healthy']);
+    t.mock.timers.tick(400);
+    assert.equal(await shared, false);
+    assert.ok(old.signal.aborted);
+    assert.equal(await round, false);
+    assert.deepEqual(failures, ['read_timeout']);
+    old.success('retired');
+    await flushRecovery();
+    assert.deepEqual(applied, ['healthy']);
+  });
+}
+
+for (const oneFirst of [true, false]) {
+  test('P5 总期限先到，仅撤销整轮采用的读取 / one 先加入 ' + oneFirst, async t => {
+    const { reads, failures, applied, recover, one } = await recoveryFixture(t, { roundTimeoutMs: 500 });
+    const unrelated = one('outside');
+    let shared;
+    if (oneFirst) shared = one('A');
+    const round = recover();
+    await flushRecovery();
+    if (!oneFirst) shared = one('A');
+    assert.equal(reads.length, 3);
+    t.mock.timers.tick(500);
+    assert.deepEqual(await Promise.all([round, shared]), [false, false]);
+    assert.deepEqual(failures, ['round_timeout']);
+    for (const read of reads) {
+      assert.equal(read.signal.aborted, read.id !== 'outside');
+      read.success(read.id);
+    }
+    assert.equal(await unrelated, true);
+    assert.deepEqual(applied, ['outside']);
+  });
+}
+
+for (const late of ['success', 'failure', 'cancelled', 'after-failure']) {
+  test('P5 同代旧轮清理与迟到 ' + late + ' 不改新轮正文、审批、草稿、重试依据', async t => {
+    const { reads, failures, records, applied, recover, one } = await recoveryFixture(t);
+    const first = recover(3);
+    await flushRecovery();
+    const shared = one('A');
+    recover.cancel();
+    const second = recover(3);
+    assert.notEqual(second, first);
+    assert.deepEqual(await Promise.all([first, shared]), [false, false]);
+    await flushRecovery();
+    assert.equal(reads.length, 4);
+    assert.equal(recover(3), second);
+    const newShared = one('A');
+    assert.equal(reads.length, 4);
+    assert.ok(!reads[2].signal.aborted);
+    reads[2].success('new A');
+    if (late === 'after-failure') reads[3].resolve({ ok: false });
+    else reads[3].success('new B');
+    assert.equal(await second, late !== 'after-failure');
+    assert.equal(await newShared, true);
+    const a = records.get('A');
+    a.draft = 'new draft';
+    for (const read of reads.slice(0, 2)) {
+      if (late === 'failure') read.reject(new Error('old error'));
+      else if (late === 'cancelled') read.resolve({ ok: false, aborted: true });
+      else read.success('old content', [{ id: 'revoked' }]);
+    }
+    await flushRecovery();
+    assert.deepEqual(applied, late === 'after-failure' ? ['new A'] : ['new A', 'new B']);
+    assert.deepEqual(a.approvals, []);
+    assert.equal(a.draft, 'new draft');
+    assert.equal(failures.length, Number(late === 'after-failure'));
+    assert.deepEqual(reads.map(r => r.body.action), Array(4).fill('events'));
+  });
+}
+
+test('P5 清单和 JSON 解析期限，旧代断开后换代、旧清单均不得 seed', async t => {
+  const snapshots = [], accepted = [];
+  const { recover, reads, failures } = await recoveryFixture(t, {
+    readSnapshot: ({ signal }) => new Promise(resolve => snapshots.push({ resolve, signal })),
+    seed: s => accepted.push(s.name),
+  });
+  const first = recover(4);
+  t.mock.timers.tick(1000);
+  assert.equal(await first, false);
+  assert.equal(snapshots[0].signal.aborted, true);
+  const second = recover(4);
+  recover.invalidate(4);
+  assert.equal(await second, false);
+  assert.equal(await recover(4), false);
+  const third = recover(5);
+  snapshots[2].resolve({ items: [], name: 'current' });
+  await flushRecovery();
+  for (const read of reads) read.success('ok');
+  assert.equal(await third, true);
+  for (const old of snapshots.slice(0, 2)) old.resolve({ items: [], name: 'stale' });
+  await flushRecovery();
+  assert.deepEqual(accepted, ['current']);
+  assert.deepEqual(failures, ['read_timeout']);
+});
+
+for (const mutation of ['runtimeGeneration', 'workspaceEpoch', 'sessionId', 'backendInstance', 'record']) {
+  test('P5 同代读取时更换 ' + mutation + '，旧读不得写入', async t => {
+    const { records, reads, recover, applied } = await recoveryFixture(t);
+    const first = recover(1);
+    await flushRecovery();
+    const a = records.get('A');
+    if (mutation === 'record') records.set('A', { ...a });
+    else a.owner = { ...a.owner, [mutation]: 'replacement' };
+    reads[0].success('stale A');
+    reads[1].success('new B');
+    assert.equal(await first, false);
+    assert.deepEqual(applied, ['new B']);
+  });
+}
+
+for (const reason of ['aborted', 'timeout', 'normal']) {
+  test('P5 历史中止不触发元数据重读或回退，正常不可用仍复核 / ' + reason, async t => {
+    const { records } = await recoveryFixture(t);
+    const a = records.get('A');
+    a.needsNativeHistory = true;
+    const { createRuntimeRecovery } = await import('../public/runtime-recovery.js');
+    const calls = [];
+    const history = createRuntimeRecovery({ readTimeoutMs: 1000,
+      store: { get: () => a, canRecoverExecutionHistory: () => true, reconcileApprovals: () => true,
+        recoverExecutionHistory: () => false, recoverLegacyExecutionHistory: () => true },
+      read: async body => {
+        calls.push(body.command?.type || body.action);
+        if (body.action === 'events') return { ok: true, owner: a.owner, item: a.item, approvals: [], cursor: 1 };
+        if (body.action === 'read') return { ok: true, data: { messages: [] } };
+        if (reason === 'normal') return { ok: false, code: 'history_unavailable' };
+        a.item.revision++;
+        if (reason === 'aborted') return { ok: false, aborted: true };
+        return new Promise(() => {});
+      },
+    });
+    const pending = history.one('A', a.owner);
+    await flushRecovery();
+    t.mock.timers.tick(1000);
+    assert.equal(await pending, reason === 'normal');
+    assert.deepEqual(calls, reason === 'normal' ? ['events', 'execution-history', 'get_messages', 'events'] : ['events', 'execution-history']);
+  });
+}
+
+test('P5 旧轮停止迟到不得清理新轮停止锁或发出重复命令', async () => {
+  const { runtimeStore, runtimeStopPending, stopRuntimeTurn, setRuntimeTransport } = await import('../public/runtime-state.js');
+  const o = owner('p5-stop-ownership');
+  const seed = (revision, stopTarget) => runtimeStore.seed({ backendInstance: o.backendInstance,
+    items: [{ ...liveItem(o), revision, activity: 'running', stopTarget }] });
+  setRuntimeTransport({ online: true, recovering: false });
+  seed(1, 'run-A');
+  const requests = [], send = body => new Promise(resolve => requests.push({ body, resolve }));
+  const first = stopRuntimeTurn(runtimeStore.get(o.conversationId), send);
+  seed(2, 'run-B');
+  const r = runtimeStore.get(o.conversationId), second = stopRuntimeTurn(r, send);
+  assert.equal(await stopRuntimeTurn(r, send), null);
+  assert.deepEqual(requests.map(x => x.body.stopTarget), ['run-A', 'run-B']);
+  requests[0].resolve({ ok: false });
+  assert.equal(await first, null);
+  assert.equal(runtimeStopPending(r), true);
+  requests[1].resolve({ ok: true });
+  assert.equal((await second).ok, true);
+  assert.equal(runtimeStopPending(r), false);
+});
+
+test('P5 恢复事件更新正文和游标，观察者只收到重放通知', async () => {
+  const { runtimeStore, observeRecoveredRuntimeFrame, observeRuntimeFrame, onRuntimeChange } = await import('../public/runtime-state.js');
+  const o = owner('recovery-apply');
+  assert.equal(runtimeStore.seed({ backendInstance: o.backendInstance, items: [{ ...liveItem(o), activity: 'running' }] }), true);
+  const seen = [];
+  const off = onRuntimeChange(event => {
+    if (event.owner?.conversationId === o.conversationId) seen.push(event);
+  });
+  try {
+    const first = frame(o, 1, { type: 'agent_start', bridgeRun: 1, generationRequestId: 'recovered' });
+    assert.equal(observeRuntimeFrame({ ...first, _replay: true }), false);
+    assert.equal(observeRecoveredRuntimeFrame(first), true);
+    assert.equal(observeRecoveredRuntimeFrame(frame(o, 2, { type: 'message_start',
+      message: { role: 'user', content: [{ type: 'text', text: 'recovered body' }] } })), true);
+    assert.equal(observeRecoveredRuntimeFrame(frame(o, 3, { type: 'queue_update', count: 1 })), true);
+    const current = runtimeStore.get(o.conversationId);
+    assert.equal(current.cursor, 3);
+    assert.equal(current.queueCount, 1);
+    assert.match(JSON.stringify(current.timeline), /recovered body/);
+    assert.equal(seen.length, 3);
+    assert.ok(seen.every(item => item._replay && item.event._replay));
+  } finally { off(); }
+});

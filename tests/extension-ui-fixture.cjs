@@ -21,7 +21,10 @@ module.exports = function extensionUiFixture() {
       eventSequence: ++item.eventSequence, event: rpc(method, fields) });
   };
   window.extensionTest = { classic, runtime, sources, commands, legacyOwner, sessions, emit };
-  window.EventSource = class { constructor() { sources.push(this); } close() {} };
+  window.EventSource = class {
+    constructor() { sources.push(this); queueMicrotask(() => this.onopen?.()); }
+    close() {}
+  };
   window.fetch = async (url, options = {}) => {
     const target = String(url).split('?')[0];
     let data = { ok: true };
@@ -32,7 +35,16 @@ module.exports = function extensionUiFixture() {
     if (target === '/api/runtime-sessions') {
       const body = options.body && JSON.parse(options.body);
       if (!body) data = { ...data, backendInstance: 'backend', items: sessions };
-      if (body?.action === 'events') data = { ...data, owner: body.owner, cursor: 0, events: [], approvals: [] };
+      if (body?.action === 'events') {
+        const item = sessions.find(s => s.conversationId === body.owner.conversationId);
+        data = item ? { ...data, item, owner: item.owner, cursor: item.eventSequence, events: [], approvals: [] }
+          : { ok: false, code: 'stale_runtime' };
+      }
+      if (body?.action === 'execution-history') {
+        const { conversationId, projectId, workspaceId, workspaceEpoch, sessionId } = body.owner;
+        data = { ...data, owner: body.owner, sessionId, cursor: 0, branchEpoch: 2, messages: [], execution: { timeline: [] },
+          locator: { conversationId, projectId, workspaceId, workspaceEpoch, nativeSessionId: sessionId } };
+      }
       if (body?.action === 'read') {
         const session = sessions.find(s => s.owner.sessionId === body.owner?.sessionId);
         if (!session) throw Error('Unknown fixture session');

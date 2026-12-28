@@ -65,6 +65,8 @@ async function createWorld(options = {}) {
   const workerEnvironments = [];
   const responses = [];
   const calls = [], inspectorCalls = [];
+  let releaseOAuthGate = null, releaseOAuthStartedResolve;
+  const releaseOAuthStarted = new Promise(resolve => { releaseOAuthStartedResolve = resolve; });
   let sdkIdentity = 'provider-auth-rebuild-fixture';
   const inspectCredential = async providerId => {
     const control = read(controlPath), credential = read(authPath)[providerId];
@@ -96,8 +98,17 @@ async function createWorld(options = {}) {
   const runtimeCalls = [];
   const sync = createProviderConfigSync({ store: providers.store, authMutationActive: () => authController?.inFlight(),
     hasLiveRuntime: () => targets.length > 0, targets: () => targets });
+  const acquireMutation = async providerId => {
+    const release = await providers.store.acquireOAuthWrite(providerId);
+    if (options.control?.holdOAuthRelease !== true) return release;
+    return async (...args) => {
+      releaseOAuthStartedResolve();
+      await new Promise(resolve => { releaseOAuthGate = resolve; });
+      return release(...args);
+    };
+  };
   authController = createProviderAuth({ adapter, readModels: async () => models,
-    acquireMutation: providerId => providers.store.acquireOAuthWrite(providerId), timeoutMs: options.timeoutMs || 15_000,
+    acquireMutation, timeoutMs: options.timeoutMs || 15_000,
     runtimeSync: () => sync.oauthSnapshot(), retryRuntimeSync: () => sync.retry(), observeRuntimeSync: () => sync.observe() });
   const management = createProviderManagement({ enabled: true, store: providers.store, inspectCredential,
     readAuth: () => authController.snapshot(), refreshAuth: () => authController.read(), runtimeSync: sync });
@@ -188,6 +199,8 @@ async function createWorld(options = {}) {
     readCredentials: () => read(authPath), setCredentials: value => write(authPath, value, atomicWrites),
     control: () => read(controlPath), patchControl: patch => write(controlPath, { ...read(controlPath), ...patch }, atomicWrites),
     setModels: value => { models = value; },
+    async waitOAuthRelease() { await releaseOAuthStarted; },
+    releaseOAuth() { releaseOAuthGate?.(); releaseOAuthGate = null; },
     sdkEvents: () => { const file = path.join(world, 'sdk-events.jsonl'); return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []; },
     async settled() { await until(() => !authController.inFlight(), 'native worker drain'); return authController.snapshot(); },
     async state(state) { await until(() => authController.snapshot().flow?.state === state, state); return authController.snapshot(); },

@@ -6,7 +6,7 @@ const { JSDOM } = require('jsdom');
   const ownedViews = new Set();
   try {
   global.window = dom.window; global.document = dom.window.document;
-  const { createResourceLauncher, resourceText, runtimeActionNotice } = await import('../public/runtime-resources.js');
+  const { createResourceLauncher, refreshRuntimeResources, flushDeferredRuntimeResources, resourceText, runtimeActionNotice } = await import('../public/runtime-resources.js');
   const { createRuntimeStore } = await import('../public/runtime-store.js');
   let checks = 0;
   const ok = (label, value) => { assert.ok(value, label); checks++; console.log('  ok  ' + label); };
@@ -243,6 +243,36 @@ const { JSDOM } = require('jsdom');
     if (String(url) === '/api/runtime-sessions' && !options.body && held) { gets++; return { json: () => new Promise(resolve => { releaseRead = () => { held = false; resolve(uiSnapshot()); }; }) }; }
     return baseFetch(url, options);
   };
+  // Startup recovery owns the first authoritative registry read. Lifecycle
+  // notifications observed during that read must not start a competing GET.
+  const startupOwner = owner('created');
+  state.setRuntimeTransport({ online: true, recovering: true });
+  const beforeStartupGets = gets;
+  state.observeRuntimeFrame({ type: 'runtime_state', owner: startupOwner,
+    item: { ...item('created', true), lifecycle: 'starting', revision: revision + 1 } });
+  state.observeRuntimeFrame({ type: 'runtime_state', owner: startupOwner,
+    item: { ...item('created', true), lifecycle: 'ready', revision: revision + 2 } });
+  state.observeRuntimeFrame({ type: 'runtime_closed', backendInstance: 'ui', conversationId: 'created', owner: startupOwner,
+    item: { ...item('created'), lifecycle: 'dormant', revision: revision + 3 } });
+  await new Promise(resolve => setImmediate(resolve));
+  ok('startup lifecycle transitions do not compete with recovery registry read', gets === beforeStartupGets);
+  state.setRuntimeTransport({ online: true, recovering: false });
+  await flushDeferredRuntimeResources();
+  ok('registry read resumes once after recovery owns startup', gets === beforeStartupGets + 1);
+  held = true;
+  const priorTransport = refreshRuntimeResources();
+  await until(() => releaseRead);
+  held = false;
+  state.setRuntimeTransport({ online: false, recovering: true });
+  await refreshRuntimeResources({ afterMutation: true });
+  state.setRuntimeTransport({ online: true, recovering: false });
+  const tail = flushDeferredRuntimeResources();
+  await new Promise(resolve => setImmediate(resolve));
+  const startedTail = gets === beforeStartupGets + 3;
+  releaseRead();
+  await Promise.all([priorTransport, tail]);
+  ok('old transport GET cannot absorb a new lifecycle read after recovery', startedTail && gets === beforeStartupGets + 3);
+  releaseRead = null;
   state.seedRuntimeSnapshot(uiSnapshot()); const beforeGets = gets;
   for (let n = 1; n <= 100; n++) state.observeRuntimeFrame({ type: 'runtime_event', owner: owner('created'), eventSequence: n, event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'x' } } });
   ok('100 deltas trigger zero resource reads', gets === beforeGets);
@@ -265,6 +295,37 @@ const { JSDOM } = require('jsdom');
   ok('late older snapshot cannot roll resource count back', state.runtimeStore.resources().totalCount === 100);
   state.seedRuntimeSnapshot(null); state.seedRuntimeSnapshot({ ok: true });
   ok('malformed snapshot preserves confirmed running count', state.runtimeStore.resources().totalCount === 100);
+
+  const { launchRuntimeSession, stopRuntimeCompaction, compactionStopPending } = await import('../public/runtime-resources.js');
+  const stale = [];
+  for (const operation of ['resume', 'stop-compaction']) for (const phase of ['action', 'readback']) {
+    const gate = Promise.withResolvers();
+    const id = operation + '-' + phase, compact = operation === 'stop-compaction';
+    const active = { ...item(id, true), compacting: compact, compactionId: compact ? 'compact-' + id : null };
+    state.seedRuntimeSnapshot({ ...uiSnapshot(), items: [compact ? active : item(id)] });
+    const record = state.runtimeStore.get(id);
+    let reads = 0;
+    global.fetch = async (_, options = {}) => {
+      if (options.body) {
+        if (phase === 'action') await gate.promise;
+        return Response.json({ ok: true, conversationId: id, owner: active.owner });
+      }
+      reads++;
+      await gate.promise;
+      return Response.json({ ...uiSnapshot(), totalCount: 999, items: [
+        { ...active, revision: active.revision + 1, compacting: false, compactionId: null },
+      ] });
+    };
+    const action = compact ? stopRuntimeCompaction(record) : launchRuntimeSession({ action: 'resume', conversationId: id });
+    if (phase === 'readback') await until(() => reads === 1);
+    state.setRuntimeTransport({ online: false, recovering: true });
+    gate.resolve();
+    const receipt = await action;
+    if (reads !== Number(phase === 'readback') || state.runtimeStore.resources().totalCount === 999
+      || (compact ? !record.item.compacting || compactionStopPending(record) : record.owner || !receipt?.ok)) stale.push(id);
+    state.setRuntimeTransport({ online: true, recovering: false });
+  }
+  ok('neither an old receipt nor an old GET can race recovery: ' + stale.join(', '), !stale.length);
 
   global.fetch = baseFetch;
   includeLegacyLimits = true;

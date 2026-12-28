@@ -5,6 +5,7 @@ import { createRuntime } from './runtime.js';
 import { createRuntimeGitEdits } from './runtime-git-edits.js';
 import { createPiLaunch } from './pi-launch.js';
 import { createRpcBridge } from './rpc-bridge.js';
+import { runtimeExtensionObserver } from './extension-startup-diagnostics.js';
 import { createPlanBridge } from './plan-bridge.js';
 import { createMessageEditLaunch } from './message-edit-launch.js';
 import { createMessageEditService } from './message-edit.js';
@@ -496,6 +497,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   const edits = restricted ? null : createRuntimeGitEdits(context);
   const executionTools = createExecutionToolProjection({ edits });
   const observePullRequest = restricted ? null : createPullRequestObserver();
+  const observeExtensionStartup = restricted ? null : runtimeExtensionObserver(context);
   let rpc, disposed = false, cleanup = false, disposal = null, cleanupFailed = false;
   let promptAgentProfile = null, promptProfileProbe = null;
   const cleanedResources = new Map();
@@ -719,6 +721,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     }),
     publish(event) {
       if (disposed || !context.isCurrent() || EXECUTION_OBSERVATIONS.has(event.type)) return;
+      if (event.type === 'bridge_status' || event.type === 'bridge_stderr') observeExtensionStartup?.(event, rpc);
       managed?.observe?.(event); changes?.observe(event); activity.observe(event);
       toolGuard?.observe(event);
       /* 编辑事务的接受证据：request 应答不广播，事件是超时后确认归属的补充。 */

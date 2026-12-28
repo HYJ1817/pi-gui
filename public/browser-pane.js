@@ -135,6 +135,7 @@ export function createBrowserSurface({ pane, onRequestClose, bridge = window.piG
   ui.split.onclick = () => onRequestSplit?.();
 
   let state = { url: '', title: '', loading: false, canGoBack: false, canGoForward: false, error: null };
+  let reloadShowsStop = false;
   let editing = false;
   let disposed = true;
   let agentState = { available: false, enabled: false, busy: false };
@@ -177,9 +178,13 @@ export function createBrowserSurface({ pane, onRequestClose, bridge = window.piG
       : agentState.available ? 'Agent 控制已关闭' : 'Agent 控制不可用';
     ui.back.disabled = !state.canGoBack;
     ui.forward.disabled = !state.canGoForward;
-    ui.reload.innerHTML = state.loading ? ICON_STOP : ICON_RELOAD;
-    ui.reload.title = state.loading ? '停止' : '刷新';
-    ui.reload.setAttribute('aria-label', state.loading ? '停止' : '刷新');
+    // 按下图标会让地址栏失焦并触发 render。此时替换 SVG 会让 Chromium 丢掉这次 click。
+    if (reloadShowsStop !== state.loading) {
+      reloadShowsStop = state.loading;
+      ui.reload.innerHTML = reloadShowsStop ? ICON_STOP : ICON_RELOAD;
+      ui.reload.title = reloadShowsStop ? '停止' : '刷新';
+      ui.reload.setAttribute('aria-label', ui.reload.title);
+    }
     if (tabs) {
       ui.reload.disabled = blank;
       ui.external.disabled = blank || Boolean(state.error);

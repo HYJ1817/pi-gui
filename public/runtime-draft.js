@@ -612,6 +612,15 @@ export function watchSubmittedPrompt(record, text, lease, onFailure, { saved = f
   };
 }
 
+// A displaced steer with no receipt has no proof of belonging to a successful
+// prompt. Its own journal writer must survive settlement of the parent.
+export function preserveUnconfirmedSteer(record, text) {
+  const writer = runtimePromptId();
+  if (!markPendingRun(record, text, writer, { steer: true })) return false;
+  interruptPendingRun(record, writer);
+  return true;
+}
+
 export function settlePendingRun(record, requestId = null, { promptOnly = false } = {}) {
   const key = runScope(record), writer = runWriter(record, requestId);
   if (!key || !writer) return false;

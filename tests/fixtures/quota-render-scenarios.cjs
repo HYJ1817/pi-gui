@@ -328,6 +328,22 @@ async function exercise({ report, render, call, capture, send, delay, until, sav
         if (width === 700 && (runtime ? theme === 'light' : theme === 'dark')) await timeout();
       } else check(false, 'sidebar refresh absent');
       if (runtime || first.refresh) await race(theme === 'light');
+      if (runtime && first.refresh) {
+        const before = await snapshot();
+        await click('#btnMore');
+        await call('focus', '#btnStats');
+        await enter();
+        await until(async () => (await call('tip')).stats.includes(before.quota), 'Runtime stats reading');
+        const confirmed = await call('tip');
+        check(confirmed.stats.includes('openrouter') && before.quota === '$33.00', 'Runtime stats match sidebar');
+        row.surfaces = [{ name: 'stats-confirmed', ...confirmed, screenshot: await capture(row.id + '-stats-confirmed') }];
+        await call('lose');
+        await call('paint');
+        const offline = await call('tip');
+        row.surfaces.push({ name: 'stats-offline', ...offline, screenshot: await capture(row.id + '-stats-offline') });
+        check(!offline.stats && (await snapshot()).requests === before.requests, 'Runtime stats revoke both rows without GET');
+        await key('Escape', 27);
+      }
       if (!runtime && first.refresh) await require('./quota-render-tip.cjs')({ call, stage, click, key, check, capture, until, row, label, waitGate, release, snapshot });
       const data = await trace();
       check(data.inputs.length && data.inputs.every(e => e.trusted), 'trusted keyboard and pointer events');

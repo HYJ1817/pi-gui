@@ -213,7 +213,10 @@ send({type:'response',id:c.id,command:c.type,success:true,data:c.type==='get_sta
     check(state.items.find(r=>r.conversationId===owners[1].conversationId).activity==='running','A Pi crash does not stop B');
     await until(()=>read(`document.querySelector('#modalCard .runtime-body .modal-desc').textContent.includes('错误')`));check(true,'crash state visible in selected A');await shot('A-crashed-B-running');
     const crashed=state.items.find(r=>r.conversationId===owners[0].conversationId).owner;
-    const restartResult=await api({action:'restart',owner:crashed});assert.ok(restartResult.ok,JSON.stringify(restartResult));check(true,'restart crashed A through owned cleanup');
+    const impact = await api({ action: 'restart-impact', owner: crashed });
+    assert.ok(impact.ok && impact.impact.unknown);
+    const restartResult = await api({ action: 'restart', owner: crashed, args: { version: impact.version, confirmed: true } });
+    assert.ok(restartResult.ok, JSON.stringify(restartResult)); check(true, 'restart crashed A through owned cleanup');
     await until(async()=>{state=await api();const a=state.items.find(r=>r.conversationId===owners[0].conversationId);return a.lifecycle==='ready'&&a.owner?.sessionId===owners[0].sessionId;});
     const resumed=state.items.find(r=>r.conversationId===owners[0].conversationId).owner;
     check(resumed.runtimeGeneration!==owners[0].runtimeGeneration&&resumed.runtimeId!==owners[0].runtimeId,'restart keeps native session and rotates runtime identity');
@@ -599,9 +602,10 @@ send({type:'response',id:c.id,command:c.type,success:true,data:c.type==='get_sta
     await read(`(()=>{const i=document.querySelector(${JSON.stringify(composerSel)});i.value='E_NATIVE_A_UNIQUE';i.dispatchEvent(new Event('input'))})()`);
     key('Enter'); await until(() => read(`document.querySelector('.rtc-output').textContent.includes('E_NATIVE_A_UNIQUE')`));
     check(await read(`document.querySelector(${JSON.stringify(composerSel)}).value===''`), 'P32.4-E physical Enter sends only captured A and clears confirmed draft');
-    await api({ action: 'command', owner: recovered, command: { type: 'abort' } });
+    const stopTarget = async owner => (await api()).items.find(row => row.conversationId === owner.conversationId).stopTarget;
+    await api({ action: 'command', owner: recovered, stopTarget: await stopTarget(recovered), command: { type: 'abort' } });
     await api({ action: 'command', owner: eOwnerB, command: { type: 'prompt', message: 'E_NATIVE_B_UNIQUE' } });
-    await api({ action: 'command', owner: eOwnerB, command: { type: 'abort' } });
+    await api({ action: 'command', owner: eOwnerB, stopTarget: await stopTarget(eOwnerB), command: { type: 'abort' } });
     await click(composerSel); key('Tab'); await sleep(100);
     check(await read(`document.activeElement!==document.querySelector(${JSON.stringify(composerSel)})`), 'P32.4-E physical Tab leaves central composer through normal focus order');
     key('Tab', ['shift']); await sleep(100);
