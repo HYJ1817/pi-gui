@@ -564,6 +564,17 @@ const contentFor = (filePath) => {
   });
 
   /* 跨会话：链接不属于当前焦点会话时不打开 */
+  const detached = chip.cloneNode(true);
+  messages.append(detached);
+  detached.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  const oldAction = [...document.querySelectorAll('.action-menu:not([aria-hidden]) button')]
+    .find(button => button.textContent.includes('用外部编辑器打开'));
+  assert.ok(oldAction && !oldAction.disabled);
+  detached.remove();
+  oldAction.click(); await tick(10);
+  ok('an open file menu cannot act after its history link has been retired', () => {
+    assert.equal(desktopCalls.length, 1);
+  });
   setGitConversationScope('11111111-2222-3333-4444-555555555555');
   await until(() => lists.length > 0);
   const beforeTabs = panelHost.querySelectorAll('.files-tab').length;

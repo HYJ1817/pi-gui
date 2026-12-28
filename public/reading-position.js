@@ -170,6 +170,18 @@ export function cancelScrollNavigation(scroller) {
   scrollNavigations.get(scroller)?.finish();
 }
 
+// 回底的目标随流式内容变化，不能用一次性导航的固定终点判定完成。
+// 与提问导航互斥，旧按钮只能释放自己持有的导航。
+export function beginBottomNavigation(scroller, cancel) {
+  cancelScrollNavigation(scroller);
+  const navigation = { valid: () => true, finish() { release(); cancel(); } };
+  scrollNavigations.set(scroller, navigation);
+  function release() {
+    if (scrollNavigations.get(scroller) === navigation) scrollNavigations.delete(scroller);
+  }
+  return release;
+}
+
 export function isScrollNavigationPending(scroller) {
   const navigation = scrollNavigations.get(scroller);
   if (!navigation) return false;
@@ -213,6 +225,46 @@ function readingTop(node, rect) {
   return transform === 'none' ? rect.top : rect.top - new view.DOMMatrixReadOnly(transform).m42;
 }
 
+function visibleReadingAnchor(scroller, content) {
+  if (!content?.children?.length) return null;
+  const top = scroller.getBoundingClientRect?.().top ?? 0;
+  // 分页栏吸顶后会遮住若干行。用下沿判定可见性，偏移仍相对输出区。
+  const nav = scroller.firstElementChild;
+  const start = nav?.classList.contains('rtc-history-pages')
+    ? Math.max(top, nav.getBoundingClientRect().bottom) + 1 : top + 2;
+  let parts;
+  for (const node of readingAnchors(content)) {
+    // 同一条原生消息可以投影为多个块。隐藏工作记录不改变块的次序。
+    const messageId = node.dataset.historyMessageId;
+    const part = parts?.get(messageId) || 0;
+    if (messageId) (parts ??= new Map()).set(messageId, part + 1);
+    if (node.closest('[hidden]') || node.matches('.working, .thinking-float')) continue;
+    const rect = node.getBoundingClientRect();
+    if ((!rect.height && !rect.width) || rect.bottom <= start || !readingId(node)) continue;
+    const offset = readingTop(node, rect) - top;
+    if (top + offset + rect.height > start) return { node, offset, top, start, messageId, part };
+  }
+  return null;
+}
+
+// 对跨越整个视口的单个长段落，只取首个可见行内的字符。不逐帧扫描
+// 前面所有段落和文本节点。光标命中其他内容时仍使用原来的块级锚点。
+function visibleTextAnchor(body, rect, start) {
+  const doc = body.ownerDocument;
+  const x = rect.left + Math.min(rect.width / 2, 22), y = start + 4;
+  const caret = doc.caretPositionFromPoint?.(x, y);
+  const point = caret ? null : doc.caretRangeFromPoint?.(x, y);
+  const node = caret?.offsetNode ?? point?.startContainer;
+  const index = caret?.offset ?? point?.startOffset;
+  if (node?.nodeType !== 3 || !node.length || !body.contains(node)) return null;
+  const range = doc.createRange();
+  const at = Math.min(index, node.length - 1);
+  range.setStart(node, at);
+  range.setEnd(node, at + 1);
+  const line = range.getBoundingClientRect();
+  return line.height && line.bottom > start ? { range, rect: line } : null;
+}
+
 /**
  * 采集指定容器的阅读位置。
  * @param {HTMLElement} scroller 滚动容器（如 #stream 或 .rtc-output）
@@ -245,41 +297,16 @@ export function captureReadingPosition(scroller, content, options = {}) {
     };
   }
 
-  let anchorId = null;
-  let offset = 0;
-
-  if (content && content.children && content.children.length > 0) {
-    const scrollerRect = scroller.getBoundingClientRect
-      ? scroller.getBoundingClientRect()
-      : { top: 0, bottom: clientHeight, height: clientHeight };
-
-    for (const child of readingAnchors(content)) {
-      if (!child || child.nodeType !== 1) continue;
-      if (child.closest('[hidden]') || child.classList?.contains('working') || child.classList?.contains('thinking-float')) continue;
-
-      const r = child.getBoundingClientRect ? child.getBoundingClientRect() : null;
-      if (!r) continue;
-      if (r.height === 0 && r.width === 0) continue;
-
-      // 寻找底部处于视口顶部以下（即在视口内可见或跨越视口上边界）的第一个子元素
-      const id = readingId(child);
-      if (id && r.bottom > scrollerRect.top + 2) {
-        const layoutOffset = readingTop(child, r) - scrollerRect.top;
-        if (layoutOffset + r.height <= 2) continue;
-        anchorId = id;
-        offset = layoutOffset;
-        break;
-      }
-    }
-  }
+  const anchor = visibleReadingAnchor(scroller, content);
 
   return {
     isPinned: false,
     scrollTop,
     scrollHeight,
     clientHeight,
-    anchorId,
-    offset,
+    anchorId: anchor ? readingId(anchor.node) : null,
+    ...(anchor?.messageId ? { messageId: anchor.messageId, messagePart: anchor.part } : {}),
+    offset: anchor?.offset ?? 0,
     timestamp: Date.now(),
   };
 }
@@ -297,19 +324,26 @@ export function restoreReadingPosition(scroller, content, bookmark) {
   const scrollHeight = scroller.scrollHeight || 0;
   const clientHeight = scroller.clientHeight || 0;
   const maxScroll = Math.max(0, scrollHeight - clientHeight);
+  // Chromium 中即使写回同一位置也会打断正在进行的键盘或平滑滚动。
+  const restore = top => {
+    const target = Math.max(0, Math.min(maxScroll, top));
+    if (scroller.scrollTop !== target) scroller.scrollTop = target;
+    return true;
+  };
 
   // 1. 贴底状态直接回到底部
-  if (bookmark.isPinned) {
-    scroller.scrollTop = maxScroll;
-    return true;
-  }
+  if (bookmark.isPinned) return restore(maxScroll);
 
   // 2. 尝试通过锚点恢复
   let anchor = null;
   if (bookmark.anchorId && content) {
+    let part = 0;
     for (const child of readingAnchors(content)) {
-      if (readingId(child) === bookmark.anchorId
-          && !child.closest('[hidden]')) {
+      if (bookmark.messageId) {
+        // h1 等投影序号会被其他原生消息复用，不能作为跨投影身份。
+        if (child.dataset.historyMessageId !== bookmark.messageId || part++ !== bookmark.messagePart) continue;
+      } else if (readingId(child) !== bookmark.anchorId) continue;
+      if (!child.closest('[hidden]')) {
         anchor = child;
         break;
       }
@@ -321,18 +355,125 @@ export function restoreReadingPosition(scroller, content, bookmark) {
     const anchorRect = anchor.getBoundingClientRect();
     const currentOffset = readingTop(anchor, anchorRect) - scrollerRect.top;
     const delta = currentOffset - (bookmark.offset || 0);
-    const target = (scroller.scrollTop || 0) + delta;
-    scroller.scrollTop = Math.max(0, Math.min(maxScroll, target));
-    return true;
+    return restore((scroller.scrollTop || 0) + delta);
   }
 
   // 3. 锚点不存在时的安全降级：回退至保存的 scrollTop（按当前滚动上下界截断）
   if (typeof bookmark.scrollTop === 'number' && Number.isFinite(bookmark.scrollTop)) {
-    scroller.scrollTop = Math.max(0, Math.min(maxScroll, bookmark.scrollTop));
-    return true;
+    return restore(bookmark.scrollTop);
   }
 
   return false;
+}
+
+// 同一条超长消息换行后，仅还原消息顶边仍会读到另一段。只在当前 DOM
+// 中暂存跨过视口上沿的正文块，不把节点、正文或段落序号写入会话书签。
+function layoutAnchor(scroller) {
+  const row = visibleReadingAnchor(scroller, scroller);
+  if (!row || row.top + row.offset >= row.start) return row;
+  // A chart can split one response into several Markdown containers.
+  const bodies = row.node.querySelectorAll('.rtc-markdown, .rtc-history-user-text');
+  const body = bodies.length === 1 ? bodies[0] : [...bodies].find(node =>
+    node.getBoundingClientRect().bottom > row.start);
+  if (!body) return row;
+  const blocks = body.children;
+  let low = 0, high = blocks.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (blocks[mid].getBoundingClientRect().bottom > row.start) high = mid;
+    else low = mid + 1;
+  }
+  const node = blocks[low] || body, rect = node.getBoundingClientRect();
+  if (rect.top < row.start && rect.height > scroller.clientHeight) {
+    const text = visibleTextAnchor(node, rect, row.start);
+    if (text) return { node, offset: text.rect.top - row.top, range: text.range };
+  }
+  return rect.height ? { node, offset: rect.top - row.top } : row;
+}
+
+/** 只跟踪当前挂载页。同步绘制及切页由调用方在完成定位后 remember，
+ * 这里负责之后才发生的换行、图片和工具尺寸变化，不另存跨会话书签。 */
+export function observeReadingLayout(scroller, { active, follows }) {
+  const view = scroller.ownerDocument.defaultView;
+  if (!view.ResizeObserver) return { remember() {}, reset() {}, dispose() {} };
+  let saved = null, observing = false, disposed = false, settling = false;
+  const resize = new view.ResizeObserver(preserve);
+  function preserve() {
+    settling = false;
+    if (!saved || !active() || !scroller.clientHeight || isScrollNavigationPending(scroller)) return;
+    const { pinned, anchor, released } = saved;
+    if (pinned) {
+      if (releasedFollow(scroller)) return;
+      restoreReadingPosition(scroller, scroller, { isPinned: true });
+    } else if (anchor && scroller.contains(anchor.node) && !anchor.node.closest('[hidden]')) {
+      const rect = anchor.range?.getBoundingClientRect?.() || anchor.node.getBoundingClientRect();
+      const delta = readingTop(anchor.node, rect) - scroller.getBoundingClientRect().top - anchor.offset;
+      if (delta && rect.height) scroller.scrollTop += delta;
+      if (released && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > FOLLOW_RESUME_PX) {
+        setFollowReleased(scroller, true);
+      }
+    }
+    remember();
+  }
+  // 只观察直接布局项，不为长消息的每个字或每一行注册观察器。
+  const children = new view.MutationObserver(records => {
+    for (const record of records) {
+      for (const node of record.removedNodes) if (node.nodeType === 1) resize.unobserve(node);
+      for (const node of record.addedNodes) if (node.nodeType === 1) resize.observe(node);
+    }
+  });
+  function remember() {
+    if (disposed || !active() || !scroller.clientHeight) return;
+    if (!observing) {
+      observing = true;
+      resize.observe(scroller);
+      for (const node of scroller.children) resize.observe(node);
+      children.observe(scroller, { childList: true });
+    }
+    if (isScrollNavigationPending(scroller)) { saved = null; return; }
+    const pinned = follows();
+    saved = { pinned, released: releasedFollow(scroller), width: scroller.clientWidth,
+      scrollTop: scroller.scrollTop,
+      scrollHeight: scroller.scrollHeight,
+      anchor: pinned ? null : layoutAnchor(scroller) };
+  }
+  function onScroll() {
+    if (!observing) return;
+    // 旧会话原生滚动的最后一个合成帧可能迟于新页恢复。只在新页首次
+    // 布局前核对一次，以免把旧位移记入新书签。新的操作始终优先。
+    if (settling) {
+      if (saved && scroller.scrollTop !== saved.scrollTop) scroller.scrollTop = saved.scrollTop;
+      return;
+    }
+    // Chromium may scroll before ResizeObserver reports the reflow. Preserve
+    // the previous line in that case. Otherwise follow every scroll frame,
+    // including keyboard, assistive technology and programmatic navigation.
+    if (saved && !isScrollNavigationPending(scroller) && !follows()
+      && (saved.scrollHeight !== scroller.scrollHeight || saved.width !== scroller.clientWidth)) {
+      preserve();
+      return;
+    }
+    remember();
+  }
+  function reset() {
+    if (observing) settling = true;
+    saved = null;
+    observing = false;
+    children.disconnect();
+    resize.disconnect();
+  }
+  const takeOver = () => { settling = false; };
+  const gestures = ['wheel', 'pointerdown', 'touchstart', 'keydown'];
+  for (const name of gestures) scroller.addEventListener(name, takeOver, { passive: true });
+  scroller.addEventListener('scroll', onScroll, { passive: true });
+  scroller.addEventListener('scrollend', onScroll, { passive: true });
+  return { remember, reset, dispose() {
+    disposed = true;
+    reset();
+    for (const name of gestures) scroller.removeEventListener(name, takeOver);
+    scroller.removeEventListener('scroll', onScroll);
+    scroller.removeEventListener('scrollend', onScroll);
+  } };
 }
 
 /**

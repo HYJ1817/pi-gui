@@ -1,5 +1,5 @@
 import { iconMarkup } from './ui/icons.js';
-import { cancelScrollNavigation, isScrollNavigationPending, releasedFollow, scrollIntent, setFollowReleased, FOLLOW_RESUME_PX } from './reading-position.js';
+import { beginBottomNavigation, cancelScrollNavigation, releasedFollow, scrollIntent, setFollowReleased, FOLLOW_RESUME_PX } from './reading-position.js';
 /* 「回到底部」悬浮按钮。
  *
  * 铁律：只滚**传进来的那个**滚动容器。Classic 是 #stream，Runtime 是
@@ -9,8 +9,8 @@ import { cancelScrollNavigation, isScrollNavigationPending, releasedFollow, scro
  *
  * 运行中显示复用 thinking-dots 的四点/三点动画；非运行态显示下箭头。
  * 悬停时动画切箭头是纯 CSS（不重建节点，所以按钮尺寸不会跳）。点击后
- * 进入短暂的 follow 状态：流式内容继续追加时，超时点会再补一次到底，
- * 不会停在旧底部。用户一滚轮 / 触摸 / 按方向键就立刻退出 follow。
+ * 原生滚动抵达旧底后再追上新增内容，不逐字重启。用户一滚轮 / 触摸 /
+ * 按方向键就立刻退出 follow，900ms 校正只兜底尚未完成的导航。
  */
 
 import { startThinkingDotsCycle, stopThinkingDotsCycle, thinkingDots } from './thinking-dots.js';
@@ -60,18 +60,26 @@ export function createScrollButton({ host, scroller, running = () => false, labe
 
   let alive = true;
   let isRunning = false;
-  let following = false;
+  let releaseNavigation = null;
+  let followTarget = 0;
   let followTimer = null;
   let pendingFrame = 0;
   let observer = null;
 
-  const clearFollow = () => {
-    if (following && typeof scroller.scrollTo === 'function') {
-      scroller.scrollTo({ top: scroller.scrollTop, behavior: 'instant' });
-    }
-    following = false;
-    if (followTimer) { clearTimeout(followTimer); followTimer = null; }
-  };
+  function finishFollow() {
+    if (!releaseNavigation) return;
+    releaseNavigation();
+    releaseNavigation = null;
+    scroller.removeEventListener('wheel', onUserIntent);
+    if (followTimer !== null) { clearTimeout(followTimer); followTimer = null; }
+  }
+
+  function cancelFollow() {
+    if (!releaseNavigation) return;
+    finishFollow();
+    // 主动中断时必须写回当前位置，停止浏览器已经排入的平滑滚动。
+    scroller.scrollTo?.({ top: scroller.scrollTop, behavior: 'instant' });
+  }
 
   function sync() {
     if (!alive) return;
@@ -105,40 +113,81 @@ export function createScrollButton({ host, scroller, running = () => false, labe
     else stopThinkingDotsCycle(dots);
   }
 
-  function onClick() {
-    cancelScrollNavigation(scroller);
-    setFollowReleased(scroller, false);
-
+  function scrollToLatest() {
     const bottom = scroller.scrollHeight;
+    followTarget = bottom - scroller.clientHeight;
+    try { scroller.scrollTo({ top: bottom, behavior: 'smooth' }); }
+    catch { scroller.scrollTop = bottom; }
+  }
+
+  function onClick() {
+    setFollowReleased(scroller, false);
+    // 按钮即将隐藏。将焦点留在当前正文，后续 PageUp 能直接接管。
+    if (document.activeElement === button) {
+      if (!scroller.hasAttribute('tabindex')) scroller.tabIndex = -1;
+      scroller.focus({ preventScroll: true });
+    }
     if (reducedMotion()) {
-      clearFollow();
-      scroller.scrollTop = bottom;
+      cancelScrollNavigation(scroller);
+      scroller.scrollTop = scroller.scrollHeight;
       schedule();
       return;
     }
-    clearFollow();
-    following = true;
-    try { scroller.scrollTo({ top: bottom, behavior: 'smooth' }); }
-    catch { scroller.scrollTop = bottom; }
-    followTimer = setTimeout(() => {
-      followTimer = null;
-      following = false;
-      if (!alive || releasedFollow(scroller) || isScrollNavigationPending(scroller)) return;
-      scroller.scrollTop = scroller.scrollHeight;
+    const owner = beginBottomNavigation(scroller, cancelFollow);
+    releaseNavigation = owner;
+    // 仅在原生平滑滚动期间同步接收滚轮。Chromium 的被动事件可能在
+    // 合成器吞掉首个反向滚轮后才到达。
+    scroller.addEventListener('wheel', onUserIntent, { passive: false });
+    let previousTop = scroller.scrollTop;
+    scrollToLatest();
+    const correct = () => {
+      if (releaseNavigation !== owner) return;
+      // 跨越很长的消息或连续新增多行时，原生滚动可能超过 900ms。
+      // 只在不再前进时兜底，不在固定时点跳过剩余行程。
+      if (scroller.scrollTop > previousTop && isAwayFromBottom(scroller, 1)) {
+        previousTop = scroller.scrollTop;
+        followTimer = setTimeout(correct, FOLLOW_MS);
+        return;
+      }
+      finishFollow();
+      if (alive && !releasedFollow(scroller)) scroller.scrollTop = scroller.scrollHeight;
       schedule();
-    }, FOLLOW_MS);
+    };
+    followTimer = setTimeout(correct, FOLLOW_MS);
   }
 
-  function onScroll() { schedule(); }
+  function onScroll() {
+    if (releaseNavigation) {
+      const bottom = scroller.scrollHeight - scroller.clientHeight;
+      if (releasedFollow(scroller)) cancelFollow();
+      else if (bottom - scroller.scrollTop <= 1) finishFollow();
+      else if (bottom > followTarget && followTarget - scroller.scrollTop <= FOLLOW_RESUME_PX) scrollToLatest();
+    }
+    schedule();
+  }
 
   function onUserIntent(event) {
-    if (event.type === 'touchstart' || scrollIntent(scroller, event)) { clearFollow(); schedule(); }
+    if (event.type !== 'touchstart' && !scrollIntent(scroller, event)) return;
+    if (event.type === 'keydown' && event.key === 'End' && isAwayFromBottom(scroller, FOLLOW_RESUME_PX)) {
+      event.preventDefault();
+      if (!releaseNavigation) onClick();
+      return;
+    }
+    // 正在回底时，Chromium 偶尔只停止原生动画而吃掉第一步。只代为
+    // 应用可取消的纵向反向像素位移，行/页、混合轴和嵌套滚动仍走原生。
+    if (event.type === 'wheel' && event.cancelable && !event.deltaMode && !event.deltaX && event.deltaY < 0) {
+      event.preventDefault();
+      finishFollow();
+      const top = scroller.scrollTop + event.deltaY;
+      if (scroller.scrollTo) scroller.scrollTo({ top, behavior: 'instant' });
+      else scroller.scrollTop = top;
+    } else cancelFollow();
+    schedule();
   }
 
   button.addEventListener('click', onClick);
   scroller.addEventListener('scroll', onScroll, { passive: true });
-  scroller.addEventListener('pi-gui:thread-reset', clearFollow);
-  scroller.addEventListener('wheel', onUserIntent, { passive: true });
+  scroller.addEventListener('pi-gui:thread-reset', cancelFollow);
   scroller.addEventListener('pointerdown', onUserIntent, { passive: true });
   scroller.addEventListener('touchstart', onUserIntent, { passive: true });
   scroller.addEventListener('keydown', onUserIntent);
@@ -160,19 +209,18 @@ export function createScrollButton({ host, scroller, running = () => false, labe
   return {
     element: button,
     update: schedule,
-    cancelFollow: clearFollow,
+    cancelFollow,
     setRunning,
     dispose() {
       alive = false;
-      clearFollow();
+      cancelFollow();
       if (pendingFrame) cancelRaf(pendingFrame);
       pendingFrame = 0;
       observer?.disconnect();
       resizeObserver?.disconnect();
       button.removeEventListener('click', onClick);
       scroller.removeEventListener('scroll', onScroll);
-      scroller.removeEventListener('pi-gui:thread-reset', clearFollow);
-      scroller.removeEventListener('wheel', onUserIntent);
+      scroller.removeEventListener('pi-gui:thread-reset', cancelFollow);
       scroller.removeEventListener('pointerdown', onUserIntent);
       scroller.removeEventListener('touchstart', onUserIntent);
       scroller.removeEventListener('keydown', onUserIntent);

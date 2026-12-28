@@ -415,6 +415,11 @@ rl.on('line', raw => {
   const liveItem = () => registry.snapshot().items.find(i => i.conversationId === conversationId);
   const liveOwner = liveItem().owner;
   const pidBefore = registry.getAdapter(liveOwner).getState().pid;
+  const readRpcLog = async () => (await fs.readFile(logFile, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+  const beforeHistory = (await readRpcLog()).length;
+  assert.deepEqual(await registry.branchHistory(liveOwner), { ok: false, code: 'history_unavailable' });
+  assert.ok(!(await readRpcLog()).slice(beforeHistory).some(c => c.type === 'get_entries'),
+    'an explicit branch read must decline oversize history before requesting a full tree');
 
   const read = createRuntimeMessageImageReader({
     registry,
@@ -425,7 +430,6 @@ rl.on('line', raw => {
   // Start an active running task on the live session before previewing images.
   await registry.command(liveOwner, { type: 'prompt', message: 'long running task' });
   await until(() => liveItem().activity === 'running');
-  const readRpcLog = async () => (await fs.readFile(logFile, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
   const rpcOffsetBeforePreview = (await readRpcLog()).length;
 
   const liveScope = { conversationId, sessionId, owner: liveOwner, branchEpoch: liveItem().execution.branchEpoch };
@@ -712,6 +716,12 @@ rl.on('line', raw => {
 
   const forged = await read(liveScope, { index: 1, messageId: 'm-abandoned', digest: abandonedDigest });
   assert.equal(forged === null, true, 'same-inode disk parentId tamper must NEVER authorize abandoned branch image');
+  const history = await registry.branchHistory(liveOwner);
+  assert.equal(history.ok, true);
+  assert.deepEqual(history.messages.map(message => message.messageId), ['m-root', 'm-current']);
+  assert.deepEqual(history.messages.at(-1).imageRefs, [{ index: 1, mimeType: 'image/png', digest: currentDigest }]);
+  assert.ok(!JSON.stringify(history).includes(currentB64));
+  assert.ok(!JSON.stringify(history).includes(abandonedDigest));
 });
 
 test('upstream ignoring since with >96 MiB payload and over-budget delta degrade without terminating active Pi task', async t => {

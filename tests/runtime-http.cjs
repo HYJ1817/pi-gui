@@ -68,6 +68,16 @@ let checks = 0; const check = async (name, fn) => { await fn(); checks++; consol
       assert.deepEqual((await post(request)).body, { ok: false, code: 'history_unavailable' });
       assert.equal(wire.length, 0);
     });
+    await check('当前分支历史沿用认证与封闭请求，不接受调用方指定路径、末节点或游标', async () => {
+      const request = { action: 'branch-history', owner };
+      assert.equal((await post(request, { 'X-Pi-Gui-Token': '' })).status, 401);
+      assert.equal((await post(request, { Origin: 'https://foreign.invalid' })).status, 403);
+      for (const extra of [{ args: { path: sessionFile } }, { command: { type: 'get_entries' } }, { leafId: 'a' }, { cursor: 1 }]) {
+        assert.equal((await post({ ...request, ...extra })).status, 400);
+      }
+      assert.deepEqual(await post(request), { status: 409, body: { ok: false, code: 'history_unavailable' } });
+      assert.equal(wire.length, 0);
+    });
     await check('command缺身份拒绝', async () => assert.equal((await post({ action: 'command', command: { type: 'prompt', message: 'x' } })).body.code, 'stale_runtime'));
     await check('经典写入口在并行时缺scope拒绝', async () => assert.equal((await post({ type: 'prompt', message: 'x' }, {}, '/api/command')).body.code, 'stale_runtime'));
     await check('经典 owner不能发独立会话命令', async () => assert.equal((await post({ action: 'command', owner: legacy, command: { type: 'prompt', message: 'x' } })).body.code, 'stale_runtime'));
@@ -119,5 +129,6 @@ let checks = 0; const check = async (name, fn) => { await fn(); checks++; consol
       assert.notEqual(result.body.owner.runtimeId, owner.runtimeId);
     });
   } finally { await registry.dispose(); server.closeAllConnections(); await new Promise(r => server.close(r)); fs.rmSync(fixture, { recursive: true, force: true }); }
+  await require('./fixtures/runtime-branch-history.cjs')(check);
   console.log(`Runtime HTTP: ${checks}/${checks}`);
 })().catch(e => { console.error(e); process.exitCode = 1; });

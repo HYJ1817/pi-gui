@@ -22,6 +22,7 @@ import { parseWidgetSubmission, widgetSubmissionText } from './html-widget-send.
  * 两者渲染的是同一个 ToolEntry 结构，所以刷新前后语义一致。 */
 
 import { el, S } from './state.js';
+import { onUiLanguageChange, uiText } from './ui-language.js';
 import { resetThroughput } from './turn-throughput.js';
 import { registerConversationAnchor, registerConversationAnchorAlias, clearConversationAnchorAliases,
   rebuildConversationNav, clearConversationNav } from './conversation-nav.js';
@@ -1505,6 +1506,13 @@ export function noteBlock(text) {
   return d;
 }
 
+const emptyReplyText = () => uiText('（这次没有返回内容）', 'The model returned no content');
+onUiLanguageChange(() => {
+  for (const note of S.thread?.querySelectorAll('.msg-note[data-empty-reply]') ?? []) {
+    note.textContent = emptyReplyText();
+  }
+});
+
 /**
  * 在对话区里留一条**留得住**的说明（历史读不出来时用）。
  *
@@ -1710,7 +1718,8 @@ export function clearRetryNotice() {
  *   - 失败 / 中断 → 加错误卡片或「已中断」，返回 true */
 export function rebuildAssistant(bodyEl, msg, { stopped = S.stopOwnedTurn } = {}) {
   const announceError = S.current?.body === bodyEl && !bodyEl.querySelector('.msg-err');
-  const content = Array.isArray(msg.content) ? msg.content : [];
+  const content = typeof msg.content === 'string' ? [{ type: 'text', text: msg.content }]
+    : Array.isArray(msg.content) ? msg.content : [];
   const aborted = msg?.stopReason === 'aborted';
   /* 「用户主动停止」与「真正的失败」必须分开，判据是**停止归属**而不是
    * 文案里有没有 cancelled 字样：
@@ -1729,16 +1738,16 @@ export function rebuildAssistant(bodyEl, msg, { stopped = S.stopOwnedTurn } = {}
   const liveBlocks = S.current?.body === bodyEl ? S.blocks : null;
   const nodes = [];
   content.forEach((part, idx) => {
-    if (part.type === 'text') {
-      const text = part.text || '';
-      if (!text) return;
+    if (part?.type === 'text') {
+      const text = part.text;
+      if (typeof text !== 'string' || !/\S/.test(text)) return;
       const old = liveBlocks?.get(idx);
       const node = old?.kind === 'text' ? old.node : document.createElement('div');
       node.className = 'assistant-text';
       // b.text 是已收到的流式数据，不代表待执行的 rAF 已把它画进 DOM。
       updateMessageMarkdown(node, text, { fileLinks: classicFileLinks() });
       nodes.push(node);
-    } else if (part.type === 'thinking') {
+    } else if (part?.type === 'thinking') {
       const old = liveBlocks?.get(idx);
       const node = old?.kind === 'think' ? old.node : thinkingBlock();
       updateThinking(node, part.thinking || '');
@@ -1746,19 +1755,23 @@ export function rebuildAssistant(bodyEl, msg, { stopped = S.stopOwnedTurn } = {}
       nodes.push(node);
     }
   });
-  // pi 报错时可能不给最终 content；保留已经流给用户的正文。
-  if (!content.length && (failed || aborted) && liveBlocks) {
-    for (const block of liveBlocks.values()) if (block.text && block.node) {
+  // A blank final snapshot must not erase received text or turn a tool into a reply.
+  const emptyText = !nodes.length && msg.stopReason !== 'toolUse'
+    && content.every(part => part?.type === 'text' && typeof part.text === 'string');
+  if (emptyText && liveBlocks) {
+    for (const block of liveBlocks.values()) if (block.node && /\S/.test(block.text)) {
       paint(block, false); // message_end cleared pending rAF; keep its received tail too.
-      if (block.kind === 'think') setThinkingState(block.node, aborted ? 'interrupted' : 'error');
+      if (block.kind === 'think') setThinkingState(block.node, aborted ? 'interrupted' : failed ? 'error' : 'complete');
       nodes.push(block.node);
     }
   }
   syncMessageChildren(bodyEl, nodes);
 
-  if (!nodes.length && !content.length && !failed && !aborted) {
+  if (emptyText && !nodes.length && !failed && !aborted && (!msg.stopReason || ['stop', 'length'].includes(msg.stopReason))) {
     // 既没内容也不是失败 —— pi 这次什么都没返回，给个提示别留空白
-    bodyEl.appendChild(noteBlock('（这次没有返回内容）'));
+    const note = noteBlock(emptyReplyText());
+    note.dataset.emptyReply = '';
+    bodyEl.appendChild(note);
   }
 
   if (failed) bodyEl.appendChild(errorBlock(msg, { announce: announceError }));

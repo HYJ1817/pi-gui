@@ -46,6 +46,7 @@ const RUNTIME_NOTICE_TEXT = new Map([
   ['请求已取消', 'The request was cancelled'],
   ['模型请求失败，无法确认可安全重试', 'The model request failed. It may be unsafe to retry'],
   ['会话历史身份已变化，请重新搜索。', 'The session history identity changed. Search again.'],
+  ['历史分支已变化，已返回当前会话。', 'History changed. Returned to the current conversation.'],
   ['附件草稿未能保存到本地，刷新前请保留原文件。', 'The attachment draft could not be saved locally. Keep the original file before refreshing.'],
   ['此会话尚不能恢复附件，刷新后需重新添加。', 'Attachments cannot be restored for this session yet. Add them again after refreshing.'],
   ['无法读取本地附件草稿，请核对附件后再发送。', 'The attachment draft could not be read. Check your attachments before sending.'],

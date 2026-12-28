@@ -127,6 +127,57 @@ async function unit() {
       equal(normalizeUsage({}), null);
       equal(normalizeUsage([]), null);
     });
+    const blankParts = [text('  '), text('\r\n\t'), text('\u3000')];
+    const blankNote = () => all('.msg.assistant .msg-note').filter(node => node.textContent.includes('没有返回内容'));
+    for (const [name, content] of [['string', ' \n\u3000'], ['parts', blankParts], ['empty part', [text('')]]]) {
+      const message = { role: 'assistant', content, stopReason: 'stop' };
+      reset();
+      w.onMessageStart({ message: { role: 'assistant' } });
+      w.onMessageUpdate({ assistantMessageEvent: { type: 'text_delta', delta: ' \n\u3000', contentIndex: 0 } });
+      w.onMessageEnd({ message });
+      check('live blank ' + name + ' renders one existing note without an empty text node', () => {
+        equal(blankNote().length, 1); equal(all('.assistant-text').length, 0);
+      });
+      w.rebuildFromMessages([question('blank'), message]);
+      check('history blank ' + name + ' renders the same note once', () => equal(blankNote().length, 1));
+    }
+    check('language changes update only the Classic empty reply hint', () => {
+      const original = '（这次没有返回内容）';
+      w.rebuildFromMessages([question(original), assistant(original), question('blank'), assistant(' \n\u3000')]);
+      const note = one('.msg.assistant .msg-note');
+      try {
+        w.setUiLanguage('en');
+        equal(note.textContent, 'The model returned no content');
+        equal(one('.assistant-text').textContent, original);
+        w.rebuildFromMessages([question('blank'), assistant('  ')]);
+        equal(one('.msg-note').textContent, 'The model returned no content');
+      } finally { w.setUiLanguage('zh-CN'); }
+      equal(one('.msg-note').textContent, original);
+    });
+    w.rebuildFromMessages([
+      question('normal'), { role: 'assistant', content: 'normal string', stopReason: 'stop' },
+      question('parts'), { role: 'assistant', content: [text(' '), text('  real answer  '), text('\n')], stopReason: 'stop' },
+      question('thinking'), { role: 'assistant', content: [...blankParts, { type: 'thinking', thinking: 'reason' }], stopReason: 'stop' },
+      question('tool'), { role: 'assistant', content: [text(' '), call('blank-tool')], stopReason: 'toolUse' }, result('blank-tool'),
+      question('error'), { role: 'assistant', content: blankParts, stopReason: 'error', errorMessage: '503' },
+      question('interrupt'), { role: 'assistant', content: blankParts, stopReason: 'aborted' },
+    ]);
+    check('blank parts do not suppress normal strings or mixed answers', () => {
+      assert.match(one('.msg.assistant').textContent, /normal string/);
+      assert.match(all('.msg.assistant')[1].textContent, /real answer/);
+    });
+    check('blank text beside tools, thinking, errors and stops never becomes an empty reply', () => {
+      equal(blankNote().length, 0); equal(all('.msg.assistant').length, 5);
+      equal(all('.tl-item').length, 1); equal(one('.think-body').textContent, 'reason');
+      equal(all('.msg-err').length, 1); equal(one('.msg-note').textContent, '已中断');
+    });
+    reset();
+    w.onMessageStart({ message: { role: 'assistant' } });
+    w.onMessageUpdate({ assistantMessageEvent: { type: 'text_delta', delta: 'last visible text', contentIndex: 0 } });
+    w.onMessageEnd({ message: { role: 'assistant', content: blankParts, stopReason: 'stop' } });
+    check('blank final snapshot keeps real streamed text', () => {
+      equal(one('.assistant-text')?.textContent, 'last visible text'); equal(blankNote().length, 0);
+    });
     w.rebuildFromMessages([question('tool-only'), { role: 'assistant', content: [call('only-tool')], usage: { input: 100, output: 0 } }, result('only-tool'),
       question('thinking-only'), { role: 'assistant', content: [{ type: 'thinking', thinking: 'provided thinking' }], usage: { output: 1 } }]);
     check('tool-only usage does not resurrect empty assistant shell', () => equal(all('.msg.assistant').length, 1));

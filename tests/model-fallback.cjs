@@ -141,6 +141,34 @@ async function backendChecks(){
   });
   await check('only settled current owned generation yields safe failure',()=>{const o=start();const end=o.observe({type:'message_end',message:{role:'assistant',content:[],stopReason:'error',errorMessage:'429 {"apiKey":"SECRET"}'}});assert.ok(!JSON.stringify(end).includes('SECRET'));assert.equal(o.observe({type:'agent_end',messages:[]}).generationResult,undefined);const done=o.observe({type:'agent_settled'}).generationResult;assert.equal(done.requestId,'owned');assert.equal(done.failure.class,'rate_limited');assert.equal(done.hasVisibleOutput,false);});
   await check('visible text / thinking / tool activity blocks replay',()=>{for(const event of [{type:'message_update',assistantMessageEvent:{type:'text_delta',delta:'part'}},{type:'message_start',message:{role:'assistant',content:[{type:'thinking',thinking:'private'}]}},{type:'tool_execution_start'}]){const o=start();o.observe(event);o.observe({type:'message_end',message:{role:'assistant',content:[],stopReason:'error',errorMessage:'503 x'}});assert.equal(o.observe({type:'agent_settled'}).generationResult.hasVisibleOutput,true);}});
+  await check('whitespace in partials and deltas is not a successful reply, but still blocks replay after failure',()=>{
+    for(const stopReason of ['stop','error']) {
+      const o=start();
+      const partial={role:'assistant',content:[{type:'text',text:' \t\n\u3000'}]};
+      const update={type:'message_update',message:partial,assistantMessageEvent:{type:'text_delta',contentIndex:0,delta:'\n\u3000',partial}};
+      const original=structuredClone(update);
+      const projected=o.observe(update);
+      assert.deepEqual(projected.message,original.message);
+      assert.deepEqual(projected.assistantMessageEvent,original.assistantMessageEvent);
+      o.observe({type:'message_end',message:{role:'assistant',content:[],stopReason,...(stopReason==='error'?{errorMessage:'503 x'}:{})}});
+      const result=o.observe({type:'agent_settled',aborted:false}).generationResult;
+      assert.equal(result.hasVisibleOutput,stopReason==='error');
+      if(stopReason==='error')assert.equal(result.failure.retryable,true);
+      assert.throws(()=>o.guardCommand({type:'prompt',__fallbackOwner:'owned'}),{code:'stale_runtime'});
+    }
+  });
+  await check('earlier text, thinking and tools survive a blank final snapshot',()=>{
+    for(const update of [
+      {type:'text_delta',delta:'  partial\n'},
+      {type:'text_delta',delta:' ',partial:{role:'assistant',content:'  partial\n'}},
+      {type:'thinking_delta',delta:'reason'}, {type:'toolcall_start',contentIndex:0},
+    ]) {
+      const o=start();
+      o.observe({type:'message_update',assistantMessageEvent:update});
+      o.observe({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'\u3000'}],stopReason:'stop'}});
+      assert.equal(o.observe({type:'agent_settled',aborted:false}).generationResult.hasVisibleOutput,true);
+    }
+  });
   await check('transport interruption settles once without replay authority, with or without a prior tool',()=>{
     for(const channel of ['assistant','tool','preflight','retry-end']) {
       const o=channel==='preflight'?create():start();

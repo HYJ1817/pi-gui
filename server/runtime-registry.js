@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { runtimeWitnessCurrent } from './provider-config-sync.js';
-import { readSessionText } from './session-history.js';
+import { projectBranchMessages, readSessionText } from './session-history.js';
 import { createExecutionDetailIndex } from './execution-timeline.js';
 import { createExecutionTimelineCapture } from './execution-timeline-capture.js';
-import { projectExecutionHistory, runtimeExecutionIdentity } from './execution-timeline-history.js';
+import { projectExecutionHistory, runtimeExecutionIdentity, RUNTIME_HISTORY_LIMITS } from './execution-timeline-history.js';
 import { currentLinuxHistory } from './runtime-history-source.js';
 import { localPullRequestRepository } from './runtime-pull-request.js';
 import { createRestartImpactReader } from './runtime-restart-impact.js';
@@ -848,7 +848,9 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     }
     record.sessionId = state.sessionId;
     record.sessionLocator = locator;
-    record.sessionIdentity = identity;
+    // Reads pin this object across RPCs. A concurrent settlement that just
+    // revalidated the same file must not invalidate those reads.
+    record.sessionIdentity ??= identity;
     if (identity) provisional.delete(record.conversationId);
     if (identity) delete record.unflushedBranch;
     live.providerSessionIdentity ??= identity;
@@ -1626,6 +1628,40 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (!['get_state', 'get_messages', 'get_entries', 'get_tree', 'get_session_stats', 'get_available_models', 'get_available_thinking_levels', 'get_commands'].includes(cmd?.type)) throw fail('invalid_command');
     const live = resolve(expected); await validateWorkspace(live.record.workspace); resolve(expected);
     if (!live.adapter) throw fail('runtime_not_ready');
+    if (cmd.type === 'get_messages' && !live.sessionId) throw fail('history_unavailable');
+    if (cmd.type === 'get_messages' && live.adapter.readBranchState) {
+      // Legacy messages have no entry IDs or session ID. Check the native
+      // binding on both sides of the RPC before releasing the projected body.
+      const target = historyTarget(live.record, true), epoch = live.executionBranchEpoch;
+      const verify = async (file = target.sessionLocator) => {
+        const state = await live.adapter.readBranchState();
+        if (!state || Object.hasOwn(state, '__error') || state.sessionId !== target.sessionId
+          || typeof state.sessionFile !== 'string' || !path.isAbsolute(state.sessionFile)
+          || file && rootKey(state.sessionFile) !== rootKey(file)) throw fail('history_unavailable');
+        // Pi allocates a path before flushing the first turn. This exception
+        // proves only an empty draft, never authority to expose message data.
+        if (!target.sessionLocator && (target.sessionIdentity
+          || state.messageCount !== 0 || state.pendingMessageCount !== 0
+          || state.isStreaming !== false || state.isCompacting !== false
+          || await live.adapter.sessionLocator?.(state) !== null)) throw fail('history_unavailable');
+        if (resolve(expected) !== live || live.executionBranchEpoch !== epoch
+          || live.sessionId !== target.sessionId || live.record.sessionId !== target.sessionId
+          || live.record.sessionLocator !== target.sessionLocator || live.record.sessionIdentity !== target.sessionIdentity
+          || target.sessionIdentity && !readSessionText(target.sessionLocator, { expected: target, maxBytes: 0, stable: true }).ok) {
+          throw fail('history_unavailable');
+        }
+        return state.sessionFile;
+      };
+      const file = await verify();
+      const result = await live.adapter.request(cmd);
+      await validateWorkspace(live.record.workspace);
+      await verify(file);
+      if (!target.sessionLocator) {
+        if (!Array.isArray(result?.messages) || result.messages.length || Object.hasOwn(result, '__error')) throw fail('history_unavailable');
+        return { messages: [] };
+      }
+      return result;
+    }
     const result = await live.adapter.request(cmd); resolve(expected);
     if (cmd.type === 'get_state' && result?.sessionId === live.sessionId && typeof result.sessionName === 'string' && (result.sessionName.trim() || !projectWorkspace(live.record.workspace))) {
       const name = result.sessionName.trim().replace(/\s+/g, ' ').slice(0, 200);
@@ -1702,20 +1738,73 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     } catch { return null; }
   }
   async function executionHistory(expected) {
-    const unavailable = { ok: false, code: 'history_unavailable' };
+    // Preserve owner errors and avoid a full branch read when there is no P5 record.
     const live = resolve(expected);
     const idle = () => live.lifecycle === 'ready' && live.activity === 'idle' && !live.agentActive
       && !live.pendingTurns.size && !live.compactRequest && !live.approvals.size && !live.editing && !live.editTurn && !live.editUnresolved;
-    if (!executionStore || !idle() || !live.sessionId) return unavailable;
-    const records = executionStore.list(runtimeExecutionIdentity(expected));
-    if (!records.length) return unavailable;
-    const cursor = live.sequence, branchEpoch = live.executionBranchEpoch;
-    let history = null;
-    const branch = await executionBranch(expected, null, (entries, witness) => {
-      history = projectExecutionHistory(entries, records, { sessionId: live.sessionId, leafId: witness.leafId, editable: true });
-    });
-    if (!branch || !history || live.sequence !== cursor || live.executionBranchEpoch !== branchEpoch || !idle()) return unavailable;
-    return { ...history, owner: owner(live), cursor, branchEpoch, locator: historyTarget(live.record).locator };
+    if (!executionStore || !idle() || !live.sessionId
+      || !executionStore.list(runtimeExecutionIdentity(expected)).length) {
+      return { ok: false, code: 'history_unavailable' };
+    }
+    const result = await branchHistory(expected);
+    // Automatic recovery requires an execution record on the proven active path.
+    return result?.ok === true && result.execution?.p5 ? result : { ok: false, code: 'history_unavailable' };
+  }
+  /** 自动恢复与显式核对共用。文件证明身份和读取预算，活动末节点只认当前 Pi 的两次读取。 */
+  async function branchHistory(expected) {
+    const unavailable = { ok: false, code: 'history_unavailable' };
+    try {
+      guardStore();
+      const live = resolve(expected), { record, sessionId, sequence: cursor, executionBranchEpoch: branchEpoch } = live;
+      const target = historyTarget(record, true);
+      if (!sessionId || target.restricted || target.sessionId !== sessionId || !target.sessionLocator || !target.sessionIdentity) return unavailable;
+      const version = revisions.get(record.conversationId);
+      const current = () => {
+        if (draining || resolve(expected) !== live || records.get(record.conversationId) !== record) return false;
+        const state = live.adapter?.getState();
+        return live.sequence === cursor && live.executionBranchEpoch === branchEpoch && revisions.get(record.conversationId) === version
+          && live.lifecycle === 'ready' && live.activity === 'idle' && !live.agentActive && !live.pendingTurns.size && live.queuedInputs === 0
+          && !live.compactRequest && !live.approvals.size && !live.editing && !live.editTurn && !live.editUnresolved
+          && !live.stopAttempt && state?.state === 'ready' && !state.stop?.pending
+          && record.sessionId === sessionId && record.sessionLocator === target.sessionLocator
+          && record.sessionIdentity === target.sessionIdentity;
+      };
+      const fileReady = () => {
+        const proof = readSessionText(target.sessionLocator, { expected: target, maxBytes: 0, stable: true });
+        return proof.ok && proof.size <= RUNTIME_HISTORY_LIMITS.bytes;
+      };
+      if (!current()) return unavailable;
+      let pathEntries, witness, verifiedStates = 0;
+      const branch = await executionBranch(expected, null, (entries, cut) => { pathEntries = entries; witness = cut; }, {
+        maxResponseBytes: RUNTIME_HISTORY_LIMITS.bytes,
+        verifyHistoryState(state) {
+          if (!current() || state.isStreaming !== false || state.isCompacting !== false || state.pendingMessageCount !== 0
+            || typeof state.sessionFile !== 'string' || !path.isAbsolute(state.sessionFile)
+            || rootKey(state.sessionFile) !== rootKey(target.sessionLocator)) return false;
+          // Check the file budget immediately before the full-tree RPC, after
+          // awaiting both workspace validation and the first native state.
+          if (!verifiedStates && !fileReady()) return false;
+          verifiedStates++;
+          return true;
+        },
+      });
+      guardStore();
+      if (!branch || branch !== witness || verifiedStates !== 2 || branch.branchEpoch !== branchEpoch
+        || !pathEntries?.length || pathEntries.at(-1).id !== branch.leafId
+        || !current() || !fileReady()) return unavailable;
+      // Both projections copy this field. Date.parse alone also accepts
+      // free-form prefixes and parenthesized text around a valid date.
+      if (pathEntries.some(({ type, timestamp }) => type === 'message' && timestamp != null && !Number.isFinite(timestamp)
+        && (typeof timestamp !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(timestamp)
+          || !Number.isFinite(Date.parse(timestamp))))) return unavailable;
+      const turns = executionStore?.list(runtimeExecutionIdentity(expected));
+      const history = projectExecutionHistory(pathEntries, turns, { sessionId, leafId: branch.leafId, editable: true })
+        || projectBranchMessages(pathEntries, RUNTIME_HISTORY_LIMITS.messages);
+      return { ok: true, sessionId, locator: target.locator, owner: owner(live), cursor, branchEpoch,
+        messages: history.messages, truncated: history.truncated, execution: history.execution,
+        ...(history.execution.p5 && { messagesTruncated: history.messagesTruncated, messagesComplete: history.messagesComplete }),
+        ...(history.toolSummary ? { toolSummary: history.toolSummary } : {}) };
+    } catch { return unavailable; }
   }
   async function captureExecutionDetail(expected, evidence) {
     if (!details) return null;
@@ -2143,7 +2232,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     return counts;
   }
   return { start, openProjectSession, reserveInternal, findByRequestId, launchReserved,
-    resume, close, restartImpact, restart, command, read, branch, focus, blur, events, executionBranch, liveBranchWitness, executionHistory,
+    resume, close, restartImpact, restart, command, read, branch, focus, blur, events, executionBranch, liveBranchWitness, executionHistory, branchHistory,
     async promptSuggestionRoute(expected) {
       const live = resolve(expected);
       if (!live.sessionId || isSubagentRequestId(live.record.requestId) || live.lifecycle !== 'ready'

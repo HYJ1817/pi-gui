@@ -227,6 +227,8 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
     return null;
   }
 
+  const blankText = value => typeof value === 'string' && !/\S/.test(value);
+
   // An empty message_end alone may still be followed by tools or a retry.
   // Only the same live prompt's successful, output-free settlement can explain
   // why its user row has no reply. Never infer this from a gap or old history.
@@ -235,8 +237,19 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
     const input = r.activeTurnInput, attempt = input && r.turnStates.get(input);
     if (id && event.aborted === false && result.outcome === 'success' && result.hasVisibleOutput === false
       && id === event.generationRequestId && id === r.activePromptId && id === r.generationInputId
-      && id === r.assistant?.emptyRequestId && input === r.timeline.at(-1) && !r.settled
+      && id === r.assistant?.emptyRequestId && !r.settled
       && attempt && !attempt.settled && attempt.branchEpoch === r.branchEpoch && !pendingStops.has(attempt)) {
+      // Deltas may already have created display rows. Only drop a wholly
+      // blank suffix of this input, never its raw stream or a prior answer.
+      const index = r.timeline.lastIndexOf(input);
+      if (index < 0) return;
+      const reply = r.timeline.slice(index + 1);
+      if (!reply.every(block => block.kind === 'assistant' && blankText(block.text))) return;
+      if (reply.length) {
+        r.timeline.splice(index + 1);
+        for (const block of reply) r.timelineChars -= blockChars(block);
+        resetAssistant(r);
+      }
       attempt.emptyReply = true;
     }
   }
@@ -406,10 +419,10 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
     else r.timeline.push(block);
   }
 
-  function reconcileAssistantContent(r, assistant, message, textState, thinkingState) {
+  function reconcileAssistantContent(r, assistant, content, textState, thinkingState) {
     // The display window can be larger than the P5 part index budget. Read
     // one extra segment to distinguish a full window from a clipped one.
-    const segments = contentSegments(message.content, MAX_BLOCKS + 1);
+    const segments = contentSegments(content, MAX_BLOCKS + 1);
     const clipped = segments.length > MAX_BLOCKS;
     if (clipped) {
       segments.shift();
@@ -871,8 +884,12 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
           priorRecord.owner = item.owner;
           priorRecord.item = item;
           priorRecord.cursor = 0;
+          // Branch epochs, like event cursors, belong to one backend only.
+          priorRecord.branchEpoch = branchEpochOf({ item });
           priorRecord.truncated = true;
-          priorRecord.needsNativeHistory = oldActive || priorRecord.needsNativeHistory;
+          // Even an idle handoff drops the old execution timeline below.
+          // Its retained text is a reading aid, not a recovered live window.
+          priorRecord.needsNativeHistory = oldActive || priorRecord.needsNativeHistory || item.hasHistory === true;
           clearApprovalTimers(priorRecord);
           if (priorRecord.approvals.length) priorRecord.approvalInvalidated = true;
           priorRecord.approvals = [];
@@ -1248,12 +1265,14 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
         : message.stopReason === 'error' || message.errorMessage ? 'error' : 'complete';
       const assistant = ensureAssistant(r);
       const content = message.content;
-      assistant.emptyRequestId = state === 'complete' && ['stop', 'length'].includes(message.stopReason)
-        && (content === '' || Array.isArray(content) && content.every(part => part?.type === 'text' && part.text === ''))
+      const blank = blankText(content) || Array.isArray(content) && content.every(part => part?.type === 'text' && blankText(part.text));
+      assistant.emptyRequestId = state === 'complete' && ['stop', 'length'].includes(message.stopReason) && blank
         ? e.generationRequestId : null;
       const textState = state;
       const thinkingState = state === 'interrupted' ? 'interrupted' : state === 'error' ? 'error' : 'complete';
-      reconcileAssistantContent(r, assistant, message, textState, thinkingState);
+      // As with an empty array, retain actual deltas when the final body is blank.
+      const finalContent = blank && assistant.texts.some(block => !blankText(block.text)) ? [] : content;
+      reconcileAssistantContent(r, assistant, finalContent, textState, thinkingState);
     }
     /* ---------- 计划：同一回合只有一张卡；拒绝时回到上一张 ---------- */
     if (e.type === 'tool_execution_start' && (e.toolName === PLAN_TOOL_NAME || e.plan)) {
@@ -1545,7 +1564,13 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
       && !record.tools.some(tool => tool.state === 'running' || tool.state === 'waiting');
   }
 
-  function recoverExecutionHistory(record, expected, payload) {
+  // Hand the verified, bounded message window to open readers before dropping
+  // it. Do not retain a second full transcript for every background runtime.
+  const historyReaders = new Set();
+  function captureHistoryReaders(record) {
+    return Array.from(historyReaders, capture => capture(record)).filter(Boolean);
+  }
+  function recoverExecutionHistory(record, expected, payload, readers) {
     if (!canRecoverExecutionHistory(record, expected) || payload?.ok !== true
         || payload.cursor !== (expected.serverCursor ?? expected.cursor) || payload.branchEpoch !== expected.branchEpoch
         || !same(payload.owner, expected.owner) || payload.sessionId !== expected.owner.sessionId
@@ -1568,6 +1593,7 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
     record.truncated = payload.truncated === true || record.text !== plain;
     record.cursor = payload.cursor;
     record.recoveredExecution = { scope: expected, data: execution.p5 ?? null };
+    for (const read of readers ?? captureHistoryReaders(record)) read(payload);
     return true;
   }
 
@@ -1608,6 +1634,8 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
     // Records may survive handoff for recovery; backend-scoped work may not.
     backendEpoch: () => backendEpoch,
     canRecoverExecutionHistory, recoverExecutionHistory, recoverLegacyExecutionHistory,
+    captureHistoryReaders,
+    onRecoveredHistory(capture) { historyReaders.add(capture); return () => historyReaders.delete(capture); },
     isSupplementalRunInput: block => subsequentRunInputs.has(block),
     isEchoedInput: block => echoedInputs.has(block),
     followsManualCompaction: block => compactedInputs.has(block),

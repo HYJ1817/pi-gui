@@ -16,6 +16,12 @@ const decodeFileAttribute = value => value.replace(/&(quot|amp|lt|gt|#39);/g, (_
  * decoding those would rewrite filenames that were never escaped. */
 const ESCAPED_FILE_BLOCK_RE = /^<pi-file name="[^"]*" meta="[^"]*" esc="1">/;
 
+export function setFileBlockOpen(card, open) {
+  card.classList.toggle('open', open);
+  card.querySelector('.msg-file-head').setAttribute('aria-expanded', String(open));
+  card.querySelector('.msg-file-body').hidden = !open;
+}
+
 function fileBlockCard(name, meta, content) {
   const d = document.createElement('div');
   d.className = 'msg-file';
@@ -47,12 +53,7 @@ function fileBlockCard(name, meta, content) {
 
   head.setAttribute('aria-controls', inner.id);
   head.setAttribute('aria-expanded', 'false');
-  head.onclick = () => {
-    const open = inner.hidden;
-    d.classList.toggle('open', open);
-    head.setAttribute('aria-expanded', String(open));
-    inner.hidden = !open;
-  };
+  head.onclick = () => setFileBlockOpen(d, inner.hidden);
   d.append(head, inner);
   return d;
 }

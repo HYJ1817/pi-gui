@@ -1,0 +1,214 @@
+{
+  "scope": "Offline Electron, working tree against baseHead. Source hashes identify the tested code.",
+  "runs": [
+    {
+      "created": "2026-12-28T00:06:57.291Z",
+      "baseHead": "c3185bc6ed64bd620505371a4e0ae8822fbd0b24",
+      "command": "node tests/history-reading-electron.cjs",
+      "scope": "Production index, CSS, native v3 reader, execution projection, Store, recovery and conversation. Synthetic registry, protocol responses and runtime events. No live Pi or SSE.",
+      "platform": [
+        "win32",
+        "10.0.26300",
+        "x64"
+      ],
+      "electron": "44.4.3",
+      "chrome": "152.0.7977.130",
+      "sandboxed": true,
+      "blocked": 0,
+      "errors": [],
+      "disposed": true,
+      "passed": true,
+      "exitCode": 0,
+      "reportSHA256": "78ad1e5525d3ed952c7c3b438a876c85e1f22f9096aa255ea3079bdb48f487fa",
+      "sourceSHA256": {
+        "tests/history-reading-electron.cjs": "2a6f00b5bcd338a51edec91488a14b547d1dcdf0e5746d9be6906893f350445f",
+        "tests/fixtures/history-reading-scenarios.cjs": "e7cd0e28d850c1d75e1e4473dae801311a3b4bf094189b45eb85ff8eeab8d96c",
+        "tests/fixtures/history-reading-restart.cjs": "0eb22fc54a828c954b449cd71aa8d516210a1639797250f0388fed7c1dbe9ee9",
+        "tests/fixtures/history-reading-backend.cjs": "3a4d2fe0f96d22ad48ad8cd8f91611b4cc6156500ab47865e7d9e62024253012",
+        "server/session-history.js": "3d581d7c48f30dd289108a5db7cdba67366cd52f032f1c6a4ca984888142c1b9",
+        "server/execution-timeline-history.js": "f1cf93a29e2669aba347553726338bfc9a6e0ba348abe5019df4c13d902a1164",
+        "public/index.html": "00a01855b6be9dce845ac89ee278da188bc5c0dbdd2012ecd819d8a98bc709c9",
+        "public/runtime-conversation.css": "f5d885722de26b6937f6a4c43416255cfa433d28215cb6c96b80b88b37c5583b",
+        "tests/fixtures/history-reading-page.js": "05d0c6238f3c92844d7bf771aa64b37b9eee603b0d2952cac18daaec635553bf",
+        "public/runtime-conversation.js": "a0cf16acefb5d33db5ec3b7dbed9117b0232163da86d6cbf74c7c91a1536ad1d",
+        "public/runtime-recovery.js": "9925e308e18b0338e4a76fc6d9491e76a577e3f1e03a86ab1b8f4d0ad4f9c592",
+        "public/runtime-state.js": "8db7626e053fa99f2a5b14c90f19390a6b6eaf6e13f39b6a6b876a7a8f2a579b",
+        "public/runtime-store.js": "9bc610b95feb276d16bdf1661799e664d211fa8a07945a41ffaa8f8093ae45a9",
+        "public/runtime-history-reading.js": "9b01abd409587befb2fd5fb3a5b3ceb72b75e0b5ef81880b02b9680238e38fb3"
+      },
+      "groups": 33,
+      "planned": 133,
+      "passedCases": 133,
+      "cases": [
+        {
+          "id": "narrow-light-en-recent-alignment",
+          "group": "recentAlignment",
+          "assertions": 9,
+          "failures": [],
+          "aligned": {
+            "first": "B020",
+            "last": "B039",
+            "backend": "offline"
+          },
+          "streaming": {
+            "overflow": 0,
+            "screenshot": {
+              "name": "narrow-light-en-recent-alignment-available.png",
+              "sha256": "446e51b13737f0c4af3339c1f0367c927fa935c6030c4ca6245c5b22d8363fd2"
+            }
+          },
+          "opened": {
+            "first": "A000",
+            "last": "A019",
+            "count": 20,
+            "links": 0,
+            "overflow": 0,
+            "screenshot": {
+              "name": "narrow-light-en-recent-alignment-opened.png",
+              "sha256": "8610e312d78ffae1277586aa153e9fa7acce0ed9784b88ca1d1e0ff311d4a604"
+            }
+          }
+        },
+        {
+          "id": "narrow-light-en-reverted-alignment",
+          "group": "revertedAlignment",
+          "assertions": 10,
+          "failures": [],
+          "active": {
+            "first": "A000",
+            "last": "A019",
+            "count": 20,
+            "sourceVisible": true,
+            "links": 1,
+            "notice": "Messages",
+            "screenshot": {
+              "name": "narrow-light-en-reverted-alignment-active.png",
+              "sha256": "78e6b215d2ceea7c051ecaf7138f667f51760954a41c6dd042a5f2eb7e8031f4"
+            }
+          },
+          "waiting": {
+            "page": false,
+            "first": "B080",
+            "last": "B319",
+            "count": 240,
+            "links": 0,
+            "earlier": {
+              "disabled": true,
+              "label": "Earlier messages available when idle",
+              "hidden": false,
+              "clipped": false
+            },
+            "screenshot": {
+              "name": "narrow-light-en-reverted-alignment-waiting.png",
+              "sha256": "d54307880111126a42a03ab1ca5727bc5922c18b1c9ca3dac04c2a0a086a431a"
+            }
+          }
+        },
+        {
+          "id": "narrow-dark-zh-recent-alignment",
+          "group": "recentAlignment",
+          "assertions": 9,
+          "failures": [],
+          "aligned": {
+            "first": "B020",
+            "last": "B039",
+            "backend": "offline"
+          },
+          "streaming": {
+            "overflow": 0,
+            "screenshot": {
+              "name": "narrow-dark-zh-recent-alignment-available.png",
+              "sha256": "8cffdbcb2c6f3bd8b61a43df23bfa0bf16dcfb841332840087cf88ff4e217f41"
+            }
+          },
+          "opened": {
+            "first": "A000",
+            "last": "A019",
+            "count": 20,
+            "links": 0,
+            "overflow": 0,
+            "screenshot": {
+              "name": "narrow-dark-zh-recent-alignment-opened.png",
+              "sha256": "066a7f2d9cc353cb57c32452074188779d5221aabfb6ce460ee2fff9d3056a5e"
+            }
+          }
+        },
+        {
+          "id": "narrow-dark-zh-reverted-alignment",
+          "group": "revertedAlignment",
+          "assertions": 10,
+          "failures": [],
+          "active": {
+            "first": "A000",
+            "last": "A019",
+            "count": 20,
+            "sourceVisible": true,
+            "links": 1,
+            "notice": "历史正文",
+            "screenshot": {
+              "name": "narrow-dark-zh-reverted-alignment-active.png",
+              "sha256": "0e18626eacbc84e44cec1c8836038ba876f027490397141fef8e944b75917dfa"
+            }
+          },
+          "waiting": {
+            "page": false,
+            "first": "B080",
+            "last": "B319",
+            "count": 240,
+            "links": 0,
+            "earlier": {
+              "disabled": true,
+              "label": "会话空闲后可查看更早消息",
+              "hidden": false,
+              "clipped": false
+            },
+            "screenshot": {
+              "name": "narrow-dark-zh-reverted-alignment-waiting.png",
+              "sha256": "bdaadccda746d861dcd325c3ee35b9693678670e39ccd61f4b90b6ca4e4b16d0"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "created": "2026-12-28T00:10:56.596Z",
+      "baseHead": "c3185bc6ed64bd620505371a4e0ae8822fbd0b24",
+      "command": "node tests/history-reading-electron.cjs --restart",
+      "scope": "Production index, CSS, native v3 reader, execution projection, Store, recovery and conversation. Synthetic registry, protocol responses and runtime events. No live Pi or SSE.",
+      "platform": [
+        "win32",
+        "10.0.26300",
+        "x64"
+      ],
+      "electron": "44.4.3",
+      "chrome": "152.0.7977.130",
+      "sandboxed": true,
+      "blocked": 0,
+      "errors": [],
+      "disposed": true,
+      "passed": true,
+      "exitCode": 0,
+      "reportSHA256": "d8f5243415542ff9d43a8081c09557fa858b6749662f9d0a6c787e8326c130c9",
+      "sourceSHA256": {
+        "tests/history-reading-electron.cjs": "2a6f00b5bcd338a51edec91488a14b547d1dcdf0e5746d9be6906893f350445f",
+        "tests/fixtures/history-reading-scenarios.cjs": "e7cd0e28d850c1d75e1e4473dae801311a3b4bf094189b45eb85ff8eeab8d96c",
+        "tests/fixtures/history-reading-restart.cjs": "0eb22fc54a828c954b449cd71aa8d516210a1639797250f0388fed7c1dbe9ee9",
+        "tests/fixtures/history-reading-backend.cjs": "3a4d2fe0f96d22ad48ad8cd8f91611b4cc6156500ab47865e7d9e62024253012",
+        "server/session-history.js": "3d581d7c48f30dd289108a5db7cdba67366cd52f032f1c6a4ca984888142c1b9",
+        "server/execution-timeline-history.js": "f1cf93a29e2669aba347553726338bfc9a6e0ba348abe5019df4c13d902a1164",
+        "public/index.html": "00a01855b6be9dce845ac89ee278da188bc5c0dbdd2012ecd819d8a98bc709c9",
+        "public/runtime-conversation.css": "f5d885722de26b6937f6a4c43416255cfa433d28215cb6c96b80b88b37c5583b",
+        "tests/fixtures/history-reading-page.js": "05d0c6238f3c92844d7bf771aa64b37b9eee603b0d2952cac18daaec635553bf",
+        "public/runtime-conversation.js": "a0cf16acefb5d33db5ec3b7dbed9117b0232163da86d6cbf74c7c91a1536ad1d",
+        "public/runtime-recovery.js": "9925e308e18b0338e4a76fc6d9491e76a577e3f1e03a86ab1b8f4d0ad4f9c592",
+        "public/runtime-state.js": "8db7626e053fa99f2a5b14c90f19390a6b6eaf6e13f39b6a6b876a7a8f2a579b",
+        "public/runtime-store.js": "9bc610b95feb276d16bdf1661799e664d211fa8a07945a41ffaa8f8093ae45a9",
+        "public/runtime-history-reading.js": "9b01abd409587befb2fd5fb3a5b3ceb72b75e0b5ef81880b02b9680238e38fb3"
+      },
+      "groups": 1,
+      "planned": 4,
+      "passedCases": 4,
+      "cases": []
+    }
+  ]
+}

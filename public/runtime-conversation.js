@@ -103,8 +103,10 @@ import {
   conversationPhase, draftStartNotice, generationFailureText, historyTargetText, runtimeNoticeText, stoppingRun, waitingForReply,
 } from './runtime-feedback.js';
 import { createScrollButton } from './scroll-button.js';
+import { boundedHistoryRead, capturePageInteraction, createHistoryPages, HISTORY_PAGE_SIZE, observationChange,
+  runtimeObservation } from './runtime-history-reading.js';
 import { captureReadingPosition, restoreReadingPosition, preserveScrollAround, isScrollNavigationPending,
-  cancelScrollNavigation, releasedFollow, setFollowReleased, bindReadingIntent } from './reading-position.js';
+  cancelScrollNavigation, releasedFollow, setFollowReleased, bindReadingIntent, observeReadingLayout } from './reading-position.js';
 import { createConversationNav } from './conversation-nav.js';
 import { createConversationFlow, orderConversationNodes } from './conversation-work-log.js';
 import {
@@ -122,7 +124,7 @@ import {
   captureRuntimeTextDraft, textDraftPromoted,
   runtimePromptId, watchSubmittedPrompt, markPendingRun, settlePendingRun, interruptPendingRun,
   beginRecoveredDelivery, rememberRecoveredDelivery, readRecoveredDelivery, clearRecoveredDelivery,
-  captureRecoveredInputs, discardRecoveredInputs, sameRecoveredInputs,
+  captureRecoveredInputs, discardRecoveredInputs, retireRecoveredInput, sameRecoveredInputs,
   DRAFT_MAX_CHARS,
 } from './runtime-draft.js';
 import { draftSlotEmpty, isMemoryOnlyDraft } from './draft.js';
@@ -226,7 +228,11 @@ const TOOL_HISTORY_STATUS = {
 // Text and execution have separate retention budgets. An omitted execution
 // block is not evidence that an indexed native message was also dropped.
 // Never infer ordinals when the server lost the beginning of a JSONL file.
-const HISTORY_PAGE_SIZE = 20;
+function historyPageEnd(page, count) {
+  // A sliding retention window can leave a shorter first page. Keep the
+  // established boundary when going back and forth across it.
+  return Math.min(count, page.from + (page.size ?? HISTORY_PAGE_SIZE));
+}
 function retainedHistoryPage({ match, messages, execution }) {
   if (!match || !Array.isArray(messages) || !execution?.truncated
     || !Array.isArray(execution.timeline) || !execution.timeline.length) return null;
@@ -303,7 +309,7 @@ function el(tag, cls, text) {
 const same = (a, b) => a && b && Object.keys(a).every(k => a[k] === b[k]);
 const runnerExited = record => !record?.owner && record?.item?.lifecycle === 'dormant'
   && record.item.error === 'runtime_unavailable';
-const EMPTY = { pending: false, notice: '', locateNotice: '', history: null, pendingHistory: false, historyToken: 0, draftRestored: false, autoResuming: false, resumeFailure: '', autoResumeFlight: null };
+const EMPTY = { pending: false, notice: '', locateNotice: '', history: null, pendingHistory: false, historyToken: 0, draftRestored: false, autoResuming: false, resumeFailure: '', autoResumeFlight: null, returnToLiveIntent: false };
 
 /* 执行时间线的 DOM 节点与展开状态是**每个会话自己的视图态**。节点缓存让流式
  * 更新只改变化的块；展开状态在切换会话后重建时按会话恢复。 */
@@ -387,8 +393,17 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
    * eventSequence 游标吃两遍，第二个视图就再也看不到那一帧。 */
   const historyStamp = record => JSON.stringify([record?.owner, record?.item?.lifecycle, record?.item?.revision,
     record?.item?.nativeSessionId, record?.item?.workspace, record?.item?.execution?.branchEpoch, record?.cursor]);
-  // An explicit page is a read-only snapshot. Ordinary streaming deltas may
-  // advance the cursor while reading it, but a branch or owner change retires it.
+  const observeHistory = record => runtimeObservation(record, store.backendEpoch());
+  const historyPages = !channel && createHistoryPages({ store, getTransport: getRuntimeTransport,
+    selected: () => presented() ? current() : null, visit: () => focusEpoch, redraw: () => draw(),
+    retire(view, branchChanged) {
+      cancelHistoryRead(view);
+      view.history = view.historyPosition = view.nativeHistory = null;
+      view.autoHistoryRecord = null;
+      view.notice = branchChanged ? '历史分支已变化，已返回当前会话。' : '会话历史身份已变化，请重新搜索。';
+    } });
+  // Ordinary streaming and focus updates may advance the cursor or revision
+  // during an explicit read. Owner and branch changes invalidate that request.
   const pageScope = record => JSON.stringify([record?.owner, record?.item?.lifecycle,
     record?.item?.nativeSessionId, record?.item?.workspace, record?.item?.execution?.branchEpoch, record?.branchEpoch]);
   // Focusing a live search hit publishes a revision even when the message
@@ -404,6 +419,21 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     for (const [target, view] of views) {
       if (!view.history && !view.pendingHistory) continue;
       const record = store.get(target);
+      if (!channel && view.history?.page && !view.pendingHistory) {
+        historyPages.sync(view, record);
+        continue;
+      }
+      if (!channel && view.pendingHistory && view.readOrigin) {
+        const change = observationChange(view.readOrigin, observeHistory(record));
+        if (change === 'branch' || change === 'handoff' || view.readOrigin.transport !== getRuntimeTransport().epoch) {
+          cancelHistoryRead(view);
+          if (view.history?.page) historyPages.sync(view, record);
+          if (view.autoHistoryOrdinary) view.autoHistoryRecord = view.autoHistoryAttemptRecord = null;
+          continue;
+        }
+        // A dormant read may span the initial binding, never a second owner.
+        if (change === 'starting') Object.assign(view.readOrigin, observeHistory(record));
+      }
       if (record === view.historyRecord && historyStamp(record) === view.historyStamp) continue;
       if (record === view.historyRecord && view.earlierScope === pageScope(record)
         && (view.pendingHistory || view.history?.returnToLive) && matchesLocator(record?.item, view.historyLocator)) {
@@ -438,7 +468,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         view.notice = '会话历史身份已变化，请重新搜索。';
         view.childHistoryBase = null;
       }
-      view.history = null; view.historyPosition = null; view.pendingHistory = false; view.historyToken++;
+      view.history = null; view.historyPosition = null; view.nativeHistory = null;
+      cancelHistoryRead(view);
     }
   }
   let paintFrame = 0, pendingTail = null;
@@ -569,6 +600,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const { event, eventSequence } = frame;
     const prior = stoppingInputs.get(record);
     if (!prior && event.type !== 'stop_state') return;
+    // Pi also acknowledges clear_queue and abort on graceful exit. Only a
+    // live interactive Stop may retire this window's unsent copies.
+    if (event.type === 'stop_state' && (event.stopOrigin !== 'user' || event._replay)) {
+      stoppingInputs.delete(record);
+      queue.interrupt(record.item.conversationId);
+      return;
+    }
     const matches = prior && prior.branch === record.branchEpoch && prior.sequence + 1 === eventSequence
       && same(prior.owner, record.owner) && same(record.owner, prior.owner);
     if (event.type === 'stop_state' && event.state === 'stopping' && event.pending === true) {
@@ -859,7 +897,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     onTitle(text, item?.workspace?.cwd || '', item?.kind === 'worktree' ? item.workspace : null);
   }
   function isBlockingHistory(view) {
-    return Boolean(view?.history && (channel || view.history !== view.nativeHistory?.payload));
+    return Boolean(view?.history && (channel || view.history.page || view.history !== view.nativeHistory?.payload));
   }
   function ensureModels(target = id, revisit = false) {
     if (!target || !models) return;
@@ -998,6 +1036,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   output.setAttribute('aria-relevant', 'additions');
   output.setAttribute('aria-atomic', 'false');
   root.append(output);
+
   const renderRecoveryRecord = createRecoveryCards(output, actOnRecovery);
   const rail = channel ? null : el('nav', 'convo-nav rtc-convo-nav');
   if (rail) { rail.setAttribute('aria-label', '会话内提问导航'); output.before(rail); }
@@ -1030,7 +1069,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
     return restoreReadingPosition(output, output, bookmark);
   };
-  const resetReadingIntent = bindReadingIntent(output);
+  const resetReadingIntent = bindReadingIntent(output, () => {
+    if (id) current().returnToLiveIntent = false;
+  });
+  const readingLayout = observeReadingLayout(output, {
+    active: () => presented() && Boolean(id) && renderedId === id,
+    follows: () => !current().history && followsOutput(),
+  });
   output.addEventListener('scroll', () => {
     if (id && active && renderedId === id && !current().history) scrollTops.set(id, captureOutput());
   }, { passive: true });
@@ -1888,10 +1933,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         const readyRecord = store.get(target);
         if (hydrate && readyRecord && (readyRecord.needsNativeHistory || hasRuntimeStartupGap(readyRecord))
           && same(readyRecord.owner, readyOwner)) {
-          view.hydrationRecord = readyRecord;
-          view.hydrationOwner = { ...readyOwner };
-          view.hydrationCursor = readyRecord.cursor;
-          void hydrate(target, { ...readyOwner }).catch(() => {});
+          hydrateReading(view, readyRecord);
         }
         ensureModels(target);
         return { ok: true, owner: readyOwner };
@@ -2012,8 +2054,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   function retireSavedEntry(record, entry, view) {
     // A positive receipt transfers ownership to this new request's backup.
     // Look up the exact old entry again, as that backup changes the journal.
-    const current = currentSavedEntry(record, entry);
-    if (!current || discardRecoveredInputs(record, store.backendInstance(), current.snapshot, current.found) !== 'discarded') {
+    if (!retireRecoveredInput(record, store.backendInstance(), entry)) {
       view.notice = uiText('消息已接纳，请核对暂存副本。', 'Message accepted. Check the saved copy.');
     }
     if (view.restoredInput?.entry === entry) view.restoredInput = null;
@@ -2515,29 +2556,48 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const base = view.nativeHistory;
     if (!base || !matchesLocator(record?.item, base.locator)) return null;
     if (!record.owner) return record === base.record ? base : null;
-    const branchEpoch = record.item.execution?.branchEpoch;
-    if (!base.owner && record.item.lifecycle === 'ready' && record.owner.sessionId) {
-      base.owner = record.owner;
-      base.branchEpoch = branchEpoch;
-    }
-    if (base.owner && (!same(base.owner, record.owner) || base.branchEpoch !== branchEpoch)) return null;
+    const change = observationChange(base.payload.origin, observeHistory(record));
+    if (change === 'handoff' || change === 'branch') return null;
+    if (change === 'starting') Object.assign(base.payload.origin, observeHistory(record));
     return base;
+  }
+
+  function hydrateReading(view, record) {
+    const owner = view.hydrationOwner = { ...record.owner };
+    view.hydrationRecord = record;
+    view.hydrationCursor = record.cursor;
+    view.hydrationTransport = getRuntimeTransport().epoch;
+    view.hydrationFailed = false;
+    void hydrate(owner.conversationId, owner).catch(() => false).then(() => {
+      // A failed hydration need not publish a new frame. Offer an explicit
+      // recheck in that case, never on every idle render during startup.
+      const history = view.history;
+      if (!alive || view.hydrationOwner !== owner || store.get(owner.conversationId) !== record
+        || !same(owner, record.owner) || !record.needsNativeHistory
+        || view.hydrationTransport !== getRuntimeTransport().epoch || view.hydrationCursor !== record.cursor) return;
+      view.hydrationFailed = true;
+      if (history?.page && !history.check && history.source !== 'verified') {
+        historyPages.fail(history);
+        if (active && current() === view) draw();
+      }
+    });
   }
 
   function loadOrdinaryHistory() {
     const record = store.get(id), view = current();
     if (!record) return;
+    const transport = getRuntimeTransport();
+    if (!transport.online || transport.recovering) return;
+    if (view.history?.page) void historyPages.verify(view, record);
     if (record.owner) {
       const owner = record.owner;
       // Side-menu resume, restart and renderer reconnect bind the same native
       // history cut as first-send resume; none starts another turn.
       // Recover startup gaps in new drafts without re-reading capped transcripts.
       if (hydrate && (record.needsNativeHistory || hasRuntimeStartupGap(record)) && owner.sessionId && record.item.lifecycle === 'ready'
-        && record.item.activity === 'idle' && (view.hydrationRecord !== record || !same(owner, view.hydrationOwner) || view.hydrationCursor !== record.cursor)) {
-        view.hydrationRecord = record;
-        view.hydrationOwner = { ...owner };
-        view.hydrationCursor = record.cursor;
-        void hydrate(id, { ...owner }).catch(() => {});
+        && record.item.activity === 'idle' && (view.hydrationRecord !== record || !same(owner, view.hydrationOwner)
+          || view.hydrationCursor !== record.cursor || view.hydrationTransport !== transport.epoch)) {
+        hydrateReading(view, record);
       }
       // While a resumed historical session is still starting, keep displaying
       // its verified native history immediately so switching back never flashes blank.
@@ -2552,7 +2612,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       view.autoHistory = loadHistory(locator, null, { ordinary: true });
       return;
     }
-    if (record.item.lifecycle !== 'dormant' || record.item.hasHistory === false
+    if (record.item.lifecycle !== 'dormant' || record.item.hasHistory === false || view.history?.page
       || view.pendingHistory || view.autoHistoryRecord === record
       || (view.autoHistoryAttemptRecord === record && view.autoHistoryAttemptEpoch === focusEpoch)) return;
     const locator = extractStableLocator(record.item, null);
@@ -2574,16 +2634,48 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     '会话历史身份已变化，请重新搜索。',
   ];
 
+  function cancelHistoryRead(view) {
+    view.historyToken++;
+    view.historyController?.abort();
+    view.historyController = null;
+    view.pendingHistory = false;
+  }
+
+  function leaveHistory(view) {
+    view.returnToLiveIntent = false;
+    historyPages.cancel(view.history);
+    // View earlier belongs to the visit that requested focus. A background
+    // dormant read can still populate its own cache while the user is away.
+    if (view.pendingHistory && view.earlierScope) cancelHistoryRead(view);
+  }
+
   async function loadHistory(expectedLocator = null, search = null, { ordinary = false, earlier = false } = {}) {
     const target = id;
     if (!target || !channelCurrent()) return;
     const view = viewOf(target);
     if (view.pendingHistory && !search) return;
-    if (expectedLocator) view.history = null;
-    view.locateNotice = '';
+    if (!ordinary) view.returnToLiveIntent = false;
+    view.historyController?.abort();
+    if (!channel) historyPages.cancel(view.history);
     const record = store.get(target), stamp = historyStamp(record), backendEpoch = store.backendEpoch();
+    const transport = getRuntimeTransport();
+    const openWithoutMatch = !channel && search && !search.match;
+    const preferBranch = openWithoutMatch && historyPages.canVerify(record);
+    // A search ordinal belongs to the saved snapshot. A title-only open
+    // cannot use a saved sibling whose conflict is already known.
+    const branchOnly = (earlier || openWithoutMatch) && historyPages.needsActiveBranch(view, record, expectedLocator);
+    const prior = view.history;
+    const savedSearch = branchOnly && earlier && prior?.searchSnapshot && prior.completeSnapshot
+      && sameStableLocator(expectedLocator, view.historyLocator);
+    const keepPage = branchOnly && prior?.page && prior.source === 'verified' && view.historyRecord === record
+      && sameStableLocator(expectedLocator, view.historyLocator) && transport.online && !transport.recovering
+      && prior.transport === transport.epoch && !observationChange(prior.origin, observeHistory(record));
+    if (expectedLocator && !earlier && !keepPage) view.history = null;
+    view.locateNotice = '';
+    const controller = view.historyController = new AbortController();
+    const origin = view.readOrigin = { ...observeHistory(record), transport: transport.epoch };
     view.historyRecord = record; view.historyStamp = stamp;
-    view.earlierScope = earlier && record?.owner ? pageScope(record) : null;
+    view.earlierScope = earlier ? pageScope(record) : null;
     view.searchCut = !channel && search ? searchCut(record) : null;
     view.historyFocused = record?.item?.focused;
     view.historyLocator = expectedLocator && { ...expectedLocator };
@@ -2592,32 +2684,56 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     let succeeded = false;
     view.pendingHistory = true; if (id === target) draw();
     try {
-      const result = await fetchRuntimeHistory(target);
+      const branch = branchOnly || preferBranch ? await historyPages.readBranch(record, expectedLocator, controller) : null;
+      if (!branchOnly && preferBranch && !branch?.ok && (controller.signal.aborted || !alive || !active || id !== target
+        || search.visit !== focusEpoch || getRuntimeTransport().epoch !== origin.transport)) return;
+      // A saved search snapshot may predate a disk change. Lifting the conflict
+      // requires a fresh saved read after the active branch was confirmed.
+      const searchScope = savedSearch && branch?.ok ? historyPages.savedReadScope(record) : null;
+      const searchRead = searchScope ? await boundedHistoryRead(controller.signal,
+        signal => fetchRuntimeHistory(target, { signal })) : null;
+      const savedScope = !channel && !branchOnly && !branch?.ok ? historyPages.savedReadScope(record) : null;
+      const result = branchOnly || branch?.ok ? branch
+        : await boundedHistoryRead(controller.signal, signal => fetchRuntimeHistory(target, { signal }));
       /* 代次对不上（同一会话又发了一次）或已销毁 → 丢弃这个响应。 */
       const latest = store.get(target);
-      if (!alive || !channelCurrent() || view.historyToken !== token || !latest
+      if (!alive || !channelCurrent() || view.historyToken !== token || !latest || store.backendEpoch() !== backendEpoch
+        || search && search.visit !== focusEpoch && (latest.owner || id === target && active)
         || (ordinary
           ? !matchesLocator(latest.item, expectedLocator) || (latest.owner && !latest.needsNativeHistory)
           : latest !== record || historyStamp(latest) !== view.historyStamp)) return;
-      if (result?.ok === false) {
+      if (result?.ok !== true || !Array.isArray(result.messages)) {
         if (store.backendEpoch() !== backendEpoch) return;
         if (channel) view.notice = '暂时无法读取子会话历史，请刷新记录重试。';
         else view.notice = result.code === 'history_unavailable' ? '暂时读不到原生历史。请重试恢复，或新建对话。' : '读取历史失败。';
         return;
       }
       if (expectedLocator && (!matchesLocator(latest.item, expectedLocator)
+        || result.sessionId && result.sessionId !== expectedLocator.nativeSessionId
         || !result.locator || Object.keys(expectedLocator).some(key => result.locator[key] !== expectedLocator[key]))) {
         if (store.backendEpoch() === backendEpoch) {
           view.history = null; view.notice = '会话历史身份已变化，请重新搜索。';
         }
         return;
       }
-      const payload = { messages: result.messages || [], truncated: result.truncated === true, sessionId: result.sessionId,
+      const payload = { origin, messages: result.messages, truncated: result.truncated === true, sessionId: result.sessionId,
         toolSummary: result.toolSummary || null, execution: result.execution || null, match: search?.match || null };
+      // A recent search hit has no page yet. Compare its saved rows before
+      // displaying the active branch, but never use the older search snapshot
+      // as proof that the disk still agrees.
+      if (searchRead?.ok === true && Array.isArray(searchRead.messages)
+        && expectedLocator && sameStableLocator(searchRead.locator, expectedLocator)
+        && searchRead.sessionId === expectedLocator.nativeSessionId) {
+        historyPages.compareSaved(view, latest, searchRead, searchScope, branch);
+      }
+      if (savedScope) payload.completeSnapshot = historyPages.savedSnapshot(result, savedScope);
       /* 只写 **target** 的历史：中央已经切到别的会话时，B 的 DOM 一个字都不动。 */
       payload.page = earlier ? { from: 0 } : retainedHistoryPage(payload);
+      if (branch?.ok) payload.source = 'verified';
+      if (!channel && search && !payload.page) payload.searchSnapshot = true;
       if (earlier) payload.returnToLive = true;
       view.history = payload;
+      if (!channel && payload.page) historyPages.begin(view, latest, Boolean(branch?.ok));
       succeeded = true;
       /* 成功的历史读取只清**历史读取自己**的失败提示。历史上这里是无条件清空，
        * 会把同时异步完成的附件草稿恢复降级提示（P2）一起吃掉 —— 用户因此以为
@@ -2628,12 +2744,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         // A successful explicit search read is the same proven dormant cache;
         // returning to its row must not discard it and issue another read.
         view.autoHistoryRecord = latest;
-        const timeline = payload.execution?.timeline;
-        const blocks = Array.isArray(timeline) && timeline.length ? timeline : payload.messages
-          .filter(message => message.role === 'user' || message.role === 'assistant')
-          .map(message => ({ ...message, kind: message.role, state: 'complete' }));
-        view.nativeHistory = { record: latest, payload, locator: expectedLocator,
-          blocks: blocks.map((block, index) => ({ ...block, id: 'native-prefix:' + index })) };
+        view.nativeHistory = { record: latest, payload, locator: expectedLocator };
       }
       if (channel) {
         // A native snapshot read with no writer is a proven prefix of a later
@@ -2643,6 +2754,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           ? { record, blocks: payload.execution.timeline.map((block, index) => ({ ...block, id: 'child-history:' + index })) }
           : null;
       }
+      return true;
     } catch {
       if (alive && view.historyToken === token && store.backendEpoch() === backendEpoch) {
         view.notice = channel ? '暂时无法读取子会话历史，请刷新记录重试。' : '读取历史失败。';
@@ -2651,11 +2763,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     finally {
       if (view.historyToken === token) {
         view.pendingHistory = false;
+        view.historyController = null;
         if (ordinary && !succeeded && view.autoHistoryRecord === record) view.autoHistoryRecord = null;
       }
-      if (alive && id === target) {
+      if (alive && id === target && view.historyToken === token) {
         draw();
         if (earlier && active && succeeded && view.historyToken === token) focusHistoryPage();
+        if (!channel && succeeded && view.history?.page) void historyPages.verify(view, store.get(target));
       }
     }
   }
@@ -3174,6 +3288,27 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
   }
 
+  function unverifiedSnapshot(record, history) {
+    if (channel || !history) return false;
+    const transport = getRuntimeTransport();
+    if (!transport.online || transport.recovering) return true;
+    if (history.page) return !['saved', 'verified'].includes(history.source);
+    if (history.origin?.transport !== transport.epoch) return true;
+    if (history.source === 'verified') return !record?.owner || record.owner.sessionId !== history.sessionId
+      || Boolean(observationChange(history.origin, observeHistory(record)));
+    return Boolean(record?.owner);
+  }
+  function restrictSnapshotActions(row) {
+    for (const link of row.querySelectorAll('a')) link.replaceWith(...link.childNodes);
+    // The global file observer must not upgrade an inert filename later.
+    for (const candidate of row.querySelectorAll('[data-file-candidate]')) {
+      const plain = document.createElement(candidate.localName);
+      plain.textContent = candidate.textContent;
+      candidate.replaceWith(plain);
+    }
+    for (const button of row.querySelectorAll('[data-viz-open]')) button.remove();
+  }
+
   function resolveHtmlArtifactScope(record, view, history) {
     const conversationId = record?.item?.conversationId;
     if (!conversationId) return null;
@@ -3186,6 +3321,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const awaitingBinding = Boolean(liveOwner) && (lifecycle === 'starting' || (lifecycle === 'ready' && !liveOwner.sessionId));
     if (history) {
       const historySessionId = view?.history?.sessionId || null;
+      // During automatic resume the HTML endpoint independently verifies the
+      // artifact on the bound owner's active branch before and after its read.
+      // This grants no authority to other actions on the saved snapshot.
+      const transport = getRuntimeTransport();
+      const resumed = view.autoHistoryOrdinary && !view.history.page && lifecycle === 'ready'
+        && historySessionId && historySessionId === liveOwner?.sessionId
+        && transport.online && !transport.recovering && view.history.origin.transport === transport.epoch
+        && !observationChange(view.history.origin, observeHistory(record));
+      if (!resumed && unverifiedSnapshot(record, view.history)) return { scope: null, deferred: true, key: 'snapshot:' + conversationId };
       if (liveOwner) {
         if (awaitingBinding) {
           return { scope: null, deferred: true, key: `pending:${conversationId}:${liveOwner.runtimeId}:${liveOwner.runtimeGeneration}` };
@@ -3219,6 +3363,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
 
   function messageImageBinding(record, view, history) {
     if (channel) return null; // Embedded child previews remain on their restricted transport.
+    if (history && unverifiedSnapshot(record, view.history)) return null;
     const conversationId = record?.item?.conversationId;
     const owner = runtimeOwnerOf(record);
     const sessionId = record?.item?.nativeSessionId || owner?.sessionId || view.history?.sessionId;
@@ -3404,7 +3549,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           && (history ? view.history === historyRef : !view.history)
           && resolveHtmlArtifactScope(record, view, history)?.key === binding.key,
         preserveLayout(change) {
-          const reading = output.clientHeight > 0
+          const reading = output.clientHeight > 0 && !isScrollNavigationPending(output)
             ? captureReadingPosition(output, output, { isPinned: !history && followsOutput() }) : null;
           change();
           if (reading) restoreReadingPosition(output, output, reading);
@@ -4128,7 +4273,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const ownerKey = record?.owner
       ? `${record.owner.runtimeId || ''}:${record.owner.runtimeGeneration || ''}:${record.owner.sessionId || ''}`
       : 'none';
-    const historyChanged = history && view.timeline.historyRef !== view.history;
+    const restricted = history && unverifiedSnapshot(record, view.history);
+    const historyChanged = history && (view.timeline.historyRef !== view.history || view.timeline.restricted !== restricted);
+    view.timeline.restricted = restricted;
     const recordChanged = !history && view.timeline.recordRef !== record;
     if (view.timeline.mode !== mode || recordChanged || historyChanged) {
       clearExecutionViews(view.timeline);
@@ -4264,6 +4411,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (info.signature !== signature) {
         info.signature = signature;
         info.update(block, actionTarget, recoveredBlock);
+        if (restricted && ['user', 'assistant'].includes(block.kind)) restrictSnapshotActions(info.node);
       }
       info.setMotion?.(active && !history && !recoveredBlock && isSessionThinking(record?.item, record, view));
       const row = rows && { block, info, outcome: null };
@@ -4336,7 +4484,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (working.textContent !== text) working.textContent = text;
       nodes.push(working);
     }
-    if (canBrowseEarlier(record, view)) nodes.unshift(earlierButton);
+    const historyNav = historyNavigation(record, view);
+    if (historyNav) nodes.unshift(historyNav);
     view.timeline.flow.render(output, nodes, { frozenAt });
     const tail = blocks.at(-1);
     view.timeline.stream = !history && tail?.state === 'streaming' && tail === record?.assistant?.tail
@@ -4376,41 +4525,96 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (follow && output.scrollHeight > height) output.scrollTop = output.scrollHeight;
     else if (reading) restoreReadingPosition(output, output, reading);
     scrollButton.update();
+    readingLayout.remember();
     return true;
   }
 
   // The live execution window can evict whole user turns. Open the separately
   // bounded native message list without merging it into the live reducer.
+  let renderedPage = null, renderedRestricted = false;
   const earlierButton = el('button', 'btn ghost tiny');
   earlierButton.type = 'button';
   earlierButton.dataset.historyPage = 'earlier';
+  // A search inside the execution window has no paging bar. Leave the disk
+  // snapshot read-only and return to the Store's own, already recovered rows.
+  function canLeaveSearch(view, record) {
+    return view?.history?.searchSnapshot && !view.history.page && !view.pendingHistory
+      && record?.owner?.sessionId && !record.needsNativeHistory && record === view.historyRecord
+      && matchesLocator(record.item, view.historyLocator);
+  }
+  function leaveSearch(view) {
+    view.history = view.historyPosition = view.nativeHistory = null;
+    view.historyOnly = false;
+    view.returnToLiveIntent = true;
+  }
+  const searchNav = el('nav', 'runtime-controls rtc-history-pages');
+  const searchLabel = el('span', 'modal-desc');
+  const latestButton = el('button', 'btn ghost tiny');
+  searchNav.append(searchLabel, latestButton);
+  function historyNavigation(record, view) {
+    const earlier = canBrowseEarlier(record, view);
+    if (!canLeaveSearch(view, record)) return earlier ? earlierButton : null;
+    const label = uiText('只读历史', 'Read-only history');
+    searchNav.setAttribute('aria-label', label);
+    searchLabel.textContent = label;
+    latestButton.textContent = uiText('返回最新', 'Latest');
+    if (earlier && !searchNav.contains(earlierButton)) searchNav.insertBefore(earlierButton, latestButton);
+    if (!earlier && searchNav.contains(earlierButton)) earlierButton.remove();
+    return searchNav;
+  }
+  latestButton.type = 'button';
+  latestButton.dataset.historyPage = 'recent';
+  latestButton.onclick = () => {
+    if (!presented() || !output.contains(latestButton) || !canLeaveSearch(current(), store.get(id))) return;
+    leaveSearch(current());
+    resetOutputNavigation();
+    draw();
+    output.focus({ preventScroll: true });
+  };
   function canBrowseEarlier(record, view) {
     if (channel || view.history?.page || !record?.item.nativeSessionId) return false;
     const available = view.history
       ? view.history.execution?.truncated && view.history.messages?.length
       : record.timelineTruncated && record.owner?.sessionId;
-    earlierButton.disabled = Boolean(view.pendingHistory);
-    earlierButton.textContent = view.pendingHistory ? uiText('正在读取…', 'Loading…') : uiText('查看更早的消息', 'View earlier messages');
+    const transport = getRuntimeTransport();
+    const offline = !transport.online || transport.recovering;
+    const waiting = historyPages.needsActiveBranch(view, record, extractStableLocator(record.item, record.owner))
+      && !historyPages.canVerify(record);
+    earlierButton.disabled = Boolean(view.pendingHistory || offline || waiting);
+    earlierButton.textContent = view.pendingHistory ? uiText('正在读取…', 'Loading…')
+      : offline ? uiText('连接恢复后可查看更早消息', 'Earlier messages available after reconnecting')
+      : waiting ? uiText('会话空闲后可查看更早消息', 'Earlier messages available when idle')
+        : uiText('查看更早的消息', 'View earlier messages');
     return Boolean(available);
   }
   function focusHistoryPage() {
-    scrollButton.cancelFollow();
-    cancelScrollNavigation(output);
+    resetOutputNavigation();
     setFollowReleased(output, true);
     output.scrollTop = 0;
-    output.querySelector('[data-history-page]')?.focus({ preventScroll: true });
+    output.querySelector('[data-history-page="next"]:enabled, [data-history-page="recent"]')?.focus({ preventScroll: true });
+    readingLayout.remember();
+  }
+  function resetOutputNavigation() {
+    readingLayout.reset();
+    scrollButton.cancelFollow();
+    cancelScrollNavigation(output);
   }
   earlierButton.onclick = () => {
     const record = store.get(id), view = current();
-    if (!presented() || !canBrowseEarlier(record, view) || view.pendingHistory) return;
-    if (view.history) {
+    if (!presented() || !canBrowseEarlier(record, view) || earlierButton.disabled) return;
+    view.returnToLiveIntent = false;
+    const history = view.history;
+    const locator = extractStableLocator(record.item, record.owner);
+    if (history && (history.transport ?? history.origin?.transport) === getRuntimeTransport().epoch
+      && !historyPages.needsActiveBranch(view, record, locator)) {
       view.history.page = { from: 0 };
       view.history.match = null;
+      historyPages.begin(view, record);
       renderedHistory = null;
       draw();
       focusHistoryPage();
+      void historyPages.verify(view, record);
     } else {
-      const locator = extractStableLocator(record.item, record.owner);
       if (locator) void loadHistory(locator, null, { earlier: true });
     }
   };
@@ -4424,35 +4628,103 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const history = view.history;
     const controls = el('nav', 'runtime-controls rtc-history-pages');
     controls.setAttribute('aria-label', uiText('浏览历史正文', 'Browse message history'));
+    const ownsPage = (refresh = true) => presented() && controls.isConnected && current() === view && view.history === history
+      && history.page === page && (!refresh || (channel || historyPages.sync(view, store.get(id))) && history.page === page);
     const navigate = (key, title, from) => {
       const button = el('button', 'btn ghost tiny', title);
       button.type = 'button';
       button.dataset.historyPage = key;
       button.onclick = () => {
-        if (!alive || !active || current() !== view || view.history !== history || history.page !== page
-          || view.historyRecord !== store.get(id) || view.historyStamp !== historyStamp(store.get(id))) return;
-        history.page = from === null ? null : { from };
+        if (!ownsPage() || from !== null && history.source === 'frozen') return;
+        // A title reopen can keep this page visible while checking the branch.
+        // Returning to latest supersedes that read even if we keep a snapshot.
+        if (from === null && view.historyController && !view.autoHistoryOrdinary) cancelHistoryRead(view);
+        const latestRecord = from === null ? store.get(id) : null;
+        const awaitingLatest = from === null && !latestRecord?.timeline?.length
+          && (!latestRecord?.text || latestRecord.needsNativeHistory);
+        const keepSnapshot = awaitingLatest && Array.isArray(history.messages) && history.messages.length > 0;
+        if (from === null && !channel && !keepSnapshot) historyPages.cancel(history);
+        history.page = from === null
+          ? keepSnapshot ? { from: Math.max(0, history.messages.length - HISTORY_PAGE_SIZE) } : null
+          : key === 'prev' ? { from, size: page.from - from } : { from };
         history.match = null;
-        if (from === null && history.returnToLive) view.history = null;
+        if (from === null && !keepSnapshot && (history.returnToLive || history.source === 'frozen')) {
+          if (latestRecord?.owner?.sessionId) view.historyOnly = false;
+          view.history = view.nativeHistory = null;
+          view.autoHistoryRecord = null;
+          view.autoHistoryAttemptRecord = null;
+        }
         view.historyPosition = null;
         renderedHistory = null;
+        // If exiting a frozen page requires an asynchronous reload, settle
+        // the bottom on that new window, not on the temporary empty output.
+        // Remember an explicit return-to-latest while hydration is still
+        // building the live window. The retained snapshot may be the only
+        // readable content for a moment, but it must not consume the user's
+        // intent before the newly recovered messages arrive.
+        view.returnToLiveIntent = awaitingLatest && (keepSnapshot || !view.history);
         draw();
-        scrollButton.cancelFollow();
-        cancelScrollNavigation(output);
+        resetOutputNavigation();
         setFollowReleased(output, from !== null);
         output.scrollTop = from === null ? output.scrollHeight : 0;
         const next = from === null ? null : output.querySelector('[data-history-page="' + key + '"]')
           || output.querySelector('[data-history-page="' + (key === 'next' ? 'prev' : 'next') + '"]');
         (next || output).focus({ preventScroll: true });
+        readingLayout.remember();
+        if (from === null && !keepSnapshot && !view.history) loadOrdinaryHistory();
       };
       controls.append(button);
     };
-    const end = Math.min(page.from + HISTORY_PAGE_SIZE, count);
-    controls.append(el('span', 'modal-desc', uiText('历史正文', 'Messages') + ' ' + (page.from + 1) + '–' + end + ' / ' + count));
-    if (page.from) navigate('prev', uiText('上一页', 'Previous'), page.from - HISTORY_PAGE_SIZE);
+    const end = historyPageEnd(page, count);
+    const label = el('span', 'modal-desc');
+    const source = el('span', 'rtc-history-source');
+    source.setAttribute('role', 'status');
+    label.append(source, ' ' + (page.from + 1) + '–' + end + ' / ' + count);
+    source.textContent = uiText('历史正文', 'Messages');
+    controls.append(label);
+    if (!channel && !['saved', 'verified'].includes(history.source)) {
+      const retry = el('button', 'btn ghost tiny', uiText('重新核对', 'Recheck'));
+      retry.type = 'button';
+      retry.dataset.historyPage = 'recheck';
+      retry.onclick = () => {
+        if (ownsPage(false)) void historyPages.verify(view, store.get(id), true);
+      };
+      controls.append(retry);
+    }
+    if (page.from) navigate('prev', uiText('上一页', 'Previous'), Math.max(0, page.from - HISTORY_PAGE_SIZE));
     if (end < count) navigate('next', uiText('下一页', 'Next'), end);
-    navigate('recent', uiText('返回最近时间线', 'Recent timeline'), null);
+    navigate('recent', uiText('返回最新', 'Latest'), null);
     output.append(controls);
+  }
+
+  function updatePageStatus(history, record, pageFocus) {
+    const controls = output.querySelector('.rtc-history-pages');
+    const retry = controls?.querySelector('[data-history-page="recheck"]');
+    if (!retry) return;
+    const source = controls.querySelector('.rtc-history-source');
+    const text = history.check ? uiText('核对中…', 'Checking…')
+      : history.failed ? uiText('未核实', 'Unverified')
+        : uiText('先前历史', 'Saved');
+    if (source.textContent !== text) source.textContent = text;
+    const hideRetry = !history.failed || Boolean(history.check);
+    const disabled = hideRetry || !historyPages.canVerify(record) && !historyPages.canRefreshSaved(record);
+    // Chromium drops focus to BODY when disabling a focused button. Transfer
+    // it synchronously, before the request, and respect later user input.
+    if (disabled && document.activeElement === retry) {
+      controls.querySelector('[data-history-page="recent"]').focus({ preventScroll: true });
+    }
+    retry.disabled = disabled;
+    retry.hidden = hideRetry;
+    for (const button of controls.querySelectorAll('[data-history-page="prev"], [data-history-page="next"]')) {
+      // Keep a reader's keyboard position on failed verification. The click
+      // handler checks the frozen source independently of disabled styling.
+      const frozen = history.source === 'frozen';
+      const focused = button === document.activeElement || button.dataset.historyPage === pageFocus;
+      const retainFocus = frozen && history.failed && !history.check && focused;
+      button.disabled = frozen && !retainFocus;
+      if (retainFocus) button.setAttribute('aria-disabled', 'true');
+      else button.removeAttribute('aria-disabled');
+    }
   }
 
   function updateHistoryLocate(view, surfaceActive) {
@@ -4519,10 +4791,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     /* 「这一次 draw 是不是刚切到这条会话」——必须在下面写 renderedId 之前取。
      * 滚动策略要用它区分「用户主动切过来」与「同一条会话内的流式更新」。 */
     const entered = renderedId !== id;
-    if (entered || renderedHistory !== (view.history || null)) {
-      scrollButton.cancelFollow();
-      cancelScrollNavigation(output);
-    }
+    const restricted = unverifiedSnapshot(r, view.history);
+    const pageFocus = !entered && renderedPage && renderedPage !== view.history?.page && output.contains(document.activeElement)
+      ? document.activeElement.dataset.historyPage || 'output' : null;
+    const restoreInteraction = !entered && renderedHistory && renderedPage && view.history?.page
+      && renderedPage !== view.history.page && (renderedHistory === view.history || ['verified', 'saved'].includes(view.history.source))
+      ? capturePageInteraction(output) : null;
+    if (entered || renderedHistory !== (view.history || null) || renderedPage !== (view.history?.page || null)) resetOutputNavigation();
     /* 切换会话/视图时，旧的就地编辑器不能留在 detached DOM 里继续持有
      * “正在编辑”状态；恢复原节点，但不抢新视图的焦点。用量弹层锚在旧
      * 会话的动作条上，也必须随视图一起关闭，不能浮在另一条会话上。 */
@@ -4589,7 +4864,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           renderedHistory = view.history; delete output.dataset.historyMatch; delete output.dataset.historyMatchState;
         }
         renderTimeline(executionBlocks, view, r, true);
-      } else if (renderedHistory !== view.history || renderedId !== id || view.timeline.mode !== null) {
+      } else if (renderedHistory !== view.history || renderedId !== id || view.timeline.mode !== null
+        || renderedPage !== (view.history.page || null) || renderedRestricted !== restricted) {
         clearExecutionViews(view.timeline);
         view.timeline.mode = null;
         view.timeline.nodes.clear();
@@ -4599,8 +4875,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         delete output.dataset.renderedText;
         const messages = Array.isArray(view.history.messages) ? view.history.messages : [];
         const page = view.history.page;
+        const snapshot = restricted;
+        if (page) messageImages.clear();
         if (page) appendHistoryPages(view, page, messages.length);
-        else if (canBrowseEarlier(r, view)) output.append(earlierButton);
         const toolSummary = view.history.toolSummary;
         const toolItems = Array.isArray(toolSummary?.items) ? toolSummary.items : [];
 
@@ -4626,7 +4903,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           output.append(unconfirmedBox);
         }
 
-        const end = page ? Math.min(page.from + HISTORY_PAGE_SIZE, messages.length) : messages.length;
+        const end = page ? historyPageEnd(page, messages.length) : messages.length;
         // The final tool position is after the last message. Intermediate
         // pages must leave that boundary to the next page.
         const through = end === messages.length ? end : end - 1;
@@ -4653,10 +4930,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
               userIndex++;
             }
             if (message.role === 'assistant') {
+              // Keep the same visible file label on both sides of verification
+              // so selection offsets remain valid. Strip actions before mount.
               appendRuntimeContent(row, message.text, { fileLinks: fileLinksForRecord(r) });
             } else {
               const body = el('div', 'rtc-history-user-text', message.text);
-              const binding = messageImageBinding(r, view, true);
+              const binding = snapshot ? null : messageImageBinding(r, view, true);
               const refs = messageImageReferences(message.imageRefs).filter(ref => message.messageId || ref.digest);
               const visibleImages = binding && refs.length;
               const shown = messageImageText(message.text, visibleImages ? refs.length : 0);
@@ -4668,6 +4947,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
                 isCurrent: () => messageImageCurrent(r, view, true, binding) }));
               if (message.role === 'user') row.append(messageActions(widgetSubmissionText(message.text)));
             }
+            // Both roles accept Markdown. Keep local reading, disclosure and
+            // copying, never launch a link or chart against an unverified owner.
+            if (snapshot) restrictSnapshotActions(row);
             output.append(row);
           }
         }
@@ -4676,8 +4958,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         } else if (!messages.length) {
           output.append(el('span', 'rtc-history-empty', uiText('（没有可显示的正文）', '(No content to display)')));
         }
+        const historyNav = historyNavigation(r, view);
+        if (historyNav) output.prepend(historyNav);
         renderedHistory = view.history; delete output.dataset.historyMatch; delete output.dataset.historyMatchState;
       }
+      if (!channel && view.history.page) updatePageStatus(view.history, r, pageFocus);
     } else {
       renderedHistory = null;
       view.locateNotice = '';
@@ -4705,7 +4990,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           : !curText && !channel && !r?.owner && r?.item.lifecycle === 'dormant'
             && !r.item.hasHistory && r.item.provisional !== true && !view.pendingHistory
             ? uiText('没有可显示的历史内容。', 'No history content to display.') : '';
-        if (output.dataset.renderedText !== curText || output.dataset.renderedEmptyText !== emptyText || renderedId !== id) {
+        // A backend handoff retains a plain summary while the execution
+        // timeline is empty. Never turn that summary into live file actions.
+        const summaryOnly = !channel && !!curText && (!r?.owner || r.needsNativeHistory || !transport.online || transport.recovering);
+        if (output.dataset.renderedText !== curText || output.dataset.renderedEmptyText !== emptyText || renderedId !== id
+          || output.dataset.summaryOnly !== String(summaryOnly)) {
+          output.dataset.summaryOnly = String(summaryOnly);
           output.dataset.renderedText = curText;
           output.dataset.renderedEmptyText = emptyText;
           output.replaceChildren();
@@ -4719,6 +5009,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           }
           else if (curText) {
             appendRuntimeContent(output, curText, { isBlock: true, fileLinks: fileLinksForRecord(r) });
+            if (summaryOnly) restrictSnapshotActions(output);
           }
         }
       }
@@ -4922,10 +5213,18 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         approvals.append(row);
       }
     }
+    renderedPage = view.history?.page || null;
+    renderedRestricted = restricted;
+    if (pageFocus && !output.contains(document.activeElement)) {
+      const buttons = [...output.querySelectorAll('.rtc-history-pages button:not(:disabled):not([hidden])')];
+      (buttons.find(button => button.dataset.historyPage === pageFocus) || buttons.at(-1) || output).focus({ preventScroll: true });
+    }
     // Restore by conversation. During streaming, explicit reading intent takes
     // precedence over bottom proximity, including the first small wheel step.
     if (view.history) {
-      if (!entered && reading) restoreReadingPosition(output, output, reading);
+      restoreInteraction?.();
+      if (view.returnToLiveIntent && view.history.page && !entered) output.scrollTop = output.scrollHeight;
+      else if (!entered && reading) restoreOutput(reading);
       const position = view.historyPosition;
       if (entered && position?.history === view.history) {
         if (!restoreOutput(position.bookmark)) output.scrollTop = position.top;
@@ -4961,10 +5260,16 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     } else if (reading && !view.history?.match) {
       restoreReadingPosition(output, output, reading);
     }
+    if (view.returnToLiveIntent && active && !view.history?.page && (view.history || r?.timeline?.length || r?.text)) {
+      view.returnToLiveIntent = false;
+      setFollowReleased(output, false);
+      output.scrollTop = output.scrollHeight;
+    }
     /* 回到底部按钮：滚的是 output 自己；仅在真实思考态展示原有思考动画，
      * 非思考态恢复向下箭头。切会话后根据新会话状态决定展示内容。 */
     scrollButton.setRunning(thinkingNow, { restart: entered });
     scrollButton.update();
+    readingLayout.remember();
     extensionUi?.refresh();
     promptSuggestion?.refresh();
   }
@@ -4977,6 +5282,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     /** 会话选择只影响显示。普通历史会话立即呈现历史并在后台自动恢复运行实例。 */
     show(next, { automaticHistory = true, autoResume = true } = {}) {
       if (next !== id) {
+        if (!channel && id) leaveHistory(current());
         resetReadingIntent();
         extensionUi?.leave();
         promptSuggestion?.clear();
@@ -4984,8 +5290,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       focusEpoch++;
       renderedAttachments = null;
       modelPicker.close();
-      active = true;
       const nextView = next && !channel ? viewOf(next) : null;
+      if (automaticHistory && canLeaveSearch(nextView, store.get(next))) leaveSearch(nextView);
+      if ((next !== id || !active) && nextView?.pendingHistory) {
+        cancelHistoryRead(nextView);
+        nextView.autoHistoryRecord = null;
+      }
+      active = true;
       if (nextView) nextView.historyOnly = !autoResume;
       for (const a of nextView?.attachments || []) {
         if (a.restore !== 'retry') continue;
@@ -5028,6 +5339,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     },
     async openHistory(locator, match = null) {
       if (!matchesLocator(store.get(locator?.conversationId)?.item, locator)) return false;
+      resetOutputNavigation();
       resetSpokenRun();
       this.show(locator.conversationId, { automaticHistory: false, autoResume: false });
       const intent = focusEpoch, view = current(), expected = { ...locator };
@@ -5039,30 +5351,33 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       // the destination; the server response does not know the UI's match.
       let search = view.search;
       if (search && view.pendingHistory && view.historyToken === search.token
+        && Boolean(search.match) === Boolean(match)
         && view.historyRecord === store.get(id) && view.historyStamp === historyStamp(store.get(id))
         && search.backendEpoch === store.backendEpoch() && sameStableLocator(search.locator, expected)) {
         search.match = match;
+        search.visit = focusEpoch;
       } else {
-        search = { locator: expected, match, backendEpoch: store.backendEpoch() };
+        search = { locator: expected, match, visit: focusEpoch, backendEpoch: store.backendEpoch() };
         view.search = search;
         search.read = loadHistory(expected, search);
         search.token = view.historyToken;
       }
-      try { await search.read; }
+      let opened;
+      try { opened = await search.read; }
       finally { if (view.search === search) view.search = null; }
-      if (!stillSelected() || view.historyToken !== search.token || !view.history) return false;
+      if (!opened || !stillSelected() || view.historyToken !== search.token || !view.history) return false;
       void resumeRuntimePendingEdit(expected.conversationId);
       return true;
     },
     /** 离开中央视图时记下滚动位置。 */
     leave() {
+      if (!channel && id) leaveHistory(current());
       extensionUi?.leave();
       delivery?.close();
       promptSuggestion?.clear();
       cancelPendingPaint();
       resetReadingIntent();
-      scrollButton.cancelFollow();
-      cancelScrollNavigation(output);
+      resetOutputNavigation();
       active = false;
       resetSpokenRun();
       working.remove();
@@ -5096,7 +5411,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       subagentTasks?.dispose();
       browserPreview.dispose();
       messageImages.dispose();
+      if (!channel) historyPages.dispose();
       conversationNav?.dispose();
+      readingLayout.dispose();
       scrollButton.dispose();
       if (typeof window !== 'undefined' && unloadHandler) {
         window.removeEventListener('beforeunload', unloadHandler);
@@ -5104,6 +5421,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       window.removeEventListener('pagehide', attachmentPageHide);
       window.removeEventListener('pageshow', attachmentPageShow);
       for (const view of views.values()) {
+        cancelHistoryRead(view);
+        view.history?.check?.abort();
         view.autoResumeController?.abort(); view.cancelReady?.(); view.submitController?.abort(); discardDraftAttachments(view); clearExecutionViews(view.timeline);
       }
       extensionUi?.dispose();

@@ -741,6 +741,52 @@ const { JSDOM } = require('jsdom');
     assert.equal(capture(), null);
     ok('同一请求下的追加按独立副本退役，部分停止与单条丢弃不会误删另一份同文', true);
 
+    const { retireRecoveredInput } = await import('../public/runtime-draft.js');
+    localStorage.clear();
+    const peer = { ...record, owner: { ...record.owner, backendInstance: 'previous' } };
+    const legacy = legacyRow(peer, 'shared', 'same', 'same');
+    localStorage.setItem(key, JSON.stringify([legacy]));
+    const [one, two] = capture().entries;
+    assert.equal(retireRecoveredInput(record, backend, two), true);
+    assert.deepEqual(capture().entries, [one]);
+    assert.equal(retireRecoveredInput(record, backend, two), false);
+    assert.equal(localStorage.getItem(key), JSON.stringify([legacy]));
+    localStorage.setItem(key, JSON.stringify([legacy, legacy]));
+    assert.equal(retireRecoveredInput(record, backend, one), false, 'ambiguous legacy row ownership');
+    assert.deepEqual(capture().entries, [one, one]);
+    ok('确认重发旧版同文追加只退役原下标，重复的旧行无法区分时保留', true);
+
+    localStorage.clear();
+    assert.ok(markPendingRun(peer, 'same', 'shared'));
+    const selected = capture().entries[0], slot = inputSlots(key)[0];
+    const raw = localStorage.getItem(slot);
+    assert.equal(retireRecoveredInput(record, backend, { ...selected, index: 1 }), false);
+    assert.equal(retireRecoveredInput(record, backend, { ...selected, key: key + '-other' }), false);
+    assert.equal(retireRecoveredInput(record, backend, { ...selected, text: 'changed' }), false);
+    assert.equal(retireRecoveredInput(peer, peer.owner.backendInstance, selected), false, 'a live slot cannot retire');
+    localStorage.setItem(slot, raw.replace('same', 'peer'));
+    assert.equal(retireRecoveredInput(record, backend, selected), false);
+    assert.deepEqual(capture().texts, ['peer']);
+    localStorage.setItem(slot, raw);
+    const proto = dom.window.Storage.prototype, remove = proto.removeItem, set = proto.setItem;
+    try {
+      proto.removeItem = function(name) {
+        if (name === slot) throw Error('denied');
+        return remove.call(this, name);
+      };
+      proto.setItem = function(name, value) {
+        if (name.startsWith(key + ':discarded:')) throw Error('full');
+        return set.call(this, name, value);
+      };
+      assert.equal(retireRecoveredInput(record, backend, selected), false);
+      assert.deepEqual(capture().entries, [selected]);
+      proto.setItem = set;
+      assert.equal(retireRecoveredInput(record, backend, selected), true);
+      assert.equal(capture(), null);
+      assert.equal(localStorage.getItem(slot), raw, 'immutable fallback marker leaves the slot untouched');
+    } finally { proto.removeItem = remove; proto.setItem = set; }
+    ok('重发退役拒绝错误身份与已变化或仍在执行的输入，存储拒绝移除时回退到精确标记', true);
+
     localStorage.clear();
     assert.ok(markPendingRun(record, 'not delivered', 'hold', { held: true }));
     interruptPendingRun(record, 'hold');

@@ -33,6 +33,7 @@ const checkpoint = {
 test('returns one bounded native history turn with safe metadata, exact block and message membership', async () => {
   const { projectExecutionHistory } = await import('../server/execution-timeline-history.js');
   const history = projectExecutionHistory(entries, [checkpoint], { sessionId: 'native', leafId: 'a2' });
+  assert.equal(history.messagesComplete, true);
   const { p5, timeline } = history.execution;
   assert.equal(p5.version, 1);
   assert.equal(p5.sessionId, 'native');
@@ -47,7 +48,24 @@ test('returns one bounded native history turn with safe metadata, exact block an
   assert.equal(turn.items.length, 1);
   assert.equal(turn.items[0].callId, 'call-1');
   assert.equal(turn.items[0].timing.durationMs, 15);
+  assert.deepEqual(history.toolSummary.items, [
+    { toolName: 'read', status: 'completed', source: 'confirmed', messagePosition: 2 },
+  ], 'paged messages and the execution timeline must derive the tool from the same active path');
   assert.doesNotMatch(JSON.stringify(history), /RAW_ARGS_SENTINEL|RAW_RESULT_SENTINEL/);
+});
+
+test('paged tool summaries exclude siblings, empty assistant bodies and non-message entries from the position', async () => {
+  const { projectExecutionHistory } = await import('../server/execution-timeline-history.js');
+  const fork = message('other', 'a1', 'assistant', [
+    { type: 'toolCall', id: 'foreign', name: 'write', arguments: {} },
+  ]);
+  const native = [input, { ...first, message: { ...first.message, content: first.message.content.slice(1) } },
+    fork, result, answer];
+  const history = projectExecutionHistory(native, [checkpoint], { sessionId: 'native', leafId: 'a2' });
+  assert.deepEqual(history.messages.map(m => m.messageId), ['u1', 'a2']);
+  assert.deepEqual(history.toolSummary.items, [
+    { toolName: 'read', status: 'completed', source: 'confirmed', messagePosition: 1 },
+  ]);
 });
 
 test('larger Runtime history does not expand the Classic raw response limit', async () => {
@@ -71,6 +89,8 @@ test('large widget submissions are compacted before P5 message bounds', async ()
   const native = [message('u1', null, 'user', [text(raw)]), ...entries.slice(1)];
   const history = projectExecutionHistory(native, [checkpoint], { sessionId: 'native', leafId: 'a2' });
   const shown = parseWidgetSubmission(history.messages[0].text);
+  assert.equal(history.messagesTruncated, false);
+  assert.equal(history.messagesComplete, false);
   assert.equal(shown.summary, value.summary); assert.equal(shown.dataOmitted, true);
   assert.equal(history.messages[0].text, history.execution.timeline.find(block => block.kind === 'user').text);
   assert.equal(parseWidgetSubmission(native[0].message.content[0].text).data.notes.length, 20000);
@@ -184,17 +204,18 @@ test('Runtime production registry persists a proved turn and fences replay again
     factory: async (context, emit) => {
       send = evt => emit({ ...evt, bridgeRun: 1 });
       let disposed = false;
-      const state = () => ({ sessionId: 'native', isStreaming: false });
+      const state = () => ({ sessionId: 'native', sessionFile: file, isStreaming: false,
+        isCompacting: false, pendingMessageCount: 0 });
       return {
         start: () => send({ type: 'bridge_status', state: 'ready' }),
         getState: () => ({ state: 'ready', stop: null }),
         request: async () => state(), sessionLocator: () => file,
-        executionBranch: async (scope, branchEpoch, detailTarget, onVerifiedPath) => {
+        executionBranch: async (scope, branchEpoch, detailTarget, onVerifiedPath, options) => {
           if (gate) await gate;
           const branch = await readExecutionBranch({
             scope, branchEpoch, detailTarget, onVerifiedPath, readState: state,
             readEntries: () => ({ entries: native, leafId: native.at(-1)?.id ?? null }),
-            isCurrent: context.isCurrent,
+            isCurrent: context.isCurrent, ...options,
           });
           proofs++;
           return branch;

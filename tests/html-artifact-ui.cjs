@@ -629,6 +629,13 @@ test('historical auto-resume defers ownerless read during starting and loads wit
   assert.deepEqual(s.reads[0].scope, { conversationId: convId, owner: boundOwner });
   const frame = host.querySelector('.html-artifact iframe');
   assert.ok(frame?.srcdoc, 'artifact iframe loads after auto-resume completes');
+  s.w.setRuntimeTransport({ online: false });
+  await tick();
+  assert.equal(host.querySelector('.html-artifact iframe'), null, 'a disconnect revokes the resumed artifact');
+  s.w.setRuntimeTransport({ online: true });
+  await tick(); await tick();
+  assert.equal(s.reads.length, 1, 'a new transport alone cannot grant a saved artifact a fresh read');
+  assert.equal(host.querySelector('.html-artifact iframe'), null);
 
   /* 自动恢复失败退回 dormant 时，自动切回无 owner 的休眠读取并加载成功。 */
   const failId = 'hist-auto-fail';

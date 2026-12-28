@@ -356,7 +356,7 @@ export function mountTerminalPanel(host, view, options = {}) {
     else if (session.state === 'error' || session.state === 'failed') setStatus(session.error || '终端不可用', 'error');
     else if (session.state === 'exited') {
       const code = Number.isInteger(session.exitCode) ? ` (${session.exitCode})` : '';
-      setStatus(`已退出${code}`, 'exited');
+      setStatus(session.signal ? `被信号 ${session.signal} 终止` : `已退出${code}`, 'exited');
     } else setStatus('未运行', 'idle');
 
     if (busy || controller.busy) {

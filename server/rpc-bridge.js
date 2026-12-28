@@ -674,6 +674,8 @@ export function createRpcBridge({
         /* 兼容层先看一眼上游发了什么 —— 应答与事件都看。
          * **放在配对之前**：后端自己发起的 request 的应答也要被观察到。 */
         observeCompat((c) => c.observeUpstream(msg));
+        // Only the bridge owns the stop handshake and its cancellation intent.
+        if (msg?.type === 'stop_state') continue;
         if (msg?.type === 'extension_ui_request' && ['select','confirm','input','editor'].includes(msg.method)
           && typeof msg.id === 'string') {
           const { approvalDeadline: _untrustedDeadline, ...request } = msg;
@@ -1100,6 +1102,7 @@ export function createRpcBridge({
     publish({
       type: 'stop_state',
       state: result.ok ? 'stopped' : 'reset',
+      stopOrigin: run.stopOrigin,
       pending: false,
       evidence,
       queue: run.queue,
@@ -1257,6 +1260,9 @@ export function createRpcBridge({
     const run = {
       generation: ++stopSeq,
       run: bridgeRun,
+      // Shutdown may join an interactive Stop or vice versa. Preserve the
+      // first caller's intent for both observations of this single barrier.
+      stopOrigin: shutdownStarted ? 'shutdown' : 'user',
       startedAt: Date.now(),
       queue: 'pending',
       abortWritten: false,
@@ -1285,6 +1291,7 @@ export function createRpcBridge({
     publish({
       type: 'stop_state',
       state: 'stopping',
+      stopOrigin: run.stopOrigin,
       pending: true,
       bridgeRun: run.run,
       cwd: runtime.getCurrentCwd(),

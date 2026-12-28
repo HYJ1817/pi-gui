@@ -1529,9 +1529,9 @@ const { JSDOM } = require('jsdom');
               'queued follow-up feedback is transient instead of occupying the persistent status line');
             assert.match(host.querySelector('.rtc-stop').title, /清空全部排队消息/);
             assert.deepEqual(interruptedRuns(runtimeStore.get(target), 'restarted')?.texts, [text, 'follow-up']);
-            emit({ type: 'stop_state', state: 'stopping', pending: true });
+            emit({ type: 'stop_state', state: 'stopping', pending: true, stopOrigin: 'user' });
             emit({ type: 'queue_update', count: 0 });
-            emit({ type: 'stop_state', state: 'stopped', pending: false, queue: 'cleared', clearedCount: 1 });
+            emit({ type: 'stop_state', state: 'stopped', pending: false, stopOrigin: 'user', queue: 'cleared', clearedCount: 1 });
             assert.match(host.querySelector('.rtc-queue').textContent, /已清空/);
             assert.doesNotMatch(host.querySelector('.rtc-queue-items').textContent, /follow-up/);
             emit({ type: 'agent_settled' });
@@ -1607,7 +1607,7 @@ const { JSDOM } = require('jsdom');
         if (mode === 'button') host.querySelector('.rtc-stop').click();
         else { input().focus(); press('Escape'); }
         assert.deepEqual(commands.map(c => c.type), adding || direct ? ['steer', 'abort'] : ['abort']);
-        emit({ type: 'stop_state', state: 'stopping', pending: true });
+        emit({ type: 'stop_state', state: 'stopping', pending: true, stopOrigin: 'user' });
         if (mode === 'gap') seq++;
         if (mode === 'other') emit({ type: 'execution_submission', command: 'prompt', id: 'newer' });
         if (mode.endsWith('-start')) emit({ type: 'agent_start', generationRequestId: mode === 'late-start' ? 'run' : 'different' });
@@ -1616,7 +1616,7 @@ const { JSDOM } = require('jsdom');
           ...(['worktree-unknown', 'worktree-anonymous-unknown'].includes(mode) ? {} : { generationRequestId: 'run' }) };
         const lateAbort = mode === 'escape' || mode === 'direct-cleared';
         if (!lateAbort) emit(aborted);
-        emit({ type: 'stop_state', state: mode === 'reset' ? 'reset' : 'stopped', pending: false,
+        emit({ type: 'stop_state', state: mode === 'reset' ? 'reset' : 'stopped', pending: false, stopOrigin: 'user',
           queue: ['unknown-queue', 'in-flight', 'direct-unknown', 'steer-only', 'worktree-unknown', 'worktree-anonymous-unknown'].includes(mode) ? 'unknown' : 'cleared' });
         steer.resolve();
         if (lateAbort) emit(aborted);

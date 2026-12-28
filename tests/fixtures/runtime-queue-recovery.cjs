@@ -133,6 +133,33 @@ module.exports = async function verifyRuntimeQueue({
     assert.deepEqual(pending(), []);
   });
 
+  for (const mode of ['shutdown', 'shutdown-late-click', 'user', 'other-window', 'unknown', 'mismatch']) {
+    await scenario('stop-origin-' + mode, async ({ start, record, emit, open, advance, commands, pending }) => {
+      start('active', 'original');
+      assert.ok(markPendingRun(record(), 'original', 'active'));
+      enter('still local');
+      type('new draft');
+      const clicked = ['user', 'shutdown-late-click'].includes(mode);
+      if (clicked) host.querySelector('.rtc-stop').click();
+      const user = ['user', 'other-window'].includes(mode);
+      const stopOrigin = mode === 'unknown' ? undefined : user || mode === 'mismatch' ? 'user' : 'shutdown';
+      emit({ type: 'stop_state', state: 'stopping', pending: true, stopOrigin });
+      emit({ type: 'agent_settled', aborted: true, generationRequestId: 'active' });
+      emit({ type: 'stop_state', state: 'stopped', pending: false, queue: 'cleared', clearedCount: 0,
+        evidence: 'abort-response', stopOrigin: mode === 'mismatch' ? 'shutdown' : stopOrigin });
+      assert.equal(editor().value, 'new draft');
+      assert.equal(host.querySelector('.rtc-queue-cancel'), null);
+      const expected = user ? [] : ['original', 'still local'];
+      assert.deepEqual(pending(), expected);
+      open('replacement'); await advance(60000);
+      assert.deepEqual(texts(), expected);
+      if (!user) assert.match(cards()[1].textContent, /本地排队.*未见提交记录/);
+      open('replacement'); await advance(60000);
+      assert.deepEqual(texts(), expected);
+      assert.deepEqual(commands.map(command => command.type), clicked ? ['abort'] : []);
+    });
+  }
+
   for (const mode of ['cancel', 'confirm', 'elapsed', 'already-cancelled']) {
     await scenario('restart-during-hold-' + mode, async ({ start, open, record, commands, advance, end }) => {
       const { restartRuntimeSession } = await import('../../public/runtime-restart.js');
@@ -153,8 +180,22 @@ module.exports = async function verifyRuntimeQueue({
       if (mode !== 'already-cancelled') {
         assert.deepEqual(actions.map(row => row.action), ['restart-impact']);
         assert.match(document.querySelector('#confirmCard').textContent, /本地排队/);
-        if (mode === 'elapsed') await advance(8000);
-        else document.querySelector('#confirmCard ' + (mode === 'cancel' ? 'button:not(.danger)' : 'button.danger')).click();
+        if (mode === 'elapsed') {
+          const card = document.querySelector('#confirmCard'), old = card.querySelector('button.danger');
+          await advance(7999);
+          assert.equal(card.querySelector('button.danger'), old);
+          assert.deepEqual(commands, []);
+          await advance(1);
+          assert.equal(document.querySelector('#confirmLayer').hidden, false, 'keep the restart decision visible after delivery');
+          assert.match(card.textContent, /队列已变化/);
+          assert.equal(card.querySelector('button.danger'), null);
+          assert.equal(document.activeElement.textContent, '取消');
+          old.click(); await tick();
+          assert.deepEqual(actions.map(row => row.action), ['restart-impact']);
+          assert.equal(editor().value, 'independent draft');
+          assert.ok([...card.querySelectorAll('button')].some(b => b.textContent === '重新核对' && !b.disabled));
+          document.activeElement.click();
+        } else document.querySelector('#confirmCard ' + (mode === 'cancel' ? 'button:not(.danger)' : 'button.danger')).click();
       }
       assert.equal(document.querySelector('#confirmLayer').hidden, true);
       const response = await result;
@@ -637,6 +678,41 @@ module.exports = async function verifyRuntimeQueue({
     host.querySelector('.rtc-send').click(); await tick(); end(commands[0].id);
     open('next'); assert.deepEqual(texts(), ['old']);
   });
+  for (const mode of ['enter', 'button', 'lost', 'retyped', 'new-edit', 'independent']) {
+    await scenario('restore-submit-' + mode, async ({ record, open, commands, end, pending, advance }) => {
+      const { captureRecoveredInputs } = await import('../../public/runtime-draft.js');
+      assert.ok(markPendingRun(record(), 'same', 'another'));
+      assert.ok(markPendingRun(record(), 'same', 'selected', { held: true }));
+      open('retry');
+      const original = captureRecoveredInputs(record(), 'retry').entries;
+      if (mode === 'independent') type('same');
+      else cards()[1].querySelector('.rtc-recovery-edit').click();
+      assert.equal(editor().value, 'same');
+      if (mode === 'retyped') { type('changed'); type('same'); }
+      const send = global.fetch;
+      global.fetch = async (url, options) => {
+        if (mode === 'lost') {
+          commands.push(JSON.parse(options.body).command);
+          throw Error('lost before receipt');
+        }
+        if (mode === 'new-edit') type('my next draft');
+        return send(url, options);
+      };
+      if (mode === 'button') host.querySelector('.rtc-send').click();
+      else editor().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await tick();
+      assert.deepEqual(commands.map(command => command.message), ['same']);
+      if (mode !== 'lost') end(commands[0].id);
+      await advance(60000);
+      assert.equal(editor().value, mode === 'lost' ? 'same' : mode === 'new-edit' ? 'my next draft' : '');
+      const expected = ['lost', 'retyped', 'independent'].includes(mode) ? original : original.slice(0, 1);
+      assert.deepEqual(pending(), expected.map(entry => entry.text));
+      open('reloaded');
+      assert.deepEqual(captureRecoveredInputs(record(), 'reloaded').entries.map(entry => entry.source),
+        expected.map(entry => entry.source));
+      assert.equal(commands.length, 1);
+    });
+  }
   await scenario('edit-discard-send', async ({ record, open, commands }) => {
     assert.ok(markPendingRun(record(), 'keep editor', 'old', { held: true }));
     open('new'); cards()[0].querySelector('.rtc-recovery-edit').click();
@@ -951,6 +1027,14 @@ module.exports = async function verifyRuntimeQueue({
       open(proof === 'owner-change' ? 'replacement' : 'retry');
       assert.deepEqual(texts(), ['same', 'same']);
       type('independent draft');
+      // The transport marks the outer frame on reconnect. Even a matching
+      // replayed receipt or terminal must leave the link for live proof.
+      for (const event of [
+        { type: 'response', command: 'prompt', success: true, id, data: { disposition: 'handled' } },
+        { type: 'agent_settled', generationRequestId: id, generationResult: { requestId: id, outcome: 'success' } },
+      ]) assert.equal(observeRuntimeFrame({ type: 'runtime_event', owner: record().owner,
+        _replay: true, eventSequence: record().cursor + 1, event }), false);
+      assert.deepEqual(pending(), ['same', 'same']);
       const receipt = (id, disposition) => emit({ type: 'response', command: 'prompt', success: true, id, data: { disposition } });
       receipt('unrelated', 'handled'); end('unrelated');
       emit({ type: 'agent_settled', generationRequestId: id, generationResult: { requestId: 'wrong', outcome: 'success' } });
@@ -1037,6 +1121,38 @@ module.exports = async function verifyRuntimeQueue({
       assert.equal(JSON.parse(JSON.parse(snapshot.entries[0].source).writer)[3], 'first');
     });
   }
+  await scenario('manual-resend-exact-retirement', async ({ record, open, commands, end, pending }) => {
+    const { captureRecoveredInputs } = await import('../../public/runtime-draft.js');
+    assert.ok(markPendingRun(record(), 'same', 'source'));
+    assert.ok(markPendingRun(record(), 'same', 'source'));
+    assert.ok(markPendingRun(record(), 'same', 'independent'));
+    open('retry');
+    const before = captureRecoveredInputs(record(), 'retry').entries;
+    const selected = before[1];
+    const selectedKey = selected.key + ':input:' + JSON.parse(selected.source).slot + ':unsettled';
+    const proto = window.Storage.prototype, set = proto.setItem;
+    try {
+      proto.setItem = function(key, value) {
+        if (key.includes(':unsettled:discarded:')) throw Error('quota');
+        return set.call(this, key, value);
+      };
+      cards()[1].querySelector('.rtc-recovery-resend').click(); await tick();
+      document.querySelector('#confirmCard button.primary').click(); await tick();
+    } finally { proto.setItem = set; }
+    assert.equal(commands.length, 1);
+    assert.equal(localStorage.getItem(selectedKey), null, 'only the selected slot retires despite marker quota');
+    const remaining = [before[0], before[2]];
+    assert.deepEqual(captureRecoveredInputs(record(), 'retry').entries, remaining);
+    assert.deepEqual(pending(), ['same', 'same', 'same']);
+    const backup = captureRecoveredInputs(record(), 'next-boot').entries.at(-1);
+    assert.equal(JSON.parse(JSON.parse(backup.source).writer)[3], commands[0].id);
+    end(commands[0].id);
+    assert.deepEqual(pending(), ['same', 'same']);
+    open('reloaded');
+    assert.deepEqual(captureRecoveredInputs(record(), 'reloaded').entries, remaining);
+    assert.deepEqual(texts(), ['same', 'same']);
+    assert.equal(commands.length, 1);
+  });
   for (const disposition of ['handled', 'started']) {
     await scenario('late-receipt-' + disposition, async ({ record, open, commands, emit, pending, end }) => {
       assert.ok(markPendingRun(record(), 'manual', 'old', { held: true }));

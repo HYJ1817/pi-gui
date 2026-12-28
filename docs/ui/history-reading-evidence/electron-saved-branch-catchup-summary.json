@@ -1,0 +1,277 @@
+{
+  "scope": "Offline Electron against the working tree. Source hashes bind the rendered implementation and fixture.",
+  "runs": [
+    {
+      "created": "2026-12-27T18:07:20.552Z",
+      "baseHead": "1bf2b96bd50033766c8fb54c9af0449f0f0e7fb6",
+      "command": "node tests/history-reading-electron.cjs",
+      "scope": "Production index, CSS, native v3 reader, execution projection, Store, recovery and conversation. Synthetic registry, protocol responses and runtime events. No live Pi or SSE.",
+      "platform": [
+        "win32",
+        "10.0.26300",
+        "x64"
+      ],
+      "electron": "44.4.3",
+      "chrome": "152.0.7977.130",
+      "sandboxed": true,
+      "blocked": 0,
+      "errors": [],
+      "disposed": true,
+      "passed": true,
+      "exitCode": 0,
+      "reportSHA256": "9216d7cce6c1b14bd093627406d28281d603dfb669ccc08106b4fe812a0dddd9",
+      "sourceSHA256": {
+        "tests/history-reading-electron.cjs": "2a6f00b5bcd338a51edec91488a14b547d1dcdf0e5746d9be6906893f350445f",
+        "tests/fixtures/history-reading-scenarios.cjs": "e58aa291b3027bd5f2719fb2c43f0a91d7b992774862d5a6bb3a537872e92393",
+        "tests/fixtures/history-reading-restart.cjs": "0eb22fc54a828c954b449cd71aa8d516210a1639797250f0388fed7c1dbe9ee9",
+        "tests/fixtures/history-reading-backend.cjs": "94c5baada9d8cfa0b585a201ae38db04eae7766479fc224a4171c9a2509cf508",
+        "server/session-history.js": "3d581d7c48f30dd289108a5db7cdba67366cd52f032f1c6a4ca984888142c1b9",
+        "server/execution-timeline-history.js": "f1cf93a29e2669aba347553726338bfc9a6e0ba348abe5019df4c13d902a1164",
+        "public/index.html": "00a01855b6be9dce845ac89ee278da188bc5c0dbdd2012ecd819d8a98bc709c9",
+        "public/runtime-conversation.css": "f5d885722de26b6937f6a4c43416255cfa433d28215cb6c96b80b88b37c5583b",
+        "tests/fixtures/history-reading-page.js": "05d0c6238f3c92844d7bf771aa64b37b9eee603b0d2952cac18daaec635553bf",
+        "public/runtime-conversation.js": "7d791a970a983bccb149049a7583ed647e4c2ee46a74eaae560d740b8da64a88",
+        "public/runtime-recovery.js": "9925e308e18b0338e4a76fc6d9491e76a577e3f1e03a86ab1b8f4d0ad4f9c592",
+        "public/runtime-store.js": "9bc610b95feb276d16bdf1661799e664d211fa8a07945a41ffaa8f8093ae45a9",
+        "public/runtime-history-reading.js": "a0414813651fb077a4a942c6c8790dd25aa0f6d1e678542d85609d89cc234cf8"
+      },
+      "totals": {
+        "stable": {
+          "planned": 4,
+          "passed": 4,
+          "entered": 4,
+          "advanced": 4,
+          "preserved": 4
+        },
+        "recovery": {
+          "planned": 4,
+          "passed": 4,
+          "entered": 4,
+          "advanced": 4,
+          "preserved": 4
+        },
+        "unchanged": {
+          "planned": 8,
+          "passed": 8,
+          "entered": 8,
+          "advanced": 8,
+          "preserved": 8
+        },
+        "revision": {
+          "planned": 8,
+          "passed": 8,
+          "entered": 8,
+          "advanced": 8,
+          "preserved": 8
+        },
+        "navigation": {
+          "planned": 4,
+          "passed": 4
+        },
+        "stream": {
+          "planned": 4,
+          "passed": 4
+        },
+        "branch": {
+          "planned": 4,
+          "passed": 4
+        },
+        "append": {
+          "planned": 4,
+          "passed": 4
+        },
+        "fallback": {
+          "planned": 4,
+          "passed": 4
+        },
+        "late": {
+          "planned": 4,
+          "passed": 4
+        },
+        "offline": {
+          "planned": 4,
+          "passed": 4
+        },
+        "generation": {
+          "planned": 4,
+          "passed": 4
+        },
+        "backend": {
+          "planned": 4,
+          "passed": 4
+        },
+        "switch": {
+          "planned": 8,
+          "passed": 8
+        },
+        "nativeSwitch": {
+          "planned": 8,
+          "passed": 8
+        },
+        "timeout": {
+          "planned": 1,
+          "passed": 1
+        },
+        "proofTimeout": {
+          "planned": 2,
+          "passed": 2
+        },
+        "forkProofTimeout": {
+          "planned": 2,
+          "passed": 2
+        },
+        "short": {
+          "planned": 4,
+          "passed": 4
+        },
+        "shortSearch": {
+          "planned": 4,
+          "passed": 4
+        },
+        "handoffFork": {
+          "planned": 4,
+          "passed": 4
+        },
+        "recheckedForkTimeout": {
+          "planned": 2,
+          "passed": 2
+        },
+        "exitTitleReopen": {
+          "planned": 4,
+          "passed": 4
+        },
+        "savedBranchCatchup": {
+          "planned": 2,
+          "passed": 2
+        },
+        "selection": {
+          "planned": 4,
+          "passed": 4
+        },
+        "copyFocus": {
+          "planned": 4,
+          "passed": 4
+        },
+        "worktreeFile": {
+          "planned": 4,
+          "passed": 4
+        },
+        "splitReading": {
+          "planned": 2,
+          "passed": 2
+        },
+        "reflowUser": {
+          "planned": 4,
+          "passed": 4
+        },
+        "reconnectExit": {
+          "planned": 6,
+          "passed": 6
+        }
+      },
+      "cases": [
+        {
+          "id": "narrow-light-en-saved-branch-catchup",
+          "assertions": 8,
+          "verified": [
+            "B020",
+            "B039"
+          ],
+          "earlierEnabled": true,
+          "earlierClickable": true,
+          "opened": [
+            "A000",
+            "A019"
+          ],
+          "openedLinks": 0,
+          "requests": [
+            "native",
+            "branch-history",
+            "native"
+          ],
+          "screenshots": [
+            {
+              "name": "narrow-light-en-saved-branch-catchup-available.png",
+              "sha256": "7f13c13cadb861c940dfe6bd0487a3108583db254721b985d328fa25730c9ec8"
+            },
+            {
+              "name": "narrow-light-en-saved-branch-catchup-opened.png",
+              "sha256": "764ce45b5c164b05283b51c3214d6c190099bc72549b3aa1b2fc1ce3c3642a90"
+            }
+          ]
+        },
+        {
+          "id": "narrow-dark-zh-saved-branch-catchup",
+          "assertions": 8,
+          "verified": [
+            "B020",
+            "B039"
+          ],
+          "earlierEnabled": true,
+          "earlierClickable": true,
+          "opened": [
+            "A000",
+            "A019"
+          ],
+          "openedLinks": 0,
+          "requests": [
+            "native",
+            "branch-history",
+            "native"
+          ],
+          "screenshots": [
+            {
+              "name": "narrow-dark-zh-saved-branch-catchup-available.png",
+              "sha256": "9db2d5956fa6fb489d6522d8363d7bc0ebfad396c89311a04c14144cdd8ec6f7"
+            },
+            {
+              "name": "narrow-dark-zh-saved-branch-catchup-opened.png",
+              "sha256": "066a7f2d9cc353cb57c32452074188779d5221aabfb6ce460ee2fff9d3056a5e"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "created": "2026-12-27T18:11:08.560Z",
+      "baseHead": "1bf2b96bd50033766c8fb54c9af0449f0f0e7fb6",
+      "command": "node tests/history-reading-electron.cjs --restart",
+      "scope": "Production index, CSS, native v3 reader, execution projection, Store, recovery and conversation. Synthetic registry, protocol responses and runtime events. No live Pi or SSE.",
+      "platform": [
+        "win32",
+        "10.0.26300",
+        "x64"
+      ],
+      "electron": "44.4.3",
+      "chrome": "152.0.7977.130",
+      "sandboxed": true,
+      "blocked": 0,
+      "errors": [],
+      "disposed": true,
+      "passed": true,
+      "exitCode": 0,
+      "reportSHA256": "d33b5637c4e16130ef5e834caba71912bba3b3e5697fd0ee46e37d9891af0993",
+      "sourceSHA256": {
+        "tests/history-reading-electron.cjs": "2a6f00b5bcd338a51edec91488a14b547d1dcdf0e5746d9be6906893f350445f",
+        "tests/fixtures/history-reading-scenarios.cjs": "e58aa291b3027bd5f2719fb2c43f0a91d7b992774862d5a6bb3a537872e92393",
+        "tests/fixtures/history-reading-restart.cjs": "0eb22fc54a828c954b449cd71aa8d516210a1639797250f0388fed7c1dbe9ee9",
+        "tests/fixtures/history-reading-backend.cjs": "94c5baada9d8cfa0b585a201ae38db04eae7766479fc224a4171c9a2509cf508",
+        "server/session-history.js": "3d581d7c48f30dd289108a5db7cdba67366cd52f032f1c6a4ca984888142c1b9",
+        "server/execution-timeline-history.js": "f1cf93a29e2669aba347553726338bfc9a6e0ba348abe5019df4c13d902a1164",
+        "public/index.html": "00a01855b6be9dce845ac89ee278da188bc5c0dbdd2012ecd819d8a98bc709c9",
+        "public/runtime-conversation.css": "f5d885722de26b6937f6a4c43416255cfa433d28215cb6c96b80b88b37c5583b",
+        "tests/fixtures/history-reading-page.js": "05d0c6238f3c92844d7bf771aa64b37b9eee603b0d2952cac18daaec635553bf",
+        "public/runtime-conversation.js": "7d791a970a983bccb149049a7583ed647e4c2ee46a74eaae560d740b8da64a88",
+        "public/runtime-recovery.js": "9925e308e18b0338e4a76fc6d9491e76a577e3f1e03a86ab1b8f4d0ad4f9c592",
+        "public/runtime-store.js": "9bc610b95feb276d16bdf1661799e664d211fa8a07945a41ffaa8f8093ae45a9",
+        "public/runtime-history-reading.js": "a0414813651fb077a4a942c6c8790dd25aa0f6d1e678542d85609d89cc234cf8"
+      },
+      "totals": {
+        "restart": {
+          "planned": 4,
+          "passed": 4
+        }
+      }
+    }
+  ]
+}

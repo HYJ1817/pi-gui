@@ -208,8 +208,9 @@ export function openShortcutHelp({ present = openModal, storage = null } = {}) {
       setError(ref.item.id, `${formatCombo(combo)} 是系统、编辑器或终端保留的组合，不能绑定。`);
       return;
     }
+    const modifierHint = `普通字母和数字需要配合 ${IS_MAC ? 'Ctrl、Alt 或 Command' : 'Ctrl 或 Alt'}。F1–F12 可以单独使用。`;
     if (!isAllowedKeybinding(combo)) {
-      setError(ref.item.id, '普通字母和数字需要配合 Ctrl、Alt 或 Shift；F1–F12 可以单独使用。');
+      setError(ref.item.id, modifierHint);
       return;
     }
 
@@ -222,7 +223,7 @@ export function openShortcutHelp({ present = openModal, storage = null } = {}) {
       } else if (result.reason === 'reserved') {
         setError(ref.item.id, `${formatCombo(combo)} 是保留组合，不能绑定。`);
       } else if (result.reason === 'modifier') {
-        setError(ref.item.id, '这个组合需要一个 Ctrl、Alt 或 Meta 修饰键。');
+        setError(ref.item.id, modifierHint);
       } else {
         setError(ref.item.id, '这个组合无法保存，请换一个。');
       }

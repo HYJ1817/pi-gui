@@ -1,0 +1,2021 @@
+{
+  "sandbox": true,
+  "platform": "win32",
+  "electron": "44.4.3",
+  "chrome": "152.0.7977.130",
+  "blocked": [],
+  "cases": [
+    {
+      "name": "shutdown-holding",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "dark",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 672
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [],
+      "cards": [],
+      "ids": [],
+      "draft": "独立新草稿",
+      "count": 1,
+      "rows": [
+        {
+          "id": "abd1ebd8-05ba-43f3-bc2c-babe010dfe1b",
+          "held": false,
+          "text": "正在进行的任务",
+          "slot": "0000000001-a0e0675a-d149-494d-a6a6-9e1998c07490"
+        },
+        {
+          "id": "04378e10-447c-46ea-ba26-612058198081",
+          "held": true,
+          "text": "待发送的排队消息",
+          "slot": "0000000002-261829f2-09ba-4626-b6a9-ac52033363cd"
+        }
+      ],
+      "fold": {
+        "visible": 0,
+        "queue": 1
+      },
+      "actions": []
+    },
+    {
+      "name": "shutdown-reopen",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "dark",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 716
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [],
+      "cards": [],
+      "ids": [],
+      "draft": "独立新草稿",
+      "count": 1,
+      "rows": [],
+      "fold": {
+        "visible": 0,
+        "queue": 0
+      },
+      "actions": []
+    },
+    {
+      "name": "shutdown-first-holding",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "dark",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 672
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [],
+      "cards": [],
+      "ids": [],
+      "draft": "独立新草稿",
+      "count": 1,
+      "rows": [
+        {
+          "id": "619f0216-9029-4968-9a97-a9904204cdd6",
+          "held": false,
+          "text": "正在进行的任务",
+          "slot": "0000000001-287137ef-d6f9-4e34-a115-cd2ad627b1d7"
+        },
+        {
+          "id": "c8997aad-78d9-41a0-97a4-f577489aaad1",
+          "held": true,
+          "text": "待发送的排队消息",
+          "slot": "0000000002-250132e1-7ecd-4246-b94b-1842c471a72a"
+        }
+      ],
+      "fold": {
+        "visible": 0,
+        "queue": 1
+      },
+      "actions": []
+    },
+    {
+      "name": "shutdown-first-reopen",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "dark",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 716
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [],
+      "cards": [],
+      "ids": [],
+      "draft": "独立新草稿",
+      "count": 2,
+      "rows": [],
+      "fold": {
+        "visible": 0,
+        "queue": 0
+      },
+      "actions": []
+    },
+    {
+      "name": "user-holding",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "dark",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 672
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [],
+      "cards": [],
+      "ids": [],
+      "draft": "独立新草稿",
+      "count": 1,
+      "rows": [
+        {
+          "id": "99aa3ca8-3e98-4862-a3e1-7261168bdb9b",
+          "held": false,
+          "text": "正在进行的任务",
+          "slot": "0000000001-245c8af9-6e7d-4742-9c07-4061001af8f3"
+        },
+        {
+          "id": "8fdc04f9-de5e-4d38-b914-df6620bcb8a0",
+          "held": true,
+          "text": "待发送的排队消息",
+          "slot": "0000000002-cb941ac1-51b4-4e1a-8d88-6550c1aaadcf"
+        }
+      ],
+      "fold": {
+        "visible": 0,
+        "queue": 1
+      },
+      "actions": []
+    },
+    {
+      "name": "user-reopen",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "dark",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 716
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [],
+      "cards": [],
+      "ids": [],
+      "draft": "独立新草稿",
+      "count": 2,
+      "rows": [],
+      "fold": {
+        "visible": 0,
+        "queue": 0
+      },
+      "actions": []
+    },
+    {
+      "name": "user-first-holding",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "dark",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 672
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [],
+      "cards": [],
+      "ids": [],
+      "draft": "独立新草稿",
+      "count": 1,
+      "rows": [
+        {
+          "id": "16e345a6-b5c1-44b7-827f-6095ffcc31fa",
+          "held": false,
+          "text": "正在进行的任务",
+          "slot": "0000000001-83b1ee89-6abd-4c16-b376-aec0f9beac06"
+        },
+        {
+          "id": "dc2f3ebb-0d33-4f2b-b064-129a6ef3925f",
+          "held": true,
+          "text": "待发送的排队消息",
+          "slot": "0000000002-1690ab5d-d578-425a-ae86-358e084c5e8e"
+        }
+      ],
+      "fold": {
+        "visible": 0,
+        "queue": 1
+      },
+      "actions": []
+    },
+    {
+      "name": "user-first-reopen",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "dark",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 716
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [],
+      "cards": [],
+      "ids": [],
+      "draft": "独立新草稿",
+      "count": 2,
+      "rows": [],
+      "fold": {
+        "visible": 0,
+        "queue": 0
+      },
+      "actions": []
+    },
+    {
+      "name": "reload-holding",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "dark",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 672
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [],
+      "cards": [],
+      "ids": [],
+      "draft": "独立新草稿",
+      "count": 1,
+      "rows": [
+        {
+          "id": "20c2b820-0380-4fc2-a0ee-7de24ef6c59c",
+          "held": false,
+          "text": "正在进行的任务",
+          "slot": "0000000001-c7d4593e-b74a-4aef-91d5-55999a1fcaa7"
+        },
+        {
+          "id": "de527b55-08ee-47b2-bca4-cd00fb30dfed",
+          "held": true,
+          "text": "待发送的排队消息",
+          "slot": "0000000002-892eb3bd-0ac8-4036-abf8-104e58b9297c"
+        }
+      ],
+      "fold": {
+        "visible": 0,
+        "queue": 1
+      },
+      "actions": []
+    },
+    {
+      "name": "reload-reopen",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "dark",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 716
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [
+        {
+          "text": "丢弃",
+          "x": 462.5,
+          "y": 169,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.96433 0.795038 0.795049)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "color(srgb 0.0681953 0.0682112 0.0682127)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 1001.5,
+          "y": 169,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.97 0 none)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "color(srgb 0.0681953 0.0682112 0.0682127)"
+        },
+        {
+          "text": "发送",
+          "x": 1077.5,
+          "y": 169,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.97 0 none)",
+          "background": "rgba(255, 255, 255, 0.04)",
+          "cardBackground": "color(srgb 0.0681953 0.0682112 0.0682127)"
+        }
+      ],
+      "cards": [
+        "本地排队 · 未见提交记录，执行状态未确认\n\n待发送的排队消息\n丢弃\n恢复编辑\n发送"
+      ],
+      "ids": [
+        "de527b55-08ee-47b2-bca4-cd00fb30dfed"
+      ],
+      "draft": "独立新草稿",
+      "count": 1,
+      "rows": [
+        {
+          "id": "20c2b820-0380-4fc2-a0ee-7de24ef6c59c",
+          "held": false,
+          "text": "正在进行的任务",
+          "slot": "0000000001-c7d4593e-b74a-4aef-91d5-55999a1fcaa7"
+        },
+        {
+          "id": "de527b55-08ee-47b2-bca4-cd00fb30dfed",
+          "held": true,
+          "text": "待发送的排队消息",
+          "slot": "0000000002-892eb3bd-0ac8-4036-abf8-104e58b9297c"
+        }
+      ],
+      "fold": {
+        "visible": 1,
+        "queue": 0
+      },
+      "actions": []
+    },
+    {
+      "name": "direct-restored",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "light",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 695.8125
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [
+        {
+          "text": "丢弃",
+          "x": 462.5,
+          "y": 169,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 1001.5,
+          "y": 169,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "发送",
+          "x": 1077.5,
+          "y": 169,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "丢弃",
+          "x": 462.5,
+          "y": 313,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 978.5,
+          "y": 313,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "重新发送",
+          "x": 1054.5,
+          "y": 313,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        }
+      ],
+      "cards": [
+        "本地排队 · 未见提交记录，执行状态未确认\n\n同文输入，须核对来源\n丢弃\n恢复编辑\n发送",
+        "暂存输入 · 执行状态未确认，未自动重发\n\n同文输入，须核对来源\n丢弃\n恢复编辑\n重新发送"
+      ],
+      "ids": [
+        "independent",
+        "selected"
+      ],
+      "draft": "同文输入，须核对来源",
+      "count": 0,
+      "rows": [
+        {
+          "id": "independent",
+          "held": true,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000001-bd51113a-8e57-48e8-a093-d13d2fac8f10"
+        },
+        {
+          "id": "selected",
+          "held": false,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000002-f26dfed1-828b-4c69-bf93-2befd72e14fa"
+        }
+      ],
+      "fold": {
+        "visible": 2,
+        "queue": 0
+      },
+      "actions": []
+    },
+    {
+      "name": "direct-after",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "light",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 716
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [
+        {
+          "text": "丢弃",
+          "x": 462.5,
+          "y": 333,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 1001.5,
+          "y": 333,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "发送",
+          "x": 1077.5,
+          "y": 333,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        }
+      ],
+      "cards": [
+        "本地排队 · 未见提交记录，执行状态未确认\n\n同文输入，须核对来源\n丢弃\n恢复编辑\n发送"
+      ],
+      "ids": [
+        "independent"
+      ],
+      "draft": "下一条草稿",
+      "count": 1,
+      "rows": [
+        {
+          "id": "independent",
+          "held": true,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000001-bd51113a-8e57-48e8-a093-d13d2fac8f10"
+        }
+      ],
+      "fold": {
+        "visible": 1,
+        "queue": 0
+      },
+      "actions": []
+    },
+    {
+      "name": "direct-reload",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "light",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 716
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [
+        {
+          "text": "丢弃",
+          "x": 462.5,
+          "y": 169,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 1001.5,
+          "y": 169,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "发送",
+          "x": 1077.5,
+          "y": 169,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        }
+      ],
+      "cards": [
+        "本地排队 · 未见提交记录，执行状态未确认\n\n同文输入，须核对来源\n丢弃\n恢复编辑\n发送"
+      ],
+      "ids": [
+        "independent"
+      ],
+      "draft": "下一条草稿",
+      "count": 1,
+      "rows": [
+        {
+          "id": "independent",
+          "held": true,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000001-bd51113a-8e57-48e8-a093-d13d2fac8f10"
+        }
+      ],
+      "fold": {
+        "visible": 1,
+        "queue": 0
+      },
+      "actions": []
+    },
+    {
+      "name": "independent-after",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "light",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 716
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [
+        {
+          "text": "丢弃",
+          "x": 462.5,
+          "y": 375,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 1001.5,
+          "y": 375,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "发送",
+          "x": 1077.5,
+          "y": 375,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "丢弃",
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "disabled": false,
+          "hit": false,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "disabled": false,
+          "hit": false,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "重新发送",
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "disabled": false,
+          "hit": false,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        }
+      ],
+      "cards": [
+        "本地排队 · 未见提交记录，执行状态未确认\n\n同文输入，须核对来源\n丢弃\n恢复编辑\n发送",
+        "暂存输入 · 执行状态未确认，未自动重发同文输入，须核对来源丢弃恢复编辑重新发送"
+      ],
+      "ids": [
+        "independent",
+        "selected"
+      ],
+      "draft": "下一条草稿",
+      "count": 1,
+      "rows": [
+        {
+          "id": "independent",
+          "held": true,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000001-017cec98-838d-487f-88af-3525a8aeb15b"
+        },
+        {
+          "id": "selected",
+          "held": false,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000002-d1df4529-4f67-470d-8cad-2e67093cf1db"
+        }
+      ],
+      "fold": {
+        "visible": 1,
+        "expanded": "false",
+        "queue": 0
+      },
+      "actions": []
+    },
+    {
+      "name": "independent-reload",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "light",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 716
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [
+        {
+          "text": "丢弃",
+          "x": 462.5,
+          "y": 197,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 1001.5,
+          "y": 197,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "发送",
+          "x": 1077.5,
+          "y": 197,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "丢弃",
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "disabled": false,
+          "hit": false,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "disabled": false,
+          "hit": false,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "重新发送",
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "disabled": false,
+          "hit": false,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        }
+      ],
+      "cards": [
+        "本地排队 · 未见提交记录，执行状态未确认\n\n同文输入，须核对来源\n丢弃\n恢复编辑\n发送",
+        "暂存输入 · 执行状态未确认，未自动重发同文输入，须核对来源丢弃恢复编辑重新发送"
+      ],
+      "ids": [
+        "independent",
+        "selected"
+      ],
+      "draft": "下一条草稿",
+      "count": 1,
+      "rows": [
+        {
+          "id": "independent",
+          "held": true,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000001-017cec98-838d-487f-88af-3525a8aeb15b"
+        },
+        {
+          "id": "selected",
+          "held": false,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000002-d1df4529-4f67-470d-8cad-2e67093cf1db"
+        }
+      ],
+      "fold": {
+        "visible": 1,
+        "expanded": "false",
+        "queue": 0
+      },
+      "actions": []
+    },
+    {
+      "name": "independent-expanded",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "light",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 716
+      },
+      "overflow": 0,
+      "focus": "btn ghost tiny rtc-recovery-toggle",
+      "buttons": [
+        {
+          "text": "丢弃",
+          "x": 462.5,
+          "y": 197,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 1001.5,
+          "y": 197,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "发送",
+          "x": 1077.5,
+          "y": 197,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "丢弃",
+          "x": 462.5,
+          "y": 341,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 978.5,
+          "y": 341,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "重新发送",
+          "x": 1054.5,
+          "y": 341,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        }
+      ],
+      "cards": [
+        "本地排队 · 未见提交记录，执行状态未确认\n\n同文输入，须核对来源\n丢弃\n恢复编辑\n发送",
+        "暂存输入 · 执行状态未确认，未自动重发\n\n同文输入，须核对来源\n丢弃\n恢复编辑\n重新发送"
+      ],
+      "ids": [
+        "independent",
+        "selected"
+      ],
+      "draft": "下一条草稿",
+      "count": 1,
+      "rows": [
+        {
+          "id": "independent",
+          "held": true,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000001-017cec98-838d-487f-88af-3525a8aeb15b"
+        },
+        {
+          "id": "selected",
+          "held": false,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000002-d1df4529-4f67-470d-8cad-2e67093cf1db"
+        }
+      ],
+      "fold": {
+        "visible": 2,
+        "expanded": "true",
+        "queue": 0
+      },
+      "actions": []
+    },
+    {
+      "name": "retyped-after",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "light",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 716
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [
+        {
+          "text": "丢弃",
+          "x": 462.5,
+          "y": 375,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 1001.5,
+          "y": 375,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "发送",
+          "x": 1077.5,
+          "y": 375,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "丢弃",
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "disabled": false,
+          "hit": false,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "disabled": false,
+          "hit": false,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "重新发送",
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "disabled": false,
+          "hit": false,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        }
+      ],
+      "cards": [
+        "本地排队 · 未见提交记录，执行状态未确认\n\n同文输入，须核对来源\n丢弃\n恢复编辑\n发送",
+        "暂存输入 · 执行状态未确认，未自动重发同文输入，须核对来源丢弃恢复编辑重新发送"
+      ],
+      "ids": [
+        "independent",
+        "selected"
+      ],
+      "draft": "下一条草稿",
+      "count": 1,
+      "rows": [
+        {
+          "id": "independent",
+          "held": true,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000001-338d5442-3a00-4738-96df-30e863039d43"
+        },
+        {
+          "id": "selected",
+          "held": false,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000002-9da3bea9-29e9-4315-a13d-d043d33d999a"
+        }
+      ],
+      "fold": {
+        "visible": 1,
+        "expanded": "false",
+        "queue": 0
+      },
+      "actions": []
+    },
+    {
+      "name": "retyped-reload",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "light",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 716
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [
+        {
+          "text": "丢弃",
+          "x": 462.5,
+          "y": 197,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 1001.5,
+          "y": 197,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "发送",
+          "x": 1077.5,
+          "y": 197,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "丢弃",
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "disabled": false,
+          "hit": false,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "disabled": false,
+          "hit": false,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "重新发送",
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "disabled": false,
+          "hit": false,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        }
+      ],
+      "cards": [
+        "本地排队 · 未见提交记录，执行状态未确认\n\n同文输入，须核对来源\n丢弃\n恢复编辑\n发送",
+        "暂存输入 · 执行状态未确认，未自动重发同文输入，须核对来源丢弃恢复编辑重新发送"
+      ],
+      "ids": [
+        "independent",
+        "selected"
+      ],
+      "draft": "下一条草稿",
+      "count": 1,
+      "rows": [
+        {
+          "id": "independent",
+          "held": true,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000001-338d5442-3a00-4738-96df-30e863039d43"
+        },
+        {
+          "id": "selected",
+          "held": false,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000002-9da3bea9-29e9-4315-a13d-d043d33d999a"
+        }
+      ],
+      "fold": {
+        "visible": 1,
+        "expanded": "false",
+        "queue": 0
+      },
+      "actions": []
+    },
+    {
+      "name": "unconfirmed-after",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "light",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 695.8125
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [
+        {
+          "text": "丢弃",
+          "x": 462.5,
+          "y": 169,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 1001.5,
+          "y": 169,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "发送",
+          "x": 1077.5,
+          "y": 169,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "丢弃",
+          "x": 462.5,
+          "y": 313,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 978.5,
+          "y": 313,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "重新发送",
+          "x": 1054.5,
+          "y": 313,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        }
+      ],
+      "cards": [
+        "本地排队 · 未见提交记录，执行状态未确认\n\n同文输入，须核对来源\n丢弃\n恢复编辑\n发送",
+        "暂存输入 · 执行状态未确认，未自动重发\n\n同文输入，须核对来源\n丢弃\n恢复编辑\n重新发送"
+      ],
+      "ids": [
+        "independent",
+        "selected"
+      ],
+      "draft": "同文输入，须核对来源",
+      "count": 1,
+      "rows": [
+        {
+          "id": "independent",
+          "held": true,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000001-9717c88d-fd96-458a-a7cf-9003fcccdad3"
+        },
+        {
+          "id": "selected",
+          "held": false,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000002-b7207921-2dd1-4e6f-9bd9-b3c8a1e05745"
+        }
+      ],
+      "fold": {
+        "visible": 2,
+        "queue": 0
+      },
+      "actions": []
+    },
+    {
+      "name": "unconfirmed-reload",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "light",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 716
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [
+        {
+          "text": "丢弃",
+          "x": 462.5,
+          "y": 169,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 1001.5,
+          "y": 169,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "发送",
+          "x": 1077.5,
+          "y": 169,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "丢弃",
+          "x": 462.5,
+          "y": 313,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 978.5,
+          "y": 313,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "重新发送",
+          "x": 1054.5,
+          "y": 313,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        }
+      ],
+      "cards": [
+        "本地排队 · 未见提交记录，执行状态未确认\n\n同文输入，须核对来源\n丢弃\n恢复编辑\n发送",
+        "暂存输入 · 执行状态未确认，未自动重发\n\n同文输入，须核对来源\n丢弃\n恢复编辑\n重新发送"
+      ],
+      "ids": [
+        "independent",
+        "selected"
+      ],
+      "draft": "",
+      "count": 1,
+      "rows": [
+        {
+          "id": "independent",
+          "held": true,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000001-9717c88d-fd96-458a-a7cf-9003fcccdad3"
+        },
+        {
+          "id": "selected",
+          "held": false,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000002-b7207921-2dd1-4e6f-9bd9-b3c8a1e05745"
+        }
+      ],
+      "fold": {
+        "visible": 2,
+        "queue": 0
+      },
+      "actions": []
+    },
+    {
+      "name": "backup-after",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "light",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 684
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [
+        {
+          "text": "丢弃",
+          "x": 462.5,
+          "y": 303,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 1001.5,
+          "y": 303,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "发送",
+          "x": 1077.5,
+          "y": 303,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        }
+      ],
+      "cards": [
+        "本地排队 · 未见提交记录，执行状态未确认\n\n同文输入，须核对来源\n丢弃\n恢复编辑\n发送"
+      ],
+      "ids": [
+        "independent"
+      ],
+      "draft": "下一条草稿",
+      "count": 1,
+      "rows": [
+        {
+          "id": "independent",
+          "held": true,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000001-e44e6d2c-7930-463d-9cf1-a2c87374a58a"
+        }
+      ],
+      "fold": {
+        "visible": 1,
+        "queue": 0
+      },
+      "actions": []
+    },
+    {
+      "name": "backup-reload",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "light",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 716
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [
+        {
+          "text": "丢弃",
+          "x": 462.5,
+          "y": 169,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 1001.5,
+          "y": 169,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "发送",
+          "x": 1077.5,
+          "y": 169,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        }
+      ],
+      "cards": [
+        "本地排队 · 未见提交记录，执行状态未确认\n\n同文输入，须核对来源\n丢弃\n恢复编辑\n发送"
+      ],
+      "ids": [
+        "independent"
+      ],
+      "draft": "下一条草稿",
+      "count": 1,
+      "rows": [
+        {
+          "id": "independent",
+          "held": true,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000001-e44e6d2c-7930-463d-9cf1-a2c87374a58a"
+        }
+      ],
+      "fold": {
+        "visible": 1,
+        "queue": 0
+      },
+      "actions": []
+    },
+    {
+      "name": "quota-after",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "light",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 695.8125
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [
+        {
+          "text": "丢弃",
+          "x": 462.5,
+          "y": 375,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 1001.5,
+          "y": 375,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "发送",
+          "x": 1077.5,
+          "y": 375,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "丢弃",
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "disabled": false,
+          "hit": false,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "disabled": false,
+          "hit": false,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "重新发送",
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "disabled": false,
+          "hit": false,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        }
+      ],
+      "cards": [
+        "本地排队 · 未见提交记录，执行状态未确认\n\n同文输入，须核对来源\n丢弃\n恢复编辑\n发送",
+        "暂存输入 · 执行状态未确认，未自动重发同文输入，须核对来源丢弃恢复编辑重新发送"
+      ],
+      "ids": [
+        "independent",
+        "selected"
+      ],
+      "draft": "下一条草稿",
+      "count": 1,
+      "rows": [
+        {
+          "id": "independent",
+          "held": true,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000001-36e58311-ab3b-4d66-89e0-1ceff7103993"
+        },
+        {
+          "id": "selected",
+          "held": false,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000002-65191a04-5659-4f82-9564-805303d1ac8d"
+        }
+      ],
+      "fold": {
+        "visible": 1,
+        "expanded": "false",
+        "queue": 0
+      },
+      "actions": []
+    },
+    {
+      "name": "quota-reload",
+      "dpr": 1,
+      "width": 1320,
+      "height": 822,
+      "theme": "light",
+      "language": "zh-CN",
+      "zoom": "1",
+      "reducedMotion": false,
+      "output": {
+        "x": 417.5,
+        "y": 46,
+        "width": 760,
+        "height": 716
+      },
+      "overflow": 0,
+      "focus": "",
+      "buttons": [
+        {
+          "text": "丢弃",
+          "x": 462.5,
+          "y": 197,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 1001.5,
+          "y": 197,
+          "width": 68,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "发送",
+          "x": 1077.5,
+          "y": 197,
+          "width": 45,
+          "height": 28,
+          "disabled": false,
+          "hit": true,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "丢弃",
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "disabled": false,
+          "hit": false,
+          "font": "11.5px",
+          "foreground": "color(srgb 0.295926 0.0989216 0.10711)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "恢复编辑",
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "disabled": false,
+          "hit": false,
+          "font": "11.5px",
+          "foreground": "oklch(0.274 0.006 286.033)",
+          "background": "rgba(0, 0, 0, 0)",
+          "cardBackground": "rgb(255, 255, 255)"
+        },
+        {
+          "text": "重新发送",
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "disabled": false,
+          "hit": false,
+          "font": "11.5px",
+          "foreground": "oklch(0.21 0.006 285.885)",
+          "background": "oklch(0.967 0.001 286.375)",
+          "cardBackground": "rgb(255, 255, 255)"
+        }
+      ],
+      "cards": [
+        "本地排队 · 未见提交记录，执行状态未确认\n\n同文输入，须核对来源\n丢弃\n恢复编辑\n发送",
+        "暂存输入 · 执行状态未确认，未自动重发同文输入，须核对来源丢弃恢复编辑重新发送"
+      ],
+      "ids": [
+        "independent",
+        "selected"
+      ],
+      "draft": "下一条草稿",
+      "count": 1,
+      "rows": [
+        {
+          "id": "independent",
+          "held": true,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000001-36e58311-ab3b-4d66-89e0-1ceff7103993"
+        },
+        {
+          "id": "selected",
+          "held": false,
+          "text": "同文输入，须核对来源",
+          "slot": "0000000002-65191a04-5659-4f82-9564-805303d1ac8d"
+        }
+      ],
+      "fold": {
+        "visible": 1,
+        "expanded": "false",
+        "queue": 0
+      },
+      "actions": []
+    }
+  ],
+  "base": true,
+  "scope": "Electron offline using production HTML, CSS, runtime store, renderer, fallback, restart, RPC bridge + projectRuntimeEvent. Synthetic Pi, HTTP, event transport, backend identity. In-process SIGTERM injection into bridge.prepareShutdown.",
+  "ok": true
+}

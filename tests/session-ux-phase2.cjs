@@ -108,6 +108,25 @@ runSessionSuite(async ({ ok, equal, deep, stats, mountPage }) => {
     equal(restoredFallback, true, '锚点丢失时降级恢复返回 true');
     equal(scrollerFallback.scrollTop, 450, '锚点丢失时安全回退至保存的 scrollTop');
 
+    const historyRow = (message, block, y, height) => {
+      const row = makeChild(null, y, height);
+      row.dataset.historyMessageId = message;
+      row.dataset.blockId = block;
+      return row;
+    };
+    const page = makeScroller({ scrollTop: 280, scrollHeight: 2200 });
+    const nav = makeChild(null, 100, 52); nav.className = 'rtc-history-pages';
+    page.append(nav, historyRow('native-A', 'h1', 10, 130), historyRow('native-A', 'h2', 140, 180));
+    const saved = RP.captureReadingPosition(page, page);
+    equal(saved.offset, 40, '吸顶分页栏遮住的上一块不作为可见锚点，偏移仍相对正文容器');
+    page.replaceChildren(nav, historyRow('native-B', 'h2', 90, 130),
+      historyRow('native-A', 'h4', 220, 100), historyRow('native-A', 'h5', 320, 180));
+    RP.restoreReadingPosition(page, page, saved);
+    equal(page.scrollTop, 460, '按原生消息和消息内块次序恢复，不借用其他消息复用的 h2');
+    page.replaceChildren(nav, historyRow('native-B', 'h2', 270, 130));
+    RP.restoreReadingPosition(page, page, saved);
+    equal(page.scrollTop, 280, '原生消息不再存在时只回退原始偏移');
+
     // 5. 内存 LRU 缓存与清理机制
     RP.clearAllBookmarks();
     equal(RP.bookmarkCount(), 0, '初始缓存为空');
@@ -127,6 +146,206 @@ runSessionSuite(async ({ ok, equal, deep, stats, mountPage }) => {
     equal(RP.hasSessionBookmark('sess-0'), false, '最老书签 sess-0 被淘汰');
     equal(RP.hasSessionBookmark('sess-109'), true, '最新书签 sess-109 保留');
     RP.clearAllBookmarks();
+  }
+
+  console.log('回底导航与异步布局');
+  {
+    const { createScrollButton } = await import(url('scroll-button.js'));
+    const output = d.createElement('div'), host = d.createElement('div');
+    // Classic #stream 没有显式 tabindex，Runtime .rtc-output 使用 0。
+    d.body.append(output, host);
+    setScrollDims(output, 1800, 500);
+    let top = 200;
+    const writes = [], jumps = [];
+    Object.defineProperty(output, 'scrollTop', {
+      get: () => top, set: value => { writes.push(value); top = value; },
+    });
+    output.scrollTo = options => jumps.push(options);
+    const scroll = value => { top = value; output.dispatchEvent(new w.Event('scroll')); };
+    const key = code => d.activeElement.dispatchEvent(new w.KeyboardEvent('keydown',
+      { key: code, bubbles: true, cancelable: true }));
+    const reset = RP.bindReadingIntent(output);
+    const button = createScrollButton({ host, scroller: output });
+    button.element.focus();
+    button.element.click();
+    equal(d.activeElement, output, '回底后正文接收键盘，焦点不留在即将隐藏的按钮');
+    output.tabIndex = 0;
+    output.focus();
+    equal(RP.isScrollNavigationPending(output), true, '回底首帧前流式更新就应避让导航');
+    scroll(510);
+    output.scrollHeight += 336;
+    button.update();
+    equal(jumps.length, 1, '正文增长不重启尚未到达目标的平滑滚动');
+    scroll(1300);
+    output.dispatchEvent(new w.Event('scrollend'));
+    deep(jumps.at(-1), { top: 2136, behavior: 'smooth' }, '抵达旧底后平滑继续到新增内容');
+    key('PageUp');
+    equal(RP.releasedFollow(output), true, '首次 PageUp 立即交还阅读控制');
+    equal(RP.isScrollNavigationPending(output), false, '上翻取消旧回底');
+    scroll(1030);
+    output.focus();
+    key('End');
+    equal(RP.isScrollNavigationPending(output), true, 'End 主动回底可以追随新增消息');
+    equal(RP.releasedFollow(output), false, 'End 重新启用跟随');
+    const inner = d.createElement('pre');
+    inner.style.overflowY = 'auto'; setScrollDims(inner, 400, 80); inner.scrollTop = 60;
+    output.append(inner);
+    inner.dispatchEvent(new w.WheelEvent('wheel', { deltaY: -25, bubbles: true }));
+    equal(RP.isScrollNavigationPending(output), true, '工具输出内部上翻不接管外层滚动');
+    const wheel = new w.WheelEvent('wheel', { deltaY: -45, cancelable: true });
+    output.dispatchEvent(wheel);
+    equal(RP.isScrollNavigationPending(output), false, '正文首个滚轮取消回底');
+    equal(RP.releasedFollow(output), true, '滚轮上翻立即停止自动跟随');
+    equal(wheel.defaultPrevented, true, '接管时消费首个像素滚轮，避免 Chromium 吞掉或重复应用');
+    deep(jumps.at(-1), { top: 985, behavior: 'instant' }, '回底过程中第一次反向滚轮实际向上移动');
+    scroll(985);
+    output.dispatchEvent(new w.WheelEvent('wheel', { deltaY: 648 }));
+    scroll(1633);
+    equal(RP.releasedFollow(output), false, '用户滚回 8px 内后恢复跟随');
+    scroll(300);
+    button.element.click();
+    RP.cancelScrollNavigation(output);
+    equal(RP.isScrollNavigationPending(output), false, '新导航或切换会话可取消回底');
+    const releaseOld = RP.beginBottomNavigation(output, () => {});
+    RP.cancelScrollNavigation(output);
+    equal(RP.isScrollNavigationPending(output), false, '外部取消不要求调用方二次清理');
+    button.element.click();
+    releaseOld();
+    equal(RP.isScrollNavigationPending(output), true, '旧按钮只能释放自己的回底导航');
+    button.cancelFollow();
+    const defer = global.setTimeout;
+    let correct;
+    try {
+      global.setTimeout = (fn, ms, ...args) => {
+        if (ms !== 900) return defer(fn, ms, ...args);
+        correct = fn;
+        return 0;
+      };
+      button.element.click();
+      scroll(950);
+      correct();
+      equal(top, 950, '长距离原生滚动还在前进时，900ms 校正不强制跳过后半段');
+      output.scrollHeight += 1200;
+      scroll(1636);
+      scroll(1763);
+      correct();
+      equal(top, 1763, '连续生成超过两个校正窗口，仍在前进时不跳到末尾');
+      scroll(2836);
+      equal(RP.isScrollNavigationPending(output), false, '真实抵达底部即释放导航');
+      const stale = correct;
+      scroll(300);
+      button.element.click();
+      stale();
+      equal(top, 300, '失效的校正不能干预下一次导航');
+      correct();
+      equal(top, output.scrollHeight, '原生滚动未起步仍由 900ms 校正兜底');
+      scroll(300);
+    } finally { global.setTimeout = defer; }
+    button.dispose(); reset(); inner.remove();
+
+    let shift = 0;
+    const row = d.createElement('div'); row.dataset.blockId = 'answer';
+    output.append(row);
+    const rect = (y, height) => ({ top: y, bottom: y + height, height, width: 700 });
+    output.getBoundingClientRect = () => rect(0, 500);
+    row.getBoundingClientRect = () => rect(245 + shift - top, 1020);
+    const reading = RP.captureReadingPosition(output, output, { isPinned: false });
+    writes.length = 0;
+    RP.restoreReadingPosition(output, output, reading);
+    equal(writes.length, 0, '同值写回也会打断 Chromium 原生滚动，原位无需赋值');
+    shift += 0.125;
+    RP.restoreReadingPosition(output, output, reading);
+    equal(top, 300.125, '保留实际的亚像素锚点变化');
+
+    const original = w.ResizeObserver;
+    const targets = new Set();
+    let notify;
+    w.ResizeObserver = class {
+      constructor(callback) { notify = callback; }
+      observe(node) { targets.add(node); }
+      unobserve(node) { targets.delete(node); }
+      disconnect() { targets.clear(); }
+    };
+    let active = true, follow = false;
+    const layout = RP.observeReadingLayout(output, { active: () => active, follows: () => follow });
+    layout.remember();
+    ok('观察正文和实际消息的尺寸', targets.has(output) && targets.has(row));
+    shift += 218; output.scrollHeight += 218;
+    notify([{ target: row }]);
+    equal(top, 518.125, '异步布局按当前消息在视口的偏移补偿');
+    function switchDuringJump() {
+      RP.beginBottomNavigation(output, () => {});
+      scroll(713);
+      RP.cancelScrollNavigation(output);
+      layout.reset();
+      top = 518.125;
+      layout.remember();
+    }
+    switchDuringJump();
+    scroll(574.125);
+    equal(top, 518.125, '上一会话被中断的最后一帧不推偏刚刚恢复的新会话');
+    switchDuringJump();
+    output.dispatchEvent(new w.WheelEvent('wheel', { deltaY: -83 }));
+    scroll(435.125);
+    equal(top, 435.125, '新会话首帧上的主动滚轮优先于旧帧校正');
+    switchDuringJump();
+    notify([{ target: row }]);
+    scroll(558.125);
+    equal(top, 558.125, '新页首次布局完成后不再限制滚动');
+    scroll(518.125);
+    const nav = d.createElement('nav'); nav.className = 'rtc-history-pages';
+    nav.getBoundingClientRect = () => rect(0, 60);
+    const body = d.createElement('div'); body.className = 'rtc-markdown';
+    const first = d.createElement('p'), second = d.createElement('p');
+    let growth = 0;
+    first.getBoundingClientRect = () => rect(469 - top, 95 + growth);
+    second.getBoundingClientRect = () => rect(577 + growth - top, 82);
+    body.append(first, second); row.append(body); output.prepend(nav);
+    layout.remember();
+    growth = 10; notify([{ target: row }]);
+    equal(top, 528.125, '字号放大后保持吸顶栏下方第一段的实际偏移');
+    growth += 72; output.scrollHeight += 120;
+    scroll(590.125);
+    output.dispatchEvent(new w.Event('scrollend'));
+    notify([{ target: row }]);
+    equal(top, 600.125, '字体重排时原生滚动先于 ResizeObserver，不覆盖放大前的段落偏移');
+    key('PageUp');
+    scroll(580.125); scroll(540.125);
+    output.dispatchEvent(new w.Event('scrollend'));
+    growth += 10; output.scrollHeight += 10;
+    notify([{ target: row }]);
+    equal(top, 540.125, '同一次翻页的连续帧以最终停留的首段为准，下一段位移不抢回位置');
+    scroll(610.125);
+    growth += 10; output.scrollHeight += 10;
+    notify([{ target: row }]);
+    equal(top, 620.125, '程序定位后按新段落补偿后续重排');
+    const afterChart = d.createElement('div'); afterChart.className = 'rtc-markdown';
+    body.getBoundingClientRect = first.getBoundingClientRect;
+    afterChart.getBoundingClientRect = second.getBoundingClientRect;
+    afterChart.append(second); row.append(afterChart);
+    layout.remember();
+    growth += 100; output.scrollHeight += 100;
+    notify([{ target: row }]);
+    equal(top, 720.125, '图表后的第二个 Markdown 块保持可见段落的偏移');
+    afterChart.remove();
+    nav.remove(); body.remove(); scroll(518.125);
+    active = false;
+    shift += 90; notify([{ target: row }]);
+    equal(top, 518.125, '隐藏会话不补偿');
+    active = follow = true;
+    scroll(output.scrollHeight - 500);
+    output.scrollHeight += 250; notify([{ target: row }]);
+    equal(top, output.scrollHeight - 500, '异步增高沿用变化前的跟随状态');
+    output.dispatchEvent(new w.WheelEvent('wheel', { deltaY: -40 }));
+    output.scrollHeight += 144; notify([{ target: row }]);
+    equal(top, output.scrollHeight - 644, '上翻后尚未产生 scroll 也不抢底');
+    layout.reset();
+    notify([{ target: row }]);
+    equal(top, output.scrollHeight - 644, '旧页延迟到达的尺寸变更无权写入当前页');
+    layout.dispose();
+    equal(targets.size, 0, '销毁阅读布局观察器');
+    w.ResizeObserver = original;
+    output.remove(); host.remove();
   }
 
   console.log('P2-A：Classic 会话阅读位置与切换');

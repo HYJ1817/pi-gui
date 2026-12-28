@@ -1,0 +1,62 @@
+[
+  {
+    "id": "wc1",
+    "t": "serial",
+    "index": 0,
+    "steps": 126,
+    "initial": 1300,
+    "final": 0,
+    "height": 1152,
+    "last": 2,
+    "max": 152,
+    "pause": 48,
+    "at": 2498,
+    "released": false,
+    "marker": true
+  },
+  {
+    "id": "wc1",
+    "t": "serial",
+    "index": 1,
+    "steps": 182,
+    "initial": 1300,
+    "final": 0,
+    "height": 5760,
+    "last": 1,
+    "max": 158,
+    "pause": 47,
+    "at": 3147,
+    "released": false,
+    "marker": true
+  },
+  {
+    "id": "wc1",
+    "t": "serial",
+    "index": 2,
+    "steps": 126,
+    "initial": 1300,
+    "final": 0,
+    "height": 1152,
+    "last": 2,
+    "max": 152,
+    "pause": 35,
+    "at": 2497,
+    "released": false,
+    "marker": true
+  },
+  {
+    "id": "wc1",
+    "t": "serial",
+    "index": 3,
+    "steps": 144,
+    "initial": 15000,
+    "final": 0,
+    "height": 1152,
+    "last": 1,
+    "max": 711,
+    "pause": 35,
+    "at": 2530,
+    "released": false,
+    "marker": true
+  }
+]
