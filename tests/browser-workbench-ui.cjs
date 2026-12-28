@@ -23,7 +23,8 @@ const tick = async () => { for (let i = 0; i < 6; i++) await new Promise(r => se
   const { openSplitWorkbench } = await import('../public/ui/split-workbench.js');
   const events = [], listeners = new Set();
   const bridge = { open: async () => { events.push('open'); return { ok: true }; }, close: () => events.push('close'),
-    navigate: async () => ({ ok: true }), back() {}, forward() {}, reload() {}, stop() {}, openExternal() {},
+    navigate: async () => ({ ok: true }), back() {}, forward() {}, openExternal() {},
+    reload: () => events.push('reload'), stop: () => events.push('stop'),
     setBounds: r => events.push(['bounds', r]), setOccluded: v => events.push(['occluded', v]),
     onState: f => { listeners.add(f); return () => listeners.delete(f); }, onNotice: () => () => {}, onAgentOpen: () => () => {} };
   window.piGuiDesktop = { browser: bridge };
@@ -41,6 +42,31 @@ const tick = async () => { for (let i = 0; i < 6; i++) await new Promise(r => se
   check('navigation reveals the original native page without changing its contents', () => {
     assert.equal(surface.ui.empty.hidden, true);
   });
+  // Windows Electron 中心点分别命中停止的 path 和刷新的 svg。
+  for (const [loading, action, label, selector] of [
+    [true, 'stop', '停止', 'svg[data-icon="close"] path'],
+    [false, 'reload', '刷新', 'svg[data-icon="refresh"]'],
+  ]) {
+    check(`address blur keeps the pressed ${action} icon connected until click`, () => {
+      const { address, reload } = surface.ui;
+      for (const f of listeners) f({ loading });
+      address.focus();
+      assert.equal(document.activeElement, address);
+      const target = reload.querySelector(selector);
+      assert.ok(target);
+      assert.equal(reload.title, label);
+      assert.equal(reload.getAttribute('aria-label'), label);
+      // jsdom 不做鼠标命中测试，显式重现按下图标后、click 前的焦点转移。
+      const start = events.length;
+      target.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }));
+      reload.focus();
+      assert.equal(reload.contains(target), true, 'blur detached the pressed icon');
+      for (const f of listeners) f({ loading });
+      assert.equal(events.length, start, 'mousedown alone must not execute a command');
+      target.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      assert.deepEqual(events.slice(start), [action]);
+    });
+  }
   check('single Browser opens with one state subscription', () => assert.equal(listeners.size, 1));
   check('Browser offers controlled split entry', () => assert.ok(surface.ui.split));
   browser.openSplit(); await tick();
