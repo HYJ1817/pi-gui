@@ -11,9 +11,9 @@
 - 隔离工作树为 `C:\Users\21022\.codex\worktrees\pi-gui-p4-quota`
 - 分支为 `codex/p4-quota-lifecycle`
 - 基线 HEAD 为 `13e14e9f4178fc313e3c98561403c8032ff3b86d`
-- [P3 PR #194](https://github.com/HYJ1817/pi-gui/pull/194) 已合并。基线与 `origin/main` 一致，当前修改未提交。PR 头与合并提交文件树一致，P3 的 CI 只证明 P3
+- [P3 PR #194](https://github.com/HYJ1817/pi-gui/pull/194) 已合并。基线与 `origin/main` 一致。本轮交付提交为 `e92eab07bd5166932b55ff0a6e6fff88860d601`，PR 头与合并提交文件树一致，P3 的 CI 只证明 P3
 - 共享检出 `C:\pi-GUI` 保持在 `fix/history-reading-p3`，HEAD 为 `bd622333744f5e8cab877e7254a38a45f7910266`，没有写入
-- 本轮没有提交、推送、创建 PR、合并、发版或创建 Tag
+- 本轮提交已推送到 `codex/p4-quota-lifecycle`。本记录不授予合并、发版或创建 Tag 的许可
 
 ## 发现和修复
 
