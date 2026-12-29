@@ -351,7 +351,10 @@ const ENTRY_FIELDS = new Set(['id', 'name', 'displayName', 'display_name', 'labe
   'outputTokenLimit', 'reasoning', 'input', 'top_provider', 'limit', 'supported_parameters',
   'supportedGenerationMethods', 'architecture', 'modalities', 'output_modalities', 'output',
   // 显式能力布尔值（部分聚合服务会返回）；只接受 boolean，绝不影响密钥纪律。
-  'toolCalling', 'streaming']);
+  'toolCalling', 'streaming',
+  // Magpie and other OpenAI-compatible gateways add catalog metadata. These
+  // fields are validated/ignored by the projection below and never forwarded.
+  'magpie_label', 'created_at', 'type', 'native_endpoints', 'reasoning_levels']);
 
 /** 单条模型 → 白名单投影。返回 null 表示条目被丢弃（不能映射为有效模型）。 */
 export function sanitizeModelEntry(item, secrets = []) {

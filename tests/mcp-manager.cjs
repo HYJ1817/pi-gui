@@ -322,7 +322,7 @@ function res() {
   await checkAsync('C·POST save 无工作区守卫 → 409，且不写配置', async () => {
     const before = calls.save.length;
     const r = res();
-    await manager.handle(req('POST', { action: 'save', name: 'x', transport: 'stdio', command: 'npx' }), r, new URL('http://x/api/mcp/config'));
+    await manager.handle(req('POST', { action: 'save', scope: 'project', name: 'x', transport: 'stdio', command: 'npx' }), r, new URL('http://x/api/mcp/config'));
     assert.equal(r.code, 409);
     assert.equal(r.body.code, 'workspace-stale');
     assert.equal(calls.save.length, before);
