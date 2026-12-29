@@ -11,6 +11,22 @@ const snapshot = { revision: 'r1', services: [], capabilities: { discoveryModes:
 const desktopStatus = (nativePersistence = true, extra = {}) => ({ ok: true, epoch: 'desktop-fixture',
   keyInput: true, stagingEnabled: true, sdkQualified: true, keyStaging: true, nativePersistence, nativeCredentialPersistence: nativePersistence, ...extra });
 
+test('empty-key edit warning identifies the whole configuration and keeps the repair save available', async () => {
+  const s = await load('state.js');
+  const draft = s.draftFromService({ serviceId: 'bad', providerId: 'bad', configurationIssue: 'empty_api_key',
+    connection: { baseUrl: 'http://127.0.0.1:34250/v1', api: 'openai-completions' }, models: [] }, snapshot);
+  assert.equal(draft.configurationIssue, 'empty_api_key');
+  const dom = page('connection-fields.js');
+  try {
+    const node = dom.window.renderConnectionFields({ draft, snapshot });
+    const warning = node.querySelector('[data-model-config-issue]');
+    assert.ok(warning);
+    assert.match(warning.textContent, /apiKey.*整份|整份.*apiKey/);
+    assert.match(warning.textContent, /保存/);
+    assert.equal(node.querySelector('[aria-label="Base URL"]').disabled, false);
+  } finally { dom.window.close(); }
+});
+
 test('client metadata headers survive service edit, advanced controls and payload serialization', async () => {
   const s = await load('state.js');
   const headers = { 'User-Agent': 'codex_cli_rs/0.1.0', Originator: 'codex_cli_rs' };

@@ -14,6 +14,8 @@ import { credentialClearSupport } from './state.js';
 import { CREDENTIAL_REASON } from './credentials.js';
 import { button, field, h, icon } from './dom.js';
 import { createPicker } from '../ui/picker.js';
+import { EMPTY_API_KEY_NOTICE, EMPTY_API_KEY_NOTICE_EN } from '../model-config-status.js';
+import { uiText } from '../ui-language.js';
 
 export const API_OPTIONS = Object.freeze([
   { value: 'openai-completions', label: 'OpenAI Chat Completions' },
@@ -240,6 +242,9 @@ export function renderConnectionFields({
   }
 
   const locked = draft.readOnly === true;
+  if (draft.configurationIssue === 'empty_api_key') root.append(h('div', {
+    class: 'pm-current-model-warning', role: 'alert', 'data-model-config-issue': 'empty_api_key',
+  }, h('p', { text: uiText(EMPTY_API_KEY_NOTICE, EMPTY_API_KEY_NOTICE_EN) })));
   const nameInput = h('input', {
     class: 'pm-input ds-input', type: 'text', value: draft.displayName,
     placeholder: '例如：我的中转服务', 'aria-label': '服务名称', disabled: locked,

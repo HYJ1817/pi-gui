@@ -11,6 +11,25 @@ async function main(){
   if(pure){
     const {normalizeFallbackConfig:n,classifyGenerationError:classify,nextFallbackCandidate:next,createFallbackRuntime:create}=pure;
     await check('default disabled',()=>assert.deepEqual(n(),{enabled:false,chain:[]}));
+    await check('native model-configuration failures give a fixed actionable diagnostic without automatic replay', async () => {
+      const { generationFailureText } = await import('../public/runtime-feedback.js');
+      const message = 'Invalid models.json schema:\n  - /providers/PRIVATE/apiKey: must NOT have fewer than 1 characters\n\nFile: PRIVATE_PATH';
+      const result = classify({ message, source: 'pi-prompt-preflight' });
+      assert.equal(result.class, 'model_config_invalid');
+      assert.equal(result.retryable, false);
+      const text = generationFailureText({ ...result, preflight: true });
+      assert.match(text, /models.json/);
+      assert.match(text, /apiKey/);
+      assert.equal(JSON.stringify(result).includes('PRIVATE'), false);
+      assert.equal(text.includes('PRIVATE'), false);
+      assert.equal(classify({ message, source: 'tool' }).class, 'unknown');
+      const native = 'No model selected.\n\nUse /login to log into a provider via OAuth or API key. See:\n  PRIVATE_PATH';
+      const missing = classify({ message: native, source: 'pi-prompt-preflight' });
+      assert.equal(missing.class, 'model_not_selected');
+      assert.equal(missing.retryable, false);
+      assert.match(generationFailureText({ ...missing, preflight: true }), /apiKey/);
+      assert.equal(JSON.stringify(missing).includes('PRIVATE'), false);
+    });
     await check('identity/order/slash preserved without credentials',()=>{const cfg=n({enabled:true,chain:[{...B,apiKey:'SECRET'},C]},A);assert.deepEqual(cfg,{enabled:true,chain:[B,C]});assert.ok(!JSON.stringify(cfg).includes('SECRET'));});
     await check('duplicate and primary excluded',()=>assert.deepEqual(n({enabled:true,chain:[A,B,B,C]},A).chain,[B,C]));
     await check('enabled empty chain downgraded',()=>assert.equal(n({enabled:true,chain:[A]},A).enabled,false));

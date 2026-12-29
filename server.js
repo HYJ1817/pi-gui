@@ -986,7 +986,8 @@ const providerCredentialBridge = createProviderCredentialBridge({ sdk: providerC
   enabled: providerKeyInputEnabled && providerManagementEnabled });
 const authSdk = createAuthSdk({ resolvePackageDir: piLaunch.packageDir, identityKey: piLaunch.identityKey, authPath: providerAuthPath, modelsPath: MODELS_JSON });
 const draftModelOptions = createDraftModelOptions({ catalog: options => authSdk.catalog(options), identityKey: piLaunch.identityKey,
-  settingsPath: path.join(path.dirname(MODELS_JSON), 'settings.json'), modelsPath: MODELS_JSON, authPath: providerAuthPath });
+  settingsPath: path.join(path.dirname(MODELS_JSON), 'settings.json'), modelsPath: MODELS_JSON, authPath: providerAuthPath,
+  readModelsConfig: providers.readModelsConfig });
 const quota = createQuotaManager({ readModelsConfig: providers.readModelsConfig, nativeAdapter: authSdk });
 const uploads = createUploads({ dataDir: DATA_DIR });
 const gitRoutes = createGitRoutes({

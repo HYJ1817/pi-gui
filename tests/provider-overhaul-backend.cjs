@@ -19,6 +19,37 @@ const bodyFor = api => api === 'openai-completions' ? { choices: [{ message: { c
   api === 'anthropic-messages' ? { type: 'message', content: [{ type: 'text', text: 'OK' }], stop_reason: 'end_turn' } :
   { candidates: [{ content: { parts: [{ text: 'OK' }] }, finishReason: 'STOP' }] };
 
+test('empty API keys report the global impact and explicit save repairs only the edited provider', async () => {
+  const { apiKeyState } = await import('../server/providers.js');
+  assert.match(apiKeyState('').note, /整份模型配置/);
+  assert.doesNotMatch(apiKeyState(undefined).note, /整份模型配置/);
+  const { createProviderManagement } = await import('../server/provider-management.js');
+  const { applyProviderCommit, LOCAL_NO_AUTH_KEY } = await import('../server/provider-config-records.js');
+  const local = { baseUrl: 'http://127.0.0.1:34250/v1', api: 'openai-completions' };
+  const current = { revision: 'r1', config: { providers: {
+    bad: { ...local, apiKey: '', models: [{ id: 'fixture' }] },
+    other: { ...connection, apiKey: '', models: [{ id: 'other' }] },
+  } }, metadata: { services: {} } };
+  const api = createProviderManagement({ enabled: true, store: { read: () => structuredClone(current) } });
+  const read = async () => (await managementRequest(api.handle, 'GET', '')).body;
+  let snapshot = await read();
+  assert.equal(snapshot.configurationIssue, 'empty_api_key');
+  assert.equal(snapshot.services.find(service => service.serviceId === 'bad').configurationIssue, 'empty_api_key');
+  assert.equal(current.config.providers.bad.apiKey, '', 'readback cannot silently repair user data');
+  applyProviderCommit(current, { action: 'update', serviceId: 'bad', credentialAction: { type: 'keep' } }, {
+    providerId: 'bad', displayName: 'Local', connection: local, authMode: 'none', enabled: true,
+    modelPatches: [], selectedModelIds: ['fixture'], modelOrder: ['fixture'],
+  }, { present: false, builtIn: false });
+  assert.equal(current.config.providers.bad.apiKey, LOCAL_NO_AUTH_KEY);
+  assert.equal(current.metadata.services.bad.localNoAuth, true);
+  assert.equal(current.config.providers.other.apiKey, '', 'unrelated invalid providers are not silently changed');
+  snapshot = await read();
+  assert.equal(snapshot.configurationIssue, 'empty_api_key');
+  assert.equal(snapshot.services.find(service => service.serviceId === 'bad').configurationIssue, null);
+  delete current.config.providers.other.apiKey;
+  assert.equal((await read()).configurationIssue, null);
+});
+
 test('client metadata headers reach both authorized directory and inference requests', async t => {
   const { net, consents } = await modules();
   const received = [];

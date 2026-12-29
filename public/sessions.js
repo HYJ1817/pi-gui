@@ -1177,7 +1177,9 @@ function makeRow(s, onPick = null, project = '', refresh = null, retained = null
   if (s.outcome) row.dataset.outcome = s.outcome;
   row.title = s.provisional ? '未发送草稿：首次发送后保存为会话历史' : s.pending
     ? '新会话：还没有消息，pi 还没把它写到磁盘上'
-    : `${Number.isFinite(s.messageCount) ? s.messageCount : 0} 条消息 · ${fmtTime(s.updatedAt)}${s.createdAt ? ' · 创建于 ' + fmtTime(Date.parse(s.createdAt)) : ''}`;
+    : `${Number.isSafeInteger(s.messageCount) && s.messageCount >= 0
+      ? uiText(`${s.messageCount} 条消息`, `${s.messageCount} messages`)
+      : uiText('消息数未知', 'Message count unknown')} · ${fmtTime(s.updatedAt)}${s.createdAt ? ' · 创建于 ' + fmtTime(Date.parse(s.createdAt)) : ''}`;
 
   const canSwitch = !s.pending && (s.current || s.conversationId || sessionOpenHandler || !capMissing('switchSession'));
   const previousPrimary = row.querySelector(':scope > .pj-sess-primary');

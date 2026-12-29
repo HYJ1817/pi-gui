@@ -34,6 +34,20 @@ const check = async (name, run) => { await run(); passed++; console.log('PASS ' 
   const options = createDraftModelOptions({ settingsPath, modelsPath, authPath, identityKey: () => 'launch-1', env: {},
     catalog: fixtureCatalog });
   try {
+    await check('an empty API key exposes the whole-catalog problem before SDK discovery and recovers after correction', async () => {
+      const config = { providers: { bad: { apiKey: '' } } };
+      let reads = 0;
+      const preview = createDraftModelOptions({ settingsPath, modelsPath, authPath, identityKey: () => 'launch-issue', env: {},
+        readModelsConfig: () => config, catalog: async () => { reads++; return { ok: true, models }; } });
+      const broken = await preview.read();
+      assert.equal(reads, 0);
+      assert.deepEqual(broken.models, []);
+      assert.equal(broken.configurationIssue, 'empty_api_key');
+      assert.match(broken.notice, /apiKey.*整份|整份.*apiKey/);
+      delete config.providers.bad.apiKey;
+      assert.equal((await preview.read()).models.length, 2);
+      assert.equal(reads, 1);
+    });
     await check('default preview uses local available catalog and never exposes credentials or paths', async () => {
       const result = await options.read({ config: {} });
       assert.equal(result.ok, true); assert.deepEqual(result.defaultModel, { provider: 'fixture', id: 'reasoner' }); assert.equal(result.thinkingLevel, 'high');

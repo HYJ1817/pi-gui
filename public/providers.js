@@ -8,6 +8,8 @@
  * 模型在双栏弹窗里管理，密钥由 P2 的安全桌面窗口负责。 */
 
 import { S, el, panels } from './state.js';
+import { EMPTY_API_KEY_NOTICE, EMPTY_API_KEY_NOTICE_EN, EMPTY_API_KEY_SUMMARY, EMPTY_API_KEY_SUMMARY_EN } from './model-config-status.js';
+import { uiText } from './ui-language.js';
 import { fmtTokens } from './util.js';
 import {
   deleteProvider as apiDeleteProvider,
@@ -986,7 +988,7 @@ function managementRow(service) {
       ),
       h('span', { class: 'prov-meta', text: serviceMeta(service) }),
       providerData.keyStates?.[service.providerId] && !providerData.keyStates[service.providerId].ok
-        ? h('span', { class: 'prov-warn ds-badge ds-badge-warning', text: providerData.keyStates[service.providerId].note })
+        ? h('span', { class: 'prov-warn ds-badge ds-badge-warning', text: keyStateNote(providerData.keyStates[service.providerId]) })
         : null,
       service.readOnly ? h('span', { class: 'prov-warn pm-inline-note', text: '由 Pi 内置配置管理，当前只读。' }) : null,
     ),
@@ -1008,6 +1010,10 @@ function managementRow(service) {
   return row;
 }
 
+function keyStateNote(state) {
+  return state.note === EMPTY_API_KEY_SUMMARY ? uiText(EMPTY_API_KEY_SUMMARY, EMPTY_API_KEY_SUMMARY_EN) : state.note;
+}
+
 function legacyRow(name) {
   const cfg = providerData.providers[name] || {};
   const count = Array.isArray(cfg.models) ? cfg.models.length : 0;
@@ -1026,7 +1032,7 @@ function legacyRow(name) {
       ),
       h('span', { class: 'prov-meta', text: `${count} 个模型 · ${cfg.api || 'openai-completions'}`, title: cfg.baseUrl || '' }),
       providerData.keyStates[name] && !providerData.keyStates[name].ok
-        ? h('span', { class: 'prov-warn ds-badge ds-badge-warning', text: providerData.keyStates[name].note })
+        ? h('span', { class: 'prov-warn ds-badge ds-badge-warning', text: keyStateNote(providerData.keyStates[name]) })
         : null,
     ),
   );
@@ -1163,6 +1169,9 @@ export function renderProviders(box) {
   // 同步事实来自 P3-C 协调器；这里只展示与手动触发只读核验，不重启任何 Runtime。
   const banner = syncBanner(managementSnapshot);
   if (banner) target.appendChild(banner);
+  if (managementSnapshot.configurationIssue === 'empty_api_key') target.appendChild(h('div', {
+    class: 'pm-current-model-warning', role: 'alert', 'data-model-config-issue': 'empty_api_key',
+  }, h('p', { text: uiText(EMPTY_API_KEY_NOTICE, EMPTY_API_KEY_NOTICE_EN) })));
   const currentWarning = currentModelWarning(managementSnapshot, () => {
     dismissProvidersSurface();
     chooseCurrentModel?.();

@@ -145,6 +145,8 @@ export function generationFailureText(value) {
     auth_error: uiText('供应商认证失败', 'Provider authentication failed'),
     content_blocked: uiText('供应商因内容策略拦截了请求', 'The provider blocked the request under its content policy'),
     request_incompatible: uiText('请求与模型不兼容', 'The request is incompatible with this model'),
+    model_config_invalid: uiText('Pi 拒绝了整份模型配置，请检查 models.json 和空 apiKey', 'Pi rejected the entire model configuration. Check models.json for an empty apiKey'),
+    model_not_selected: uiText('Pi 没有可用或已选定的模型', 'Pi has no available or selected model'),
     context_overflow: uiText('上下文超出模型上限', 'The model context limit was exceeded'),
     unknown: uiText('供应商未返回可显示的详情', 'No further provider details are available'),
   }[failure.class] || runtimeNoticeText(failure.reason);
@@ -158,6 +160,8 @@ export function generationFailureText(value) {
     provider_unavailable: uiText('请检查网络和供应商服务状态。', 'Check connectivity and provider status.'),
     retryable_provider_error: uiText('请检查供应商服务状态。', 'Check provider status.'),
     model_unavailable: uiText('请检查所选模型是否可用。', 'Check the selected model.'),
+    model_config_invalid: uiText('请在供应商设置确认认证方式后重新保存，再重新加载会话配置。', 'Confirm authentication in Providers, save again, then reload the session configuration.'),
+    model_not_selected: uiText('请检查供应商登录和 models.json；空 apiKey 会使整份模型配置失效，可在供应商设置确认后重新保存。', 'Check provider sign-in and models.json. An empty apiKey invalidates the entire model configuration; confirm authentication in Providers and save again.'),
     unknown: uiText('请先核对执行结果，避免重复发送。', 'Check what ran before resending.'),
   }[failure.class] || '';
   return prefix + reason + code + (hint ? uiText('。', '. ') + hint : '');

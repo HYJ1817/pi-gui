@@ -219,6 +219,7 @@ export function draftFromService(service, snapshot, mode = 'edit') {
     inheritedSelection: !Array.isArray(service?.selectedModelIds),
     credentialState,
     readOnly: service?.readOnly === true,
+    configurationIssue: service?.configurationIssue === 'empty_api_key' ? 'empty_api_key' : null,
     compatibility: service?.compatibility || null,
     sourceState: {
       displayName: service?.displayName || '',

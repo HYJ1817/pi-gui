@@ -113,7 +113,8 @@ HTTP staging 检查的是后端实例已有的桌面握手、SDK 资格及草稿
 - `/discover` 与 `/test` 只发目录 GET；`/model-test` 才在用户显式操作后对单个 model ID 发一次原生协议推理 POST，输出上限 16 token，可能消耗供应商用量。permit 另绑定 `purpose/modelId`，不能互换目录/推理许可；不批量探测、不自动降协议或重试推理。响应只回阶段事实、耗时与固定错误，不返回正文；HTTP 200 还须通过对应协议结构校验。目录 200 不证明 Key 有效。
 - JSON 导入只接受无密钥字段白名单并创建本地草稿；客户端标识头仅允许下述安全字段，未知字段整体拒绝，不提取 key/token/command，不解析含凭据 curl/env 或 deep link。导入不联网、不自动保存，ID 冲突创建新身份；用户仍须检查并显式提交。远端目录中的模型元数据继续白名单化，不能因支持更多公开目录字段而透出原始 payload。
 - 客户端标识头仅支持 `User-Agent` 和 `Originator` 的有界 ASCII 字面量，禁止环境插值与命令前缀；认证及路由头不能通过此入口覆盖。既有不透明 headers 保留但不回读，也不授予改变凭据目标的资格。headers 变化撤销旧授权并隔离缓存；跨 origin 的 Models URL 不带这些头或推理 Key。字段合同见[客户端标识请求头](provider-management-frontend-contract.md#客户端标识请求头)。旧 `/api/providers/models` 同样拒绝全部重定向，避免 fetch 跨源转发 `x-api-key/x-goog-api-key`。
-- OpenAI 兼容目录新增 DeepSeek 形状的 `max_output_tokens`、`input_modalities/output_modalities`、`effort` 和 `api_capabilities` 归一化：只投影既有安全模型字段，effort 不产生 GUI 自造的 thinking 档位，协议 capability 对象校验后丢弃；未知字段或错误形状仍整条拒绝。供应商 HTTP 402/5xx 保留 `http_error/status`，与 DNS/传输失败分开；402 不证明 Key 无效，也不证明推理通过。
+- OpenAI 兼容目录支持 DeepSeek 的 `max_output_tokens`、`input_modalities/output_modalities`、`effort` 和 `api_capabilities`，以及 Magpie 的容量别名与显式 `tool_call` 布尔值。只投影既有安全模型字段，effort 不产生 GUI 自造的 thinking 档位。与模型字段无关的目录扩展元数据校验后丢弃，不再仅因键名未知就丢弃整个模型：每条扩展最多 512 个节点、嵌套深度 6、数组 128 项、对象 64 键，文本最多 16384 字符、键名最多 200 字符。凭据/请求头字段（包括嵌套）仍使整条拒绝；已识别的协议元数据保留各自形状校验，输出保持固定白名单及秘密回显过滤。此规则仅适用于远端目录，不放宽 JSON 配置导入。供应商 HTTP 402/5xx 保留 `http_error/status`，与 DNS/传输失败分开；402 不证明 Key 无效，也不证明推理通过。
+- `models.json` 中显式 `apiKey:""` 不在读取投影时删掉：Pi 的非空约束会拒绝整份配置，供应商页面、问题服务编辑页及草稿目录须展示全局影响。读取不修写用户文件；仅当用户明确保存该供应商时移除它的空字段，或按既有本机免认证规则写入非秘密注册占位值，不顺带修写其他供应商。原生配置错误和未选定模型的 preflight 仅回闭合分类与固定恢复提示，不回显原始 schema 路径、供应商标识或错误正文。
 
 当前实现记录保留本机普通 Windows 沙箱的 `0x80000003` 失败，以及此后使用
 `--no-sandbox` 的开发辅助结果，两者都不开放生产秘密输入。重建后的正式 Electron 副本随后在
