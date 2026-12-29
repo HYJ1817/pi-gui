@@ -444,7 +444,8 @@ function section(title) {
       && ['取消归档', '归档', '删除会话'].every(label =>
         new RegExp(`label: '${label}'.*disabled: s\\.current \\|\\| previewBlocked \\|\\| Boolean\\(s\\.runtimeOwner\\)`).test(baseMenu))
       && /disabledReason/.test(baseMenu)
-      && /if \(!sessionMenuItems\(s, row, titleEl, project, preview, refresh\)\.length\) return null;/.test(sessionsCode);
+      && /function makeRowMenu\([^)]*\) \{[^{}]*if \(s\.pending\) return null;/.test(sessionsCode)
+      && /openActionMenu\(trigger, sessionMenuItems\(s, row, titleEl, project, preview, refresh\)\)/.test(sessionsCode);
     return ok || '会话菜单的能力边界被改了';
   });
   check('D8. 两个 trigger 都自己拦掉冒泡（点三点绝不切换项目 / 会话）', () => {

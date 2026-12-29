@@ -82,7 +82,7 @@ import { createCollabRoutes } from './server/collab-routes.js';
 import { createCollabProposalSource } from './server/collab-proposal-source.js';
 import { createProposalQueue } from './server/collab-proposal-queue.js';
 import { createSessionExport } from './server/session-export.js';
-import { readSessionMessages, readSessionText } from './server/session-history.js';
+import { readClassicTaskRecap, readSessionMessages, readSessionText } from './server/session-history.js';
 import { createRuntimeMessageImageReader } from './server/runtime-message-images.js';
 import { parseSessionTitleContext } from './server/session-title-context.js';
 import { createRpcBridge } from './server/rpc-bridge.js';
@@ -534,16 +534,17 @@ function sameClassicOwner(expected, current) {
     && Object.keys(current).every(key => Object.hasOwn(expected, key) && expected[key] === current[key]);
 }
 
-function classicExecutionBranch(expected, onVerifiedPath = null, { pathOnly = false } = {}) {
+function classicExecutionBranch(expected, onVerifiedPath = null, { pathOnly = false, verifyHistoryState } = {}) {
   const branchEpoch = classicExecutionEpoch;
   const nativeEpoch = rpc.providerSessionEpoch();
   return readExecutionBranch({
     scope: { kind: 'classic', bridgeInstance: expected.runtimeId, bridgeRun: Number(expected.runtimeGeneration),
       workspaceKey: expected.workspaceId, workspaceGeneration: Number(expected.workspaceEpoch),
       sessionId: expected.sessionId },
-    branchEpoch, onVerifiedPath, pathOnly,
+    branchEpoch, onVerifiedPath, pathOnly, verifyHistoryState,
     readState: () => rpc.request({ type: 'get_state' }, { strict: true, timeoutMs: 3000 }),
-    readEntries: () => rpc.request({ type: 'get_entries' }, { strict: true, timeoutMs: 3000 }),
+    readEntries: () => rpc.request({ type: 'get_entries' }, { strict: true, timeoutMs: 3000,
+      maxResponseBytes: verifyHistoryState ? RUNTIME_HISTORY_LIMITS.bytes : null }),
     isCurrent: () => classicExecutionEpoch === branchEpoch && rpc.providerSessionEpoch() === nativeEpoch
       && primarySessionWitnessEpoch === nativeEpoch && sameClassicOwner(expected, primaryOwner()),
   });
@@ -648,6 +649,7 @@ const primaryToolGuard = createSessionToolBridge({scheduler:toolScheduler,launch
   onEvent:publishClassicExecution,requireToolApproval:toolApprovalSettings.requireApproval,
   approvalRevision:toolApprovalSettings.revision});
 const primaryNativeParent = createSubagentParent({launch:piLaunch,kind:'classic',
+  getBranchEpoch: () => classicExecutionEpoch,
   capture:sessionId=>{const state=rpc.getState(),sessionEpoch=rpc.providerSessionEpoch();return {owner:primaryToolOwner(sessionEpoch),sessionId,
     cwd:runtime.getCurrentCwd(),sessionEpoch,bridgeInstance:state.bridgeInstance,bridgeRun:state.bridgeRun,pid:state.pid};},
   isCurrent:primaryToolCurrent,read:type=>rpc.request({type},{strict:true,timeoutMs:3000}),getToolGuard:()=>primaryToolGuard,
@@ -1008,7 +1010,7 @@ const gitRoutes = createGitRoutes({
         let adapter;
         try { adapter = runtimeRegistryRef.getAdapter(owner); } catch { return; }
         adapter?.markSessionEdits?.(status, exclusions);
-      });
+      }, identity);
     });
   },
 });
@@ -1915,6 +1917,7 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
         ? ()=>nativeConversationsRef?.toolOptions(context.executionProfile.taskId,context.getOwner())
           || nativeWorkspaceRef.toolOptions(context.executionProfile.taskId) : ({root})=>resolveToolCommonDir(root),
       createSubagentParent: options => nativeSubagentsRef.createParent({...options,
+        getBranchEpoch: context.getBranchEpoch,
         readPersisted:()=>{const target=runtimeRegistryRef.historyTarget(context.owner.conversationId);return readSubagentNativeHistory(target?.sessionLocator,target);}}),
       captureProviderLaunch, usesPromptAgentProfile: usesGuiAgentProfile, readPromptCredentialGeneration, htmlArtifactStore, htmlPublication, previewHtml, prepareHtml, htmlWidgets,
       logEvent: (source, event, details) => logging.log(source, event, details),
@@ -2023,7 +2026,10 @@ async function serveClassicExecutionHistory(req, res) {
   if (req.method !== 'POST') return json(res, 405, { ok: false, code: 'invalid_request' });
   try {
     const body = JSON.parse((await readRawBody(req, 8192)).toString('utf8'));
-    if (!body || Object.keys(body).length !== 2 || !Number.isSafeInteger(body.branchEpoch)) return unavailable();
+    const taskRecap = body?.mode === 'task-recap';
+    const keys = taskRecap ? ['owner', 'branchEpoch', 'mode'] : ['owner', 'branchEpoch'];
+    if (!body || Object.keys(body).length !== keys.length || keys.some(key => !Object.hasOwn(body, key))
+      || !Number.isSafeInteger(body.branchEpoch)) return unavailable();
     const expected = body.owner;
     const branchEpoch = classicExecutionEpoch;
     const revision = classicHistoryRevision;
@@ -2031,6 +2037,13 @@ async function serveClassicExecutionHistory(req, res) {
       && branchEpoch === body.branchEpoch && classicExecutionEpoch === branchEpoch
       && classicHistoryRevision === revision && !piActivity.busy() && !rpc.stopState()?.pending;
     if (!current()) return unavailable();
+    if (taskRecap) {
+      await worktrees.validateCurrent();
+      if (!current()) return unavailable();
+      const history = await readClassicTaskRecap(expected, classicExecutionBranch, current);
+      if (!history || !current()) return unavailable();
+      return json(res, 200, { ...history, owner: primaryOwner(), branchEpoch });
+    }
     const records = executionTimelineStore.list({ kind: 'classic',
       workspaceId: expected.workspaceId, sessionId: expected.sessionId });
     if (!records.length) return unavailable();
@@ -2141,7 +2154,7 @@ const nativeSubagents=nativeSubagentsRef=createNativeSubagents({store:nativeSuba
   stopConversations:(anchor,scope)=>nativeConversationsRef?.stopParent(anchor,scope),
   prepareWorkspace:nativeWorkspaceRef.prepareWorkspace,getLease:nativeWorkspaceRef.taskLease,
   publish:(event,scope)=>{let anchor=null;try{anchor=scope.parentAnchor;}catch{}
-    if(anchor)sse.publish({...event,parent:anchor});},
+    if(anchor)sse.publish({...event,parent:{...anchor,scope:scope.displayScope}});},
 });
 const subagentDisplaySources = createSubagentDisplaySources({ getRegistry: () => runtimeRegistryRef,
   classic: {

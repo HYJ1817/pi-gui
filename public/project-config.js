@@ -29,6 +29,7 @@ import { createIcon } from './ui/icons.js';
 import { S, ownsWorkspace } from './state.js';
 import { fetchProjectConfig, saveProjectConfig, fetchDraftModelOptions, gitConversationScope } from './api.js';
 import { settingsModelCatalog } from './settings-model-catalog.js';
+import { createWorkflowTemplates } from './workflow-templates.js';
 import { runtimeStore } from './runtime-state.js';
 import { projectDisplayName } from './util.js';
 import { openModal } from './ui/modal.js';
@@ -335,12 +336,26 @@ function editProjectSettings(target, j, catalog, previousDraft = null) {
   let modelPicker = null;
   let thinkingPicker = null;
   let fallbackEditor = null;
-  openModal((card, close) => {
-    card.classList.add('wide');
+  let workflows = null;
+  openModal((dialog, close) => {
+    dialog.classList.add('wide');
+    const card = document.createElement('div');
+    dialog.appendChild(card);
 
     const h = document.createElement('h3');
-    h.textContent = '项目设置';
-    card.appendChild(h);
+    h.id = 'projectSettingsTitle';
+    h.textContent = uiText('项目设置', 'Project settings');
+    dialog.setAttribute('aria-labelledby', h.id);
+    const header = document.createElement('div');
+    header.className = 'workflow-heading';
+    // Keep both drafts in this dialog. Only readForm() may supply a config PUT.
+    workflows = createWorkflowTemplates({
+      dialog, settings: card, title: h, target, catalog, levels: j.thinkingLevels,
+      project: target.label || projectDisplayName(target.cwd),
+      current: () => active && targetCurrent(target),
+    });
+    header.append(h, workflows.entry);
+    card.appendChild(header);
 
     const desc = document.createElement('div');
     desc.className = 'modal-desc';
@@ -434,6 +449,7 @@ function editProjectSettings(target, j, catalog, previousDraft = null) {
     refreshModelChoices = () => {
       if (!modelPicker.element.isConnected || !targetCurrent(target)) return;
       modelPicker.setOptions(modelOptions(modelPicker._state().value));
+      workflows.refreshModels();
       fallbackEditor.refresh();
       showProviderNotice();
     };
@@ -695,7 +711,8 @@ function editProjectSettings(target, j, catalog, previousDraft = null) {
       payload.expectedRevision = j.revision;
       if (reset || repair) payload.saveIntent = reset ? 'reset' : 'repair';
       saving = true;
-      card.setAttribute('aria-busy', 'true');
+      dialog.setAttribute('aria-busy', 'true');
+      workflows.entry.disabled = true;
       updateActions();
       feedback.replaceChildren();
       const fields = [...card.querySelectorAll('.field')];
@@ -704,7 +721,8 @@ function editProjectSettings(target, j, catalog, previousDraft = null) {
       const r = await saveProjectConfig(payload, target, settingsRequest());
       if (!active) return;
       saving = false;
-      card.removeAttribute('aria-busy');
+      dialog.removeAttribute('aria-busy');
+      workflows.entry.disabled = false;
       for (const field of fields) field.inert = false;
       updateActions();
       btnSave.textContent = saveText;
@@ -748,6 +766,7 @@ function editProjectSettings(target, j, catalog, previousDraft = null) {
   }, () => {
     active = false;
     if (refreshModelChoices) document.removeEventListener('pi-gui:provider-visibility-change', refreshModelChoices);
+    workflows?.dispose();
     modelPicker?.destroy();
     thinkingPicker?.destroy();
     fallbackEditor?.dispose();

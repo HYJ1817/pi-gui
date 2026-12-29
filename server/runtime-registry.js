@@ -1021,7 +1021,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         unflushedBranch: record.unflushedBranch === true,
         requestId: record.requestId || null,
         executionProfile: executionProfile || null, isCurrent: () => belongs(live) && !live.branching,
-        isBranchCurrent: () => belongs(live) && Boolean(live.branching), getOwner: () => owner(live) }, event => emit(live, event));
+        isBranchCurrent: () => belongs(live) && Boolean(live.branching), getOwner: () => owner(live),
+        getBranchEpoch: () => live.executionBranchEpoch }, event => emit(live, event));
       if (draining) throw fail('stale_runtime');
       guardLaunch(live);
     });

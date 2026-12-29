@@ -24,7 +24,7 @@ const assert = require('node:assert/strict');
   const modelC = { provider: 'prov-c', id: 'model-c', input: ['text'] };
 
   /** 造一套可编程的 store/models/config/action。 */
-  function world({ configEnabled = true, actionHook, configHook, refreshHook, timeoutMs, submissionTimeoutMs } = {}) {
+  function world({ configEnabled = true, actionHook, configHook, refreshHook, timeoutMs, submissionTimeoutMs, taskReminders } = {}) {
     const records = new Map();
     const frames = [];
     const listeners = new Set();
@@ -67,7 +67,7 @@ const assert = require('node:assert/strict');
       return { ok: true };
     };
     const fallback = createRuntimeFallback({
-      store, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); },
+      store, taskReminders, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); },
       action, models, config: configHook || config, timeoutMs, submissionTimeoutMs, notify: (text, kind) => notices.push({ text, kind }), onStatusChange: () => {},
     });
     const arm = async (id, cmd) => {
@@ -423,6 +423,40 @@ const assert = require('node:assert/strict');
     w.fallback.dispose();
   }
 
+  for (const scenario of ['zero', 'one', 'in-flight']) {
+    let cap = scenario === 'zero' ? 0 : 1;
+    const w = world({ taskReminders: { allowFallback: (id, failure, ordinal) =>
+      id === 'A' && failure.class === 'rate_limited' && ordinal <= cap },
+      refreshHook() { if (scenario === 'in-flight') cap = 0; return true; } });
+    w.store.seed('A');
+    const cmd = await w.arm('A', { type: 'prompt', message: 'bounded' });
+    w.generationFailed('A', cmd.id);
+    await tick();
+    if (scenario === 'one') {
+      ok('允许一次备用时原模型不占预算', w.actions[1]?.command.type === 'prompt');
+      w.generationFailed('A', w.actions[1].command.id);
+      await tick();
+    }
+    const expected = scenario === 'zero' ? '' : scenario === 'one' ? 'set_model,prompt' : 'set_model';
+    ok('切换前与重发前均核对预算 ' + scenario, !w.fallback.active('A') && w.actions.map(p => p.command.type).join(',') === expected);
+    w.fallback.dispose();
+  }
+  {
+    let paused = false;
+    const w = world({ taskReminders: { allowFallback: (id, failure) => !(paused && failure.class === 'rate_limited') },
+      refreshHook() {
+        paused = true;
+        w.models.setModel('A', { ...modelB, input: ['image'] });
+        return true;
+      } });
+    w.store.seed('A');
+    const cmd = await w.arm('A', { type: 'prompt', message: 'requires text' });
+    w.generationFailed('A', cmd.id);
+    await tick();
+    ok('能力回读不匹配时保留原限流原因，不能继续切换或重发',
+      w.actions.length === 1 && w.actions[0].command.type === 'set_model' && !w.fallback.active('A'));
+    w.fallback.dispose();
+  }
   console.log(`Runtime fallback tests: ${checks}/${checks}`);
 })().catch(e => {
   console.error(e);

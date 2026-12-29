@@ -202,6 +202,35 @@ async function reader(owner = classic) {
   return fixture;
 }
 
+test('Classic recap needs two identical full reads and an idle native session throughout', async () => {
+  const { readClassicTaskRecap } = await import('../server/session-history.js');
+  const { readExecutionBranch } = await import('../server/execution-timeline.js');
+  async function recap(change = () => {}, last = {}) {
+    let states = 0, reads = 0;
+    const scope = { kind: 'classic', bridgeInstance: classic.runtimeId, bridgeRun: 1,
+      workspaceKey: classic.workspaceId, workspaceGeneration: 2, sessionId: classic.sessionId };
+    return readClassicTaskRecap(classic, (owner, onVerifiedPath, options) => readExecutionBranch({
+      ...options, scope, onVerifiedPath, isCurrent: () => owner === classic,
+      readState: () => ({ sessionId: owner.sessionId, isStreaming: false, isCompacting: false,
+        pendingMessageCount: 0, ...(++states === 2 ? last : {}) }),
+      readEntries() {
+        const native = tree();
+        if (++reads === 2) change(native);
+        return native;
+      },
+    }), () => true);
+  }
+  const history = await recap();
+  assert.equal(history.leafId, 'leaf');
+  assert.deepEqual(history.messages.map(m => m.messageId), ['u', 'a', 'v', 'w', 'leaf']);
+  assert.ok(!JSON.stringify(history).includes(privateBytes));
+  assert.equal(await recap(native => { native.entries[0].message.content[0].text = 'changed'; }), null);
+  assert.equal(await recap(native => { native.entries = []; }), null);
+  for (const busy of [{ isStreaming: true }, { isCompacting: true }, { pendingMessageCount: 1 }]) {
+    assert.equal(await recap(undefined, busy), null);
+  }
+});
+
 test('Classic and Runtime read only a verified active path and page by native entry ID on the same leaf', async () => {
   for (const owner of [classic, runtime]) {
     const fixture = await reader(owner);
@@ -491,6 +520,33 @@ async function page(t) {
   const escape = () => doc.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   return { w, doc, fixture, find, event, click, menu, edit, escape, reads, writes, copied };
 }
+
+test('Classic recap reads the verified branch with native IDs and never submits a command', async t => {
+  const { w, fixture, find, menu, reads, writes } = await page(t);
+  const requests = [], fallback = w.fetch;
+  const { projectBranchMessages } = await import('../server/session-history.js');
+  const packet = projectBranchMessages(['核对压缩前目标', '保留范围后的消息'].map((text, i) => ({
+    type: 'message', id: 'm' + i, parentId: i ? 'm0' : null, timestamp: new Date().toISOString(),
+    message: { role: 'user', content: [{ type: 'text', text }], timestamp: Date.now() },
+  })), 800);
+  w.fetch = async (url, options) => {
+    if (url !== '/api/execution-history') return fallback(url, options);
+    requests.push(JSON.parse(options.body));
+    return { ok: true, json: async () => ({ ...packet, owner: fixture.legacyOwner, branchEpoch: 2, leafId: 'leaf' }) };
+  };
+  menu('任务回顾');
+  await until(() => find('.task-recap-check'));
+  assert.deepEqual(requests, [{ mode: 'task-recap', owner: { ...fixture.legacyOwner }, branchEpoch: 2 }]);
+  find('.task-recap-check').click();
+  await until(() => reads.length);
+  reads[0].resolve({ ok: true, leafId: 'leaf', summary: { entryId: 'summary', source: 'pi',
+    text: '已记录', originalEntryId: 'm0', firstKeptEntryId: 'm1' } });
+  await until(() => find('.task-recap-body').textContent.includes('按原生边界重建'));
+  assert.match(find('.task-recap-body').textContent, /核对压缩前目标/);
+  assert.doesNotMatch(find('.task-recap-body').textContent, /保留范围后的消息/);
+  assert.equal(requests.length, 2);
+  assert.equal(writes.length, 0);
+});
 
 test('Classic menu keeps one-click compact and the directed form validates without trimming or truncating an instruction', async t => {
   const { w, doc, fixture, find, menu, event, edit, click, writes } = await page(t);

@@ -7,7 +7,8 @@
 import { el, S } from './state.js';
 import { gitConversationScope } from './api.js';
 import { runtimeComposerInput, workspaceView } from './ui/workspace-surface.js';
-import { runtimeStore } from './runtime-state.js';
+import { runtimeStore, runtimeSubmissionPending } from './runtime-state.js';
+import { projectRuntimeDraftKey } from './runtime-draft.js';
 
 const SEPARATOR = '\n\n';
 
@@ -47,13 +48,27 @@ function fillTextarea(input, text, extra) {
   return { ok: true, appended, ...extra };
 }
 
-export function fillReviewComposer(text) {
+// A first-message draft has a registered workspace but no running Agent.
+// Only an explicit quote from a Diff read for this very draft may target it.
+export function reviewProjectDraft() {
+  const id = gitConversationScope();
+  const record = id && runtimeStore.get(id);
+  const item = record?.item;
+  if (!item || item.conversationId !== id || !item.workspace?.projectId || record.owner
+      || item.lifecycle !== 'dormant' || item.activity !== 'idle'
+      || item.projectDraft !== true || item.provisional !== true || item.hasHistory !== false
+      || item.nativeSessionId || item.error || runtimeSubmissionPending(id)) return null;
+  const key = projectRuntimeDraftKey(item);
+  return key && { key, backendEpoch: runtimeStore.backendEpoch(), projectId: item.workspace.projectId };
+}
+
+export function fillReviewComposer(text, { projectDraft = null } = {}) {
   const view = workspaceView();
   if (view === 'chat') {
     if (!S.hasProject || S.switching || S.stopping || S.submitting || S.bridgeState !== 'ready') {
       return { ok: false, error: '当前会话尚未就绪，已保留审查意见供复制。' };
     }
-    if (gitConversationScope()) {
+    if (projectDraft || gitConversationScope()) {
       return { ok: false, error: '当前是并行会话视图，未找到对应的经典输入框。' };
     }
     return fillTextarea(el.input, text, { target: 'classic' });
@@ -65,8 +80,15 @@ export function fillReviewComposer(text) {
   const id = gitConversationScope();
   if (!id) return { ok: false, error: '无法确定当前并行会话，已保留审查意见供复制。' };
   const record = runtimeStore.get(id);
-  if (!record?.owner) return { ok: false, error: '当前并行会话没有可用的 Agent，已保留审查意见供复制。' };
-  if (record.item?.lifecycle !== 'ready' || record.item?.activity === 'stopping') {
+  if (projectDraft) {
+    const current = reviewProjectDraft();
+    if (!current || current.key !== projectDraft.key || current.backendEpoch !== projectDraft.backendEpoch
+        || current.projectId !== projectDraft.projectId) {
+      return { ok: false, error: '项目草稿已变化，请刷新差异后重新选择。' };
+    }
+  } else if (!record?.owner) {
+    return { ok: false, error: '当前并行会话没有可用的 Agent，已保留审查意见供复制。' };
+  } else if (record.item?.lifecycle !== 'ready' || record.item?.activity === 'stopping') {
     return { ok: false, error: '当前并行会话未就绪或正在停止，已保留审查意见供复制。' };
   }
   const input = runtimeComposerInput();

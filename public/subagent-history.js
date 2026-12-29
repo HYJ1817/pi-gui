@@ -1,6 +1,7 @@
 /* Read-only child process view. This is an execution timeline, never a new
  * Runtime focus/launch, and never an editable child composer. */
 import { fetchSubagentHistory } from './api.js';
+import { projectNativeTask, subagentParentRequest } from './subagent-model.js';
 import { openModal } from './ui/modal.js';
 import { uiText } from './ui-language.js';
 import { md } from './markdown.js';
@@ -48,12 +49,16 @@ export function renderSubagentHistoryBlock(block) {
 }
 
 let historyId = 0;
-export function openSubagentHistory({ parent, task, read = fetchSubagentHistory }) {
+export function openSubagentHistory({ parent: requestedParent, task: requestedTask, read = fetchSubagentHistory, signal }) {
+  const parent = subagentParentRequest(requestedParent), task = projectNativeTask(requestedTask);
+  if (!parent || !task?.canViewDetails || signal?.aborted) return;
   const titleId = 'native-subagent-history-' + ++historyId;
   const controller = new AbortController();
-  let alive = true, pending = false, cursor = null, pages = 0, count = 0, skipped = 0, truncated = false;
+  let alive = true, pending = false, cursor = null, pages = 0, count = 0, skipped = 0, truncated = false, retire;
   const seen = new Set();
   openModal((card, close) => {
+    retire = () => close();
+    signal?.addEventListener('abort', retire, { once: true });
     const head = el('div', 'native-subagent-history-head');
     const back = el('button', 'btn ghost tiny native-subagent-return', uiText('返回父会话', 'Back to parent conversation')); back.type = 'button'; back.onclick = close;
     const title = el('h2', '', task.name); title.id = titleId;
@@ -104,5 +109,9 @@ export function openSubagentHistory({ parent, task, read = fetchSubagentHistory 
     // Re-read from the first page but retain existing nodes and disclosure state.
     refresh.onclick = () => { cursor = null; void load(); };
     void load();
-  }, () => { alive = false; controller.abort(); }, { className: 'native-subagent-history', labelledBy: titleId });
+  }, () => {
+    alive = false;
+    signal?.removeEventListener('abort', retire);
+    controller.abort();
+  }, { className: 'native-subagent-history', labelledBy: titleId });
 }

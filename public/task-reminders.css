@@ -1,0 +1,20 @@
+.task-reminder-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-3);
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+}
+.task-reminder-field, .task-reminder-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  color: var(--ds-text-primary);
+  font-size: var(--text-md);
+}
+.task-reminder-field { justify-content: space-between; flex-wrap: wrap; }
+.task-reminder-field .modal-input { width: 10em; max-width: 100%; margin: 0; font-variant-numeric: tabular-nums; }
+.task-reminder-note { color: var(--ds-text-secondary); font-size: var(--text-sm); line-height: var(--leading-caption); }
+.task-reminder-note:empty { display: none; }
+.task-reminder-dialog .modal-actions { flex-wrap: wrap; }
+.task-reminder-dialog .modal-actions .ghost { margin-inline-end: auto; }

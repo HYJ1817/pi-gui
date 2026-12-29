@@ -3132,9 +3132,9 @@ staticCheck();
 
   // --- 弹层：更多 ---
   $('btnMore').click();
-  check('更多菜单保留原有七项并新增定向压缩和已保存摘要，重启仍在设置中', () => {
+  check('Classic 更多菜单包含任务回顾、定向压缩和已保存摘要，重启仍在设置中', () => {
     const labels = [...window.document.querySelectorAll('#modalCard .modal-item')].map(item => item.textContent.trim());
-    const expected = ['从消息分叉', '本会话变更', '开发进程', '重命名会话', '导出会话 HTML', '压缩上下文', '定向压缩…', '已保存的压缩摘要', '会话统计'];
+    const expected = ['从消息分叉', '本会话变更', '开发进程', '任务回顾', '重命名会话', '导出会话 HTML', '压缩上下文', '定向压缩…', '已保存的压缩摘要', '会话统计'];
     return labels.length === expected.length && expected.every(label => labels.includes(label));
   });
   $('modal').click();
@@ -4605,9 +4605,11 @@ staticCheck();
     await new Promise((r) => setTimeout(r, 40));
     const card = $('workSurface');
 
-    check('Planner：面板有「计划」与「Agent」两个 Tab', () => {
+    check('Planner：计划、会话看板和 Agent 三个 Tab 各自对应面板', () => {
       const labels = [...card.querySelectorAll('.ext-tab')].map((b) => b.textContent);
-      return (labels.length === 2 && labels[0] === '计划' && labels[1] === 'Agent') || JSON.stringify(labels);
+      return (labels.length === 3 && labels[0] === '计划' && labels[1] === '会话看板' && labels[2] === 'Agent'
+        && ['Plans', 'Board', 'Agents'].every(key => $('plannerTab' + key).getAttribute('aria-controls') === $('plannerPanel' + key).id))
+        || JSON.stringify(labels);
     });
     check('Planner：计划列表渲染出当前项目的计划（含已完成的旧计划）', () => {
       const names = [...card.querySelectorAll('.ext-name')].map((n) => n.textContent);
@@ -4690,7 +4692,7 @@ staticCheck();
     }
 
     // 48. Agent Tab
-    card.querySelectorAll('.ext-tab')[1].onclick();
+    card.querySelector('#plannerTabAgents').click();
     await new Promise((r) => setTimeout(r, 40));
     check('48. Agent Tab 列出全部 agent，并标出可用的', () => {
       const txt = [...card.querySelectorAll('.ext-panel')].find((p) => p.style.display !== 'none').textContent;
@@ -9688,11 +9690,12 @@ staticCheck();
 
     /* ---------- 快捷键注册表 ---------- */
     check('P24 快捷键：注册表无冲突（重复键位在装配时就炸）', () => window.assertNoConflicts() === true);
-    check('P24 快捷键：八条动作都在表里，旧命令面板键位已移除', () => {
+    check('P24 快捷键：原有动作和 Alt+N 都在表里，旧命令面板键位已移除', () => {
       const list = window.listShortcuts();
       const ids = list.map((s) => s.id);
       const want = ['shortcut-help', 'view-chat', 'view-planner', 'view-changes', 'view-extensions', 'work-changes', 'work-terminal', 'work-files'];
-      return (list.length === 8 && want.every((id) => ids.includes(id)) && !ids.includes('palette') && !ids.includes('palette-alt')
+      return (list.length === want.length + 1 && want.every((id) => ids.includes(id)) && !ids.includes('palette') && !ids.includes('palette-alt')
+        && list.some(s => s.id === 'session.nextAttention' && s.effectiveCombo === 'alt+n')
         && list.every((s) => s.label && s.display)) || JSON.stringify(ids);
     });
     check('P24 快捷键：Ctrl+K / Ctrl+Shift+P 不再打开任何面板或视图', () => {

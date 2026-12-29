@@ -1,4 +1,6 @@
 import { uiText } from './ui-language.js';
+import { checkpointFromHistory } from './task-checkpoint-model.js';
+import { mountTaskRecap } from './task-checkpoint-view.js';
 
 // Keep this in step with lib/compaction-command.js. Reject excess paste in
 // place: silently cutting an instruction can reverse the user's intent.
@@ -104,7 +106,7 @@ function statusLine() {
 
 // Each dialog owns its request. The reused modal card, the selected
 // conversation ID and a matching response alone cannot authorize a paint.
-export function createCompactionDialogs({ openModal, read, subscribe }) {
+export function createCompactionDialogs({ openModal, read, readClassic, subscribe }) {
   let reconcile = null, retireClassic = null;
   function open(target, title, build) {
     if (!target.current()) return;
@@ -278,5 +280,35 @@ export function createCompactionDialogs({ openModal, read, subscribe }) {
       void load();
     });
   }
-  return { configure, summaries, reconcile: () => reconcile?.(), retireClassic: () => retireClassic?.() };
+  function recap(target) {
+    open(target, uiText('任务回顾', 'Task recap'), ({ card, close, current, signal }) => {
+      const loading = node('div', 'task-recap-loading', uiText('正在核对当前分支…', 'Checking the current branch…'));
+      loading.setAttribute('role', 'status');
+      card.append(loading);
+      const owner = target.owner && { ...target.owner };
+      const branchEpoch = target.branchEpoch;
+      const readHistory = innerSignal => readClassic?.({ owner, branchEpoch }, { signal: innerSignal });
+      void Promise.resolve(readHistory(signal)).then(packet => {
+        if (!current()) return;
+        loading.remove();
+        const data = packet?.ok ? checkpointFromHistory(packet) : checkpointFromHistory(null);
+        const readSummary = read ? async innerSignal => {
+          if (!current()) return null;
+          return read({ owner, branchEpoch }, { signal: innerSignal });
+        } : null;
+        mountTaskRecap({
+          card, close, current, signal, data, before: null,
+          initialError: packet?.ok !== true,
+          historyLabel: uiText('当前 Classic 分支', 'Current Classic branch'),
+          readHistory, readSummary,
+        });
+      }).catch(() => {
+        if (!current()) return;
+        loading.remove();
+        mountTaskRecap({ card, close, current, signal, data: checkpointFromHistory(null), before: null,
+          initialError: true, historyLabel: uiText('当前 Classic 分支', 'Current Classic branch'), readHistory, readSummary: null });
+      });
+    });
+  }
+  return { configure, summaries, recap, reconcile: () => reconcile?.(), retireClassic: () => retireClassic?.() };
 }

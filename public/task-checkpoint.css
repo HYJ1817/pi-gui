@@ -1,0 +1,23 @@
+.task-recap-open{flex:none;width:28px;height:28px;padding:0}
+.task-recap-open svg{width:16px;height:16px}
+.task-recap-banner{display:flex;align-items:center;gap:var(--ui-space-2);margin-block-start:var(--ui-space-2);font-size:var(--text-sm);line-height:var(--leading-caption);color:var(--ds-text-secondary);overflow-wrap:anywhere}
+.task-recap-banner>[role="status"]{min-width:0;flex:1}
+.task-recap-dialog{display:flex;flex-direction:column;gap:var(--ui-space-2);overflow-wrap:anywhere}
+.task-recap-body{max-block-size:58vh;overflow:auto;overscroll-behavior:contain;padding-inline-end:var(--ui-space-1);color:var(--ds-text-primary)}
+.task-recap-body:focus-visible{outline:2px solid var(--ds-focus);outline-offset:2px}
+.task-recap-note{color:var(--ds-text-secondary);font-size:var(--text-sm);line-height:var(--leading-caption);white-space:pre-wrap}
+.task-recap-section{margin:var(--ui-space-3) 0 var(--ui-space-1);font-size:var(--text-md);line-height:var(--leading-ui);font-weight:var(--font-weight-control);color:var(--ds-text-primary)}
+.task-recap-line,.task-recap-tool,.task-recap-task{display:flex;align-items:flex-start;gap:var(--ui-space-2);padding-block:var(--ui-space-1);line-height:var(--leading-ui);overflow-wrap:anywhere}
+.task-recap-line>span:first-child{min-width:0;flex:1}
+.task-recap-show{flex:none}
+.task-recap-source{margin-block:var(--ui-space-1)}
+.task-recap-quote{margin-block-start:var(--ui-space-1);padding:var(--ui-space-2);border-radius:var(--radius-xs);background:var(--ds-surface-input);color:var(--ds-text-primary);white-space:pre-wrap;user-select:text}
+.task-recap-task[data-state="completed"],.task-recap-tool[data-state="success"]{color:var(--ds-text-success)}
+.task-recap-task[data-state="failed"],.task-recap-tool[data-state="error"],.task-recap-tool[data-state="interrupted"]{color:var(--ds-text-danger)}
+.task-recap-task[data-state="in_progress"],.task-recap-tool[data-state="running"],.task-recap-tool[data-state="waiting"]{color:var(--ds-text-warning)}
+.task-recap-loading{color:var(--ds-text-secondary);font-size:var(--text-sm);line-height:var(--leading-caption)}
+@media(max-width:560px){
+  .task-recap-banner{align-items:flex-start;flex-wrap:wrap}
+  .task-recap-banner>[role="status"]{flex-basis:100%}
+  .task-recap-body{max-block-size:54vh}
+}

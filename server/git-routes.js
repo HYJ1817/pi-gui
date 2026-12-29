@@ -37,27 +37,47 @@ function gitStatusOf(result) {
  * @param withScopedWorkspace 可选的会话 authority wrapper。必须在整个 action
  *        完成后才释放 P32.2 lifecycle lock；action(null) 仅用于经典请求。
  */
-export function createGitRoutes({ runtime, withScopedWorkspace = null, admission = null, protectedRoots = [] }) {
-  async function admitted(req, res, url, cwd, markSessionEdits) {
+export function createGitRoutes({ runtime, withScopedWorkspace = null, admission = null, protectedRoots = [], readStatus = gitStatus }) {
+  // Batch only requests admitted before the scan starts. Each caller retains
+  // its own workspace lock and marks its own copy with session-specific edits.
+  const pending = new Map();
+  async function status(cwd, identity) {
+    if (!cwd || !identity?.id || !identity.epoch) return readStatus(cwd, { protectedRoots });
+    const key = JSON.stringify([cwd, identity.id, identity.epoch]);
+    let batch = pending.get(key);
+    if (!batch) {
+      batch = { count: 0 };
+      pending.set(key, batch);
+      batch.read = new Promise(resolve => setImmediate(resolve)).then(() => {
+        if (pending.get(key) === batch) pending.delete(key);
+        return readStatus(cwd, { protectedRoots });
+      });
+    }
+    batch.count++;
+    const result = await batch.read;
+    return batch.count > 1 ? structuredClone(result) : result;
+  }
+  async function admitted(req, res, url, cwd, markSessionEdits, identity) {
     const writing = req.method === 'POST' && ['restore', 'restore-all'].includes(url.pathname.slice('/api/git/'.length));
+    if (writing) pending.clear();
     const release = writing && cwd ? admission?.enterWriter(cwd) : null;
-    try { return await operate(req, res, url, cwd, markSessionEdits); } finally { release?.(); }
+    try { return await operate(req, res, url, cwd, markSessionEdits, identity); } finally { release?.(); }
   }
   async function handle(req, res, url) {
     try {
       if (!withScopedWorkspace) return await admitted(req, res, url, runtime.getCurrentCwd());
-      return await withScopedWorkspace(req, (cwd, markSessionEdits) => cwd === null
-        ? admitted(req, res, url, runtime.getCurrentCwd()) : admitted(req, res, url, cwd, markSessionEdits));
+      return await withScopedWorkspace(req, (cwd, markSessionEdits, identity) => cwd === null
+        ? admitted(req, res, url, runtime.getCurrentCwd()) : admitted(req, res, url, cwd, markSessionEdits, identity));
     } catch (error) {
       return json(res, 409, { ok: false, isRepo: false, code: error.code || 'workspace_unavailable',
         error: '这条会话的工作区当前不可用，请刷新后重试。' });
     }
   }
-  function operate(req, res, url, cwd, markSessionEdits) {
+  function operate(req, res, url, cwd, markSessionEdits, identity) {
     const sub = url.pathname.slice('/api/git/'.length);
 
     if (sub === 'status' && req.method === 'GET') {
-      return gitStatus(cwd, { protectedRoots })
+      return status(cwd, identity)
         .then(r => {
           if (r.ok && r.isRepo) markSessionEdits?.(r, protectedRoots);
           return json(res, 200, r);

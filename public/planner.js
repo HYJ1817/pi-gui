@@ -47,6 +47,8 @@ import { afterSessionSwitch } from './rpc.js';
 import { classicThreadSessionId } from './messages.js';
 import { openChangesPanel } from './git.js';
 import { openWorkSurface } from './ui/workspace-surface.js';
+import { uiText } from './ui-language.js';
+import { createSessionBoard } from './session-board.js';
 
 /* ---------- 状态与文案表 ---------- */
 
@@ -402,6 +404,10 @@ function planRelations(plan) {
 let executionHandler = null;
 let taskSessionViewer = null;
 export function setTaskSessionViewer(fn) { taskSessionViewer = typeof fn === 'function' ? fn : null; }
+// The composition root owns selection. Board links must open history without
+// automatically resuming a dormant runtime.
+let sessionBoardViewer = null;
+export function setSessionBoardViewer(fn) { sessionBoardViewer = typeof fn === 'function' ? fn : null; }
 /** 由 app.js 装配：SSE 收到 execution_event 时转给当前打开的面板。 */
 export function setExecutionHandler(fn) {
   executionHandler = fn;
@@ -544,6 +550,7 @@ export function openPlanner(focus = null) {
       attemptOpen.clear();
     }
     instance.onDispose(() => {
+      board.dispose();
       clearTimeout(settleTimer);
       setExecutionHandler(null);
       dropPlannerState();
@@ -567,43 +574,69 @@ export function openPlanner(focus = null) {
 
     const tabs = el('div', 'ext-tabs');
     tabs.setAttribute('role', 'tablist');
-    tabs.setAttribute('aria-label', '任务视图');
-    const tabPlans = el('button', 'ext-tab on', '计划');
-    const tabAgents = el('button', 'ext-tab', 'Agent');
-    tabPlans.id = 'plannerTabPlans';
-    tabAgents.id = 'plannerTabAgents';
-    tabPlans.setAttribute('role', 'tab');
-    tabAgents.setAttribute('role', 'tab');
-    tabPlans.setAttribute('aria-controls', 'plannerPanelPlans');
-    tabAgents.setAttribute('aria-controls', 'plannerPanelAgents');
-    tabs.append(tabPlans, tabAgents);
-
+    tabs.setAttribute('aria-label', uiText('任务视图', 'Task views'));
     const body = el('div', 'ext-body');
     const plansPane = el('div', 'ext-panel planner-pane');
-    const agentsPane = el('div', 'ext-panel');
-    plansPane.id = 'plannerPanelPlans';
-    agentsPane.id = 'plannerPanelAgents';
-    plansPane.setAttribute('role', 'tabpanel');
-    agentsPane.setAttribute('role', 'tabpanel');
-    plansPane.setAttribute('aria-labelledby', tabPlans.id);
-    agentsPane.setAttribute('aria-labelledby', tabAgents.id);
-    agentsPane.classList.add('planner-agents');
-    agentsPane.style.display = 'none';
-    body.append(plansPane, agentsPane);
+    const boardPane = el('div', 'ext-panel session-board');
+    const agentsPane = el('div', 'ext-panel planner-agents');
+    const views = [
+      ['Plans', uiText('计划', 'Plans'), plansPane],
+      ['Board', uiText('会话看板', 'Session board'), boardPane],
+      ['Agents', 'Agent', agentsPane],
+    ];
+    const board = createSessionBoard(boardPane, {
+      conversationId, plannerAlive, onCreated: reload,
+      viewSession: locator => sessionBoardViewer?.(locator),
+      viewAttempt: (id, task, attempt, stillHere) => {
+        if (stillHere && !stillHere()) return;
+        void doOpenSession(id, task, attempt, true, stillHere);
+      },
+      async viewTask(planId, taskId, stillHere) {
+        if (current?.id !== planId && !await loadSelection(planId, false, stillHere)) return;
+        if (!stillHere() || current?.id !== planId) return;
+        const target = [...detailWrap.querySelectorAll('.planner-task')].find(n => n.dataset.taskId === taskId);
+        if (!target) return toast(uiText('任务已变化，请刷新看板', 'Task changed. Refresh the board.'), 'warn');
+        showTab(0);
+        target.tabIndex = -1;
+        target.focus({ preventScroll: true });
+        target.scrollIntoView?.({ block: 'center' });
+      },
+    });
+    function showTab(index) {
+      views.forEach(([, , pane], i) => {
+        const active = i === index;
+        const tab = tabs.children[i];
+        tab.classList.toggle('on', active);
+        tab.setAttribute('aria-selected', String(active));
+        tab.tabIndex = active ? 0 : -1;
+        pane.style.display = active ? '' : 'none';
+      });
+      if (views[index][2] === boardPane) board.enter();
+      else board.leave();
+    }
+    views.forEach(([key, label, pane], i) => {
+      const tab = el('button', 'ext-tab', label);
+      tab.type = 'button';
+      tab.id = 'plannerTab' + key;
+      pane.id = 'plannerPanel' + key;
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-controls', pane.id);
+      pane.setAttribute('role', 'tabpanel');
+      pane.setAttribute('aria-labelledby', tab.id);
+      tab.onclick = () => showTab(i);
+      tab.onkeydown = event => {
+        const n = views.length;
+        const next = { ArrowLeft: (i + n - 1) % n, ArrowRight: (i + 1) % n, Home: 0, End: n - 1 };
+        if (!Object.hasOwn(next, event.key) || event.isComposing) return;
+        event.preventDefault();
+        showTab(next[event.key]);
+        tabs.children[next[event.key]].focus();
+      };
+      tabs.append(tab);
+      body.append(pane);
+    });
     card.append(tabs, body);
-
-    const showTab = (which) => {
-      const isPlans = which === 'plans';
-      tabPlans.classList.toggle('on', isPlans);
-      tabAgents.classList.toggle('on', !isPlans);
-      tabPlans.setAttribute('aria-selected', String(isPlans));
-      tabAgents.setAttribute('aria-selected', String(!isPlans));
-      plansPane.style.display = isPlans ? '' : 'none';
-      agentsPane.style.display = isPlans ? 'none' : '';
-    };
-    tabPlans.onclick = () => showTab('plans');
-    tabAgents.onclick = () => showTab('agents');
-    showTab('plans');
+    showTab(0);
 
     /* ================= 计划列表（左） ================= */
 
@@ -658,9 +691,10 @@ export function openPlanner(focus = null) {
 
     const validDetail = (r, id = r?.plan?.id) => r?.ok && id && r.plan?.id === id && Array.isArray(r.plan.tasks);
 
-    async function loadSelection(id, restore = false) {
+    async function loadSelection(id, restore = false, sourceCurrent = null) {
+      if (sourceCurrent && !sourceCurrent()) return false;
       const owns = await beginSelection();
-      const currentSelection = () => owns?.() && (!restore || (selectionKey === plannerSelectionKey(conversationId)
+      const currentSelection = () => owns?.() && (!sourceCurrent || sourceCurrent()) && (!restore || (selectionKey === plannerSelectionKey(conversationId)
         && plans.some(plan => plan.id === id)));
       if (!currentSelection()) return false;
       const r = await fetchPlan(id, conversationId);
@@ -1884,12 +1918,12 @@ export function openPlanner(focus = null) {
      * `afterSessionSwitch()`（清对话区、清变更账本、重画会话列表、boot 重建历史）。
      * 不这么做就会出现「会话切了但界面还挂着上一个会话的消息」。
      */
-    async function doOpenSession(planId, taskId, attempt) {
-      const preview = Boolean(conversationId || S.streaming || S.submitting || S.stopping || S.fallbackActive);
+    async function doOpenSession(planId, taskId, attempt, fromBoard = false, boardValid = null) {
+      const preview = Boolean(fromBoard || conversationId || S.streaming || S.submitting || S.stopping || S.fallbackActive);
       const previousSessionId = preview ? null : classicThreadSessionId();
       try {
         const r = await openPlanTaskSession(planId, taskId, attempt, preview, conversationId);
-        if (!plannerAlive()) return;
+        if (!plannerAlive() || fromBoard && (!board.isCurrent() || boardValid && !boardValid())) return;
         if (!r.ok) {
           // 「没有可关联的会话」「会话已删除」都是正常结果，用 warn 不用 error
           toast(r.error || '打开会话失败', 'warn');

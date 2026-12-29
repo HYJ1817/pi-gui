@@ -242,6 +242,10 @@ export const htmlWidgetAction = (body, { signal } = {}) =>
 
 export const getClassicExecutionHistory = ({ owner, branchEpoch }, { signal } = {}) =>
   sendJSON('/api/execution-history', { body: { owner, branchEpoch }, applicationScoped: true, signal });
+// Manual Classic task recap uses the same owner-bound route with a separate
+// read-only projection. It does not require persisted execution evidence.
+export const getClassicBranchHistory = ({ owner, branchEpoch }, { signal } = {}) =>
+  sendJSON('/api/execution-history', { body: { owner, branchEpoch, mode: 'task-recap' }, applicationScoped: true, signal });
 export const readCompactionSummary = (body, { signal } = {}) =>
   sendJSON('/api/compaction-summary', { body, applicationScoped: true, signal });
 let observeRuntimeOperation = () => {};

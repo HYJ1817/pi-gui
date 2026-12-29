@@ -2,7 +2,7 @@
  * reads status/history only. The shared runtime store remains the sole SSE
  * reducer; receipts below contain capabilities, never invented messages. */
 import { fetchSubagentConversation, sendSubagentConversation, stopSubagentConversation } from './api.js';
-import { projectNativeTask, subagentParent } from './subagent-model.js';
+import { projectNativeTask, subagentParentKey, subagentParentRequest } from './subagent-model.js';
 import { createRuntimeConversation } from './runtime-conversation.js';
 import { runtimeStore, onRuntimeChange } from './runtime-state.js';
 import { openSecondarySurface } from './ui/secondary-surface.js';
@@ -19,9 +19,10 @@ export function createSubagentConversations({ openSurface = openSecondarySurface
   query = fetchSubagentConversation, send = sendSubagentConversation, stop = stopSubagentConversation,
   store = runtimeStore, subscribe = onRuntimeChange, requestId = () => crypto.randomUUID() } = {}) {
   const surfaces = new Set();
-  function open({ parent: requestedParent, task: requestedTask }) {
-    const parent = subagentParent(requestedParent), task = projectNativeTask(requestedTask);
-    if (!parent || !task?.canViewDetails || !task.childConversationId) return null;
+  function open({ parent: requestedParent, task: requestedTask, signal }) {
+    const parent = subagentParentRequest(requestedParent), task = projectNativeTask(requestedTask);
+    if (signal?.aborted || !parent || !task?.canViewDetails || !task.childConversationId) return null;
+    const parentKey = subagentParentKey(requestedParent);
     const conversationId = task.childConversationId, taskId = task.taskId;
     return openSurface('subagent-chat:' + conversationId, (host, surface) => {
       host.classList.add('subagent-conversation-surface');
@@ -29,7 +30,7 @@ export function createSubagentConversations({ openSurface = openSecondarySurface
       let alive = true, status = null, pending = false, loading = false, dirty = false, revision = 0;
       let notice = '', lastRuntime = runtimeIdentity(store.get(conversationId)), historyNeeded = false;
       let view;
-      const current = () => alive && surface.isCurrent() && boundIdentity !== null
+      const current = () => alive && !signal?.aborted && surface.isCurrent() && boundIdentity !== null
         && stableIdentity(store.get(conversationId)) === boundIdentity;
       const base = () => ({ parent: { ...parent }, taskId });
       const valid = result => result?.ok === true && result.version === 1 && result.taskId === taskId
@@ -91,8 +92,10 @@ export function createSubagentConversations({ openSurface = openSecondarySurface
       const channel = { isCurrent: current, getState: capabilities, refresh,
         send: message => act('send', message), stop: () => act('stop') };
       view = createView({ host, channel });
-      const entry = { taskId, conversationId, invalidate() { dirty = true; void refresh(); } };
+      const entry = { taskId, conversationId, parentKey, invalidate() { dirty = true; void refresh(); } };
       surfaces.add(entry);
+      const retire = () => surface.close();
+      signal?.addEventListener('abort', retire, { once: true });
       view.show(conversationId);
       void view.readHistory();
       void refresh();
@@ -113,6 +116,7 @@ export function createSubagentConversations({ openSurface = openSecondarySurface
       });
       surface.onDispose(() => {
         alive = false; revision++;
+        signal?.removeEventListener('abort', retire);
         surfaces.delete(entry); unsubscribe(); unwatch(); view.dispose();
         // Closing a tab is not cancellation and never calls channel.stop().
       });
@@ -121,7 +125,9 @@ export function createSubagentConversations({ openSurface = openSecondarySurface
   return { open,
     observe(event) {
       if (!['subagent_conversation', 'subagent_task'].includes(event?.type)) return;
+      if (event.type === 'subagent_task' && event.receipt) return; // No child history changed.
       for (const surface of surfaces) if (surface.taskId === event.taskId
+        && (!event.parent || surface.parentKey === subagentParentKey(event.parent))
         && (event.type === 'subagent_task' || surface.conversationId === event.conversationId)) surface.invalidate();
     },
   };

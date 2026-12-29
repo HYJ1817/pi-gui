@@ -1,0 +1,79 @@
+{
+  "kind": "cumulative canonical review; original failures retained",
+  "head": "9d03bc22b6b59d5ec8a54a976fc75860f5bfa862",
+  "finishedAt": "2026-12-29T10:02:34.942Z",
+  "node": "v24.22.1",
+  "platform": "win32",
+  "planDigest": "e50c562b08fc4db03562988296c9ab726e3789a3c5ad826745ab51a3d7b275e8",
+  "totalCommands": 484,
+  "passedCommands": 481,
+  "failedCommands": [
+    {
+      "index": 48,
+      "command": "node --test tests/html-artifact-branches.cjs",
+      "code": 1,
+      "evidence": "html-artifact-branches-exact-recheck.log"
+    },
+    {
+      "index": 325,
+      "command": "node --test tests/native-subagent-protocol.cjs tests/native-subagent-store.cjs tests/native-subagent-service.cjs tests/native-subagent-delivery-integration.cjs tests/native-subagent-bridge.cjs tests/native-subagent-authority.cjs tests/native-subagent-extension.cjs tests/native-subagent-native-history.cjs tests/native-subagent-routes.cjs tests/native-subagent-coordination.cjs tests/native-subagent-production.cjs tests/native-subagent-conversation.cjs tests/native-subagent-load.cjs",
+      "code": 1,
+      "evidence": "canonical-325.log"
+    },
+    {
+      "index": 418,
+      "command": "node tests/extension-ui.cjs",
+      "code": 1,
+      "evidence": "canonical-418.log"
+    }
+  ],
+  "reportedNodeSkips": 8,
+  "nodeSkips": [
+    {
+      "file": "canonical-81.log",
+      "count": 1
+    },
+    {
+      "file": "canonical-268.log",
+      "count": 6
+    },
+    {
+      "file": "canonical-325.log",
+      "count": 1
+    }
+  ],
+  "explicitSkipNotes": [
+    {
+      "file": "npm-test.log",
+      "count": 3
+    },
+    {
+      "file": "canonical-112.log",
+      "count": 1
+    },
+    {
+      "file": "canonical-136.log",
+      "count": 1
+    },
+    {
+      "file": "canonical-146.log",
+      "count": 1
+    },
+    {
+      "file": "canonical-470.log",
+      "count": 2
+    },
+    {
+      "file": "canonical-483.log",
+      "count": 1
+    }
+  ],
+  "sources": {
+    "public/planner.js": "ab49211416c48a29a930c304d37f6111e6162a713a099abded449c185c6dc43f",
+    "public/runtime-store.js": "3c1f601b31fba61b43dd19d946e8c925fe0394b356b6f678e54eb5b4d0efdc32",
+    "public/session-board-model.js": "e192249fc8a24e4fd3a0112397306279d5ad5859f86fafc58c8f5f318cec677b",
+    "public/session-board.js": "b82c21b309cc829567ba8a04ae06833201fa1542439a33a8ff792f8352eacd6f",
+    "tests/runtime-scope-ui.cjs": "15c694aea093fadf9bebd7c4520e1d233707d83d48f5c479b467c5a2ae9f97ea",
+    "tests/session-board.cjs": "ecd3ddae43f6f12c4e7a824e361ec233f01577811e2cf19df6ee5f18ad21f70d"
+  }
+}

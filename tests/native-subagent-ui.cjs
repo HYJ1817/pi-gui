@@ -434,8 +434,18 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
   const app = fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8');
   const runtime = fs.readFileSync(path.join(__dirname, '../public/runtime-conversation.js'), 'utf8');
   check('Classic has reconnect refresh', () => assert.match(app, /classicSubagentTasks\.refresh\(\)/));
-  check('Runtime has shared native view for established sessions and skips provisional drafts', () =>
-    assert.match(runtime, /subagentTasks\.setParent\(r\?\.item\?\.provisional \? null : \{ kind: 'runtime'/));
+  const { runtimeTaskParent } = await import('../public/subagent-scope.js');
+  check('Runtime has shared native view for established sessions and skips provisional drafts', () => {
+    assert.match(runtime, /subagentTasks\.setParent\(runtimeTaskParent\(r, store\.backendInstance\(\)\)/);
+    const item = { conversationId: other.conversationId, kind: 'project', nativeSessionId: 'native' };
+    assert.equal(runtimeTaskParent({ item: { ...item, provisional: true } }, 'backend'), null);
+    assert.equal(runtimeTaskParent({ item: { ...item, kind: 'subagent' } }, 'backend'), null);
+    const target = runtimeTaskParent({ item, branchEpoch: 3 }, 'backend');
+    assert.equal(target.kind, 'runtime');
+    assert.equal(target.conversationId, other.conversationId);
+    assert.equal(target.scope.branchEpoch, 3);
+    assert.equal(target.scope.backendInstance, 'backend');
+  });
   check('Runtime history disables native control', () => assert.match(runtime, /readOnly: Boolean\(view.history\) \|\| !r\?\.owner/));
   check('app native authority only observes explicit channel', () => assert.match(app, /evt\.type === 'subagent_task'/));
   check('nested runtime payload cannot grant native task authority', () => assert.doesNotMatch(app, /evt\.event\?\.type === 'subagent_task'/));

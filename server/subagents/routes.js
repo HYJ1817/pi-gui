@@ -7,6 +7,7 @@ import { json, readRawBody } from '../http-utils.js';
 import { activePath } from '../session-edit-target.js';
 import { timelineFromMessages } from '../../public/runtime-timeline.js';
 import { projectTask, needsTaskStop, isTaskCleanupRetry, TERMINAL_TASK_STATES } from './protocol.js';
+import { deliveryIndex, projectDelivery } from './receipts.js';
 
 const fail = code => { throw Object.assign(Error('Native task operation unavailable.'), { code }); };
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -84,21 +85,24 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
     for (const root of store.listRoots()) {
       if (!ownsAnchor(parent, root.parentAnchor)) continue;
       const readOnly = request.kind !== root.parentAnchor.kind || parent.canControl !== true;
+      const deliveries = deliveryIndex(root);
       for (const task of root.tasks) {
-        if (!selected || selected.has(task.taskId)) rows.push({ task, anchor: root.parentAnchor, readOnly });
+        if (!selected || selected.has(task.taskId)) rows.push({ task, anchor: root.parentAnchor, readOnly,
+          delivery: task.rootJobId === root.rootJobId ? deliveries.get(task.taskId) : null });
       }
     }
     if (!await current(parent)) fail('stale_parent_scope');
     if (!selected) rows.sort((a, b) => String(a.task.createdAt).localeCompare(String(b.task.createdAt)) || a.task.taskId.localeCompare(b.task.taskId));
     return { parent, rows };
   }
-  function view(task, readOnly = false) {
+  function view({ task, readOnly, delivery }) {
     const projected = projectTask(task);
+    const receipt = projectDelivery(task, delivery);
     // A dormant/recovered nonterminal record is not proof of a live process.
     // Preserve its durable state, but make interrupted recovery explicit.
     const canCancel = !readOnly && needsTaskStop(task) && canCancelTask(task) === true;
     const recoveryRequired = !TERMINAL_TASK_STATES.includes(task.state) && !canCancel;
-    return { ...projected, ...(recoveryRequired ? { state: 'interrupted', recoveryRequired: true } : {}),
+    return { ...projected, ...(receipt ? { receipt } : {}), ...(recoveryRequired ? { state: 'interrupted', recoveryRequired: true } : {}),
       canCancel, canViewDetails: Boolean(projected.childConversationId),
       capabilities: { ...projected.capabilities, cancel: canCancel } };
   }
@@ -115,7 +119,7 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
       // Use the exact same scoped inventory and projection as pagination.
       // IDs outside this parent's current path are indistinguishable from missing IDs.
       const { rows } = await inventory(request, selected);
-      return { ok: true, version: 1, tasks: rows.map(row => view(row.task, row.readOnly)), cursor: null };
+      return { ok: true, version: 1, tasks: rows.map(view), cursor: null };
     }
     const limit = body.limit === undefined ? 25 : body.limit;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) fail('invalid_request');
@@ -132,7 +136,7 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
       if (!offset) fail('invalid_task_cursor');
     }
     const page = rows.slice(offset, offset + limit);
-    return { ok: true, version: 1, tasks: page.map(row => view(row.task, row.readOnly)),
+    return { ok: true, version: 1, tasks: page.map(view),
       cursor: offset + page.length < rows.length ? encode({ scope, after: page.at(-1).task.taskId }) : null };
   }
   async function cancel(body) {
@@ -160,7 +164,7 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
     return { ok: true, version: 1, tasks: taskIds.map(taskId => {
       const row = latest.rows.find(item => item.task.taskId === taskId);
       if (!row) fail('task_not_found');
-      return view(row.task, row.readOnly);
+      return view(row);
     }) };
   }
   async function history(body) {

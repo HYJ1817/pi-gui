@@ -268,6 +268,8 @@ Classic 与 Runtime 的工作记录标题、当前步骤或动作摘要、展开
 - 在实际样式层叠中检查边框、outline 与阴影。禁止浏览器默认蓝色焦点、旧焦点色叠加、不协调的外发光和全局清空 `outline`。仅在同一目标已有清晰替代指示时收起默认轮廓。用错误文字或标记配合 `aria-describedby` 保留错误信息，避免错误边框与焦点描边叠成双圈。原生控件继续保有原生操作语义；强制颜色模式保留可见指示，必要时用系统色 `Highlight` 回退。
 - 用真实 Tab/Shift+Tab、方向键和 Esc 检查正反路径、选中与焦点的区别。菜单或对话框关闭时把焦点还给仍存在的触发项，触发项被移除时移至合理的后继项。原生嵌入视图、粘滞区域和滚动裁切也必须给焦点留出可见空间。[W3C Focus Visible](https://www.w3.org/WAI/WCAG22/Understanding/focus-visible.html) · [W3C Non-text Contrast](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html)
 
+- 锚定弹层有多个独立操作时，可使用 `createAnchoredMenu` 的 `tabBehavior: 'within'`。Tab 和 Shift+Tab 逐项移动，到边界后再按一次关闭并回到触发项。实时刷新时按操作身份恢复焦点，目标消失时回到弹层本身。现有选择器保留原来的 Tab 行为。首个使用场景见[会话通知](../conversation-ui.md)。
+
 ### 状态语义与反馈
 
 | 状态 | 显示条件与反馈 |

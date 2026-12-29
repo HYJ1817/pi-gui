@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { validateSpawnInput, validateTaskQuery, projectTask, projectTaskProgress, createTaskId, validateExecutionPolicy, needsTaskStop, isTaskCleanupRetry, TERMINAL_TASK_STATES } from './protocol.js';
 import { normalizeTaskResult, deliverySummary, projectToolTask, taskPage, taskSelection } from './result.js';
+import { deliveryIndex, projectDelivery } from './receipts.js';
 
 const fail = code => Object.assign(new Error(code), { code });
 const copy = value => structuredClone(value);
@@ -108,13 +109,30 @@ export function createSubagentService({ store, validateScope = () => false,
       if (needsTaskStop(task)) binding.stopTasks.set(task.taskId, task);
       else binding.stopTasks.delete(task.taskId);
     }
+    const deliveries = tasks.some(terminal) ? deliveryIndex(root) : null;
     for (const task of tasks) {
       try {
+        const receipt = projectDelivery(task, deliveries?.get(task.taskId));
         publish({ type: 'subagent_task', version: 1, origin: 'app_owned', rootJobId: root.rootJobId,
-          taskId: task.taskId, revision: task.revision, task: view(task, binding) }, binding.scope);
+          taskId: task.taskId, revision: task.revision, task: { ...view(task, binding), ...(receipt ? { receipt } : {}) } }, binding.scope);
       } catch { /* An observer cannot change a committed task or its authority. */ }
     }
     for (const wake of listeners) wake(binding, deliveriesChanged, tasks);
+  }
+  // A receipt has its own revision. Do not replay a completion, its body or
+  // action grants, advance the task revision, or wake execution waiters.
+  function publishReceipts(binding, before, root) {
+    const prior = deliveryIndex(before), current = deliveryIndex(root);
+    for (const task of root.tasks) {
+      const row = current.get(task.taskId);
+      if (!row || row.revision === prior.get(task.taskId)?.revision || row.state === 'inflight'
+        || root.closed && needsTaskStop(task)) continue; // freeze also publishes a full capability update
+      try {
+        const receipt = projectDelivery(task, row);
+        if (receipt) publish({ type: 'subagent_task', version: 1, origin: 'app_owned', rootJobId: root.rootJobId,
+          taskId: task.taskId, revision: task.revision, receipt }, binding.scope);
+      } catch { /* The next scoped query can recover the committed receipt. */ }
+    }
   }
   function update(binding, taskId, mutate, before = rootFor(binding)) {
     const task = before.tasks.find(item => item.taskId === taskId);
@@ -518,6 +536,7 @@ export function createSubagentService({ store, validateScope = () => false,
     // Authority changed even where the durable task revision did not.
     binding.closed = true;
     changed(root, binding, root.tasks.filter(needsTaskStop));
+    publishReceipts(binding, before, root);
   }
   function stopInventory(binding) {
     try { return binding.rootJobId ? rootFor(binding).tasks.filter(needsTaskStop) : []; }
@@ -621,6 +640,7 @@ export function createSubagentService({ store, validateScope = () => false,
       }
     });
     rememberOutbox(binding, claimed);
+    publishReceipts(binding, before, claimed);
     return rows;
   }
   async function getDeliveries(scope, { signal, waitMs = 0, limit = 4, maxBytes = 60 * 1024 } = {}) {
@@ -688,6 +708,7 @@ export function createSubagentService({ store, validateScope = () => false,
       target.state = proof?.state === 'recorded' ? 'recorded' : 'delivery_unknown';
     });
     rememberOutbox(binding, root);
+    publishReceipts(binding, latest, root);
     return { state: root.deliveries.find(item => item.deliveryId === delivery.deliveryId).state };
   }
   function resolveExecutionProfile({ requestId: id, conversationId, workspace }) {

@@ -294,7 +294,9 @@ export function createSessions({
   const TRASH = path.join(DATA, TRASH_DIR);
   // Pure summary facts, after each fresh authorized read. Titles and flags are
   // reconciled on every request; no raw session bodies are retained here.
-  const summaryCache = createSessionDerivedCache({ maxBytes: 4 * 1024 * 1024 });
+  // 2,000 native v3 summaries with full NTFS witnesses cost ~7.4 MiB in the
+  // scale fixture. A 4 MiB LRU evicted every next hit during sequential scans.
+  const summaryCache = createSessionDerivedCache({ maxBytes: 8 * 1024 * 1024 });
 
   function ensureSecureDir(location) {
     if (!nativeFiles) throw new Error('secure_files_unsupported');

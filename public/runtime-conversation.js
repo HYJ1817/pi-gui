@@ -1,5 +1,6 @@
 import { iconMarkup } from './ui/icons.js';
 import { createSubagentTasks } from './subagent-tasks.js';
+import { runtimeTaskParent } from './subagent-scope.js';
 import { createBrowserLivePreview } from './browser-live-preview.js';
 import { allCommands } from './palette-model.js';
 import { runtimeDisplayTitle } from './session-title.js';
@@ -143,6 +144,7 @@ import {
 } from './runtime-attachment-draft.js';
 import { createInlineCommandMenu } from './ui/inline-command-menu.js';
 import { onUiLanguageChange, shouldSendOnEnter, uiText } from './ui-language.js';
+import { createTaskCheckpoints } from './task-checkpoint.js';
 
 const VIZ_BLOCK_RE = /(?:^|\n)```pi-gui-viz\r?\n([\s\S]*?)\r?\n```(?=\n|$)/g;
 
@@ -729,10 +731,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       settleRuntimeSubmission(record.item.conversationId, id, abnormal);
     }
   }
-  let promptSuggestion = null, extensionUi = null;
+  let promptSuggestion = null, extensionUi = null, taskCheckpoints = null;
   const unsubscribe = onRuntimeChange(frame => {
     if (!alive) return;
     promptSuggestion?.listen(frame);
+    taskCheckpoints?.observe(frame);
     if (frame?.type === 'runtime_transport') extensionUi?.refresh();
     if (extensionUi && frame?.type === 'runtime_event' && frame.event.method === 'set_editor_text'
       && frame.owner.conversationId === id && presented()) {
@@ -1676,6 +1679,18 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     composer.append(feedback);
   }
   if (!channel) {
+    taskCheckpoints = createTaskCheckpoints({
+      store,
+      transport: getRuntimeTransport,
+      selection: () => ({ id, view: current() }),
+      historyPages,
+      presented,
+      busy: (target, view) => target !== id || Boolean(view?.pending || view?.pendingHistory || view?.pendingStop
+        || view?.dispatching || view?.submission?.current()),
+      notify: text => onNotice(text, 'warn'),
+    });
+    composerActions.insertBefore(taskCheckpoints.shortcut, stop);
+    composer.append(taskCheckpoints.banner);
     promptSuggestion = createRuntimePromptSuggestion({
       input,
       scope: () => {
@@ -5019,7 +5034,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!view.history && !r?.timeline?.length && canBrowseEarlier(r, view) && !output.contains(earlierButton)) {
       output.prepend(earlierButton);
     }
-    if (subagentTasks) subagentTasks.setParent(r?.item?.provisional ? null : { kind: 'runtime', conversationId: id }, {
+    if (subagentTasks) subagentTasks.setParent(runtimeTaskParent(r, store.backendInstance()), {
       readOnly: Boolean(view.history) || !r?.owner,
       // After an interrupted first turn even a dormant session can lack a
       // verified file. Wait for binding before querying its native branch.
@@ -5273,6 +5288,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     readingLayout.remember();
     extensionUi?.refresh();
     promptSuggestion?.refresh();
+    taskCheckpoints?.update();
   }
 
   return {
@@ -5376,6 +5392,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       extensionUi?.leave();
       delivery?.close();
       promptSuggestion?.clear();
+      taskCheckpoints?.leave();
       cancelPendingPaint();
       resetReadingIntent();
       resetOutputNavigation();
@@ -5429,10 +5446,16 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       extensionUi?.dispose();
       delivery?.close();
       promptSuggestion?.dispose();
+      taskCheckpoints?.dispose();
       offSubmission(); unsubscribe(); unsubscribeLanguage(); root.remove();
       document.removeEventListener('pi-gui:runtime-title', onTitleEvent);
       /* 只拆自己建的那一份投影；外部传进来的（`display`）归外部管。 */
       if (ownsProjection) projection.dispose();
+    },
+    openTaskRecap(targetId = id) {
+      if (channel || targetId !== id) return false;
+      taskCheckpoints?.open(targetId);
+      return true;
     },
   };
 }
