@@ -39,7 +39,7 @@ import { toast } from './ui/toast.js';
 import { uiText } from './ui-language.js';
 import { confirmModal, openModal } from './ui/modal.js';
 import { openSecondarySurface, readPaneState, writePaneState, clearPaneState } from './ui/secondary-surface.js';
-import { allHunksOpen, bindDiffToggles, countDiffLines, diffHtml, setAllHunks } from './diff.js';
+import { allHunksOpen, bindDiffToggles, countDiffLines, diffHtml, lineHash, setAllHunks } from './diff.js';
 import {
   REVIEW_LIMITS,
   beginReviewEvidenceRead,
@@ -58,7 +58,7 @@ import {
   sectionLabel as reviewSectionLabel,
 } from './diff-comments.js';
 import { loadReviewComments, saveReviewComment, removeReviewComment, reviewPersistenceState } from './review-comment-persistence.js';
-import { fillReviewComposer } from './review-fill.js';
+import { fillReviewComposer, reviewProjectDraft } from './review-fill.js';
 import { mountReviewTaskPreview } from './review-task-preview.js';
 import { selectReviewRange, rangeRows, reconcileReviewRange } from './review-comment-range.js';
 import { onRuntimeChange, runtimeStore } from './runtime-state.js';
@@ -998,6 +998,7 @@ function changeRow(f, inSession, reopenSerial = 0, listRestore = null) {
   };
 
   async function reloadDiff() {
+    dstate.projectDraft = reviewProjectDraft();
     const finishEvidence = beginReviewEvidenceRead(currentReviewScope(), f.path);
     const request = ++dstate.request;
     const scope = currentReviewScope();
@@ -1325,6 +1326,29 @@ function openReviewEditor(row, { path, section, anchor, focus = true } = {}) {
   if (focus) input.focus({ preventScroll: true });
 }
 
+// Only quote the exact rows still visible in this complete Diff. Dataset hashes
+// describe the original render, so also verify the text being copied.
+function reviewQuoteLines(block, anchor, selectedRows) {
+  const meta = reviewBlockMeta.get(block);
+  const root = block.querySelector('.diff');
+  const fingerprint = root?.dataset.fingerprint;
+  if (!root?.isConnected || !fingerprint || fingerprint !== anchor.diffFingerprint
+    || meta?.path !== anchor.path || meta.section !== anchor.section || meta.truncated) return null;
+  const rows = [...root.querySelectorAll('.d-hunkwrap > .d-row')];
+  const first = rows.indexOf(selectedRows[0]);
+  if (first < 0 || selectedRows.some((row, i) => row !== rows[first + i])) return null;
+  const lines = selectedRows.map(row => rowAnchor(row, meta.section, meta.path, fingerprint));
+  if (reconcileReviewRange(anchor, lines, fingerprint) !== 'valid') return null;
+  const prefixes = { add: '+', del: '-', context: ' ' };
+  const text = selectedRows.map(row => row.querySelector('.dl')?.textContent);
+  if (text.some((line, i) => !line || line[0] !== prefixes[lines[i].type]
+    || lineHash(line.slice(1)) !== lines[i].codeHash)) return null;
+  return text.flatMap((line, i) => {
+    const note = selectedRows[i].nextElementSibling;
+    return note?.matches('.dl.d-note') ? [line, note.textContent] : [line];
+  });
+}
+
 function chooseReviewRange(block, row, path, section, rows, fingerprint) {
   const start = reviewRangeStart;
   clearReviewRangeSelection(false);
@@ -1350,7 +1374,8 @@ function chooseReviewRange(block, row, path, section, rows, fingerprint) {
     if (!editor.querySelector('textarea')?.value && !commentForLine(old)) closeReviewEditor(a,editor.dataset.draftKey);
   }
   const first=Math.min(rows.indexOf(a),rows.indexOf(row)),last=Math.max(rows.indexOf(a),rows.indexOf(row));
-  for (const item of rows.slice(first,last+1)) {
+  const selectedRows = rows.slice(first,last+1);
+  for (const item of selectedRows) {
     item.classList.add('range-selected'); item.querySelector('.d-gutter')?.setAttribute('aria-pressed','true');
   }
   const action=document.createElement('span'); action.className='d-review-range-action';
@@ -1361,7 +1386,40 @@ function chooseReviewRange(block, row, path, section, rows, fingerprint) {
     preserveReviewDrafts(); clearReviewRangeSelection();status.textContent='';
     openReviewEditor(rows[first],{path,section,anchor});
   };
-  action.appendChild(button); rows[last].appendChild(action);
+  const quote = document.createElement('button');
+  quote.type = 'button'; quote.className = 'btn tiny ghost'; quote.textContent = '引用到对话';
+  quote.setAttribute('aria-label', `引用 Diff 选区到对话：${lineLabel({anchor})}`);
+  quote.onclick = () => {
+    if (!action.isConnected) return;
+    const lines = !reviewScopeSuspended && start.scope === currentReviewScope() && start.revision === scopeRevision
+      && reviewQuoteLines(block, anchor, selectedRows);
+    if (!lines) {
+      status.textContent = 'Diff 已变化，未引用；请重新选择当前行。';
+      return;
+    }
+    const safePath = String(path || '').replace(/[\r\n]+/g, ' ');
+    // A context line from Markdown may itself be a closing code fence.
+    const fence = '`'.repeat(1 + Math.max(2, ...lines.map(line => line.match(/^ +(`+)\s*$/)?.[1].length || 0)));
+    const text = [
+      '请处理以下 Diff 选区。',
+      '',
+      `文件：${safePath}`,
+      `分区：${reviewSectionLabel(section)}`,
+      `位置：${lineLabel({anchor})}`,
+      '',
+      fence + 'diff',
+      lines.join('\n'),
+      fence,
+    ].join('\n');
+    if (text.length > REVIEW_LIMITS.feedbackChars) {
+      status.textContent = `选区内容超过 ${REVIEW_LIMITS.feedbackChars} 字，未引用；请缩小选区。`;
+      return;
+    }
+    const result = fillReviewComposer(text, { projectDraft: reviewBlockMeta.get(block).projectDraft });
+    status.textContent = result.ok ? '已引用到当前会话草稿；不会自动发送。' : result.error;
+    if (result.ok) toast('Diff 选区已引用到当前对话草稿', 'info');
+  };
+  action.append(button, quote); rows[last].appendChild(action);
 }
 
 function paintReviewRanges(block, path, section, rows, fingerprint) {
@@ -1383,14 +1441,14 @@ function paintReviewRanges(block, path, section, rows, fingerprint) {
   }
 }
 
-function decorateReviewBlock(block, path, section, truncated) {
+function decorateReviewBlock(block, path, section, truncated, projectDraft) {
   const root = block.querySelector('.diff');
   if (!root) {
     return;
   }
   /* A fixed enum, never user text: used to scope "jump to comment" lookups. */
   block.dataset.reviewSection = section;
-  reviewBlockMeta.set(block, { path, section, truncated });
+  reviewBlockMeta.set(block, { path, section, truncated, projectDraft });
   const fingerprint = root.dataset.fingerprint || '';
   const rows = [...root.querySelectorAll('.d-hunkwrap > .d-row')];
   if (truncated) {
@@ -1420,7 +1478,7 @@ function decorateReviewBlock(block, path, section, truncated) {
       if (event.shiftKey) { chooseReviewRange(block,row,path,section,rows,fingerprint);return; }
       preserveReviewDrafts();
       clearReviewRangeSelection();
-      reviewRangeStart = { row, block, scope: currentReviewScope() };
+      reviewRangeStart = { row, block, scope: currentReviewScope(), revision: scopeRevision };
       openReviewEditor(row, { path, section, anchor });
     };
     gutter.onkeydown = event => {
@@ -1519,13 +1577,13 @@ function renderDiffInto(box, r, f, dstate, reload) {
     const block = diffBlock(staged, { commentable: !r.truncated && !r.binary });
     wrap.appendChild(block);
     /* 截断的 diff 只允许在安全区显示评论入口；真正的禁用由 decorate 完成。 */
-    decorateReviewBlock(block, f.path, 'staged', r.truncated);
+    decorateReviewBlock(block, f.path, 'staged', r.truncated, dstate.projectDraft);
   }
   if (working.trim()) {
     wrap.appendChild(sectionLabel(r.untracked ? '未跟踪文件的内容' : '工作区（尚未 git add）'));
     const block = diffBlock(working, { commentable: !r.truncated && !r.binary });
     wrap.appendChild(block);
-    decorateReviewBlock(block, f.path, 'working', r.truncated);
+    decorateReviewBlock(block, f.path, 'working', r.truncated, dstate.projectDraft);
   }
 
   /* 折叠按钮的文案和可见性要等**两个 diff 块都挂上去之后**再同步。

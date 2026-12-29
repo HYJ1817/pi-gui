@@ -5,6 +5,7 @@ const tick=()=>new Promise(r=>setTimeout(r,15));
 async function until(fn){for(let i=0;i<200;i++){if(fn())return;await tick();}throw Error('UI timeout');}
 (async()=>{
  const dom=new JSDOM(fs.readFileSync(path.join(__dirname,'../public/index.html'),'utf8'),{url:'http://127.0.0.1/'});
+ global.Event=dom.window.Event;
  Object.assign(global,{window:dom.window,document:dom.window.document,localStorage:dom.window.localStorage,CustomEvent:dom.window.CustomEvent,MutationObserver:dom.window.MutationObserver,requestAnimationFrame:fn=>setTimeout(fn,0),cancelAnimationFrame:clearTimeout});
  const {S}=await import('../public/state.js');const {initRightPane}=await import('../public/right-pane.js');
  const {configureSecondaryPane}=await import('../public/ui/secondary-surface.js');
@@ -34,6 +35,27 @@ async function until(fn){for(let i=0;i<200;i++){if(fn())return;await tick();}thr
  check('Shift click selects five code rows with a lightweight action',()=>document.querySelectorAll('.d-row.range-selected').length===5&&document.querySelector('.d-review-range-action button'));
  check('selection does not overwrite a single-line draft',()=>editors()[0].querySelector('textarea').value==='original single draft');
  check('selected gutters expose an accessible pressed state',()=>rows().slice(0,5).every(r=>r.querySelector('.d-gutter').getAttribute('aria-pressed')==='true'));
+ document.querySelector('#input').value='已有对话草稿';
+ const quote=document.querySelector('.d-review-range-action button[aria-label^="引用 Diff 选区"]');
+ const code=rows()[2].querySelector('.dl'), originalCode=code.textContent;
+ code.textContent='+replaced';quote.click();
+ check('中间行文本改变但原标签还在时拒绝引用并保留选区',()=>document.querySelector('#input').value==='已有对话草稿'
+   && document.querySelector('.d-review-range-status').textContent.includes('重新选择') && quote.isConnected);
+ code.textContent=originalCode;
+ const root=rows()[2].closest('.diff'), fingerprint=root.dataset.fingerprint;
+ root.dataset.fingerprint='changed';quote.click();
+ check('指纹变化时拒绝引用',()=>document.querySelector('#input').value==='已有对话草稿');
+ root.dataset.fingerprint=fingerprint;
+ document.querySelector('#input').readOnly=true;quote.click();
+ check('只读输入框不被修改，允许重试',()=>document.querySelector('#input').value==='已有对话草稿'
+   && document.querySelector('.d-review-range-status').textContent.includes('不可写入') && quote.isConnected);
+ document.querySelector('#input').readOnly=false;
+ quote.click();await tick();
+ check('Diff 选区按原始加减标记追加到当前对话草稿且不自动发送',()=>document.querySelector('#input').value.startsWith('已有对话草稿\n\n')
+   && document.querySelector('#input').value.includes('\n before\n-old\n+new\n+extra\n after\n')
+   && document.querySelector('#input').value.includes('```diff') && writes.every(url=>url.endsWith('/api/git/diff')));
+ check('引用成功后仍保留选区，可继续添加区间评论',()=>document.querySelectorAll('.d-row.range-selected').length===5
+   && document.querySelector('.d-review-range-action button').textContent==='添加区间评论');
  document.querySelector('.d-review-range-action button').click();
  check('range editor keeps the other draft and receives focus',()=>rangeEditor()&&editors().length===2&&document.activeElement===rangeEditor().querySelector('textarea'));
  await refresh();
@@ -78,6 +100,44 @@ async function until(fn){for(let i=0;i<200;i++){if(fn())return;await tick();}thr
  check('oversized selection is refused with a live explanation',()=>!document.querySelector('.range-selected')&&document.querySelector('.d-review-range-status').textContent.includes('20'));
  staged=diff;await refresh();click(0);document.querySelector('.chg-block[data-review-section=staged] .d-gutter').dispatchEvent(new window.MouseEvent('click',{bubbles:true,shiftKey:true}));
  check('cross-section Shift click cannot create a range',()=>!document.querySelector('.range-selected'));
+ const quoteButton=()=>document.querySelector('.d-review-range-action button[aria-label^="引用 Diff 选区"]');
+ const marker='\\ No newline at end of file';
+ staged='';
+ for(const [label,body] of [['增加','-foo\n'+marker+'\n+foo'],['删除','-foo\n+foo\n'+marker]]) {
+   diff='@@ -1 +1 @@\n'+body+'\n';await refresh();click(0);click(1,true);
+   document.querySelector('#input').value='';quoteButton().click();
+   check('仅'+label+'文件末尾换行时，原位保留换行标记',()=>document.querySelector('#input').value.includes('\n'+body+'\n'));
+ }
+ diff='@@ -1,2 +1,2 @@\n ```\n-old\n+new\n';await refresh();click(2);click(0,true);
+ const classic=document.querySelector('#input');
+ classic.value='';quoteButton().click();
+ check('逆向选择含 Markdown 围栏的代码时按原顺序安全引用',()=>classic.value.includes('````diff\n ```\n-old\n+new\n````'));
+ const classicDraft=classic.value, oldQuote=quoteButton();
+ const {setGitConversationScope}=await import('../public/api.js');
+ const {seedRuntimeSnapshot}=await import('../public/runtime-state.js');
+ const {showRuntimeConversation,runtimeViewElement}=await import('../public/ui/workspace-surface.js');
+ const draft={conversationId:'draft-a',kind:'project',projectDraft:true,provisional:true,hasHistory:false,
+   nativeSessionId:null,owner:null,lifecycle:'dormant',activity:'idle',revision:1,
+   workspace:{cwd:S.cwd,projectId:'project',workspaceId:'workspace',workspaceEpoch:'epoch'}};
+ const seedDraft=item=>seedRuntimeSnapshot({backendInstance:'range-backend',items:[item]});
+ seedDraft(draft);setGitConversationScope(draft.conversationId);showRuntimeConversation();
+ runtimeViewElement().innerHTML='<div class="runtime-conversation" data-conversation-id="draft-a"><div class="rtc-composer"><textarea></textarea></div></div>';
+ const runtime=runtimeViewElement().querySelector('textarea');
+ let edits=0;runtime.addEventListener('input',()=>edits++);
+ runtime.value='未发送的首条消息';
+ await refresh();click(0);click(2,true);
+ oldQuote.click();
+ check('切到项目草稿后旧引用入口不能写入任何输入框',()=>!oldQuote.isConnected&&edits===0&&classic.value===classicDraft);
+ quoteButton().click();
+ check('新建项目首条草稿可引用，不要求启动 Agent',()=>runtime.value.startsWith('未发送的首条消息\n\n')
+   &&runtime.value.includes('+new')&&edits===1&&classic.value===classicDraft&&document.activeElement===runtime);
+ const saved=runtime.value, firstQuote=quoteButton();
+ seedDraft({...draft,revision:2,workspace:{...draft.workspace,workspaceEpoch:'replacement'}});
+ firstQuote.click();
+ check('同名项目草稿的工作区换代后拒绝旧引用',()=>runtime.value===saved&&edits===1);
+ seedDraft({...draft,revision:3,projectDraft:false,provisional:false,hasHistory:true});
+ await refresh();click(0);click(2,true);quoteButton().click();
+ check('未启动的历史会话不冒充新建项目草稿',()=>runtime.value===saved&&edits===1);
  console.log(`Diff range UI: ${checks}/${checks}; failed=0; skipped=0`);
  dom.window.close();
 })().catch(e=>{console.error(e);process.exitCode=1;});
