@@ -56,6 +56,9 @@ async function until(fn){for(let i=0;i<200;i++){if(fn())return;await tick();}thr
    && document.querySelector('#input').value.includes('```diff') && writes.every(url=>url.endsWith('/api/git/diff')));
  check('引用成功后仍保留选区，可继续添加区间评论',()=>document.querySelectorAll('.d-row.range-selected').length===5
    && document.querySelector('.d-review-range-action button').textContent==='添加区间评论');
+ document.querySelector('.d-review-range-action button[aria-label^="解释这段改动"]').click();await tick();
+ check('解释选区只追加问题和原文，不发送',()=>document.querySelector('#input').value.includes('请解释以下 Diff 选区')
+   && document.querySelector('#input').value.split('```diff').length===3 && writes.every(url=>url.endsWith('/api/git/diff')));
  document.querySelector('.d-review-range-action button').click();
  check('range editor keeps the other draft and receives focus',()=>rangeEditor()&&editors().length===2&&document.activeElement===rangeEditor().querySelector('textarea'));
  await refresh();

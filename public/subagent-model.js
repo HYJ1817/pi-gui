@@ -11,6 +11,16 @@ const nativeStatesEn = {
   cancelling: 'Cancelling', completed: 'Completed', failed: 'Failed', cancelled: 'Cancelled', interrupted: 'Interrupted', unknown: 'Unknown',
 };
 const terminal = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'unknown']);
+const hasOutcome = task => terminal.has(task.state) && task.state !== 'unknown' && !task.recoveryRequired;
+function projectReceipt(value) {
+  if (!object(value) || !Number.isSafeInteger(value.revision) || value.revision < 1
+    || !['pending', 'unknown', 'recorded', 'disposed'].includes(value.state)) return null;
+  return { state: value.state, revision: value.revision };
+}
+function newerReceipt(prior, next) {
+  return next && (!prior || next.revision > prior.revision && !['recorded', 'disposed'].includes(prior.state)
+    && !(prior.state === 'unknown' && next.state === 'pending'));
+}
 const unconfirmedChildStop = task => task.state === 'cancelling' && task.cleanup === 'unknown'
   && task.errorCode === 'child_stop_unconfirmed' && uuid(task.childConversationId);
 export const needsNativeTaskCleanup = task => unconfirmedChildStop(task)
@@ -20,12 +30,49 @@ const model = value => object(value) && text(value.provider, 128) && text(value.
 
 export function subagentParent(value) {
   if (!object(value)) return null;
+  const scoped = Object.hasOwn(value, 'scope');
+  if (scoped && !object(value.scope)) return null;
+  const source = scoped ? value.scope : value, scope = {};
+  if (scoped && value.nativeSessionId != null && source.nativeSessionId !== value.nativeSessionId) return null;
+  // branchId and turnId identify the spawning tool call, not the display branch.
+  for (const key of ['nativeSessionId', 'backendInstance', 'runtimeId', 'runtimeGeneration', 'projectId', 'workspaceId', 'workspaceEpoch']) {
+    if (source[key] == null) continue;
+    const field = key === 'runtimeGeneration' && Number.isSafeInteger(source[key]) && source[key] >= 0
+      ? String(source[key]) : source[key];
+    if (typeof field !== 'string' || !/^[A-Za-z0-9._:~-]{1,600}$/.test(field)) return null;
+    scope[key] = field;
+  }
+  if (source.branchEpoch != null) {
+    if (!Number.isSafeInteger(source.branchEpoch) || source.branchEpoch < 0) return null;
+    scope.branchEpoch = source.branchEpoch;
+  }
+  const finish = parent => {
+    if (scoped || Object.keys(scope).length > (parent.kind === 'classic' ? 1 : 0)) {
+      Object.defineProperty(parent, 'scope', { value: Object.freeze(scope) });
+    }
+    return parent;
+  };
   if (value.kind === 'classic' && typeof value.nativeSessionId === 'string' && /^[A-Za-z0-9._-]{1,512}$/.test(value.nativeSessionId))
-    return { kind: 'classic', nativeSessionId: value.nativeSessionId };
-  if (value.kind === 'runtime' && uuid(value.conversationId)) return { kind: 'runtime', conversationId: value.conversationId.toLowerCase() };
+    return finish({ kind: 'classic', nativeSessionId: value.nativeSessionId });
+  if (value.kind === 'runtime' && uuid(value.conversationId)) return finish({ kind: 'runtime', conversationId: value.conversationId.toLowerCase() });
   return null;
 }
-export const subagentParentKey = value => { const p = subagentParent(value); return p ? JSON.stringify(p) : ''; };
+export const subagentParentRequest = value => {
+  const p = subagentParent(value);
+  return p?.kind === 'classic' ? { kind: 'classic', nativeSessionId: p.nativeSessionId }
+    : p ? { kind: 'runtime', conversationId: p.conversationId } : null;
+};
+export const subagentParentScope = value => subagentParent(value)?.scope || null;
+export const subagentParentScopeVerified = value => {
+  const scope = subagentParentScope(value);
+  if (!scope?.nativeSessionId || !scope.projectId || !scope.workspaceId || !scope.workspaceEpoch) return false;
+  return Number.isSafeInteger(scope.branchEpoch) && !!scope.backendInstance
+    && Boolean(scope.runtimeId) === Boolean(scope.runtimeGeneration);
+};
+export const subagentParentKey = value => {
+  const p = subagentParent(value);
+  return p ? JSON.stringify([p, p.scope || null]) : '';
+};
 
 // A worker may return arbitrary error codes. Only present known, actionable reasons.
 const taskFailures = {
@@ -67,7 +114,8 @@ const taskFailures = {
 export function projectNativeTask(value) {
   if (!object(value) || value.version !== 1 || value.origin !== 'app_owned' || !uuid(value.taskId) || !uuid(value.rootJobId)
       || !Number.isSafeInteger(value.revision) || value.revision < 1) return null;
-  const state = Object.hasOwn(NATIVE_TASK_STATES, value.state) ? value.state : 'unknown';
+  const state = typeof value.state === 'string' && Object.hasOwn(NATIVE_TASK_STATES, value.state) ? value.state : 'unknown';
+  const receipt = hasOutcome(value) ? projectReceipt(value.receipt) : null;
   const failedStop = unconfirmedChildStop(value);
   const capability = (direct, key) => typeof value[direct] === 'boolean' ? value[direct] : value.capabilities?.[key] === true;
   const progress = {};
@@ -80,10 +128,12 @@ export function projectNativeTask(value) {
     version: 1, origin: 'app_owned', taskId: value.taskId.toLowerCase(), rootJobId: value.rootJobId.toLowerCase(), revision: value.revision,
     childConversationId: uuid(value.childConversationId) ? value.childConversationId.toLowerCase() : null,
     name: text(value.name, 512) || '子任务', task: text(value.task, 48 * 1024), state,
+    ...(receipt ? { receipt } : {}),
     errorCode: failedStop || state === 'failed' && typeof value.errorCode === 'string' && Object.hasOwn(taskFailures, value.errorCode)
       ? value.errorCode : null,
     actualModel: model(value.actualModel), requestedModel: model(value.requestedModel),
-    result: object(value.result) ? { summary: text(value.result.summary, 8192), truncated: value.result.truncated === true } : null,
+    result: capability('canViewDetails', 'details') && state !== 'unknown' && !value.recoveryRequired && object(value.result)
+      ? { summary: text(value.result.summary, 8192), truncated: value.result.truncated === true } : null,
     cleanup: ['not_started', 'pending', 'confirmed', 'unknown'].includes(value.cleanup) ? value.cleanup : 'unknown',
     waitReason: ['resource', 'workspace', 'approval'].includes(value.waitReason) ? value.waitReason : null,
     recoveryRequired: value.recoveryRequired === true,
@@ -105,7 +155,10 @@ export function createSubagentTaskStore() {
       if (inactive <= 12) break;
       if (record.users) continue;
       parents.delete(key);
-      for (const id of record.tasks.keys()) if (bindings.get(id)?.key === key) bindings.delete(id);
+      for (const id of record.tasks.keys()) {
+        const binding = bindings.get(id);
+        if (binding && !--binding.references) bindings.delete(id);
+      }
       inactive--;
     }
   }
@@ -113,9 +166,10 @@ export function createSubagentTaskStore() {
     const key = subagentParentKey(parent);
     if (!key) return null;
     let record = parents.get(key);
-    if (!record) record = { tasks: new Map(), events: new Map(), eventSequence: 0,
+    if (!record) record = { tasks: new Map(), events: new Map(), receiptEvents: new Map(), eventSequence: 0,
       loaded: false, cursor: null, inventoryPages: 0, unverified: new Set(),
-      pending: false, error: '', users: 0, open: true };
+      pending: false, error: '', users: 0, open: true, reviews: new Map(),
+      scope: subagentParentScope(parent), scopeVerified: subagentParentScopeVerified(parent) };
     else parents.delete(key);
     parents.set(key, record);
     prune();
@@ -124,43 +178,111 @@ export function createSubagentTaskStore() {
   function merge(parent, values, { snapshotAfter, live = false } = {}) {
     const record = get(parent), key = subagentParentKey(parent);
     if (!record || !Array.isArray(values)) return false;
+    const owner = JSON.stringify(subagentParentRequest(parent));
+    const snapshot = !live && Number.isSafeInteger(snapshotAfter) && snapshotAfter >= 0;
     const changed = [];
     for (const value of values) {
       let task = projectNativeTask(value);
       if (!task) continue;
       const binding = bindings.get(task.taskId);
-      if (binding && (binding.key !== key || binding.rootJobId !== task.rootJobId)) continue;
       const prior = record.tasks.get(task.taskId);
+      // A task may survive a branch edit. Only an inventory read can prove
+      // that it is also on the new path, under the same stable parent and root.
+      if (binding && (binding.owner !== owner || binding.rootJobId !== task.rootJobId || !prior && !snapshot)) continue;
       if (prior && prior.revision > task.revision) continue;
-      if (live) record.events.set(task.taskId, ++record.eventSequence);
-      if (prior && prior.revision >= task.revision) {
+      const deferred = record.pendingReceipts?.get(task.taskId);
+      if (deferred?.rootJobId === task.rootJobId && deferred.revision === task.revision && hasOutcome(task)
+        && newerReceipt(task.receipt, deferred.receipt)) task.receipt = deferred.receipt;
+      if (prior && prior.revision === task.revision) {
         // Authority and the read-only recovery projection can change without
         // a ledger write. Only a snapshot begun after this task's last live
         // observation may restore an action or project a recovery state.
-        const fresh = (record.events.get(task.taskId) || 0) <= snapshotAfter;
+        const fresh = snapshot && (record.events.get(task.taskId) || 0) <= snapshotAfter;
         const recovery = fresh && (prior.recoveryRequired || task.recoveryRequired);
-        if (prior.cleanup !== task.cleanup || prior.state !== task.state && !recovery
-          || !fresh && (!prior.canCancel || task.canCancel)) continue;
+        if (prior.cleanup !== task.cleanup || prior.state !== task.state && !recovery) continue;
+        const revokeReceipt = fresh && !task.receipt && (record.receiptEvents.get(task.taskId) || 0) <= snapshotAfter;
+        const receipt = revokeReceipt || newerReceipt(prior.receipt, task.receipt) ? task.receipt : prior.receipt;
+        const canCancel = fresh ? task.canCancel : prior.canCancel && task.canCancel;
+        const canViewDetails = fresh ? task.canViewDetails : prior.canViewDetails && task.canViewDetails;
+        const result = canViewDetails ? (fresh ? task.result : prior.result) : null;
         const state = recovery ? task.state : prior.state;
         const recoveryRequired = recovery ? task.recoveryRequired : prior.recoveryRequired;
-        if (prior.canCancel === task.canCancel && prior.state === state && prior.recoveryRequired === recoveryRequired) continue;
-        task = { ...prior, state, recoveryRequired, canCancel: task.canCancel, errorCode: recovery ? task.errorCode : prior.errorCode };
+        if (prior.receipt === receipt && prior.canCancel === canCancel && prior.canViewDetails === canViewDetails
+          && prior.result?.summary === result?.summary && prior.result?.truncated === result?.truncated
+          && prior.state === state && prior.recoveryRequired === recoveryRequired) continue;
+        task = { ...prior, state, recoveryRequired, canCancel, canViewDetails, result, errorCode: recovery ? task.errorCode : prior.errorCode };
+        if (receipt && hasOutcome(task)) task.receipt = receipt;
+        else delete task.receipt;
       }
-      bindings.set(task.taskId, { key, rootJobId: task.rootJobId });
+      if (live) {
+        record.events.set(task.taskId, ++record.eventSequence);
+        if (prior?.revision !== task.revision) record.unverified.delete(task.taskId);
+      }
+      if (prior?.revision !== task.revision || prior?.receipt?.revision !== task.receipt?.revision
+        || !task.canViewDetails || prior?.result?.summary !== task.result?.summary) record.reviews.delete(task.taskId);
+      if (!binding) bindings.set(task.taskId, { owner, rootJobId: task.rootJobId, references: 1 });
+      else if (!prior) binding.references++;
       record.tasks.set(task.taskId, task); changed.push(task);
     }
     if (changed.length) notify(key, changed);
     return changed.length > 0;
   }
+  function observeReceipt(event) {
+    // Receipt deltas cannot create tasks or modify cancellation, history or
+    // execution authority. Bind them to the exact task and root revision.
+    const key = subagentParentKey(event.parent), record = parents.get(key);
+    const receipt = projectReceipt(event.receipt);
+    if (!record || !receipt || !uuid(event.taskId) || !uuid(event.rootJobId)
+      || !Number.isSafeInteger(event.revision) || event.revision < 1) return false;
+    const { taskId, rootJobId, revision } = event;
+    const prior = record.tasks.get(taskId);
+    if (!prior || prior.revision < revision) {
+      // A cold read may already be in flight. Hold just the bounded facts
+      // until that read ends, never the frame, body or execution capability.
+      const pending = record.pendingReceipts, old = pending?.get(taskId);
+      if (pending && (!old || old.rootJobId === rootJobId && (old.revision < revision
+        || old.revision === revision && newerReceipt(old.receipt, receipt)))) {
+        pending.set(taskId, { rootJobId, revision, receipt });
+      }
+      return false;
+    }
+    if (prior.rootJobId !== rootJobId || prior.revision !== revision || !hasOutcome(prior)
+      || !newerReceipt(prior.receipt, receipt)) return false;
+    record.receiptEvents.set(taskId, ++record.eventSequence);
+    const updated = { ...prior, receipt };
+    record.tasks.set(taskId, updated);
+    record.reviews.delete(taskId);
+    notify(key, [updated]);
+    return true;
+  }
   return { get, merge, peek: parent => parents.get(subagentParentKey(parent)), notify: parent => notify(subagentParentKey(parent)),
     retain(parent) {
       const record = get(parent);
       record.users++;
-      return () => { record.users--; prune(); };
+      return () => {
+        if (!--record.users) {
+          record.inventoryAttempt = null;
+          record.pendingReceipts = null;
+          record.pending = false;
+        }
+        prune();
+      };
+    },
+    review(parent, task, decision) {
+      const key = subagentParentKey(parent), record = parents.get(key);
+      if (!record?.users || record.tasks.get(task.taskId) !== task || record.unverified.has(task.taskId)
+        || !task.canViewDetails || task.state !== 'completed' || task.receipt?.state !== 'recorded'
+        || !['accepted', 'rejected'].includes(decision)) return false;
+      if (record.reviews.get(task.taskId) === decision) record.reviews.delete(task.taskId);
+      else record.reviews.set(task.taskId, decision);
+      notify(key, [task]);
+      return true;
     },
     observe(event) {
       if (event?.type !== 'subagent_task' || event.version !== 1 || event.origin !== 'app_owned'
-          || !subagentParent(event.parent) || event.taskId !== event.task?.taskId || event.rootJobId !== event.task?.rootJobId
+          || !subagentParent(event.parent)) return false;
+      if (Object.hasOwn(event, 'receipt')) return !Object.hasOwn(event, 'task') && observeReceipt(event);
+      if (event.taskId !== event.task?.taskId || event.rootJobId !== event.task?.rootJobId
           || event.revision !== event.task?.revision) return false;
       return merge(event.parent, [event.task], { live: true });
     },

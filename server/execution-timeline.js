@@ -245,7 +245,10 @@ export async function readExecutionBranch({ scope, readState, readEntries, isCur
     }))) return null;
     // Explicit history reads also consume the message bodies. Older Pi may
     // repeat the full tree, in which case identity alone cannot prove them.
-    if (verifyHistoryState && again.entries.length && !isDeepStrictEqual(again.entries, native.entries)) return null;
+    // Classic always requests a full tree, so an empty second read is not a
+    // since-aware acknowledgement for a previously non-empty branch.
+    if (verifyHistoryState && (again.entries.length || expected.kind === 'classic')
+      && !isDeepStrictEqual(again.entries, native.entries)) return null;
     const last = await readState();
     if (last?.__error || last?.sessionId !== sessionOf(expected) || verifyHistoryState && !verifyHistoryState(last)
       || !await isCurrent(expected)) return null;

@@ -11,7 +11,7 @@ let commandSequence = 0;
 const fallbackId = () => globalThis.crypto?.randomUUID?.() || `runtime-fallback-${Date.now()}-${++commandSequence}`;
 
 export function createRuntimeFallback({ store, subscribe, action, models, config, notify = () => {}, onStatusChange = () => {},
-  timeoutMs = 10_000, submissionTimeoutMs = 45_000 }) {
+  timeoutMs = 10_000, submissionTimeoutMs = 45_000, taskReminders = null }) {
   const slots = new Map();
   let alive = true;
   const recordOf = id => store.get(id);
@@ -145,7 +145,7 @@ export function createRuntimeFallback({ store, subscribe, action, models, config
     return slot.follow?.promise;
   }
 
-  async function completeAttempt(slot, result) {
+  async function completeAttempt(slot, result, triggeringFailure = null) {
     if (!owns(slot)) return;
     if (result.outcome === 'success') {
       const message = slot.runtime.snapshot().history.length ? '已使用备用模型完成请求，当前模型配置保持不变。' : '';
@@ -153,6 +153,7 @@ export function createRuntimeFallback({ store, subscribe, action, models, config
     }
     const mismatch = result.transitionType === 'capability_mismatch' && ['textInput', 'imageInput'].includes(result.capability);
     const failure = mismatch ? safeFallbackTransition(result) : safeFallbackFailure(result.failure);
+    const policyFailure = triggeringFailure || failure;
     if (!mismatch && (result.outcome !== 'failed' || result.hasVisibleOutput !== false || !failure.retryable)) {
       return finish(slot, 'stopped', { message: result.hasVisibleOutput ? '已有回答或工具活动，自动备用未执行。' : failure.reason });
     }
@@ -161,6 +162,11 @@ export function createRuntimeFallback({ store, subscribe, action, models, config
     const entry = models?.get(slot.conversationId);
     if (!entry || entry.readStatus !== 'success' || !entry.models?.length) {
       return finish(slot, 'stopped', { message: '未能确认该会话的可用模型列表，自动备用未执行。' });
+    }
+    // attemptedModels includes the original model. Only history counts switches.
+    const nextOrdinal = slot.runtime.snapshot().history.length + 1;
+    if (taskReminders && !taskReminders.allowFallback(slot.conversationId, policyFailure, nextOrdinal)) {
+      return finish(slot, 'stopped', { message: '任务预算或限流设置已暂停自动备用。' });
     }
     const chosen = nextFallbackCandidate({ ...slot.config, attemptedModels: slot.runtime.snapshot().attemptedModels, models: entry.models, requirements: slot.requirements });
     const candidate = chosen.candidate;
@@ -178,10 +184,13 @@ export function createRuntimeFallback({ store, subscribe, action, models, config
     const confirmed = models?.get(slot.conversationId)?.model;
     const check = nextFallbackCandidate({ chain: [candidate], models: confirmed ? [confirmed] : [], requirements: slot.requirements });
     if (!check.candidate) {
-      return completeAttempt(slot, { transitionType: 'capability_mismatch', capability: check.skipped[0]?.capability });
+      return completeAttempt(slot, { transitionType: 'capability_mismatch', capability: check.skipped[0]?.capability }, policyFailure);
     }
     if (recordOf(slot.conversationId)?.item?.activity !== 'idle') {
       return finish(slot, 'stopped', { message: 'Pi 已开始另一轮工作，自动备用未执行。' });
+    }
+    if (taskReminders && !taskReminders.allowFallback(slot.conversationId, policyFailure, nextOrdinal)) {
+      return finish(slot, 'stopped', { message: '任务预算或限流设置已暂停自动备用。' });
     }
     const previous = slot.attempt.id;
     const attempt = beginAttempt(slot);

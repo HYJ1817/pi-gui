@@ -115,7 +115,7 @@ import { openExtensions } from './extensions/page.js';
 import { loadSkillsBadge, openSkillsSettings } from './skills/page.js';
 import { openMcpSettings } from './mcp-settings.js';
 import { resetDrift } from './schema-drift.js';
-import { loadPlannerBadge, onExecutionEvent, openPlanner, setTaskSessionViewer } from './planner.js';
+import { loadPlannerBadge, onExecutionEvent, openPlanner, setTaskSessionViewer, setSessionBoardViewer } from './planner.js';
 import { clearSessionPlans, mountSessionPlans, refreshSessionPlans } from './session-plans.js';
 import { renderSidebarSessions, refreshSidebarSessions, renderProjectPreviewRows, currentSessionTitle, renameCurrentSession, expandSidebarSessions, createSidebarPreviewRow, openSidebarPreviewSession, setRuntimeHistoryHandler, setSessionOpenHandler, setSelectedSession, withSidebarSessionMotion } from './sessions.js';
 import { handleSessionTitleEvent, loadSessionTitleSettings, renameSessionTitle } from './session-titles.js';
@@ -134,19 +134,23 @@ import { createRuntimeConversation } from './runtime-conversation.js';
 import { createSubagentTasks } from './subagent-tasks.js';
 import { openSubagentConversation, observeSubagentConversation } from './subagent-conversation.js';
 import { nativeSubagentStore } from './subagent-model.js';
+import { taskDisplayScope } from './subagent-scope.js';
 import { createRuntimeSecondary } from './runtime-secondary.js';
 import { openBrowserSettings } from './browser-settings.js';
 import { setGitConversationScope, gitConversationScope, fetchFiles, searchWorkspaceFiles } from './api.js';
-import { setRuntimeFocusHandler } from './runtime-nav.js';
+import { setRuntimeFocusHandler, focusRuntimeById } from './runtime-nav.js';
 import { flushDeferredRuntimeResources, refreshRuntimeResources, launchRuntimeSession, runtimeActionNotice, runRuntimeLifecycleAction,
   compactionStopPending, stopRuntimeCompaction } from './runtime-resources.js';
 import { restartRuntimeSession, showRestartNotice } from './runtime-restart.js';
 import { isRuntimeCompacting } from './runtime-store.js';
 import { createRuntimeModels } from './runtime-models.js';
 import { createRuntimeFallback } from './runtime-fallback.js';
+import { createTaskReminders } from './task-reminders.js';
+import { openTaskReminderDialog, reminderLabel } from './task-reminder-dialog.js';
+import { getClassicBranchHistory } from './api.js';
 import { createReconnection } from './reconnection.js';
 import { createRuntimeRecovery } from './runtime-recovery.js';
-import { extractStableLocator, syncApprovalNotice } from './runtime-draft.js';
+import { extractStableLocator, sameStableLocator, syncApprovalNotice } from './runtime-draft.js';
 import { projectDraftSubmission, runtimeSubmissionBlocksLifecycle, onRuntimeChange, runtimeStore, setRuntimeApprovalObserver, setRuntimeStoreRejectObserver, seedRuntimeSnapshot, observeRuntimeFrame, observeRecoveredRuntimeFrame, refreshRuntimeViews, getRuntimeTransport, setRuntimeTransport, runtimeStopPending, stopRuntimeTurn } from './runtime-state.js';
 /* P24：日常使用面 —— 命令注册表、快捷键、草稿恢复、状态条。
  * 全部由这一层装配：它们要调的动作都在别的模块里，装配层是唯一同时认识
@@ -217,6 +221,16 @@ const runtimeModels = createRuntimeModels({
   },
 });
 setRuntimeModelCatalog(runtimeModels);
+const taskReminders = createTaskReminders({
+  store: runtimeStore,
+  subscribe: onRuntimeChange,
+  transport: getRuntimeTransport,
+  navigate: focusRuntimeById,
+  announce: (kind, open) => toast(reminderLabel(kind), 'info',
+    { important: true, dedupeToken: Symbol(), action: { label: uiText('查看', 'View'), run: open } }),
+});
+window.addEventListener('focus', taskReminders.wake);
+document.addEventListener('visibilitychange', taskReminders.wake);
 /* P1 自动备用：逐会话故障转移协调器。与 Classic fallback.js 同源的安全重试
  * 条件，但身份判据是 runtime owner 全键 —— A 的切换与 B 的生成互不取消。 */
 const runtimeFallback = createRuntimeFallback({
@@ -224,6 +238,7 @@ const runtimeFallback = createRuntimeFallback({
   subscribe: onRuntimeChange,
   action: runtimeSessionAction,
   models: runtimeModels,
+  taskReminders,
   config: (scope, options) => fetchProjectConfig({ kind: 'runtime', scope }, options),
   notify: (text, kind, id) => {
     // The timeline owns visible results. Only surface an otherwise unreported
@@ -238,7 +253,8 @@ const runtimeFallback = createRuntimeFallback({
   },
 });
 setRuntimeOperationObserver(runtimeFallback.observeOperation);
-const compactionDialogs = createCompactionDialogs({ openModal, read: readCompactionSummary, subscribe: onRuntimeChange });
+const compactionDialogs = createCompactionDialogs({ openModal, read: readCompactionSummary,
+  readClassic: getClassicBranchHistory, subscribe: onRuntimeChange });
 setClassicCompactionReader(openBranchSummaries);
 const runtimeConversation = createRuntimeConversation({ host: runtimeViewElement(), models: runtimeModels, onTitle: setRuntimeTitle,
   onCompactionSummaries: openBranchSummaries,
@@ -255,8 +271,10 @@ function syncClassicSubagentTasks() {
   const threadId = classicThreadSessionId();
   const sessionId = threadId || S.legacyOwner?.sessionId || S.state?.sessionId;
   const blocked = !threadId && sessionId === replacedClassicSubagentSession;
+  const owner = S.legacyOwner?.sessionId === sessionId ? S.legacyOwner : null;
   classicSubagentTasks.setParent(!S.hasProject || S.switching || blocked || !sessionId ? null
-    : { kind: 'classic', nativeSessionId: sessionId }, { readOnly: S.legacyOwner?.sessionId !== sessionId });
+    : { kind: 'classic', nativeSessionId: sessionId,
+      scope: taskDisplayScope(owner, sessionId, owner && classicExecutionBranchEpoch(owner)) }, { readOnly: !owner });
 }
 for (const name of ['pi-gui:classic-history-rendered', 'pi-gui:session-evidence-context'])
   document.addEventListener(name, syncClassicSubagentTasks);
@@ -468,6 +486,11 @@ document.addEventListener('pi-gui:workspace-view', event => {
 
 const taskHistory = createSessionNavigation();
 setTaskSessionViewer(result => taskHistory.openResolvedHistory(result, result.project || { path: S.cwd }, result.project ? goChat : null));
+setSessionBoardViewer(locator => {
+  const record = runtimeStore.get(locator?.conversationId);
+  if (!record || record.item.kind === 'subagent' || !sameStableLocator(locator, extractStableLocator(record.item, record.owner))) return false;
+  return sessionSelection.select(locator.conversationId, null, { history: true });
+});
 
 function selectedProject() {
   const item = runtimeStore.get(sessionSelection.selected)?.item;
@@ -943,6 +966,7 @@ function handleEvent(evt, frameLength) {
     classicExtensionUi.observeBranch(evt);
     try {
       observeClassicExecution(evt);
+      if (evt.type === 'execution_branch' || evt.executionClassic?.sessionBound) syncClassicSubagentTasks();
       compactionDialogs.reconcile();
       scheduleClassicExecutionView(evt);
     } catch { /* optional projection; native rendering stays available */ }
@@ -1614,6 +1638,7 @@ function compactionAction(action, target = captureCompactionTarget(), scope = nu
     return toast(uiText('请先恢复当前会话，再执行压缩相关操作。', 'Resume this conversation to access compaction.'), 'warn');
   }
   if (action === 'compact') return target.submit();
+  if (action === 'recap' && workspaceView() === 'runtime') return runtimeConversation.openTaskRecap(target.owner.conversationId);
   compactionDialogs[action](target);
 }
 
@@ -1785,9 +1810,21 @@ function renameSession(target = selectedRuntimeActionTarget()) {
   }, null, { labelledBy: 'sessionRenameTitle' });
 }
 
+function reminderTarget() {
+  const target = selectedRuntimeActionTarget();
+  return target && taskReminders.capture(target.id);
+}
+function openReminders(key = reminderTarget()) {
+  openTaskReminderDialog({ key, service: taskReminders, openModal, notify: toast,
+    selected: () => selectedRuntimeActionTarget()?.id });
+}
+function openNextAttention() {
+  if (!sidebarNotifications?.openNext()) toast(uiText('暂时没有其他待处理项', 'No other pending items'), 'info', { important: true });
+}
 function openMoreMenu() {
   const target = selectedRuntimeActionTarget();
   const compaction = captureCompactionTarget(target);
+  const reminder = reminderTarget();
   openModal((card, close) => {
     const h = document.createElement('h3');
     h.textContent = '更多';
@@ -1800,6 +1837,9 @@ function openMoreMenu() {
       ['从消息分叉', () => openBranchPanel(target)],
       ['本会话变更', () => openSessionChangesPanel()],
       ['开发进程', openProcessPanel],
+      ...(taskReminders.available(reminder) ? [[uiText('任务预算与提醒', 'Task budget and reminders'),
+        () => openReminders(reminder), 'btnTaskReminders']] : []),
+      [uiText('任务回顾', 'Task recap'), () => compactionAction('recap', compaction), 'btnTaskRecap'],
       ['重命名会话', () => renameSession(target)],
       ...(canExportSession(target) ? [['导出会话 HTML', () => exportSelectedSession(target)]] : []),
       ['压缩上下文', () => compactionAction('compact', compaction)],
@@ -2177,6 +2217,9 @@ window.addEventListener('pagehide', event => {
   // A bfcache return resumes this document and its existing application owners.
   if (event.persisted) return;
   runtimeFallback.dispose();
+  window.removeEventListener('focus', taskReminders.wake);
+  document.removeEventListener('visibilitychange', taskReminders.wake);
+  taskReminders.dispose();
   sidebarNotifications?.dispose();
   sidebarLayout?.dispose();
   surfacePreferencesOwner.dispose();
@@ -2317,6 +2360,8 @@ registerShortcut({ id: 'view-chat', combo: 'alt+1', label: '切到对话', group
 registerShortcut({ id: 'view-planner', combo: 'alt+2', label: '切到任务', group: '视图', when: canRun, run: openView('planner') });
 registerShortcut({ id: 'view-changes', combo: 'alt+3', label: '切到文件变更', group: '视图', when: canRun, run: openView('changes') });
 registerShortcut({ id: 'view-extensions', combo: 'alt+4', label: '切到扩展', group: '视图', when: canRun, run: openView('extensions') });
+registerShortcut({ id: 'session.nextAttention', combo: 'alt+n', label: '打开下一个待处理', group: '会话',
+  when: canRun, run: openNextAttention });
 /* 起始页「变更」卡片显示的就是这一条 —— 提示从注册表读，不另写一份组合键。 */
 registerShortcut({ id: 'work-changes', combo: 'primary+shift+g', label: '打开文件变更面板', group: '工作面板', when: canRun, run: () => openChangesPanel() });
 registerShortcut({ id: 'work-terminal', combo: 'primary+`', label: '打开终端面板', group: '工作面板', when: canRun, run: () => openSecondaryTool('terminal') });
@@ -2336,6 +2381,8 @@ const commandTitles = {
   'view.planner': 'Tasks (Planner)', 'view.changes': 'File changes', 'view.extensions': 'Extensions',
   'view.browser': 'Open built-in browser', 'view.skills': 'Skills', 'view.mcp': 'MCP servers', 'view.usage': 'Usage and quota',
   'session.new': 'New conversation', 'app.help': 'Input help', 'session.fork': 'Fork from a message',
+  'session.nextAttention': 'Open next attention item',
+  'session.taskRecap': 'Task recap', 'session.reminders': 'Task budget and reminders',
   'session.search': 'Search sessions', 'session.stats': 'Session statistics', 'session.rename': 'Rename session',
   'session.export': 'Export session as HTML', 'run.stop': 'Stop generation', 'run.compact': 'Compact context',
   'run.compactWithInstructions': 'Compact with instructions', 'session.compactionSummaries': 'Saved compaction summaries',
@@ -2371,6 +2418,12 @@ defineCommands([
     when: () => transportReady() && (workspaceView() === 'runtime' ? Boolean(selectedRuntimeActionTarget()?.owner) : Boolean(S.hasProject)),
     run: () => openBranchPanel(selectedRuntimeActionTarget()) },
   { id: 'session.search', title: '搜索会话', group: '会话', keywords: 'search session 查找 历史', run: openSessionSearch },
+  { id: 'session.nextAttention', title: '打开下一个待处理', group: '会话',
+    keywords: 'next attention needs you 待我处理 通知', shortcutId: 'session.nextAttention', run: openNextAttention },
+  { id: 'session.taskRecap', title: '任务回顾', group: '会话', keywords: 'recap checkpoint 压缩 检查点',
+    when: canUseLiveSession, run: () => compactionAction('recap') },
+  { id: 'session.reminders', title: '任务预算与提醒', group: '会话', keywords: 'reminder budget rate limit 限流 备用',
+    when: () => taskReminders.available(reminderTarget()), run: () => openReminders() },
   { id: 'session.stats', title: '会话统计', group: '会话', keywords: 'stats 统计 token 成本', when: canUseLiveSession, run: () => openStatsPanel() },
   { id: 'session.rename', title: '重命名会话', group: '会话', keywords: 'rename 改名 标题', when: () => workspaceView() === 'runtime' || S.hasProject, run: () => renameSession() },
   { id: 'session.export', title: '导出会话为 HTML', group: '会话', keywords: 'export share 导出 分享', when: () => canUseLiveSession() && canExportSession(), run: () => exportSelectedSession() },
@@ -2524,6 +2577,7 @@ async function restoreStartupProject(epoch) {
 const sidebarNotifications = initSidebarNotifications({
   selected: () => workspaceView() === 'runtime' ? sessionSelection.selected : null,
   fallbackState: runtimeFallback.noticeState,
+  reminders: taskReminders,
 });
 initUpdateAuto();
 

@@ -212,6 +212,21 @@ export function projectBranchMessages(entries, maxMessages) {
   return projectMessages({ values: [null, ...entries] }, { maxMessages, nativeBranch: true, truncatedBySize: false });
 }
 
+// A recap consumes message bodies. Require the second full Classic read
+// to agree on content as well as ancestry before projecting either one.
+export async function readClassicTaskRecap(owner, readBranch, current) {
+  let history;
+  const branch = await readBranch(owner, (entries, witness) => {
+    const { messages, execution, truncated } = projectBranchMessages(entries, 800);
+    history = { ok: true, messages, execution, truncated, sessionId: owner.sessionId, leafId: witness.leafId };
+  }, {
+    pathOnly: true,
+    verifyHistoryState: state => current() && state.isStreaming === false && state.isCompacting === false
+      && state.pendingMessageCount === 0,
+  });
+  return branch && current() ? history : null;
+}
+
 function projectMessages({ lines, values, incompleteTail = false }, { maxMessages, nativeBranch, truncatedBySize }) {
   /* 第 0 行是 header（`{type:'session'}`），一律跳过；按字节预算从尾部截断时，
    * 被切掉的那一行本来就是半行，同样被这一跳丢掉 —— 两种情况下 start 都是 1。 */

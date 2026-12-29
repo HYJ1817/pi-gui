@@ -1,0 +1,69 @@
+/* Keep the pane's tab geometry and leave room for the shared focus outline. */
+.session-change-tabs {
+  flex-wrap: wrap;
+  overflow: visible;
+  gap: var(--ui-space-2);
+}
+.session-change-tabs [aria-selected="true"] {
+  color: var(--ds-text-primary);
+  background: var(--ds-bg-hover);
+  font-weight: var(--font-weight-medium);
+}
+.session-change-body[role="tabpanel"]:focus-visible {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: -2px;
+}
+
+.delivery-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ui-space-1);
+  margin-top: var(--ui-space-4);
+  color: var(--ds-text-primary);
+  font-size: var(--text-md);
+  line-height: var(--leading-ui);
+  font-weight: var(--font-weight-normal);
+  overflow-wrap: anywhere;
+}
+.delivery-heading, .delivery-row, .delivery-pager {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ui-space-2);
+  align-items: center;
+  justify-content: space-between;
+}
+.delivery-heading h4 {
+  margin: 0;
+  font: inherit;
+  font-size: var(--text-base);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--leading-section);
+}
+.delivery-row {
+  align-items: baseline;
+  row-gap: 0;
+}
+.delivery-label, .delivery-detail, .delivery-note {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-caption);
+  line-height: var(--leading-caption);
+  color: var(--ds-text-secondary);
+}
+.delivery-detail { display: block; }
+.delivery-note:empty { display: none; }
+.delivery-value {
+  margin-inline-start: auto;
+  min-width: 0;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.delivery-attempt {
+  display: grid;
+  gap: var(--ui-space-1);
+  grid-template-columns: minmax(0, 1fr);
+}
+.delivery-attempt > .btn { justify-self: end; }
+.delivery-group [data-tone="ok"] { color: var(--ds-text-success); }
+.delivery-group [data-tone="warn"] { color: var(--ds-text-warning); }
+.delivery-group [data-tone="error"] { color: var(--ds-text-danger); }

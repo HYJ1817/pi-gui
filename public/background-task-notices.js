@@ -55,18 +55,24 @@ function sameEntry(a, b) {
       && a.approvals.every((request, i) => request === b.approvals[i])));
 }
 
-export function createBackgroundTaskNotices({ selected, changed, fallbackState = () => null }) {
+export function createBackgroundTaskNotices({ selected, changed, fallbackState = () => null, reminders }) {
   const resultFor = record => taskEntry(record, selected, fallbackState);
   const results = new Map();
   // 当前会话没有未读记录，独立等待 idle。后台只汇集尚未展示的实时结果，快照仅恢复铃铛。
   let pendingCurrent = null;
   const pendingBackground = new Set();
   let disposed = false;
+  let lastOpened = null;
 
   function view(target) {
     const id = target.owner.conversationId;
     void focusRuntimeById(id, { isCurrent: () => !disposed && results.get(id) === target
       && sameEntry(target, resultFor(runtimeStore.get(id))) });
+  }
+
+  function ordered() {
+    const entries = [...results.values()].reverse();
+    return Object.keys(categories).flatMap(category => entries.filter(entry => entry.category === category));
   }
 
   function summary() {
@@ -197,7 +203,23 @@ export function createBackgroundTaskNotices({ selected, changed, fallbackState =
   document.addEventListener('pi-gui:git-scope', restore);
   window.addEventListener('focus', present);
   document.addEventListener('visibilitychange', present);
-  return { summary, settledWhileAway, fallbackChanged, restore, dispose() {
+  return { summary, settledWhileAway, fallbackChanged,
+    openNext() {
+      if (disposed) return false;
+      const items = ordered().filter(e => e.category !== 'running');
+      const pending = [...items.filter(e => e.approvals), ...reminders?.entries() || [], ...items.filter(e => !e.approvals)];
+      const start = pending.indexOf(lastOpened);
+      for (let offset = 1; offset <= pending.length; offset++) {
+        const target = pending[(start + offset) % pending.length];
+        if ((target.owner?.conversationId ?? target.id) === selected()) continue;
+        lastOpened = target;
+        if (target.owner) view(target);
+        else void target.open();
+        return true;
+      }
+      return false;
+    },
+    restore, dispose() {
     disposed = true;
     pendingCurrent = null;
     pendingBackground.clear();

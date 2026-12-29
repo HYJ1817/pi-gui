@@ -182,7 +182,14 @@ function listMotion(area) {
   if (!motion) {
     motion = createLayoutMotion(area, {
       itemSelector: ':scope > .pj-sess[data-row-key]',
-      keyFor: row => row.dataset.rowKey,
+      keyFor: row => {
+        // Clearing search can reattach thousands of rows at once. Keep the
+        // full DOM and animate only the viewport plus a row at either edge.
+        // Scrolling already cancels this list's position-based effects.
+        const rect = row.getBoundingClientRect();
+        if (rect.bottom < -rect.height || rect.top > window.innerHeight + rect.height) return null;
+        return row.dataset.rowKey;
+      },
     });
     listMotions.set(area, motion);
   }
@@ -321,9 +328,10 @@ setSearchChangeHandler(() => {
   paintList({ animate: returning });
 });
 
-function moreBtn(text, onclick, cls) {
-  const b = el('button', 'pj-sess-more' + (cls ? ' ' + cls : ''), text);
-  b.type = 'button';
+function moreBtn(text, onclick, cls, previous) {
+  const b = previous || el('button', 'pj-sess-more' + (cls ? ' ' + cls : ''));
+  if (!previous) b.type = 'button';
+  if (b.textContent !== text) b.textContent = text;
   b.onclick = onclick;
   return b;
 }
@@ -581,16 +589,20 @@ function aiTitleMenuItems(s, project) {
  */
 function makeRowMenu(s, row, titleEl, preview = false, project = '', refresh = null) {
   row.oncontextmenu = null;
-  if (!sessionMenuItems(s, row, titleEl, project, preview, refresh).length) return null; // 没有动作 → 连三点都不画（不留一个点了没反应的入口）
+  // Only pending rows have no actions. Capture owner, permissions and saved
+  // inputs on open, without materializing a disposable menu for every row.
+  if (s.pending) return null;
   const acts = row.querySelector(':scope > .pj-sess-acts') || el('span', 'pj-sess-acts');
   const trigger = acts.querySelector('.pj-sess-menu-trigger') || el('button', 'pj-sess-menu-trigger row-action-trigger');
   trigger.type = 'button';
   trigger.title = '更多操作';
   trigger.setAttribute('aria-label', `会话操作：${s.title || '（无标题）'}`);
   trigger.setAttribute('aria-haspopup', 'menu');
-  trigger.setAttribute('aria-expanded', 'false');
-  /* 常量 SVG 模板，不含用户数据。 */
-  trigger.innerHTML = SVG_MORE;
+  if (!trigger.parentElement) {
+    trigger.setAttribute('aria-expanded', 'false');
+    /* 常量 SVG 模板，不含用户数据。 */
+    trigger.innerHTML = SVG_MORE;
+  }
   trigger.onclick = (e) => {
     /* 点三点**绝不能**触发 doSwitch：`.pj-sess-primary` 才是切换入口，
      * 这里拦住冒泡，两个行为完全隔离。 */
@@ -886,8 +898,8 @@ function paintList({ animate = false } = {}) {
   }
 
   if (area.dataset.view === 'search') renderSearchResults(area, { onPick: pickResult });
-  area.dataset.view = 'list';
-  area.removeAttribute('aria-busy');
+  if (area.dataset.view !== 'list') area.dataset.view = 'list';
+  if (area.hasAttribute('aria-busy')) area.removeAttribute('aria-busy');
   return listMotion(area).update(() => paintOrdinaryRows(area), { animate, animateExits: animate });
 }
 
@@ -916,7 +928,7 @@ function paintOrdinaryRows(area) {
       moreBtn(expanded ? '收起' : `展开显示（还有 ${live.length - shown.length} 条）`, () => {
         expanded = !expanded;
         paintList();
-      })
+      }, '', area.querySelector(':scope > .pj-sess-more:not(.pj-sess-arch-toggle):not(.pj-sess-no-history)'))
     );
   }
 
@@ -925,7 +937,7 @@ function paintOrdinaryRows(area) {
       moreBtn(archivedOpen ? `已归档 ${arch.length} 条 · 收起` : `已归档 ${arch.length} 条`, () => {
         archivedOpen = !archivedOpen;
         paintList();
-      }, 'pj-sess-arch-toggle')
+      }, 'pj-sess-arch-toggle', area.querySelector(':scope > .pj-sess-arch-toggle'))
     );
     if (archivedOpen || arch.some(session => session.current)) {
       // Archived sessions are still real history; no fixed display cap may make
@@ -942,9 +954,9 @@ function paintOrdinaryRows(area) {
 function rowsWithoutHistory(area, sessions, project, redraw, render) {
   if (!sessions.length) return [];
   const open = expandedWithoutHistory.has(project);
-  const toggle = area.querySelector('.pj-sess-no-history') || moreBtn('', null, 'pj-sess-no-history');
-  toggle.textContent = `无可读历史 ${sessions.length} 条`;
-  toggle.setAttribute('aria-expanded', String(open));
+  const toggle = moreBtn(`无可读历史 ${sessions.length} 条`, null, 'pj-sess-no-history',
+    area.querySelector(':scope > .pj-sess-no-history'));
+  if (toggle.getAttribute('aria-expanded') !== String(open)) toggle.setAttribute('aria-expanded', String(open));
   toggle.onclick = () => {
     if (open) expandedWithoutHistory.delete(project);
     else expandedWithoutHistory.add(project);
@@ -1024,16 +1036,26 @@ function cachedRow(area, existingRows, session, onPick, project, refresh = null)
   // Keep its WAAPI target and handlers alive through registration -> present.
   const signature = JSON.stringify(session.conversationId ? { ...session, current: undefined } : session);
   if (previous?._rowSignature === signature) {
-    if (session.conversationId) {
+    if (session.conversationId && previous._rowSession.current !== session.current) {
       previous._rowSession.current = session.current;
       previous.classList.toggle('on', Boolean(session.current));
       if (session.current) previous.setAttribute('aria-current', 'true');
       else previous.removeAttribute('aria-current');
     }
-    paintSessionActivity(previous, session);
+    // The signature includes all Runtime status/owner fields. Classic activity
+    // and title generation also have independent owners. Search may detach a
+    // row while they change, or dispose its orbit before it is reattached.
+    if (previous.parentElement !== area || previous._sessionOrbit?.disposed
+      || (session.current && !session.conversationId)
+      || previous._titleGenerating !== isTitleGenerating(titleGenerationKey(session))) {
+      paintSessionActivity(previous, session);
+    }
     return previous;
   }
   if (previous?.querySelector('.pj-sess-input')) {
+    // Only activity can be repainted while editing. Invalidate the previous
+    // full signature even if the session later returns to that exact state.
+    previous._rowSignature = null;
     paintSessionActivity(previous, session);
     return previous;
   }
@@ -1107,6 +1129,7 @@ function paintSessionActivity(row, session) {
   if (activity) row.dataset.activity = activity;
   row.dataset.attention = String(session.attention === true);
   const generating = isTitleGenerating(titleGenerationKey(session));
+  row._titleGenerating = generating;
   const label = generating ? '生成标题中…' : '';
   if (generating) primary.setAttribute('aria-busy', 'true');
   else primary.removeAttribute('aria-busy');

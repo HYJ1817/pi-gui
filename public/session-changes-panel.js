@@ -8,6 +8,8 @@ import { diffHtml, bindDiffToggles } from './diff.js';
 import { createObjectRevertUI } from './session-revert-object-ui.js';
 import { objectRevertTransport } from './session-revert-object-api.js';
 import { createPaneHeader } from './right-pane.js';
+import { uiText } from './ui-language.js';
+import { showSessionDelivery } from './session-delivery.js';
 
 const REASONS = {
   overlapping_changes:'当前内容与拟撤销区域冲突。', ambiguous_mapping:'无法唯一确定修改位置。',
@@ -35,10 +37,12 @@ const chip=(text,tone)=>{const e=node('span','rp-chip',text);if(tone)e.dataset.t
 /* 空态是一个明确的「这里现在没有东西」区块，而不是一行看起来像出错的提示。 */
 function emptyState(title,text){const box=node('div','rp-empty');box.append(node('p','rp-empty-title',title),node('p','rp-empty-text',text));return box;}
 const fingerprint=value=>JSON.stringify(value);
-function defaultContext() {
+function defaultContext(delivery) {
   const id=gitConversationScope();
   if(id){const r=runtimeStore.get(id);return {conversationId:id,owner:r?.owner?{...r.owner}:null,
-    workspace:r?.item?.workspace,nativeSessionId:r?.item?.nativeSessionId};}
+    workspace:r?.item?.workspace,nativeSessionId:r?.item?.nativeSessionId,
+    ...(delivery?{backendEpoch:runtimeStore.backendEpoch(),branchEpoch:r?.branchEpoch,
+      pullRequestUrl:r?.item?.pullRequestUrl}:{})};}
   return {conversationId:'classic-chat',owner:S.legacyOwner?{...S.legacyOwner}:null,
     generation:S.workspaceGeneration,bridgeRun:S.bridgeRun,bridgeState:S.bridgeState,sessionId:S.state?.sessionId};
 }
@@ -54,9 +58,11 @@ export function openSessionChangesPanel(options={}) {
 
 /* Subscriptions and object actions belong only to a real mount. Reopening an
  * existing singleton must not allocate another controller or listener set. */
-function mountSessionChangesPanel(host,instance,{context=defaultContext,transport,objectTransport}={}) {
+function mountSessionChangesPanel(host,instance,{context:readContext=defaultContext,transport,objectTransport}={}) {
   const api=transport || {query:fetchSessionEvidence,preview:previewSessionRevert,history:previewSessionRevertRecovery,export:downloadSessionRevertBackup};
-  let alive=true,serial=0,viewGeneration=0,signature=fingerprint(context()),tab='changes',summary=null;
+  let tab='changes';
+  const context=()=>readContext(tab==='delivery');
+  let alive=true,serial=0,viewGeneration=0,signature=fingerprint(context()),summary=null;
   let head,body,notice;
   const objectAPI=objectTransport || objectRevertTransport;
   const objectContext=()=>({...context(),...(summary?.target?.workspaceFingerprint?{workspaceFingerprint:summary.target.workspaceFingerprint}:{})});
@@ -65,8 +71,17 @@ function mountSessionChangesPanel(host,instance,{context=defaultContext,transpor
   /* tone: 'info' | 'warn' | 'error' | undefined。只有真正会变的状态才带 role=status，
    * 否则每段说明都去打断读屏。 */
   function hint(text,host=body,tone){const p=node('p','session-change-note',text);if(tone){p.dataset.tone=tone;p.setAttribute('role','status');}host.append(p);return p;}
-  function clear(){objectUI.invalidate();serial++;viewGeneration++;summary=null;body.replaceChildren();body.removeAttribute('aria-busy');}
-  function evidenceChanged(){if(!alive)return;clear();hint('文件或修改证据可能已变化，请刷新后重新预览。',body,'warn');}
+  function clear(){
+    objectUI.invalidate();serial++;viewGeneration++;summary=null;
+    body.replaceChildren();body.removeAttribute('aria-busy');
+    refresh.removeAttribute('aria-busy');refresh.removeAttribute('aria-disabled');
+  }
+  function evidenceChanged(){
+    if(!alive)return;
+    clear();
+    hint(tab==='delivery'?uiText('会话或工作区已更新，请刷新交付状态。','Session or workspace updated. Refresh delivery status.')
+      :'文件或修改证据可能已变化，请刷新后重新预览。',body,'warn');
+  }
   function drawDiff(host,file) {
     if(file.diffUnavailable){hint(sessionRevertReason(file.diffUnavailable),host);return;}
     if(typeof file.diff!=='string'){hint('未提供正文差异。',host);return;}
@@ -198,9 +213,21 @@ function mountSessionChangesPanel(host,instance,{context=defaultContext,transpor
     }
   }
   async function load(cursor) {
-    if(!alive)return;
-    clear();const token=serial,key=signature=fingerprint(context()),identity=wire(context());
+    if(!alive||!instance.isCurrent())return;
+    clear();const snapshot=context(),token=serial,key=signature=fingerprint(snapshot),identity=wire(snapshot);
     body.setAttribute('aria-busy','true');
+    if(tab==='delivery'){
+      refresh.setAttribute('aria-busy','true');refresh.setAttribute('aria-disabled','true');
+      const active=()=>current(token,key);
+      try {
+        await showSessionDelivery(body,snapshot,()=>api.query({...identity,limit:1}),active);
+      } finally {
+        if(active()){
+          body.removeAttribute('aria-busy');refresh.removeAttribute('aria-busy');refresh.removeAttribute('aria-disabled');
+        }
+      }
+      return;
+    }
     const loading=node('div','rp-loading');loading.append(node('span','rp-loading-dot'),node('span','','正在读取…'));body.append(loading);
     const results=tab==='changes'?[await api.query({...identity,limit:25,...(cursor?{cursor}:{})})]:await Promise.all([
       api.history(identity),Promise.resolve().then(()=>objectAPI.history?.(identity)).catch(()=>({ok:false}))]);
@@ -214,7 +241,12 @@ function mountSessionChangesPanel(host,instance,{context=defaultContext,transpor
     if(!result.ok){hint(sessionRevertReason(result.code),body,'error');if(tab==='history')drawObjectHistory(results[1]);return;}
     if(tab==='changes')drawSummary(result);else {drawHistory(result);drawObjectHistory(results[1]);}
   }
-  const contextChanged=()=>{if(alive&&signature!==fingerprint(context()))void load();};
+  const contextChanged=()=>{
+    if(!alive||signature===fingerprint(context()))return;
+    // No background Git/Planner reads, even if a new PR observation arrives.
+    if(tab==='delivery'){signature=fingerprint(context());evidenceChanged();}
+    else void load();
+  };
   /* 订阅「同一个会话」的证据变化：
    * Classic 没有 owner 时，事件 detail 里的 workspaceId 就是 undefined（app.js 直接取
    * S.legacyOwner?.workspaceId）。这时两边都没有工作区维度可比，
@@ -240,20 +272,40 @@ function mountSessionChangesPanel(host,instance,{context=defaultContext,transpor
     for(const name of ['pi-gui:workspace-generation','pi-gui:session-switch'])document.removeEventListener(name,closeForSwitch);
     document.removeEventListener('pi-gui:session-evidence-changed',classicEvidenceChanged);};
   /* 面板外壳与「开发进程」共用 createPaneHeader；关闭由外层工具标签持有。 */
-  const refresh=button('刷新',()=>void load());refresh.classList.add('ghost','rp-btn');
-  const header=createPaneHeader({title:'本会话变更',subtitle:'只读证据 · 撤销预览',actions:[refresh]});
+  const refresh=button(uiText('刷新','Refresh'),()=>{if(!refresh.hasAttribute('aria-disabled'))void load();});refresh.classList.add('ghost','rp-btn');
+  const header=createPaneHeader({title:uiText('本会话变更','Session changes'),subtitle:uiText('只读证据 · 撤销预览','Evidence · Revert preview'),actions:[refresh]});
   head=header.el;host.append(head);
-  /* 页签独占第二行：两个中文标签加按钮在 320px 的右栏里放不进标题带。 */
+  /* 手动激活页签。方向键只移动焦点，避免键盘浏览时触发 Git 和计划详情读取。 */
   const bar=node('div','rp-bar');
-  const tabs=node('nav','rp-tabs');tabs.setAttribute('aria-label','会话修改材料');
-  for(const [label,value] of [['会话变更','changes'],['历史恢复材料','history']]){
-    const b=button(label,()=>{tab=value;for(const sibling of tabs.querySelectorAll('[aria-pressed]'))sibling.setAttribute('aria-pressed',String(sibling===b));void load();});
-    b.classList.add('rp-tab');
-    b.setAttribute('aria-pressed',String(tab===value));tabs.append(b);
+  const tabs=node('div','rp-tabs session-change-tabs');
+  tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label',uiText('会话修改材料','Session evidence'));
+  const panelId='session-change-body-'+instance.token;
+  for(const [label,value] of [[uiText('会话变更','Changes'),'changes'],[uiText('交付状态','Delivery'),'delivery'],[uiText('历史恢复材料','Recovery'),'history']]){
+    const b=node('button','rp-tab',label);
+    b.type='button';b.id=panelId+'-'+value;b.setAttribute('role','tab');b.setAttribute('aria-controls',panelId);
+    b.setAttribute('aria-selected',String(tab===value));b.tabIndex=tab===value?0:-1;
+    b.onclick=()=>{
+      if(!alive||tab===value||!instance.isCurrent())return;
+      tab=value;
+      for(const sibling of tabs.children){sibling.setAttribute('aria-selected',String(sibling===b));sibling.tabIndex=sibling===b?0:-1;}
+      body.setAttribute('aria-labelledby',b.id);body.scrollTop=0;
+      notice.hidden=tab==='delivery';
+      header.subtitle.textContent=tab==='delivery'?uiText('只读证据 · 手动刷新','Read only · Manual refresh'):uiText('只读证据 · 撤销预览','Evidence · Revert preview');
+      void load();
+    };
+    tabs.append(b);
   }
+  tabs.onkeydown=event=>{
+    const items=[...tabs.children],index=items.indexOf(event.target);
+    const next={ArrowRight:(index+1)%items.length,ArrowLeft:(index+items.length-1)%items.length,Home:0,End:items.length-1}[event.key];
+    if(index<0||!Number.isInteger(next))return;
+    event.preventDefault();items[next].focus();
+  };
   bar.append(tabs);host.append(bar);
   notice=node('p','session-change-note','当前支持查看本会话修改与撤销预览。自动恢复仍需完成安全验证。');
   notice.classList.add('rp-notice');notice.dataset.tone='info';host.append(notice);
-  body=node('div','session-change-body rp-scroll');body.setAttribute('aria-live','polite');host.append(body);instance.onDispose(dispose);
+  body=node('div','session-change-body rp-scroll');body.id=panelId;body.tabIndex=0;
+  body.setAttribute('role','tabpanel');body.setAttribute('aria-labelledby',panelId+'-'+tab);
+  body.setAttribute('aria-live','polite');host.append(body);instance.onDispose(dispose);
   void load();return {contextChanged,dispose};
 }

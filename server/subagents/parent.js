@@ -7,7 +7,7 @@ const fail = code => { throw Object.assign(Error('Native task parent unavailable
 // This object belongs to one RPC launch owner, not UI focus. Only backend
 // callbacks can capture a witness or create a scope; wire JSON cannot recreate it.
 export function createSubagentParent({ launch, kind, conversationId = null, workspace = null, capture,
-  isCurrent, read, readPersisted, getToolGuard, engine, supported } = {}) {
+  isCurrent, read, readPersisted, getToolGuard, engine, supported, getBranchEpoch } = {}) {
   const scopes = new Map(), retained = new Map(), cleanupByScope = new Map(), stopping = new Set(), owned = new WeakSet();
   let active = null, paused = null, disposed = false;
   function valid(scope, native = scope?.nativeSessionId) {
@@ -24,11 +24,21 @@ export function createSubagentParent({ launch, kind, conversationId = null, work
     const witness = capture(nativeSessionId);
     if (!isCurrent(witness)) fail('stale_scope');
     if (active) invalidateScope(active.scope, {reason:'session_changed'});
-    let anchor = null;
+    let anchor = null, displayScope = null;
     const scope = Object.freeze({ id: randomUUID(), nativeSessionId,
+      get displayScope() { return displayScope; },
       get parentAnchor() { if (!anchor) fail('parent_anchor_unavailable'); return anchor; } });
     const record = { scope, witness, closed: false, get anchor() { return anchor; },
-      setAnchor(value) { anchor ||= Object.freeze(value); owned.add(anchor); } };
+      setAnchor(value) {
+        if (anchor) return;
+        // Freeze the launch and branch here. A cleanup or delivery update
+        // can be published long after the active branch has changed.
+        const { backendInstance, projectId, workspaceId, workspaceEpoch, runtimeId, runtimeGeneration } = witness.owner ?? {};
+        displayScope = Object.freeze({ nativeSessionId, branchEpoch: getBranchEpoch?.(),
+          backendInstance, projectId, workspaceId, workspaceEpoch, runtimeId, runtimeGeneration });
+        anchor = Object.freeze(value);
+        owned.add(anchor);
+      } };
     // A revoked scope may still own cleanup. Weak membership cannot keep a
     // completed scope alive or grant command authority to an old launch.
     owned.add(scope);

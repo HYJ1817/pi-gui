@@ -3,7 +3,7 @@ import { applicationNotices, subscribeApplicationNotices } from './ui/applicatio
 import { createAnchoredMenu } from './ui/anchored-menu.js';
 import { createBackgroundTaskNotices } from './background-task-notices.js';
 
-export function initSidebarNotifications({ selected = () => null, fallbackState } = {}) {
+export function initSidebarNotifications({ selected = () => null, fallbackState, reminders = null } = {}) {
   const button = $('sidebarNotifications'), home = $('sidebarNoticeHome');
   const content = $('sidebarNoticeContent'), list = $('sidebarNoticeList'), empty = $('sidebarNoticeEmpty');
   if (!button || !home || !content || !list || !empty) return;
@@ -12,7 +12,8 @@ export function initSidebarNotifications({ selected = () => null, fallbackState 
   const actions = new WeakMap();
 
   function render(notices, result) {
-    if (title) title.textContent = result && !notices.length ? '待我处理' : defaultTitle;
+    const reminderEntries = reminders?.entries?.() || [];
+    if (title) title.textContent = (result || reminderEntries.length) && !notices.length ? '待我处理' : defaultTitle;
     const focused = list.contains(document.activeElement);
     const previous = actions.get(document.activeElement);
     let restoreFocus;
@@ -21,7 +22,12 @@ export function initSidebarNotifications({ selected = () => null, fallbackState 
       row.textContent = text;
       return row;
     });
-    for (const group of result?.groups || []) {
+    const groups = [...(result?.groups || [])];
+    if (reminderEntries.length) groups.splice(groups[0]?.label === '待审批' ? 1 : 0, 0, {
+      label: '任务提醒',
+      entries: reminderEntries.map(entry => ({ label: entry.label, open: entry.open })),
+    });
+    for (const group of groups) {
       const heading = document.createElement('li');
       heading.className = 'sidebar-notice-group';
       heading.textContent = `${group.label}（${group.entries.length}）`;
@@ -66,20 +72,25 @@ export function initSidebarNotifications({ selected = () => null, fallbackState 
     const notices = applicationNotices();
     const result = tasks.summary();
     const offline = notices.find(item => item.key === 'transport');
-    button.toggleAttribute('data-has-notices', notices.length > 0 || Boolean(result));
+    const reminderEntries = reminders?.entries?.() || [];
+    button.toggleAttribute('data-has-notices', notices.length > 0 || Boolean(result) || reminderEntries.length > 0);
     button.toggleAttribute('data-connection-issue', Boolean(offline));
-    button.title = offline ? `通知：${offline.text}` : result ? '通知：' + result.text : notices.length ? '通知：有应用提醒' : '通知';
+    button.title = offline ? `通知：${offline.text}` : reminderEntries.length ? '通知：' + reminderEntries.length + ' 个任务提醒'
+      : result ? '通知：' + result.text : notices.length ? '通知：有应用提醒' : '通知';
     button.setAttribute('aria-label', button.title);
     if (panel.isOpen()) render(notices, result);
   };
-  const tasks = createBackgroundTaskNotices({ selected, changed: refresh, fallbackState });
+  const tasks = createBackgroundTaskNotices({ selected, changed: refresh, fallbackState, reminders });
   const unsubscribe = subscribeApplicationNotices(refresh);
+  const unsubscribeReminders = reminders?.subscribe?.(refresh);
   tasks.restore();
   button.onclick = () => {
     if (panel.isOpen()) panel.close();
     else if (panel.open()) (list.querySelector('button') || panel.element())?.focus({ preventScroll: true });
   };
-  return { settledWhileAway: tasks.settledWhileAway, fallbackChanged: tasks.fallbackChanged, dispose() {
-    tasks.dispose(); unsubscribe(); panel.destroy(); button.onclick = null;
-  } };
+  return { settledWhileAway: tasks.settledWhileAway, fallbackChanged: tasks.fallbackChanged,
+    openNext: tasks.openNext,
+    dispose() {
+      tasks.dispose(); unsubscribe(); unsubscribeReminders?.(); panel.destroy(); button.onclick = null;
+    } };
 }

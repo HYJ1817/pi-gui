@@ -1,0 +1,70 @@
+/* The project dialog owns the outer size and material. Keep the current
+   template's controls scrollable without moving its review/save actions. */
+.workflow-heading,
+.workflow-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ui-space-2);
+}
+.workflow-heading {
+  justify-content: space-between;
+  margin-bottom: var(--ui-space-2);
+}
+.workflow-pane {
+  display: flex;
+  flex-direction: column;
+  height: min(680px, calc(78vh - 48px));
+  min-height: 300px;
+}
+.workflow-context,
+.workflow-notice,
+.workflow-result,
+.workflow-error,
+.workflow-copy-status {
+  color: var(--ds-text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-caption);
+  line-height: var(--leading-caption);
+  overflow-wrap: anywhere;
+}
+.workflow-project {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ds-text-primary);
+  font-weight: var(--font-weight-medium);
+}
+.workflow-error { color: var(--ds-text-danger); }
+.workflow-notice { color: var(--ds-text-warning); }
+.workflow-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  margin-block: var(--ui-space-2);
+  padding: var(--ui-space-1);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.workflow-presets {
+  flex: none;
+  padding-block: var(--ui-space-1);
+  margin-bottom: var(--ui-space-1);
+  overflow-x: auto;
+}
+.workflow-fields { overflow-wrap: anywhere; }
+.workflow-picker { width: min(52vw, 272px); }
+.workflow-plan {
+  flex: 1;
+  width: 100%;
+  min-height: 110px;
+  padding: var(--ui-space-3);
+  resize: none;
+  line-height: var(--leading-ui);
+  font-weight: var(--font-weight-control);
+  overflow-wrap: anywhere;
+}
+.workflow-actions { margin-top: var(--ui-space-2); }
+.workflow-actions [data-workflow="reset"] { margin-right: auto; }

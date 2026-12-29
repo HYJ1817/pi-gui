@@ -1389,7 +1389,10 @@ function chooseReviewRange(block, row, path, section, rows, fingerprint) {
   const quote = document.createElement('button');
   quote.type = 'button'; quote.className = 'btn tiny ghost'; quote.textContent = '引用到对话';
   quote.setAttribute('aria-label', `引用 Diff 选区到对话：${lineLabel({anchor})}`);
-  quote.onclick = () => {
+  const explain = document.createElement('button');
+  explain.type = 'button'; explain.className = 'btn tiny ghost'; explain.textContent = '解释这段改动';
+  explain.setAttribute('aria-label', `解释这段改动：${lineLabel({anchor})}`);
+  quote.onclick = explain.onclick = event => {
     if (!action.isConnected) return;
     const lines = !reviewScopeSuspended && start.scope === currentReviewScope() && start.revision === scopeRevision
       && reviewQuoteLines(block, anchor, selectedRows);
@@ -1401,7 +1404,7 @@ function chooseReviewRange(block, row, path, section, rows, fingerprint) {
     // A context line from Markdown may itself be a closing code fence.
     const fence = '`'.repeat(1 + Math.max(2, ...lines.map(line => line.match(/^ +(`+)\s*$/)?.[1].length || 0)));
     const text = [
-      '请处理以下 Diff 选区。',
+      event.currentTarget === explain ? '请解释以下 Diff 选区的改动意图、行为变化和潜在风险。' : '请处理以下 Diff 选区。',
       '',
       `文件：${safePath}`,
       `分区：${reviewSectionLabel(section)}`,
@@ -1419,7 +1422,7 @@ function chooseReviewRange(block, row, path, section, rows, fingerprint) {
     status.textContent = result.ok ? '已引用到当前会话草稿；不会自动发送。' : result.error;
     if (result.ok) toast('Diff 选区已引用到当前对话草稿', 'info');
   };
-  action.append(button, quote); rows[last].appendChild(action);
+  action.append(button, quote, explain); rows[last].appendChild(action);
 }
 
 function paintReviewRanges(block, path, section, rows, fingerprint) {

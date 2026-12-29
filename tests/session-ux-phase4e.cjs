@@ -440,7 +440,9 @@ const { JSDOM } = require('jsdom');
   outside.focus();
   let selectedId = 'A';
   let fallbackStatus = null;
+  let due = [];
   const notifications = initSidebarNotifications({ selected: () => selectedId,
+    reminders: { entries: () => due },
     fallbackState: (owner, cursor) => owner?.conversationId === 'B' && cursor === 44 ? fallbackStatus : null });
   let revision = 30;
   const publish = (id, result, over = {}) => {
@@ -491,6 +493,13 @@ const { JSDOM } = require('jsdom');
   if (!notice()) bell.click();
   notice().click();
   ok('点击失败组的单条提醒只打开对应未读会话', picks.join(',') === 'B,C');
+  const previousPicks = picks.length;
+  due = [{ id: 'A', open: () => picks.push('A') }];
+  notifications.openNext();
+  notifications.openNext();
+  ok('下一个待处理跳过当前提醒，从失败组起按组导航，无须展开铃铛', picks.slice(previousPicks).join(',') === 'C,B' && !notice());
+  due = [];
+  picks.length = previousPicks;
   publish('C', null);
   publish('B', null, { owner: { ...owner('B'), runtimeGeneration: 'two' } });
   const priorCount = toasts().length;
