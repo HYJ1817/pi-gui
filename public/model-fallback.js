@@ -21,6 +21,8 @@ const REASONS={
   content_blocked:'供应商因内容策略拦截了请求，自动备用未执行',
   request_incompatible:'请求与模型不兼容，自动备用未执行',context_overflow:'上下文超出上限，自动备用未执行',
   transport_interrupted:'模型连接中断，未自动重发。请先核对执行结果',
+  model_config_invalid:'Pi 拒绝了整份模型配置，请检查 models.json；空 apiKey 请在供应商设置确认认证方式后重新保存',
+  model_not_selected:'Pi 没有可用或已选定的模型，请检查供应商登录及 models.json 中的空 apiKey',
   user_cancelled:'请求已取消',unknown:'模型请求失败，无法确认可安全重试',
 };
 const RETRYABLE=new Set(['rate_limited','quota_exhausted','provider_unavailable','retryable_provider_error','model_unavailable']);
@@ -49,6 +51,8 @@ export function classifyGenerationError({message='',source='unknown',stopReason}
   } catch { /* Unstructured formats remain conservative. */ }
   let cls='unknown';
   if(stopReason==='aborted' || raw==='Retry cancelled') cls='user_cancelled';
+  else if(source==='pi-prompt-preflight' && /^(?:Invalid models\.json schema:\r?\n|Failed to (?:parse|load) models\.json:)/u.test(raw)) cls='model_config_invalid';
+  else if(source==='pi-prompt-preflight' && /^(?:No model selected\.\r?\n\r?\n|No models available\. )Use \/login /u.test(raw)) cls='model_not_selected';
   else if(statusCode===401 || statusCode===403) cls='auth_error';
   else if(statusCode===400 && contentBlocked) cls='content_blocked';
   else if(code==='context_length_exceeded' || code==='model_context_window_exceeded'

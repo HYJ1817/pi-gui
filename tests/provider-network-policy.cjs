@@ -418,6 +418,42 @@ test('model list output whitelist drops credentials, secrets echo, bad types and
   assert.equal(picked.models[2].contextWindow, undefined, 'string entries carry id only');
 });
 
+test('Magpie catalogs retain every valid model while projecting only supported fields', async () => {
+  const { net } = await modules();
+  // Synthetic IDs; field names come from the reported 23-model Magpie catalog.
+  const data = Array.from({ length: 23 }, (_, index) => ({
+    id: `magpie-fixture-${index}`, object: 'model', created: 1, owned_by: 'fixture',
+    magpie_label: 'Fixture', created_at: '2026-12-29', type: 'model',
+    native_endpoints: ['openai'], reasoning_levels: ['low', 'high'],
+    max_input_tokens: 64000, max_output_tokens: 4096, max_context_window: 128000,
+    supported_reasoning_levels: ['low', 'high'], tool_call: true,
+    free: false, rate: 1, rateWas: null, service_tiers: [{ id: 'standard', rate: 1 }],
+    future_catalog_metadata: { labels: ['test'], priority: 1 },
+  }));
+  for (const api of [undefined, 'openai-completions', 'openai-responses']) {
+    const result = net.pickModelList({ object: 'list', data }, [], api);
+    assert.equal(result.ok, true);
+    assert.equal(result.models.length, 23);
+    assert.equal(result.dropped, 0);
+    assert.deepEqual(result.models[0], { id: 'magpie-fixture-0', contextWindow: 128000, maxTokens: 4096, toolCalling: true });
+  }
+  const mixed = net.pickModelList({ data: [
+    data[0], { ...data[1], headers: { Authorization: 'SENTINEL' } },
+    { ...data[2], service_tiers: [{ credentials: { apiKey: 'SENTINEL' } }] },
+    { ...data[3], future_catalog_metadata: { constructor: 'unsafe' } },
+    { ...data[4], future_catalog_metadata: 'x'.repeat(17000) },
+    { ...data[5], id: 'echo-SENTINEL' },
+    { ...data[7], future_catalog_metadata: Array(129).fill(null) },
+    { ...data[8], future_catalog_metadata: Object.fromEntries(Array.from({ length: 65 }, (_, index) => ['field' + index, true])) },
+    { ...data[9], future_catalog_metadata: Array.from({ length: 5 }, () => Array(128).fill(null)) },
+    { ...data[10], future_catalog_metadata: Array.from({ length: 8 }).reduce(value => ({ nested: value }), null) },
+    data[6],
+  ] }, ['SENTINEL'], 'openai-completions');
+  assert.deepEqual(mixed.models.map(model => model.id), [data[0].id, data[6].id]);
+  assert.equal(mixed.dropped, 9);
+  assert.equal(net.pickModelList({ data: [data[0]] }, [data[0].id], 'openai-completions').code, 'not_json');
+});
+
 test('model capability evidence comes only from declared fields, never from model ids', async () => {
   const { net } = await modules();
   const SECRET = 'sentinel-key-CAPABILITY';

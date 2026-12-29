@@ -343,18 +343,28 @@ const safeText = (value, max) =>
   typeof value === 'string' && value.length > 0 && value.length <= max && !/[\u0000-\u001f\u007f]/u.test(value) ? value : undefined;
 const positiveCount = value => (typeof value === 'number' && Number.isFinite(value) && value > 0 && Number.isSafeInteger(Math.round(value)) ? Math.round(value) : undefined);
 
-/* 供应商条目允许出现的键。任何白名单之外的键（apiKey/headers/token/任意
- * 嵌套对象）都让整条被丢弃——不是静默删字段，而是整条不可信。 */
+/* Fields consumed by the fixed output projection. Catalog extensions are
+ * bounded and discarded; they cannot become output fields or capabilities. */
 const ENTRY_FIELDS = new Set(['id', 'name', 'displayName', 'display_name', 'label',
   'context_length', 'context_window', 'inputTokenLimit', 'max_tokens', 'max_completion_tokens',
-  'max_output_tokens',
+  'max_output_tokens', 'max_input_tokens', 'max_context_window', 'tool_call',
   'outputTokenLimit', 'reasoning', 'input', 'top_provider', 'limit', 'supported_parameters',
   'supportedGenerationMethods', 'architecture', 'modalities', 'output_modalities', 'output',
   // 显式能力布尔值（部分聚合服务会返回）；只接受 boolean，绝不影响密钥纪律。
-  'toolCalling', 'streaming',
-  // Magpie and other OpenAI-compatible gateways add catalog metadata. These
-  // fields are validated/ignored by the projection below and never forwarded.
-  'magpie_label', 'created_at', 'type', 'native_endpoints', 'reasoning_levels']);
+  'toolCalling', 'streaming']);
+
+const CREDENTIAL_FIELD = /^(?:api[_-]?key|(?:access|refresh|id)[_-]?token|token|secret|client[_-]?secret|password|credentials?|headers?|authorization|auth|__proto__|prototype|constructor)$/iu;
+function safeCatalogMetadata(value, budget, depth = 0) {
+  if (++budget.nodes > 512 || depth > 6) return false;
+  if (value === null || typeof value === 'boolean') return true;
+  if (typeof value === 'string') return value.length <= 16384;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (Array.isArray(value)) return value.length <= 128 && value.every(item => safeCatalogMetadata(item, budget, depth + 1));
+  if (!isRecord(value)) return false;
+  const fields = Object.keys(value);
+  return fields.length <= 64 && fields.every(field => field.length <= 200 && !CREDENTIAL_FIELD.test(field) &&
+    safeCatalogMetadata(value[field], budget, depth + 1));
+}
 
 /** 单条模型 → 白名单投影。返回 null 表示条目被丢弃（不能映射为有效模型）。 */
 export function sanitizeModelEntry(item, secrets = []) {
@@ -369,14 +379,16 @@ export function sanitizeModelEntry(item, secrets = []) {
     return { id: cleanId };
   }
   if (!isRecord(item)) return null;
-  // 未知键直接整条丢弃：嵌入的凭据/任意对象不再有输出路径，也不留下
-  // 「投影函数漏了一个字段」的隐患。
+  // Unrelated catalog metadata must not invalidate an otherwise usable model.
+  // Credential-bearing extensions still reject the entire entry, even nested.
+  const budget = { nodes: 0 };
   for (const field of Object.keys(item)) {
-    if (!ENTRY_FIELDS.has(field)) return null;
+    if (CREDENTIAL_FIELD.test(field)) return null;
+    if (!ENTRY_FIELDS.has(field) && !safeCatalogMetadata({ [field]: item[field] }, budget)) return null;
     if (field === 'top_provider' || field === 'limit' || field === 'architecture' || field === 'modalities') {
       if (!isRecord(item[field])) return null;
       for (const sub of Object.keys(item[field])) {
-        if (!ENTRY_FIELDS.has(sub)) return null;
+        if (CREDENTIAL_FIELD.test(sub) || !ENTRY_FIELDS.has(sub) && !safeCatalogMetadata({ [sub]: item[field][sub] }, budget)) return null;
       }
     }
   }
@@ -385,7 +397,7 @@ export function sanitizeModelEntry(item, secrets = []) {
   const out = { id };
   const label = safeText(item.displayName ?? item.display_name ?? item.name ?? item.label, 200);
   if (label && label !== out.id) out.name = label;
-  const contextWindow = positiveCount(item.context_length ?? item.top_provider?.context_length ?? item.limit?.context ?? item.inputTokenLimit ?? item.context_window);
+  const contextWindow = positiveCount(item.context_length ?? item.top_provider?.context_length ?? item.limit?.context ?? item.context_window ?? item.max_context_window ?? item.inputTokenLimit ?? item.max_input_tokens);
   if (contextWindow) out.contextWindow = contextWindow;
   const maxTokens = positiveCount(item.top_provider?.max_completion_tokens ?? item.max_completion_tokens ?? item.max_output_tokens ?? item.max_tokens ?? item.limit?.output ?? item.outputTokenLimit);
   if (maxTokens) out.maxTokens = maxTokens;
@@ -408,6 +420,7 @@ export function sanitizeModelEntry(item, secrets = []) {
   const outputModalities = rawOutputModalities
     ? rawOutputModalities.filter(value => typeof value === 'string') : null;
   const toolCalling = typeof item.toolCalling === 'boolean' ? item.toolCalling
+    : typeof item.tool_call === 'boolean' ? item.tool_call
     : parameters?.includes('tools') ? true : null;
   const streaming = typeof item.streaming === 'boolean' ? item.streaming : null;
   let chatCapable = null;
@@ -442,8 +455,8 @@ export function pickModelList(json, secrets = [], api) {
     if (api && isRecord(item)) {
       entry = { ...item };
       // Known, non-authoritative catalog metadata may be ignored only after
-      // shape checks. The closed sanitizer still rejects unexpected fields
-      // such as credentials/headers and never forwards these ignored values.
+      // shape checks. The sanitizer rejects credential fields and only emits
+      // the fixed model projection, including for catalog extensions.
       if (api.startsWith('openai-')) {
         for (const field of ['description', 'canonical_slug', 'hugging_face_id']) {
           if (entry[field] === null || typeof entry[field] === 'string' && entry[field].length <= 16_384) delete entry[field];
@@ -478,7 +491,7 @@ export function pickModelList(json, secrets = [], api) {
           if (Array.isArray(types) && types.length > 0 && types.length <= 16 &&
               types.every(value => typeof value === 'string' && /^[a-z][a-z0-9_-]{0,63}$/u.test(value))) {
             delete entry.supported_endpoint_types;
-          }
+          } else { invalid++; continue; }
         }
         /* DeepSeek 等 OpenAI 兼容供应商在条目顶层返回更丰富的元数据。
          * 保持封闭白名单姿势：这里只按已核实的真实形状归一化或形状校验后丢弃，

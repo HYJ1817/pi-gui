@@ -189,6 +189,40 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
   const click = (node) => node.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
   const activeBox = () => $('pjSessionsBox');
 
+  await check('B-3: 会话提示区分未知计数、确定零条和多条消息', async () => {
+    const original = fixtureSessions[A][0].messageCount;
+    try {
+      for (const count of [undefined, null, -1, 1.5, 0, 7]) {
+        fixtureSessions[A][0].messageCount = count;
+        await w.refreshSidebarSessions(); await tick(30);
+        const row = activeBox().querySelector('.pj-sess');
+        assert.ok(row);
+        if (Number.isSafeInteger(count) && count >= 0) assert.match(row.title, new RegExp(`^${count} 条消息`));
+        else { assert.match(row.title, /消息数未知/); assert.doesNotMatch(row.title, /0 条消息|undefined/); }
+      }
+    } finally { fixtureSessions[A][0].messageCount = original; await w.refreshSidebarSessions(); }
+  });
+
+  await check('B-3: Runtime 缺少计数时保持未知，合并原生历史后显示真实消息数', async () => {
+    const item = { conversationId: '10f4a233-efbb-41dc-a51b-3220d1c19502', kind: 'project', title: 'Runtime count', lifecycle: 'closed',
+      owner: null, activity: 'idle', nativeSessionId: 'count-native', hasHistory: false, revision: 1,
+      createdAt: new Date().toISOString(), workspace: { cwd: A, projectId: 'p', workspaceId: 'count', workspaceEpoch: 'one' } };
+    try {
+      w.seedRuntimeSnapshot({ ok: true, backendInstance: runtimeBackend, items: [item] });
+      await w.refreshSidebarSessions(); await tick(30);
+      const find = () => activeBox().querySelector(`[data-conversation-id="${item.conversationId}"]`);
+      assert.match(find().title, /消息数未知/);
+      fixtureSessions[A].push({ ...session('count-file', 'Count'), sessionId: item.nativeSessionId, messageCount: 9 });
+      await w.refreshSidebarSessions(); await tick(30);
+      assert.match(find().title, /^9 条消息/);
+    } finally {
+      fixtureSessions[A] = fixtureSessions[A].filter(row => row.id !== 'count-file');
+      w.observeRuntimeFrame({ type: 'runtime_draft_discarded', backendInstance: runtimeBackend, conversationId: item.conversationId });
+      w.seedRuntimeSnapshot({ ok: true, backendInstance: runtimeBackend, items: runtimeItems });
+      await w.refreshSidebarSessions();
+    }
+  });
+
   await check('目录切换期间、失败和迟到响应均不能误提交父目录', async () => {
     const original = w.fetch;
     const waits = new Map();

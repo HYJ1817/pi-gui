@@ -4,6 +4,7 @@ import { apiKeyState, isEnvKeyReference, publicProviderConfig } from './provider
 import { applyProviderCommit, guardNativeCredentialTarget, isBuiltinProvider, localNoAuthConfig, own } from './provider-config-records.js';
 import { createNativeCommit } from './provider-management-commit.js';
 import { createProviderManagementDiscovery } from './provider-management-discovery.js';
+import { modelConfigurationIssue } from '../public/model-config-status.js';
 import { EDITABLE_MODEL_FIELDS, PROVIDER_API_TYPES, PROVIDER_CATALOG, PROVIDER_MANAGEMENT_SCHEMA_VERSION, isModelId, isOpaqueId, isProviderId, isRecord,
   providerContractError, providerErrorStatus, providerFailure, providerManagementCapabilities, validateModelValues, validateProviderRequest } from '../public/provider-management/contract.js';
 
@@ -120,7 +121,8 @@ function projectService(id, config, meta, auth) {
     authMode: auth?.authType === 'oauth' || nativeOAuth ? 'oauth' : key.kind === 'env' ? 'environment' : key.kind !== 'none' || credentialState.state === 'saved' ? 'pi-credential' : 'none',
     models, selectedModelIds: selected, modelOrder: ordered,
     readOnly: Boolean(config && (!isRecord(config) || !apiSupported || (config.baseUrl && !safe.baseUrl))),
-    compatibility: apiSupported ? 'unknown' : 'unsupported' };
+    compatibility: apiSupported ? 'unknown' : 'unsupported',
+    configurationIssue: config?.apiKey === '' ? 'empty_api_key' : null };
 }
 
 export function createProviderManagement({ store, inspectCredential, readAuth = () => null, refreshAuth = null, mutationBlocked = () => false, now = Date.now,
@@ -206,7 +208,7 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     return { ok: true, schemaVersion: PROVIDER_MANAGEMENT_SCHEMA_VERSION, revision, readbackFresh: auth.readbackFresh,
       capabilities: providerManagementCapabilities({ oauthLogin: auth.sdkAvailable ? true : null, modelOverrides: auth.sdkAvailable && ['1.5.0', '1.6.0', '1.8.0'].includes(auth.piVersion) ? true : null, desktop,
         runtimeSync: Boolean(runtimeSync), discoveryModes }),
-      catalog: [...PROVIDER_CATALOG, ...oauthCatalog], services, auth,
+      catalog: [...PROVIDER_CATALOG, ...oauthCatalog], services, auth, configurationIssue: modelConfigurationIssue(config),
       sync: runtimeSync ? await runtimeSync.snapshot(metadata, revision) : metadata.syncRequired === true ? pendingSync : { state: 'idle', reason: null } };
   }
 

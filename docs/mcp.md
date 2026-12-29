@@ -349,7 +349,9 @@ GUI 侧的判定因此不用「原始 JSON key 是否存在」，而用 `parseMc
   （否则项目级保存可能写进链接目标）；
 - 每次读/写计算内容哈希作为 `revision`，写请求必须带 `expectedRevision`
   （缺失即拒绝，不再把“没传”当成跳过并发检查），
-  工作区切换用 `__expectedCwd` 守卫，避免用旧页面覆盖新配置；
+  项目范围的工作区切换用 `__expectedCwd` 守卫，避免用旧页面覆盖新配置；
+  用户全局条目的保存/编辑、启停和删除不依赖打开项目，仍须通过上述 revision 校验。
+  连接测试、诊断和项目信任等依赖工作区的动作继续要求工作区守卫；
 - 编辑已有条目时保留 GUI 不管理的上游键（`oauth` / `auth` / `toolExposure`
   及未来新增键）与 `cwd`；项目 override 编辑从原有 patch 出发，不会因为
   表单只改 `enabled` 而静默删掉 `exposure` / `toolExposure`；改名会删除旧名字条目，

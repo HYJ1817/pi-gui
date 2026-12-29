@@ -360,6 +360,9 @@ export function applyProviderCommit(snapshot, request, draft, credential) {
       }
       config.providers[id] = next;
     }
+    // Normalize only this explicitly saved provider. Reading or saving an
+    // unrelated service must never silently rewrite another provider's key.
+    if (config.providers[id]?.apiKey === '') delete config.providers[id].apiKey;
     metadata.services[id] = service;
     metadata.syncRequired = true;
   }

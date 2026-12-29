@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fetchModels } from '../lib/models-api.js';
 import { normalizeModelCapability } from '../lib/model-capabilities.js';
+import { EMPTY_API_KEY_SUMMARY } from '../public/model-config-status.js';
 import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { createProviderConfigStore } from './provider-config-store.js';
 import { applyLegacyProvider, own, removeProviderRecord, targetChanged } from './provider-config-records.js';
@@ -92,6 +93,7 @@ export function isEnvKeyReference(value) {
  * 实测：$VAR 未设置时 pi 会**静默丢掉整个供应商**——get_available_models 里完全查不到，
  * 也不报错。所以这里主动检查并提示，否则用户根本不知道为什么加完没反应。 */
 export function apiKeyState(apiKey) {
+  if (apiKey === '') return { kind: 'none', ok: false, note: EMPTY_API_KEY_SUMMARY };
   const raw = String(apiKey ?? '').trim();
 
   if (!raw) {

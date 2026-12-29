@@ -245,7 +245,8 @@ export function createMcpManager({ runtime, mcpNative, configStore, market, impo
     if (!body) return json(res, 400, { ok: false, code: 'bad-json', error: '请求体不是合法 JSON 对象' });
     // User/global MCP configuration is independent of the active project.
     // Project-scoped entries still need the workspace fence.
-    const stale = body.action === 'save' && body.scope !== 'project' ? null : staleGuard(runtime, body);
+    const globalConfigWrite = body.scope === 'user' && ['save', 'set-enabled', 'delete'].includes(body.action);
+    const stale = globalConfigWrite ? null : staleGuard(runtime, body);
     if (stale) return json(res, 409, stale);
     const action = body.action;
     let result;

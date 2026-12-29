@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { EMPTY_API_KEY_NOTICE, modelConfigurationIssue } from '../public/model-config-status.js';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { projectDraftCatalogModel } from './provider-auth-sdk.js';
@@ -19,7 +20,7 @@ const projectModelSettingsUnknown = cwd => {
   } catch (error) { return error?.code !== 'ENOENT'; }
 };
 
-export function createDraftModelOptions({ catalog, identityKey, settingsPath, modelsPath, authPath, env = process.env, now = Date.now } = {}) {
+export function createDraftModelOptions({ catalog, identityKey, settingsPath, modelsPath, authPath, readModelsConfig = () => null, env = process.env, now = Date.now } = {}) {
   let cached = null, flight = null;
   const identity = (cwd, config, projectUnknown) => JSON.stringify([identityKey(), stamp(modelsPath), stamp(authPath), stamp(settingsPath), cwd, projectUnknown,
     config.model, config.thinking, env.PI_PROVIDER, env.PI_MODEL, env.PI_THINKING]);
@@ -47,7 +48,11 @@ export function createDraftModelOptions({ catalog, identityKey, settingsPath, mo
   }
   return {
     async read({ config = {}, cwd = null } = {}) {
+      const unavailable = () => ({ ok: true, models: [], defaultModel: null, thinkingLevel: null,
+        configurationIssue: 'empty_api_key', notice: EMPTY_API_KEY_NOTICE });
+      if (modelConfigurationIssue(readModelsConfig()) === 'empty_api_key') return unavailable();
       const result = await directory(cwd, config);
+      if (modelConfigurationIssue(readModelsConfig()) === 'empty_api_key') return unavailable();
       if (!result) return { ok: false, code: 'model_options_unavailable' };
       return { ok: true, models: result.models, defaultModel: result.implicitDefaultModel,
         modelOverride: result.modelOverride === true, thinkingOverride: result.thinkingOverride, notice: result.notice,

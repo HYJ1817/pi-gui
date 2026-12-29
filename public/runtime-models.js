@@ -6,6 +6,7 @@ import { runtimeStore, onRuntimeChange, getRuntimeTransport } from './runtime-st
 import { modelIdentity, modelCapability } from './model-capabilities.js';
 import { isThinkingLevel, thinkingAvailability } from './thinking-availability.js';
 import { uiText } from './ui-language.js';
+import { EMPTY_API_KEY_NOTICE, EMPTY_API_KEY_NOTICE_EN } from './model-config-status.js';
 
 const OWNER_KEYS = ['backendInstance', 'projectId', 'repoId', 'workspaceId', 'workspaceEpoch', 'conversationId', 'runtimeId', 'runtimeGeneration', 'sessionId'];
 const same = (a, b) => Boolean(a && b && OWNER_KEYS.every(k => Object.hasOwn(a, k) && Object.hasOwn(b, k) && a[k] === b[k]));
@@ -380,7 +381,8 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
       const entry = entryFor(id) || draftFor(id);
       if (!entry) return null;
       const notice = entry.platformUnsupported ? uiText('当前平台不支持安全读取项目模型偏好，请在 Windows 端查看。',
-        'This platform cannot safely read project model preferences. Use Pi GUI on Windows to view them.') : entry.value.notice;
+        'This platform cannot safely read project model preferences. Use Pi GUI on Windows to view them.')
+        : entry.value.notice === EMPTY_API_KEY_NOTICE ? uiText(EMPTY_API_KEY_NOTICE, EMPTY_API_KEY_NOTICE_EN) : entry.value.notice;
       return { ...entry.value, notice, writeUnconfirmed: Boolean(entry.blocked),
         initialRead: entry.value.pending && entry.intent === 0 && entry.confirmedIntent == null,
         catalogValid: entry.value.preview ? entry.valid : entry.catalogValid,

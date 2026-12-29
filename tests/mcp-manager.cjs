@@ -305,6 +305,54 @@ function res() {
   });
 
   section('C. HTTP 路由');
+  await checkAsync('C747-1·无项目全局动作通过生产存储落盘，旧 revision 拒绝写入', async () => {
+    const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-mcp-no-project-'));
+    try {
+      const { createMcpConfigStore } = await import('../server/mcp-config.js');
+      const runtime = { getCurrentCwd: () => null };
+      const store = createMcpConfigStore({ runtime, env: { HOME: root, USERPROFILE: root, PI_CODING_AGENT_DIR: root } });
+      const api = createMcpManager({ runtime, configStore: store });
+      const file = path.join(root, 'mcp.json');
+      const send = async (action, fields = {}) => {
+        const response = res();
+        await api.handle(req('POST', { action, scope: 'user', name: 'fixture', expectedRevision: store.revisions().user,
+          ...fields }), response, new URL('http://x/api/mcp/config'));
+        assert.equal(response.code, 200);
+        return response.body;
+      };
+      assert.equal((await send('save', { transport: 'stdio', command: 'node', args: ['fixture.cjs'] })).ok, true);
+      assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.fixture.command, 'node');
+      const staleRevision = store.revisions().user;
+      assert.equal((await send('save', { originalName: 'fixture', transport: 'stdio', command: 'node', args: ['edited.cjs'] })).ok, true);
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.fixture.args, ['edited.cjs']);
+      const before = fs.readFileSync(file, 'utf8');
+      assert.equal((await send('delete', { expectedRevision: staleRevision })).ok, false);
+      assert.equal(fs.readFileSync(file, 'utf8'), before);
+      for (const enabled of [false, true]) {
+        assert.equal((await send('set-enabled', { enabled })).ok, true);
+        assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.fixture.enabled !== false, enabled);
+      }
+      assert.equal((await send('delete')).ok, true);
+      assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.fixture, undefined);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+  await checkAsync('C747-1·无项目的全局保存、编辑、开关和删除均可执行；项目操作仍拒绝', async () => {
+    const noProject = createMcpManager({ runtime: { getCurrentCwd: () => null }, configStore, mcpNative: native });
+    for (const action of ['save', 'set-enabled', 'delete']) {
+      const response = res();
+      await noProject.handle(req('POST', { action, scope: 'user', name: 'global', originalName: 'global', enabled: false,
+        expectedRevision: 'rev-u', transport: 'stdio', command: 'node' }), response, new URL('http://x/api/mcp/config'));
+      assert.equal(response.code, 200, action);
+      assert.equal(response.body.ok, true, action);
+      const projectResponse = res();
+      await noProject.handle(req('POST', { action, scope: 'project', name: 'global', expectedRevision: 'rev-p' }), projectResponse, new URL('http://x/api/mcp/config'));
+      assert.equal(projectResponse.code, 409, action);
+      const stale = res();
+      await manager.handle(req('POST', { action, scope: 'project', name: 'global', __expectedCwd: 'old-project' }), stale, new URL('http://x/api/mcp/config'));
+      assert.equal(stale.code, 409, action);
+    }
+  });
   await checkAsync('C·GET 配置返回 revision 与 limits', async () => {
     const r = res();
     await manager.handle(req('GET'), r, new URL('http://x/api/mcp/config'));

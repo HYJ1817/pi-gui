@@ -125,6 +125,14 @@ async function write(store, fields = {}) {
   } }));
 }
 
+test('empty apiKey remains visible to diagnostics without rewriting the native configuration', async t => {
+  const f = await fixture(t);
+  const raw = JSON.stringify({ providers: { bad: { apiKey: '', models: [{ id: 'fixture' }] } } });
+  fs.writeFileSync(f.modelsJson, raw);
+  assert.equal(f.store.read().config.providers.bad.apiKey, '');
+  assert.equal(fs.readFileSync(f.modelsJson, 'utf8'), raw);
+});
+
 test('OAuth shares the config lock and missing stop evidence persists across stores', async t => {
   const f = await fixture(t);
   const done = (await f.store.acquireOAuthWrite('fixture'));
