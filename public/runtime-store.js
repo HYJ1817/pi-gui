@@ -32,6 +32,17 @@ function toolFacts(activity) {
 }
 
 const same = (a, b) => a && b && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => a[k] === b[k]);
+// Retained timeline cards can outlive a branch. Their text stays readable,
+// but a task projection may only reuse plans observed on its current branch.
+const planOrigins = new WeakMap();
+function rememberPlan(record, plan) {
+  planOrigins.set(plan, { record, branchEpoch: record.branchEpoch, owner: record.owner && { ...record.owner } });
+}
+export function isRuntimePlanCurrent(record, plan) {
+  const origin = planOrigins.get(plan);
+  return Boolean(origin && origin.record === record && origin.branchEpoch === record.branchEpoch
+    && (origin.owner === record.owner || same(origin.owner, record.owner)));
+}
 function stableIdentity(item, owner) {
   const conversationId = item?.conversationId || owner?.conversationId;
   const itemWs = item?.workspace;
@@ -544,6 +555,7 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
     }
     const plan = normalizePlan(event.plan);
     if (!plan) return;
+    rememberPlan(r, plan);
     if (!r.planBlock) {
       const block = appendBlock(r, { kind: 'plan', plan });
       if (r.assistant) r.assistant.tail = block;
@@ -560,6 +572,7 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
     const call = callId ? r.planCalls.get(callId) : null;
     const plan = normalizePlan(event.plan);
     if (plan) {
+      rememberPlan(r, plan);
       if (!r.planBlock) r.planBlock = appendBlock(r, { kind: 'plan', plan });
       else setPlanBlock(r, r.planBlock, plan);
       r.plan = plan;
@@ -1490,6 +1503,7 @@ export function createRuntimeStore({ limit = 1024 * 1024, onApprovalsReconciled 
       if (copy) bounded.push(copy);
     }
     r.timeline = preserveIds ? bounded : bounded.map((block, index) => ({ ...block, id: 'h' + (index + 1) }));
+    for (const block of r.timeline) if (block.kind === 'plan') rememberPlan(r, block.plan);
     r.timelineSeq = bounded.length;
     r.needsNativeHistory = false;
     r.userIndexSeq = r.timeline.reduce((max, block) => block.kind === 'user'

@@ -592,7 +592,7 @@ export function openPlanner(focus = null) {
         void doOpenSession(id, task, attempt, true, stillHere);
       },
       async viewTask(planId, taskId, stillHere) {
-        if (current?.id !== planId && !await loadSelection(planId)) return;
+        if (current?.id !== planId && !await loadSelection(planId, false, stillHere)) return;
         if (!stillHere() || current?.id !== planId) return;
         const target = [...detailWrap.querySelectorAll('.planner-task')].find(n => n.dataset.taskId === taskId);
         if (!target) return toast(uiText('任务已变化，请刷新看板', 'Task changed. Refresh the board.'), 'warn');
@@ -691,9 +691,10 @@ export function openPlanner(focus = null) {
 
     const validDetail = (r, id = r?.plan?.id) => r?.ok && id && r.plan?.id === id && Array.isArray(r.plan.tasks);
 
-    async function loadSelection(id, restore = false) {
+    async function loadSelection(id, restore = false, sourceCurrent = null) {
+      if (sourceCurrent && !sourceCurrent()) return false;
       const owns = await beginSelection();
-      const currentSelection = () => owns?.() && (!restore || (selectionKey === plannerSelectionKey(conversationId)
+      const currentSelection = () => owns?.() && (!sourceCurrent || sourceCurrent()) && (!restore || (selectionKey === plannerSelectionKey(conversationId)
         && plans.some(plan => plan.id === id)));
       if (!currentSelection()) return false;
       const r = await fetchPlan(id, conversationId);

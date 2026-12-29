@@ -51,6 +51,25 @@ function record(overrides = {}) {
   };
 }
 
+function loadedRecord(model, timeline) {
+  const item = record().item;
+  const owner = { ...workspace, repoId: 'repo-1', backendInstance: 'board-fixture',
+    conversationId: item.conversationId, sessionId: item.nativeSessionId,
+    runtimeId: 'runtime-1', runtimeGeneration: 'generation-1' };
+  const store = model.createRuntimeStore();
+  store.seed({ backendInstance: owner.backendInstance,
+    items: [{ ...item, owner, execution: { branchEpoch: 1, startSequence: 0 } }] });
+  const current = store.get(item.conversationId);
+  const load = blocks => store.history(item.conversationId, [], owner, current.cursor,
+    { timeline: blocks, truncated: false });
+  assert.equal(load(timeline), true);
+  const emit = (event, branchEpoch = current.branchEpoch) => store.apply({
+    type: 'runtime_event', owner, eventSequence: current.cursor + 1,
+    execution: { branchEpoch, startSequence: 0 }, event,
+  });
+  return { store, current, load, emit };
+}
+
 test('只接受同一工作区的已登记会话，并排除草稿', () => {
   const { dom, model } = load();
   const current = model.boardSession(record(), workspace);
@@ -80,12 +99,35 @@ test('同一 gui_plan 回合以最新结构化步骤为准，完成步骤不会�
       { id: 'fix', title: '修复问题', status: 'pending' },
     ],
   };
-  const item = model.boardSession(record(), workspace);
-  const projected = model.projectBoardSession(item, record({
-    timeline: [{ kind: 'plan', plan: first }, { kind: 'plan', plan: latest }],
-  }));
+  const { current } = loadedRecord(model, [{ kind: 'plan', plan: first }, { kind: 'plan', plan: latest }]);
+  const item = model.boardSession(current, workspace);
+  const projected = model.projectBoardSession(item, current);
   assert.deepEqual(JSON.parse(JSON.stringify(projected.rows.map(row => row.title))), ['修复问题']);
   assert.equal(projected.rows[0].lane, 'todo');
+  dom.window.close();
+});
+
+test('计划来源绑定分支，失败的乐观更新不能恢复旧来源，核实历史后才能重新展示', () => {
+  const { dom, model } = load();
+  const plan = { version: 1, turnId: 'turn-1', revision: 1,
+    tasks: [{ id: 'old', title: '旧分支步骤', status: 'pending' }] };
+  const { current, load: readHistory, emit } = loadedRecord(model, [{ kind: 'plan', plan }]);
+  const project = () => model.projectBoardSession(model.boardSession(current, workspace), current);
+  assert.equal(project().rows[0].title, '旧分支步骤');
+  assert.equal(emit({ type: 'execution_branch' }, 2), true);
+  assert.equal(project().rows.length, 0);
+  assert.equal(project().partial, true);
+  const next = { ...plan, turnId: 'turn-2',
+    tasks: [{ id: 'new', title: '新分支步骤', status: 'pending' }] };
+  assert.equal(emit({ type: 'tool_execution_start', toolName: 'gui_plan', toolCallId: 'new-plan', plan: next }), true);
+  assert.equal(project().rows[0].editable, false);
+  assert.equal(emit({ type: 'tool_execution_end', toolName: 'gui_plan', toolCallId: 'new-plan', isError: true }), true);
+  assert.equal(project().rows.length, 0, 'rollback must retain the previous plan origin');
+  assert.equal(emit({ type: 'tool_execution_end', toolName: 'gui_plan', toolCallId: 'confirmed', plan: next }), true);
+  assert.equal(project().rows[0].title, '新分支步骤');
+  assert.equal(project().rows[0].editable, true);
+  assert.equal(readHistory([{ kind: 'plan', plan }]), true);
+  assert.equal(project().rows[0].title, '旧分支步骤', 'a verified branch read may prove a retained ancestor');
   dom.window.close();
 });
 

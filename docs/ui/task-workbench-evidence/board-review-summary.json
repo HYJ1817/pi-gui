@@ -1,0 +1,62 @@
+{
+  "source": "9d03bc22 + acceptance worktree fixes",
+  "platform": "win32",
+  "states": [
+    {
+      "name": "wide-light-before",
+      "viewport": [
+        1320,
+        820
+      ],
+      "dpr": 1,
+      "theme": "light",
+      "fits": true,
+      "overflow": 0,
+      "steps": 1,
+      "plans": 1,
+      "focus": "plannerTabBoard"
+    },
+    {
+      "name": "wide-light-after",
+      "viewport": [
+        1320,
+        820
+      ],
+      "dpr": 1,
+      "theme": "light",
+      "fits": true,
+      "overflow": 0,
+      "steps": 0,
+      "plans": 1,
+      "focus": ""
+    },
+    {
+      "name": "narrow-dark-after",
+      "viewport": [
+        700,
+        600
+      ],
+      "dpr": 1,
+      "theme": "dark",
+      "fits": true,
+      "overflow": 0,
+      "steps": 0,
+      "plans": 1,
+      "focus": ""
+    }
+  ],
+  "checks": [
+    "late task read after refresh cannot select a plan",
+    "retained old step remains absent on board reentry",
+    "late task read after leaving cannot select a plan",
+    "no model call, runtime mutation or plan creation"
+  ],
+  "errors": [],
+  "browser": "Chrome/159.0.8154.113",
+  "sources": {
+    "runtime-store.js": "3c1f601b31fba61b43dd19d946e8c925fe0394b356b6f678e54eb5b4d0efdc32",
+    "session-board-model.js": "e192249fc8a24e4fd3a0112397306279d5ad5859f86fafc58c8f5f318cec677b",
+    "session-board.js": "b82c21b309cc829567ba8a04ae06833201fa1542439a33a8ff792f8352eacd6f",
+    "planner.js": "ab49211416c48a29a930c304d37f6111e6162a713a099abded449c185c6dc43f"
+  }
+}

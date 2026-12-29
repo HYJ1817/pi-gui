@@ -230,6 +230,70 @@ const menuItem = (d, text) => [...d.querySelectorAll('[role="menuitem"]')].find(
     } finally { await f.close(); }
   });
 
+  await check('刷新或离开会话看板后，迟到的任务读取不改变计划选择', async () => {
+    const f = await fixture();
+    try {
+      const { w, d } = f;
+      f.select('A'); await tick();
+      const fallback = w.fetch;
+      const plan = { id: 'board-plan', projectRoot: '/fixture/A', title: '看板计划', status: 'pending',
+        tasks: [{ id: 'one', title: '核对任务', status: 'pending' }] };
+      let hold = false, resolve;
+      w.fetch = (url, options) => {
+        if (url === '/api/plans') return Promise.resolve(json({ ok: true, plans: [plan] }));
+        if (url === '/api/plans/board-plan') {
+          if (hold) {
+            hold = false;
+            return new Promise(done => { resolve = () => done(json({ ok: true, plan })); });
+          }
+          return Promise.resolve(json({ ok: true, plan }));
+        }
+        return fallback(url, options);
+      };
+      w.openPlanner({ conversationId: ids.A });
+      const boardTab = d.getElementById('plannerTabBoard');
+      const plansTab = d.getElementById('plannerTabPlans');
+      for (const action of ['refresh', 'leave']) {
+        boardTab.click(); await tick();
+        hold = true;
+        [...d.querySelectorAll('.session-board button')].find(b => b.textContent === '查看任务').click();
+        await tick();
+        assert.equal(typeof resolve, 'function');
+        if (action === 'refresh') [...d.querySelectorAll('.sb-tools button')].find(b => b.textContent === '刷新').click();
+        else plansTab.click();
+        await tick();
+        resolve(); await tick();
+        assert.equal(d.querySelector('.planner-title'), null, action + ': obsolete task read must not select a plan');
+        assert.ok(!Object.values(w.localStorage).includes(plan.id), 'obsolete selection must not persist');
+      }
+    } finally { await f.close(); }
+  });
+
+  await check('会话分支变化后，看板不把旧时间线步骤重新归给新分支', async () => {
+    const f = await fixture();
+    try {
+      const { w, d } = f;
+      f.select('A'); await tick();
+      const r = w.runtimeStore.get(ids.A);
+      const plan = { version: 1, turnId: 'old-turn', revision: 1,
+        tasks: [{ id: 'old-step', title: '旧分支独有步骤', status: 'pending' }] };
+      const emit = (event, branchEpoch = r.branchEpoch) => w.observeRuntimeFrame({
+        type: 'runtime_event', owner: owner('A'), eventSequence: r.cursor + 1,
+        execution: { branchEpoch, startSequence: 0 }, event,
+      });
+      emit({ type: 'tool_execution_end', toolName: 'gui_plan', toolCallId: 'plan-call', plan });
+      w.openPlanner({ conversationId: ids.A });
+      d.getElementById('plannerTabBoard').click(); await tick();
+      const board = d.getElementById('plannerPanelBoard');
+      assert.match(board.textContent, /旧分支独有步骤/);
+      emit({ type: 'execution_branch' }, r.branchEpoch + 1); await tick();
+      assert.doesNotMatch(board.textContent, /旧分支独有步骤/);
+      d.getElementById('plannerTabPlans').click();
+      d.getElementById('plannerTabBoard').click(); await tick();
+      assert.doesNotMatch(board.textContent, /旧分支独有步骤/);
+    } finally { await f.close(); }
+  });
+
   await check('扩展页重启 Runtime 会发出该会话的 restart，而不是提示恢复会话或重启 Classic', async () => {
     const f = await fixture();
     try {

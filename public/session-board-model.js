@@ -7,6 +7,7 @@ import { nativeSubagentStore, projectNativeTask, subagentParentKey } from './sub
 import { runtimeTaskParent } from './subagent-scope.js';
 import { uiText as t } from './ui-language.js';
 import { sameProjectPath } from './util.js';
+import { isRuntimePlanCurrent } from './runtime-store.js';
 
 const workspaceKeys = ['projectId', 'workspaceId', 'workspaceEpoch'];
 const hasIdentity = value => typeof value === 'string' && !!value.trim();
@@ -50,9 +51,11 @@ function sessionSteps(session, record, history) {
     byTurn.set(key, { plan, live });
   };
   for (const block of history || record.timeline) {
-    if (block.kind === 'plan') collect(block.plan, !history && block === record.planBlock);
+    if (block.kind === 'plan' && (history || isRuntimePlanCurrent(record, block.plan))) {
+      collect(block.plan, !history && block === record.planBlock);
+    }
   }
-  if (!history && record.plan) collect(record.plan, true);
+  if (!history && record.plan && isRuntimePlanCurrent(record, record.plan)) collect(record.plan, true);
   const running = record.item.lifecycle === 'starting' || record.item.lifecycle === 'ready'
     && (record.item.activity === 'running' || record.approvals.length > 0);
   const rows = new Map();
@@ -106,6 +109,7 @@ export function projectBoardSession(session, record, saved = null) {
     }
   }
   return { rows, partial: Boolean(saved ? saved.partial : record.timelineTruncated || record.truncated || record.needsNativeHistory)
+    || !saved && record.timeline.some(block => block.kind === 'plan' && !isRuntimePlanCurrent(record, block.plan))
     || Boolean(inventory?.cursor || inventory?.pending || inventory?.error || inventory?.unverified.size || inventory && !scopeVerified) };
 }
 

@@ -167,8 +167,9 @@ export function createSessionBoard(pane, { conversationId, plannerAlive, viewSes
     return projectBoardSession(session, record, historyFor(record)).rows.find(candidate => candidate.key === row.key);
   }
   function historyFor(record) {
+    const session = saved && currentSession(record.item.conversationId);
     return saved && saved.record === record && saved.revision === record.item.revision && !record.owner
-      && sameStableLocator(saved.locator, currentSession(record.item.conversationId)?.locator) ? saved : null;
+      && saved.scopeKey === session?.scopeKey && sameStableLocator(saved.locator, session?.locator) ? saved : null;
   }
   function imported(row) {
     const key = imports.get(row.key);
@@ -311,7 +312,7 @@ export function createSessionBoard(pane, { conversationId, plannerAlive, viewSes
     if (version !== stamp || !current()) return;
     const projection = record === runtimeStore.get(selected) && record.item.revision === revision
       && sourceNow(row) && boardSavedHistory(result, row.locator);
-    saved = projection ? { ...projection, record, revision, locator: row.locator } : null;
+    saved = projection ? { ...projection, record, revision, locator: row.locator, scopeKey: row.scopeKey } : null;
     sourceError = projection ? t('已读取所选会话的历史步骤。', 'Loaded saved steps for the selected session.')
       : t('无法核对历史步骤，请刷新后重试。', 'Could not verify saved steps. Refresh and retry.');
     busy = false;
