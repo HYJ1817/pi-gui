@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
-const { spawn, execFileSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const listen = require('./fixtures/chromium-loopback.cjs');
 const ROOT = path.resolve(__dirname, '..');
 
@@ -15,11 +15,18 @@ if (process.versions.electron) {
   main().catch(error => { console.error(error); require('electron').app.exit(1); });
 } else {
   const world = require('./fixtures/test-temp.cjs').testTemp('pi-cred-desktop-', { evidence: true });
-  if (process.platform === 'win32') execFileSync('icacls.exe', [world, '/setintegritylevel', '(OI)(CI)L'], { stdio: 'ignore', windowsHide: true });
   const env = { ...process.env, CRED_DESKTOP_WORLD: world };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.NODE_OPTIONS;
-  const child = spawn(require('electron'), [__filename], { env, stdio: 'inherit', windowsHide: true });
+  let executable = require('electron');
+  if (process.platform === 'win32') {
+    // The Windows sandbox can reject the shared dependency directory. Run the
+    // same local engine from this fixture, as the other sandboxed drivers do.
+    const engine = path.join(world, 'engine');
+    fs.cpSync(path.dirname(executable), engine, { recursive: true });
+    executable = path.join(engine, path.basename(executable));
+  }
+  const child = spawn(executable, [__filename], { env, stdio: 'inherit', windowsHide: true });
   child.once('error', error => { console.error(error); process.exitCode = 1; });
   child.once('exit', (code, signal) => {
     if (code !== 0) console.error(`credential desktop Electron exited: code=${code} signal=${signal || 'none'} fixture=${world}`);

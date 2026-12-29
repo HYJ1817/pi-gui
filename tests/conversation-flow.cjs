@@ -471,7 +471,7 @@ test('Classic live steers close each work fold at its own observed end', async t
 });
 
 async function runtimeSurface(t, { extraItems = [], fetchHistory = null, projectActivity = false, onRestart = null, batchToolUpdates = false, hasHistory, conversationId = 'focus', fetch, fallback, makeFallback, ResizeObserver,
-  workspace = { projectId: 'project', workspaceId: 'workspace', workspaceEpoch: 1 } } = {}) {
+  workspace = { projectId: 'project', workspaceId: 'workspace', workspaceEpoch: 'epoch' } } = {}) {
   // Use the real document and an isolated renderer module graph. state.js caches
   // modal references at import time; reusing another test's document is not valid.
   const dom = new JSDOM(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8'), {
