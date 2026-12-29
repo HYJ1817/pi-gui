@@ -5,7 +5,7 @@
 工作区为 `C:\pi-GUI`，交付分支 `fix/provider-mcp-regressions`，基线 main 为
 `0e1d3b14f9d7e5c5afbbf5230ce01d177e7aa649`。初始验证 HEAD
 `0f0323c82713513705b88aaebae5627e4982b35d` 与该 main 的文件树一致；最终定向检查覆盖本次文件差异。
-交付提交为首次加入本报告的提交，可用 `git log --diff-filter=A -1 --format=%H -- docs/provider-mcp-regression-fixes-20261229.md` 定位。
+初始实现提交为 `588c0a69c191b2b9b034bff3de53e34b7afa1f13`；随后修正共享模块入口，最终提交由 [PR #200](https://github.com/HYJ1817/pi-gui/pull/200) 的最终 head 标识，可用 `git log -1 --format=%H -- docs/provider-mcp-regression-fixes-20261229.md` 定位随报告提交的更正。
 源码入口为 `npm run app` 或 `npm start`，未交付重建的可执行产物。最终文件摘要见本机证据目录的 `final-scope.json`。
 基线 PR CI [52499766609](https://github.com/HYJ1817/pi-gui/actions/runs/52499766609) 的七组测试、构建及 CI gate 均成功；它不证明本次工作区改动。
 
@@ -30,6 +30,7 @@
 | `node tests/runtime-models.cjs` | 114/114；`runtime-models.log`。 |
 | `node tests/model-fallback.cjs` | 100/100；`model-fallback-final.log`。新增两类原生 preflight 的固定诊断，不授予自动重发，不泄露 schema 路径或原始错误。 |
 | `node tests/draft-model-options.cjs` | 15/15；`draft-model-options.log`。空密钥问题发生时不进入 SDK 目录读取；修正后恢复读取。 |
+| `node tests/modules.cjs` | 共享模块入口修正后 139/139；`modules-final.log`。保留原依赖方向断言，新增检查 `lib/model-config-status.js` 仅转发、共享实现不引入 DOM/IO。空密钥后端单项与草稿目录 15/15 同步复验。 |
 | 浏览器专项 | 最终 18 项检查、9 张截图；`render-report-1798545328631.json`、`render-final-short-note.log`、`verify-render.cjs`。包含中英文行内提示。Windows 上正常 Chrome 沙箱，退出 0，无强制终止。 |
 | `git diff --check` | 通过。 |
 
@@ -43,10 +44,12 @@
 
 最终行内提示复核暴露英文长文案在 700px 窄窗横向溢出（`render-final.log` / `render-report-1798545279242.json`）；行内使用简短恢复说明，总页保留完整诊断后，18 项完整复验通过。
 
+首次 PR CI [52515761629](https://github.com/HYJ1817/pi-gui/actions/runs/52515761629) 在 `node tests/modules.cjs` 的依赖方向断言失败（137/138）：三处后端直接引用新增 `public/model-config-status.js`。改用既有 `lib/` 纯转发入口后，原断言通过，并新增纯函数边界断言，合计 139/139；没有扩展放行名单或减少断言。首次失败摘录保留在 `security-ci-first-failure.log`。此更正不改变 UI 与配置行为，原浏览器证据继续对应相同行为；最终 PR CI 状态由 PR 检查记录提供。
+
 `npm test` 已在用户要求“npm test别跑”后立即中断，并核对无遗留测试进程；`canonical.log` 保留中断记录。不作为全量成功证据，未续跑，也未用等价分组穷举替代。
 
 真实 Magpie `http://127.0.0.1:34250/v1/models` 本次只读请求为 `ECONNREFUSED`；其真实 23 项目录重试仍待验证。未重建或运行 Electron/SEA 打包产物，未验证真实 Pi Runtime 恢复。独立审查代理因服务拒绝多代理派生而启动失败（403），功能/安全独立审查均未完成；作者自查及上述故障用例不替代它。
 
 作者自查覆盖完整 diff、相邻调用链、固定输出投影、秘密过滤、只修写当前供应商、MCP revision 与项目守卫，以及消息数未知语义；未发现可证实的阻断问题。该结论不冒充独立功能或安全审查。
 
-回滚方式：对本报告标识的交付提交执行 `git revert <交付提交>`，通过新的 PR 回退；本次没有配置迁移。CI、独立审查与用户授权分别记录；用户“做完pr，合并”授权提交、推送、PR 和合并当前修复范围，未授权 tag 或发布。独立审查受限和真实环境未验证项保持明示，不将其计为通过。
+回滚方式：本任务以 squash 合并为一个回滚单元，合并后通过新的 PR 执行 `git revert <PR #200 的实际合并提交>`；本次没有配置迁移。CI、独立审查与用户授权分别记录；用户“做完pr，合并”授权提交、推送、PR 和合并当前修复范围，未授权 tag 或发布。独立审查受限和真实环境未验证项保持明示，不将其计为通过。

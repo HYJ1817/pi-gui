@@ -4,7 +4,7 @@ import { apiKeyState, isEnvKeyReference, publicProviderConfig } from './provider
 import { applyProviderCommit, guardNativeCredentialTarget, isBuiltinProvider, localNoAuthConfig, own } from './provider-config-records.js';
 import { createNativeCommit } from './provider-management-commit.js';
 import { createProviderManagementDiscovery } from './provider-management-discovery.js';
-import { modelConfigurationIssue } from '../public/model-config-status.js';
+import { modelConfigurationIssue } from '../lib/model-config-status.js';
 import { EDITABLE_MODEL_FIELDS, PROVIDER_API_TYPES, PROVIDER_CATALOG, PROVIDER_MANAGEMENT_SCHEMA_VERSION, isModelId, isOpaqueId, isProviderId, isRecord,
   providerContractError, providerErrorStatus, providerFailure, providerManagementCapabilities, validateModelValues, validateProviderRequest } from '../public/provider-management/contract.js';
 

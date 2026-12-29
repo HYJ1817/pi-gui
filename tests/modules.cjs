@@ -992,6 +992,13 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
     return inspectPureModule(path.resolve(path.join(ROOT, 'public', 'session-pull-request.js')));
   });
 
+  check('经 lib/ 共享的 model-config-status 保持无依赖纯数据合同（无 DOM/IO）', () => {
+    const libCheck = inspectPureModule(path.resolve(path.join(ROOT, 'lib', 'model-config-status.js')),
+      ['../public/model-config-status.js'], { forwardOnly: true });
+    if (libCheck !== true) return `lib=${libCheck}`;
+    return inspectPureModule(path.resolve(path.join(ROOT, 'public', 'model-config-status.js')));
+  });
+
   check('没有任何模块 import server.js（否则成环）', () => {
     const bad = [];
     for (const f of files) {

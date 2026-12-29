@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fetchModels } from '../lib/models-api.js';
 import { normalizeModelCapability } from '../lib/model-capabilities.js';
-import { EMPTY_API_KEY_SUMMARY } from '../public/model-config-status.js';
+import { EMPTY_API_KEY_SUMMARY } from '../lib/model-config-status.js';
 import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { createProviderConfigStore } from './provider-config-store.js';
 import { applyLegacyProvider, own, removeProviderRecord, targetChanged } from './provider-config-records.js';

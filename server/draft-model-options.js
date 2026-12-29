@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { EMPTY_API_KEY_NOTICE, modelConfigurationIssue } from '../public/model-config-status.js';
+import { EMPTY_API_KEY_NOTICE, modelConfigurationIssue } from '../lib/model-config-status.js';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { projectDraftCatalogModel } from './provider-auth-sdk.js';
