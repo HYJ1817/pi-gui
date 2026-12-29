@@ -252,6 +252,15 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
     if (!record(config) || (Object.hasOwn(config, 'providers') && !record(config.providers))) fail('config_invalid');
     const metadata = states.metadata.data === null ? defaultMetadata() : parse(states.metadata.data);
     validateMetadata(metadata);
+    // Pi rejects an explicitly empty apiKey (minLength), while local
+    // OpenAI-compatible gateways commonly use an empty value for no auth.
+    // Treat it as an omitted credential in the in-memory projection so one
+    // malformed provider cannot invalidate the entire models.json runtime.
+    if (record(config.providers)) {
+      for (const provider of Object.values(config.providers)) {
+        if (record(provider) && provider.apiKey === '') delete provider.apiKey;
+      }
+    }
     const revision = revisionFor(states.models.digest, metadata);
     config.providers ??= {};
     return { states, config, metadata, revision, exists: states.models.data !== null };
