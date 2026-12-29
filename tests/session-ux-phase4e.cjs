@@ -262,7 +262,7 @@ const { JSDOM } = require('jsdom');
 
   const sessions = await import('../public/sessions.js');
   const { configureRuntimeSessions, openRuntimeSessions } = await import('../public/runtime-sessions.js');
-  const { observeRuntimeFrame, onRuntimeChange, runtimeStore, seedRuntimeSnapshot, refreshRuntimeViews } = await import('../public/runtime-state.js');
+  const { observeRuntimeFrame, observeRecoveredRuntimeFrame, onRuntimeChange, runtimeStore, seedRuntimeSnapshot, refreshRuntimeViews } = await import('../public/runtime-state.js');
   const { runtimeSessionAction } = await import('../public/api.js');
   const { createSessionFocus, createSessionSelection } = await import('../public/session-selection.js');
   const { S } = await import('../public/state.js');
@@ -476,10 +476,21 @@ const { JSDOM } = require('jsdom');
   ok('同会话换代复用终态序号，旧轻提示也不能导航到新 owner', picks.length === 1);
   publish('C', outcome('failed', 2));
   bell.click();
-  ok('同时有多条未读结果，铃铛内只有一个聚合入口', notice()?.textContent.includes('2 个')
-    && document.querySelectorAll('.sidebar-notice-panel button').length === 1);
+  ok('同时有多条未读结果，铃铛按结果组逐条提供入口', notice()?.textContent.includes('失败')
+    && document.querySelectorAll('.sidebar-notice-panel .sidebar-notice-action').length === 2
+    && document.querySelector('.sidebar-notice-panel').textContent.includes('已完成'));
+  const taskButtons = () => [...document.querySelectorAll('.sidebar-notice-panel .sidebar-notice-action')];
+  const tab = shiftKey => document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown',
+    { key: 'Tab', shiftKey, bubbles: true, cancelable: true }));
+  tab(false);
+  ok('Tab 能从第一条进入第二条通知', taskButtons().length === 2 && document.activeElement === taskButtons()[1]);
+  refreshRuntimeViews();
+  ok('刷新保持原通知的键盘焦点', taskButtons().length === 2 && document.activeElement === taskButtons()[1]);
+  tab(true);
+  ok('Shift Tab 回到上一条通知', document.activeElement === notice());
+  if (!notice()) bell.click();
   notice().click();
-  ok('点击聚合提醒只打开最近的未读会话', picks.join(',') === 'B,C');
+  ok('点击失败组的单条提醒只打开对应未读会话', picks.join(',') === 'B,C');
   publish('C', null);
   publish('B', null, { owner: { ...owner('B'), runtimeGeneration: 'two' } });
   const priorCount = toasts().length;
@@ -498,6 +509,10 @@ const { JSDOM } = require('jsdom');
   document.dispatchEvent(new window.Event('visibilitychange'));
   ok('恢复窗口后提示一次，未确认结果不冒充成功', toasts().length === priorCount + 1
     && toasts().at(-1).textContent.includes('未确认'));
+  bell.click();
+  ok('未知结果单列，不能误报失败或中断', notice()?.textContent.includes('未确认')
+    && !document.querySelector('.sidebar-notice-panel').textContent.includes('失败或中断'));
+  bell.click();
   publish('D', null);
   const beforeClose = toasts().length;
   hidden = true;
@@ -638,11 +653,13 @@ const { JSDOM } = require('jsdom');
   publish('B', outcome('completed', 11), newerB);
   publish('C', outcome('failed', 93));
   publish('C', null, { activity: 'running' });
-  ok('窗口可见但失焦时暂缓展示', toasts().length === beforeGroup && bell.title.includes('后台会话已完成'));
+  ok('窗口可见但失焦时暂缓展示，运行中的后台会话进入待处理中心',
+    toasts().length === beforeGroup && bell.title.includes('待我处理'));
   wake(); wake();
   ok('最新后台结果换轮失效，补发本批仍未读的上一条一次', toasts().length === beforeGroup + 1
     && toasts().at(-1).textContent === '后台会话已完成查看');
   publish('B', null, newerB);
+  publish('C', null);
 
   settleAway();
   activeState('idle', { eventSequence: sequence + 1 });
@@ -670,6 +687,69 @@ const { JSDOM } = require('jsdom');
   publish('B', outcome('completed', 14), { ...newerB, eventSequence: 46 });
   ok('下一次普通结果不继承备用说明', toasts().length === beforeFallback + 1
     && toasts().at(-1).textContent === '后台会话已完成查看');
+  publish('B', null, newerB);
+  items.push(record('F', '2026-01-01T00:00:07.000Z'));
+  seedRuntimeSnapshot(snapshot());
+  publish('F', null, { activity: 'running' });
+  bell.click();
+  ok('运行中的后台会话进入运行中分组且不暴露会话身份',
+    document.querySelector('.sidebar-notice-panel')?.textContent.includes('运行中')
+    && taskButtons().some(entry => entry.textContent.includes('打开运行中会话'))
+    && !/会话 F|s-F|private-session/.test(document.querySelector('.sidebar-notice-panel')?.textContent || ''));
+  taskButtons().find(entry => entry.textContent.includes('打开运行中会话')).click();
+  ok('运行中分组逐条导航到对应 owner', picks.at(-1) === 'F');
+  const { setGitConversationScope } = await import('../public/api.js');
+  const beforeSwitch = toasts().length;
+  selectedId = 'F';
+  setGitConversationScope('F');
+  ok('同一 Runtime 视图切到 F，无需新状态帧即可移除前台运行项', !bell.title.includes('运行中'));
+  selectedId = 'A';
+  setGitConversationScope('A');
+  ok('切回 A 后重新显示 F 且不为运行中任务弹提示', bell.title.includes('运行中') && toasts().length === beforeSwitch);
+  setGitConversationScope(null);
+  publish('F', null, { activity: 'idle' });
+  const approvalItem = { id: 'approval-fixture', method: 'confirm', title: 'secret approval title', message: 'secret approval body' };
+  items.push(record('G', '2026-01-01T00:00:08.000Z'));
+  seedRuntimeSnapshot(snapshot());
+  publish('G', null);
+  runtimeStore.reconcileApprovals(owner('G'), [approvalItem], 0);
+  refreshRuntimeViews();
+  bell.click();
+  const panelText = document.querySelector('.sidebar-notice-panel')?.textContent || '';
+  ok('待审批进入最高优先级分组且全局面板不暴露审批内容', panelText.includes('待审批')
+    && panelText.includes('打开待审批会话') && !/secret approval|approval-fixture|s-G/.test(panelText));
+  taskButtons().find(entry => entry.textContent.includes('打开待审批会话')).click();
+  ok('待审批分组只导航到对应 owner，不在通知中心直接执行审批', picks.at(-1) === 'G'
+    && !requests.some(request => request.command?.type === 'extension_ui_response'));
+  runtimeStore.reconcileApprovals(owner('G'), [], 0);
+  refreshRuntimeViews();
+  const live = (eventSequence, event) => observeRuntimeFrame({ type: 'runtime_event', owner: owner('G'), eventSequence, event });
+  const beforeApproval = toasts().length;
+  assert.ok(live(1, { type: 'extension_ui_request', ...approvalItem }));
+  bell.click();
+  ok('仅实时请求帧也会立即显示审批入口', notice()?.textContent.includes('待审批')
+    && toasts().length === beforeApproval + 1);
+  assert.ok(live(2, { type: 'message_start', message: { role: 'assistant' } }));
+  const beforePick = picks.length;
+  notice()?.click();
+  ok('无关事件推进游标不应让审批入口失效或重复弹出', picks.length === beforePick + 1
+    && picks.at(-1) === 'G' && toasts().length === beforeApproval + 1);
+  assert.ok(live(3, { type: 'extension_ui_expired', id: approvalItem.id }));
+  ok('审批过期事件立即撤回通知和提示', !bell.title.includes('待审批')
+    && !toasts().some(t => t.textContent.includes('待审批')));
+  assert.ok(observeRecoveredRuntimeFrame({ type: 'runtime_event', owner: owner('G'), eventSequence: 4,
+    event: { type: 'extension_ui_request', ...approvalItem } }));
+  ok('重连恢复审批只点亮铃铛，不重放实时提示', bell.title.includes('待审批')
+    && !toasts().some(t => t.textContent.includes('待审批')));
+  assert.ok(live(5, { type: 'extension_ui_request', ...approvalItem, id: 'second' }));
+  const lastApproval = toasts().at(-1);
+  assert.ok(live(6, { type: 'extension_ui_expired', id: 'second' }));
+  ok('部分审批过期仍保留入口，不为剩余请求重新弹出提示', bell.title.includes('待审批')
+    && toasts().every(t => !t.textContent.includes('待审批') || t === lastApproval));
+  selectedId = 'G';
+  setGitConversationScope('G');
+  ok('当前会话的审批不会被标成后台会话', bell.title.includes('当前会话待审批'));
+  setGitConversationScope(null);
   notifications.dispose();
   setRuntimeFocusHandler(null);
 

@@ -133,6 +133,17 @@ export function createAnchoredMenu({
       return;
     }
     if (event.key === 'Tab') {
+      if (tabBehavior === 'within' && menu.contains(doc.activeElement)) {
+        const stops = [...menu.querySelectorAll(TABBABLE_SELECTOR)].filter(isTabbable);
+        const index = stops.indexOf(doc.activeElement);
+        const next = stops[index + (event.shiftKey ? -1 : 1)];
+        if (next) {
+          event.preventDefault();
+          event.stopPropagation();
+          next.focus();
+          return;
+        }
+      }
       /* The menu is portaled to document.body, so native Tab order would
        * leave from the menu's DOM position instead of the trigger's position.
        * Resolve the adjacent stop from the anchor before removing the portal. */
