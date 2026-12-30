@@ -198,6 +198,67 @@ test('I2 空任务、不可定位的身份和损坏尝试分别标部分结果�
   assert.deepEqual(repaired.items.map(p => p.id), [valid.id, bad.id]);
 });
 
+test('I1 结果 A 在 B 上命令成功，回到 A 重新验证后才确认通过', async () => {
+  const { fixture: plannerFixture } = require('./fixtures/planner-review.cjs');
+  const { createProjectTasks } = await import('../server/planner/project-tasks.js');
+  const f = await plannerFixture();
+  const list = createProjectTasks({ ...f, taskScope: () => ({ scope: { cwd: f.root } }) });
+  await f.run();
+  for (const tree of ['b'.repeat(40), 'a'.repeat(40)]) {
+    f.state.tree = tree;
+    assert.equal(f.verifier.start(f.target).ok, true);
+    await f.idle();
+    const detail = (await f.view()).tasks[0].attempts[0];
+    const v = detail.verificationResult;
+    assert.equal(v.status, 'passed');
+    assert.equal(v.resultVersion, detail.resultVersion);
+    assert.equal(detail.resultTree, 'a'.repeat(40));
+    assert.equal(v.beforeTree, tree);
+    assert.equal(v.afterTree, tree);
+    const page = await list(null, undefined, new URLSearchParams());
+    assert.deepEqual(page.items[0].tasks[0].attempts[0].verification,
+      { status: 'passed', confirmed: tree === detail.resultTree });
+    assert.deepEqual(f.load().tasks[0].attempts[0].verificationResult, v);
+  }
+  assert.equal(f.calls.filter(call => call.shell).length, 2);
+});
+
+test('I1 项目任务保留命令结果，仅确认同一尝试、同一结果版本与稳定工作树上的本机验证', async t => {
+  const { A, store, plan, headers, read, verifier } = await fixture(t);
+  const { attemptVersion } = await import('../server/planner/review.js');
+  const { normalizeAttempt } = await import('../server/planner/model.js');
+  const record = plan(A, 'proof'), task = record.tasks[0];
+  const tree = 'a'.repeat(40), other = 'b'.repeat(40);
+  const a = task.attempts[1];
+  Object.assign(a, { resultTree: tree, resultId: randomUUID(), agent: 'pi' });
+  const resultVersion = attemptVersion(record, task, normalizeAttempt(a));
+  const passed = { ...a.verificationResult, source: 'local-shell', runId: randomUUID(),
+    resultVersion, beforeTree: tree, afterTree: tree };
+  let revision;
+  for (const [changes, confirmed] of [
+    [{}, true], [{ beforeTree: other, afterTree: other }, false], [{ afterTree: other }, false],
+    [{ source: 'unknown' }, false], [{ resultVersion: null }, false], [{ resultVersion: 'f'.repeat(64) }, false],
+    [{ beforeTree: null }, false], [{ afterTree: null }, false], [{ needsConfirmation: true }, false],
+  ]) {
+    a.verificationResult = { ...passed, ...changes };
+    store.save(record);
+    const before = fs.readFileSync(store._fileOf(record.id));
+    const { text, body } = await read(tasks, headers);
+    const attempts = body.items[0].tasks[0].attempts;
+    assert.deepEqual(attempts[0].verification, { status: 'passed', confirmed: false });
+    assert.deepEqual(attempts[1].verification, { status: 'passed', confirmed });
+    assert.doesNotMatch(text, /excluded-|resultVersion|runId|Tree|[ab]{40}/);
+    if (confirmed) revision = body.scopeRevision;
+    else assert.notEqual(body.scopeRevision, revision);
+    assert.deepEqual(fs.readFileSync(store._fileOf(record.id)), before);
+  }
+  a.verificationResult = passed;
+  store.save(record);
+  verifier.unconfirmed = (p, id, n) => p === record.id && id === task.id && n === 2;
+  const page = (await read(tasks, headers)).body;
+  assert.deepEqual(page.items[0].tasks[0].attempts[1].verification, { status: 'passed', confirmed: false });
+});
+
 test('R2 同名计划与活动验证的 HTTP 响应按项目隔离，未选择项目不读取计划', async t => {
   const { A, B, headers, runtime, store, plan, scheduler, verifier, read, calls, finish } = await fixture(t);
   const a = plan(A, 'plan-a'), b = plan(B, 'private-B-plan');
@@ -238,7 +299,7 @@ test('R2 同名计划与活动验证的 HTTP 响应按项目隔离，未选择�
   const projection = await hit(tasks);
   assert.doesNotMatch(JSON.stringify(projection), /excluded-|session-A|verificationResult|verificationSnapshot/);
   assert.deepEqual(projection.items[0].tasks[0].attempts[1], { attempt: 2, startedAt: 102, finishedAt: 103,
-    outcomeStatus: 'success', agent: null, success: true, review: { status: 'pending' }, verification: { status: 'passed' } });
+    outcomeStatus: 'success', agent: null, success: true, review: { status: 'pending' }, verification: { status: 'passed', confirmed: false } });
   scheduler.activePlanId = () => b.id;
   scheduler.activeProjectRoot = () => B;
   for (const url of ['/api/plans', '/api/agents', '/api/plans/plan-a']) assert.equal((await hit(url)).activePlanId, null);

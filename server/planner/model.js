@@ -25,6 +25,7 @@ import { MAX_SESSION_ID, SESSION_ID_RE, isSafeSessionId, toSafeSessionId } from 
 /* 会话 id 的校验规则来自 `lib/session-id.js` —— 那是全项目唯一一处定义，
  * sessions.js 也用同一份（同一约束两个消费者，各写一份迟早会漂）。
  * 这里原样再导出，方便调用方从 model 拿齐「模型相关的一切」。 */
+import { treeId } from './review.js';
 export { MAX_SESSION_ID, SESSION_ID_RE, isSafeSessionId };
 
 export const PLAN_STATUS = Object.freeze({
@@ -363,6 +364,12 @@ export function normalizeVerificationResult(raw) {
   const running = status === VERIFICATION_STATUS.RUNNING;
   return {
     status,
+    ...(raw.needsConfirmation === true ? { needsConfirmation: true } : {}),
+    ...(raw.source === 'local-shell' && typeof raw.runId === 'string' ? {
+      source: 'local-shell', runId: raw.runId.slice(0, 64),
+      resultVersion: typeof raw.resultVersion === 'string' ? raw.resultVersion.slice(0, 64) : null,
+      beforeTree: treeId(raw.beforeTree), afterTree: treeId(raw.afterTree),
+    } : {}),
     command: clampStr(raw.command, MAX_VERIFICATION_COMMAND),
     /* 实际执行所在的目录（项目相对路径）与它的来源。
      * 这两个是**开始时就知道**的设定事实，不是结论 —— 所以 running 也保留。 */
@@ -652,6 +659,9 @@ export function normalizeTask(raw, { index = 0, agentIds = [], projectRoot = nul
     else if (desc) verification = { description: desc };
   }
 
+  if (Object.hasOwn(raw, 'reviewGate') && typeof raw.reviewGate !== 'boolean') {
+    errors.push('任务 ' + id + ' 的 reviewGate 必须是布尔值');
+  }
   const task = {
     id,
     title,
@@ -669,6 +679,8 @@ export function normalizeTask(raw, { index = 0, agentIds = [], projectRoot = nul
     verification,
     /* P11：可选的工作流门控。默认 false —— 旧 Plan 缺这个字段时行为与以前**完全一样**。
      * 它是**策略**（可编辑），不是 Attempt 的历史事实，所以不做 snapshot。 */
+    // Existing callers inspect the diagnostic projection even on invalid
+    // input. Failed normalization never produces a writable plan.
     reviewGate: Boolean(raw.reviewGate),
   };
   return { ok: errors.length === 0, task, errors, warnings };
@@ -793,6 +805,9 @@ export function latestSuccessfulAttempt(task) {
  * 也就是「等验收」—— 宁可多问一句，也不静默放行下游。
  */
 export function reviewGateState(task) {
+  if (task && task.reviewGate !== undefined && typeof task.reviewGate !== 'boolean') {
+    return { enabled: true, required: task.status === TASK_STATUS.SUCCESS, satisfied: false, reason: 'invalid-gate', attempt: null };
+  }
   if (!task || !task.reviewGate) return { enabled: false, required: false, satisfied: true, reason: 'disabled', attempt: null };
   const required = task.status === TASK_STATUS.SUCCESS;
   const a = latestSuccessfulAttempt(task);

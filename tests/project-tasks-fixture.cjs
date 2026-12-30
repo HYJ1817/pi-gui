@@ -7,7 +7,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const shell = require('./extension-ui-fixture.cjs');
 
-async function buildFixture(world) {
+async function buildFixture(world, { verification = false } = {}) {
   const model = await import('../server/planner/model.js');
   const { projectTask } = await import('../server/subagents/protocol.js');
   const { projectBranchMessages } = await import('../server/session-history.js');
@@ -72,6 +72,21 @@ async function buildFixture(world) {
       message: { role: i % 2 ? 'assistant' : 'user', content: [{ type: 'text', text }], timestamp: stamp,
         ...(i % 2 ? { stopReason: 'stop' } : {}) } };
   });
+  if (verification) {
+    const { attemptVersion } = await import('../server/planner/review.js');
+    for (const [index, { plan }] of plans.classic.entries()) {
+      const task = plan.tasks[0], a = task.attempts.at(-1);
+      a.sessionId = 'classic';
+      a.verificationResult = { status: 'passed' };
+      if (index === 1) continue; // legacy command with no version
+      a.resultTree = 'a'.repeat(40);
+      a.resultId = 'fixture-' + index;
+      a.resultVersion = attemptVersion(plan, task, a);
+      const tree = index === 0 ? 'b'.repeat(40) : a.resultTree;
+      Object.assign(a.verificationResult, { source: 'local-shell', runId: 'check-' + index,
+        resultVersion: a.resultVersion, beforeTree: tree, afterTree: tree });
+    }
+  }
   const { createProjectTasks } = await import('../server/planner/project-tasks.js');
   const ids = { A: uuid(1), B: uuid(2) };
   const pages = {};
@@ -88,13 +103,13 @@ async function buildFixture(world) {
     pages[name] = [first];
     if (first.hasMore) pages[name].push(await page(first.nextCursor));
   }
-  const data = { scopes, plans: { ...plans, many }, pages, history: projectBranchMessages(entries, 4096),
+  const data = { scopes, verification, plans: { ...plans, many }, pages, history: projectBranchMessages(entries, 4096),
     classicMessages: entries.map(e => e.message), ids,
     native: { A: native(101, '原生任务 · 核对分页'), classic: native(201, '原生任务 · 复核事件') } };
   return '(' + shell + ')(); (' + install + ')(' + JSON.stringify(data) + ')';
 }
 
-function install({ scopes, plans, pages, history, classicMessages, ids, native }) {
+function install({ scopes, verification, plans, pages, history, classicMessages, ids, native }) {
   const { sessions, emit, legacyOwner } = window.extensionTest;
   const original = window.fetch;
   let sequence = 0;
@@ -190,6 +205,12 @@ function install({ scopes, plans, pages, history, classicMessages, ids, native }
       return response({ ok: true, version: 1, tasks: native[key] ? [native[key]] : [], cursor: null });
     }
     if (pathname === '/api/agents') return response({ ok: true, agents: [], available: [], hasProject: true });
+    if (verification && pathname === '/api/git/status') return response({ ok: true, isRepo: true, files: [], truncated: false });
+    if (verification && pathname === '/api/session-revert/query') return response({ ok: false, code: 'no_evidence' });
+    if (verification && pathname === '/api/plans/relations' && searchParams.get('sessionId') === 'classic') {
+      return response({ ok: true, hasProject: true, sessionId: 'classic', matches: plans.classic.map(({ plan }) =>
+        ({ planId: plan.id, taskId: plan.tasks[0].id, attempt: plan.tasks[0].attempt })) });
+    }
     if (!pathname.startsWith('/api/plans')) return original(url, options);
     if (!name || method !== 'GET') return response({ ok: false }, 403);
     const mode = f.mode;

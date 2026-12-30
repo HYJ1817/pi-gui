@@ -5,6 +5,7 @@ import { githubPullRequest } from './session-pull-request.js';
 import { openSecondaryTool } from './ui/secondary-surface.js';
 import { resourceEl as el } from './ui/resource-dom.js';
 import { uiText as t } from './ui-language.js';
+import { confirmedVerification } from './verification-evidence.js';
 
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const unknown = () => t('未知', 'Unknown');
@@ -149,12 +150,13 @@ function matchAttempt(result, match, sessionId) {
   const task = tasks[0], attempts = task.attempts.filter(a => a?.attempt === match.attempt);
   if (attempts.length !== 1 || attempts[0].sessionId !== sessionId) return null;
   const attempt = attempts[0];
+  const status = attempt.verificationResult?.status;
   return {
     title: typeof task.title === 'string' && task.title ? task.title : task.id,
     historical: task.attempts.some(a => a?.attempt > match.attempt),
     unsaved: plan.persistenceIssue?.pending === true,
-    verification: attempt.verificationRunning === true ? 'running'
-      : attempt.verificationResult?.status === 'running' ? null : attempt.verificationResult?.status,
+    verification: attempt.verificationRunning === true ? 'running' : status === 'running' ? null : status,
+    confirmed: confirmedVerification(attempt, attempt.resultVersion),
     review: attempt.review?.status,
   };
 }
@@ -209,7 +211,9 @@ async function showPlanner(group, sessionId, conversationId, active) {
       + (record.historical ? t('（历史）', ' (historical)') : '');
     if (record.unsaved) note(detail, t('计划保存未确认', 'Plan save unconfirmed'), 'warn');
     verdict(row(detail, t('独立验证', 'Local verification')), record.verification, {
-      running:[t('运行中', 'Running')], passed:[t('通过', 'Passed'), 'ok'],
+      running:[t('运行中', 'Running')],
+      passed: record.confirmed ? [t('通过', 'Passed'), 'ok']
+        : [t('命令通过，结果版本待核对', 'Command passed, result version unconfirmed'), 'warn'],
       failed:[t('失败', 'Failed'), 'error'], interrupted:[t('已中断', 'Interrupted'), 'warn'],
     });
     verdict(row(detail, t('人工审阅', 'Manual review')), record.review, {

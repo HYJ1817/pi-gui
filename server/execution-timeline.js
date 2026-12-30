@@ -184,10 +184,28 @@ export function createExecutionToolProjection({ edits = null } = {}) {
   };
 }
 
+// Pi's append-only get_entries order defines a durable branch boundary.
+// A first child continues its parent's line. Each later sibling opens a
+// distinct line identified by the preceding sibling's stable native ID.
+// At a rewound node, reserve the next line, never the abandoned descendant's.
+function branchBoundary(entries, path) {
+  const lastChild = new Map(), seen = new Set();
+  const active = new Set(path.map(entry => entry.id));
+  let boundary = null;
+  for (const { id, parentId } of entries) {
+    if (!validId(id) || (parentId !== null && !seen.has(parentId))) return undefined;
+    if (active.has(id) && lastChild.has(parentId)) boundary = lastChild.get(parentId);
+    lastChild.set(parentId, id);
+    seen.add(id);
+  }
+  return lastChild.get(path.at(-1)?.id) ?? boundary;
+}
+
 /* Closed intra-server branch witness. get_entries is the private Pi read;
  * callers never supply a locator, and any identity drift returns null. */
 export async function readExecutionBranch({ scope, readState, readEntries, isCurrent, branchEpoch = 0,
-  detailTarget = null, onVerifiedPath = null, pathOnly = false, verifyHistoryState = null }) {
+  detailTarget = null, onVerifiedPath = null, pathOnly = false, verifyHistoryState = null,
+  branchIdentity = false, maxResponseBytes }) {
   const expected = normalizeScope(scope);
   if (!expected || number(branchEpoch) === undefined || typeof isCurrent !== 'function') return null;
   try {
@@ -195,8 +213,11 @@ export async function readExecutionBranch({ scope, readState, readEntries, isCur
     const first = await readState();
     if (first?.__error || first?.sessionId !== sessionOf(expected) || verifyHistoryState && !verifyHistoryState(first)) return null;
     const native = await readEntries();
-    // Only the bounded Runtime history RPC verifies native state and file size.
-    const entryLimit = expected.kind === 'runtime' && verifyHistoryState ? RUNTIME_HISTORY_LIMITS.entries : MAX_NATIVE_ENTRIES;
+    // Branch identity needs the full native tree, with both RPC reads byte-bounded.
+    const boundedIdentity = branchIdentity === true && pathOnly === true && Number.isSafeInteger(maxResponseBytes)
+      && maxResponseBytes > 0 && maxResponseBytes <= RUNTIME_HISTORY_LIMITS.bytes;
+    const entryLimit = boundedIdentity || (expected.kind === 'runtime' && verifyHistoryState)
+      ? RUNTIME_HISTORY_LIMITS.entries : MAX_NATIVE_ENTRIES;
     if (!native || native.__error || !Array.isArray(native.entries) || native.entries.length > entryLimit
       || !Object.hasOwn(native, 'leafId') || native.leafId !== null && !validId(native.leafId)) return null;
     // A null leaf with entries is not a useful active path; it must prove an empty native tree.
@@ -255,7 +276,7 @@ export async function readExecutionBranch({ scope, readState, readEntries, isCur
     if (pathOnly) {
       // Never register this as a timeline witness: tool IDs were not verified.
       const cut = Object.freeze({ branchEpoch, leafId: native.leafId });
-      onVerifiedPath(path, cut);
+      onVerifiedPath(path, cut, () => branchBoundary(native.entries, path));
       return cut;
     }
     const branch = Object.freeze({ scope: expected, branchEpoch, leafId: native.leafId, entries: Object.freeze(entries) });

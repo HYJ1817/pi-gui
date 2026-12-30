@@ -49,6 +49,7 @@ import { openWorkSurface } from './ui/workspace-surface.js';
 import { uiText } from './ui-language.js';
 import { createSessionBoard } from './session-board.js';
 import { matchesBoardRoot } from './session-board-model.js';
+import { downstream, evidenceLabel, opinionPanel, revisionText, verificationWarning, versionedAction } from './planner-review.js';
 import { createPicker } from './ui/picker.js';
 
 /* ---------- 状态与文案表 ---------- */
@@ -541,13 +542,14 @@ export function openPlanner(focus = null) {
   const agentPickers = new Map();
   let agentState = 'loading';
   let current = null; // 当前选中的 plan（完整对象）
-  let navigation = 0, editVersion = 0, detailRequest = 0, listRequest = 0;
+  let navigation = 0, selection = 0, editVersion = 0, detailRequest = 0, listRequest = 0;
   let listError = '';
   const pageSize = 100;
   let partial = false, noProject = false, listStart = 0;
   // 只记录用户动过的字段。执行状态、尝试历史、验收结论始终来自后端。
   const edits = new Map(); // null = 计划标题，其他键是 taskId
   const added = new Set();
+  const revisionChecks = new Set();
   const pendingPlans = new Set();
   const liveEvents = new Map(); // 每个任务只留最近 40 条
   let runGeneration = 0, settleTimer;
@@ -565,6 +567,8 @@ export function openPlanner(focus = null) {
    * 保存是异步的，回来时用户可能已经切到别的 attempt 了。键里带全身份，
    * 响应就只能落回它自己那一条（§三十八）。 */
   const reviewDrafts = new Map();
+  const revisions = new Map();
+  const opinionDrafts = new Map();
   /** 正在「清除」的 attempt（清除没有草稿，用这个集合做按钮禁用态）。 */
   const clearingReview = new Set();
   /** 文件列表展开过的 attempt（默认只列前几个，避免 20 个文件糊成一面墙）。 */
@@ -606,6 +610,8 @@ export function openPlanner(focus = null) {
       added.clear();
       liveEvents.clear();
       reviewDrafts.clear();
+      revisions.clear();
+      opinionDrafts.clear();
       clearingReview.clear();
       filesExpanded.clear();
       attemptOpen.clear();
@@ -665,6 +671,8 @@ export function openPlanner(focus = null) {
       const goal = goalInput.value;
       if (goal.trim() && goal.trim() !== savedGoal) dirty.push(uiText('生成目标', 'generation goal'));
       if (edits.size) dirty.push(uiText('计划或任务修改', 'plan or task edits'));
+      if (revisions.size) dirty.push(uiText('修改草稿', 'revision drafts'));
+      if (opinionDrafts.size) dirty.push(uiText('独立复核草稿', 'independent review drafts'));
       if (reviewDrafts.size) dirty.push(uiText('审阅草稿', 'review drafts'));
       if (dirty.length) {
         // An execution event can update the same plan object in place.
@@ -790,6 +798,7 @@ export function openPlanner(focus = null) {
     plansPane.append(bar, split);
 
     function selectPlan(plan, remember = true) {
+      selection++;
       current = plan;
       const index = plan ? plans.findIndex(p => p.id === plan.id) : -1;
       if (index >= 0) listStart = index - index % pageSize;
@@ -804,6 +813,14 @@ export function openPlanner(focus = null) {
       liveEvents.clear();
       renderList();
       renderDetail();
+    }
+
+    // A write changes the authoritative plan before its response is painted.
+    // Fence reads already in flight so an older list or detail response cannot
+    // restore the pre-write structure while the write is still being handled.
+    function invalidatePlannerReads() {
+      detailRequest++;
+      listRequest++;
     }
 
     // 切走再切回来（甚至同一 id）也不是原先那次选择。确认后才发请求，
@@ -849,8 +866,12 @@ export function openPlanner(focus = null) {
       const currentSelection = () => owns?.() && (!sourceCurrent || sourceCurrent()) && (!restore || (selectionKey === plannerSelectionKey(conversationId)
         && plans.some(plan => plan.id === id)));
       if (!currentSelection()) { checkScope(); return false; }
+      const reselect = current?.id === id ? detailRequest : null;
       const r = await fetchPlan(id, conversationId);
       if (!currentSelection()) { checkScope(); return false; }
+      // 同计划重选不能在写入期间更换回执所属的选择，也不能在回执后恢复旧详情。
+      // 切到其他计划仍由导航和编辑版本判定，不受原计划写入影响。
+      if (reselect !== null && (pendingPlans.has(id) || reselect !== detailRequest)) return false;
       if (!validDetail(r, id) || target && !matchesTarget(r.plan, target)) {
         if (target && target === focus) targetError();
         else toast(target ? '任务已变化，请刷新看板' : r?.error || '读取计划失败，请重试', 'warn');
@@ -1023,6 +1044,7 @@ export function openPlanner(focus = null) {
 
     function renderDetail() {
       destroyPickers();
+      revisionChecks.clear();
       detailWrap.replaceChildren();
       /* 项目已经切走 —— 这个面板属于旧 workspace，明细不该继续可交互。
        * 收成一句提示就够：把整个 detailWrap 换掉，里面所有按钮（含审阅的）
@@ -1256,9 +1278,12 @@ export function openPlanner(focus = null) {
     }
 
     function markDirty(id, field) {
+      const first = !edits.size;
       editVersion++;
-      if (!edits.has(id)) edits.set(id, new Set());
-      edits.get(id).add(field);
+      if (!edits.has(id)) edits.set(id, new Map());
+      edits.get(id).set(field, editVersion);
+      // 输入时只更新准备重试的资格，保留焦点、选区和输入法组合文本。
+      if (first) for (const check of revisionChecks) check();
       detailWrap.querySelector('.ext-acts button:nth-child(2)')?.classList.add('primary');
       // 未保存的结构修改可能产生可执行任务；保存后仍由后端作最终判定。
       const held = detailWrap.querySelector('.planner-await-review');
@@ -1308,15 +1333,24 @@ export function openPlanner(focus = null) {
         renderStalePlanner();
         return;
       }
+      const key = draftKey(planId, taskId, attempt);
+      // The task shortcut also opens this editor. An existing draft owns its
+      // decision, note, in-flight request and conflict baseline.
+      if (reviewDrafts.has(key)) {
+        renderDetail();
+        return;
+      }
       const cur = reviewOf(attemptOf(taskId, attempt));
       draftRevision++;
-      reviewDrafts.set(draftKey(planId, taskId, attempt), {
+      reviewDrafts.set(key, {
         status,
         note: note != null ? note : cur.note,
         saving: false,
         error: '',
         conflict: false,
         conflictRevision: null,
+        expectedRevision: cur.revision,
+        expectedVersion: attemptOf(taskId, attempt)?.resultVersion,
       });
       renderDetail();
     }
@@ -1354,7 +1388,8 @@ export function openPlanner(focus = null) {
         return;
       }
       /* 乐观并发：用**当前渲染这一版的 revision**，永远不是写死的 0（§三十七）。 */
-      const revision = reviewOf(target).revision;
+      const revision = draft?.expectedRevision ?? reviewOf(target).revision;
+      const expectedVersion = draft ? draft.expectedVersion : target.resultVersion;
 
       if (draft) {
         if (draft.saving) return; // 防双击
@@ -1370,7 +1405,7 @@ export function openPlanner(focus = null) {
 
       let r;
       try {
-        r = await updateAttemptReview(planId, taskId, attempt, { status, note, expectedRevision: revision }, conversationId);
+        r = await updateAttemptReview(planId, taskId, attempt, { status, note, expectedRevision: revision, expectedVersion }, conversationId);
       } catch (err) {
         r = { ok: false, error: err.message || '网络错误' };
       }
@@ -1384,11 +1419,17 @@ export function openPlanner(focus = null) {
         renderStalePlanner();
         return;
       }
-      if (!current || current.id !== planId) return; // 切计划了
+      if (draft && reviewDrafts.get(key) === draft) draft.saving = false;
+      if (!current || current.id !== planId || draft && reviewDrafts.get(key) !== draft) return;
       draftRevision++;
       const t2 = attemptOf(taskId, attempt);
       if (!t2) return; // 计划被换成另一份了 —— 宁可不画，也不要画错
 
+      if (t2.resultVersion !== expectedVersion || reviewOf(t2).revision > revision + 1) {
+        if (draft) draft.conflict = true;
+        renderDetail();
+        return;
+      }
       if (r && r.ok) {
         /* **只更新目标那一条**，不重置整个 Planner（§三十二）。 */
         t2.review = r.review || { status, note, reviewedAt: Date.now(), revision: revision + 1 };
@@ -1499,6 +1540,10 @@ export function openPlanner(focus = null) {
           acts.append(miniBtn('清除', '', () => doClearReview(planId, task.id, a.attempt)));
         }
         wrap.append(acts);
+        const returned = saved.status === 'needs_changes' || a.opinions?.some(o => o.status === 'needs_changes');
+        if ((returned && task.attempt === a.attempt && !opinionDrafts.has(key)) || revisions.has(key)) {
+          renderRevision(wrap, task, a, key, saved);
+        }
         return wrap;
       }
 
@@ -1586,6 +1631,184 @@ export function openPlanner(focus = null) {
       interrupted: { cls: 'warn', label: '已中断' },
     };
 
+    function canRecord(task, a) {
+      return a.resultId && a.agent && a.agent !== 'auto' && a.resultVersion && a.resultTree
+        && !a.opinionsUnconfirmed && task.attempt === a.attempt
+        && ['success', 'failed', 'cancelled', 'interrupted', 'skipped'].includes(task.status);
+    }
+
+    function renderOpinions(row, task, a) {
+      const plan = current, key = draftKey(plan.id, task.id, a.attempt);
+      const draft = opinionDrafts.get(key);
+      const count = a.opinions?.length || 0;
+      const reason = !canRecord(task, a) || !plan.structureVersion || draft && draft.version !== a.resultVersion
+        ? '本次结果已变化或版本未核实，请保留输入并核对。'
+        : count >= 2 ? '已有两条结论，请保留输入并核对。'
+          : plan.executionActive || plan.verificationActive || plan.persistenceIssue?.pending
+            ? '当前无法写入，请稍后核对。' : '';
+      if (!draft && reason && !count && !a.opinionsUnconfirmed) return;
+      const owns = () => plannerAlive() && current === plan && opinionDrafts.get(key) === draft;
+      const change = () => { draftRevision++; };
+      const open = () => {
+        if (!owns() || reason) return;
+        opinionDrafts.set(key, { source: '', note: '', version: a.resultVersion });
+        change();
+        renderDetail();
+        const target = [...detailWrap.querySelectorAll('.planner-attempt')].find(n =>
+          n.dataset.taskId === task.id && n.dataset.attempt === String(a.attempt));
+        target?.querySelector('.planner-opinion-source')?.focus();
+      };
+      const cancel = () => {
+        if (!owns() || draft.saving) return;
+        opinionDrafts.delete(key);
+        change();
+        renderDetail();
+      };
+      const save = async status => {
+        if (!owns() || reason || draft.saving || pendingPlans.has(plan.id)) return;
+        draft.saving = true;
+        pendingPlans.add(plan.id);
+        change();
+        renderDetail();
+        try {
+          const result = await updatePlan(plan.id, { expectedStructure: plan.structureVersion,
+            appendOpinion: { taskId: task.id, attempt: a.attempt, expectedVersion: draft.version,
+              expectedCount: count, source: draft.source, note: draft.note, status } }, conversationId);
+          if (!plannerAlive() || opinionDrafts.get(key) !== draft) return;
+          if (!validDetail(result, plan.id)) {
+            draft.error = result?.error || '录入结果未确认，请刷新核对。';
+            draft.conflict = ['review-conflict', 'plan-conflict'].includes(result?.code);
+          } else {
+            opinionDrafts.delete(key);
+            if (current?.id === plan.id) await refreshCurrent();
+          }
+        } catch {
+          draft.error = '录入结果未确认，请刷新核对。';
+        } finally {
+          draft.saving = false;
+          pendingPlans.delete(plan.id);
+          change();
+          if (plannerAlive() && current?.id === plan.id) renderDetail();
+        }
+      };
+      const refresh = () => {
+        if (owns() && !draft.saving) void refreshCurrent(() => { draft.error = ''; draft.conflict = false; });
+      };
+      row.append(opinionPanel({ attempt: a, draft, reason, btn, open, cancel, save, change, refresh }));
+    }
+
+    function renderRevision(wrap, task, attempt, key, saved) {
+      const plan = current, draft = revisions.get(key);
+      const available = plan.revisionReady && canRecord(task, attempt)
+        && plan.executionVersion && plan.structureVersion;
+      const reason = () => !available ? '执行者、版本或互斥条件未核实，无法准备修改。'
+        : plan.busy || plan.executionActive || plan.verificationActive || attempt.verificationUnconfirmed
+          ? '执行或验证状态尚未解除，请先核对。'
+          : edits.size ? '请先保存计划修改。' : '';
+      if (!draft) {
+        const button = miniBtn('带意见生成修改草稿', 'planner-revision-new', () => {
+          if (!plannerAlive() || current !== plan || reason() || revisions.has(key)) return;
+          const text = revisionText(task, attempt, saved);
+          revisions.set(key, { text, review: saved.revision, version: attempt.resultVersion,
+            structure: plan.structureVersion, execution: plan.executionVersion, saving: false });
+          draftRevision++;
+          renderDetail();
+          const target = [...detailWrap.querySelectorAll('.planner-attempt')].find(n =>
+            n.dataset.taskId === task.id && n.dataset.attempt === String(attempt.attempt));
+          target?.querySelector('.planner-revision-current')?.focus();
+        });
+        const hint = el('div', 'planner-rv-hint');
+        hint.style.fontSize = 'var(--ui-font-caption)';
+        const validate = () => {
+          hint.textContent = reason();
+          button.disabled = Boolean(hint.textContent);
+          hint.hidden = !button.disabled;
+        };
+        revisionChecks.add(validate);
+        validate();
+        wrap.append(button, hint);
+        return;
+      }
+      const stale = saved.revision !== draft.review || attempt.resultVersion !== draft.version
+        || plan.structureVersion !== draft.structure || plan.executionVersion !== draft.execution;
+      const affected = downstream(plan, task.id);
+      const gate = task.reviewGate ? '仍需人工验收。' : '本任务未启用验收门控。';
+      wrap.append(el('div', 'planner-rv-note', gate + (affected.length
+        ? '以下后继将等待新结果，已完成的需重新执行：' + affected.join('、') : '没有后继任务。') +
+        ' 保留旧尝试和意见，不回滚文件。准备后仍需手动开始。'));
+      const input = el('textarea', 'planner-rv-note-in planner-revision-current');
+      input.setAttribute('aria-label', '修改任务草稿');
+      input.rows = 5;
+      input.value = draft.text;
+      input.disabled = draft.saving;
+      const actions = el('div', 'planner-rv-acts');
+      const message = el('div', 'planner-rv-msg err');
+      message.style.fontSize = 'var(--ui-font-caption)';
+      message.setAttribute('role', 'status');
+      const prepare = miniBtn('保存并准备重试', 'primary planner-revision-prepare', async () => {
+        if (!plannerAlive() || current !== plan || draft.saving || pendingPlans.has(plan.id)
+            || revisions.get(key) !== draft || prepare.disabled || edits.size) return;
+        const version = editVersion, nav = navigation, owner = selection;
+        invalidatePlannerReads();
+        draft.saving = true;
+        pendingPlans.add(plan.id);
+        draftRevision++;
+        renderDetail();
+        try {
+          const result = await updatePlan(plan.id, { expectedStructure: draft.structure, expectedExecution: draft.execution,
+            prepareRevision: { taskId: task.id, attempt: attempt.attempt, description: draft.text,
+              expectedVersion: draft.version, expectedRevision: draft.review } }, conversationId);
+          if (!plannerAlive() || revisions.get(key) !== draft) return;
+          if (!validDetail(result, plan.id)) {
+            draft.error = result?.error || '准备结果未确认，请刷新核对。';
+          } else {
+            revisions.delete(key);
+            if (owner !== selection || current?.id !== plan.id) return;
+            if (current.structureVersion === draft.structure) {
+              if (!acceptSavedDetail(result.plan, version)) return;
+            } else if (current.structureVersion !== result.plan.structureVersion) {
+              toast('重试已准备，计划又有变化，请刷新核对。', 'warn');
+              return;
+            }
+            toast('已准备重试，尚未执行。请核对计划后手动开始。', 'ok');
+            void reload();
+          }
+        } catch {
+          draft.error = '准备结果未确认，请刷新核对。';
+        } finally {
+          draft.saving = false;
+          pendingPlans.delete(plan.id);
+          draftRevision++;
+          if (plannerAlive() && current?.id === plan.id && owner === selection) {
+            renderAfterSave();
+            if (!revisions.has(key) && navigation === nav && editVersion === version) {
+              const node = [...detailWrap.querySelectorAll('.planner-task')].find(n => n.dataset.taskId === task.id);
+              node?.querySelector('.planner-task-desc')?.focus();
+            }
+          }
+        }
+      });
+      const cancel = miniBtn('放弃修改草稿', '', () => {
+        if (draft.saving || revisions.get(key) !== draft) return;
+        revisions.delete(key);
+        draftRevision++;
+        renderDetail();
+      });
+      cancel.disabled = draft.saving;
+      const validate = () => {
+        const error = stale ? '原意见或计划已变化，请复制保留本稿并重新核对。'
+          : reason() || (!draft.text.trim() || draft.text.length > 8000 ? '请填写 1 至 8000 字的修改任务。' : '');
+        message.textContent = error || draft.error || '';
+        message.hidden = !message.textContent;
+        prepare.disabled = draft.saving || Boolean(error);
+      };
+      input.oninput = () => { draft.text = input.value; draftRevision++; validate(); };
+      if (!draft.saving) revisionChecks.add(validate);
+      validate();
+      actions.append(prepare, cancel);
+      wrap.append(input, actions, message);
+    }
+
     /** 归一化一条验证记录 —— 与后端 `normalizeVerificationResult` 同一套语义。
      *  后端已经保证形状，这里再挡一道是给「夹具 / P9 之前的老数据」：
      *  它们根本没有 `verificationResult` 字段，必须照常显示「尚未独立确认」。 */
@@ -1621,6 +1844,8 @@ export function openPlanner(focus = null) {
       const a = t && (Array.isArray(t.attempts) ? t.attempts : []).find((x) => x.attempt === attempt);
       if (!a) return;
       a.verificationResult = record || null;
+      delete a.verificationUnconfirmed;
+      delete a.verificationVersion;
       /* 刚由**本进程**起的这一次：`running` 是活的（决定给不给「停止验证」）。 */
       a.verificationRunning = Boolean(record && record.status === 'running');
       /* 全局互斥的 UX 那一半：起手就把锁置上，结束时松开。
@@ -1635,7 +1860,31 @@ export function openPlanner(focus = null) {
         return;
       }
       try {
-        const r = await verifyPlanAttempt(planId, taskId, attempt, conversationId);
+        const target = attemptOf(taskId, attempt), plan = current;
+        if (!target || plan?.id !== planId || plan.persistenceIssue?.pending) return;
+        const task = plan.tasks.find(t => t.id === taskId);
+        const previous = target.verificationVersion;
+        if (previous === null) return;
+        const check = target.verificationUnconfirmed === true;
+        if (check && (!previous || !target.verificationResult?.needsConfirmation || !target.resultVersion)) return;
+        const directory = target.workingDirectorySnapshot || task.workingDirectory || '.';
+        const source = target.workingDirectorySnapshot ? '执行时目录' : '当前任务目录（旧记录回退）';
+        const ok = await confirmModal({
+          title: check ? '已核对上次验证？' : '运行本机验证命令？',
+          okText: check ? '已核对，重新运行' : '运行验证',
+          message: [check ? '上次命令可能已执行。请确认进程已结束，并检查工作区变化，避免重复写入。' : '',
+            target.verificationSnapshot.command, source + ' · ' + directory, plan.projectRoot,
+            '命令在当前工作区执行，可能写入文件。验证结果不会代替人工验收。'].filter(Boolean).join('\n'),
+        });
+        if (!ok || !plannerAlive() || current !== plan || attemptOf(taskId, attempt) !== target
+            || previous !== target.verificationVersion || target.verificationRunning) return;
+        const r = target.resultVersion
+          ? await versionedAction(planId, 'tasks/' + encodeURIComponent(taskId) + '/attempts/' + attempt + '/verify',
+            conversationId, 'X-Pi-Gui-Attempt-Version', target.resultVersion, {
+              ...(previous ? { 'X-Pi-Gui-Verification-Version': previous } : {}),
+              ...(check ? { 'X-Pi-Gui-Verification-Checked': 'true' } : {}),
+            })
+          : await verifyPlanAttempt(planId, taskId, attempt, conversationId);
         /* 响应回来先确认上下文没变 —— 切了项目就一个字都不写。 */
         if (!plannerAlive()) {
           renderStalePlanner();
@@ -1648,6 +1897,7 @@ export function openPlanner(focus = null) {
           await refreshCurrent();
           return;
         }
+        if (current !== plan || attemptOf(taskId, attempt) !== target) return;
         applyVerification(planId, taskId, attempt, r.verification);
         toast('已开始独立验证', 'ok');
       } catch (err) {
@@ -1655,13 +1905,16 @@ export function openPlanner(focus = null) {
       }
     }
 
-    async function doStopVerification(planId, taskId, attempt) {
+    async function doStopVerification(planId, taskId, attempt, runId) {
       if (!plannerAlive()) {
         renderStalePlanner();
         return;
       }
       try {
-        const r = await stopPlanAttemptVerification(planId, taskId, attempt, conversationId);
+        const r = runId
+          ? await versionedAction(planId, 'tasks/' + encodeURIComponent(taskId) + '/attempts/' + attempt + '/verify/stop',
+            conversationId, 'X-Pi-Gui-Verification-Run', runId)
+          : await stopPlanAttemptVerification(planId, taskId, attempt, conversationId);
         if (!plannerAlive()) {
           renderStalePlanner();
           return;
@@ -1688,20 +1941,32 @@ export function openPlanner(focus = null) {
        * 只靠共用的布局类去 querySelector 只会拿到第一行（测试里就踩到过）。 */
       const row = el('div', 'planner-attempt-verify planner-verify-row');
       row.append(el('span', 'planner-lbl', '验证结果'));
-      if (!vr) {
+      if (a.verificationResult?.status === 'passed' && verificationWarning(a)) {
+        row.append(el('span', 'planner-rv-hint', '命令通过，结果版本待核对'));
+      } else if (a.verificationUnconfirmed) {
+        row.append(el('span', 'planner-rv-hint', '待核对'));
+      } else if (!vr) {
         row.append(el('span', 'planner-rv-hint', '尚未独立确认'));
       } else {
         row.append(el('span', 'planner-verify-state ' + VERIFY_STATE[vr.status].cls, VERIFY_STATE[vr.status].label));
       }
-      /* 按钮只看两件事：**有没有可跑的命令**、**跑没跑完**。
-       * `running` 但本进程没在跑（磁盘上留着的陈旧记录 —— 正常只出现在崩溃后，
-       * 下次启动会被恢复成「已中断」）→ 不给「停止验证」，因为没有东西可停。 */
-      if (hasVerificationCommand(a) && (!current.persistenceIssue?.pending || live)) {
+      // 详情明确返回 null 表示目录身份无法确认。恢复后必须刷新再确认。
+      if (!live && hasVerificationCommand(a) && a.verificationVersion === null) {
+        const warning = el('span', 'planner-verify-msg warn', '无法确认验证目录，请检查项目和工作目录后刷新。');
+        warning.style.fontSize = 'var(--ui-font-caption)';
+        row.append(warning);
+        return row;
+      }
+      // 磁盘上的 running 未必仍在本进程运行，只有 live 才允许停止。
+      const check = a.verificationUnconfirmed && a.verificationResult?.needsConfirmation && a.verificationVersion && a.resultVersion;
+      if ((!a.verificationUnconfirmed || check) && hasVerificationCommand(a) && (!current.persistenceIssue?.pending || live)) {
         if (vr && vr.status === 'running') {
-          if (live) row.append(miniBtn('停止验证', '', () => doStopVerification(planId, task.id, a.attempt)));
+          if (live) row.append(miniBtn('停止验证', '', () => doStopVerification(planId, task.id, a.attempt, a.verificationResult.runId)));
         } else {
-          const run = miniBtn(vr ? '重新运行验证' : '运行验证', 'primary', () => doRunVerification(planId, task.id, a.attempt));
-          run.disabled = otherBusy(current);
+          const launch = () => doRunVerification(planId, task.id, a.attempt);
+          const run = check ? btn('核对后重试', 'tiny planner-verify-retry', launch)
+            : miniBtn(vr ? '重新运行验证' : '运行验证', 'primary', launch);
+          run.disabled = otherBusy(current) || Boolean(current.executionActive || current.verificationActive);
           row.append(run);
         }
       }
@@ -1885,7 +2150,7 @@ export function openPlanner(focus = null) {
       const picked = attemptOpen.get(draftKey(planId, task.id, a.attempt));
       if (picked !== undefined) return picked;
       const key = draftKey(planId, task.id, a.attempt);
-      if (reviewDrafts.has(key) || clearingReview.has(key)) return true;
+      if (reviewDrafts.has(key) || revisions.has(key) || opinionDrafts.has(key) || clearingReview.has(key)) return true;
       if (a.verificationRunning) return true;
       const arr = Array.isArray(task.attempts) ? task.attempts : [];
       const latestNo = arr.reduce((m, x) => Math.max(m, Number(x.attempt) || 0), 0);
@@ -2003,6 +2268,9 @@ export function openPlanner(focus = null) {
        * 「验证要求」是**这次执行开始时**冻结下来的，所以之后改 task.verification
        * 不会篡改历史。老 attempt 没有快照时如实说没有 —— 并把**当前任务**的要求
        * 另起一行标出来，前缀必须写「当前任务」，否则用户会以为那是当时的要求（§十六）。 */
+      row.append(el('div', 'planner-rv-note planner-attempt-source', evidenceLabel(a)));
+      const warning = verificationWarning(a);
+      if (warning) row.append(el('div', 'planner-rv-msg err', warning));
       const snap = verificationText(a.verificationSnapshot);
       const vrow = el('div', 'planner-attempt-verify');
       vrow.append(el('span', 'planner-lbl', '验证要求'));
@@ -2033,6 +2301,7 @@ export function openPlanner(focus = null) {
       const vdetail = renderVerificationDetail(a);
       if (vdetail) row.append(vdetail);
 
+      renderOpinions(row, task, a);
       /* ---------- P8-C：人工审阅 ---------- */
       row.append(renderReview(planId, task, a, false));
 
@@ -2060,7 +2329,9 @@ export function openPlanner(focus = null) {
         head.append(el('span', 'planner-attempt-dur', fmtDuration(a.endedAt - a.startedAt)));
       }
       const vr = verificationOf(a);
-      head.append(el('span', 'planner-att-verify ' + (vr ? VERIFY_STATE[vr.status].cls : 'none'), vr ? VERIFY_STATE[vr.status].label : '尚未独立确认'));
+      const uncertain = a.verificationUnconfirmed || vr?.status === 'passed' && verificationWarning(a);
+      head.append(el('span', 'planner-att-verify ' + (uncertain ? 'warn' : vr ? VERIFY_STATE[vr.status].cls : 'none'),
+        uncertain ? '验证待核对' : vr ? VERIFY_STATE[vr.status].label : '尚未独立确认'));
       /* 人工验收这一格只在**有可验收产物**时出现（见 compactReviewState）：
        * 失败 / 取消 / 被中断的未审阅尝试不挂「待审阅」。 */
       const rvState = compactReviewState(a);
@@ -2218,10 +2489,13 @@ export function openPlanner(focus = null) {
       attemptOpen.set(draftKey(current.id, task.id, last.attempt), true);
       openEditor(current.id, task.id, last.attempt, 'accepted');
       setTimeout(() => {
-        const node = [...document.querySelectorAll('.planner-attempt')].find(
+        if (!plannerAlive() || !current?.tasks.includes(task)) return;
+        const node = [...detailWrap.querySelectorAll('.planner-attempt')].find(
           (n) => n.dataset.taskId === task.id && n.dataset.attempt === String(last.attempt)
         );
-        if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'center' });
+        const input = node?.querySelector('.planner-rv-note-in:not(.planner-opinion-note)');
+        input?.focus({ preventScroll: true });
+        (input || node)?.scrollIntoView?.({ block: 'center' });
       }, 0);
     }
 
@@ -2346,7 +2620,8 @@ export function openPlanner(focus = null) {
       const gateLab = el('label', 'planner-dep planner-gate-toggle');
       const gateCb = el('input');
       gateCb.type = 'checkbox';
-      gateCb.checked = Boolean(t.reviewGate);
+      gateCb.checked = t.reviewGate === true;
+      gateCb.indeterminate = t.reviewGate !== undefined && typeof t.reviewGate !== 'boolean';
       gateCb.disabled = planRunning;
       gateCb.onchange = () => {
         t.reviewGate = gateCb.checked;
@@ -2463,6 +2738,40 @@ export function openPlanner(focus = null) {
       return true;
     }
 
+    // A successful save owns only the fields submitted with it. Start with the
+    // server's normalized description, workflow and versions, then overlay the
+    // edits made while the request was in flight, including newly added rows.
+    function acceptSavedDetail(next, version, submitted = new Set()) {
+      if (!preserveEdits(next, version, submitted)) {
+        toast('任务列表已变化，保留了本地草稿。请核对后再保存。', 'warn');
+        return false;
+      }
+      for (const [taskId, fields] of edits) {
+        for (const [field, changed] of fields) if (changed <= version) fields.delete(field);
+        if (!fields.size) edits.delete(taskId);
+      }
+      for (const taskId of submitted) added.delete(taskId);
+      detailRequest++; // a pending GET cannot restore the previous baseline
+      current = next;
+      return true;
+    }
+
+    function renderAfterSave() {
+      const input = document.activeElement;
+      const selector = ['.planner-title', '.planner-task-title', '.planner-task-desc']
+        .find(s => detailWrap.contains(input) && input.matches(s));
+      const id = selector && input.closest('.planner-task')?.dataset.taskId;
+      const range = selector && [input.selectionStart, input.selectionEnd, input.selectionDirection];
+      renderDetail();
+      if (!selector) return;
+      const row = id ? [...detailWrap.querySelectorAll('.planner-task')].find(n => n.dataset.taskId === id) : detailWrap;
+      const field = row?.querySelector(selector);
+      if (field && !field.disabled) {
+        field.focus({ preventScroll: true });
+        field.setSelectionRange(...range);
+      }
+    }
+
     // 两个启动入口与「保存修改」共用一次提交。确认、PUT、列表刷新之间
     // 都可能发生切换或再次编辑；绝不在 await 后从 current 重新取操作目标。
     async function submitPlan(plan, start) {
@@ -2484,21 +2793,23 @@ export function openPlanner(focus = null) {
             });
             if (!ok || !unchanged()) return;
           }
-          const r = await updatePlan(id, { title: plan.title, goal: plan.goal, tasks: plan.tasks }, conversationId);
-          if (!owns()) return;
+          const submitted = new Set(added), owner = selection;
+          const base = plan.structureVersion;
+          const r = await updatePlan(id, { title: plan.title, goal: plan.goal, tasks: plan.tasks,
+            expectedStructure: base }, conversationId);
+          if (!plannerAlive() || owner !== selection || current?.id !== id || current.structureVersion !== base) return;
           if (!validDetail(r, id)) {
             toast(r?.errors?.join('\n') || r?.error || '保存失败，请核对计划', 'error');
             return;
           }
-          if (!unchanged()) {
+          const raced = !unchanged();
+          if (!acceptSavedDetail(r.plan, version, submitted)) return;
+          expected = current;
+          renderAfterSave();
+          if (raced) {
             toast('已保存上一版，计划有新变化，请核对后再操作。', 'warn');
             return;
           }
-          expected = r.plan;
-          current = expected;
-          edits.clear();
-          added.clear();
-          renderDetail();
           const listed = await reload();
           if (!start || !unchanged()) return;
           if (!listed || !plans.some(p => p.id === id)) {
@@ -2508,7 +2819,9 @@ export function openPlanner(focus = null) {
         }
 
         if (expected !== plan && needsTaskInstruction(expected)) return;
-        const r = await startPlan(id, conversationId);
+        const r = expected.executionVersion
+          ? await versionedAction(id, 'start', conversationId, 'X-Pi-Gui-Plan-Version', expected.executionVersion)
+          : await startPlan(id, conversationId);
         if (!owns()) return;
         if (!r.ok) {
           if (r.problems && r.problems.length) {
@@ -2667,21 +2980,24 @@ export function openPlanner(focus = null) {
 
     // 在回执到达时覆盖最新的本地字段，而非用发请求时的快照。
     // 不按数组下标配对，不把旧尝试、门控或执行状态写回新详情。
-    function preserveEdits(next) {
+    function preserveEdits(next, acknowledged = null, submitted = null) {
+      if (acknowledged === null && edits.size && current.structureVersion !== next.structureVersion) return false;
       const byId = new Map(next.tasks.map(t => [t.id, t]));
       for (const [id, fields] of edits) {
+        const newer = [...fields].filter(([, changed]) => acknowledged === null || changed > acknowledged);
+        if (!newer.length) continue;
         if (id === null) {
           next.title = current.title;
           continue;
         }
         const local = current.tasks.find(t => t.id === id);
         const target = byId.get(id);
-        if (added.has(id)) {
+        if (added.has(id) && !submitted?.has(id)) {
           if (target) return false; // 新任务同名，不能猜哪份属于用户
           next.tasks.push(local);
         } else {
           if (!target) return false;
-          for (const field of fields) target[field] = local[field];
+          for (const [field] of newer) target[field] = local[field];
         }
       }
       return true;
@@ -2888,9 +3204,11 @@ export function openPlanner(focus = null) {
           ? (Array.isArray(task.attempts) ? task.attempts : []).find((x) => x.attempt === attNo)
           : null;
         if (att && evt.kind === 'verification_start') {
+          delete att.verificationUnconfirmed;
+          delete att.verificationVersion;
           att.verificationResult = {
             status: 'running',
-            command: evt.data.command || '',
+            runId: evt.data.runId, command: evt.data.command || '',
             workingDirectory: evt.data.workingDirectory || '',
             workingDirectorySource: evt.data.workingDirectorySource || '',
             startedAt: evt.timestamp || null,

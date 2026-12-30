@@ -51,6 +51,7 @@
  */
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import { gateError, gateInvalid, treeId } from './review.js';
 import path from 'node:path';
 import {
   ATTEMPT_OUTCOME,
@@ -172,7 +173,7 @@ export function createScheduler({
    * （就是 `verifier.hasRunning`），而不是让 Scheduler 认识 Verifier ——
    * `server/` 下的模块不互相 import，跨子系统协作一律走装配 + 依赖注入。
    * 默认 false：没注入时行为与 P9 之前完全一样，老的单测不用改。 */
-  hasActiveVerification = () => false,
+  hasActiveVerification = null,
   /* P10：历史变更证据的采集原语（`lib/git.js` 的 worktreeTree / treeDiff /
    * treeNumstat）。注入而不是 import —— 与 `gitStatus` 同一种做法，
    * 于是测试可以塞一份假的进去，不必真的跑 git。不注入时证据一律 unavailable，
@@ -181,6 +182,14 @@ export function createScheduler({
 }) {
   /** 当前正在跑的 plan（全局唯一，规格 §32）。 */
   let active = null; // { planId, plan, controllers: Map<taskId, AbortController>, sessionIds: Map<taskId, string>, stopping: boolean, pumpRunning: boolean }
+  const verificationWired = typeof hasActiveVerification === 'function';
+  if (!verificationWired) hasActiveVerification = () => false;
+  async function versionTree(root) {
+    try {
+      const result = await gitEvidence?.worktreeTree?.(root);
+      return result?.ok ? treeId(result.tree) : null;
+    } catch { return null; }
+  }
   const emitter = new EventEmitter();
 
   /**
@@ -374,8 +383,12 @@ export function createScheduler({
     const before = { ...plan };
     const previous = tasks.map(t => ({ ...t }));
     if (persist(plan, change)) return true;
+    if (!Object.hasOwn(before, 'editRevision')) delete plan.editRevision;
     Object.assign(plan, before);
-    tasks.forEach((task, i) => Object.assign(task, previous[i]));
+    tasks.forEach((task, i) => {
+      if (!Object.hasOwn(previous[i], 'revisionSource')) delete task.revisionSource;
+      Object.assign(task, previous[i]);
+    });
     return false;
   }
 
@@ -396,6 +409,7 @@ export function createScheduler({
   }
 
   function writeBlocked(plan) {
+    if (gateInvalid(plan)) return { ok: false, code: 'invalid-gate', error: gateError };
     const issue = persistenceIssue(plan);
     return issue?.pending ? { ok: false, code: issue.code, error: issue.message } : null;
   }
@@ -605,6 +619,7 @@ export function createScheduler({
 
     let outcome;
     try {
+      session.executors.set(task.id, agentId);
       outcome = await adapter.start({
         task,
         prompt,
@@ -623,6 +638,7 @@ export function createScheduler({
     if (shuttingDown) return task.status;
     // 适配器已返回。先保存当前观察，退出时可以在没有工作区快照的情况下如实记账。
     const relation = {
+      agent: agentId,
       endedAt: now(),
       sessionId: outcomeSessionId(outcome) || plannedSessionId || null,
       verificationSnapshot,
@@ -636,13 +652,17 @@ export function createScheduler({
       emit(plan.id, task.id, agentId, 'task_change', { files: changes.files, note: changes.note });
     }
 
+    let resultTree = null;
+    const changeEvidence = await captureEvidence(gitEvidence, projectRoot, {
+      preTree, preReason, onTree: id => { resultTree = treeId(id); },
+    });
     return finishTask(session, task, outcome, changes, {
       ...relation,
       /* before 快照拿不到（不是 git 仓库 / git 不可用）时，after 的差异说明不了
        * 「执行期间变了什么」。这时候不许猜，只记「没采集全」（规格 §31）。 */
       changeCaptureIncomplete: !changes.available,
       /* P10：执行前后工作区的**冻结内容证据**。 */
-      changeEvidence: await captureEvidence(gitEvidence, projectRoot, { preTree, preReason }),
+      changeEvidence, resultTree,
     });
   }
 
@@ -652,7 +672,7 @@ export function createScheduler({
     const { kind, data } = recordTaskResult(plan, task, outcome, changes, relation);
     session.observed.delete(task.id);
     if (session.failure || !persist(plan)) failSession(session, 'task-finish', [task]);
-    else emit(plan.id, task.id, agentFor(task), kind, data);
+    else emit(plan.id, task.id, relation.agent ?? null, kind, data);
     return task.status;
   }
 
@@ -705,6 +725,8 @@ export function createScheduler({
     if (!recordedAttempts.has(key)) {
       recordedAttempts.add(key);
       task.attempts.push({
+        resultId: randomUUID(), agent: relation.agent ?? null, resultTree: relation.resultTree ?? null,
+        ...(task.revisionSource?.nextAttempt === task.attempt ? { revisionSource: task.revisionSource } : {}),
         attempt: task.attempt,
         startedAt: task.startedAt,
         endedAt: task.endedAt,
@@ -866,7 +888,7 @@ export function createScheduler({
 
     /* `gateCheckpoints` 是 P12 的 Active Session Barrier：**此刻**还没通过的门
      * 记在 session 上（见文件头那段说明），本轮就一直当它没通过。 */
-    const session = { planId: plan.id, runId: randomUUID(), plan, controllers: new Map(), sessionIds: new Map(), verifications: new Map(), workingDirs: new Map(), observed: new Map(), gateCheckpoints: gateCheckpointsFor(plan), stopping: false, pumpRunning: false };
+    const session = { planId: plan.id, runId: randomUUID(), plan, controllers: new Map(), sessionIds: new Map(), executors: new Map(), verifications: new Map(), workingDirs: new Map(), observed: new Map(), gateCheckpoints: gateCheckpointsFor(plan), stopping: false, pumpRunning: false };
     active = session;
     // 主循环不 await（HTTP 请求要立刻返回）；但必须接住异常，否则会变成
     // unhandledRejection 把整个后端带下去
@@ -1016,7 +1038,7 @@ export function createScheduler({
    *    这种自相矛盾的状态，而且 `start()` 会直接拒绝。
    * 3. **下游正在跑就不能重试上游** —— 那等于在飞行中把它的输入抽掉。
    */
-  function retryTask(plan, taskId) {
+  function retryTask(plan, taskId, revision = null) {
     const blocked = writeBlocked(plan);
     if (blocked) return blocked;
     const task = plan.tasks.find((t) => t.id === taskId);
@@ -1069,6 +1091,11 @@ export function createScheduler({
     const resets = [task, ...downs.filter(d => TERMINAL_TASK_STATUS.includes(d.status))];
     const invalidated = resets.slice(1).map(d => d.id);
     if (!saveChange(plan, resets, () => {
+      if (revision) {
+        task.description = revision.description;
+        task.revisionSource = revision.source;
+        plan.editRevision = randomUUID();
+      }
       for (const t of resets) {
         t.status = TASK_STATUS.PENDING;
         t.error = '';
@@ -1076,7 +1103,8 @@ export function createScheduler({
         t.startedAt = null;
         t.endedAt = null;
       }
-      if (TERMINAL_PLAN_STATUS.includes(plan.status)) {
+      if (revision) refreshStatuses(plan);
+      if (TERMINAL_PLAN_STATUS.includes(plan.status) || revision) {
         plan.status = PLAN_STATUS.READY;
         plan.endedAt = null;
       }
@@ -1147,6 +1175,7 @@ export function createScheduler({
           recordedAttempts.add(key);
           t.attempts = Array.isArray(t.attempts) ? t.attempts : [];
           t.attempts.push({
+            resultId: randomUUID(), agent: session.executors.get(t.id) ?? null, resultTree: null,
             attempt: t.attempt,
             startedAt: t.startedAt,
             endedAt: t.endedAt,
@@ -1199,7 +1228,8 @@ export function createScheduler({
     });
   }
 
-  return { start, stop, cancelTask, retryTask, skipTask, shutdown, activePlanId, activeRunId,
+  return { verificationWired, versionTree: gitEvidence?.worktreeTree ? versionTree : null,
+    start, stop, cancelTask, retryTask, skipTask, shutdown, activePlanId, activeRunId,
     activeProjectRoot: () => active?.plan.projectRoot ?? null,
     waitIdle, persistenceIssue, writeBlocked, on: (ev, fn) => emitter.on(ev, fn), _diffSnapshots: diffSnapshots };
 }

@@ -1,11 +1,11 @@
 'use strict';
 
-function mkReq(method, urlStr, body) {
+function mkReq(method, urlStr, body, headers) {
   const chunks = body === undefined ? [] : [Buffer.from(JSON.stringify(body))];
   return {
     method,
     url: urlStr,
-    headers: {},
+    headers: { ...headers },
     on(ev, fn) {
       if (ev === 'data') for (const c of chunks) fn(c);
       else if (ev === 'end') fn();
@@ -13,7 +13,7 @@ function mkReq(method, urlStr, body) {
     },
   };
 }
-async function hit(planner, method, urlStr, body) {
+async function hit(planner, method, urlStr, body, headers) {
   const out = { status: 0, body: null };
   const res = {
     writeHead(code) {
@@ -28,7 +28,7 @@ async function hit(planner, method, urlStr, body) {
       }
     },
   };
-  await planner.handle(mkReq(method, urlStr, body), res, new URL('http://127.0.0.1' + urlStr));
+  await planner.handle(mkReq(method, urlStr, body, headers), res, new URL('http://127.0.0.1' + urlStr));
   return out;
 }
 

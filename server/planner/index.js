@@ -21,11 +21,16 @@
 import { json, readBody, parseJsonObject } from '../http-utils.js';
 import { isSafeSessionId } from '../../lib/session-id.js';
 import { createProjectTasks, matchesTaskScope } from './project-tasks.js';
+import { randomUUID } from 'node:crypto';
+import { appendOpinion, attemptVersion, executionVersion, frozenResult, gateInvalid, gateError, readOpinions, structureVersion, verificationVersion } from './review.js';
 import { sameProjectRoot } from './store.js';
+import { verificationTarget } from './verifier.js';
 import {
   DEFAULT_CONCURRENCY,
   MAX_CONCURRENCY,
+  MAX_DESCRIPTION,
   MAX_REVIEW_NOTE,
+  MAX_TITLE,
   PLAN_STATUS,
   REVIEW_STATUS,
   TASK_STATUS,
@@ -381,6 +386,10 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
 
     /* 资格判定全在 model.js 的纯函数里（规格 §15），route 只调用不判断。
      * 它只看这条 attempt 自己的历史结论，不看 task 当前状态。 */
+    if (attempts.filter(a => a.attempt === attemptNo).length !== 1
+        || body.expectedVersion !== undefined && body.expectedVersion !== attemptVersion(plan, task, attempt)) {
+      return { status: 409, body: { ok: false, code: 'review-conflict', error: '执行记录已更换，请重新核对。' } };
+    }
     const allowed = reviewWriteAllowed(attempt, status);
     if (!allowed.ok) return { status: 200, body: { ok: false, error: allowed.error } };
 
@@ -442,7 +451,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
       /* 写盘失败必须如实报错。不能出现「内存里改了、盘上没改、却回 ok:true」——
        * 那会让界面显示一个重启后就消失的审阅状态。此刻 plan 是刚从磁盘读出来的
        * 局部对象，所以失败时磁盘内容原样可读。 */
-      return { status: 200, body: { ok: false, error: '审阅保存失败：' + String(err.message || err) } };
+      return { status: 200, body: { ok: false, error: '审阅保存失败，请检查存储后重试。' } };
     }
     /* 只回这一条 review + 它的**工作流后果**，不回整份 plan —— 审阅是高频操作，
      * 每次回几百 KB 的计划没有意义（规格 §32）。前端拿 gate.ready 说
@@ -468,7 +477,8 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
   async function planView(plan, activity) {
     // 与本次读取的计划绑定；会话注解 await 后不能把更新一轮的标识贴给旧视图。
     const executionActive = activity.activePlanId === plan.id;
-    const persistenceIssue = scheduler.persistenceIssue?.(plan) || null;
+    const persistenceIssue = gateInvalid(plan) ? { pending: true, code: 'invalid-gate', message: gateError }
+      : scheduler.persistenceIssue?.(plan) || null;
     const executionRunId = executionActive ? scheduler.activeRunId?.(plan.id) ?? null : null;
     const resolve = sessions?.resolveManyByUuidAsync || sessions?.resolveManyByUuid;
     const hasSessions = typeof resolve === 'function';
@@ -485,8 +495,11 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
       }
     }
     const byId = new Map(plan.tasks.map((t) => [t.id, t]));
+    const directories = new Map();
     return {
       ...plan,
+      structureVersion: structureVersion(plan), executionVersion: executionVersion(plan),
+      revisionReady: Boolean(scheduler.verificationWired && verifier?.hasRunning),
       verificationActive: activity.verificationActive,
       busy: activity.busy,
       // Terminal-looking tasks can still belong to a scheduler that is draining.
@@ -511,7 +524,11 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
           blockedReason: blocked.reason,
           waitingOn: blocked.waitingOn,
           attempts: (Array.isArray(t.attempts) ? t.attempts : []).map((a) => {
-            const out = { ...a };
+            const out = { ...a, resultVersion: attemptVersion(plan, t, a) };
+            if (a.opinions !== undefined) {
+              out.opinions = readOpinions(a, out.resultVersion, MAX_REVIEW_NOTE);
+              if (!out.opinions) out.opinionsUnconfirmed = true;
+            }
             if (hasSessions) {
               if (!a.sessionId) {
                 out.sessionAvailable = false;
@@ -530,6 +547,18 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
              * 界面据此决定给不给「停止验证」。同样是**视图字段，绝不写回文件**。 */
             if (verifier) out.verificationRunning = activity.verificationActive?.planId === plan.id
               && verifier.isRunning(plan.id, t.id, a.attempt);
+            if (verifier?.unconfirmed?.(plan.id, t.id, a.attempt)
+                || a.verificationResult?.status === 'running' && !out.verificationRunning) {
+              out.verificationUnconfirmed = true;
+              out.verificationResult = null;
+            } else if (!out.verificationRunning) {
+              if (a.verificationResult?.needsConfirmation) out.verificationUnconfirmed = true;
+              if (a.verificationSnapshot?.command) {
+                const target = verificationTarget(plan, t, a, directories);
+                out.verificationVersion = target.rootIdentity && target.cwdIdentity
+                  ? verificationVersion(out.resultVersion, a.verificationResult, target) : null;
+              }
+            }
             return out;
           }),
         };
@@ -832,6 +861,64 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
           if (!ownedByCurrentProject(disk, cwd)) return json(res, 409, { ok: false, code: 'stale_workspace' });
           const blocked = scheduler.writeBlocked?.(disk);
           if (blocked) return json(res, 409, blocked);
+          // A legacy client may rename once. Even a byte-identical task array
+          // is a structural write. The goal is part of the executor prompt.
+          const rename = typeof body.title === 'string' && Object.keys(body).every(k => k === 'title' || k === 'expectedStructure');
+          const legacyRename = rename && !Object.hasOwn(body, 'expectedStructure') && !Object.hasOwn(disk, 'editRevision');
+          if (!legacyRename && body.expectedStructure !== structureVersion(disk)) {
+            return json(res, 409, { ok: false, code: 'plan-conflict', error: '另一窗口已修改计划。请保留草稿并核对最新结构。' });
+          }
+          const saveEdit = async next => {
+            next.editRevision = randomUUID();
+            try { store.save(next); }
+            catch { return json(res, 503, { ok: false, code: 'persistence-failed', error: '计划保存失败，请检查存储后重试。' }); }
+            return json(res, 200, await payload(next, { agents: checkAgents(next) }));
+          };
+          // Do not re-normalize tasks, reset scheduling or rewrite legacy
+          // evidence when only the plan label changed.
+          if (rename) return saveEdit({ ...disk, title: body.title.slice(0, MAX_TITLE).trim() || '未命名计划' });
+          // Reuse the locked, freshly read plan so a scheduler save cannot
+          // overwrite an opinion. Never pass these writes to structure editing.
+          if (Object.hasOwn(body, 'appendOpinion')) {
+            const draft = body.appendOpinion;
+            const task = disk.tasks.find(t => t.id === draft?.taskId);
+            const matches = task?.attempts.filter(a => a.attempt === draft?.attempt);
+            const a = matches?.length === 1 ? matches[0] : null;
+            if (!a || !body.expectedStructure || Object.hasOwn(body, 'prepareRevision')
+                || !TERMINAL_TASK_STATUS.includes(task.status) || task.attempt !== a.attempt || task.attempts.at(-1) !== a) {
+              return json(res, 409, { ok: false, code: 'review-conflict', error: '请核对最新执行结果后再录入结论。' });
+            }
+            const result = appendOpinion(a, draft, attemptVersion(disk, task, a), MAX_REVIEW_NOTE);
+            if (!result.ok) return json(res, result.code === 'invalid-opinion' ? 400 : 409, result);
+            try { store.save(disk); }
+            catch { return json(res, 503, { ok: false, code: 'persistence-failed', error: '结论保存失败，请检查存储后重试。' }); }
+            return json(res, 200, await payload(disk));
+          }
+          if (Object.hasOwn(body, 'prepareRevision')) {
+            const draft = body.prepareRevision;
+            if (!scheduler.verificationWired || !verifier?.hasRunning) {
+              return json(res, 409, { ok: false, code: 'unavailable', error: '计划与验证互斥尚未接入，无法准备修改。' });
+            }
+            const task = disk.tasks.find(t => t.id === draft?.taskId);
+            const matches = task?.attempts.filter(a => a.attempt === draft?.attempt);
+            const a = matches?.length === 1 ? matches[0] : null;
+            const opinions = a && readOpinions(a, attemptVersion(disk, task, a), MAX_REVIEW_NOTE);
+            const opinionSources = opinions?.filter(o => o.status === 'needs_changes').map(o => o.source);
+            if (!frozenResult(a) || !opinions || a.verificationResult?.status === 'running' || a.verificationResult?.needsConfirmation
+                || verifier.unconfirmed?.(disk.id, task.id, a.attempt)
+                || task.attempt !== a.attempt || task.attempts.at(-1) !== a
+                || (a.review.status !== 'needs_changes' && !opinionSources.length) || a.review.revision !== draft.expectedRevision
+                || attemptVersion(disk, task, a) !== draft.expectedVersion || body.expectedExecution !== executionVersion(disk)) {
+              return json(res, 409, { ok: false, code: 'review-conflict', error: '尝试、意见或后继状态已变化，保留草稿并重新核对。' });
+            }
+            if (typeof draft.description !== 'string' || !draft.description.trim() || draft.description.length > MAX_DESCRIPTION) {
+              return json(res, 400, { ok: false, error: '请填写修改任务，最多 ' + MAX_DESCRIPTION + ' 字。' });
+            }
+            const prepared = scheduler.retryTask(disk, task.id, { description: draft.description,
+              source: { attempt: a.attempt, resultVersion: draft.expectedVersion, review: { ...a.review }, opinionSources, nextAttempt: a.attempt + 1 } });
+            if (!prepared.ok) return json(res, 409, prepared);
+            return json(res, 200, await payload(disk, { invalidated: prepared.invalidated }));
+          }
           const normalized = normalizePlan(
             {
               id: disk.id,
@@ -845,6 +932,10 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
           if (!normalized.ok) return json(res, 200, { ok: false, error: '计划不合法', errors: normalized.errors });
           const next = normalized.plan;
           next.createdAt = disk.createdAt;
+          next.concurrency = disk.concurrency ?? DEFAULT_CONCURRENCY;
+          if (disk.tasks.some(t => t.attempts.length && !next.tasks.some(n => n.id === t.id))) {
+            return json(res, 409, { ok: false, code: 'plan-conflict', error: '不能删除已有执行历史的任务。' });
+          }
           next.status = disk.status === PLAN_STATUS.DRAFT ? PLAN_STATUS.DRAFT : next.status;
 
           /* 保留原计划的历史信息（createdAt / 已有 attempt）。
@@ -866,6 +957,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
             if (hasHistory) {
               t.attempt = old.attempt;
               t.attempts = old.attempts;
+              if (old.revisionSource) t.revisionSource = old.revisionSource;
               t.status = old.status;
               t.result = old.result;
               t.error = old.error;
@@ -882,8 +974,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
            * 只动 task 状态，**不动 plan 状态**：那是 start / settle 的事，
            * 而且 draft 计划不该因为一次保存就被翻成 ready。 */
           refreshTaskStatuses(next);
-          store.save(next);
-          return json(res, 200, await payload(next, { agents: checkAgents(next) }));
+          return saveEdit(next);
         }
         if (method === 'DELETE') {
           const blocked = scheduler.writeBlocked?.(plan);
@@ -923,6 +1014,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
         } catch {
           return json(res, 400, { ok: false, error: '请求体不是合法 JSON' });
         }
+        if (!scope && (runtime.getCurrentCwd() !== cwd || generationAtEntry !== runtime.getWorkspaceGeneration?.())) return staleWorkspace(res);
         const r = writeAttemptReview(plan.id, parts[2], Number(parts[4]), body, cwd);
         return json(res, r.status, r.body);
       }
@@ -948,20 +1040,31 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
 
         if (parts.length === 7) {
           if (parts[6] !== 'stop') return json(res, 404, { ok: false, error: '不认识的验证操作' });
-          const r = verifier.stop(base);
+          const r = verifier.stop({ ...base, expectedRun: req.headers?.['x-pi-gui-verification-run'] });
           return json(res, 200, r.ok ? { ok: true, ...base } : { ok: false, code: r.code, error: r.error });
         }
         if (parts.length !== 6) return json(res, 404, { ok: false, error: '不认识的验证操作' });
 
         const blocked = isolationError(cwd);
         if (blocked) return json(res, 409, blocked);
-        const r = verifier.start(base, cwd);
+        const expectedVersion = req.headers?.['x-pi-gui-attempt-version'];
+        const r = verifier.start({ ...base, expectedVersion,
+          expectedVerification: req.headers?.['x-pi-gui-verification-version'] ?? null,
+          checked: req.headers?.['x-pi-gui-verification-checked'] === 'true' }, cwd);
         return json(res, 200, r.ok ? { ok: true, ...base, verification: r.verification } : { ok: false, code: r.code, error: r.error });
       }
 
       if (method !== 'POST') return json(res, 405, { ok: false, error: 'Method not allowed' });
 
       if (action === 'start') {
+        const expected = req.headers?.['x-pi-gui-plan-version'];
+        if (plan.tasks.some(t => t.revisionSource?.nextAttempt === t.attempt + 1)
+            && (!scheduler.verificationWired || !verifier?.hasRunning || !expected)) {
+          return json(res, 409, { ok: false, code: 'unavailable', error: '请确认验证互斥已接入，刷新并重新确认修改版本。' });
+        }
+        if (expected !== undefined && expected !== executionVersion(plan)) {
+          return json(res, 409, { ok: false, code: 'plan-conflict', error: '计划、任务或验收已变化，请刷新并重新确认。' });
+        }
         const blocked = isolationError(cwd);
         if (blocked) return json(res, 409, blocked);
         /* 运行前必须确认 agent 可用（§34），不要启动到一半才报 command not found */
@@ -995,7 +1098,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
         const taskAction = parts[3];
         if (taskAction === 'retry') {
           const r = scheduler.retryTask(plan, taskId);
-          return json(res, r.ok ? 200 : 200, r.ok ? { ok: true, taskId, nextAttempt: r.nextAttempt, plan } : { ok: false, error: r.error, code: r.code });
+          return json(res, r.ok ? 200 : 200, r.ok ? { ok: true, taskId, nextAttempt: r.nextAttempt, invalidated: r.invalidated, plan } : { ok: false, error: r.error, code: r.code });
         }
         if (taskAction === 'cancel') {
           const r = scheduler.cancelTask(plan, taskId, expectedCancellation);
@@ -1037,9 +1140,9 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
     activePlanId: () => scheduler.activePlanId(),
     activeWorkspaceRoots: () => [...new Set([
       ...generating.keys(),
-      ...[scheduler.activePlanId(), verifier?.activeVerification?.()?.planId]
-        .filter(Boolean).map(id => loadPlan(id)?.projectRoot).filter(Boolean),
-    ])],
+      scheduler.activeProjectRoot?.(),
+      verifier?.activeProjectRoot?.(),
+    ].filter(Boolean))],
 
     /**
      * 切项目前的闸门：**返回拒绝原因（字符串），可以切就返回 null**。

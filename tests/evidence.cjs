@@ -547,6 +547,7 @@ const rm = (rel) => fs.rmSync(path.join(PROJ, rel), { force: true });
     /* PUT Plan 不覆盖证据（前端拿旧副本提交也不行） */
     const before = JSON.stringify(evOf('e-freeze', 1, 'w1'));
     const put = await hit(planner, 'PUT', '/api/plans/e-freeze', {
+      expectedStructure: (await hit(planner, 'GET', '/api/plans/e-freeze')).body.plan.structureVersion,
       title: '改个标题',
       tasks: [{ id: 'w1', title: '任务', agent: 'fake', dependsOn: [], verification: null }],
     });

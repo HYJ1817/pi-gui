@@ -28,6 +28,7 @@ const { JSDOM } = require('jsdom');
   };
   const workspace = { ...owner, cwd: 'C:/fixture' };
   let active = true;
+  const attempt = { attempt: 2, sessionId: 'fixture-native', verificationResult: { status: 'passed' }, review: { status: 'needs_changes' } };
   window.fetch = async (url, init = {}) => {
     calls.push(String(url));
     if (String(url) === '/api/git/status') return json({
@@ -50,7 +51,7 @@ const { JSDOM } = require('jsdom');
           id: 'task-fixture', title: '核对交付状态',
           attempts: [
             { attempt: 1, sessionId: 'old-native', verificationResult: { status: 'passed' }, review: { status: 'accepted' } },
-            { attempt: 2, sessionId: 'fixture-native', verificationResult: { status: 'passed' }, review: { status: 'needs_changes' } },
+            attempt,
           ],
         }],
       },
@@ -83,19 +84,50 @@ const { JSDOM } = require('jsdom');
   assert.match(text, /2 个文件 · 3 项操作/);
   assert.match(text, /已暂存 1 · 未跟踪 1/);
   assert.match(text, /HYJ1817\/pi-gui #123/);
-  assert.match(text, /通过/);
+  assert.match(text, /命令通过，结果版本待核对/);
+  assert.equal(host.querySelector('.delivery-attempt .delivery-value').dataset.tone, 'warn');
   assert.match(text, /需修改/);
   assert.match(text, /未知/);
   assert.ok(calls.some(value => value.startsWith('/api/plans/relations?sessionId=fixture-native')));
   assert.ok(calls.includes('/api/plans/plan-fixture'));
   assert.equal(host.querySelectorAll('[data-tone="error"]').length, 0);
 
+  const { verificationWarning } = await import('../public/planner-review.js');
+  const tree = 'a'.repeat(40), other = 'b'.repeat(40), version = 'c'.repeat(64);
+  const passed = { status: 'passed', source: 'local-shell', runId: 'fixture', resultVersion: version,
+    beforeTree: tree, afterTree: tree };
+  const cases = [
+    [{}, {}, '通过', 'ok'],
+    [{}, { beforeTree: other, afterTree: other }], [{}, { afterTree: other }],
+    [{}, { beforeTree: null }], [{}, { afterTree: null }], [{ resultTree: null }, {}],
+    [{}, { source: 'unknown' }], [{}, { resultVersion: null }], [{ resultVersion: 'd'.repeat(64) }, {}],
+    [{ verificationUnconfirmed: true }, {}],
+    [{ verificationUnconfirmed: true }, { needsConfirmation: true }],
+    [{}, { status: 'failed', beforeTree: other }, '失败', 'error'],
+    [{}, { status: 'interrupted' }, '已中断', 'warn'],
+    [{}, { status: 'running' }, '未知', undefined],
+    [{ verificationRunning: true }, { status: 'running' }, '运行中', undefined],
+  ];
+  for (const [fields, changes, label, tone] of cases) {
+    Object.assign(attempt, { resultTree: tree, resultVersion: version, verificationUnconfirmed: false,
+      verificationRunning: false, ...fields, verificationResult: { ...passed, ...changes } });
+    const before = structuredClone(attempt);
+    host.replaceChildren();
+    await showSessionDelivery(host, context, query, () => active);
+    const field = host.querySelector('.delivery-attempt .delivery-value');
+    assert.equal(field.textContent, label ?? '命令通过，结果版本待核对');
+    assert.equal(field.dataset.tone, label ? tone : 'warn');
+    assert.equal(field.dataset.tone === 'ok', attempt.verificationResult.status === 'passed' && !verificationWarning(attempt));
+    assert.match(host.textContent, /需修改/);
+    assert.deepEqual(attempt, before);
+  }
+
   const staleHost = document.createElement('div');
   active = false;
   await showSessionDelivery(staleHost, context, query, () => active);
   assert.match(staleHost.textContent, /读取中/);
   dom.window.close();
-  console.log('Session delivery: 14/14; failed=0; skipped=0');
+  console.log('Session delivery: baseline and', cases.length, 'verification cases passed');
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

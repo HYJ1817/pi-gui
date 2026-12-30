@@ -613,9 +613,11 @@ async function fakeRunShell(opts) {
     /* **让这条命令挂着**：不然即时返回的假 runShell 会在下一次点击之前就跑完，
      * 「连点 → already-running」与「停止」根本测不到（第一版就是这么假绿的）。 */
     shellScript = [{ hang: true }];
-    const r = await hit(planner, 'POST', verifyUrl('v-i1', 'task', 1));
+    const target = (await hit(planner, 'GET', '/api/plans/v-i1')).body.plan.tasks[0].attempts[0];
+    const headers = { 'x-pi-gui-attempt-version': target.resultVersion, 'x-pi-gui-verification-version': target.verificationVersion };
+    const r = await hit(planner, 'POST', verifyUrl('v-i1', 'task', 1), undefined, headers);
     check('I1. POST verify → 200 + ok:true + running 记录', () => r.status === 200 && r.body.ok === true && r.body.verification.status === 'running', JSON.stringify(r.body));
-    const r2 = await hit(planner, 'POST', verifyUrl('v-i1', 'task', 1));
+    const r2 = await hit(planner, 'POST', verifyUrl('v-i1', 'task', 1), undefined, headers);
     check('I2. 连点 → 200 + ok:false + code=already-running', () => r2.status === 200 && r2.body.ok === false && r2.body.code === 'already-running', JSON.stringify(r2.body));
     const r3 = await hit(planner, 'POST', verifyUrl('v-i1', 'task', 1) + '/stop');
     check('I3. POST verify/stop → ok', () => r3.status === 200 && r3.body.ok === true, JSON.stringify(r3.body));

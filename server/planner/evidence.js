@@ -180,7 +180,7 @@ export function buildChangeEvidence({ stats = new Map(), diffText = '', meta = {
  * @param preTree   执行前那棵树的 SHA（没采到就是 null）
  * @param preReason preTree 为空时「为什么没采到」
  */
-export async function captureEvidence(gitEvidence, projectRoot, { preTree = null, preReason = '', capturedAt = Date.now() } = {}) {
+export async function captureEvidence(gitEvidence, projectRoot, { preTree = null, preReason = '', capturedAt = Date.now(), onTree } = {}) {
   if (!gitEvidence || typeof gitEvidence.worktreeTree !== 'function') {
     return buildChangeEvidence({ meta: { reason: '没有接入 Git 证据采集', capturedAt } });
   }
@@ -193,6 +193,7 @@ export async function captureEvidence(gitEvidence, projectRoot, { preTree = null
   } catch (err) {
     post = { ok: false, reason: String((err && err.message) || err) };
   }
+  if (post.ok) onTree?.(post.tree);
   if (!post.ok) {
     return buildChangeEvidence({ meta: { reason: `无法采集执行后的工作区状态（${post.reason}）`, capturedAt } });
   }

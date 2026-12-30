@@ -52,7 +52,7 @@ test('501 plans, duplicate titles and exact historical attempts retain distinct 
   const w = load(t);
   const plans = Array.from({ length: 500 }, (_, i) => plan('p' + i, { attempts: [attempt(1, 'success', 'accepted')] }));
   plans.push(plan('p500', { attempt: 3, attempts: [attempt(1, 'success', 'accepted'), attempt(2, 'failed'),
-    { ...attempt(3, 'success', 'pending', 'passed'), agent: 'codex', startedAt: 300, finishedAt: 410 }] }));
+    { ...attempt(3), verification: { status: 'passed', confirmed: true }, agent: 'codex', startedAt: 300, finishedAt: 410 }] }));
   const before = copy(plans);
   const rows = w.projectTaskPlans(plans);
   assert.equal(rows.length, 503);
@@ -73,6 +73,24 @@ test('501 plans, duplicate titles and exact historical attempts retain distinct 
   assert.equal(en.key, todo[0].key);
   assert.match(en.status, /review/i);
   assert.match(en.fact, /Verification passed/);
+});
+
+test('I1 a passed command without matching evidence is not verification of the result', t => {
+  const w = load(t);
+  const p = plan('p', { attempt: 2, attempts: [attempt(1, 'success', 'accepted', 'passed'),
+    { ...attempt(2), verification: { status: 'passed', confirmed: false } }] });
+  const rows = w.projectTaskPlans([p]);
+  for (const row of rows) {
+    assert.doesNotMatch(row.fact, /验证通过/);
+    assert.match(row.fact, /命令通过，结果版本待核对/);
+  }
+  assert.equal(rows[0].status, '待审阅');
+  assert.match(rows[1].fact, /已接受/);
+  w.setUiLanguage('en');
+  for (const row of w.projectTaskPlans([p])) {
+    assert.doesNotMatch(row.fact, /Verification passed/);
+    assert.match(row.fact, /Command passed.*unconfirmed/i);
+  }
 });
 
 test('retry, save failure, missing attempt, verification and review do not imply each other', t => {
