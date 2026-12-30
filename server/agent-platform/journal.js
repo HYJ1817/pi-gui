@@ -1,3 +1,4 @@
+import { rememberRevision } from '../../lib/agent-revisions.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -29,6 +30,7 @@ function guarded(work) {
 
 export function privateJournal({ dataDir, protectedRoots = () => [], current, createStoreDisk }) {
   let witness, store, disk;
+  const revisions = new Map();
   function verify(scope, profileRoot) {
     return guarded(() => {
       check(current(scope) === true && path.isAbsolute(scope.cwd), 'stale_workspace');
@@ -76,29 +78,36 @@ export function privateJournal({ dataDir, protectedRoots = () => [], current, cr
     pin();
     disk ??= createStoreDisk({ dataDir: base, protectedRoots, maxBytes: limit, directoryName: 'subagent-conversations' });
     function decode(snapshot) {
-      if (!snapshot) return empty();
+      if (!snapshot) {
+        check(!revisions.has(id), 'storage');
+        return empty();
+      }
       const { state, checksum } = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(snapshot.bytes));
       check(state?.version === 1 && state.key === key && digest(state) === checksum &&
         Number.isSafeInteger(state.revision) && state.revision > 0 &&
         Array.isArray(state.chats) && state.chats.length <= 128 &&
         Array.isArray(state.commands) && state.commands.length <= 2048, 'storage');
+      check(rememberRevision(revisions, id, state.revision, checksum), 'storage');
       return state;
     }
     if (!update) return decode(disk.read(id));
     let failure;
     const result = disk.withLock(id, verifyLock => {
       const snapshot = disk.read(id);
-      let bytes, value;
+      let bytes, value, revision, checksum;
       try {
         const state = decode(snapshot);
         value = update(state);
         check(!value?.then && state.chats.length <= 128 && state.commands.length <= 2048 &&
           Number.isSafeInteger(++state.revision), 'capacity');
-        bytes = Buffer.from(JSON.stringify({ state, checksum: digest(state) }));
+        revision = state.revision;
+        checksum = digest(state);
+        bytes = Buffer.from(JSON.stringify({ state, checksum }));
         verify(scope);
         pin();
       } catch (err) { failure = err; return; }
       disk.write(id, bytes, snapshot, verifyLock);
+      check(rememberRevision(revisions, id, revision, checksum), 'storage');
       return value;
     }, true);
     if (failure) throw failure;

@@ -246,6 +246,18 @@ test('unproven release keeps Registry slot and durable barrier, only original sc
   assert.equal(attempts, 2);
 });
 
+test('conversation journal rejects prior valid snapshots after subsequent commands', async () => {
+  const { journal, scope, dataDir } = await setup();
+  journal.change(scope, data => { data.commands.push({ id: 'first' }); });
+  const folder = path.join(dataDir, 'agent-conversations', 'subagent-conversations');
+  const file = path.join(folder, fs.readdirSync(folder).find(n => n.endsWith('.json')));
+  const saved = fs.readFileSync(file);
+  journal.change(scope, data => { data.commands.push({ id: 'second' }); });
+  fs.writeFileSync(file, saved);
+  assert.throws(() => journal.read(scope), code('storage'));
+  assert.throws(() => journal.change(scope, () => {}), code('storage'));
+});
+
 test('stale project during a turn: no stale receipt, no second launch, no live state after recreation', async () => {
   const { scope, make, live, registry } = await setup();
   let finish;
