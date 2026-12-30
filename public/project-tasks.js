@@ -7,6 +7,10 @@ import { onRuntimeChange, runtimeStore } from './runtime-state.js';
 import { nativeSubagentStore } from './subagent-model.js';
 import { projectTaskPlans, projectTaskSources } from './project-task-model.js';
 import { createTaskQuery } from './project-task-query.js';
+import { agentPlatformRequest } from './api.js';
+import { S } from './state.js';
+import { mountAgentPlatform } from './agent-platform.js';
+import { confirmModal, confirmSurfaceMeta, dismissConfirm } from './ui/modal.js';
 
 const icons = { planner: 'task', step: 'layers', approval: 'lock', session: 'conversation', child: 'layers' };
 const batch = 60;
@@ -39,7 +43,7 @@ function attemptTime({ startedAt, finishedAt }) {
 
 // One list, with the same lifetime as the workspace surface. Opening from
 // settings retains its existing sidebar and return affordance.
-export function openProjectTasks({ scope, fromSettings, resume, navigate, restore = {}, onLeave }) {
+export function openProjectTasks({ scope, fromSettings, resume, navigate, restore = {}, onCollaborate, onLeave }) {
   const shell = fromSettings ? 'planner' : 'tasks';
   let active;
   const instance = openWorkSurface(shell, (host, life) => {
@@ -51,7 +55,8 @@ export function openProjectTasks({ scope, fromSettings, resume, navigate, restor
     refresh.title = t('刷新项目任务', 'Refresh project tasks');
     refresh.setAttribute('aria-label', refresh.title);
     const planner = button(t('管理计划', 'Manage plans'), 'btn tiny pt-manage', () => enter(null));
-    toolbar.append(back, refresh, planner);
+    const collaborate = button(t('协作', 'Collaborate'), 'btn tiny ghost pt-collaborate', openPlatform);
+    toolbar.append(back, refresh, collaborate, planner);
     const heading = el('div', 'pt-heading');
     const title = el('h2', '', t('项目任务', 'Project tasks'));
     const field = el('label', 'project-tasks-search ds-search-field ds-search-control');
@@ -103,6 +108,64 @@ export function openProjectTasks({ scope, fromSettings, resume, navigate, restor
     });
     const motion = createSelectionMotion(filters, { selectedSelector: '.is-active' });
     const current = () => life.isCurrent() && !stale && scope.ready && scope.current();
+    let platform;
+    const parent = () => scope.conversationId ? runtimeStore.get(scope.conversationId)?.owner : S.legacyOwner;
+    function leavePlatform(next, switching = false) {
+      const view = platform;
+      if (!view || !view.panel.hasDraft()) return next();
+      if (view.confirming || !document.getElementById('confirmLayer')?.hidden) return true;
+      view.confirming = true;
+      const revision = view.edits;
+      void confirmModal({
+        title: t('舍弃协作草稿？', 'Discard collaboration drafts?'),
+        message: t('未保存的内容和材料选择会丢失。不会中断已发出的请求。',
+          'Unsaved edits and material selections will be lost. Submitted requests will not be interrupted.'),
+        okText: switching ? t('舍弃并切换', 'Discard and switch') : t('舍弃并返回', 'Discard and return'),
+        cancelText: t('取消', 'Cancel'), danger: true, meta: { agentPanel: view.id },
+      }).then(ok => {
+        view.confirming = false;
+        if (ok === true && view === platform && current() && view.valid() && revision === view.edits) next();
+      });
+      // Claim the sidebar action synchronously so it cannot fall back to a
+      // second navigation path while the confirmation is still open.
+      return true;
+    }
+    function closePlatform(focus = true) {
+      if (!platform) return;
+      const view = platform;
+      platform = null;
+      if (confirmSurfaceMeta()?.agentPanel === view.id) dismissConfirm();
+      host.removeEventListener('input', view.changed, true);
+      view.panel?.dispose();
+      main.hidden = false;
+      main.scrollTop = view.top;
+      if (focus) collaborate.focus({ preventScroll: true });
+    }
+    function openPlatform() {
+      if (!current() || platform || selected) return;
+      const owner = structuredClone(parent());
+      if (!owner || !workspace.workspaceEpoch) return invalidate();
+      // A session requested before entering collaboration must not replace it on late registration.
+      onCollaborate?.();
+      const stamp = JSON.stringify(owner);
+      const view = platform = { top: main.scrollTop, valid: () => stamp === JSON.stringify(parent()),
+        id: Symbol(), edits: 0, changed() { view.edits++; } };
+      host.addEventListener('input', view.changed, true);
+      const active = () => platform === view && current() && view.valid();
+      main.hidden = true;
+      view.panel = mountAgentPlatform(host, {
+        onPi: () => { if (active()) leavePlatform(resume); },
+        onBack: () => { if (view === platform) leavePlatform(closePlatform); },
+        async invoke(area, method, params) {
+          if (!active()) throw Error('stale_workspace');
+          const response = await agentPlatformRequest(scope.conversationId, { owner, workspace, area, method, params });
+          if (!active()) throw Error('stale_workspace');
+          if (response?.ok !== true) throw Error(response?.code || (method === 'submit' ? 'unknown' : 'unavailable'));
+          return response.result;
+        },
+      });
+      host.querySelector('.ap-header button')?.focus();
+    }
     const query = createTaskQuery(scope, next => {
       if (!life.isCurrent()) return;
       if (next.stale || !scope.current()) return invalidate();
@@ -115,6 +178,7 @@ export function openProjectTasks({ scope, fromSettings, resume, navigate, restor
       if (!life.isCurrent() || stale) return;
       const inside = host.contains(document.activeElement);
       stale = true;
+      closePlatform(false);
       query.dispose();
       plans = rows = [];
       nodes.clear();
@@ -123,7 +187,7 @@ export function openProjectTasks({ scope, fromSettings, resume, navigate, restor
       content.hidden = false;
       selected = null;
       list.replaceChildren();
-      refresh.disabled = planner.disabled = more.hidden = filters.hidden = field.hidden = true;
+      collaborate.disabled = refresh.disabled = planner.disabled = more.hidden = filters.hidden = field.hidden = true;
       note.textContent = t('工作区已变化，请重新打开项目任务。', 'Workspace changed. Reopen project tasks.');
       if (inside) back.focus();
     }
@@ -149,7 +213,7 @@ export function openProjectTasks({ scope, fromSettings, resume, navigate, restor
       detail.hidden = true;
       detail.replaceChildren();
       content.hidden = false;
-      planner.hidden = false;
+      collaborate.hidden = planner.hidden = false;
       main.scrollTop = savedTop;
       const node = nodes.get(key)?.node;
       (node?.isConnected ? node : input).focus({ preventScroll: true });
@@ -160,7 +224,7 @@ export function openProjectTasks({ scope, fromSettings, resume, navigate, restor
       if (!selected) savedTop = main.scrollTop;
       selected = row;
       content.hidden = true;
-      planner.hidden = true;
+      collaborate.hidden = planner.hidden = true;
       detail.hidden = false;
       const action = button(row.kind === 'planner' ? (row.attempt ? t('在计划中查看本次尝试', 'Open attempt in Planner') : t('在计划中查看', 'Open in Planner'))
         : row.kind === 'approval' ? t('前往审批', 'Go to approval')
@@ -271,7 +335,7 @@ export function openProjectTasks({ scope, fromSettings, resume, navigate, restor
 
     function update(event) {
       if (!scope.ready || stale) return;
-      if (!scope.current()) return invalidate();
+      if (!scope.current() || platform && !platform.valid()) return invalidate();
       if (frame != null || event?.event?.type === 'message_update') return;
       frame = window.requestAnimationFrame(() => { frame = null; draw(); });
     }
@@ -279,7 +343,8 @@ export function openProjectTasks({ scope, fromSettings, resume, navigate, restor
       if (!life.isCurrent() || e.defaultPrevented || composing || e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape' && host.contains(e.target)) {
         e.preventDefault();
-        if (selected) closeDetail();
+        if (platform) leavePlatform(closePlatform);
+        else if (selected) closeDetail();
         else if (input.value) { input.value = ''; resetList(); input.focus(); }
         else resume();
       }
@@ -301,9 +366,10 @@ export function openProjectTasks({ scope, fromSettings, resume, navigate, restor
     events.forEach(name => document.addEventListener(name, update));
     const unsubscribe = [onRuntimeChange(update), nativeSubagentStore.subscribe(update),
       onUiLanguageChange(() => queueMicrotask(() => {
-        if (life.isCurrent()) navigate(undefined, { filter, search: input.value, limit });
+        if (life.isCurrent() && !platform) navigate(undefined, { filter, search: input.value, limit });
       }))];
     life.onDispose(() => {
+      closePlatform(false);
       onLeave?.();
       query.dispose();
       motion.dispose();
@@ -312,16 +378,26 @@ export function openProjectTasks({ scope, fromSettings, resume, navigate, restor
       events.forEach(name => document.removeEventListener(name, update));
       host.removeEventListener('keydown', keydown);
     });
-    active = { back, input, current };
+    active = { back, input, current, closePlatform, leavePlatform, hasDraft: () => Boolean(platform?.panel.hasDraft()) };
     if (scope.ready) void query.load();
     else {
-      planner.disabled = refresh.disabled = more.hidden = filters.hidden = field.hidden = true;
+      collaborate.disabled = planner.disabled = refresh.disabled = more.hidden = filters.hidden = field.hidden = true;
       note.textContent = scope.conversationId
         ? t('会话所属工作区尚未核实，请重新选择会话。', 'Workspace unverified. Reselect the conversation.')
         : t('请先选择项目', 'Choose a project first');
     }
   });
-  const focus = () => (scope.ready && active.current() ? active.input : active.back).focus({ preventScroll: true });
+  const focus = () => active.leavePlatform(() => {
+    active.closePlatform(false);
+    (scope.ready && active.current() ? active.input : active.back).focus({ preventScroll: true });
+  });
   if (instance.isCurrent()) focus();
-  return { ...instance, focus, current: active.current };
+  function switchSession(next) {
+    return active.leavePlatform(() => {
+      active.closePlatform(false);
+      return next();
+    }, true);
+  }
+  return { ...instance, focus, current: active.current, hasDraft: active.hasDraft,
+    resume: () => active.leavePlatform(resume), switchSession };
 }

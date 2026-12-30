@@ -120,6 +120,7 @@ export function createRouter({
   toolApprovalSettings = null,
   promptSuggestionSettings = null,
   planner,
+  agentPlatform,
   gitRoutes,
   uploads,
   currentUploadConversation = null,
@@ -379,6 +380,13 @@ export function createRouter({
     // original owner in this header and its own current identity in one step.
     if (url.pathname === '/api/command/clone-status' && req.method === 'POST' && rpc.recoverClone) {
       return recoverClone(req, res);
+    }
+    if (url.pathname === '/api/agent-platform') {
+      const denied = auth.denyLocalHost?.(req);
+      if (denied) return json(res, denied.code, { ok: false, error: denied.error });
+      if (!Object.hasOwn(req.headers, 'x-pi-gui-planner-conversation') && requireLegacyScope() && !matchesLegacyOwner(req))
+        return json(res, 409, { ok: false, code: 'stale_runtime' });
+      return agentPlatform ? agentPlatform.handle(req, res) : json(res, 503, { ok: false, code: 'unavailable' });
     }
     if (req.method !== 'GET' && requireLegacyScope()) {
       if (!matchesLegacyOwner(req)) {

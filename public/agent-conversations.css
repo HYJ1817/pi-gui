@@ -1,0 +1,138 @@
+.agent-conversations {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-3);
+  min-width: 0;
+  padding: var(--ui-space-4);
+  color: var(--ds-text-primary);
+  background: var(--ds-bg-dock);
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  font-weight: var(--font-weight-normal);
+  line-height: var(--leading-ui);
+}
+.agent-conversations .ac-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ui-space-2);
+  min-width: 0;
+}
+.agent-conversations .ac-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--leading-section);
+}
+.agent-conversations .ac-nav,
+.agent-conversations .ac-model {
+  min-width: 0;
+  max-width: 100%;
+}
+.agent-conversations .ac-nav { align-self: stretch; }
+.agent-conversations .ac-model { flex: 1 1 240px; }
+.agent-conversations .ac-stack:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-2);
+  min-width: 0;
+}
+.agent-conversations .ac-log {
+  max-height: min(52vh, 520px);
+  overflow: auto;
+  padding: var(--ui-space-2);
+  background: var(--ds-surface-card);
+  border: 1px solid var(--ds-border-default);
+  border-radius: var(--radius-md);
+  scrollbar-gutter: stable;
+}
+.agent-conversations .ac-message,
+.agent-conversations .ac-preview {
+  min-width: 0;
+  padding: var(--ui-space-2) var(--ui-space-3);
+  border-radius: var(--radius-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.agent-conversations .ac-message {
+  font-size: var(--text-base);
+  font-weight: var(--font-weight-message);
+  line-height: var(--leading-message);
+}
+.agent-conversations .ac-message.ac-user {
+  align-self: flex-end;
+  max-width: 94%;
+  background: var(--ds-tile);
+  font-weight: var(--font-weight-control);
+}
+.agent-conversations .ac-prompt {
+  width: 100%;
+  min-height: 76px;
+  height: auto;
+  padding: var(--ui-space-2) var(--ui-space-3);
+  resize: vertical;
+  line-height: var(--leading-message);
+  font-family: var(--font-sans);
+}
+.agent-conversations .ac-hint {
+  min-width: 0;
+  color: var(--ds-text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-caption);
+  line-height: var(--leading-caption);
+  overflow-wrap: anywhere;
+}
+.agent-conversations .ac-setup summary {
+  cursor: pointer;
+  width: fit-content;
+  min-height: var(--ds-control-size);
+  padding-block: var(--ui-space-1);
+  border-radius: var(--radius-xs);
+}
+.agent-conversations .ac-setup summary:hover { background: var(--ds-bg-hover); }
+.agent-conversations .ac-setup summary:active { background: var(--ds-bg-active); }
+.agent-conversations .ac-summary { white-space: pre-line; }
+.agent-conversations .ac-error {
+  color: var(--ds-text-danger);
+  font-size: var(--text-sm);
+  line-height: var(--leading-caption);
+}
+.agent-conversations .ac-empty {
+  padding: var(--ui-space-3);
+  color: var(--ds-text-secondary);
+}
+.agent-conversations .ac-preview {
+  max-height: min(42vh, 360px);
+  overflow: auto;
+  background: var(--ds-surface-input);
+  border: 1px solid var(--ds-border-input);
+}
+.agent-conversations .ac-material {
+  margin: var(--ui-space-2) 0 0;
+  padding: var(--ui-space-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ds-text-secondary);
+  background: var(--ds-surface-card);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: var(--leading-ui);
+}
+.agent-conversations .ac-setup summary:focus-visible,
+.agent-conversations .ac-log:focus-visible,
+.agent-conversations .ac-preview:focus-visible {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: 1px;
+}
+@media (max-width: 700px) {
+  .agent-conversations { padding: var(--ui-space-3); }
+  .agent-conversations .ac-nav,
+  .agent-conversations .ac-model { min-width: 100%; }
+}
+
+.agent-conversations .ac-picker { width: 100%; }
+.agent-conversations .ac-prompt::placeholder { color: var(--ds-text-secondary); }
+.agent-conversations .ac-row > * { max-width: 100%; }
+.agent-conversations .ac-log:empty { display: none; }

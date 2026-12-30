@@ -76,7 +76,15 @@ export function createProcessBridge({runtime,launch,getRpcState=()=>({}),guiPort
         return json(res,200,await manager.action(body.action,{id:body.id,revision:body.revision},body.generation));
       }catch(e){if(sendRequestError(res,e))return;return json(res,400,{ok:false,code:safeCode(e)});}
     },
-    async dispose(){disposed=true;token=null;for(const work of pending.values())work.controller.abort();await manager.dispose();if(server)await new Promise(resolve=>{server.close(resolve);server.closeAllConnections();});},
+    async dispose(){
+      disposed=true;token=null;for(const work of pending.values())work.controller.abort();
+      // Revoke the private listener even when the manager must retain a
+      // failed process-tree owner. Its rejection still reaches the registry.
+      try{await manager.dispose();}
+      finally{
+        if(server?.listening)await new Promise(resolve=>{server.close(resolve);server.closeAllConnections();});
+      }
+    },
   };
 }
 const CODES=new Set(['unauthorized','invalid_request','invalid_spec','invalid_args','invalid_cwd','invalid_env','invalid_ready','invalid_cursor','invalid_permission','shell_launcher_unsupported','stale_generation','stale_process','process_control_disabled','cancelled','ready_strategy_required','reserved_port','process_limit','port_in_use','restart_in_progress','stop_unconfirmed','cleanup_pending']);

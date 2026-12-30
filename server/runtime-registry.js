@@ -14,6 +14,7 @@ import { compactCommand } from '../lib/compaction-command.js';
 import { isDialogRequest, FIRE_AND_FORGET_METHODS } from '../lib/extension-ui-model.js';
 import { rootsOverlap } from './ordinary-sessions.js';
 import { syncGitCommonKey, gitCoordinationUnknown } from '../lib/git-common.js';
+import { externalSlot, workspaceClaim, sameClaim } from './runtime-external.js';
 import { reservationId, reservationInput, reservedLaunchInput, sameReservationWorkspace,
   isSubagentRequestId, validateSubagentExecutionProfile } from './runtime-subagent-reservation.js';
 
@@ -36,6 +37,17 @@ const closed = (v, keys) => v && typeof v === 'object' && !Array.isArray(v) && O
 const rootKey = p => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
 const projectWorkspace = w => typeof w?.workspaceId === 'string' && w.workspaceId.startsWith('project-');
 
+function conflictReason({ root, gitCommon: key }, live) {
+  if (root && live.root && rootsOverlap(root, live.root)) return 'path';
+  if (gitCoordinationUnknown(key) || gitCoordinationUnknown(live.gitCommon)) return 'unknown';
+  return key && key === live.gitCommon ? 'repository' : null;
+}
+
+// Use the same predicate for active Planner roots in the composition root.
+export function workspaceConflict(a, b) {
+  return Boolean(conflictReason(workspaceClaim(a), workspaceClaim(b)));
+}
+
 // A registry owns lifetimes, not Pi's session schema. All executable adapters and
 // workspace admission/health are injected by the composition root.
 export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, validateWorkspace = async () => {},
@@ -47,6 +59,66 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   const diagLog = typeof logEvent === 'function' ? logEvent : () => {};
   const safeLog = (event, details = {}) => { try { diagLog(event, details); } catch { /* observation only */ } };
   const backendInstance = randomUUID(), records = new Map(), lives = new Map(), leases = new Map(), revisions = new Map();
+  // Pi and external owners share leases. Only the Pi index owns v1 records.
+  const external = new Map();
+  const probes = new Map();
+  const liveCount = () => lives.size + external.size + probes.size;
+  // Empty-home detection owns a process, but no project workspace or Pi
+  // record. Register before starting it and retain failed close receipts.
+  function reserveProbe(id, close) {
+    guardStore();
+    if (draining) throw fail('stale_runtime');
+    if (probes.has(id)) throw fail('session_in_use');
+    let pending;
+    const slot = { release() {
+      pending ??= Promise.resolve().then(close).then(() => {
+        if (probes.get(id) === slot) probes.delete(id);
+      }, error => {
+        pending = null;
+        throw error;
+      });
+      return pending;
+    } };
+    probes.set(id, slot);
+    return slot;
+  }
+  function acquireSlot(slot) {
+    if (!leases.has(slot.key)) leases.set(slot.key, new Set());
+    leases.get(slot.key).add(slot);
+    if (slot.external) external.set(slot.id, slot);
+    else lives.set(slot.record.conversationId, slot);
+  }
+  function releaseSlot(slot) {
+    leases.get(slot.key)?.delete(slot);
+    if (!leases.get(slot.key)?.size) leases.delete(slot.key);
+    const index = slot.external ? external : lives;
+    const id = slot.external ? slot.id : slot.record.conversationId;
+    if (index.get(id) === slot) index.delete(id);
+  }
+  function checkStart(workspace) {
+    if (draining) throw fail('stale_runtime');
+    const blocked = beforeStart(workspace);
+    if (blocked) throw fail(blocked);
+    if (external.size && visitOverlapping(workspace.root, () => true, external.values())) throw fail('workspace_in_use');
+  }
+  async function reserveExternal(args) {
+    guardStore();
+    if (!closed(args, ['id', 'cwd', 'cleanup'])) throw fail('invalid_request');
+    function admit(slot) {
+      guardStore();
+      if (draining) throw fail('stale_runtime');
+      const root = slot.claim.root;
+      const blocked = beforeStart({ root, cwd: root });
+      if (blocked) throw fail(blocked);
+      if (visitOverlapping(root, other => other !== slot)) throw fail('workspace_in_use');
+    }
+    const slot = externalSlot(args, { admit, current: value => external.get(value.id) === value, remove: releaseSlot });
+    slot.key = rootKey(slot.claim.root);
+    admit(slot);
+    if (records.has(slot.id) || external.has(slot.id)) throw fail('session_in_use');
+    acquireSlot(slot);
+    return slot.lease;
+  }
   // Project text is scoped to a conversation. Keep that GUI identity
   // across restarts without creating a native Pi session.
   const provisional = new Set();
@@ -158,6 +230,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   }
   async function startAdapter(live) {
     guardLaunch(live);
+    checkStart(live.record.workspace);
     await live.adapter.start();
     guardLaunch(live);
   }
@@ -458,8 +531,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       ...(live ? { execution: executionMetadata(live) } : {}) };
   }
   function snapshot() { return { ok: !invalid, ...(invalid ? { code: 'registry_unavailable' } : {}),
-    backendInstance, focusedConversationId: focused, liveCount: lives.size,
-    totalCount: lives.size + externalCount(), items: [...records.values()].map(summary),
+    backendInstance, focusedConversationId: focused, liveCount: liveCount(),
+    totalCount: liveCount() + externalCount(), items: [...records.values()].map(summary),
     ...(discardedDrafts.size ? { discardedDrafts: [...discardedDrafts] } : {}) }; }
   function touch(live) { revisions.set(live.record.conversationId, ++revision); }
   function changed(live) { if (belongs(live)) { touch(live); publish({ type: 'runtime_state', owner: owner(live), item: summary(live.record) }); } }
@@ -576,7 +649,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     }
     if (event.type === 'runtime_pull_request_observed') {
       const pr = githubPullRequest(event.url);
-      const scope = owner(live), workspace = live.record.workspace, gitCommon = live.gitCommon;
+      const scope = owner(live), workspace = live.record.workspace, gitCommon = live.claim.gitCommon;
       if (!pr || isSubagentRequestId(live.record.requestId) || !scope.sessionId || scope.sessionId !== live.record.sessionId
         || !gitCommon || gitCoordinationUnknown(gitCommon) || gitCommon !== syncGitCommonKey(workspace.cwd)
         || event.bridgeRun !== live.bridgeRun || live.lifecycle !== 'ready' || (live.prReads?.size || 0) >= 3) return;
@@ -916,11 +989,11 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   }
   async function launchRecord(record, options = {}) {
     guardDraft(record);
-    guardStore(); const blocked = beforeStart(record.workspace); if (blocked) throw fail(blocked);
+    guardStore(); checkStart(record.workspace);
     if (!options.workspaceChecked) await validateWorkspace(record.workspace, record.sessionId);
     guardStore();
     guardDraft(record);
-    const afterValidation = beforeStart(record.workspace); if (afterValidation) throw fail(afterValidation);
+    checkStart(record.workspace);
     if (conflictingNativeSession(record.sessionId, record.conversationId)) throw fail('session_in_use');
     const key = rootKey(fs.realpathSync(record.workspace.root));
     const occupants = leases.get(key);
@@ -957,16 +1030,17 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       await validateWorkspace(record.workspace, record.sessionId);
       guardStore();
       guardDraft(record);
-      const blocked = beforeStart(record.workspace); if (blocked) throw fail(blocked);
+      checkStart(record.workspace);
       if (typeof sharedCurrent !== 'function' || !sharedCurrent()) throw fail('tool_guard_unavailable');
       sharedProof = sharedCurrent;
     };
     if (!sharedPeers) { if (occupants?.size) throw fail('workspace_in_use'); }
     else {
-      if (occupants && [...occupants].some(l => !projectWorkspace(l.record.workspace))) throw fail('workspace_in_use');
+      if (occupants && [...occupants].some(l => l.external || !projectWorkspace(l.record.workspace))) throw fail('workspace_in_use');
       if (!options.deferFactory) await proveShared();
     }
-    if (draining) throw fail('stale_runtime');
+    // External reservations can arrive during the async tool-guard proof.
+    checkStart(record.workspace);
     const live = { record, id: randomUUID(), generation: randomUUID(), sessionId: null, lifecycle: 'starting', activity: 'idle', agentActive: false, pendingTurns: new Map(),
       turnRevision: 0, queuedInputs: 0, retirementRevision: 0,
       steerStart: null, steerReceipts: new Map(), compactRequest: null, compactionRevision: 0, stopAttempt: null, stopTarget: null,
@@ -974,7 +1048,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       /* 启动时捕获的协调键：与闸门（Planner 互斥）使用同一份同步算法。
        * 同一仓库的所有工作树得到同一个键，路径包含之外的同库并发因此
        * 仍然被挡住；unknown（读取失败/形状异常）按保守重叠处理。 */
-      gitCommon: syncGitCommonKey(record.workspace.root),
+      claim: workspaceClaim(record.workspace.root),
       executionStartSequence: 0, executionBoundAt: null, executionBranchEpoch: 0,
       sequence: 0, events: [], bytes: 0, bridgeRun: 0, everReady: false, attention: false, historyRequired: false, error: null, retired: false, key, resources: new Set(), approvals: new Map(),
       /* P4-E：每轮运行至多一条后台终态；revision 单调递增，作为前端去重/排序的
@@ -991,8 +1065,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       store: executionStore, identity: scope => runtimeExecutionIdentity(scope.owner),
       readBranch: () => executionBranch(owner(live)),
     });
-    if (!leases.has(key)) leases.set(key, new Set());
-    leases.get(key).add(live); lives.set(record.conversationId, live);
+    acquireSlot(live);
     live.adapterReady = Promise.resolve().then(async () => {
       if (!belongs(live)) throw fail('stale_runtime');
       // A peer's tool-guard hello can wait for its startup. Internal launches
@@ -1016,6 +1089,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       if (draining || !belongs(live)) throw fail('stale_runtime');
       guardLaunch(live);
       if (record.sessionIdentity) verifyStoredSession(record, record.sessionLocator);
+      checkStart(record.workspace);
       live.adapter = await factory({ cwd: record.workspace.cwd, workspace: { ...record.workspace }, owner: owner(live),
         sessionId: record.sessionId, sessionLocator: record.sessionLocator, sessionIdentity: record.sessionIdentity,
         unflushedBranch: record.unflushedBranch === true,
@@ -1060,7 +1134,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       live.lifecycle = 'error'; live.error = 'runtime_start_failed';
       safeLog('runtime.start_failed', { phase: 'factory', code: e && e.code ? e.code : 'runtime_start_failed' });
       if (live.adapter || live.retirePromise) await retire(live).catch(() => {});
-      else { lives.delete(record.conversationId); leases.get(key)?.delete(live); if (!leases.get(key)?.size) leases.delete(key); }
+      else releaseSlot(live);
       throw fail(e.code || 'runtime_start_failed');
     }
   }
@@ -1085,7 +1159,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         live.lifecycle = 'error'; live.error = 'runtime_start_failed';
         safeLog('runtime.start_failed', { phase: 'start', code: e && e.code ? e.code : 'runtime_start_failed' });
         if (live.adapter || live.retirePromise) await retire(live).catch(() => {});
-        else { lives.delete(live.record.conversationId); leases.get(live.key)?.delete(live); if (!leases.get(live.key)?.size) leases.delete(live.key); }
+        else releaseSlot(live);
         if (!lives.has(live.record.conversationId)) {
           records.delete(live.record.conversationId);
           try { save(); } catch { /* Later operations surface storage failure as before. */ }
@@ -2088,8 +2162,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       // Retry after process cleanup. Further attempts reuse adapterDisposed.
       if (pendingChildBindings.has(live.record)) save();
       live.cleanupState = 'completed';
-      leases.get(live.key)?.delete(live); if (!leases.get(live.key)?.size) leases.delete(live.key);
-      if (lives.get(live.record.conversationId) === live) lives.delete(live.record.conversationId);
+      releaseSlot(live);
       if (focused === live.record.conversationId && !lives.has(live.record.conversationId)) { focused = null; contextRevision++; }
       touch(live);
       publish({ type: 'runtime_closed', backendInstance, owner: live.closedOwner, conversationId: live.record.conversationId, item: summary(live.record) });
@@ -2187,12 +2260,14 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   // tearing down the transport. Normal disposal still owns cleanup and leases.
   async function prepareShutdown() {
     draining = true;
-    const receipts = await Promise.allSettled([...lives.values()].map(async live => {
+    const stops = [...lives.values()].map(async live => {
       if (!belongs(live)) return true;
       if (!live.adapter) { live.cancelSharedProof?.(); return true; }
       const active = live.activity !== 'idle' || Boolean(live.compactRequest || live.approvals.size || live.pendingTurns.size);
       return live.adapter.prepareShutdown?.(active) ?? false;
-    }));
+    });
+    for (const slot of [...external.values(), ...probes.values()]) stops.push(slot.release().then(() => true));
+    const receipts = await Promise.allSettled(stops);
     return receipts.every(result => result.status === 'fulfilled' && result.value === true);
   }
   async function dispose() {
@@ -2200,7 +2275,13 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     // on a storage fault; retirement below still reports unconfirmed cleanup.
     if (pendingChildBindings.size) try { save(); } catch { /* retained for retirement */ }
     disposed = true; pendingResumes.clear(); await queue.catch(() => {});
-    const results = await Promise.allSettled([...lives.values()].map(retire));
+    await closeAll();
+  }
+  async function closeAll() {
+    const results = await Promise.allSettled([
+      ...[...lives.values()].map(retire),
+      ...[...external.values(), ...probes.values()].map(slot => slot.release()),
+    ]);
     if (results.some(r => r.status === 'rejected')) throw fail('cleanup_pending');
   }
   function providerSyncTargets() {
@@ -2225,12 +2306,16 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   }
   // Planner runs outside the tool scheduler. Include retired owners until
   // cleanup, all linked worktrees, and uncertain Git coordination keys.
-  function visitOverlapping(root, visit) {
-    const key = syncGitCommonKey(root);
-    for (const live of lives.values()) {
-      const related = rootsOverlap(root, live.record.workspace.root) || (key && key === live.gitCommon && !gitCoordinationUnknown(key));
-      const unknown = gitCoordinationUnknown(key) || gitCoordinationUnknown(live.gitCommon);
-      if ((related || unknown) && visit(live, !related)) return true;
+  function* activeSlots() {
+    for (const occupants of leases.values()) yield* occupants;
+  }
+  function visitOverlapping(root, visit, slots = activeSlots()) {
+    const target = workspaceClaim(root);
+    for (const live of slots) {
+      let reason = conflictReason(target, live.claim);
+      // A replaced directory must not make the original lease disappear.
+      if (!reason && !sameClaim(live.claim, workspaceClaim(live.external ? live.claim.root : live.record.workspace.root))) reason = 'unknown';
+      if (reason && visit(live, reason === 'unknown')) return true;
     }
     return false;
   }
@@ -2241,13 +2326,14 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     visitOverlapping(root, (live, uncertain) => {
       if (uncertain) counts.unknown++;
       else if (live.retired) counts.cleaning++;
+      else if (live.external) counts.isolated++;
       else if (isSubagentRequestId(live.record.requestId)) counts.child++;
       else if (projectWorkspace(live.record.workspace)) counts.ordinary++;
       else counts.isolated++;
     });
     return counts;
   }
-  return { start, openProjectSession, reserveInternal, findByRequestId, launchReserved,
+  return { start, openProjectSession, reserveInternal, reserveExternal, reserveProbe, findByRequestId, launchReserved,
     resume, close, restartImpact, restart, command, read, branch, focus, blur, events, executionBranch, liveBranchWitness, executionHistory, branchHistory,
     async promptSuggestionRoute(expected) {
       const live = resolve(expected);
@@ -2286,15 +2372,17 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       }
       return unknown ? null : false;
     },
-    inUse: root => leases.has(rootKey(root)), liveCount: () => lives.size, runningCount: () => [...lives.values()].filter(l => l.activity !== 'idle').length,
+    inUse: root => leases.has(rootKey(root)) || (external.size > 0 && visitOverlapping(root, () => true, external.values())),
+    // A reservation proves occupancy, not an active model turn.
+    liveCount, runningCount: () => [...lives.values()].filter(l => l.activity !== 'idle').length,
     // Include retired owners until disposal and resource cleanup are confirmed.
     // cwd identifies the registered project; repository roots can be shared.
-    usesWorkspace: owns => [...lives.values()].some(live => owns(live.record.workspace.cwd)),
+    usesWorkspace: owns => [...activeSlots()].some(live => owns(live.external ? live.claim.root : live.record.workspace.cwd)),
     inUseOverlapping: root => visitOverlapping(root, () => true),
     overlapSummary,
-    busy: () => [...lives.values()].some(l => l.activity !== 'idle' || l.lifecycle !== 'ready' || l.compactRequest || l.editing || l.editTurn || l.editUnresolved),
-    updateBusy: () => [...lives.values()].some(l => l.compactRequest || l.approvals.size || l.editing || l.editTurn || l.editUnresolved || l.adapter?.updateBusy?.()),
-    async closeAll() { const results = await Promise.allSettled([...lives.values()].map(retire)); if (results.some(r => r.status === 'rejected')) throw fail('cleanup_pending'); },
+    busy: () => probes.size > 0 || external.size > 0 || [...lives.values()].some(l => l.activity !== 'idle' || l.lifecycle !== 'ready' || l.compactRequest || l.editing || l.editTurn || l.editUnresolved),
+    updateBusy: () => probes.size > 0 || external.size > 0 || [...lives.values()].some(l => l.compactRequest || l.approvals.size || l.editing || l.editTurn || l.editUnresolved || l.adapter?.updateBusy?.()),
+    closeAll,
     getAdapter: expected => resolve(expected).adapter, getOwner: id => lives.has(id) ? owner(lives.get(id)) : null,
     /* P32.4：只给**后端**用的历史定位 —— **不进 snapshot**，也不出现在任何 SSE 帧里。
      * locator 是绑定时已证明过的绝对路径；读历史只读它，不需要、也不接受

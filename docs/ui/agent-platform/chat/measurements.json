@@ -1,0 +1,839 @@
+{
+  "base": "e85ae2847520a85f5ca0f5572afe4d30ba1ceccb",
+  "worktree": "feat/codex-conversations",
+  "uncommitted": true,
+  "sha256": {
+    "public/app.js": "999859e50d4743fe03e543cd95d0ca3612f473238923f6c984c9ff7ab6e81be1",
+    "public/api.js": "ba1d9a870635e78f96bfe484ec9b8dc0ca33edc25e8218fcb899733cd31bb681",
+    "public/project-tasks.js": "e2a6764e8117ee21613ef06a270a55b508de15502ef50d37b127038da23ff0b2",
+    "public/index.html": "f122036ecdc2d88b71f8b7053fa6d6d6b06c089e6c2797e11f919c6be23c177a",
+    "public/agent-platform.js": "e5acb50fa591dd5d6891b3f7acc78068a01bc5537d86d559d26eca4ff55655e1",
+    "public/agent-platform.css": "354cacc7071de1270efdbdffaa2b60537c16179dc155fafb4f9d82241967b938",
+    "public/agent-conversations.js": "d09a387f4dce98a03ade9b65c8b80f1d1493acbda45a0dd08a48cf37fab0db7d",
+    "public/agent-conversations.css": "6509f304e60ab6fcbf9adccb10c09639b01f4e5a1188f2590912e06612d42678",
+    "tests/agent-platform-ui.cjs": "0d18c21a5cecd415ffcfc8578030e4e7f40fd8fb5d971fe5bff0761d110f9676",
+    "tests/agent-platform-shell.cjs": "4d22f4eb9590d69d722857908c6b2063cb8f4072362f9ae3112889514b6ca831",
+    "tests/agent-conversations.cjs": "ad1e2634e34bfdba79ac28692e09f6579679f442ef83cf9e15f032342071316b",
+    "tests/agent-conversations-visual.cjs": "356195079d2270f06f09b8a179fcabb9044d5477c8accdcf33042fce70b71635"
+  },
+  "platform": "win32",
+  "browser": "Chrome/159.0.8154.113",
+  "node": "v24.22.1",
+  "fixture": "TEMP, loopback only, Chromium headless, keyboard and pointer. No live models. English uses 120% font scale.",
+  "screenshots": [
+    "A-dark-entry.png",
+    "classic-light-material.png",
+    "A-dark-disabled.png",
+    "A-light-switch-confirm.png",
+    "A-light-history.png",
+    "1320-zh-CN-dark-workbuddy.png",
+    "700-en-light-raccoon.png",
+    "1320-zh-CN-light-refused.png",
+    "700-zh-CN-dark-read-only.png"
+  ],
+  "shell": {
+    "command": "node tests/agent-platform-shell.cjs",
+    "entry": "index.html → 项目任务 → 协作",
+    "fixture": "Production shell, localhost platform fixture and offline Codex detector",
+    "flow": [
+      "Classic + Runtime, material preview and attachment, Pi draft and focus restoration",
+      "dedicated_profile_missing, invalid_configuration, storage_unverified, profile_changed",
+      "Same project A to B, cancel preserves prompt and attachment, discard permits switch",
+      "Runtime A simulation via HTTP and TEMP journal, first turn with material, native_rejected, edited follow-up, reopen two turns without probe"
+    ],
+    "explicitDisabledProbes": 16,
+    "completedTurns": 2,
+    "checks": [
+      {
+        "name": "classic-light-entry",
+        "width": 1320,
+        "height": 820,
+        "language": "zh-CN",
+        "dpr": 1,
+        "scale": "1",
+        "reduced": false,
+        "theme": "light",
+        "controls": 14,
+        "overflow": 0,
+        "focus": "",
+        "outside": 0
+      },
+      {
+        "name": "classic-light-chat",
+        "width": 1320,
+        "height": 820,
+        "language": "zh-CN",
+        "dpr": 1,
+        "scale": "1",
+        "reduced": false,
+        "theme": "light",
+        "controls": 14,
+        "overflow": 0,
+        "focus": "btn tiny ghost",
+        "outside": 0
+      },
+      {
+        "name": "classic-light-material",
+        "width": 1320,
+        "height": 820,
+        "language": "zh-CN",
+        "dpr": 1,
+        "scale": "1",
+        "reduced": false,
+        "theme": "light",
+        "controls": 15,
+        "overflow": 0,
+        "focus": "",
+        "outside": 0
+      },
+      {
+        "name": "classic-light-disabled",
+        "width": 1320,
+        "height": 820,
+        "language": "zh-CN",
+        "dpr": 1,
+        "scale": "1",
+        "reduced": false,
+        "theme": "light",
+        "controls": 18,
+        "overflow": 0,
+        "focus": "",
+        "outside": 0
+      },
+      {
+        "name": "A-dark-entry",
+        "width": 700,
+        "height": 600,
+        "language": "en",
+        "dpr": 1,
+        "scale": "1.2",
+        "reduced": false,
+        "theme": "dark",
+        "controls": 14,
+        "overflow": 0,
+        "focus": "",
+        "outside": 0
+      },
+      {
+        "name": "A-dark-chat",
+        "width": 700,
+        "height": 600,
+        "language": "en",
+        "dpr": 1,
+        "scale": "1.2",
+        "reduced": false,
+        "theme": "dark",
+        "controls": 14,
+        "overflow": 0,
+        "focus": "btn tiny ghost",
+        "outside": 0
+      },
+      {
+        "name": "A-dark-material",
+        "width": 700,
+        "height": 600,
+        "language": "en",
+        "dpr": 1,
+        "scale": "1.2",
+        "reduced": false,
+        "theme": "dark",
+        "controls": 15,
+        "overflow": 0,
+        "focus": "",
+        "outside": 0
+      },
+      {
+        "name": "A-dark-disabled",
+        "width": 700,
+        "height": 600,
+        "language": "en",
+        "dpr": 1,
+        "scale": "1.2",
+        "reduced": false,
+        "theme": "dark",
+        "controls": 18,
+        "overflow": 0,
+        "focus": "",
+        "outside": 0
+      },
+      {
+        "name": "A-dark-switch-confirm",
+        "width": 700,
+        "height": 600,
+        "language": "en",
+        "dpr": 1,
+        "scale": "1.2",
+        "reduced": false,
+        "theme": "dark",
+        "controls": 17,
+        "overflow": 0,
+        "focus": "btn",
+        "outside": 0
+      },
+      {
+        "name": "classic-dark-entry",
+        "width": 1320,
+        "height": 820,
+        "language": "en",
+        "dpr": 1,
+        "scale": "1.2",
+        "reduced": false,
+        "theme": "dark",
+        "controls": 14,
+        "overflow": 0,
+        "focus": "",
+        "outside": 0
+      },
+      {
+        "name": "classic-dark-chat",
+        "width": 1320,
+        "height": 820,
+        "language": "en",
+        "dpr": 1,
+        "scale": "1.2",
+        "reduced": false,
+        "theme": "dark",
+        "controls": 14,
+        "overflow": 0,
+        "focus": "btn tiny ghost",
+        "outside": 0
+      },
+      {
+        "name": "classic-dark-material",
+        "width": 1320,
+        "height": 820,
+        "language": "en",
+        "dpr": 1,
+        "scale": "1.2",
+        "reduced": false,
+        "theme": "dark",
+        "controls": 15,
+        "overflow": 0,
+        "focus": "",
+        "outside": 0
+      },
+      {
+        "name": "classic-dark-disabled",
+        "width": 1320,
+        "height": 820,
+        "language": "en",
+        "dpr": 1,
+        "scale": "1.2",
+        "reduced": false,
+        "theme": "dark",
+        "controls": 18,
+        "overflow": 0,
+        "focus": "",
+        "outside": 0
+      },
+      {
+        "name": "A-light-entry",
+        "width": 700,
+        "height": 600,
+        "language": "zh-CN",
+        "dpr": 1,
+        "scale": "1",
+        "reduced": false,
+        "theme": "light",
+        "controls": 14,
+        "overflow": 0,
+        "focus": "",
+        "outside": 0
+      },
+      {
+        "name": "A-light-chat",
+        "width": 700,
+        "height": 600,
+        "language": "zh-CN",
+        "dpr": 1,
+        "scale": "1",
+        "reduced": false,
+        "theme": "light",
+        "controls": 14,
+        "overflow": 0,
+        "focus": "btn tiny ghost",
+        "outside": 0
+      },
+      {
+        "name": "A-light-material",
+        "width": 700,
+        "height": 600,
+        "language": "zh-CN",
+        "dpr": 1,
+        "scale": "1",
+        "reduced": false,
+        "theme": "light",
+        "controls": 15,
+        "overflow": 0,
+        "focus": "",
+        "outside": 0
+      },
+      {
+        "name": "A-light-disabled",
+        "width": 700,
+        "height": 600,
+        "language": "zh-CN",
+        "dpr": 1,
+        "scale": "1",
+        "reduced": false,
+        "theme": "light",
+        "controls": 18,
+        "overflow": 0,
+        "focus": "",
+        "outside": 0
+      },
+      {
+        "name": "A-light-switch-confirm",
+        "width": 700,
+        "height": 600,
+        "language": "zh-CN",
+        "dpr": 1,
+        "scale": "1",
+        "reduced": false,
+        "theme": "light",
+        "controls": 17,
+        "overflow": 0,
+        "focus": "btn",
+        "outside": 0
+      },
+      {
+        "name": "A-light-history",
+        "width": 700,
+        "height": 600,
+        "language": "zh-CN",
+        "dpr": 1,
+        "scale": "1",
+        "reduced": false,
+        "theme": "light",
+        "controls": 17,
+        "overflow": 0,
+        "focus": "ds-picker-trigger",
+        "outside": 0
+      }
+    ],
+    "passed": true
+  },
+  "component": {
+    "command": "node tests/agent-conversations-visual.cjs",
+    "entry": "mountConversations, local synthetic invoke, keyboard and mouse",
+    "fixture": "Synthetic catalogs, replies, explicit refusal and lost cleanup receipt. Magpie preview only.",
+    "checks": 84,
+    "groups": [
+      {
+        "name": "1320-zh-CN-light",
+        "viewport": [
+          1320,
+          820
+        ],
+        "panelWidth": 780,
+        "dpr": 1,
+        "language": "zh-CN",
+        "theme": "light",
+        "reduced": false,
+        "scale": 1,
+        "states": [
+          "empty",
+          "loading",
+          "picker",
+          "focus",
+          "review",
+          "workbuddy",
+          "raccoon",
+          "partial",
+          "completed",
+          "refused",
+          "followup",
+          "unknown",
+          "read-only",
+          "error"
+        ],
+        "maxOverflow": 0,
+        "clipped": false,
+        "lowestSample": {
+          "state": "focus",
+          "selector": ".btn.primary:not(:disabled)",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            27,
+            78,
+            216
+          ],
+          "ratio": 6.714,
+          "weight": "400",
+          "width": 78,
+          "height": 32,
+          "radius": "10px"
+        },
+        "keyboard": {
+          "state": "focus",
+          "selector": ":focus-visible",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            27,
+            78,
+            216
+          ],
+          "ratio": 6.714,
+          "weight": "400",
+          "width": 78,
+          "height": 32,
+          "radius": "10px",
+          "outline": "2px solid oklch(0.488 0.217 264)",
+          "outlineRatio": 6.544
+        },
+        "disclosureBounds": [
+          {
+            "state": "workbuddy",
+            "top": 252,
+            "bottom": 324
+          },
+          {
+            "state": "raccoon",
+            "top": 252,
+            "bottom": 324
+          }
+        ]
+      },
+      {
+        "name": "1320-zh-CN-dark",
+        "viewport": [
+          1320,
+          820
+        ],
+        "panelWidth": 780,
+        "dpr": 1,
+        "language": "zh-CN",
+        "theme": "dark",
+        "reduced": false,
+        "scale": 1,
+        "states": [
+          "empty",
+          "loading",
+          "picker",
+          "focus",
+          "review",
+          "workbuddy",
+          "raccoon",
+          "partial",
+          "completed",
+          "refused",
+          "followup",
+          "unknown",
+          "read-only",
+          "error"
+        ],
+        "maxOverflow": 0,
+        "clipped": false,
+        "lowestSample": {
+          "state": "focus",
+          "selector": ".btn.primary:not(:disabled)",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            52,
+            107,
+            241
+          ],
+          "ratio": 4.647,
+          "weight": "400",
+          "width": 78,
+          "height": 32,
+          "radius": "10px"
+        },
+        "keyboard": {
+          "state": "focus",
+          "selector": ":focus-visible",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            52,
+            107,
+            241
+          ],
+          "ratio": 4.647,
+          "weight": "400",
+          "width": 78,
+          "height": 32,
+          "radius": "10px",
+          "outline": "2px solid oklch(0.571 0.21 264)",
+          "outlineRatio": 4.519
+        },
+        "disclosureBounds": [
+          {
+            "state": "workbuddy",
+            "top": 252,
+            "bottom": 324
+          },
+          {
+            "state": "raccoon",
+            "top": 252,
+            "bottom": 324
+          }
+        ]
+      },
+      {
+        "name": "700-zh-CN-light",
+        "viewport": [
+          700,
+          600
+        ],
+        "panelWidth": 340,
+        "dpr": 1,
+        "language": "zh-CN",
+        "theme": "light",
+        "reduced": false,
+        "scale": 1,
+        "states": [
+          "empty",
+          "loading",
+          "picker",
+          "focus",
+          "review",
+          "workbuddy",
+          "raccoon",
+          "partial",
+          "completed",
+          "refused",
+          "followup",
+          "unknown",
+          "read-only",
+          "error"
+        ],
+        "maxOverflow": 0,
+        "clipped": false,
+        "lowestSample": {
+          "state": "focus",
+          "selector": ".btn.primary:not(:disabled)",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            27,
+            78,
+            216
+          ],
+          "ratio": 6.714,
+          "weight": "400",
+          "width": 78,
+          "height": 32,
+          "radius": "10px"
+        },
+        "keyboard": {
+          "state": "focus",
+          "selector": ":focus-visible",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            27,
+            78,
+            216
+          ],
+          "ratio": 6.714,
+          "weight": "400",
+          "width": 78,
+          "height": 32,
+          "radius": "10px",
+          "outline": "2px solid oklch(0.488 0.217 264)",
+          "outlineRatio": 6.544
+        },
+        "disclosureBounds": [
+          {
+            "state": "workbuddy",
+            "top": 172,
+            "bottom": 298
+          },
+          {
+            "state": "raccoon",
+            "top": 154,
+            "bottom": 298
+          }
+        ]
+      },
+      {
+        "name": "700-zh-CN-dark",
+        "viewport": [
+          700,
+          600
+        ],
+        "panelWidth": 340,
+        "dpr": 1,
+        "language": "zh-CN",
+        "theme": "dark",
+        "reduced": false,
+        "scale": 1,
+        "states": [
+          "empty",
+          "loading",
+          "picker",
+          "focus",
+          "review",
+          "workbuddy",
+          "raccoon",
+          "partial",
+          "completed",
+          "refused",
+          "followup",
+          "unknown",
+          "read-only",
+          "error"
+        ],
+        "maxOverflow": 0,
+        "clipped": false,
+        "lowestSample": {
+          "state": "focus",
+          "selector": ".btn.primary:not(:disabled)",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            52,
+            107,
+            241
+          ],
+          "ratio": 4.647,
+          "weight": "400",
+          "width": 78,
+          "height": 32,
+          "radius": "10px"
+        },
+        "keyboard": {
+          "state": "focus",
+          "selector": ":focus-visible",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            52,
+            107,
+            241
+          ],
+          "ratio": 4.647,
+          "weight": "400",
+          "width": 78,
+          "height": 32,
+          "radius": "10px",
+          "outline": "2px solid oklch(0.571 0.21 264)",
+          "outlineRatio": 4.519
+        },
+        "disclosureBounds": [
+          {
+            "state": "workbuddy",
+            "top": 172,
+            "bottom": 298
+          },
+          {
+            "state": "raccoon",
+            "top": 154,
+            "bottom": 298
+          }
+        ]
+      },
+      {
+        "name": "700-en-light",
+        "viewport": [
+          700,
+          600
+        ],
+        "panelWidth": 340,
+        "dpr": 1,
+        "language": "en",
+        "theme": "light",
+        "reduced": true,
+        "scale": 1.2,
+        "states": [
+          "empty",
+          "loading",
+          "picker",
+          "focus",
+          "review",
+          "workbuddy",
+          "raccoon",
+          "partial",
+          "completed",
+          "refused",
+          "followup",
+          "unknown",
+          "read-only",
+          "error"
+        ],
+        "maxOverflow": 0,
+        "clipped": false,
+        "lowestSample": {
+          "state": "focus",
+          "selector": ".btn.primary:not(:disabled)",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            27,
+            78,
+            216
+          ],
+          "ratio": 6.714,
+          "weight": "400",
+          "width": 136,
+          "height": 32,
+          "radius": "10px"
+        },
+        "keyboard": {
+          "state": "focus",
+          "selector": ":focus-visible",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            27,
+            78,
+            216
+          ],
+          "ratio": 6.714,
+          "weight": "400",
+          "width": 136,
+          "height": 32,
+          "radius": "10px",
+          "outline": "2px solid oklch(0.488 0.217 264)",
+          "outlineRatio": 6.544
+        },
+        "disclosureBounds": [
+          {
+            "state": "workbuddy",
+            "top": 50.59375,
+            "bottom": 288.125
+          },
+          {
+            "state": "raccoon",
+            "top": 50.59375,
+            "bottom": 288.125
+          }
+        ]
+      },
+      {
+        "name": "700-en-dark",
+        "viewport": [
+          700,
+          600
+        ],
+        "panelWidth": 340,
+        "dpr": 1,
+        "language": "en",
+        "theme": "dark",
+        "reduced": true,
+        "scale": 1.2,
+        "states": [
+          "empty",
+          "loading",
+          "picker",
+          "focus",
+          "review",
+          "workbuddy",
+          "raccoon",
+          "partial",
+          "completed",
+          "refused",
+          "followup",
+          "unknown",
+          "read-only",
+          "error"
+        ],
+        "maxOverflow": 0,
+        "clipped": false,
+        "lowestSample": {
+          "state": "focus",
+          "selector": ".btn.primary:not(:disabled)",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            52,
+            107,
+            241
+          ],
+          "ratio": 4.647,
+          "weight": "400",
+          "width": 136,
+          "height": 32,
+          "radius": "10px"
+        },
+        "keyboard": {
+          "state": "focus",
+          "selector": ":focus-visible",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            52,
+            107,
+            241
+          ],
+          "ratio": 4.647,
+          "weight": "400",
+          "width": 136,
+          "height": 32,
+          "radius": "10px",
+          "outline": "2px solid oklch(0.571 0.21 264)",
+          "outlineRatio": 4.519
+        },
+        "disclosureBounds": [
+          {
+            "state": "workbuddy",
+            "top": 50.59375,
+            "bottom": 288.125
+          },
+          {
+            "state": "raccoon",
+            "top": 50.59375,
+            "bottom": 288.125
+          }
+        ]
+      }
+    ],
+    "passed": true
+  },
+  "targeted": {
+    "command": "node --test tests/agent-conversations.cjs tests/agent-platform-ui.cjs tests/project-task-query.cjs tests/project-task-model.cjs tests/session-selection.cjs",
+    "passed": 41,
+    "failed": 0,
+    "skipped": 0
+  },
+  "initialFailures": [
+    "Missing material service during assembly, pending material invalidation and missing host reason handling",
+    "Shell originally expected qualification_required, host returned dedicated_profile_missing",
+    "B initially belonged to another project. Same-project fixture reproduced direct switch without discard prompt.",
+    "native_rejected was reported as unknown, lost cleanup receipt still allowed retry."
+  ],
+  "limits": [
+    "No external Codex, Magpie, Pi, billing, installer, Electron or full CI verification.",
+    "Component measurements sample rendered colors and keyboard outline, not all pixels. Only representative PNG files retained."
+  ]
+}

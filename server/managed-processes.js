@@ -5,7 +5,7 @@ import http from 'node:http';
 import {randomUUID,createHash} from 'node:crypto';
 import {StringDecoder} from 'node:string_decoder';
 import {stripVTControlCharacters} from 'node:util';
-import {launchOwnedProcess} from './process-runner.js';
+import {guardianCloseConfirmed,launchOwnedProcess} from './process-runner.js';
 
 const ACTIVE = new Set(['starting','running','ready','stopping']);
 const HISTORY_COUNT = 64;
@@ -112,7 +112,8 @@ export function createManagedProcesses({context,launch=launchOwnedProcess,blocke
         || active.some(r => r.generation !== generation || r.code === 'stop_unconfirmed')),
     };
   }
-  function snapshot(){current();prune();return {ok:true,generation,enabled,activeCount:[...records.values()].filter(inUse).length,cleanupPending:[...records.values()].some(r=>r.generation!==generation&&!r.closed),processes:[...records.values()].filter(r=>r.generation===generation).map(summary)};}
+  const cleanupPending = () => [...records.values()].some(r=>!r.closed&&(r.generation!==generation||r.code==='stop_unconfirmed'));
+  function snapshot(){current();prune();return {ok:true,generation,enabled,activeCount:[...records.values()].filter(inUse).length,cleanupPending:cleanupPending(),processes:[...records.values()].filter(r=>r.generation===generation).map(summary)};}
   function lookup(args,g){guard(g,false);const r=records.get(args.id);if(!r||r.generation!==g||r.revision!==args.revision)throw fail('stale_process');return r;}
   function append(r,line){
     const entry={cursor:++r.cursor,text:redactProcessLine(line)};
@@ -144,9 +145,24 @@ export function createManagedProcesses({context,launch=launchOwnedProcess,blocke
         }
       });
       r.handle.once('started',()=>{if(r.revision!==revision||r.state!=='starting')return;if(!r.spec.ready){r.state='running';notify();}});
-      r.handle.once('exit',exitCode=>{r.exitCode=Number.isInteger(exitCode)?exitCode:null;if(ACTIVE.has(r.state)&&r.state!=='stopping')void terminate(r,{failed:exitCode!==0,code:exitCode!==0?'child_exit':null}).catch(()=>{});});
-      r.handle.once('failure',()=>{r.code='spawn_failed';void terminate(r,{failed:true,code:'spawn_failed'}).catch(()=>{});});
-      r.handle.once('close',()=>{r.closed=true;r.endedAt=Date.now();if(partial&&!oversize)accept(partial+decoder.end());if(r.state!=='stopping'){r.state=r.code?'failed':'exited';r.probeAbort.abort();clearTimeout(r.timeout);clearTimeout(r.probeTimer);}notify();});
+      r.handle.once('exit',exitCode=>{
+        if(r.revision!==revision)return;
+        r.exitCode=Number.isInteger(exitCode)?exitCode:null;
+        if(ACTIVE.has(r.state)&&r.state!=='stopping')void terminate(r,{failed:exitCode!==0,code:exitCode!==0?'child_exit':null}).catch(()=>{});
+      });
+      let guardianFailed=false;
+      r.handle.once('failure',()=>{
+        if(r.revision!==revision)return;
+        guardianFailed=true;r.code='stop_unconfirmed';void terminate(r,{failed:true,code:'spawn_failed'}).catch(()=>{});
+      });
+      r.handle.once('close',(code,receipt)=>{
+        if(r.revision!==revision)return;
+        r.closed=!guardianFailed&&guardianCloseConfirmed(launch,r.spawnIdentity,code,receipt);
+        if(!r.closed)r.code='stop_unconfirmed';
+        r.endedAt=Date.now();if(partial&&!oversize)accept(partial+decoder.end());
+        if(r.state!=='stopping'){r.state=r.code?'failed':'exited';r.probeAbort.abort();clearTimeout(r.timeout);clearTimeout(r.probeTimer);}
+        notify();
+      });
       if(r.spec.ready){
         r.timeout=setTimeout(()=>{void terminate(r,{failed:true,code:'ready_timeout'}).catch(()=>{});},r.spec.ready.timeoutMs);
         if(r.spec.ready.type!=='log'){
@@ -165,6 +181,7 @@ export function createManagedProcesses({context,launch=launchOwnedProcess,blocke
     const owner=guard(g);const epoch=cancelEpoch;
     if(signal?.aborted)throw fail('cancelled');
     if(action==='start'){
+      if(cleanupPending())throw fail('cleanup_pending');
       const spec=validateProcessSpec(args,owner.cwd);
       if(spec.ready?.port&&blockedPorts().includes(spec.ready.port))throw fail('reserved_port');
       const fingerprint=createHash('sha256').update(JSON.stringify(spec)).digest('hex');
@@ -177,6 +194,7 @@ export function createManagedProcesses({context,launch=launchOwnedProcess,blocke
         if(!canStart())throw fail('process_limit');
         if(spec.ready&&spec.ready.type!=='log'&&await probeReady({...spec.ready,type:'tcp'},signal))throw fail('port_in_use');
         guard(g);
+        if(cleanupPending())throw fail('cleanup_pending');
         if(epoch!==cancelEpoch||signal?.aborted||r.state!=='starting')throw fail('cancelled');
         await run(r);
       } catch(e) {
@@ -207,6 +225,7 @@ export function createManagedProcesses({context,launch=launchOwnedProcess,blocke
         await terminate(r);guard(g);if(epoch!==cancelEpoch||signal?.aborted||r.controlEpoch!==controlEpoch)throw fail('cancelled');
         if(r.spec.ready&&r.spec.ready.type!=='log'&&await probeReady({...r.spec.ready,type:'tcp'},signal))throw fail('port_in_use');
         guard(g);if(epoch!==cancelEpoch||signal?.aborted||r.controlEpoch!==controlEpoch)throw fail('cancelled');
+        if(cleanupPending())throw fail('cleanup_pending');
         r.state='starting';
         if(!canStart()){r.state='exited';throw fail('process_limit');}
         r.revision++;await run(r);return {ok:true,process:summary(r)};
