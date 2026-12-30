@@ -1,0 +1,217 @@
+{
+  "browser": "Chrome/159.0.8154.113",
+  "passed": true,
+  "files": {
+    "agent-conversations.js": "32e50265cb30072bcbc0f04c604724e2979d6dc5f5eef5aab9aae9c186a9e5ef",
+    "agent-conversations.css": "6509f304e60ab6fcbf9adccb10c09639b01f4e5a1188f2590912e06612d42678",
+    "index.html": "f122036ecdc2d88b71f8b7053fa6d6d6b06c089e6c2797e11f919c6be23c177a"
+  },
+  "components": 87,
+  "minimumTextContrast": 4.646772676681364,
+  "maximumOverflow": 0,
+  "clipped": 0,
+  "navigation": {
+    "browser": "Edge/160.0.4443.35",
+    "passed": true,
+    "checks": 23,
+    "errors": 0
+  },
+  "real": {
+    "fixture": "Chrome, HTTP, synthetic Pi parent, native Codex",
+    "passed": true,
+    "launches": 3,
+    "errors": 0
+  },
+  "samples": [
+    {
+      "name": "1320-zh-CN-dark",
+      "state": "refused-pending",
+      "scale": 1,
+      "viewport": [
+        1320,
+        820
+      ],
+      "width": 780,
+      "dpr": 1,
+      "focus": "prompt",
+      "reduced": false,
+      "theme": "dark",
+      "language": "zh-CN",
+      "overflow": 0,
+      "samples": [
+        {
+          "selector": "h3",
+          "ratio": 19.261973035868383,
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "outlineRatio": null,
+          "outline": "3px none oklch(0.97 0 none)",
+          "width": 631,
+          "height": 20,
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "weight": "500",
+          "radius": "0px"
+        },
+        {
+          "selector": ".ac-hint",
+          "ratio": 17.320238625461315,
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            17,
+            17,
+            17
+          ],
+          "outlineRatio": null,
+          "outline": "3px none oklch(0.97 0 none)",
+          "width": 720,
+          "height": 18,
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "weight": "400",
+          "radius": "0px"
+        },
+        {
+          "selector": "[role=status]:not([hidden])",
+          "ratio": 19.261973035868383,
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "outlineRatio": null,
+          "outline": "3px none oklch(0.97 0 none)",
+          "width": 748,
+          "height": 18,
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "weight": "400",
+          "radius": "0px"
+        },
+        {
+          "selector": ".ac-error",
+          "ratio": 14.323299816043603,
+          "fg": [
+            246,
+            203,
+            203
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "outlineRatio": null,
+          "outline": "3px none color(srgb 0.96433 0.795038 0.795049)",
+          "width": 748,
+          "height": 18,
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "weight": "400",
+          "radius": "0px"
+        },
+        {
+          "selector": ".ac-user",
+          "ratio": 16.212305141894035,
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            24.466666666666665,
+            24.466666666666665,
+            24.466666666666665
+          ],
+          "outlineRatio": null,
+          "outline": "3px none oklch(0.97 0 none)",
+          "width": 150,
+          "height": 40,
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "weight": "400",
+          "radius": "8px"
+        },
+        {
+          "selector": "textarea",
+          "ratio": 18.159588039824865,
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            10,
+            10,
+            10
+          ],
+          "outlineRatio": 4.519265619638144,
+          "outline": "2px solid oklch(0.571 0.21 264)",
+          "width": 748,
+          "height": 90,
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "weight": "400",
+          "radius": "8px"
+        },
+        {
+          "selector": ":focus-visible",
+          "ratio": 18.159588039824865,
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            10,
+            10,
+            10
+          ],
+          "outlineRatio": 4.519265619638144,
+          "outline": "2px solid oklch(0.571 0.21 264)",
+          "width": 748,
+          "height": 90,
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "weight": "400",
+          "radius": "8px"
+        }
+      ],
+      "clipped": false
+    },
+    {
+      "name": "A-dark-extensions-confirm",
+      "width": 700,
+      "height": 600,
+      "language": "en",
+      "dpr": 1,
+      "scale": "1.2",
+      "reduced": false,
+      "theme": "dark",
+      "controls": 17,
+      "overflow": 0,
+      "focus": "btn",
+      "outside": 0
+    }
+  ],
+  "sha256": {
+    "public/app.js": "a72429b9c0ba01e9d3a690ad599f56cbd05a85dcd6465973b2f1dde1978292d4",
+    "public/ui/settings-surface.js": "11aad5f82d5cdebfdb884663f8dcda9c5b823195c84f86e3bf7906a73645c951",
+    "public/project-tasks.js": "f6f906a5ef8d2a870888b6742ec69afc11b62d87145abd5a0e1572343a62e917",
+    "public/agent-platform.js": "e5acb50fa591dd5d6891b3f7acc78068a01bc5537d86d559d26eca4ff55655e1",
+    "public/agent-conversations.js": "32e50265cb30072bcbc0f04c604724e2979d6dc5f5eef5aab9aae9c186a9e5ef",
+    "tests/agent-platform-shell.cjs": "430b8b375de7a1e115d7bb58840bd68711420cd749d79a1eb6ec7b76c8f90deb",
+    "tests/agent-conversations-visual.cjs": "5ba8fc1dc864ed99eb2eb5012b960de39acf7f0668084a64bb9687cd4ec38222",
+    "tests/agent-platform-browser-live.cjs": "42d07be8ec0099ea57988d520b2361ce6c2a98f4eb3dffdfe60a1b691809960f"
+  }
+}

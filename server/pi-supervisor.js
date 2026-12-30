@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
-import { launchOwnedProcess, processAssets } from './process-runner.js';
+import { guardianCloseConfirmed, launchOwnedProcess, processAssets } from './process-runner.js';
 
 const LIMIT = 1024 * 1024;
 const INPUT_LIMIT = 96 * 1024 * 1024;
@@ -72,16 +72,21 @@ export function createPiSupervisor({ launch = launchOwnedProcess, assets = proce
     });
   }
   function finish(r,code=0){
-    if(r.closed)return;r.closed=true;clearTimeout(r.timer);r.rejectReady(safeError('pi_channel_closed'));r.socket?.destroy();records.delete(r);
+    if(r.closed)return;r.closed=true;clearTimeout(r.timer);r.rejectReady(safeError('pi_channel_closed'));r.socket?.destroy();
+    // Closing the RPC transport settles callers. An unconfirmed guardian
+    // remains owned by this supervisor and must still fail disposal.
+    if(!r.guardianFailed)records.delete(r);
     for(const stream of ['stdout','stderr']){const tail=r.decoders[stream].end();if(tail)r.child[stream].write(tail);r.child[stream].end();}
     r.child.exitCode=r.code??code;r.child.emit('exit',r.child.exitCode,null);r.child.emit('close',r.child.exitCode,null);r.resolveClose();
   }
   async function stop(r){
-    if(r.closed)return;r.stopping=true;clearTimeout(r.timer);
+    if(r.closed){if(r.guardianFailed)throw safeError('stop_unconfirmed');return;}
+    r.stopping=true;clearTimeout(r.timer);
     if(r.stopPromise)return r.stopPromise;
     r.stopPromise=(async()=>{
       if(!r.guardian){await r.launching?.catch(()=>{});if(r.closed)return;if(!r.guardian){finish(r);return;}}
       await r.guardian.stop();await r.completion;
+      if(r.guardianFailed)throw safeError('stop_unconfirmed');
     })();
     try{await r.stopPromise;}catch{r.stopPromise=null;r.child.emit('error',safeError('stop_unconfirmed'));throw safeError('stop_unconfirmed');}
   }
@@ -123,25 +128,39 @@ export function createPiSupervisor({ launch = launchOwnedProcess, assets = proce
       if(disposed)throw safeError('supervisor_closed');
       if(typeof command!=='string'||!Array.isArray(args)||!args.every(v=>typeof v==='string')||opts.shell===true||typeof opts.cwd!=='string')throw safeError('pi_launch_invalid');
       await ensureServer();if(disposed||r.stopping){finish(r);return;}
+      if([...records].some(other=>other.guardianFailed))throw safeError('stop_unconfirmed');
       const env={ELECTRON_RUN_AS_NODE:'1',PI_GUI_SUPERVISOR_PORT:String(server.address().port),PI_GUI_SUPERVISOR_TOKEN:r.token};
-      r.guardian=launch({command:node,args:[path.join(assets,'runtime-child.cjs')],cwd:opts.cwd,env},{identity:randomUUID()});
-      r.guardian.on('close',code=>finish(r,code||0));
-      r.guardian.on('failure',()=>{child.emit('error',safeError('pi_guardian_failed'));void stop(r).catch(()=>{});});
+      const identity=randomUUID();
+      r.guardian=launch({command:node,args:[path.join(assets,'runtime-child.cjs')],cwd:opts.cwd,env},{identity});
+      r.guardian.once('close',(code,receipt)=>{
+        if(!guardianCloseConfirmed(launch,identity,code,receipt))r.guardianFailed=true;
+        finish(r,code??(r.guardianFailed?1:0));
+      });
+      r.guardian.on('failure',()=>{r.guardianFailed=true;child.emit('error',safeError('pi_guardian_failed'));void stop(r).catch(()=>{});});
       // Guardian diagnostics are deliberately not projected into Pi stdout or UI.
       r.timer=setTimeout(()=>{child.emit('error',safeError('pi_connect_timeout'));void stop(r).catch(()=>{});},connectTimeoutMs);
-    })().catch(error=>{child.emit('error',safeError(['supervisor_closed','pi_launch_invalid'].includes(error.code)?error.code:'pi_spawn_failed'));finish(r,1);});
+    })().catch(error=>{child.emit('error',safeError(['supervisor_closed','pi_launch_invalid','stop_unconfirmed'].includes(error.code)?error.code:'pi_spawn_failed'));finish(r,1);});
     return child;
   }
   return {spawnProcess,
-    async killProcessTree(child){const r=byChild.get(child);if(!r)throw safeError('foreign_process');await stop(r);},
+    killProcessTree(child){
+      const r=byChild.get(child);
+      const task=r?stop(r):Promise.reject(safeError('foreign_process'));
+      // RPC restart can request termination without awaiting it. Disposal
+      // independently observes any failed guardian, including after close.
+      void task.catch(()=>{});
+      return task;
+    },
     dispose() {
       if (disposal) return disposal;
       disposed = true;
       disposal = (async () => {
         const results = await Promise.allSettled([...records].map(stop));
-        if (results.some(result => result.status === 'rejected')) throw safeError('stop_unconfirmed');
+        const failed=results.some(result => result.status === 'rejected');
+        if (failed && [...records].some(r=>!r.closed)) throw safeError('stop_unconfirmed');
         await listening?.catch(() => {});
         if (server?.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+        if (failed) throw safeError('stop_unconfirmed');
       })().catch(error => { disposal = null; throw error; });
       return disposal;
     },

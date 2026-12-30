@@ -437,3 +437,15 @@ export function runShellCommand({ command, cwd, env = {}, timeoutMs, maxStdoutBy
     onStderr,
   });
 }
+
+/** 双向协议由驱动持有管道，不能沿用 runCli 的环境合并、尾部截断或一次性 stdin。 */
+export function spawnAgentStdio({ executable, args, cwd, env }) {
+  if (!path.isAbsolute(executable) || !path.isAbsolute(cwd) || !env ||
+      (process.platform === 'win32' && !/\.exe$/i.test(executable))) {
+    throw new Error('invalid_stdio_launch');
+  }
+  return spawn(executable, args, {
+    cwd, env, shell: false, stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true, detached: process.platform !== 'win32',
+  });
+}

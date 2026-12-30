@@ -100,7 +100,7 @@ import { createMessageEditLaunch } from './server/message-edit-launch.js';
 import { createMessageEditService } from './server/message-edit.js';
 import { createMessageEditRoutes } from './server/message-edit-routes.js';
 import { createClassicEditRecovery } from './server/message-edit-recovery.js';
-import { createOrdinarySessions, createClassicNativeReader, isProjectWorkspace, rootsOverlap, toolWorkspaceRoot, assertSharedSessionTools } from './server/ordinary-sessions.js';
+import { createOrdinarySessions, createClassicNativeReader, isProjectWorkspace, toolWorkspaceRoot, assertSharedSessionTools } from './server/ordinary-sessions.js';
 import { createSessionRevertAuthority, createSessionRevertMutationAuthority } from './server/session-revert-authority.js';
 import { createSessionRevertAdmission } from './server/session-revert-admission.js';
 import { inspectFileMetadata } from './server/session-revert-metadata.js';
@@ -109,7 +109,7 @@ import { createSessionRevertStopAndDrain } from './server/session-revert-object-
 import { projectProcessEvent } from './server/process-activity.js';
 import { createExtensionRegistry } from './server/extension-registry.js';
 import { createRuntime } from './server/runtime.js';
-import { createRuntimeRegistry } from './server/runtime-registry.js';
+import { createRuntimeRegistry, workspaceConflict } from './server/runtime-registry.js';
 import { createExecutionToolProjection, executionSubmission, readExecutionBranch } from './server/execution-timeline.js';
 import { createExecutionTimelineCapture } from './server/execution-timeline-capture.js';
 import { createExecutionTimelineStore } from './server/execution-timeline-store.js';
@@ -184,6 +184,11 @@ import { createExtensionMarket } from './server/extension-market.js';
 import { createExtensionPackages } from './server/extension-packages.js';
 import { createPiActivity } from './server/pi-activity.js';
 import { createAgentRegistry } from './server/agents/index.js';
+import { createMagpieHost } from './server/agent-platform/magpie-host.js';
+import { createAgentPlatform } from './server/agent-platform/index.js';
+import { createAgentMaterial, screen } from './server/agent-material/index.js';
+import { createStoreDisk } from './server/subagents/store-fs.js';
+import { createStorePermissions } from './server/subagents/store-permissions.js';
 import { createPlanStore } from './server/planner/store.js';
 import { createScheduler } from './server/planner/scheduler.js';
 import { createVerifier } from './server/planner/verifier.js';
@@ -1561,11 +1566,12 @@ verifierRef = verifier;
  *
  * P9：planner 再拿到 verifier —— 验证的路由挂在 Planner 的接口下，
  * 但「能不能跑、跑什么」的判断全在 Verifier 里。 */
+const taskScope = createTaskScope({
+  runtime, worktrees, getRegistry: () => runtimeRegistryRef,
+  projectDirectory: cwd => ordinarySessions.projectDirectory(cwd),
+});
 const planner = createPlanner({
-  taskScope: createTaskScope({
-    runtime, worktrees, getRegistry: () => runtimeRegistryRef,
-    projectDirectory: cwd => ordinarySessions.projectDirectory(cwd),
-  }),
+  taskScope,
   withConversation: (conversationId, action) => {
     const identity = runtimeRegistryRef.workspaceIdentityOf(conversationId);
     if (!identity) throw Error('stale_workspace');
@@ -1878,7 +1884,7 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
   },
   externalCount: () => Number(Boolean(runtime.getCurrentCwd())) + cliInFlight + Number(Boolean(plannerRef?.projectSwitchBlockReason())),
   beforeStart: workspace => runtime.isShuttingDown() || providerAuth.inFlight() || piUpdate.isRunning() || capabilityInstall.isRunning()
-    || rpc.maintenanceState() || plannerRef?.activeWorkspaceRoots().some(cwd => rootsOverlap(workspace.root, cwd))
+    || rpc.maintenanceState() || plannerRef?.activeWorkspaceRoots().some(cwd => workspaceConflict(workspace.root, cwd))
     || cliInFlight ? 'maintenance' : null,
   beforeCommand: (cmd,live) => nativeConversationsRef?.beforeCommand(cmd,live.record)
     || (['prompt','steer','follow_up'].includes(cmd.type) && candidateRunsRef?.busy() && !candidateRunsRef.owns(runtimeRegistryRef.getOwner(live.record.conversationId)) ? 'runtime_busy' : null),
@@ -2383,7 +2389,21 @@ const classicCommandRpc = {
     },
   };
 
+const codexChat = agentRegistry.get('codex');
+const chatHost = createMagpieHost({
+  dataDir: DATA_DIR, protectedRoots: resolveStoreProtectedRoots,
+  projectDirectory: cwd => ordinarySessions.projectDirectory(cwd),
+  reviewProject: !runningInSea && !process.versions.electron && process.env.PI_GUI_REVIEW_PROJECT,
+  codexConfig: process.env.PI_GUI_CODEX_CONFIG,
+  createStorePermissions, createCodexProfile: codexChat.createProfile,
+});
 const route = createRouter({
+  agentPlatform: createAgentPlatform({
+    qualification: chatHost, dataDir: DATA_DIR, protectedRoots: resolveStoreProtectedRoots, taskScope,
+    projectDirectory: cwd => ordinarySessions.projectDirectory(cwd), registry: runtimeRegistry,
+    classicOwner: primaryOwner, closing: runtime.isShuttingDown, drivers: { codex: codexChat.createInteractive },
+    createMaterial: createAgentMaterial, screen, createStoreDisk,
+  }),
   toolApprovalSettings, promptSuggestionSettings,
   systemStorage: createSystemStorage({ dataDir: DATA_DIR, piAgentDir: path.dirname(MODELS_JSON), env: process.env,
     executionMode: process.env.PI_GUI_DESKTOP === '1' ? 'electron' : runningInSea ? 'portable-sea' : 'source-web',

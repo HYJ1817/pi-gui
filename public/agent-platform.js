@@ -1,0 +1,253 @@
+import { mountConversations } from './agent-conversations.js';
+import { createSettingsToggle } from './ui/primitives.js';
+import { createIcon } from './ui/icons.js';
+import { resourceEl as el } from './ui/resource-dom.js';
+import { uiText as t, onUiLanguageChange } from './ui-language.js';
+
+const owners = new WeakMap();
+const row = () => el('div', 'ap-row');
+const message = code => {
+  switch (code) {
+    case 'invalid_commit': return t('请填写 HEAD 或完整提交哈希。', 'Enter HEAD or a full commit hash.');
+    case 'invalid_section': return t('请按 SPEC.md:2-8 的格式填写行号范围。', 'Use line ranges such as SPEC.md:2-8.');
+    case 'invalid_selection': return t('请选择材料，文件和片段合计不超过 24 项。', 'Select up to 24 files and excerpts.');
+    case 'patch_files': return t('附加差异前请先填写文件路径。', 'Specify files before adding changes.');
+    case 'sensitive_input': case 'sensitive': return t('可能含敏感信息，已排除。', 'Potential sensitive data excluded.');
+    case 'limit': return t('超出材料上限', 'Material limit exceeded');
+    case 'missing': return t('文件不存在', 'File missing');
+    case 'git_scope': case 'git_unavailable': return t('无法核实 Git 版本。', 'Git version unavailable.');
+    case 'workspace_changed': case 'denied': return t('权限或工作区已变化，请重新打开。', 'Access or workspace changed. Reopen the panel.');
+    default: return t('无法核实材料，请检查路径和权限。', 'Cannot verify material. Check paths and permissions.');
+  }
+};
+function button(key, text, run, style = 'tiny') {
+  const node = el('button', 'btn ' + style, text);
+  node.type = 'button';
+  node.dataset.platform = key;
+  node.onclick = () => { if (!node.disabled && node.isConnected) run(); };
+  return node;
+}
+
+const lines = value => value.split('\n').map(item => item.trim()).filter(Boolean);
+function selectionOf(draft) {
+  const files = lines(draft.files);
+  const sections = lines(draft.sections).map(line => {
+    const match = /^(.+):(\d+)-(\d+)$/.exec(line);
+    const startLine = Number(match?.[2]), endLine = Number(match?.[3]);
+    if (!match || !Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine) ||
+      startLine < 1 || endLine < startLine) throw Error('invalid_section');
+    return { path: match[1].trim(), startLine, endLine };
+  });
+  const commit = draft.commit.trim() || null;
+  if (commit && !/^(HEAD|[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) throw Error('invalid_commit');
+  if (draft.patch && !files.length) throw Error('patch_files');
+  if ((!commit && !files.length && !sections.length) || files.length + sections.length > 24) throw Error('invalid_selection');
+  return { files, sections, commit, patch: draft.patch };
+}
+
+// Local preview and dispatch reference have different contracts. Only the
+// former contains text. Only the selection and digest go back to the host.
+function materialPicker(host, invoke, active, changed) {
+  const draft = { files: '', sections: '', commit: '', patch: false };
+  const box = el('details', 'ap-material');
+  const title = el('summary');
+  const form = el('div', 'ap-stack');
+  const result = el('div', 'ap-stack');
+  const status = el('div', 'ap-note');
+  const actions = row();
+  const preview = button('preview', '', request);
+  const clear = button('clear', '', () => {
+    for (const key of ['files', 'sections', 'commit']) fields[key].input.value = draft[key] = '';
+    patch.setChecked(false);
+    draft.patch = false;
+    invalidate();
+    fields.files.input.focus();
+  }, 'tiny ghost');
+  let current, confirmed, version = 0;
+  function field(name, rows) {
+    const label = el('label', 'ap-field');
+    const caption = el('span');
+    const input = el(rows ? 'textarea' : 'input', 'ds-input');
+    if (rows) input.rows = rows;
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.maxLength = rows ? 8500 : 64;
+    input.dataset.platform = name;
+    input.oninput = () => { draft[name] = input.value; invalidate(); };
+    label.append(caption, input);
+    return { label, caption, input };
+  }
+  const fields = { files: field('files', 2), sections: field('sections', 2), commit: field('commit') };
+  const advanced = el('details', 'ap-stack');
+  const more = el('summary');
+  const patch = createSettingsToggle({ onChange(value) { draft.patch = value; invalidate(); } });
+  patch.element.dataset.platform = 'patch';
+  const patchRow = row(), patchTitle = el('span');
+  patchRow.append(patch.element, patchTitle);
+  advanced.append(more, fields.sections.label, fields.commit.label, patchRow);
+  actions.append(preview, clear);
+  form.append(fields.files.label, advanced, actions, status, result);
+  box.append(title, form);
+  host.append(box);
+  function notice(text, error = false) {
+    status.hidden = !text;
+    status.setAttribute('role', error ? 'alert' : 'status');
+    status.className = error ? 'ap-error' : 'ap-note';
+    status.textContent = text;
+  }
+  function summary() {
+    title.textContent = confirmed
+      ? t('已附加材料', 'Attached material') + ' · ' + confirmed.view.included.length
+      : t('选择材料', 'Choose material');
+  }
+  function invalidate() {
+    version++;
+    const wasConfirmed = !!confirmed;
+    current = confirmed = null;
+    preview.disabled = false;
+    preview.removeAttribute('aria-busy');
+    notice('');
+    result.replaceChildren();
+    summary();
+    if (wasConfirmed) changed();
+  }
+  function show() {
+    result.replaceChildren();
+    if (!current) return;
+    const { view, selection } = current;
+    const { included, excluded, truncated, text } = view;
+    const complete = included.length && !excluded.length && !truncated && text.trim();
+    result.append(el('strong', '', t('已包含 ', 'Included ') + included.length + t(' 项，排除 ', ' · Excluded ') + excluded.length +
+      (truncated ? t(' · 已截断', ' · Truncated') : '')));
+    for (const entry of excluded) {
+      const source = entry.kind === 'section' ? selection.sections[entry.index]?.path :
+        entry.kind === 'commit' ? selection.commit : selection.files[entry.index];
+      result.append(el('div', 'ap-error', [source, message(entry.reason)].filter(Boolean).join(' · ')));
+    }
+    if (text) {
+      const body = el('pre', 'ap-text', text);
+      body.tabIndex = 0;
+      result.append(body);
+    }
+    if (!complete) result.append(el('div', 'ap-error', t('材料不完整，无法附加。', 'Incomplete material cannot be attached.')));
+    else if (!confirmed) {
+      const attach = button('attach', t('确认附加', 'Attach material'), () => {
+        if (!active() || !current || !result.contains(attach)) return;
+        confirmed = current;
+        summary();
+        show();
+        changed();
+        box.open = false;
+        title.focus();
+      }, 'tiny primary');
+      result.append(el('div', 'ap-note', t('本页各段对话共用这些材料，清除或更改选择后取消附加。', 'Shared across chats on this page until cleared or edited.')), attach);
+    } else result.append(el('div', 'ap-note', t('已确认。更改选择会取消附加。', 'Confirmed. Editing the selection detaches it.')));
+  }
+  async function request() {
+    if (!active()) return;
+    invalidate();
+    const ticket = version;
+    preview.disabled = true;
+    preview.setAttribute('aria-busy', 'true');
+    notice(t('正在读取所选材料…', 'Reading selected material…'));
+    try {
+      const selection = selectionOf(draft);
+      const value = await invoke('material', 'preview', { selection: structuredClone(selection) });
+      if (!active() || ticket !== version) return;
+      if (!value || value.ok === false || typeof value.text !== 'string' || typeof value.digest !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(value.digest) || !Array.isArray(value.included) || !Array.isArray(value.excluded) ||
+        typeof value.truncated !== 'boolean') throw Error(value?.code || 'invalid_preview');
+      const { digest, text, included, excluded, truncated } = value;
+      current = { selection, view: structuredClone({ digest, text, included, excluded, truncated }) };
+      notice('');
+      show();
+    } catch (error) {
+      if (active() && ticket === version) {
+        current = null;
+        result.replaceChildren();
+        notice(message(error?.code || error?.message), true);
+      }
+    } finally {
+      if (ticket === version) { preview.disabled = false; preview.removeAttribute('aria-busy'); }
+    }
+  }
+  function localize() {
+    summary();
+    fields.files.caption.textContent = t('项目相对路径，每行一个文件', 'Project-relative files, one per line');
+    fields.files.input.placeholder = 'src/main.js';
+    fields.sections.caption.textContent = t('规范片段，每行一个范围', 'Spec excerpts, one range per line');
+    fields.sections.input.placeholder = 'SPEC.md:2-8\nspecs/design.md:10-20';
+    fields.commit.caption.textContent = t('读取提交版本，留空使用工作区', 'Commit version, blank for working files');
+    fields.commit.input.placeholder = t('HEAD 或完整提交哈希', 'HEAD or full commit hash');
+    more.textContent = t('规范片段、提交与差异', 'Excerpts, commit and changes');
+    patchTitle.textContent = t('附加所选文件相对 HEAD 的差异', 'Include selected file changes since HEAD');
+    patch.element.setAttribute('aria-label', patchTitle.textContent);
+    preview.textContent = t('预览材料', 'Preview material');
+    clear.textContent = t('清除', 'Clear');
+    show();
+  }
+  localize();
+  notice('');
+  return {
+    localize,
+    hasDraft: () => Boolean(draft.files || draft.sections || draft.commit || draft.patch),
+    leave() { if (preview.disabled) invalidate(); },
+    snapshot: () => confirmed ? structuredClone(confirmed.view) : null,
+    reference: () => confirmed ? { selection: structuredClone(confirmed.selection), digest: confirmed.view.digest } : null,
+  };
+}
+
+// One mount belongs to one project and workspace generation. The host
+// rechecks identity before and after each request, including history reads.
+export function mountAgentPlatform(container, { invoke, onBack, onPi }) {
+  owners.get(container)?.dispose();
+  const root = el('section', 'agent-platform');
+  const toolbar = el('div', 'ap-header');
+  const heading = el('h2');
+  const back = button('back', '', () => { if (alive()) onBack(); }, 'tiny ghost');
+  const pi = button('pi', '', () => { if (alive()) onPi(); });
+  pi.hidden = !onPi;
+  const pane = el('section', 'ap-pane');
+  pane.dataset.area = 'conversations';
+  const host = el('div', 'ap-component');
+  toolbar.append(heading, back, pi);
+  root.append(toolbar, pane);
+  container.append(root);
+  const alive = () => owners.get(container) === api && root.parentNode === container;
+  const api = {
+    ready: null,
+    hasDraft: () => picker.hasDraft() || chat.hasDraft(),
+    dispose() {
+      if (owners.get(container) !== api) return;
+      owners.delete(container);
+      unsubscribe();
+      picker.leave();
+      chat.dispose();
+      root.remove();
+    },
+  };
+  owners.set(container, api);
+  const picker = materialPicker(pane, invoke, alive, () => chat.materialChanged());
+  pane.append(host);
+  const chat = mountConversations(host, {
+    material: picker.snapshot,
+    async invoke(method, params) {
+      if (!alive()) throw Error('stale_workspace');
+      const command = method === 'submit' ? { ...params, material: picker.reference() } : params;
+      const result = await invoke('conversations', method, command);
+      if (!alive()) throw Error('stale_workspace');
+      return result;
+    },
+  });
+  function localize() {
+    back.textContent = t('返回项目任务', 'Back to project tasks');
+    back.prepend(createIcon('chevronLeft', { size: 16 }));
+    pi.textContent = t('返回 Pi', 'Back to Pi');
+    heading.textContent = t('协作', 'Collaborate');
+    pane.setAttribute('aria-label', t('独立 Codex 对话', 'Independent Codex chat'));
+  }
+  const unsubscribe = onUiLanguageChange(() => { localize(); picker.localize(); });
+  localize();
+  api.ready = chat.ready;
+  return api;
+}

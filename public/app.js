@@ -450,7 +450,12 @@ onRuntimeChange(() => {
   syncSelectedFocus();
   if (returnToChat) showChat({ focusComposer: true });
 });
-setRuntimeFocusHandler(id => sessionSelection.select(id));
+let taskPage;
+function switchFromTasks(next) {
+  return taskPage?.isCurrent() ? taskPage.switchSession(next) : next();
+}
+const selectRuntime = id => switchFromTasks(() => sessionSelection.select(id));
+setRuntimeFocusHandler(selectRuntime);
 setRuntimeForkHandler(sourceId => {
   const current = sessionSelection.captureIntent();
   return {
@@ -464,7 +469,7 @@ setRuntimeHistoryHandler((locator, match) => {
     toast('会话历史身份已变化，请重新搜索。', 'warn');
     return;
   }
-  sessionSelection.select(locator.conversationId, match?.userIndex, { history: true });
+  switchFromTasks(() => sessionSelection.select(locator.conversationId, match?.userIndex, { history: true }));
 });
 
 document.addEventListener('pi-gui:workspace-view', event => {
@@ -505,10 +510,12 @@ function selectedProject() {
 let startedOrdinarySelection = false;
 function openProjectSession(session, project, userIndex = null) {
   if (!registeredProject(project?.path) && !session.conversationId) return false;
-  startedOrdinarySelection = true;
-  if (session.conversationId) return sessionSelection.select(session.conversationId, userIndex);
-  void sessionSelection.open(project, session, userIndex);
-  return true;
+  return switchFromTasks(() => {
+    startedOrdinarySelection = true;
+    if (session.conversationId) return sessionSelection.select(session.conversationId, userIndex);
+    void sessionSelection.open(project, session, userIndex);
+    return true;
+  });
 }
 function chooseChatProject(anchor, unavailable) {
   const choices = registeredProjects().filter(project => project.path !== unavailable);
@@ -522,9 +529,11 @@ function chooseChatProject(anchor, unavailable) {
 
 function newOrdinarySession(project = selectedProject()) {
   if (!project?.path) return false;
-  startedOrdinarySelection = true;
-  void withSidebarSessionMotion(project, () => sessionSelection.openDraft(project));
-  return true;
+  return switchFromTasks(() => {
+    startedOrdinarySelection = true;
+    void withSidebarSessionMotion(project, () => sessionSelection.openDraft(project));
+    return true;
+  });
 }
 setSessionOpenHandler(openProjectSession);
 setNewSessionNavigator(() => newOrdinarySession());
@@ -535,9 +544,11 @@ setProjectSessionActions({ newSession, search: openSessionSearch, renderPreviewR
   newBackgroundSession: newOrdinarySession,
   browseProject: project => {
     if (!registeredProject(project.path)) return false;
-    startedOrdinarySelection = true;
-    void openProjectConversation(project);
-    return true;
+    return switchFromTasks(() => {
+      startedOrdinarySelection = true;
+      void openProjectConversation(project);
+      return true;
+    });
   },
 });
 
@@ -607,8 +618,9 @@ configureSecondaryPane(rightPane, {
   },
 });
 const runtimeSecondary = rightPane ? createRuntimeSecondary({ pane: rightPane }) : null;
-const openProcessPanel = () => conversationScopeActive() ? runtimeSecondary?.openProcesses() : openClassicProcessPanel();
-configureRuntimeSessions({ pane: rightPane, focusView: id => sessionSelection.select(id), openBrowser: () => runtimeSecondary?.openBrowser() });
+// Only the Classic process panel brings chat to the foreground.
+const openProcessPanel = () => conversationScopeActive() ? runtimeSecondary?.openProcesses() : switchFromTasks(openClassicProcessPanel);
+configureRuntimeSessions({ pane: rightPane, focusView: selectRuntime, openBrowser: () => runtimeSecondary?.openBrowser() });
 const browserPane = rightPane && isBrowserAvailable() ? attachBrowserPane(rightPane, { openWorkbench: openSplitWorkbench }) : null;
 for (const tool of [
   { id: 'changes', label: '文件变更', icon: 'changes', key: 'g', shortcutId: 'work-changes', open: openChangesPanel },
@@ -2076,7 +2088,6 @@ function scopedRuntimeConversation() {
   return id && runtimeStore.get(id) ? id : null;
 }
 
-let taskPage;
 function openSelectedPlanner({ currentTarget } = {}) {
   if (requestPlannerReturn()) return;
   if (taskPage?.isCurrent() && taskPage.current()) return taskPage.focus();
@@ -2122,13 +2133,22 @@ function openSelectedPlanner({ currentTarget } = {}) {
     } else if (resume() && row.kind === 'child' && !classicSubagentTasks.reveal(row.parent, row.taskId)) unavailable();
   }
   function mount(restore) {
-    taskPage = { ...openProjectTasks({ scope, fromSettings, resume, navigate, restore,
-      onLeave: () => { taskPage = null; } }), resume };
+    taskPage = openProjectTasks({ scope, fromSettings, resume, navigate, restore,
+      onCollaborate: () => sessionSelection.cancelPending(),
+      onLeave: () => { taskPage = null; } });
   }
   mount();
 }
 
 $('navHome').onclick = goChat;
+// The pending approval button owns its own showChat + dialog sequence.
+// Keep both behind the same decision and never substitute a later request.
+$('btnMore').parentElement.addEventListener('click', event => {
+  if (event.target.id !== 'btnPendingClassicApproval' || !taskPage?.isCurrent() || !taskPage.hasDraft()) return;
+  event.stopPropagation();
+  const requestId = approvalSnapshot().pending[0]?.requestId;
+  if (requestId) taskPage.switchSession(() => showClassicApproval(requestId));
+}, true);
 /* MCP 是完整的设置页（管理 + 市场）。原生能力证据留在服务端诊断，
  * 管理页只负责服务器、配置与运行状态。 */
 function openMcpPage() {
@@ -2171,6 +2191,7 @@ initFileLinks();
 
 const settingsSurface = initSettingsSurface({
   interceptReturn: returnFromTasks,
+  navigate: switchFromTasks,
   captureRuntimeReturn: () => {
     const id = runtimeConversation.conversationId;
     const identity = item => item && JSON.stringify([item.nativeSessionId, item.workspace?.projectId, item.workspace?.workspaceId, item.workspace?.workspaceEpoch]);
@@ -2393,7 +2414,7 @@ function extensionRestartTarget() {
 }
 
 function openScopedExtensions(options = {}) {
-  return openExtensions({
+  return switchFromTasks(() => openExtensions({
     ...options,
     restartState: () => {
       const state = extensionRestartTarget();
@@ -2409,7 +2430,7 @@ function openScopedExtensions(options = {}) {
       if (!state.allowed) return { ok: false, error: state.reason };
       return restartSelectedRuntime({ id: state.id, owner: state.owner });
     },
-  });
+  }));
 }
 const openView = (view) => () => {
   if (view === 'chat') return goChat();

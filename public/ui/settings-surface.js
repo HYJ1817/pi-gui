@@ -33,7 +33,8 @@ function settingsSearchHint(query) {
   return uiText('没有匹配的设置，请换个关键词。', 'No matching settings. Try another keyword.');
 }
 
-export function initSettingsSurface({ captureRuntimeReturn = () => null, interceptReturn = () => false } = {}) {
+export function initSettingsSurface({ captureRuntimeReturn = () => null, interceptReturn = () => false,
+  navigate = next => next() } = {}) {
   const menu = $('globalMoreMenu');
   const trigger = $('navGlobalMore');
   const sidebar = $('projectSidebar');
@@ -211,7 +212,9 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null, interce
     return instance;
   }
 
-  trigger.onclick = open;
+  // Guard the entire transition, including sidebar expansion, active item and focus.
+  const openSettings = () => navigate(open);
+  trigger.onclick = openSettings;
   back.onclick = returnToWorkspace;
   function filterSettings() {
     const q = searchInput?.value.trim().toLowerCase() || '';
@@ -295,5 +298,12 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null, interce
     visibleButtons[next]?.focus();
   });
   sync();
-  return { open, presentDetail };
+  const guardedPresentDetail = (...args) => {
+    const result = navigate(() => presentDetail(...args));
+    // Page builders treat the returned surface as an owner. A consumed
+    // navigation is represented by a harmless inert owner until the user
+    // decides, so a blocked builder cannot write into the old page.
+    return result === true ? { isCurrent: () => false, dispose() {} } : result;
+  };
+  return { open: openSettings, presentDetail: guardedPresentDetail };
 }

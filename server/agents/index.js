@@ -15,6 +15,7 @@
  */
 import { createPiAdapter } from './pi.js';
 import { createCodexAdapter } from './codex.js';
+import { createCodexInteractive, createCodexProfile } from './codex-interactive.js';
 import { createClaudeAdapter } from './claude.js';
 import { createOpencodeAdapter } from './opencode.js';
 import { createGeminiAdapter } from './gemini.js';
@@ -50,7 +51,9 @@ export function createAgentRegistry({ env = process.env, sessionDir = null, piLa
   }
 
   register(createPiAdapter({ env, sessionDir, piLaunch }));
-  register(createCodexAdapter({ env }));
+  // Explicit interactive lookup only. Batch list/detect/auto must not launch
+  // App Server, inherit its evidence, or substitute exec for a failed probe.
+  register({ ...createCodexAdapter({ env }), createInteractive: createCodexInteractive, createProfile: createCodexProfile });
   register(createClaudeAdapter({ env }));
   register(createOpencodeAdapter({ env }));
   register(createGeminiAdapter({ env }));
