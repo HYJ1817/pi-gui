@@ -12,6 +12,7 @@
   color: var(--ds-text-primary);
   overflow-wrap: anywhere;
 }
+.agent-delegations .ad-composer:not([hidden]) { display: flex; flex-direction: column; gap: inherit; min-width: 0; }
 .agent-delegations .ad-row,
 .agent-delegations .ad-actions {
   display: flex;

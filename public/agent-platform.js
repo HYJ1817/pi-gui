@@ -248,7 +248,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi }) {
     const host = el('div', 'ap-component');
     body.append(node);
     const active = () => alive() && selected === area && !node.hidden;
-    let generation = 0, instance = 0, pending = 0, picker, profileCheck, profileNote, needsSync = false;
+    let generation = 0, instance = 0, pending = 0, picker, profileCheck, profileNote;
     const view = {
       node, owner: null,
       hasDraft: () => picker?.hasDraft() || view.owner?.hasDraft?.(),
@@ -268,14 +268,8 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi }) {
         if (profileCheck) profileCheck.textContent = t('检测委派能力', 'Check reviewers');
       },
     };
-    // The delegation editor snapshots profiles at mount, but rereads material
-    // through its own refresh action. Keep the same editor and command IDs.
     function syncMaterial() {
-      if (area === 'conversations') view.owner?.materialChanged();
-      if (area !== 'delegations' || !active()) return;
-      const refresh = host.querySelector('[data-ad="refresh"]');
-      needsSync = !!refresh?.disabled;
-      if (refresh && !refresh.disabled) refresh.click();
+      view.owner?.materialChanged?.();
     }
     function childInvoke(bound) {
       return async (method, params = {}) => {
@@ -300,10 +294,6 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi }) {
           throw Object.assign(Error(code), { code });
         } finally {
           pending--;
-          if (needsSync && area === 'delegations' && !pending) {
-            // Let the child's reload finally re-enable its refresh button.
-            queueMicrotask(() => queueMicrotask(() => { if (needsSync && active()) syncMaterial(); }));
-          }
         }
       };
     }
@@ -384,12 +374,6 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi }) {
     node.append(host);
     view.localize();
     mount();
-    view.enter = () => {
-      if (area === 'delegations') {
-        host.inert = !!profileCheck.disabled;
-        if (needsSync) syncMaterial();
-      }
-    };
     return view;
   }
 
@@ -401,7 +385,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi }) {
     nav?.dispose();
     nav = createSegmentedControl({
       ariaLabel: heading.textContent, value: selected, options: areas.map(value => ({ value, label: t(...labels[value]) })),
-      onChange(area) { open(area); views.get(area)?.enter(); },
+      onChange: open,
     });
     navigation.replaceChildren(nav.element);
     for (const view of views.values()) view.localize();

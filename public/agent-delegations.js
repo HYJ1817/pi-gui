@@ -12,6 +12,7 @@ const stack = () => el('div', 'ad-stack');
 const hint = text => el('div', 'ad-hint', text);
 const warning = text => el('div', 'ad-warning', text);
 const codeOf = error => error?.code || error?.message;
+const accessLost = code => code === 'denied' || code === 'stale_workspace';
 const statuses = {
   completed: ['已返回', 'Returned'], partial: ['部分返回', 'Partial results'],
   unknown: ['结果未知，请核对', 'Outcome unknown. Check the source.'],
@@ -147,19 +148,23 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
   const first = choices.find(p => p.enabled);
   const selected = new Map(choices.map(p => [p.id, { checked: first === p, model: p.models[0]?.id }]));
   const drafts = new Map(), expanded = new Set(), flights = new Set(), keys = new Map();
-  const awaitingBatch = new Set();
-  let lookupTimer;
+  const awaitingBatch = new Set(), recordedCommands = new Set(), confirmedStops = new Set();
+  let lookupTimer, reloadAfterExplicit = false;
   let permit, permitTimer, permitOutcome = '', permitReadFailed = false, branchUnavailable = false;
+  let permitVersion = 0, permitChecking = false, explicitRead = 0, confirmedExplicitRead = 0;
   let disposed = false, version = 0, known = false, loading = false, items = [], revoked = false;
-  let stoppable = new Set();
+  let stoppable = new Set(), stopCheck;
   let preview = snapshot(material), readError = '', notice = '', cleanups = [], gates = [];
-  let refresh, message, historyError, log, historyCleanup = [], historyGates = [];
+  let refresh, message, historyError, composer, log, updatePermit;
+  let historyCleanup = [], historyGates = [];
   const alive = () => !disposed && mounted.get(container) === owner;
   function button(key, title, run, variant = '') {
     const node = el('button', ('btn ' + variant).trim(), title);
     node.type = 'button';
     node.dataset.ad = key;
-    node.onclick = () => { if (alive() && root.contains(node) && !node.disabled) run(node); };
+    node.onclick = () => {
+      if (alive() && root.contains(node) && !node.disabled && node.getAttribute('aria-disabled') !== 'true') run(node);
+    };
     return node;
   }
   function fold(key, caption, body, dispose) {
@@ -195,28 +200,37 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
   }
   function sync() {
     if (!alive()) return;
-    refresh.disabled = loading || revoked;
+    refresh.disabled = revoked;
+    refresh.setAttribute('aria-disabled', String(loading || revoked));
     refresh.setAttribute('aria-busy', String(loading));
     historyError.textContent = readError;
     historyError.hidden = !readError;
     message.textContent = notice;
     message.hidden = !message.textContent;
+    updatePermit?.();
     for (const update of [...gates, ...historyGates]) update();
   }
   function alert(text) {
     notice = text;
     sync();
   }
-  function revoke() {
+  function revokeAccess(code) {
+    if (!alive() || revoked) return;
+    readError = reason(code);
     version++;
+    permitVersion++;
+    permitChecking = false;
+    explicitRead = 0;
+    reloadAfterExplicit = false;
     loading = false;
     clearPermit();
     clearTimeout(lookupTimer);
     awaitingBatch.clear();
+    recordedCommands.clear();
+    confirmedStops.clear();
     revoked = true;
-    known = false;
-    items = [];
-    stoppable.clear();
+    hideHistory();
+    clearLiveStops();
     preview = null;
     drafts.clear();
     keys.clear();
@@ -226,8 +240,10 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
   // offer revocation, and never let an older read undo a concurrent revoke.
   async function recoverPermit(token) {
     if (flights.has('permit')) return;
+    permitChecking = true;
+    sync();
     const prior = permit;
-    const current = () => alive() && token === version && !flights.has('permit') && permit === prior;
+    const current = () => alive() && token === permitVersion && !flights.has('permit') && permit === prior;
     try {
       const { permit: saved } = await invoke('pendingPermit', {});
       if (!current()) return;
@@ -235,90 +251,157 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
       if (saved === null) {
         if (permit) clearPermit('missing');
       } else {
-        if (!uuid.test(saved.requestId)
+        if (typeof saved.requestId !== 'string' || !uuid.test(saved.requestId)
           || !['pi', 'codex'].includes(saved.target) || !valid(saved.model)
           || !Number.isSafeInteger(saved.expiresAt) || saved.expiresAt > Date.now() + permitWindow) throw Error('invalid');
-        permit = { commandId: saved.requestId, name: saved.target === 'pi' ? 'Pi' : 'Codex',
-          model: saved.model, expiresAt: saved.expiresAt, confirmed: true, branchChanged: saved.branchChanged === true };
-        permitOutcome = '';
-        scheduleExpiry();
+        if (recordedCommands.has(saved.requestId)) {
+          if (!prior || prior.commandId === saved.requestId) clearPermit('recorded');
+        } else {
+          permit = { commandId: saved.requestId, name: saved.target === 'pi' ? 'Pi' : 'Codex',
+            model: saved.model, expiresAt: saved.expiresAt, confirmed: true, branchChanged: saved.branchChanged === true };
+          permitOutcome = '';
+          scheduleExpiry();
+        }
       }
     } catch (error) {
+      const code = codeOf(error);
+      if (accessLost(code)) return revokeAccess(code);
       if (!current()) return;
-      if (['denied', 'stale_workspace'].includes(codeOf(error))) {
-        readError = reason(codeOf(error));
-        return revoke();
-      }
       permitReadFailed = true;
       if (permit) permit.confirmed = false;
+    } finally {
+      if (alive() && token === permitVersion) {
+        permitChecking = false;
+        sync();
+      }
     }
+  }
+  function hideHistory() {
+    known = false;
+    items = [];
+  }
+  function acknowledgeStop(id) {
+    confirmedStops.add(id);
+    stoppable.delete(id);
+  }
+  function clearLiveStops() {
+    stopCheck = null;
+    stoppable.clear();
+  }
+  async function readLiveStops() {
+    // This owner-bound lookup does not use the native history or its version.
+    const check = stopCheck = {};
+    const current = () => alive() && stopCheck === check;
+    try {
+      const result = await invoke('activeStops', {});
+      if (current()) {
+        stoppable = stopIds(result);
+        // This snapshot may have been taken before the Stop was acknowledged.
+        for (const id of stoppable) if (confirmedStops.has(id)) stoppable.delete(id);
+      }
+    } catch (error) {
+      if (accessLost(codeOf(error))) revokeAccess(codeOf(error));
+      if (current()) stoppable.clear();
+    } finally {
+      if (current()) {
+        stopCheck = null;
+        renderHistory();
+        sync();
+      }
+    }
+  }
+  function enterDegradedHistory() {
+    const entering = !branchUnavailable;
+    branchUnavailable = true;
+    hideHistory();
+    readError = t('分支记录读取失败，请刷新或重新打开。', 'Could not read branch history. Refresh or reopen this view.');
+    if (entering) renderComposer();
+    return readLiveStops();
+  }
+  function loseHistory(startedAt) {
+    if (branchUnavailable || confirmedExplicitRead > startedAt) return;
+    // A refresh the user started after this action can establish history
+    // again. An automatic read during dispatch cannot overrule the failure.
+    if (!explicitRead) {
+      version++;
+      loading = false;
+    }
+    clearTimeout(lookupTimer);
+    void enterDegradedHistory();
+    renderHistory();
     sync();
   }
-  async function reload(checkPermit = false) {
+  async function reload(explicit = false) {
     if (!alive() || revoked) return;
+    if (!explicit && explicitRead) {
+      // The manual response can establish access, but may have sampled the
+      // ledger before a concurrent action settled. Reconcile after it wins.
+      reloadAfterExplicit = true;
+      return;
+    }
+    if (!explicit && branchUnavailable) return;
+    clearTimeout(lookupTimer);
     const token = ++version;
+    if (explicit) explicitRead = token;
     loading = true;
     sync();
-    const lookup = checkPermit && recoverPermit(token);
-    let renderedUnavailable = branchUnavailable;
+    const lookup = explicit && !flights.has('permit') && recoverPermit(++permitVersion);
+    let liveStops;
     const current = () => alive() && version === token;
     const priorId = permit?.commandId;
     try {
       const result = await invoke('read', {});
-      await lookup;
       if (!current()) return;
       items = records(result);
-      stoppable.clear();
+      if (explicit) confirmedExplicitRead = token;
+      clearLiveStops();
+      // The branch ledger is bounded and append-only within this mount.
+      // Keep command IDs when the accessible history projection is cleared.
+      for (const { commandId } of items) {
+        if (typeof commandId === 'string' && uuid.test(commandId)) recordedCommands.add(commandId);
+      }
       const id = permit?.commandId || (permitOutcome === 'missing' && priorId);
-      if (id && items.some(item => item.commandId === id)) clearPermit('recorded');
-      branchUnavailable = false;
+      if (recordedCommands.has(id)) clearPermit('recorded');
       known = true;
       readError = '';
+      if (branchUnavailable) {
+        branchUnavailable = false;
+        renderComposer();
+      }
     } catch (error) {
-      if (!current()) return;
-      known = false;
-      items = [];
-      stoppable.clear();
       const code = codeOf(error);
-      readError = code === 'stale_parent'
-        ? t('分支记录读取失败，请刷新或重新打开。', 'Could not read branch history. Refresh or reopen this view.')
-        : t('读取失败。', 'Read failed. ') + reason(code);
-      if (['denied', 'stale_workspace'].includes(code)) revoke();
-      if (code === 'stale_parent') {
-        branchUnavailable = true;
-        if (!renderedUnavailable) render();
-        else { renderHistory(); sync(); }
-        renderedUnavailable = true;
-        try {
-          const result = await invoke('activeStops', {});
-          if (current()) stoppable = stopIds(result);
-        } catch (lookupError) {
-          if (current() && ['denied', 'stale_workspace'].includes(codeOf(lookupError))) {
-            readError = reason(codeOf(lookupError));
-            revoke();
-          }
-        }
+      if (accessLost(code)) return revokeAccess(code);
+      if (!current()) return;
+      if (code === 'stale_parent') liveStops = enterDegradedHistory();
+      else {
+        hideHistory();
+        readError = t('读取失败。', 'Read failed. ') + reason(code);
       }
     } finally {
-      await lookup;
       if (current()) {
+        if (explicit) explicitRead = 0;
         loading = false;
-        if (branchUnavailable !== renderedUnavailable) render();
-        else { renderHistory(); sync(); }
+        renderHistory();
+        sync();
         // A route can still be verifying material when the first read wins.
         // Only look up the reserved ID. Never repeat the write on a timer.
-        clearTimeout(lookupTimer);
         for (const item of items) awaitingBatch.delete(item.commandId);
-        if (known && awaitingBatch.size) lookupTimer = setTimeout(reload, 500);
+        if (explicit && reloadAfterExplicit) {
+          reloadAfterExplicit = false;
+          if (!branchUnavailable) void reload();
+        } else if (known && awaitingBatch.size) lookupTimer = setTimeout(reload, 500);
       }
     }
+    await Promise.all([lookup, liveStops]);
   }
-  function rereadMaterial() {
+  function rereadMaterial(warn = true) {
     const next = snapshot(material);
     if (JSON.stringify(preview) === JSON.stringify(next)) return true;
     preview = next;
-    notice = reason('material_changed');
-    render();
+    if (warn) notice = reason('material_changed');
+    renderComposer();
+    renderHistory();
+    sync();
     return false;
   }
   function draftCommand(key) {
@@ -366,14 +449,17 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
       command = { type: 'revoke', commandId: permit.commandId };
     } else {
       const target = toolRecipient(), draft = draftCommand('delegate');
-      if (!known || loading || permit || flights.has('delegate') || !target || !draft || !rereadMaterial()) return;
+      if (!canCreatePermit(draft) || !target || !rereadMaterial()) return;
       const commandId = crypto.randomUUID();
       command = { type: 'permit', commandId, members: draft.members };
       permit = { commandId, name: target.name, model: draft.members[0].model };
       permitOutcome = '';
     }
     const current = permit;
+    const startedAt = version;
     const keyboard = document.activeElement?.matches('[data-ad]:focus-visible');
+    permitVersion++;
+    permitChecking = false;
     flights.add('permit');
     alert('');
     try {
@@ -388,11 +474,13 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
         current.confirmed = true;
       }
     } catch (error) {
-      if (!alive() || revoked || permit !== current) return;
       const code = codeOf(error);
-      if (['denied', 'stale_parent', 'stale_workspace'].includes(code)) {
-        readError = reason(code);
-        revoke();
+      if (accessLost(code)) return revokeAccess(code);
+      if (!alive() || revoked || permit !== current) return;
+      if (!cancel && code === 'stale_parent') {
+        clearPermit();
+        notice = reason(code);
+        void loseHistory(startedAt);
       } else if (cancel && code === 'not_found') {
         clearPermit('missing');
       } else if (!cancel && ['conflict', 'command_conflict'].includes(code)) {
@@ -422,20 +510,29 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
     }
   }
 
+  function canCreatePermit(draft) {
+    return known && !loading && !permit && !permitChecking && !permitReadFailed &&
+      !flights.has('delegate') && !flights.has('permit') && !!draft;
+  }
+
   function permitPanel() {
     const panel = stack();
     panel.setAttribute('aria-live', 'polite');
-    let previous, control;
-    gates.push(() => {
+    let previous, control, revokeId;
+    updatePermit = () => {
       expirePermit();
       const target = permit || branchUnavailable ? null : toolRecipient(), busy = flights.has('permit');
-      const disabled = busy || loading || permitReadFailed || !known || flights.has('delegate') || !draftCommand('delegate');
-      const state = [target?.id, permit?.commandId, permit?.confirmed, permit?.branchChanged, permitReadFailed, permitOutcome, busy].join('/');
+      const disabled = !canCreatePermit(draftCommand('delegate'));
+      const state = [target?.id, permit?.commandId, permit?.confirmed, permit?.branchChanged,
+        permit?.cancelFailed, permitReadFailed, permitOutcome, busy].join('/');
       if (state === previous) {
         if (control && !permit) control.disabled = disabled;
         return;
       }
       previous = state;
+      const nextRevokeId = busy ? null : permit?.commandId;
+      const restoreRevoke = nextRevokeId && nextRevokeId === revokeId && document.activeElement === control;
+      revokeId = nextRevokeId;
       panel.replaceChildren();
       panel.hidden = !permit && !target && !permitOutcome && !permitReadFailed;
       control = null;
@@ -485,25 +582,30 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
       if (control) {
         actions.append(control);
         panel.append(actions);
+        if (restoreRevoke && document.activeElement === document.body) control.focus({ preventScroll: true });
       }
-    });
+    };
     return panel;
   }
 
   async function act(key, command) {
-    const fallbackStop = command.type === 'stop' && !known && stoppable.has(command.id);
-    if (!alive() || revoked || loading || (!known && !fallbackStop) || flights.has(key)) return;
+    const stopping = command.type === 'stop';
+    const fallbackStop = stopping && !known && stoppable.has(command.id);
+    if (!alive() || revoked || (!fallbackStop && (loading || !known)) || flights.has(key)
+      || stopping && confirmedStops.has(command.id)) return;
     const writing = command.type === 'delegate' || command.type === 'followup';
     if (writing && !rereadMaterial()) return;
+    const startedAt = version;
     const stamp = JSON.stringify([command, writing ? preview.digest : null]);
     if (!keys.has(stamp)) keys.set(stamp, crypto.randomUUID());
     const commandId = keys.get(stamp);
     const sent = command.members?.map(m => [m.target, drafts.get(m.target)])
       || (writing ? [[key, drafts.get(key)]] : []);
-    const restoreStopFocus = fallbackStop && document.activeElement?.matches('[data-ad="stop"]:focus-visible');
+    const restoreStopFocus = stopping && document.activeElement?.matches('[data-ad="stop"]:focus-visible');
     permitOutcome = '';
     flights.add(key);
     alert('');
+    let historyLost = false;
     try {
       const pending = fallbackStop ? invoke('stopActive', { id: command.id, commandId })
         : invoke('act', { ...command, commandId });
@@ -517,6 +619,7 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
       if (fallbackStop) {
         if (!result?.ok || result.id !== command.id) throw Error('unconfirmed');
         notice = label(statuses, 'stop_requested');
+        acknowledgeStop(command.id);
         return;
       }
       const item = result?.item;
@@ -531,22 +634,30 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
       }
       notice = result.replayed && command.type !== 'deliver' ? t('已查回原回执。', 'Existing receipt retrieved.')
         : command.type === 'deliver' ? receiptStatus(item.receipt) : batchStatus(item);
+      if (stopping && item.stopRequested) acknowledgeStop(command.id);
     } catch (error) {
       if (!alive() || revoked) return;
       const code = codeOf(error);
+      if (accessLost(code)) return revokeAccess(code);
       notice = reason(code);
-      if (['denied', 'stale_workspace'].includes(code) || code === 'stale_parent' && !fallbackStop) {
-        readError = '';
-        revoke();
+      if (code === 'stale_parent' && !fallbackStop) {
+        // A branch read can fail while the exact owner can still stop an
+        // active batch or revoke its unused permit.
+        historyLost = true;
+        void loseHistory(startedAt);
       }
     } finally {
       flights.delete(key);
       awaitingBatch.delete(commandId);
       if (alive() && !revoked) {
-        await reload();
+        if (stopping && (fallbackStop || confirmedStops.has(command.id))) renderHistory();
+        if (stopping && branchUnavailable && !historyLost) void readLiveStops();
+        sync();
         if (restoreStopFocus && alive() && !revoked && document.activeElement === document.body) {
-          (log.querySelector('article[data-batch="' + command.id + '"] [data-ad="stop"]:enabled') || refresh).focus();
+          (log.querySelector('article[data-batch="' + command.id + '"] [data-ad="stop"]:enabled') || refresh)
+            .focus({ preventScroll: true });
         }
+        if (!historyLost) void reload();
       }
     }
   }
@@ -679,7 +790,7 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
         box.append(hint(t('正在运行的委派批次', 'Delegation in progress')),
           el('code', 'ad-id', id), actions);
         historyGates.push(() => {
-          control.disabled = loading || flights.has(key);
+          control.disabled = flights.has(key);
           control.setAttribute('aria-busy', String(flights.has(key)));
         });
         log.append(box);
@@ -698,8 +809,9 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
         ...item.members.map(m => [m.target, m.threadId, m.turnId, m.resultDigest].filter(Boolean).join(' · '))]
         .filter(Boolean).join('\n')));
       box.append(fold(item.id, t('来源与回执', 'Source and receipt'), source, historyCleanup));
-      const stopping = item.status === 'dispatching' && !item.stopRequested;
-      const returning = ['completed', 'partial'].includes(item.status) && !item.stopRequested
+      const stopped = item.stopRequested || confirmedStops.has(item.id);
+      const stopping = item.status === 'dispatching' && !stopped;
+      const returning = ['completed', 'partial'].includes(item.status) && !stopped
         && item.receipt.state === 'pending' && item.members.some(m => m.status === 'completed');
       if (stopping || returning) {
         const type = stopping ? 'stop' : 'deliver', key = type + '-' + item.id;
@@ -726,40 +838,30 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
     if (focused && focusKey && document.activeElement === document.body) {
       const article = [...log.children].find(node => node.dataset.batch === batchId);
       const next = [...(article?.querySelectorAll('[data-ad]') || [])].find(n => n.dataset.ad === focusKey);
-      if (next) {
+      for (const update of historyGates) update();
+      if (next && !next.disabled) {
         next.focus({ preventScroll: true });
         if (selection) next.setSelectionRange(...selection);
-      }
+      } else if (!revoked) refresh.focus({ preventScroll: true });
     }
   }
 
-  function render() {
-    if (!alive()) return;
+  function renderComposer() {
+    const focused = composer.contains(document.activeElement);
     cleanups.splice(0).forEach(fn => fn());
     gates = [];
-    root.replaceChildren();
-    const header = el('div', 'ad-row');
-    refresh = button('refresh', t('刷新', 'Refresh'), () => {
-      notice = '';
-      rereadMaterial();
-      void reload(true);
-    }, 'tiny ghost');
-    header.append(el('h3', 'ad-name', t('只读委派', 'Read-only delegation')), refresh);
-    message = el('div', 'ad-message');
-    message.setAttribute('role', 'status');
-    historyError = el('div', 'ad-message');
-    historyError.setAttribute('role', 'status');
-    root.append(header, message, historyError);
-    if (!revoked && !branchUnavailable) {
+    composer.replaceChildren();
+    composer.hidden = revoked || branchUnavailable;
+    if (!composer.hidden) {
       if (!first) {
         const unavailable = warning(t('没有已核实的只读驱动，当前只能查看记录。',
           'No verified read-only driver. Records only.'));
-        root.append(unavailable);
+        composer.append(unavailable);
         gates.push(() => { unavailable.hidden = !!permit; });
       }
-      for (const choice of choices) root.append(recipient(choice));
+      for (const choice of choices) composer.append(recipient(choice));
       const selection = previewBlock();
-      root.append(selection);
+      composer.append(selection);
       const actions = el('div', 'ad-actions');
       const send = button('delegate', t('确认委派', 'Confirm delegation'), () => {
         const cmd = draftCommand('delegate');
@@ -767,7 +869,7 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
       }, 'primary');
       const summary = hint('');
       actions.append(send);
-      root.append(summary, actions);
+      composer.append(summary, actions);
       gates.push(() => {
         selection.hidden = summary.hidden = actions.hidden = !first && !!permit;
         const destinations = choices.filter(p => selected.get(p.id).checked).map(p => p.name);
@@ -780,6 +882,27 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
           'Dispatching. Check branch history to view or stop the batch.');
       });
     }
+    if (focused && document.activeElement === document.body && !revoked) refresh.focus({ preventScroll: true });
+  }
+
+  function render() {
+    if (!alive()) return;
+    root.replaceChildren();
+    updatePermit = null;
+    const header = el('div', 'ad-row');
+    refresh = button('refresh', t('刷新', 'Refresh'), () => {
+      notice = '';
+      rereadMaterial();
+      void reload(true);
+    }, 'tiny ghost');
+    header.append(el('h3', 'ad-name', t('只读委派', 'Read-only delegation')), refresh);
+    message = el('div', 'ad-message');
+    message.setAttribute('role', 'status');
+    historyError = el('div', 'ad-message');
+    historyError.setAttribute('role', 'status');
+    composer = el('div', 'ad-composer');
+    root.append(header, message, historyError, composer);
+    renderComposer();
     if (!revoked) root.append(permitPanel());
     log = stack();
     root.append(el('h3', '', t('本分支记录', 'Branch history')), log);
@@ -794,13 +917,15 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
     clearPermit();
     clearTimeout(lookupTimer);
     awaitingBatch.clear();
+    recordedCommands.clear();
+    confirmedStops.clear();
     version++;
     unsubscribe();
     for (const fn of [...historyCleanup, ...cleanups]) fn();
     drafts.clear();
     keys.clear();
     items = [];
-    stoppable.clear();
+    clearLiveStops();
     preview = null;
     root.remove();
     mounted.delete(container);
@@ -808,5 +933,6 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
   const owner = { dispose };
   mounted.set(container, owner);
   render();
-  return { dispose, ready: reload(true), hasDraft: () => !!permit || [...drafts.values()].some(Boolean) };
+  return { dispose, ready: reload(true), hasDraft: () => !!permit || [...drafts.values()].some(Boolean),
+    materialChanged() { if (alive() && !revoked) rereadMaterial(false); } };
 }

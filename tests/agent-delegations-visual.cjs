@@ -71,7 +71,7 @@ function inspect() {
       focusRatio: style.outlineStyle === 'none' ? null : contrast(blend(rgb(style.outlineColor), adjacent), adjacent),
       weight: style.fontWeight, font: style.fontFamily, height: node.offsetHeight });
   }
-  const controls = [...panel.querySelectorAll('button:enabled,summary,textarea')].filter(n => {
+  const controls = [...panel.querySelectorAll('button:enabled:not([aria-disabled=true]),summary,textarea')].filter(n => {
     const r = n.getBoundingClientRect(), p = pane.getBoundingClientRect();
     return r.width && r.height && r.top >= p.top && r.bottom <= p.bottom;
   });
@@ -119,6 +119,13 @@ async function main() {
       const {mountAgentPlatform}=await import('/agent-platform.js');
       window.setLanguage=(await import('/ui-language.js')).setUiLanguage;
       const invoke=async(area,method,params)=>{
+        const pending=area==='delegations' && window.delayedDelegation;
+        const hold=method==='pendingPermit'?'permit':method==='read'?'history'
+          :method==='act' && params.type==='deliver'?'delivery':method==='act' && params.type==='stop'?'stop':null;
+        if (pending?.[hold]) {
+          pending[hold+'Count']=(pending[hold+'Count']||0)+1;
+          await pending[hold].promise;
+        }
         const response=await fetch('/api/agent-platform',{method:'POST',headers:{'content-type':'application/json',
           'x-pi-gui-token':'fixture','x-pi-gui-planner-conversation':record.owner.conversationId},
           body:JSON.stringify({...record,area,method,params})});
@@ -292,6 +299,28 @@ async function main() {
     await click(ad('stop'));
     await wait('document.querySelector("article").textContent.includes("Stopped locally") && ' + idle, 'stopped');
     await shot('stopped', 'article');
+    await fill(ad('pi'), 'Stop sent before branch history becomes unavailable');
+    await click(ad('delegate'));
+    await wait(visible(ad('stop')) + ' && !document.querySelector("[data-ad=stop]").disabled', 'readable Stop');
+    await js('window.delayedDelegation={stop:Promise.withResolvers()};true');
+    await click(ad('stop'));
+    await wait('delayedDelegation.stopCount===1', 'normal Stop waiting for response');
+    f.config.historyUnavailable = true;
+    await click(ad('refresh'));
+    await wait('fixture.textContent.includes("Could not read branch history") && document.querySelector("[data-ad=stop]")?.disabled',
+      'same batch Stop remains disabled while the request is pending');
+    await js('delayedDelegation.stop.resolve();true');
+    await wait('fixture.textContent.includes("Stop requested. Exit unconfirmed.") && !document.querySelector("[data-ad=stop]")',
+      'normal Stop receipt removes the degraded Stop');
+    assert.equal(await js('document.activeElement.dataset.ad'), 'refresh');
+    assert.equal(await js('delayedDelegation.stopCount'), 1);
+    assert.equal(f.parent.length, 2);
+    await shot('en-stop-confirmed-after-history-loss', '.ad-message');
+    f.config.historyUnavailable = false;
+    await js('window.delayedDelegation=null;true');
+    await click(ad('refresh'));
+    await wait('document.querySelector("article")?.textContent.includes("Stopped locally") && ' + idle,
+      'same ledger confirms the local exit after history recovers');
     await layout(700, 'light', 'zh-CN');
     await fill(ad('pi'), 'password=synthetic-only');
     await click(ad('delegate'));
@@ -301,32 +330,49 @@ async function main() {
     await click(ad('delegate'));
     await wait(visible(ad('stop')) + ' && !document.querySelector("[data-ad=stop]").disabled', 'second stop available');
     if (!f.slots.size) throw Error('production fixture driver missing');
+    await js('window.delayedDelegation={permit:Promise.withResolvers(),delivery:Promise.withResolvers()};true');
+    await click(ad('deliver') + ':enabled');
+    await wait('delayedDelegation.deliveryCount===1', 'delivery held before sending');
     f.config.historyUnavailable = true;
     await click(ad('refresh'));
     const historyDown = 'document.querySelector(".agent-delegations").textContent.includes("分支记录读取失败")';
-    await wait(historyDown + ' && ' + visible(ad('stop')) + ' && ' + idle, 'degraded refresh');
+    await wait(historyDown + ' && delayedDelegation.permitCount===1 && ' + visible(ad('stop')) + ' && ' + idle,
+      'degraded refresh with permission lookup still pending');
+    assert.equal(await js('document.activeElement.dataset.ad'), 'refresh');
     assert.equal(await js('document.querySelectorAll(".agent-delegations article").length'), 1);
     assert.equal(await js(visible('.agent-delegations .ad-text')), false);
     assert.equal(await js(visible(ad('delegate'))), false);
     await shot('zh-CN-stale-history-stop', ad('stop'));
+    await js('delayedDelegation.delivery.resolve();true');
+    await wait('document.querySelector(".ad-message")?.textContent.length>0 && ' + idle + ' && ' + visible(ad('stop')),
+      'late delivery refused without clearing Stop');
+    assert.equal(await js(visible(ad('deliver'))), false);
+    assert.equal(f.parent.length, 2);
     await js('reopenHost().then(()=>true)');
     await layout(700, 'dark', 'en');
     await click('.ap-nav button:nth-of-type(2)');
     await wait(visible(ad('stop')) + ' && ' + idle, 'degraded reopen');
     assert.equal(await js(visible(ad('pi'))), false);
     assert.equal(await js(visible(ad('deliver'))), false);
+    await js('delayedDelegation.history=Promise.withResolvers();true');
     await click(ad('refresh'));
-    await wait(idle, 'degraded keyboard entry');
+    await wait('delayedDelegation.historyCount===1 && document.querySelector("[data-ad=refresh]").getAttribute("aria-busy")==="true"',
+      'manual history refresh held before keyboard entry');
+    assert.equal(await js('delayedDelegation.permitCount'), 3);
     await key('Tab');
     assert.equal(await js('document.activeElement.dataset.ad'), 'stop');
     await shot('en-stale-history-stop', ad('stop'));
     await key('Enter');
-    await wait('fixture.textContent.includes("Stop requested. Exit unconfirmed.") && !document.querySelector("[data-ad=stop]") && ' + idle, 'stop with unavailable history');
+    await wait('fixture.textContent.includes("Stop requested. Exit unconfirmed.") && !document.querySelector("[data-ad=stop]")',
+      'stop while the manual history refresh is held');
     assert.equal(await js('document.activeElement.dataset.ad'), 'refresh');
+    assert.equal(await js('document.activeElement.getAttribute("aria-busy")'), 'true');
+    assert.equal(await js('delayedDelegation.historyCount'), 1);
     await shot('en-stale-history-stop-requested', '.ad-message');
     f.config.historyUnavailable = false;
-    await key('Enter');
+    await js('delayedDelegation.permit.resolve();delayedDelegation.history.resolve();window.delayedDelegation=null;true');
     await wait('document.querySelector("article")?.textContent.includes("Stopped locally") && ' + idle, 'history recovered');
+    assert.equal(await js('document.activeElement.dataset.ad'), 'refresh');
     assert.equal(f.parent.length, 2);
     assert.equal(f.slots.size, 0);
     await layout(700, 'light', 'zh-CN');

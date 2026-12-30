@@ -153,6 +153,60 @@ test('unreadable history exposes only live Stop, preserves the independent owner
   assert.doesNotMatch(ui.host.textContent, /分支记录读取失败/);
 });
 
+for (const outcome of ['listed before acknowledgement', 'listed after acknowledgement', 'unconfirmed']) {
+  test('a Stop sent from readable history and then ' + outcome, async t => {
+    const ui = await setup(t);
+    const id = crypto.randomUUID(), other = crypto.randomUUID();
+    const stop = Promise.withResolvers(), inventory = Promise.withResolvers();
+    const batch = { id, status: 'dispatching', revision: 1, receipt: { state: 'waiting' },
+      members: [{ id: crypto.randomUUID(), target: 'pi', model: 'pi-1', status: 'dispatching' }] };
+    const listed = { items: [{ id }, { id: other }] };
+    const commands = [];
+    let unavailable = false, inventoryReads = 0;
+    const control = batchId => ui.host.querySelector('[data-batch="' + batchId + '"] [data-ad="stop"]');
+    await ui.mount({ invoke(method, params) {
+      if (method === 'read') {
+        if (unavailable) throw Error('stale_parent');
+        return { items: [batch] };
+      }
+      if (method === 'activeStops') return ++inventoryReads === 1 ? inventory.promise : listed;
+      commands.push({ method, params });
+      if (method === 'act') return stop.promise;
+      assert.equal(method, 'stopActive');
+      assert.equal(params.id, id);
+      return { ok: true, id };
+    } }).ready;
+    control(id).click();
+    unavailable = true;
+    ui.get('refresh').click();
+    await tick();
+    assert.equal(inventoryReads, 1);
+    assert.equal(ui.get('delegate'), null);
+    if (outcome !== 'listed after acknowledgement') {
+      inventory.resolve(listed);
+      await tick();
+      assert.equal(control(id)?.disabled, true);
+      assert.equal(control(other)?.disabled, false);
+    }
+    if (outcome === 'unconfirmed') stop.reject(Error('ledger_busy'));
+    else stop.resolve({ ok: true, item: { ...batch, stopRequested: true, status: 'stop_requested' } });
+    await tick();
+    inventory.resolve(listed);
+    await tick();
+    assert.equal(control(other)?.disabled, false);
+    assert.deepEqual(commands.map(({ method }) => method), ['act']);
+    if (outcome === 'unconfirmed') {
+      assert.match(ui.host.textContent, /记录正在写入/);
+      assert.equal(control(id)?.disabled, false);
+      control(id).click();
+      await tick();
+      assert.deepEqual(commands.map(({ method }) => method), ['act', 'stopActive']);
+    }
+    assert.equal(control(id), null);
+    assert.match(ui.host.textContent, /已请求停止，尚未确认退出/);
+  });
+}
+
 test('late unreadable-history Stop lookup does not reappear after a view is replaced', async t => {
   const ui = await setup(t);
   const pending = Promise.withResolvers();
@@ -170,6 +224,411 @@ test('late unreadable-history Stop lookup does not reappear after a view is repl
   assert.doesNotMatch(ui.host.textContent, new RegExp(id));
 });
 
+test('live Stop is usable and the owner permit can still recover after a slow lookup', async t => {
+  const ui = await setup(t);
+  const permit = Promise.withResolvers();
+  const saved = { target: 'codex', model: 'codex-1', requestId: crypto.randomUUID(), expiresAt: Date.now() + 120000 };
+  const id = crypto.randomUUID(), stops = [];
+  let running = true;
+  const view = ui.mount({ readPermit: () => permit.promise, invoke(method, params) {
+    if (method === 'read') throw Error('stale_parent');
+    if (method === 'activeStops') return { items: running ? [{ id }] : [] };
+    assert.equal(method, 'stopActive');
+    assert.equal(params.id, id);
+    stops.push(params);
+    running = false;
+    return { ok: true, id };
+  } });
+  await tick();
+  assert.equal(ui.get('stop')?.disabled, false);
+  ui.get('stop').click();
+  await tick();
+  assert.equal(stops.length, 1);
+  assert.equal(ui.get('stop'), null);
+  assert.equal(ui.get('refresh').disabled, false);
+  assert.match(ui.host.textContent, /已请求停止，尚未确认退出/);
+  permit.resolve(saved);
+  await view.ready;
+  assert.ok(ui.get('revoke'));
+});
+
+test('a late ordinary operation cannot remove independent Stop and revoke controls', async t => {
+  const ui = await setup(t);
+  await ui.service.act(scope, { type: 'delegate', commandId: 'old', material,
+    members: [{ target: 'codex', model: 'codex-1', prompt: 'old' }] });
+  const id = crypto.randomUUID(), delivery = Promise.withResolvers(), calls = [];
+  const saved = { target: 'codex', model: 'codex-1', requestId: crypto.randomUUID(), expiresAt: Date.now() + 120000 };
+  let unavailable = false;
+  await ui.mount({ readPermit: () => saved, invoke(method, params) {
+    if (method === 'read') {
+      if (unavailable) throw Error('stale_parent');
+      return ui.invoke(method, params);
+    }
+    if (method === 'activeStops') return { items: [{ id }] };
+    calls.push({ method, params });
+    if (method === 'act' && params.type === 'deliver') return delivery.promise;
+    assert.equal(method, 'stopActive');
+    return { ok: true, id };
+  } }).ready;
+  ui.get('deliver').click();
+  unavailable = true;
+  ui.get('refresh').click();
+  await tick();
+  assert.equal(ui.get('stop')?.disabled, false);
+  delivery.reject(Error('stale_parent'));
+  await tick();
+  assert.equal(ui.get('stop')?.disabled, false);
+  assert.equal(ui.get('refresh').disabled, false);
+  assert.ok(ui.get('revoke'));
+  assert.equal(ui.get('deliver'), null);
+  assert.doesNotMatch(ui.host.textContent, /onerror=bad/);
+  ui.get('stop').click();
+  await tick();
+  assert.deepEqual(calls.map(({ method }) => method), ['act', 'stopActive']);
+});
+
+test('a late stale-parent operation cannot hide newer confirmed history', async t => {
+  const ui = await setup(t);
+  await ui.service.act(scope, { type: 'delegate', commandId: 'old', material,
+    members: [{ target: 'codex', model: 'codex-1', prompt: 'old' }] });
+  const delivery = Promise.withResolvers();
+  let reads = 0, stopLookups = 0;
+  await ui.mount({ invoke(method, params) {
+    if (method === 'read') { reads++; return ui.invoke(method, params); }
+    if (method === 'activeStops') { stopLookups++; return { items: [] }; }
+    assert.equal(params.type, 'deliver');
+    return delivery.promise;
+  } }).ready;
+  ui.get('deliver').click();
+  ui.get('refresh').click();
+  await tick();
+  assert.equal(reads, 2);
+  delivery.reject(Error('stale_parent'));
+  await tick();
+  assert.equal(ui.get('deliver')?.disabled, false);
+  assert.equal(stopLookups, 0);
+  assert.doesNotMatch(ui.host.textContent, /分支记录读取失败/);
+});
+
+test('an explicit refresh can restore history after an older operation degrades it', async t => {
+  const ui = await setup(t);
+  await ui.service.act(scope, { type: 'delegate', commandId: 'old', material,
+    members: [{ target: 'codex', model: 'codex-1', prompt: 'old' }] });
+  const historyResult = ui.service.read(scope);
+  const delivery = Promise.withResolvers(), history = Promise.withResolvers(), stops = Promise.withResolvers();
+  const activeId = crypto.randomUUID();
+  let reads = 0, stopReads = 0;
+  await ui.mount({ invoke(method, params) {
+    if (method === 'read') return ++reads === 1 ? historyResult : history.promise;
+    if (method === 'activeStops') { stopReads++; return stops.promise; }
+    assert.equal(params.type, 'deliver');
+    return delivery.promise;
+  } }).ready;
+  ui.get('deliver').click();
+  ui.get('refresh').click();
+  delivery.reject(Error('stale_parent'));
+  await tick();
+  assert.equal(ui.get('deliver'), null);
+  assert.doesNotMatch(ui.host.textContent, /onerror=bad/);
+  assert.match(ui.host.textContent, /分支记录读取失败/);
+  assert.equal(stopReads, 1);
+  history.resolve(historyResult);
+  await tick();
+  assert.equal(ui.get('deliver')?.disabled, false);
+  assert.doesNotMatch(ui.host.textContent, /分支记录读取失败/);
+  stops.resolve({ items: [{ id: activeId }] });
+  await tick();
+  assert.equal(ui.get('stop'), null);
+  assert.equal(ui.get('deliver')?.disabled, false);
+});
+
+for (const stopFirst of [true, false]) {
+  test(`verified Stop survives a ${stopFirst ? 'pending' : 'failed'} manual history read`, async t => {
+    const ui = await setup(t);
+    await ui.service.act(scope, { type: 'delegate', commandId: 'old', material,
+      members: [{ target: 'codex', model: 'codex-1', prompt: 'old' }] });
+    const delivery = Promise.withResolvers(), history = Promise.withResolvers(), stops = Promise.withResolvers();
+    const id = crypto.randomUUID(), called = [];
+    let reads = 0, active = true;
+    await ui.mount({ invoke(method, params) {
+      if (method === 'read') {
+        if (++reads === 1) return ui.invoke(method, params);
+        if (reads === 2) return history.promise;
+        throw Error('unavailable');
+      }
+      if (method === 'activeStops') return active ? stops.promise : { items: [] };
+      if (method === 'act') {
+        assert.equal(params.type, 'deliver');
+        return delivery.promise;
+      }
+      assert.equal(method, 'stopActive');
+      assert.equal(params.id, id);
+      called.push(params);
+      active = false;
+      return { ok: true, id };
+    } }).ready;
+    ui.get('deliver').click();
+    ui.get('refresh').click();
+    delivery.reject(Error('stale_parent'));
+    await tick();
+    if (!stopFirst) {
+      history.reject(Error('unavailable'));
+      await tick();
+    }
+    stops.resolve({ items: [{ id }] });
+    await tick();
+    assert.equal(ui.get('stop')?.disabled, false);
+    assert.equal(ui.get('deliver'), null);
+    assert.doesNotMatch(ui.host.textContent, /onerror=bad/);
+    ui.get('stop').click();
+    await tick();
+    assert.equal(called.length, 1);
+    assert.equal(ui.get('stop'), null);
+    assert.match(ui.host.textContent, /已请求停止，尚未确认退出/);
+    if (stopFirst) {
+      assert.equal(reads, 2);
+      history.reject(Error('unavailable'));
+      await tick();
+      assert.equal(ui.get('stop'), null);
+    }
+  });
+}
+
+test('dispatch polling cannot replace a manual refresh that later restores history', async t => {
+  const ui = await setup(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const act = Promise.withResolvers(), history = Promise.withResolvers();
+  let reads = 0, stopReads = 0;
+  await ui.mount({ invoke(method) {
+    if (method === 'read') return ++reads === 3 ? history.promise : { items: [] };
+    if (method === 'activeStops') { stopReads++; return { items: [] }; }
+    return act.promise;
+  } }).ready;
+  ui.fill('pi', 'submit');
+  ui.get('delegate').click();
+  await tick();
+  assert.equal(reads, 2);
+  ui.get('refresh').click();
+  t.mock.timers.tick(500);
+  await tick();
+  act.reject(Error('stale_parent'));
+  await tick();
+  assert.equal(ui.get('delegate'), null);
+  assert.equal(stopReads, 1);
+  history.resolve({ items: [] });
+  await tick();
+  assert.equal(ui.get('delegate')?.disabled, false);
+  assert.equal(reads, 3);
+  assert.doesNotMatch(ui.host.textContent, /分支记录读取失败/);
+});
+
+test('an operation completing during a manual refresh reconciles history after it returns', async t => {
+  const delivery = Promise.withResolvers(), history = Promise.withResolvers();
+  const ui = await setup(t, { deliver: () => delivery.promise });
+  await ui.service.act(scope, { type: 'delegate', commandId: 'old', material,
+    members: [{ target: 'codex', model: 'codex-1', prompt: 'old' }] });
+  const beforeDelivery = ui.service.read(scope);
+  let reads = 0;
+  await ui.mount({ invoke(method, params) {
+    if (method === 'read' && ++reads === 2) return history.promise;
+    return ui.invoke(method, params);
+  } }).ready;
+  ui.get('deliver').click();
+  ui.get('refresh').click();
+  delivery.resolve({ accepted: true });
+  await tick();
+  assert.equal(reads, 2);
+  assert.equal(ui.get('refresh').getAttribute('aria-busy'), 'true');
+  history.resolve(beforeDelivery);
+  await tick();
+  assert.equal(reads, 3);
+  assert.equal(ui.get('deliver'), null);
+  assert.match(ui.host.textContent, /父会话已接收，未核实收录/);
+  assert.equal(ui.commands.length, 1);
+});
+
+for (const code of ['denied', 'stale_workspace']) {
+  test(`an obsolete Stop lookup reporting ${code} revokes a recovered view`, async t => {
+    const ui = await setup(t);
+    const stops = Promise.withResolvers();
+    let reads = 0;
+    const view = ui.mount({ invoke(method) {
+      if (method === 'activeStops') return stops.promise;
+      assert.equal(method, 'read');
+      if (++reads === 1) throw Error('stale_parent');
+      return { items: [] };
+    } });
+    await tick();
+    ui.get('refresh').click();
+    await tick();
+    assert.ok(ui.get('delegate'));
+    stops.reject(Error(code));
+    await view.ready;
+    assert.equal(ui.get('delegate'), null);
+    assert.equal(ui.get('stop'), null);
+    assert.equal(ui.get('refresh').disabled, true);
+    assert.doesNotMatch(ui.host.textContent, /selected text/);
+  });
+}
+
+test('a delayed permit lookup cannot redisplay a consumed grant after history degrades', async t => {
+  const ui = await setup(t);
+  const saved = { target: 'codex', model: 'codex-1', requestId: crypto.randomUUID(), expiresAt: Date.now() + 120000 };
+  await ui.service.act(scope, { type: 'delegate', commandId: saved.requestId, material,
+    members: [{ target: 'codex', model: 'codex-1', prompt: 'old' }] });
+  const lookup = Promise.withResolvers(), history = Promise.withResolvers(), calls = [];
+  let reads = 0, lookups = 0;
+  const other = { ...saved, requestId: crypto.randomUUID() };
+  const view = ui.mount({
+    readPermit: () => ++lookups === 1 ? lookup.promise : lookups === 2 ? other : saved,
+    invoke(method, params) {
+      if (method === 'read') {
+        if (++reads === 1) return history.promise;
+        throw Error('stale_parent');
+      }
+      if (method === 'activeStops') return { items: [] };
+      calls.push(params.type);
+      throw Error('stale_parent');
+    },
+  });
+  history.resolve(ui.service.read(scope));
+  await tick();
+  assert.equal(ui.get('deliver')?.disabled, false);
+  ui.get('deliver').click();
+  await tick();
+  assert.equal(ui.get('deliver'), null);
+  lookup.resolve(saved);
+  await view.ready;
+  assert.equal(ui.get('instruction'), null);
+  assert.equal(ui.get('revoke'), null);
+  ui.get('refresh').click();
+  await tick();
+  assert.ok(ui.get('instruction')?.textContent.endsWith(other.requestId));
+  ui.get('refresh').click();
+  await tick();
+  assert.ok(ui.get('instruction')?.textContent.endsWith(other.requestId));
+  assert.deepEqual(calls, ['deliver']);
+});
+
+test('late denied and stale-workspace responses still revoke newer history and owner controls', async t => {
+  const ui = await setup(t);
+  await ui.service.act(scope, { type: 'delegate', commandId: 'old', material,
+    members: [{ target: 'codex', model: 'codex-1', prompt: 'old' }] });
+  const saved = { target: 'codex', model: 'codex-1', requestId: crypto.randomUUID(), expiresAt: Date.now() + 120000 };
+  for (const code of ['denied', 'stale_workspace']) {
+    const read = Promise.withResolvers(), permission = Promise.withResolvers(), delivery = Promise.withResolvers();
+    let reads = 0, lookups = 0;
+    const view = ui.mount({ readPermit: () => ++lookups === 1 ? permission.promise : saved, invoke(method, params) {
+      if (method === 'read') return ++reads === 2 ? read.promise : ui.invoke(method, params);
+      assert.equal(params.type, 'deliver');
+      return delivery.promise;
+    } });
+    await tick();
+    ui.get('deliver').click();
+    ui.get('refresh').click();
+    await tick();
+    assert.ok(ui.get('instruction'));
+    delivery.reject(Error('stale_parent'));
+    await tick();
+    // The first denial supersedes any later confirmation, regardless of which
+    // request provided it. Held responses after that must remain inert.
+    permission.reject(Error(code));
+    await view.ready;
+    read.resolve(await ui.invoke('read', {}));
+    await tick();
+    assert.equal(ui.get('refresh').disabled, true);
+    for (const key of ['instruction', 'deliver', 'delegate', 'revoke', 'stop']) assert.equal(ui.get(key), null);
+    assert.doesNotMatch(ui.host.textContent, /onerror=bad|selected text/);
+  }
+});
+
+test('an unresolved permit lookup gates only new grants', async t => {
+  const ui = await setup(t);
+  const pending = Promise.withResolvers(), calls = [];
+  const saved = { target: 'codex', model: 'codex-1', requestId: crypto.randomUUID(), expiresAt: Date.now() + 120000 };
+  const view = ui.mount({ profiles: [viaPi[1]], readPermit: () => pending.promise, invoke(method, params) {
+    if (method === 'read') return { items: [] };
+    calls.push(params.type);
+    return { ok: false, code: 'conflict' };
+  } });
+  ui.fill('codex', 'new question');
+  await tick();
+  assert.equal(ui.get('refresh').disabled, false);
+  assert.equal(ui.get('delegate').disabled, false);
+  assert.equal(ui.get('permit').disabled, true);
+  ui.get('permit').click();
+  assert.deepEqual(calls, []);
+  pending.resolve(saved);
+  await view.ready;
+  assert.ok(ui.get('revoke'));
+});
+
+test('a rejected grant cannot remove a verified Stop or re-expose a failed instruction', async t => {
+  const ui = await setup(t);
+  const grant = Promise.withResolvers(), id = crypto.randomUUID();
+  let unavailable = false;
+  await ui.mount({ profiles: [viaPi[1]], invoke(method, params) {
+    if (method === 'read') {
+      if (unavailable) throw Error('stale_parent');
+      return { items: [] };
+    }
+    if (method === 'activeStops') return { items: [{ id }] };
+    assert.equal(params.type, 'permit');
+    return grant.promise;
+  } }).ready;
+  ui.fill('codex', 'review');
+  ui.get('permit').click();
+  unavailable = true;
+  ui.get('refresh').click();
+  await tick();
+  assert.equal(ui.get('stop')?.disabled, false);
+  grant.reject(Error('stale_parent'));
+  await tick();
+  assert.equal(ui.get('refresh').disabled, false);
+  assert.equal(ui.get('stop')?.disabled, false);
+  assert.equal(ui.get('instruction'), null);
+});
+
+test('refresh keeps focus when branch history degrades and recovers', async t => {
+  const ui = await setup(t);
+  let unavailable = false, hold;
+  await ui.mount({ invoke(method) {
+    if (method === 'activeStops') return { items: [] };
+    if (hold) return hold.promise;
+    if (unavailable) throw Error('stale_parent');
+    return { items: [] };
+  } }).ready;
+  ui.get('refresh').focus();
+  for (const state of [true, false]) {
+    unavailable = state;
+    ui.get('refresh').click();
+    await tick();
+    assert.equal(document.activeElement, ui.get('refresh'));
+  }
+  hold = Promise.withResolvers();
+  ui.get('refresh').click();
+  const parent = document.querySelector('#parent');
+  parent.focus();
+  hold.reject(Error('stale_parent'));
+  await tick();
+  assert.equal(document.activeElement, parent);
+});
+
+test('a temporary permit read failure hides the instruction without losing revoke focus', async t => {
+  const ui = await setup(t);
+  const saved = { target: 'codex', model: 'codex-1', requestId: crypto.randomUUID(), expiresAt: Date.now() + 120000 };
+  const lookup = Promise.withResolvers();
+  let reads = 0;
+  await ui.mount({ readPermit: () => ++reads === 1 ? saved : lookup.promise,
+    invoke: () => ({ items: [] }) }).ready;
+  ui.get('refresh').click();
+  ui.get('revoke').focus();
+  lookup.reject(Error('unavailable'));
+  await tick();
+  assert.equal(ui.get('instruction'), null);
+  assert.equal(document.activeElement, ui.get('revoke'));
+});
+
 test('reopen recovers the owner grant without profiles, revocation survives slow or unreadable history', async t => {
   const ui = await setup(t);
   const saved = { target: 'codex', model: 'demo-small', requestId: crypto.randomUUID(), expiresAt: Date.now() + 120000 };
@@ -182,7 +641,7 @@ test('reopen recovers the owner grant without profiles, revocation survives slow
   } });
   await tick();
   assert.ok(ui.get('instruction').textContent.endsWith(saved.requestId));
-  assert.equal(ui.get('refresh').disabled, true);
+  assert.equal(ui.get('refresh').getAttribute('aria-disabled'), 'true');
   ui.get('revoke').click();
   await tick();
   history.reject(Error('stale_parent'));
@@ -557,4 +1016,23 @@ test('revocation invalidates a racing read, even before the view is replaced', a
   assert.doesNotMatch(ui.host.textContent, /old result|selected text/);
   assert.equal(ui.get('deliver'), null);
   assert.match(ui.host.textContent, /重新打开/);
+});
+
+test('dispatch polling cannot confirm a branch after the dispatch reports stale parent', async t => {
+  const ui = await setup(t);
+  const act = Promise.withResolvers();
+  let reads = 0;
+  await ui.mount({ invoke: method => {
+    if (method === 'read') { reads++; return { items: [] }; }
+    if (method === 'activeStops') return { items: [] };
+    return act.promise;
+  } }).ready;
+  ui.fill('pi', 'submit');
+  ui.get('delegate').click();
+  await tick();
+  assert.equal(reads, 2);
+  act.reject(Error('stale_parent'));
+  await tick();
+  assert.equal(ui.get('delegate'), null);
+  assert.match(ui.host.textContent, /分支记录读取失败/);
 });

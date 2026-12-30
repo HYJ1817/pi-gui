@@ -197,6 +197,41 @@ test('delegation and followup get only confirmed references, return never gets m
   assert.equal(get('delegate', 'ad').disabled, true);
 });
 
+test('delegation material follows attach and clear during history and permit reads without querying either', async t => {
+  const history = Promise.withResolvers(), permit = Promise.withResolvers();
+  let hold = false;
+  const { get, fill, click, calls, tab } = await setup(t, {
+    'delegations.read': () => hold ? history.promise : { items: [] },
+    'delegations.pendingPermit': () => hold ? permit.promise : { permit: null },
+  });
+  await tab('delegations');
+  await click('profiles');
+  fill('pi', 'keep the same question', 'ad');
+  fill('files', 'one.md');
+  await click('preview');
+  hold = true;
+  await click('refresh', 'ad');
+  const count = area => calls.filter(call => call.area === area).length;
+  const queries = count('delegations');
+  await click('attach');
+  assert.match(get('fold-preview', 'ad')?.textContent || '', /one.md/);
+  assert.equal(get('delegate', 'ad').disabled, true, 'only history is still loading');
+  history.resolve({ items: [] });
+  await tick();
+  assert.equal(get('delegate', 'ad').disabled, false);
+  await tab('conversations');
+  await tab('delegations');
+  assert.equal(get('pi', 'ad').value, 'keep the same question');
+  assert.equal(get('delegate', 'ad').disabled, false);
+  await click('clear');
+  assert.equal(get('fold-preview', 'ad'), null);
+  assert.equal(get('delegate', 'ad').disabled, true);
+  permit.resolve({ permit: null });
+  await tick();
+  assert.equal(get('delegate', 'ad').disabled, true);
+  assert.equal(count('delegations'), queries);
+});
+
 test('edits and replacement discard late material previews and probes', async t => {
   const a = delayed(), b = delayed(), c = delayed(), d = delayed();
   const queue = [a, b, c];
