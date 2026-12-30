@@ -146,13 +146,15 @@ export function createStoreDisk({ dataDir, protectedRoots = () => [], io = fs, c
     if (bytes.length > maxBytes) fail('subagent_storage_limit');
     guard(); verify();
     const temp = path.join(directory, `.${randomUUID()}.tmp`), target = fileFor(id);
-    let fd, tempIdentity;
+    let fd, tempIdentity, complete = false;
     try {
       fd = io.openSync(temp, 'wx', 0o600);
       tempIdentity = identity(io.fstatSync(fd, { bigint: true }));
       io.writeFileSync(fd, bytes);
       io.fsyncSync(fd);
-      io.closeSync(fd); fd = undefined;
+      const writer = fd;
+      fd = undefined;
+      io.closeSync(writer);
       permissions.ownedFile(temp);
       checkpoint('temp-flushed');
       guard(); verify();
@@ -161,23 +163,37 @@ export function createStoreDisk({ dataDir, protectedRoots = () => [], io = fs, c
       const current = read(id);
       if (previous ? !current || current.stamp !== previous.stamp || current.digest !== previous.digest : current !== null) fail('subagent_conflict');
       guard(); verify();
+      // NTFS can restore the old target's creation time on rename. Keep the
+      // verified file open so that even then the target must be that object.
+      if (process.platform === 'win32') {
+        fd = io.openSync(temp, fs.constants.O_RDONLY);
+        if (stamp(io.fstatSync(fd, { bigint: true })) !== tempSnapshot.stamp) fail('subagent_storage_unsafe');
+      }
       io.renameSync(temp, target);
       // A rename can succeed before a directory flush or an acknowledgement
       // fails. The caller must reload, never assume a failure means no commit.
-      permissions.ownedFile(target);
       guard();
-      if (identity(plainFile(target)) !== tempIdentity) fail('subagent_storage_unsafe');
+      const published = fd === undefined ? tempIdentity : identity(io.fstatSync(fd, { bigint: true }));
+      if (identity(statMaybe(target)) !== published) fail('subagent_storage_unsafe');
+      permissions.ownedFile(target);
+      if (identity(plainFile(target)) !== published) fail('subagent_storage_unsafe');
       seenRoots.add(id);
       if (process.platform !== 'win32') {
         const dirFd = io.openSync(directory, 'r');
         try { io.fsyncSync(dirFd); } finally { io.closeSync(dirFd); }
       }
+      complete = true;
     } finally {
-      if (fd !== undefined) io.closeSync(fd);
+      // A close error must not mask the original failure or skip cleanup.
+      // Never retry close on an fd whose ownership is already uncertain.
+      let closeError;
+      try { if (fd !== undefined) io.closeSync(fd); }
+      catch (error) { closeError = error; }
       if (tempIdentity) {
         removeOwned(temp, tempIdentity);
         permissions.forgetFile(temp);
       }
+      if (complete && closeError) throw closeError;
     }
   }
   return { read, ids, withLock, write };

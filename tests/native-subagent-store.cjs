@@ -309,6 +309,61 @@ test('disk-full, flush and rename faults keep previous commit; errors never leak
     a.equal(fs.readdirSync(f.directory).some(name => name.endsWith('.tmp') || name.endsWith('.lock')), false);
   }
 });
+test('a restored current snapshot permits exactly one publication even when NTFS reuses creation time', async t => {
+  const f = await fixture(t);
+  const backup = path.join(f.world, 'backup');
+  fs.renameSync(f.file, backup);
+  fs.copyFileSync(backup, f.file);
+  a.equal(f.store.readRoot(f.root.rootJobId).revision, 1);
+  add(f);
+  const next = f.store.readRoot(f.root.rootJobId);
+  a.equal(next.revision, 2);
+  a.equal(next.tasks.length, 1);
+  a.deepEqual(fs.readdirSync(f.directory), [path.basename(f.file)]);
+});
+test('a different target after publication is rejected even with identical bytes', async t => {
+  const [{ createSubagentStore }] = await modules;
+  const f = await fixture(t);
+  const io = new Proxy(fs, { get(target, key) {
+    if (key === 'renameSync') return (from, to) => {
+      fs.renameSync(from, to);
+      const saved = path.join(f.world, 'saved');
+      fs.renameSync(to, saved);
+      fs.copyFileSync(saved, to);
+    };
+    return target[key];
+  } });
+  const faulted = createSubagentStore({ dataDir: f.dataDir, io });
+  bad(() => faulted.acceptIntents(f.root.rootJobId, 1, [intent()]), 'subagent_storage_unsafe');
+  a.equal(f.store.readRoot(f.root.rootJobId).revision, 2);
+});
+test('publication failure keeps its cause and cleans the temp even when close also fails', async t => {
+  const [{ createSubagentStore }] = await modules;
+  const f = await fixture(t), before = fs.readFileSync(f.file);
+  let failed = false, doubleFault = false;
+  const io = new Proxy(fs, { get(target, key) {
+    if (key === 'renameSync') return () => {
+      failed = true;
+      throw Object.assign(Error('subagent_storage_unsafe'), { code: 'subagent_storage_unsafe' });
+    };
+    if (key === 'closeSync') return fd => {
+      fs.closeSync(fd);
+      if (failed) {
+        doubleFault = true;
+        throw Object.assign(Error('close failed'), { code: 'EIO' });
+      }
+    };
+    return target[key];
+  } });
+  const faulted = createSubagentStore({ dataDir: f.dataDir, io });
+  bad(() => faulted.acceptIntents(f.root.rootJobId, 1, [intent()]), 'subagent_storage_unsafe');
+  a.equal(failed, true);
+  a.equal(doubleFault, process.platform === 'win32');
+  a.deepEqual(fs.readdirSync(f.directory), [path.basename(f.file)]);
+  a.deepEqual(fs.readFileSync(f.file), before);
+  add(f);
+  a.equal(f.store.readRoot(f.root.rootJobId).revision, 2);
+});
 test('temp content tampering after flush cannot replace a valid root', async t => {
   const [{ createSubagentStore }] = await modules;
   const f = await fixture(t), before = fs.readFileSync(f.file);
