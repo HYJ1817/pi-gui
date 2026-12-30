@@ -659,7 +659,7 @@ export function openPlanner(focus = null) {
     }
     async function returnToTasks(workspace = false) {
       if (returning || !plannerAlive()) { checkScope(); return; }
-      // Never replace a pending approval or the board's create-task dialog.
+      // Leave any open confirmation or task creation dialog in place.
       if (!document.getElementById('confirmLayer').hidden || !document.getElementById('modal').hidden) return;
       const dirty = [];
       const goal = goalInput.value;

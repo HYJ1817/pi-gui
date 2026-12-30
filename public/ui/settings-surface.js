@@ -59,8 +59,12 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null, interce
 
   async function returnToWorkspace({ fromMenu = false } = {}) {
     if (interceptReturn()) return;
+    if (returnView !== 'runtime' || !resumeRuntime) {
+      showChat({ focusComposer: !fromMenu });
+      if (fromMenu) trigger.focus();
+      return;
+    }
     if (fromMenu) trigger.focus();
-    if (returnView !== 'runtime' || !resumeRuntime) { showChat({ focusComposer: true }); return; }
     const request = ++returnRequest;
     const isCurrent = () => request === returnRequest;
     back.setAttribute('aria-busy', 'true');

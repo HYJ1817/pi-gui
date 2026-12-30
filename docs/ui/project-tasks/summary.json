@@ -1,5 +1,5 @@
 {
-  "head": "174ede53e65c94d8854a2f16e1ab88ee44b7c122",
+  "head": "b4ea711f26e765f0ccf0eacb1b8fbbf6bd913c97",
   "source": {
     "tests/project-tasks-shots.cjs": "e840c5c77896acfb6f39e37ed8793cde2ff8163cf7118eb5b7069b4dbed6f3d4",
     "tests/project-tasks-fixture.cjs": "77a59e777c2262f8fccc3387e6a08a3c28f76ba0409fb007d9c3052e76a148b4",
@@ -7,10 +7,10 @@
     "public/api.js": "8b3d8344ecb06e035b7bfc7c96b6fbcd435ad9ca58aec0e88bfbb1f6826ec654",
     "public/index.html": "0dc5fea6c096311592589d1d47d22ccb6ad86759f530ae7b1a92a2f1543aefa6",
     "public/session-board-model.js": "5f27170a8cda9db24ab2efeedcca71e414a618ad42c09ce04fd931ffda0f13a8",
-    "public/planner.js": "9de365beb64dd59c8fd85e34d182114bf1794a7b676160b350bc9b822409c11f",
+    "public/planner.js": "9db943891be297cdc9c650c2678acb6d843ca59a2ca7e43bfb79bc07be647575",
     "public/ui/workspace-surface.js": "0c944e13efdf2cc8ba37f8ba41897ab27067fc348736a5251c8389fb55986345",
     "public/subagent-receipts.js": "197a655d77610a9107c93c45e006ce7b633cdbcb90a854d0cc7169fc3135c0ac",
-    "public/ui/settings-surface.js": "7fb729fdc2d7d5313387f87a64c37a4e0ac694854bc87f334810f3c86aea8205",
+    "public/ui/settings-surface.js": "50a933ddf5b10de70c9bff333304f5cf605bded1062a153e47e25fe543cd8eb1",
     "public/runtime-conversation.js": "3dff982c81a6ff8d3cc5f8cc54e9de97329fbdc728919109a39fbb71f1959d28",
     "public/subagent-tasks.js": "7540f7cd595978eee7fd9bb4b5a604f51301c2a02017f9c17d76eb3598832300",
     "public/session-plans.js": "0192b3f7cea8de543d173bcb80f50f21565de64550f207ba5bf6737b0aff93e4",
