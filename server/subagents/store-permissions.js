@@ -21,13 +21,28 @@ if ($request.initialize) {
   $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', $inherit, 'None', 'Allow'))
   $info.SetAccessControl($acl)
 }
-$check = $info.GetAccessControl()
-$rules = @($check.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
-$owner = $check.GetOwner([Security.Principal.SecurityIdentifier]).Value
-if ($owner -ne $sid.Value -and $owner -ne 'S-1-5-32-544') { exit 1 }
-if ($request.directory -and -not $check.AreAccessRulesProtected) { exit 1 }
-if ($rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid.Value -or $rules[0].AccessControlType -ne 'Allow') { exit 1 }
-if (($rules[0].FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -ne [Security.AccessControl.FileSystemRights]::FullControl) { exit 1 }
+$queue = [Collections.Generic.Queue[IO.FileSystemInfo]]::new()
+$queue.Enqueue($info)
+$remaining = 16384
+while ($queue.Count) {
+  $item = $queue.Dequeue()
+  if (--$remaining -lt 0 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { exit 1 }
+  $check = $item.GetAccessControl()
+  $rules = @($check.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+  $owner = $check.GetOwner([Security.Principal.SecurityIdentifier]).Value
+  if ($owner -ne $sid.Value -and $owner -ne 'S-1-5-32-544') { exit 1 }
+  if ($request.directory -and $item -eq $info -and -not $check.AreAccessRulesProtected) { exit 1 }
+  if ($rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid.Value -or $rules[0].AccessControlType -ne 'Allow') { exit 1 }
+  if (($rules[0].FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -ne [Security.AccessControl.FileSystemRights]::FullControl) { exit 1 }
+  if ($request.tree -and $item -is [IO.DirectoryInfo]) {
+    if ($rules[0].InheritanceFlags -ne [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit' -or
+        $rules[0].PropagationFlags -ne [Security.AccessControl.PropagationFlags]::None) { exit 1 }
+    foreach ($child in $item.EnumerateFileSystemInfos()) {
+      if ($queue.Count -ge $remaining) { exit 1 }
+      $queue.Enqueue($child)
+    }
+  }
+}
 `;
 const fail = () => { throw Object.assign(new Error('subagent_storage_private_unavailable'), { code: 'subagent_storage_private_unavailable' }); };
 const stamp = stat => `${stat.dev}:${stat.ino}:${stat.birthtimeNs}:${stat.ctimeNs}:${stat.size}:${stat.mode}`;
@@ -35,7 +50,7 @@ const stamp = stat => `${stat.dev}:${stat.ino}:${stat.birthtimeNs}:${stat.ctimeN
 export function createStorePermissions({ io = fs, privacyCheck } = {}) {
   const knownFiles = new Map();
   let knownDirectory = null;
-  function check(file, directory, initialize = false) {
+  function check(file, directory, initialize = false, tree = false) {
     const stat = io.lstatSync(file, { bigint: true });
     if (stat.isSymbolicLink() || (directory ? !stat.isDirectory() : !stat.isFile())) fail();
     if (privacyCheck) {
@@ -47,12 +62,12 @@ export function createStorePermissions({ io = fs, privacyCheck } = {}) {
       return;
     }
     const identity = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
-    if (directory ? knownDirectory === identity : knownFiles.get(file) === stamp(stat)) return;
+    if (!tree && (directory ? knownDirectory === identity : knownFiles.get(file) === stamp(stat))) return;
     const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const env = { ...process.env };
     delete env.PSModulePath;
     const result = spawnSync(shell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', ACL_SCRIPT], {
-      input: JSON.stringify({ path: file, directory, initialize }), env, windowsHide: true,
+      input: JSON.stringify({ path: file, directory, initialize, tree }), env, windowsHide: true,
       stdio: ['pipe', 'ignore', 'ignore'], timeout: 10000,
     });
     if (result.status !== 0) fail();
@@ -64,5 +79,8 @@ export function createStorePermissions({ io = fs, privacyCheck } = {}) {
     // directory. Pin the final metadata only after writing through our handle.
     if (!privacyCheck && process.platform === 'win32') knownFiles.set(file, stamp(io.lstatSync(file, { bigint: true })));
   }
-  return { check, ownedFile, forgetFile: file => knownFiles.delete(file) };
+  // The protected root gates traversal on POSIX. Windows also permits
+  // direct child access, so check descendants in one fresh ACL pass.
+  const checkTree = root => check(root, true, false, true);
+  return { check, checkTree, ownedFile, forgetFile: file => knownFiles.delete(file) };
 }

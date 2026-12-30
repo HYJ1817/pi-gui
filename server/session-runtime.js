@@ -965,8 +965,8 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       if (result?.ok === false && result.code === 'runtime_start_failed') throw fail('runtime_start_failed');
     },
     executionBranch: (scope, branchEpoch, detailTarget, onVerifiedPath,
-      { pathOnly = false, verifyHistoryState, maxResponseBytes } = {}) => readExecutionBranch({
-      scope, branchEpoch, detailTarget, onVerifiedPath, pathOnly, verifyHistoryState,
+      { pathOnly = false, verifyHistoryState, maxResponseBytes, branchIdentity } = {}) => readExecutionBranch({
+      scope, branchEpoch, detailTarget, onVerifiedPath, pathOnly, verifyHistoryState, maxResponseBytes, branchIdentity,
       readState: () => rpc.request({ type: 'get_state' }, { timeoutMs: 3000, strict: true }),
       readEntries: options => rpc.request(
         typeof options?.since === 'string' && options.since

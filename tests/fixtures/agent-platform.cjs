@@ -12,6 +12,11 @@ async function fixture({ world = testTemp('pi-platform-http-'), assets, qualific
   const { createTaskScope } = await import('../../server/planner/project-tasks.js');
   const { createAgentPlatform } = await import('../../server/agent-platform/index.js');
   const { createAgentMaterial, screen } = await import('../../server/agent-material/index.js');
+  const { createAgentTeamsService } = await import('../../server/agent-teams/index.js');
+  const { createAgentIntegrationService } = await import('../../server/agent-integration/index.js');
+  const { createLedger } = await import('../../server/agent-delegations/ledger.js');
+  const { createStorePermissions } = await import('../../server/subagents/store-permissions.js');
+  const { createDelegations } = await import('../../server/agent-delegations/index.js');
   const { createStoreDisk } = await import('../../server/subagents/store-fs.js');
   const dir = name => {
     const cwd = path.join(world, name);
@@ -72,7 +77,7 @@ async function fixture({ world = testTemp('pi-platform-http-'), assets, qualific
     classicOwner: () => classic.owner, classicBranch: () => classic.branchEpoch, closing: () => !!settings.closed,
     readClassicBranch: (_, capture) => branch(classic, capture),
     drivers: { codex: detect, pi: detect }, qualification, createMaterial: createAgentMaterial, screen,
-    createStoreDisk,
+    createDelegations, createLedger, createStorePermissions, createStoreDisk, createTeams: createAgentTeamsService, createIntegration: createAgentIntegrationService,
     ...compose?.({ dataDir, projectDirectory, roots, registry }) });
   const server = http.createServer();
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));

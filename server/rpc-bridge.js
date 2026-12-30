@@ -1046,15 +1046,25 @@ export function createRpcBridge({
     if (!STOP_BLOCKED_COMMANDS.has(cmd?.type)) return null;
     const child = pi, run = bridgeRun, cwd = runtime.getCurrentCwd(), workspace = runtime.getWorkspaceGeneration?.();
     const stopped = stopSeq, stopping = Boolean(stopRun), session = providerSessionEpoch;
-    return () => {
+    const invalidated = () => child !== pi || run !== bridgeRun || cwd !== runtime.getCurrentCwd()
+      || workspace !== runtime.getWorkspaceGeneration?.() || session !== providerSessionEpoch
+      || [...updateCommands.values()].some(entry => sessionMutation(entry.command))
+      || runtime.isShuttingDown() || restartRequested || maintenance;
+    let completedStopError;
+    function guard() {
       stopGuard(cmd);
-      if (stopping || stopped !== stopSeq || child !== pi || run !== bridgeRun || cwd !== runtime.getCurrentCwd()
-        || workspace !== runtime.getWorkspaceGeneration?.() || session !== providerSessionEpoch
-        || [...updateCommands.values()].some(entry => sessionMutation(entry.command))
-        || runtime.isShuttingDown() || restartRequested || maintenance) {
-        throw Object.assign(Error('会话状态已变化，输入未重新提交；请确认后再发送。'), { code: 'stale_runtime' });
+      const stale = invalidated();
+      if (stale || stopping || stopped !== stopSeq) {
+        const error = Object.assign(Error('会话状态已变化，输入未重新提交；请确认后再发送。'), { code: 'stale_runtime' });
+        if (!stale) completedStopError = error;
+        throw error;
       }
-    };
+    }
+    // Keep the public error unchanged. Only this guard can identify its own
+    // Stop-only refusal. A pending Stop can also mask an identity change.
+    guard.isStopRefusal = error => error?.code === 'stop_in_progress' ? Boolean(stopRun) && !invalidated()
+      : error?.code === 'stale_runtime' && error === completedStopError;
+    return guard;
   }
 
   /** 屏障状态（给 /api/status、诊断与测试看；不含任何用户内容）。 */

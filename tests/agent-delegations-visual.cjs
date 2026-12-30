@@ -1,0 +1,328 @@
+'use strict';
+// Opt-in Chromium check. Only loopback requests and isolated stdio peers.
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
+const { setTimeout: delay } = require('node:timers/promises');
+const { testTemp } = require('./fixtures/test-temp.cjs');
+const { launchChromium } = require('./fixtures/provider-auth-rebuild-cdp.cjs');
+const { open } = require('./agent-delegations-fixture.cjs');
+const { createReviewPermits } = require('../server/agent-platform/permits.js');
+const { createPiDelegationHook } = require('../server/agents/pi-delegation.js');
+const { requestId } = require('../server/agents/pi-delegation-extension.js');
+const { commandOf, parentScope, digest } = require('../server/agent-delegations/contract.js');
+const { activePath } = require('../server/session-edit-target.js');
+
+const world = testTemp('pi-delegations-visual-', { evidence: true });
+const out = path.join(world, 'evidence');
+fs.mkdirSync(out);
+console.log(out);
+const root = path.resolve(__dirname, '../public');
+const styles = fs.readFileSync(path.join(root, 'index.html'), 'utf8').match(/<link[^>]*rel="stylesheet"[^>]*>/g);
+const page = '<!doctype html><html lang="zh-CN"><meta charset="utf-8">' + styles.join('\n') +
+  '<style>body{background:var(--ds-bg-primary);display:grid;place-items:center}' +
+  '#fixture{width:min(840px,100vw);height:100vh;background:var(--ds-bg-dock)}' +
+  '@media(max-width:720px){#fixture{width:400px}}</style>' +
+  '<textarea id="parent" hidden>untouched parent draft</textarea><main id="fixture"></main></html>';
+function assets(req, res) {
+  const name = new URL(req.url, 'http://localhost').pathname;
+  if (name === '/') {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    return res.end(page);
+  }
+  const file = path.resolve(root, '.' + name);
+  const mime = { '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2',
+    '.svg': 'image/svg+xml', '.png': 'image/png' }[path.extname(file)];
+  if (mime && file.startsWith(root + path.sep) && fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
+    res.writeHead(200, { 'Content-Type': mime });
+    return fs.createReadStream(file).pipe(res);
+  }
+  res.writeHead(404);
+  res.end();
+}
+
+function inspect() {
+  const pane = document.querySelector('[data-area=delegations]');
+  const panel = pane.querySelector('.agent-delegations');
+  const ctx = document.createElement('canvas').getContext('2d');
+  function rgb(color) {
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, 1, 1);
+    return [...ctx.getImageData(0, 0, 1, 1).data];
+  }
+  const blend = (a, b) => a.slice(0, 3).map((v, i) => v * a[3] / 255 + b[i] * (1 - a[3] / 255));
+  const background = n => n ? blend(rgb(getComputedStyle(n).backgroundColor), background(n.parentElement)) : [255, 255, 255];
+  function lum(values) {
+    const c = values.map(v => v / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+    return c[0] * .2126 + c[1] * .7152 + c[2] * .0722;
+  }
+  function contrast(a, b) { return (Math.max(lum(a), lum(b)) + .05) / (Math.min(lum(a), lum(b)) + .05); }
+  const text = [];
+  for (const selector of ['h3', '.ad-hint', '.ad-warning', 'article .ad-warning', '[data-ad=deliver]:enabled',
+    '.ad-message', 'summary', '.btn.primary:enabled', '[data-ad=permit]:enabled', '[data-ad=revoke]:enabled', '.ad-instruction',
+    '.ds-input', '.ds-picker-trigger:enabled', '.ad-text', ':focus-visible']) {
+    const node = [...panel.querySelectorAll(selector)].find(n => n.offsetWidth);
+    if (!node) continue;
+    const style = getComputedStyle(node), bg = background(node), fg = blend(rgb(style.color), bg);
+    const adjacent = background(node.parentElement);
+    text.push({ selector, fg, bg, ratio: contrast(fg, bg), outline: style.outline,
+      focusRatio: style.outlineStyle === 'none' ? null : contrast(blend(rgb(style.outlineColor), adjacent), adjacent),
+      weight: style.fontWeight, font: style.fontFamily, height: node.offsetHeight });
+  }
+  const controls = [...panel.querySelectorAll('button:enabled,summary,textarea')].filter(n => {
+    const r = n.getBoundingClientRect(), p = pane.getBoundingClientRect();
+    return r.width && r.height && r.top >= p.top && r.bottom <= p.bottom;
+  });
+  return { viewport: [innerWidth, innerHeight], pane: pane.clientWidth, dpr: devicePixelRatio,
+    theme: document.documentElement.dataset.theme, lang: document.documentElement.lang,
+    scale: getComputedStyle(panel).getPropertyValue('--font-scale'), reduced: matchMedia('(prefers-reduced-motion:reduce)').matches,
+    focus: document.activeElement.dataset.ad || document.activeElement.className, text,
+    overflow: Math.max(...[pane, panel, ...panel.querySelectorAll('.ad-stack')].map(el => el.scrollWidth - el.clientWidth)),
+    missed: controls.filter(n => {
+      const r = n.getBoundingClientRect();
+      return !n.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }).map(n => n.dataset.ad || n.className) };
+}
+
+async function main() {
+  const permits = createReviewPermits({ requestId, commandOf, createHook: options =>
+    createPiDelegationHook({ ...options, commandOf, parentScope, digest, activePath }) });
+  const f = await open({ world, assets, permits });
+  const { owner } = f.a;
+  const session = permits.attach({ owner, getOwner: () => owner, isCurrent: () => true },
+    { getState: () => ({ state: 'ready', bridgeRun: 1 }) });
+  const report = { platform: process.platform, fixture: 'loopback + offline Pi RPC and Codex stdio peers',
+    source: {}, screens: [], errors: [] };
+  for (const file of ['agent-delegations.js', 'agent-delegations.css', 'agent-platform.js', 'index.html',
+    '../server/agent-platform/dispatch.js', '../server/agent-platform/index.js', '../server/agent-platform/permits.js',
+    '../server/agent-delegations/index.js']) {
+    report.source[file] = createHash('sha256').update(fs.readFileSync(path.join(root, file))).digest('hex');
+  }
+  let browser;
+  try {
+    // Chromium compares --user-data-dir to the OS profile's default path.
+    // Keep system folder resolution intact. All browser data goes under world.
+    const env = { TEMP: world, TMP: world };
+    for (const key of ['Path', 'SystemRoot', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramData',
+      'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'ComSpec', 'windir', 'SystemDrive', 'PROCESSOR_ARCHITECTURE', 'OS', 'NUMBER_OF_PROCESSORS']) {
+      if (process.env[key]) env[key] = process.env[key];
+    }
+    browser = await launchChromium({ world, profile: path.join(world, 'profile'), baseUrl: f.baseUrl, env });
+    const { cdp, evaluate: js, wait, key, click, fill, hover, press, release, screenshot } = browser;
+    report.browser = (await cdp.send('Browser.getVersion')).product;
+    cdp.on('Runtime.exceptionThrown', () => report.errors.push('renderer exception'));
+    await cdp.send('Page.navigate', { url: f.baseUrl + '/' });
+    await wait('document.readyState==="complete" && !!document.querySelector("#fixture")', 'loaded');
+    await js('(async()=>{const record=' + JSON.stringify(f.a) + ';' + `
+      const {mountAgentPlatform}=await import('/agent-platform.js');
+      window.setLanguage=(await import('/ui-language.js')).setUiLanguage;
+      const invoke=async(area,method,params)=>{
+        const response=await fetch('/api/agent-platform',{method:'POST',headers:{'content-type':'application/json',
+          'x-pi-gui-token':'fixture','x-pi-gui-planner-conversation':record.owner.conversationId},
+          body:JSON.stringify({...record,area,method,params})});
+        const value=await response.json();
+        if (!value.ok) throw Error(value.code);
+        return value.result;
+      };
+      window.host=mountAgentPlatform(fixture,{invoke,onBack(){}});
+      await host.ready;
+      return true;
+    ` + '})()');
+    const ad = key => '[data-ad="' + key + '"]';
+    const visible = selector => '!!document.querySelector(' + JSON.stringify(selector) + ')?.offsetWidth';
+    const idle = '!document.querySelector("[data-ad=refresh]").disabled && !document.querySelector("[data-ad][aria-busy=true]")';
+    async function shot(name, selector) {
+      if (selector) await js('document.querySelector(' + JSON.stringify(selector) + ').scrollIntoView({block:"center"})');
+      await js('document.fonts.ready.then(()=>true)');
+      await delay(250);
+      const data = await js('(' + inspect + ')()');
+      report.screens.push({ name, ...data });
+      await screenshot(path.join(out, name + '.png'));
+      assert.ok(data.overflow <= 1 && !data.missed.length, JSON.stringify([name, data.overflow, data.missed]));
+    }
+    async function layout(width, theme, language) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: width === 700 ? 600 : 820, deviceScaleFactor: 1, mobile: false });
+      await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: width === 700 ? 'reduce' : 'no-preference' }] });
+      await js('document.documentElement.dataset.theme="' + theme + '";setLanguage("' + language + '");' +
+        'document.documentElement.style.setProperty("--font-scale","' + (width === 700 ? 1.2 : 1) + '");true');
+    }
+    await layout(1320, 'light', 'zh-CN');
+    await click('.ap-nav button:nth-of-type(2)');
+    await wait(idle, 'read');
+    await shot('empty');
+    await click('[data-platform=profiles]');
+    await wait(visible(ad('pi')) + ' && ' + idle, 'profiles');
+    await click('[data-area=delegations] .ap-material summary');
+    const field = name => '[data-area=delegations] [data-platform=' + name + ']';
+    await fill(field('files'), 'notice.txt');
+    await click(field('preview'));
+    await wait(visible(field('attach')), 'attach');
+    await click(field('attach'));
+    await wait(visible(ad('fold-preview')) + ' && ' + idle, 'material');
+    const picker = '.agent-delegations .ds-picker-trigger';
+    await click(picker);
+    await wait('document.activeElement.matches(".ds-picker-option")', 'picker');
+    await key('Escape');
+    await wait('document.activeElement.matches(".ds-picker-trigger")', 'picker focus');
+    await key('Tab');
+    assert.equal(await js('document.activeElement.dataset.ad'), 'pi');
+    await fill(ad('pi'), '核查测试回归');
+    await layout(700, 'light', 'zh-CN');
+    await hover(ad('permit'));
+    await shot('permit-ready', ad('permit'));
+    await click(ad('permit'));
+    await wait(visible(ad('instruction')), 'Pi request instruction');
+    const instruction = await js('document.querySelector("[data-ad=instruction]").textContent');
+    const id = instruction.slice(-36);
+    assert.ok(requestId(id));
+    assert.equal(instruction, '调用 gui_request_readonly_review 工具，requestId 为 ' + id);
+    assert.equal(await js('getComputedStyle(document.querySelector("[data-ad=instruction]")).userSelect'), 'text');
+    assert.equal(await js('getSelection().toString()'), '');
+    await shot('permit-zh', ad('instruction'));
+    await layout(700, 'dark', 'en');
+    await click(ad('refresh'));
+    await wait(idle, 'permission refresh');
+    assert.equal(await js('document.querySelector("[data-ad=instruction]").textContent'),
+      'Call the gui_request_readonly_review tool with requestId ' + id);
+    await click(ad('instruction'));
+    await key('Tab');
+    assert.equal(await js('document.activeElement.dataset.ad'), 'revoke');
+    await shot('permit-en', ad('revoke'));
+    await key('Enter');
+    await wait(visible(ad('permit')) + ' && !document.querySelector("[data-ad=instruction]")', 'revocation');
+    assert.ok(await js('fixture.textContent.includes("Unused permission revoked")'));
+    assert.equal(await js('document.activeElement.dataset.ad'), 'permit');
+    await shot('permit-revoked', ad('permit'));
+    await key('Enter');
+    await wait(visible(ad('instruction')), 'new permission');
+    assert.equal(await js('document.activeElement.dataset.ad'), 'instruction');
+    const next = (await js('document.querySelector("[data-ad=instruction]").textContent')).slice(-36);
+    assert.notEqual(next, id);
+    assert.equal((await f.request(f.a, 'act', { type: 'revoke', commandId: next })).result.ok, true);
+    await key('Tab');
+    await key('Enter');
+    await wait('fixture.textContent.includes("No unused permission found")', 'already revoked');
+    assert.equal(await js(visible(ad('instruction'))), false);
+    await shot('permit-unavailable', ad('permit'));
+    assert.equal(f.reviews.length, 0);
+    assert.equal(f.parent.length, 0);
+    assert.equal((await f.request(f.a, 'read')).result.items.length, 0);
+    assert.equal(await js('document.querySelector("#parent").value'), 'untouched parent draft');
+    await layout(1320, 'light', 'zh-CN');
+    await click(ad('target-codex'));
+    assert.equal(await js(visible(ad('permit'))), false);
+    await fill(ad('codex'), 'Check delivery receipts');
+    for (const [width, theme, language] of [[1320, 'dark', 'en'], [700, 'dark', 'zh-CN'], [700, 'light', 'en'], [1320, 'light', 'zh-CN']]) {
+      await layout(width, theme, language);
+      await hover(ad('delegate'));
+      await shot(theme + '-' + width);
+    }
+    const position = await press(ad('delegate'));
+    await shot('pressed');
+    await release(position);
+    await wait('document.querySelectorAll(".agent-delegations article .ad-text").length===2 && ' + idle, 'dual results');
+    assert.equal(await js('fixture.textContent.includes("未找到可撤销")'), false);
+    await shot('dual', ad('deliver'));
+    const follow = '.agent-delegations article summary[data-ad^="fold-"]';
+    await click(follow);
+    await wait(visible(ad('followup')), 'follow');
+    await delay(350);
+    await fill('article textarea', 'Only Codex should receive this');
+    await key('Tab');
+    await shot('followup', ad('followup'));
+    await key('Enter');
+    await wait('document.querySelectorAll(".agent-delegations article .ad-text").length===3 && ' + idle, 'followed');
+    assert.equal(f.inputs.length, 3);
+    assert.equal(f.inputs[2].target, 'codex');
+    assert.equal(f.parent.length, 0);
+    f.config.accepted = false;
+    await click(ad('deliver'));
+    await wait('document.querySelector(".agent-delegations article").textContent.includes("带回状态未知") && ' + idle, 'unknown');
+    await shot('unconfirmed', 'article');
+    assert.equal(f.parent.length, 1);
+    f.config.accepted = true;
+    f.config.busy = true;
+    await layout(700, 'light', 'zh-CN');
+    await click(ad('deliver'));
+    await wait('document.querySelector("[data-ad=deliver]")?.textContent==="重试带回" && ' + idle, 'busy');
+    const retryArticle = 'article:has([data-ad=deliver])';
+    assert.ok(await js('document.querySelector("' + retryArticle + '").textContent.includes("父会话正忙")'));
+    await hover(ad('deliver'));
+    await shot('busy-zh', ad('deliver'));
+    f.config.busy = false;
+    await layout(700, 'dark', 'en');
+    await click(ad('refresh'));
+    await wait('document.querySelector("[data-ad=deliver]")?.textContent==="Retry return" && ' + idle, 'retry');
+    assert.ok(await js('document.querySelector("' + retryArticle + '").textContent.includes("Results were not sent")'));
+    await click(retryArticle + ' > .ad-fold > summary');
+    await key('Tab');
+    assert.equal(await js('document.activeElement.dataset.ad'), 'deliver');
+    await shot('busy-en', ad('deliver'));
+    assert.ok(await js(`(() => {
+      const warning = document.querySelector('article:has([data-ad=deliver]) .ad-warning').getBoundingClientRect();
+      const pane = document.querySelector('[data-area=delegations]').getBoundingClientRect();
+      return warning.top >= pane.top && warning.bottom <= pane.bottom;
+    })()`));
+    assert.equal(f.parent.length, 1);
+    await key('Enter');
+    await wait('!document.querySelector("[data-ad=deliver]") && ' + idle, 'no resend');
+    assert.equal(f.parent.length, 2);
+    await shot('narrow-receipts', 'article');
+    assert.ok(await js('document.querySelector(".agent-delegations").textContent.includes("Accepted by parent")'));
+    // A second fresh Pi paired with a disconnected Codex preserves the
+    // attributable Pi answer without pairing it with an invented answer.
+    f.config.codex = 'disconnect';
+    await fill(ad('pi'), 'Independent findings');
+    await fill(ad('codex'), 'Disconnect before confirmation');
+    await click(ad('delegate'));
+    await wait('document.querySelector("article").textContent.includes("Partial results") && ' + idle, 'partial');
+    await shot('partial', 'article');
+    await click(ad('target-codex'));
+    f.config.pi = 'hold';
+    await fill(ad('pi'), 'Stop only this peer');
+    await click(ad('delegate'));
+    await wait(visible(ad('stop')) + ' && !document.querySelector("[data-ad=stop]").disabled', 'stop available');
+    await shot('pending', ad('stop'));
+    await click(ad('stop'));
+    await wait('document.querySelector("article").textContent.includes("Stopped locally") && ' + idle, 'stopped');
+    await shot('stopped', 'article');
+    await layout(700, 'light', 'zh-CN');
+    await fill(ad('pi'), 'password=synthetic-only');
+    await click(ad('delegate'));
+    await wait('document.querySelector(".ad-message").textContent.includes("敏感") && ' + idle, 'blocked');
+    await shot('blocked', '.ad-message');
+    // Exercise the actual profile labels without claiming a live provider.
+    await js(`host.dispose(); (async()=>{
+      const {mountAgentPlatform}=await import('/agent-platform.js');
+      const model='magpie/workbuddy/deepseek-v4.1-flash';
+      window.localView=mountAgentPlatform(fixture,{invoke:async(_,method)=>method==='pendingPermit'?{permit:null}:method==='profiles'?{profiles:[
+        {id:'pi',name:'Pi',available:true,models:[{id:model,name:model}]},
+        {id:'codex',name:'Codex',available:false,reason:'dedicated_profile_missing'}
+      ]}:{items:[]},onBack(){}});
+      await localView.ready;
+      return true;
+    })()`);
+    await click('.ap-nav button:nth-of-type(2)');
+    await wait(idle, 'local view');
+    await click('[data-platform=profiles]');
+    await wait(visible(ad('pi')) + ' && ' + idle, 'single reviewer');
+    assert.ok(await js('fixture.textContent.includes("尚未配置") && fixture.textContent.includes("deepseek-v4.1-flash")'));
+    assert.ok(await js('fixture.querySelector(".ad-id").offsetWidth && fixture.querySelector(".ad-id").innerText.endsWith("deepseek-v4.1-flash")'));
+    await shot('single-pi', ad('pi'));
+    assert.equal(await js('document.querySelector("#parent").value'), 'untouched parent draft');
+    assert.equal(f.slots.size, 0);
+    assert.equal(f.parent.length, 2);
+    assert.deepEqual(browser.blocked, []);
+    assert.deepEqual(report.errors, []);
+    assert.ok(report.screens.every(s => s.text.every(t => t.ratio >= 4.5 && (t.focusRatio == null || t.focusRatio >= 3))));
+    console.log('PASS', report.screens.length);
+  } finally {
+    fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify(report, null, 2));
+    await browser?.close();
+    session.dispose();
+    await f.close();
+  }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -8,6 +8,7 @@ import { nativeSubagentStore } from './subagent-model.js';
 import { projectTaskPlans, projectTaskSources } from './project-task-model.js';
 import { createTaskQuery } from './project-task-query.js';
 import { agentPlatformRequest } from './api.js';
+import { classicExecutionBranchEpoch } from './execution-timeline-state.js';
 import { S } from './state.js';
 import { mountAgentPlatform } from './agent-platform.js';
 import { confirmModal, confirmSurfaceMeta, dismissConfirm } from './ui/modal.js';
@@ -109,7 +110,11 @@ export function openProjectTasks({ scope, fromSettings, resume, navigate, restor
     const motion = createSelectionMotion(filters, { selectedSelector: '.is-active' });
     const current = () => life.isCurrent() && !stale && scope.ready && scope.current();
     let platform;
-    const parent = () => scope.conversationId ? runtimeStore.get(scope.conversationId)?.owner : S.legacyOwner;
+    const parent = () => {
+      const record = scope.conversationId && runtimeStore.get(scope.conversationId);
+      const owner = scope.conversationId ? record?.owner : S.legacyOwner;
+      return { owner, branchEpoch: scope.conversationId ? record?.branchEpoch : classicExecutionBranchEpoch(owner) };
+    };
     function leavePlatform(next, switching = false) {
       const view = platform;
       if (!view || !view.panel.hasDraft()) return next();
@@ -143,11 +148,11 @@ export function openProjectTasks({ scope, fromSettings, resume, navigate, restor
     }
     function openPlatform() {
       if (!current() || platform || selected) return;
-      const owner = structuredClone(parent());
-      if (!owner || !workspace.workspaceEpoch) return invalidate();
+      const expected = structuredClone(parent());
+      if (!expected.owner || !workspace.workspaceEpoch) return invalidate();
       // A session requested before entering collaboration must not replace it on late registration.
       onCollaborate?.();
-      const stamp = JSON.stringify(owner);
+      const stamp = JSON.stringify(expected);
       const view = platform = { top: main.scrollTop, valid: () => stamp === JSON.stringify(parent()),
         id: Symbol(), edits: 0, changed() { view.edits++; } };
       host.addEventListener('input', view.changed, true);
@@ -158,7 +163,7 @@ export function openProjectTasks({ scope, fromSettings, resume, navigate, restor
         onBack: () => { if (view === platform) leavePlatform(closePlatform); },
         async invoke(area, method, params) {
           if (!active()) throw Error('stale_workspace');
-          const response = await agentPlatformRequest(scope.conversationId, { owner, workspace, area, method, params });
+          const response = await agentPlatformRequest(scope.conversationId, { ...expected, workspace, area, method, params });
           if (!active()) throw Error('stale_workspace');
           if (response?.ok !== true) throw Error(response?.code || (method === 'submit' ? 'unknown' : 'unavailable'));
           return response.result;

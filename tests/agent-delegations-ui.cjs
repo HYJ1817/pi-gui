@@ -1,0 +1,487 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { JSDOM } = require('jsdom');
+const { testTemp } = require('./fixtures/test-temp.cjs');
+
+const tick = async () => { for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve)); };
+const material = { text: 'selected text', digest: 'f'.repeat(64), included: [{ kind: 'file', path: 'one.js' }],
+  excluded: [], truncated: false };
+const profiles = ['pi', 'codex'].map(id => ({ id, name: id, available: true, models: [{ id: id + '-1', name: id + ' model' }] }));
+const scope = { projectId: 'project', workspaceId: 'workspace', workspaceEpoch: 'epoch', conversationId: 'conversation',
+  nativeSessionId: 'native', branchEpoch: 0 };
+
+async function setup(t, adapters = {}) {
+  const { window } = new JSDOM('<textarea id="parent">parent draft</textarea><main></main>',
+    { url: 'http://127.0.0.1/', pretendToBeVisual: true });
+  const globals = ['window', 'document', 'HTMLElement', 'Node', 'getComputedStyle', 'CustomEvent', 'requestAnimationFrame'];
+  window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+  const previous = globals.map(key => Object.getOwnPropertyDescriptor(globalThis, key));
+  globals.forEach(key => Object.defineProperty(globalThis, key, { configurable: true, value: window[key] }));
+  const { mountDelegations } = await import('../public/agent-delegations.js');
+  const { createDelegations } = await import('../server/agent-delegations/index.js');
+  const { createStoreDisk } = await import('../server/subagents/store-fs.js');
+  const commands = [], sent = [], delivered = [];
+  const service = createDelegations({
+    dataDir: testTemp('pi-agent-delegations-ui-'), isCurrent: () => true,
+    createStoreDisk: opts => createStoreDisk({ ...opts, privacyCheck: () => true }),
+    dispatch: async (_, msg) => {
+      sent.push(msg);
+      return { status: 'completed', text: '<img src=x onerror=bad()> ' + msg.target,
+        threadId: msg.threadId || msg.target, turnId: msg.id };
+    },
+    deliver: async (_, msg) => { delivered.push(msg); return { accepted: true }; }, ...adapters,
+  });
+  const host = document.querySelector('main'), get = key => host.querySelector('[data-ad="' + key + '"]');
+  const fill = (key, value) => {
+    const field = get(key);
+    field.value = value;
+    field.dispatchEvent(new window.Event('input', { bubbles: true }));
+  };
+  async function invoke(method, command) {
+    if (method === 'read') { assert.deepEqual(command, {}); return service.read(scope); }
+    assert.equal(method, 'act');
+    assert.equal(Object.hasOwn(command, 'material'), false);
+    commands.push(command);
+    const writing = command.type === 'delegate' || command.type === 'followup';
+    return service.act(scope, writing ? { ...command, material } : command);
+  }
+  let control;
+  function mount({ invoke: request = invoke, readPermit = () => null, ...options } = {}) {
+    control = mountDelegations(host, { profiles, material: () => material, ...options,
+      invoke: async (method, params) => {
+        if (method !== 'pendingPermit') return request(method, params);
+        assert.deepEqual(params, {});
+        return { permit: await readPermit() };
+      } });
+    return control;
+  }
+  t.after(() => {
+    control?.dispose();
+    window.close();
+    globals.forEach((key, i) => {
+      if (previous[i]) Object.defineProperty(globalThis, key, previous[i]);
+      else delete globalThis[key];
+    });
+  });
+  return { host, get, fill, mount, sent, delivered, commands, invoke, service };
+}
+
+test('qualification, explicit material and a confirmed read are required', async t => {
+  const ui = await setup(t);
+  for (const choices of [[], profiles.map(p => ({ ...p, available: false, reason: 'private raw reason' })),
+    [{ ...profiles[0], models: [] }], [{ ...profiles[0], available: 'true' }]]) {
+    await ui.mount({ profiles: choices }).ready;
+    assert.equal(ui.get('delegate').disabled, true);
+    assert.match(ui.host.textContent, /只能查看/);
+    assert.doesNotMatch(ui.host.textContent, /private raw/);
+  }
+  for (const selected of [null, { ...material, truncated: true }, { ...material, excluded: [{}] }]) {
+    await ui.mount({ material: selected ? () => selected : null }).ready;
+    ui.fill('pi', 'question');
+    assert.equal(ui.get('delegate').disabled, true);
+  }
+  for (const [reason, label] of [['dedicated_profile_missing', /尚未配置/], ['login_required', /需要登录/],
+    ['evidence_expired', /已过期/]]) {
+    await ui.mount({ profiles: [{ ...profiles[1], available: false, reason }] }).ready;
+    assert.match(ui.host.textContent, label);
+    assert.equal(ui.get('delegate').disabled, true);
+  }
+  await ui.mount({ invoke: async () => { throw Error('do not echo'); } }).ready;
+  ui.fill('pi', 'question');
+  assert.match(ui.host.textContent, /读取失败/);
+  assert.doesNotMatch(ui.host.textContent, /还没有委派|do not echo/);
+  assert.equal(ui.get('delegate').disabled, true);
+  assert.equal(ui.commands.length, 0);
+});
+
+const viaPi = [profiles[0], { ...profiles[1], viaPi: true }];
+const confirmed = cmd => ({ ok: true, requestId: cmd.commandId, expiresAt: Date.now() + 300000 });
+
+test('reopen recovers the owner grant without profiles, revocation survives slow or unreadable history', async t => {
+  const ui = await setup(t);
+  const saved = { target: 'codex', model: 'demo-small', requestId: crypto.randomUUID(), expiresAt: Date.now() + 120000 };
+  const history = Promise.withResolvers(), calls = [];
+  const view = ui.mount({ profiles: [], material: null, readPermit: () => saved, invoke(method, params) {
+    if (method === 'read') return history.promise;
+    calls.push({ method, params });
+    return { ok: true };
+  } });
+  await tick();
+  assert.ok(ui.get('instruction').textContent.endsWith(saved.requestId));
+  assert.equal(ui.get('refresh').disabled, true);
+  ui.get('revoke').click();
+  await tick();
+  history.reject(Error('stale_parent'));
+  await view.ready;
+  assert.equal(ui.get('instruction'), null);
+  assert.equal(ui.get('delegate'), null);
+  assert.match(ui.host.textContent, /已撤销/);
+  assert.deepEqual(calls, [{ method: 'act', params: { type: 'revoke', commandId: saved.requestId } }]);
+  await ui.mount({ readPermit: () => ({ ...saved, branchChanged: true }) }).ready;
+  assert.equal(ui.get('instruction'), null);
+  assert.match(ui.host.textContent, /原分支已变化/);
+  assert.ok(ui.get('revoke'));
+  assert.deepEqual(ui.sent, []);
+});
+
+test('stale permit reads cannot resurrect a revoked instruction or cross mounts', async t => {
+  const ui = await setup(t);
+  const saved = { target: 'pi', model: 'fixture/reader', requestId: crypto.randomUUID(), expiresAt: Date.now() + 90000 };
+  const late = Promise.withResolvers(), stale = Promise.withResolvers();
+  let read = 0;
+  await ui.mount({ readPermit: () => ++read === 1 ? saved : late.promise,
+    invoke: method => method === 'read' ? { items: [] } : { ok: true } }).ready;
+  ui.get('refresh').click();
+  ui.get('revoke').click();
+  await tick();
+  late.resolve(saved);
+  await tick();
+  assert.equal(ui.get('instruction'), null);
+  assert.match(ui.host.textContent, /已撤销/);
+  const old = ui.mount({ readPermit: () => stale.promise });
+  await ui.mount().ready;
+  stale.resolve(saved);
+  await old.ready;
+  assert.equal(ui.get('instruction'), null);
+  assert.equal(ui.get('revoke'), null);
+});
+
+test('Pi permission requires one eligible target and verified material, revoke uses only the original UUID', async t => {
+  const ui = await setup(t);
+  for (const profile of [profiles[1], { ...profiles[1], viaPi: 'true' }, { ...viaPi[1], available: false }]) {
+    await ui.mount({ profiles: [profile] }).ready;
+    assert.equal(ui.get('permit'), null);
+  }
+  const selection = structuredClone(material);
+  const calls = [], grant = Promise.withResolvers(), cancel = Promise.withResolvers();
+  let reads = 0;
+  await ui.mount({ profiles: viaPi, material: () => selection,
+    readPermit: async () => calls.length ? { ...await grant.promise, target: 'codex', model: 'codex-1' } : null,
+    invoke: async (method, command) => {
+      if (method === 'read') { reads++; return { items: [] }; }
+      assert.equal(method, 'act');
+      calls.push(command);
+      return command.type === 'permit' ? grant.promise : cancel.promise;
+    } }).ready;
+  assert.equal(ui.get('permit'), null);
+  ui.get('target-codex').click();
+  assert.equal(ui.get('permit'), null);
+  ui.get('target-pi').click();
+  assert.equal(ui.get('permit').disabled, true);
+  assert.match(ui.host.textContent, /5 分钟/);
+  assert.match(ui.host.textContent, /授权本身不调用模型/);
+  ui.fill('codex', '  inspect only  ');
+  selection.truncated = true;
+  ui.get('permit').click();
+  assert.equal(calls.length, 0);
+  assert.equal(ui.get('permit').disabled, true);
+  selection.truncated = false;
+  ui.get('refresh').click();
+  await tick();
+  const permit = ui.get('permit');
+  permit.click();
+  permit.click();
+  ui.get('delegate').click();
+  assert.equal(calls.length, 1);
+  const { commandId } = calls[0];
+  assert.match(commandId, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(calls[0], { type: 'permit', commandId, members: [{ target: 'codex', model: 'codex-1', prompt: 'inspect only' }] });
+  ui.fill('codex', 'changed draft');
+  grant.resolve(confirmed(calls[0]));
+  await tick();
+  assert.equal(reads, 2);
+  const instruction = '调用 gui_request_readonly_review 工具，requestId 为 ' + commandId;
+  assert.equal(ui.get('instruction').textContent, instruction);
+  assert.equal(ui.get('codex').value, 'changed draft');
+  assert.equal(document.querySelector('#parent').value, 'parent draft');
+  ui.get('target-pi').click();
+  ui.get('refresh').click();
+  await tick();
+  assert.equal(ui.get('instruction').textContent, instruction);
+  const revoke = ui.get('revoke');
+  revoke.click();
+  revoke.click();
+  cancel.resolve({ ok: true });
+  await tick();
+  assert.deepEqual(calls.slice(1), [{ type: 'revoke', commandId }]);
+  assert.doesNotMatch(ui.host.textContent, /gui_request_readonly_review/);
+  assert.match(ui.host.textContent, /已执行.*不受影响/);
+  assert.equal(ui.get('permit'), null);
+  assert.equal(reads, 3);
+});
+
+test('Pi permission hides unverified instructions and preserves revocation after lost responses', async t => {
+  const ui = await setup(t);
+  for (const reply of [cmd => ({ ...confirmed(cmd), requestId: 'other' }), cmd => ({ ...confirmed(cmd), expiresAt: 'later' }),
+    () => { throw Error('private reason'); }]) {
+    const calls = [];
+    await ui.mount({ profiles: viaPi.slice(1), invoke: async (method, command) => {
+      if (method === 'read') return { items: [] };
+      calls.push(command);
+      if (command.type === 'permit') return reply(command);
+      if (calls.length === 2) throw Error('private reason');
+      return { ok: true };
+    } }).ready;
+    ui.fill('codex', 'review');
+    ui.get('permit').click();
+    await tick();
+    assert.match(ui.host.textContent, /授权.*未确认/);
+    assert.doesNotMatch(ui.host.textContent, /gui_request_readonly_review|private reason/);
+    ui.get('revoke').click();
+    await tick();
+    assert.match(ui.host.textContent, /撤销.*未确认/);
+    assert.ok(!ui.get('permit') || ui.get('permit').disabled);
+    ui.get('revoke').click();
+    await tick();
+    assert.deepEqual(calls.slice(1), Array(2).fill({ type: 'revoke', commandId: calls[0].commandId }));
+    assert.equal(ui.get('permit').disabled, false);
+  }
+});
+
+test('Pi permission conflicts, expired replies and revoked parent never offer a stale instruction', async t => {
+  const ui = await setup(t);
+  const replies = [() => { throw Error('conflict'); }, cmd => ({ ...confirmed(cmd), expiresAt: Date.now() - 1 }),
+    confirmed, () => { throw Error('not_found'); }, () => { throw Error('stale_parent'); }];
+  await ui.mount({ profiles: viaPi.slice(1), invoke: async (method, cmd) => {
+    if (method === 'read') return { items: [] };
+    return replies.shift()(cmd);
+  } }).ready;
+  ui.fill('codex', 'review');
+  for (const text of [/已有请求/, /已过期/]) {
+    ui.get('permit').click();
+    await tick();
+    assert.match(ui.host.textContent, text);
+    assert.equal(ui.get('instruction'), null);
+    assert.equal(ui.get('revoke'), null);
+  }
+  ui.get('permit').click();
+  await tick();
+  assert.ok(ui.get('instruction'));
+  ui.get('revoke').click();
+  await tick();
+  assert.match(ui.host.textContent, /未找到可撤销/);
+  assert.doesNotMatch(ui.host.textContent, /已撤销|gui_request_readonly_review/);
+  ui.get('permit').click();
+  await tick();
+  assert.match(ui.host.textContent, /重新打开/);
+  assert.equal(ui.get('permit'), null);
+  assert.doesNotMatch(ui.host.textContent, /selected text/);
+  assert.equal(replies.length, 0);
+});
+
+test('Pi permission expires locally, refresh detects consumption, stale callbacks cannot restore instructions', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const ui = await setup(t);
+  const calls = [], late = Promise.withResolvers();
+  const owner = ui.mount({ profiles: viaPi.slice(1), invoke: async (method, cmd) => {
+    if (method === 'read') return ui.invoke(method, cmd);
+    calls.push(cmd);
+    return calls.length === 3 ? late.promise : confirmed(cmd);
+  } });
+  await owner.ready;
+  ui.fill('codex', 'review');
+  ui.get('permit').click();
+  await tick();
+  assert.ok(ui.get('instruction'));
+  t.mock.timers.tick(300000);
+  assert.equal(ui.get('instruction'), null);
+  assert.equal(ui.get('revoke'), null);
+  assert.match(ui.host.textContent, /已过期/);
+  ui.get('permit').click();
+  await tick();
+  assert.notEqual(calls[0].commandId, calls[1].commandId);
+  await ui.invoke('act', { ...calls[1], type: 'delegate' });
+  ui.get('refresh').click();
+  await tick();
+  assert.equal(ui.get('instruction'), null);
+  assert.equal(ui.get('revoke'), null);
+  assert.ok(ui.get('deliver'));
+  assert.equal(ui.delivered.length, 0);
+  ui.fill('codex', 'next question');
+  ui.get('permit').click();
+  await ui.mount().ready;
+  late.resolve(confirmed(calls[2]));
+  await tick();
+  assert.equal(ui.get('instruction'), null);
+  assert.equal(ui.get('revoke'), null);
+  assert.equal(calls.length, 3);
+});
+
+test('two targets, separate follow-up and manual return through real ledger, no parent text or automatic delivery', async t => {
+  const ui = await setup(t);
+  await ui.mount().ready;
+  assert.match(ui.host.textContent, /本分支还没有委派/);
+  assert.match(ui.host.textContent, /one\.js/);
+  assert.match(ui.host.textContent, /外发.*费用/);
+  ui.fill('pi', 'check A');
+  ui.get('target-codex').click();
+  assert.equal(ui.get('delegate').disabled, true);
+  ui.fill('codex', 'check B');
+  ui.get('delegate').click();
+  ui.get('delegate').click();
+  ui.fill('pi', 'new draft');
+  await tick();
+  assert.equal(ui.get('pi').value, 'new draft');
+  assert.equal(ui.get('codex').value, '');
+  assert.equal(ui.host.querySelector('img'), null);
+  assert.deepEqual(ui.sent.map(m => m.prompt), ['check A', 'check B']);
+  assert.equal(ui.commands.length, 1);
+  const [batch] = ui.service.read(scope).items;
+  const id = batch.members[1].id;
+  ui.get('fold-' + id).click();
+  ui.fill(id, 'only B');
+  ui.get(id).parentElement.querySelector('button').click();
+  await tick();
+  assert.equal(ui.sent[2].target, 'codex');
+  assert.equal(ui.sent[2].threadId, 'codex');
+  assert.equal(ui.sent[2].prompt, 'only B');
+  assert.equal(ui.delivered.length, 0);
+  ui.get('refresh').click();
+  await tick();
+  assert.equal(ui.delivered.length, 0);
+  ui.get('deliver').click();
+  ui.get('deliver').click();
+  await tick();
+  assert.equal(ui.commands.at(-1).mode, 'manual');
+  assert.equal(ui.delivered.length, 1);
+  assert.match(ui.host.textContent, /已接收，未核实收录/);
+  assert.equal(document.querySelector('#parent').value, 'parent draft');
+  assert.doesNotMatch(JSON.stringify(ui.commands), /parent draft|selected text|autoReturn/);
+});
+
+test('busy return requires another click with a new key, lost retry acknowledgement closes the action', async t => {
+  const calls = [];
+  const ui = await setup(t, { deliver: (_, body) => {
+    calls.push(body);
+    if (calls.length === 1) return { accepted: false, notSent: true, reason: 'runtime_busy' };
+    throw Error('lost');
+  } });
+  await ui.mount().ready;
+  ui.fill('pi', 'review');
+  ui.get('delegate').click();
+  await tick();
+  const send = ui.get('deliver');
+  send.click();
+  send.click();
+  await tick();
+  assert.match(ui.host.querySelector('[role=status]').textContent, /父会话正忙.*未发送/);
+  ui.get('refresh').click();
+  await tick();
+  assert.match(ui.host.querySelector('article').textContent, /父会话正忙.*未发送/);
+  const retry = ui.get('deliver');
+  assert.equal(retry.textContent, '重试带回');
+  assert.equal(retry.disabled, false);
+  assert.equal(calls.length, 1);
+  send.click();
+  retry.click();
+  retry.click();
+  await tick();
+  const commands = ui.commands.filter(c => c.type === 'deliver');
+  assert.equal(commands.length, 2);
+  assert.notEqual(commands[0].commandId, commands[1].commandId);
+  assert.ok(commands[1].revision > commands[0].revision);
+  assert.equal(commands[1].mode, 'manual');
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], calls[0]);
+  assert.match(ui.host.textContent, /带回状态未知，请勿重发/);
+  assert.doesNotMatch(ui.host.textContent, /父会话正忙/);
+  assert.equal(ui.get('deliver'), null);
+});
+
+test('material changes and command conflicts retain edits, uncertain retries reuse the original command key', async t => {
+  const ui = await setup(t);
+  const selection = structuredClone(material);
+  const calls = [];
+  await ui.mount({ material: () => selection, invoke: async (method, cmd) => {
+    if (method === 'read') return { items: [] };
+    calls.push(cmd);
+    throw Error('command_conflict');
+  } }).ready;
+  ui.fill('pi', 'keep this question');
+  selection.text = 'new preview';
+  ui.get('delegate').click();
+  await tick();
+  assert.equal(calls.length, 0);
+  assert.match(ui.host.textContent, /材料已变更/);
+  for (let n = 0; n < 2; n++) {
+    ui.get('delegate').click();
+    await tick();
+    assert.match(ui.host.textContent, /记录已变化/);
+    assert.equal(ui.get('pi').value, 'keep this question');
+  }
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].commandId, calls[1].commandId);
+});
+
+test('stop is reachable before dispatch resolves and late completion cannot offer return', async t => {
+  const flight = Promise.withResolvers();
+  let signal;
+  const ui = await setup(t, { dispatch: async (_, msg, options) => {
+    signal = options.signal;
+    await flight.promise;
+    return { status: 'completed', threadId: 'thread', turnId: msg.id, text: 'late reply' };
+  } });
+  await ui.mount().ready;
+  ui.fill('pi', 'run');
+  ui.get('delegate').click();
+  await tick();
+  assert.equal(ui.get('delegate').disabled, true);
+  ui.get('stop').click();
+  await tick();
+  assert.equal(signal.aborted, true);
+  flight.resolve();
+  await tick();
+  assert.equal(ui.get('deliver'), null);
+  assert.match(ui.host.textContent, /已请求停止/);
+  assert.equal(ui.delivered.length, 0);
+});
+
+test('stale read cannot revive replaced view, stale parent revokes controls and data', async t => {
+  const ui = await setup(t);
+  const first = Promise.withResolvers();
+  const old = ui.mount({ invoke: () => first.promise });
+  const owner = ui.mount();
+  await owner.ready;
+  first.resolve({ items: [{ id: 'stale' }] });
+  await old.ready;
+  old.dispose();
+  assert.equal(ui.host.children.length, 1);
+  assert.match(ui.host.textContent, /本分支还没有委派/);
+  await ui.mount({ invoke: async () => { throw Error('stale_parent'); } }).ready;
+  assert.doesNotMatch(ui.host.textContent, /selected text/);
+  assert.match(ui.host.textContent, /重新打开/);
+  assert.equal(ui.get('delegate'), null);
+});
+
+test('single Pi accepts a provider/model path and never offers native resume', async t => {
+  const ui = await setup(t);
+  const id = 'magpie/workbuddy/deepseek-v4.1-flash';
+  await ui.mount({ profiles: [{ id: 'pi', name: 'Pi', available: true, models: [{ id, name: id }] }] }).ready;
+  ui.fill('pi', 'only Pi');
+  ui.get('delegate').click();
+  await tick();
+  assert.deepEqual(ui.sent.map(item => item.model), [id]);
+  assert.match(ui.host.textContent, /一次性审阅/);
+  assert.equal(ui.get('followup'), null);
+  assert.ok(ui.get('deliver'));
+});
+
+test('revocation invalidates a racing read, even before the view is replaced', async t => {
+  const ui = await setup(t);
+  let reads = 0;
+  const late = Promise.withResolvers();
+  await ui.mount({ invoke: async method => {
+    if (method === 'read') return ++reads === 1 ? { items: [] } : late.promise;
+    throw Error('stale_parent');
+  } }).ready;
+  ui.fill('pi', 'submit');
+  ui.get('delegate').click();
+  await tick();
+  late.resolve({ items: [{ id: 'batch', revision: 1, receipt: { state: 'pending' }, status: 'completed',
+    members: [{ id: 'child', model: 'fixture', target: 'pi', status: 'completed', text: 'old result' }] }] });
+  await tick();
+  assert.doesNotMatch(ui.host.textContent, /old result|selected text/);
+  assert.equal(ui.get('deliver'), null);
+  assert.match(ui.host.textContent, /重新打开/);
+});

@@ -14,21 +14,32 @@
   overflow-wrap: anywhere;
 }
 .agent-platform .ap-header,
-.agent-platform .ap-row {
+.agent-platform .ap-row,
+.agent-platform .ap-profiles {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--ui-space-2);
 }
 .agent-platform .ap-header { justify-content: flex-start; }
+.agent-platform .ap-field .ds-input::placeholder { color: var(--ds-text-secondary); }
 .agent-platform .ap-header h2 { order: -1; flex: 1 1 auto; }
 .agent-platform h2 {
   margin: 0;
   font-size: var(--text-xl);
   font-weight: var(--font-weight-semibold);
-  line-height: var(--leading-title);
+  line-height: var(--leading-body);
 }
-.agent-platform .ap-pane {
+.agent-platform .ap-nav { padding-inline: var(--ui-space-1); }
+.agent-platform .ap-nav .ds-segmented { flex-wrap: wrap; max-width: 100%; }
+.agent-platform .ap-nav .ds-segment-item { max-width: 100%; height: auto; min-height: 26px; white-space: normal; }
+.agent-platform .ap-body {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+}
+.agent-platform .ap-pane:not([hidden]) {
   flex: 1;
   overflow: auto;
   overscroll-behavior: contain;
@@ -37,7 +48,8 @@
   min-height: 0;
   padding: var(--ui-space-1) var(--ui-space-1) var(--ui-space-5);
 }
-.agent-platform .ap-material {
+.agent-platform .ap-material,
+.agent-platform .ap-profiles {
   padding: var(--ui-space-1) var(--ui-space-3) var(--ui-space-2);
 }
 .agent-platform .ap-material summary {
@@ -77,7 +89,6 @@
   line-height: var(--leading-ui);
   resize: vertical;
 }
-.agent-platform .ap-field .ds-input::placeholder { color: var(--ds-text-secondary); }
 .agent-platform .ap-note,
 .agent-platform .ap-error,
 .agent-platform .ap-text {

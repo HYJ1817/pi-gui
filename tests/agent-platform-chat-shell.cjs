@@ -1,0 +1,331 @@
+'use strict';
+// Opt in. Real production shell, auth, HTTP and platform services. Only the
+// existing chat transport is a fixture. No external accounts or model calls.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { setTimeout: sleep } = require('node:timers/promises');
+const { testTemp } = require('./fixtures/test-temp.cjs');
+const { fixture } = require('./fixtures/agent-platform.cjs');
+const { launchChromium } = require('./fixtures/provider-auth-rebuild-cdp.cjs');
+const { buildFixture } = require('./project-tasks-fixture.cjs');
+const root = path.resolve(__dirname, '../public');
+const world = testTemp('pi-platform-shell-', { evidence: true });
+const out = path.join(world, 'evidence');
+fs.mkdirSync(out);
+console.log(out);
+function assets(req, res) {
+  const name = new URL(req.url, 'http://localhost').pathname;
+  const file = path.resolve(root, name === '/' ? 'index.html' : '.' + name);
+  const mime = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.woff2': 'font/woff2',
+    '.svg': 'image/svg+xml', '.png': 'image/png' }[path.extname(file)];
+  if (mime && file.startsWith(root + path.sep) && fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
+    res.writeHead(200, { 'Content-Type': mime });
+    return fs.createReadStream(file).pipe(res);
+  }
+  res.writeHead(404); res.end();
+}
+async function main() {
+  const script = await buildFixture(world);
+  let reason, enabled = false;
+  const launches = [], turns = [];
+  const cwd = path.join(world, 'simulation', 'work');
+  fs.mkdirSync(cwd, { recursive: true });
+  const identity = 'a'.repeat(64);
+  // The transport double never spawns a process. Exercise the actual scoped
+  // endpoint, material verification, private journal and native history match.
+  const f = await fixture({ world, assets, qualification: {
+    enabled: () => enabled, chatProfile: () => ({ reason }),
+    chat: () => ({ cwd, identity, claim: () => ({ identity }) }),
+  }, compose({ registry }) {
+    registry.reserveExternal = async ({ cwd, cleanup }) => ({
+      instanceId: 'fixture', cwd, assertCurrent() {}, release: () => cleanup({ instanceId: 'fixture' }),
+    });
+    return { drivers: { codex({ instanceId, onEvent, profile }) {
+      launches.push(profile ? 'simulation' : 'driver');
+      const threadId = 'local-thread';
+      return {
+        probe: () => profile ? { available: true, models: [{ id: 'offline', name: 'Offline' }],
+          evidence: { scope: 'simulation', source: 'codex', transport: 'stdio', production: false,
+            handshake: 'yes', account: 'yes', catalog: 'yes' } } : { available: false, reason: 'qualification_required', models: [] },
+        start: ({ model }) => ({ model, threadId }),
+        history: () => ({ threadId, turns }),
+        turn({ text }) {
+          const turnId = 'turn-' + (turns.length + 1);
+          if (text === 'reject') throw Object.assign(Error('rejected'), { acceptance: 'rejected' });
+          const answer = turns.length ? '第二轮已核对。' : '第一轮已核对。';
+          onEvent({ type: 'accepted', source: 'codex', scope: 'simulation', instanceId, threadId, turnId, seq: 1 });
+          turns.push({ turnId, status: 'completed', messages: [{ role: 'user', text }, { role: 'assistant', text: answer }] });
+          return { turnId, status: 'completed', text: answer };
+        },
+        close: () => ({ instanceId, cleanup: 'confirmed', exited: true, temporaryRemoved: true }),
+      };
+    } } };
+  } });
+  const report = { platform: process.platform, fixture: 'Production shell, localhost platform fixture and offline Codex detector', checks: [], errors: [], probes: 0 };
+  let driver;
+  try {
+    driver = await launchChromium({ world, profile: path.join(world, 'profile'), env: { ...process.env, TEMP: world, TMP: world }, baseUrl: f.baseUrl });
+    const { cdp, evaluate: js, wait, key, click, fill, screenshot } = driver;
+    report.browser = (await cdp.send('Browser.getVersion')).product;
+    cdp.on('Runtime.exceptionThrown', event => report.errors.push(event.exceptionDetails.exception?.description || 'exception'));
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: '(() => { const native = window.fetch.bind(window);' +
+      script + '; { const [a,b] = extensionTest.sessions;' +
+      'b.workspace = {...a.workspace}; const { projectId, workspaceId, workspaceEpoch } = a.workspace;' +
+      'Object.assign(b.owner,{ projectId, workspaceId, workspaceEpoch }); } const mock = window.fetch; window.fetch=(url,opt)=>url==="/api/agent-platform"?' +
+      'native(url,{...opt,headers:{...opt.headers,"x-pi-gui-token":"fixture"}}):mock(url,opt); })()' });
+    const show = selector => '!!document.querySelector(' + JSON.stringify(selector) + ')?.offsetWidth';
+    const shot = async name => {
+      await js('document.fonts.ready.then(()=>true)');
+      await sleep(180);
+      const data = await js('(' + function () {
+        const root = document.querySelector('.agent-platform') || document.querySelector('.pt-page');
+        const visible = [...root.querySelectorAll('button, textarea, input, summary')].filter(n => n.offsetWidth);
+        return { width: innerWidth, height: innerHeight, language: document.documentElement.lang,
+          dpr: devicePixelRatio, scale: getComputedStyle(document.documentElement).getPropertyValue('--font-scale'),
+          reduced: matchMedia('(prefers-reduced-motion: reduce)').matches, theme: document.documentElement.dataset.theme, controls: visible.length,
+          overflow: Math.max(...[root, document.documentElement, ...root.querySelectorAll('.ap-pane, .ap-body')]
+            .map(el => el.scrollWidth - el.clientWidth)), focus: document.activeElement.className,
+          outside: visible.filter(n => n.getBoundingClientRect().right > innerWidth + 1 || n.getBoundingClientRect().left < -1).length };
+      } + ')()');
+      await screenshot(path.join(out, name + '.png'));
+      report.checks.push({ name, ...data });
+      assert.ok(data.controls && !data.outside && data.overflow <= 1, JSON.stringify(data));
+    };
+    for (const [width, theme, lang, project] of [[1320, 'light', 'zh-CN', 'classic'], [700, 'dark', 'en', 'A'],
+      [1320, 'dark', 'en', 'classic'], [700, 'light', 'zh-CN', 'A']]) {
+      const prefix = project + '-' + theme;
+      // Each scenario starts with an unused fixture origin. An earlier Runtime
+      // selection would otherwise restore over the Classic composer on reload.
+      await cdp.send('Storage.clearDataForOrigin', { origin: f.baseUrl, storageTypes: 'local_storage' });
+      if (report.checks.length) await js('sessionStorage.clear()');
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: width === 700 ? 600 : 820, deviceScaleFactor: 1, mobile: false });
+      await cdp.send('Page.navigate', { url: f.baseUrl + '/' });
+      await wait('document.readyState==="complete" && window.pt && document.querySelector("#stream")?.textContent.includes("检查消息列表")', 'loaded');
+      await sleep(420);
+      await js('extensionTest.emit({type:"execution_branch",bridgeRun:1,legacyOwner:extensionTest.legacyOwner,_seq:0,executionClassic:{branchEpoch:2,sessionId:"classic",observedAt:Date.now()}})');
+      await js('(async()=>{(await import("/ui-language.js")).setUiLanguage("' + lang + '");document.documentElement.dataset.theme="' + theme +
+        '";document.documentElement.style.setProperty("--font-scale","' + (lang === 'en' ? 1.2 : 1) + '");return true})()');
+      if (project === 'A') {
+        await js('pt.focus("A").then(()=>true)');
+        await wait('pt.view()==="runtime" && document.querySelector("#runtimeView .rtc-composer textarea")', 'runtime');
+      }
+      const input = project === 'A' ? '#runtimeView .rtc-composer textarea' : '#input';
+      await wait(show(input), 'visible composer');
+      await fill(input, 'draft-' + project);
+      const before = f.calls.length;
+      await click('#projectTasks');
+      await wait(show('.pt-collaborate'), 'tasks');
+      assert.equal(f.calls.length, before);
+      await shot(prefix + '-entry');
+      await click('.pt-collaborate');
+      await wait(show('.ap-material summary'), 'material');
+      await wait('!document.querySelector(".agent-conversations").hasAttribute("aria-busy")', 'history loaded');
+      assert.equal(await js('document.querySelector(".ac-error").hidden'), true);
+      await shot(prefix + '-chat');
+      assert.equal(f.calls.length, before + 1);
+      await click('.ap-material summary');
+      await fill('[data-platform=files]', 'notice.txt');
+      await click('[data-platform=preview]');
+      await wait(show('[data-platform=attach]'), 'attach');
+      assert.equal(await js('pt.body().includes("Example ' + (project === 'A' ? 0 : 2) + '")'), true);
+      await shot(prefix + '-material');
+      await click('[data-platform=attach]');
+      await click('[data-conversation=new]');
+      await fill('[data-conversation=prompt]', 'Notes · 请核对选定材料');
+      assert.equal(launches.length, report.probes);
+      reason = undefined;
+      await click('[data-conversation=probe]');
+      await wait('document.querySelector(".ac-hint[role=status]:not([hidden])")?.textContent.includes("Magpie") && !document.querySelector("[data-conversation=probe]").disabled', 'disabled host');
+      assert.equal(await js('document.querySelector("[data-conversation=review]").disabled'), true);
+      assert.match(await js('pt.body()'), /尚未启用 Magpie|Magpie is not enabled/);
+      await click('.ac-setup summary');
+      assert.match(await js('pt.body()'), /PI_GUI_REVIEW_PROJECT.*PI_GUI_CODEX_CONFIG/s);
+      report.probes++;
+      assert.equal(launches.length, report.probes);
+      await shot(prefix + '-disabled');
+      for (const [code, pattern] of [
+        ['invalid_configuration', /Magpie 配置无效|Invalid Magpie configuration/],
+        ['storage_unverified', /存储目录的安全性|storage could not be verified/],
+        ['profile_changed', /配置已变更|Profile changed/],
+      ]) {
+        reason = code;
+        await click('[data-conversation=probe]');
+        await wait('!document.querySelector("[data-conversation=probe]").disabled', code);
+        assert.match(await js('pt.body()'), pattern);
+        assert.equal(await js('document.querySelector("[data-conversation=review]").disabled'), true);
+        assert.equal(launches.length, ++report.probes);
+      }
+      async function cancelDeparture(action, destination) {
+        const calls = f.calls.length;
+        await js('pt.originalPrompt = document.querySelector("[data-conversation=prompt]"); true');
+        await action();
+        await wait('!document.querySelector("#confirmLayer").hidden || pt.view()!=="tasks"', destination);
+        assert.equal(await js('pt.view()'), 'tasks', destination + ' must wait for consent');
+        assert.equal(await js('document.activeElement.matches("#confirmCard .btn:not(.danger)")'), true);
+        if (['extensions', 'switch'].includes(destination)) await shot(prefix + '-' + destination + '-confirm');
+        await click('#confirmCard .btn:not(.danger)');
+        await wait('document.querySelector("#confirmLayer").hidden', 'cancel ' + destination);
+        assert.equal(await js('pt.view()'), 'tasks');
+        assert.equal(await js('pt.originalPrompt === document.querySelector("[data-conversation=prompt]")'), true);
+        assert.equal(await js('document.querySelector("[data-conversation=prompt]").value'), 'Notes · 请核对选定材料');
+        assert.equal(await js('document.querySelector("[data-platform=files]").value'), 'notice.txt');
+        assert.match(await js('document.querySelector(".ap-material summary").innerText'), /1/);
+        assert.equal(f.calls.length, calls, 'cancel must not remount collaboration');
+      }
+      await cancelDeparture(() => click('#navExtensions'), 'extensions');
+      assert.equal(await js('document.activeElement.id'), 'navExtensions');
+      await cancelDeparture(() => click('#navGlobalMore'), 'settings');
+      await cancelDeparture(async () => {
+        for (const type of ['keyDown', 'keyUp']) {
+          await cdp.send('Input.dispatchKeyEvent', { type, code: 'Digit4', key: '4', modifiers: 1, windowsVirtualKeyCode: 52 });
+        }
+      }, 'Alt+4');
+      const sidebar = id => '.pj-sess[data-conversation-id="' + id + '"] .pj-sess-primary';
+      const sibling = sidebar(f.b.conversationId);
+      if (project === 'A') {
+        await wait(show(sibling), 'same-project session B');
+        await cancelDeparture(() => click(sibling), 'switch');
+      } else {
+        await cancelDeparture(() => js('import("/palette-model.js").then(m => m.registeredCommands().find(c => c.id === "view.processes").run())'), 'processes');
+        await js('extensionTest.classic("confirm",{id:"approval-guard",title:"Pending",message:"Fixture"})');
+        await wait(show('#btnPendingClassicApproval'), 'pending approval');
+        await cancelDeparture(() => click('#btnPendingClassicApproval'), 'approval');
+        await js('extensionTest.emit({type:"extension_ui_expired",id:"approval-guard",bridgeRun:1})');
+      }
+      await click('[data-platform=pi]');
+      await wait(show('#confirmCard button'), 'discard confirmation');
+      await key('Escape');
+      await wait('document.querySelector("#confirmLayer").hidden', 'kept');
+      assert.equal(await js('document.querySelector("[data-conversation=prompt]").value'), 'Notes · 请核对选定材料');
+      await click('.ap-material summary');
+      assert.equal(await js('document.querySelector("[data-platform=files]").value'), 'notice.txt');
+      await key('Escape');
+      await wait(show('#confirmCard button'), 'discard confirmation again');
+      await js('[...document.querySelectorAll("#confirmCard button")].find(b=>/舍弃|Discard/.test(b.textContent)).click()');
+      await wait(show('.pt-collaborate'), 'discard');
+      assert.equal(await js('document.activeElement.matches(".pt-collaborate")'), true);
+      await click('.pt-collaborate');
+      await wait(show('[data-conversation=new]'), 'new draft');
+      await click('[data-conversation=new]');
+      await fill('[data-conversation=prompt]', 'message only');
+      await click('#navExtensions');
+      await wait(show('#confirmCard .btn.danger'), 'discard message only');
+      await click('#confirmCard .btn.danger');
+      await wait('pt.view()==="extensions" && !!document.querySelector("#extensionsTabInstalled")', 'extensions after consent');
+      assert.equal(await js('document.querySelector(".agent-platform")'), null);
+      assert.equal(await js('document.querySelector("#navExtensions").getAttribute("aria-current")'), 'page');
+      await click('#projectTasks');
+      await click('.pt-collaborate');
+      await wait(show('.ap-material summary'), 'reopen');
+      assert.equal(await js('document.querySelector("[data-conversation=prompt]").value'), '');
+      await key('Escape');
+      await wait(show('.pt-collaborate'), 'back');
+      await click('.pt-collaborate');
+      await wait(show('[data-platform=pi]'), 'direct Pi return');
+      await click('[data-platform=pi]');
+      await wait(show(input), 'chat');
+      assert.equal(await js('document.querySelector("' + input + '").value'), 'draft-' + project);
+      await wait('document.activeElement.matches("' + input + '")', 'Pi composer focus');
+      assert.equal(await js('document.querySelector(".agent-platform")'), null);
+      if (project === 'classic') {
+        await click('#navGlobalMore');
+        await click('#navPlanner');
+        await click('.pt-collaborate');
+        await click('.ap-material summary');
+        await fill('[data-platform=files]', 'material-only.txt');
+        await click('#navAppearance');
+        await wait(show('#confirmCard .btn.danger'), 'settings detail');
+        await key('Escape');
+        assert.equal(await js('pt.view()'), 'planner');
+        assert.equal(await js('document.querySelector("[data-platform=files]").value'), 'material-only.txt');
+        await click('#navAppearance');
+        await click('#confirmCard .btn.danger');
+        await wait(show('.appearance-card'), 'settings detail after consent');
+        assert.equal(await js('document.querySelector("#navAppearance").getAttribute("aria-current")'), 'page');
+        assert.equal(await js('document.querySelector(".agent-platform")'), null);
+      }
+      if (project === 'A') {
+        await click('#projectTasks');
+        await click('.pt-collaborate');
+        await click('.ap-material summary');
+        await fill('[data-platform=files]', 'unsent.txt');
+        await click(sibling);
+        await wait(show('#confirmCard .btn.danger'), 'discard material only');
+        await click('#confirmCard .btn.danger');
+        await wait('pt.view()==="runtime" && document.querySelector(".pj-sess.on")?.dataset.conversationId===pt.ids.B', 'selected B');
+        await click(sidebar(f.a.conversationId));
+        await wait('document.querySelector(".pj-sess.on")?.dataset.conversationId===pt.ids.A', 'selected A');
+        await click('#projectTasks');
+        await click('.pt-collaborate');
+        assert.equal(await js('document.querySelector("[data-platform=files]").value'), '');
+      }
+      console.log(project, theme, 'pass');
+    }
+    assert.deepEqual(driver.blocked, []);
+    assert.deepEqual(launches, Array(16).fill('driver'));
+    assert.deepEqual(report.errors, []);
+    assert.deepEqual(fs.readdirSync(f.dataDir), []);
+    enabled = true;
+    const prompt = '[data-conversation=prompt]';
+    await click('[data-conversation=new]');
+    await click('[data-conversation=probe]');
+    await wait('!document.querySelector("[data-field=codex-model]").disabled', 'simulation enabled');
+    await click('[data-field=codex-model]');
+    await click('.ds-picker-option[data-value=offline]');
+    await click('.ap-material summary');
+    await fill('[data-platform=files]', 'notice.txt');
+    await click('[data-platform=preview]');
+    await wait(show('[data-platform=attach]'), 'material for simulation');
+    await click('[data-platform=attach]');
+    async function send(text, expected) {
+      await fill(prompt, text);
+      await wait('!document.querySelector("[data-conversation=review]").disabled', 'review enabled');
+      await click('[data-conversation=review]');
+      assert.match(await js('pt.body()'), /确认模拟发送/);
+      await click('[data-conversation=confirm]');
+      await wait('pt.body().includes(' + JSON.stringify(expected) + ') && !document.querySelector("textarea.ac-prompt").readOnly', expected);
+    }
+    await send('请核对材料。', '第一轮已核对');
+    assert.match(turns[0].messages[0].text, /Example 0/);
+    await click('.ap-material summary');
+    await click('[data-platform=clear]');
+    await click('.ap-material summary');
+    await send('reject', '未接收消息');
+    assert.equal(await js('document.querySelector("textarea.ac-prompt").value'), 'reject');
+    assert.doesNotMatch(await js('pt.body()'), /结果未知/);
+    await send('请再次核对。', '第二轮已核对');
+    assert.equal(turns[1].messages[0].text, '请再次核对。');
+    await click('[data-platform=back]');
+    await wait(show('.pt-collaborate'), 'back to tasks');
+    enabled = false;
+    const count = launches.length;
+    await click('.pt-collaborate');
+    await wait('!document.querySelector("[data-field=codex-history]").disabled', 'history without probe');
+    await click('[data-field=codex-history]');
+    await click('.ds-picker-option');
+    await wait('pt.body().includes("第二轮已核对")', 'reopen history');
+    assert.match(await js('pt.body()'), /第一轮已核对/);
+    assert.equal(launches.length, count);
+    assert.equal(turns.length, 2);
+    assert.deepEqual(f.actions, []);
+    assert.equal(await js('document.querySelector("[data-conversation=review]").disabled'), true);
+    await shot('A-light-history');
+    assert.deepEqual(driver.blocked, []);
+    assert.deepEqual(report.errors, []);
+    report.completedTurns = turns.length;
+    report.passed = true;
+  } catch (error) {
+    if (driver) {
+      await driver.screenshot(path.join(out, 'failure.png')).catch(() => {});
+      console.error(await driver.evaluate('window.pt?.body().slice(0,500)').catch(() => null), report.errors);
+    }
+    throw error;
+  } finally {
+    if (driver) await driver.close();
+    await f.close();
+    report.requests = f.calls;
+    fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify(report, null, 2));
+  }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -29,11 +29,12 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   let registry = createRuntimeRegistry(options);
   const reject = (fn, code) => assert.rejects(fn, e => e.code === code);
   const start = (id, extra = {}) => registry.start({ id, epoch: 'epoch-' + id, ...extra });
-  function controlled(name, { locator = () => null, cleanup = async () => {}, beforeAdapter = async () => {}, admission, adapterExtra = null, sessionTitle, compactionCheckMs } = {}) {
+  function controlled(name, { locator = () => null, cleanup = async () => {}, beforeAdapter = async () => {},
+    validateWorkspace, admission, beforeCommand, adapterExtra = null, sessionTitle, compactionCheckMs } = {}) {
     const scopedEvents = [], children = [];
     const w = { ...workspaces.get('A') };
     const instance = createRuntimeRegistry({ dataDir: path.join(dir, name), resolveWorkspace: async () => ({ ...w }),
-      validateWorkspace: async () => {}, admission, sessionTitle, compactionCheckMs, publish: e => scopedEvents.push(e),
+      validateWorkspace, admission, beforeCommand, sessionTitle, compactionCheckMs, publish: e => scopedEvents.push(e),
       factory: async (context, emit) => {
         const index = children.length; let disposed = false;
         const adapter = { emit, context, disposeCalls: 0,
@@ -305,6 +306,188 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
         release({ sessionId: owner.sessionId, isCompacting: false, isStreaming: false, pendingMessageCount: 0 }); await tick();
         assert.equal(item().compactionId, second);
         await reject(() => f.instance.command(next, { type: 'prompt' }), 'runtime_busy');
+      } finally { await f.instance.dispose(); }
+    });
+    await check('委派带回在 RPC 停止守卫和候选任务准入拒绝时均能证明零发送', async () => {
+      let blocked = null, stopping = false;
+      const f = controlled('prompt-blocked', { beforeCommand: () => blocked });
+      try {
+        await f.instance.start({}); await tick();
+        const owner = f.instance.snapshot().items[0].owner, child = f.children[0], sent = [];
+        const submit = (confirmPrompt = true) => f.instance.command(owner,
+          { type: 'prompt', message: 'return' }, { confirmPrompt });
+        child.captureCommandGuard = () => () => {
+          if (stopping) throw Object.assign(Error('stop'), { code: 'stop_in_progress' });
+        };
+        child.send = (cmd, { beforeSend }) => {
+          beforeSend();
+          sent.push(cmd);
+          child.emit({ type: 'response', command: 'prompt', success: true, id: cmd.id, data: { disposition: 'started' } });
+        };
+        const refused = { ok: false, notSent: true, reason: 'runtime_busy' };
+        stopping = true;
+        const guard = await submit();
+        stopping = false;
+        blocked = 'runtime_busy';
+        const candidate = await submit();
+        assert.deepEqual({ guard, candidate }, {
+          guard: { ...refused, reason: 'stop_in_progress' }, candidate: refused,
+        });
+        blocked = 'maintenance';
+        await reject(submit, 'maintenance');
+        blocked = null;
+        assert.equal(sent.length, 0);
+        assert.deepEqual(await submit(), { ok: true, disposition: 'started' });
+        assert.equal(sent.length, 1);
+      } finally { await f.instance.dispose(); }
+    });
+    await check('委派带回跨过完整 Stop 仅在身份仍有效且发送前允许手动重试', async () => {
+      const { createRpcBridge } = await import('../server/rpc-bridge.js');
+      const { EventEmitter } = require('node:events'), { PassThrough } = require('node:stream');
+      const pi = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {},
+      });
+      const writes = [];
+      pi.stdin.on('data', line => {
+        const { type, id } = JSON.parse(line);
+        writes.push(type);
+        const data = { get_state: { sessionId: 'native-controlled-A', isStreaming: false, isCompacting: false, pendingMessageCount: 0 },
+          clear_queue: { steering: [], followUp: [] }, abort: {}, prompt: { disposition: 'started' } }[type];
+        assert.ok(data, type);
+        setImmediate(() => pi.stdout.write(JSON.stringify({ type: 'response', command: type, id, success: true, data }) + '\n'));
+      });
+      let gate, workspaceGeneration = 1, authorized = true;
+      const f = controlled('prompt-stop-generation', { validateWorkspace: () => {
+        if (gate) { gate.entered = true; return gate.promise; }
+      } });
+      const rpc = createRpcBridge({
+        runtime: { getCurrentCwd: () => f.workspace.cwd, getWorkspaceGeneration: () => workspaceGeneration, isShuttingDown: () => false },
+        publish: event => f.children[0].emit(event), piBin: 'fixture-pi', isWin: false, env: {}, spawnProcess: () => pi,
+      });
+      try {
+        await f.instance.start({}); await tick();
+        await rpc.start(); pi.emit('spawn'); await tick();
+        assert.equal(rpc.getState().bridgeState, 'ready');
+        const { owner, execution } = f.instance.snapshot().items[0], child = f.children[0], sent = [];
+        const prompt = { type: 'prompt', message: 'return' };
+        const submit = (confirmPrompt = true) => f.instance.command(owner, prompt, {
+          confirmPrompt, requestConnected: () => authorized && f.instance.isExecutionBranchCurrent(owner, execution.branchEpoch),
+        });
+        const stop = () => f.instance.command(owner, { type: 'abort' });
+        child.captureCommandGuard = rpc.captureCommandGuard;
+        child.abortAndWait = rpc.abortAndWait;
+        child.send = (cmd, { beforeSend }) => {
+          sent.push(cmd); beforeSend(); rpc.send(cmd);
+        };
+        async function crossStop({ alreadyStopping = false, confirmPrompt = true, invalidate } = {}) {
+          gate = Promise.withResolvers();
+          const stopping = alreadyStopping && stop();
+          const pending = submit(confirmPrompt);
+          try {
+            assert.equal(gate.entered, true);
+            assert.equal(Boolean(rpc.stopState()), alreadyStopping);
+            assert.equal((await (stopping || stop())).ok, true);
+            assert.equal(rpc.stopState(), null);
+            invalidate?.();
+          } finally { gate.resolve(); gate = null; }
+          return pending;
+        }
+        const refused = { ok: false, notSent: true, reason: 'stop_in_progress' };
+        const results = [];
+        for (const alreadyStopping of [true, false]) {
+          results.push(await crossStop({ alreadyStopping }).catch(error => error.code));
+        }
+        assert.equal(sent.length, 0);
+        assert.deepEqual(results, [refused, refused]);
+        const send = child.send;
+        async function adapterStop({ invalidate, afterWrite = false } = {}) {
+          const entered = Promise.withResolvers(), release = Promise.withResolvers();
+          child.send = async (cmd, { beforeSend }) => {
+            if (afterWrite) { beforeSend(); sent.push(cmd); }
+            entered.resolve();
+            await release.promise;
+            // The tool proof may expire before session-runtime invokes
+            // its own RPC guard. The error code alone is not evidence.
+            throw Object.assign(Error('fixture'), { code: 'stale_runtime' });
+          };
+          const pending = submit();
+          try {
+            await entered.promise;
+            assert.equal((await stop()).ok, true);
+            invalidate?.();
+          } finally { release.resolve(); child.send = send; }
+          return pending;
+        }
+        assert.deepEqual(await adapterStop(), refused);
+        assert.equal(sent.length, 0);
+        await reject(() => adapterStop({ invalidate: () => { workspaceGeneration++; } }), 'stale_runtime');
+        await reject(() => adapterStop({ invalidate: () => { authorized = false; } }), 'stale_runtime');
+        authorized = true;
+        assert.equal(sent.length, 0);
+        await assert.rejects(crossStop({ confirmPrompt: false }), error => {
+          assert.deepEqual({ ...error }, { code: 'stale_runtime' });
+          return true;
+        });
+        await reject(() => crossStop({ invalidate: () => { workspaceGeneration++; } }), 'stale_runtime');
+        await reject(() => crossStop({ invalidate: () => { authorized = false; } }), 'stale_runtime');
+        authorized = true;
+        const stopping = stop();
+        const pending = submit();
+        workspaceGeneration++;
+        await reject(() => pending, 'stop_in_progress');
+        assert.equal((await stopping).ok, true);
+        assert.equal(sent.length, 0);
+        assert.deepEqual(await submit(), { ok: true, disposition: 'started' });
+        assert.equal(sent.length, 1);
+        child.emit({ type: 'agent_settled' });
+        const prior = sent.length;
+        await reject(() => adapterStop({ afterWrite: true }), 'stale_runtime');
+        assert.equal(sent.length, prior + 1);
+        const afterStop = sent.length;
+        await reject(() => crossStop({ alreadyStopping: true,
+          invalidate: () => child.emit({ type: 'execution_branch', bridgeRun: 1 }) }), 'stale_runtime');
+        assert.equal(sent.length, afterStop);
+        assert.equal(writes.filter(type => type === 'prompt').length, 1);
+      } finally { await rpc.stop(); await f.instance.dispose(); }
+    });
+    await check('委派带回只认匹配的 prompt 回执，等待期间不可重复提交，断线不重发', async () => {
+      const f = controlled('prompt-proof');
+      try {
+        await f.instance.start({}); await tick();
+        const owner = f.instance.snapshot().items[0].owner, child = f.children[0];
+        const sent = [];
+        child.send = async (cmd, { beforeSend }) => { beforeSend(); sent.push(cmd); };
+        const submit = () => f.instance.command(owner, { type: 'prompt', message: 'return', id: 'caller' },
+          { confirmPrompt: true });
+        const ack = (id, disposition, success = true) => child.emit({ type: 'response', command: 'prompt',
+          success, id, data: { disposition } });
+        let done = false;
+        const first = submit().then(value => { done = true; return value; });
+        await tick();
+        assert.notEqual(sent[0].id, 'caller');
+        ack('caller', 'started'); await tick();
+        assert.equal(done, false);
+        assert.deepEqual(await submit(), { ok: false, notSent: true, reason: 'runtime_busy' });
+        assert.equal(sent.length, 1);
+        ack(sent[0].id, 'started');
+        assert.deepEqual(await first, { ok: true, disposition: 'started' });
+        child.emit({ type: 'agent_settled' }); await tick();
+        const second = submit(); await tick();
+        ack(sent[1].id, null, false);
+        await reject(() => second, 'prompt_rejected');
+        const third = submit(); await tick();
+        child.emit({ type: 'agent_settled' });
+        await reject(() => third, 'acceptance_unknown');
+        assert.equal(sent.length, 3);
+        for (const code of ['runtime_busy', 'stop_in_progress', 'stale_runtime']) {
+          child.send = async (cmd, { beforeSend }) => {
+            beforeSend(); sent.push(cmd);
+            throw Object.assign(Error('uncertain write'), { code });
+          };
+          const count = sent.length;
+          await reject(submit, code);
+          assert.equal(sent.length, count + 1);
+        }
       } finally { await f.instance.dispose(); }
     });
     await check('追加要求原轮仍在执行，按 Pi 对应请求的应答确认，结算释放等待', async () => {

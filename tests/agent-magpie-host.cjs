@@ -283,13 +283,17 @@ test('a replacement during private ACL initialization is left untouched, even af
 function platform(f) {
   const { createRuntimeRegistry } = require('../server/runtime-registry.js');
   const { createConversations } = require('../server/agent-platform/conversations.js');
+  const { createDispatch } = require('../server/agent-platform/dispatch.js');
   const { privateJournal } = require('../server/agent-platform/journal.js');
+  const { createDelegations } = require('../server/agent-delegations/index.js');
   const { createStoreDisk } = require('../server/subagents/store-fs.js');
   const scope = f.scope(), registry = createRuntimeRegistry({ dataDir: f.dataDir });
   const threads = new Map(), actions = [];
   const current = input => input === scope;
   const store = { dataDir: f.dataDir, protectedRoots: () => f.roots,
     createStoreDisk: opts => createStoreDisk({ ...opts, privacyCheck: () => true }) };
+  const parent = { projectId: scope.projectId, workspaceId: scope.workspaceId, workspaceEpoch: scope.workspaceEpoch,
+    conversationId: scope.conversationId, nativeSessionId: scope.owner.sessionId, branchEpoch: 1 };
   function createDriver({ instanceId, profile, cwd, onEvent }) {
     const owner = claimCodexProfile(profile, cwd, instanceId);
     const threadId = owner.resumeThreadId || randomUUID();
@@ -330,7 +334,10 @@ function platform(f) {
     const journal = privateJournal({ ...store, current });
     const chat = createConversations({ journal, registry, createDriver, current,
       enabled: s => host.enabled(s, 'codex'), profileFor: host.chat });
-    return { chat };
+    const dispatch = createDispatch({ registry, drivers: { codex: createDriver }, current: () => true,
+      verifyRoot: root => journal.verify(scope, root), profileFor: (_, target, task) => host.review(scope, target, task) });
+    const service = createDelegations({ ...store, isCurrent: () => true, dispatch });
+    return { chat, act: command => service.act(parent, command) };
   }
   return { scope, registry, threads, actions, restart };
 }
@@ -349,6 +356,24 @@ test('P1 persisted chat resumes after host recreation and rejects altered native
   assert.equal(h.actions.filter(a => a === 'history').length, 2);
   [...h.threads.values()][0][0].messages[1].text = 'changed';
   await assert.rejects(submit(2), { code: 'history_mismatch' });
+  assert.equal(h.actions.filter(a => a === 'turn').length, 2);
+  assert.equal(h.registry.liveCount(), 0);
+});
+
+test('P2 ledger binds follow-up to profile, thread and verified history across host recreation', async t => {
+  const h = platform(fixture());
+  t.after(() => h.registry.dispose());
+  const { target, model, prompt, material } = task;
+  const first = await h.restart().act({ type: 'delegate', commandId: randomUUID(), target, model, prompt, material });
+  assert.equal(first.item.status, 'completed');
+  const follow = id => h.restart().act({ type: 'followup', id, commandId: randomUUID(), prompt: 'again', material });
+  const member = first.item.members[0];
+  const next = await follow(member.id);
+  assert.equal(next.item.status, 'completed');
+  assert.equal(next.item.members[0].threadId, member.threadId);
+  h.threads.get(member.threadId)[0].messages[0].text = 'changed';
+  const rejected = await follow(next.item.members[0].id);
+  assert.equal(rejected.item.members[0].reason, 'history_mismatch');
   assert.equal(h.actions.filter(a => a === 'turn').length, 2);
   assert.equal(h.registry.liveCount(), 0);
 });

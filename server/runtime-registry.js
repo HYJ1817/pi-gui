@@ -806,11 +806,13 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     // awaiting acknowledgement, even before the first agent_start arrives.
     if (event.type === 'response' && typeof event.success === 'boolean' && TURNS.has(event.command) && live.pendingTurns.get(event.id) === event.command) {
       live.pendingTurns.delete(event.id);
-      if (event.command !== 'prompt') {
+      {
         // A successful RPC can also mean an extension consumed the input.
         const disposition = event.data?.disposition;
+        const acknowledged = disposition === 'queued' || disposition === 'handled' ||
+          event.command === 'prompt' && disposition === 'started';
         live.steerReceipts.get(event.id)?.(!event.success ? 'prompt_rejected'
-          : disposition === 'queued' || disposition === 'handled' ? disposition : 'acceptance_unknown');
+          : acknowledged ? disposition : 'acceptance_unknown');
       }
       if (event.success === true && event.data?.disposition !== 'handled') live.agentActive = true;
       if (!live.agentActive && !live.pendingTurns.size && live.activity !== 'stopping') live.activity = 'idle';
@@ -1510,7 +1512,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (failure) throw fail(failure.code || 'branch_unconfirmed');
     return openProjectSession(native);
   }
-  async function command(expected, cmd, { requestConnected = () => true, steerCursor, stopTarget, queueIfBusy = false } = {}) {
+  async function command(expected, cmd, { requestConnected = () => true, steerCursor, stopTarget, queueIfBusy = false,
+    confirmPrompt = false } = {}) {
     let live = resolve(expected);
     if (!cmd || !COMMANDS.has(cmd.type) || typeof cmd.id === 'number' || Object.hasOwn(cmd, 'sessionPath') || Object.hasOwn(cmd, '__owner')) throw fail('invalid_command');
     const compactEpoch = cmd.branchEpoch;
@@ -1534,8 +1537,18 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     }
     const compactionRevision = live.compactionRevision;
     const enteringTurn = TURNS.has(cmd.type) || cmd.type === 'compact';
-    if (enteringTurn && live.compactRequest) throw fail('runtime_busy');
     const confirmedSteer = (cmd.type === 'steer' || cmd.type === 'follow_up') && steerCursor !== undefined;
+    // Backend-only delivery waits for Pi preflight. Keep ordinary prompt sends
+    // asynchronous and never let a client-supplied request ID claim a receipt.
+    const confirmedPrompt = confirmPrompt === true && cmd.type === 'prompt' && !isLocalCommand(cmd);
+    // Only Registry's own admission checks can prove a rejected delivery
+    // never reached the adapter. A later exception with this code is ambiguous.
+    function busyBeforeSend() {
+      if (confirmedPrompt) return { ok: false, notSent: true, reason: 'runtime_busy' };
+      throw fail('runtime_busy');
+    }
+    if (enteringTurn && live.compactRequest) return busyBeforeSend();
+    const awaitReceipt = confirmedSteer || confirmedPrompt;
     function requireActiveTurn() {
       if (confirmedSteer && (!Number.isSafeInteger(steerCursor) || live.steerStart === null
         || steerCursor < live.steerStart || steerCursor > live.sequence || !live.agentActive || live.activity !== 'running')) {
@@ -1565,14 +1578,32 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (!cmd.__fallbackOwner && ['prompt', 'steer', 'follow_up', 'abort', 'set_model', 'cycle_model'].includes(cmd.type)) {
       live.adapter.revokeFallback?.();
     }
+    const admissionBranch = live.executionBranchEpoch;
     const admissionGuard = live.adapter.captureCommandGuard?.(cmd);
+    function stopRefusal(error) {
+      const stopOnly = admissionGuard.isStopRefusal?.(error) ?? (error?.code === 'stop_in_progress');
+      return stopOnly === true && live.lifecycle === 'ready' && !live.sessionRefreshBlocked &&
+        live.executionBranchEpoch === admissionBranch && admittedConnection();
+    }
     if (cmd.type !== 'abort') { await validateWorkspace(live.record.workspace); live = resolve(expected); }
-    admissionGuard?.();
+    try { admissionGuard?.(); }
+    catch (error) {
+      // Only this pre-send guard can prove a Stop-only refusal. The parent
+      // branch and its delivery authorization must still be current.
+      if (!confirmedPrompt) throw error;
+      if (stopRefusal(error)) {
+        return { ok: false, notSent: true, reason: 'stop_in_progress' };
+      }
+      throw error;
+    }
     requireCompactBranch();
     if (cmd.type === 'extension_ui_response') requirePendingApproval(approvalResponse);
     if (!admittedConnection()) throw fail('cancelled');
     const blocked = beforeCommand(cmd, live); if (blocked && cmd.type !== 'abort') {
       safeLog('runtime.owner_rejected', { operation: 'command', reason: 'before_command' });
+      if (confirmedPrompt && ['runtime_busy', 'stop_in_progress'].includes(blocked)) {
+        return { ok: false, notSent: true, reason: blocked };
+      }
       throw fail(blocked);
     }
     const unconfirmedStop = cmd.type === 'abort' && live.sessionRefreshBlocked
@@ -1624,8 +1655,11 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       changed(live); return result;
     }
     if ((live.editing || live.editTurn || live.editUnresolved) && !EDIT_READ_ONLY.has(cmd.type) && !EDIT_ALLOWED.has(cmd.type)) throw fail('edit_in_progress');
-    if (TURNS.has(cmd.type) && live.activity === 'stopping') throw fail('stop_in_progress');
-    if (enteringTurn && (live.compactRequest || compactionRevision !== live.compactionRevision)) throw fail('runtime_busy');
+    if (TURNS.has(cmd.type) && live.activity === 'stopping') {
+      if (confirmedPrompt) return busyBeforeSend();
+      throw fail('stop_in_progress');
+    }
+    if (enteringTurn && (live.compactRequest || compactionRevision !== live.compactionRevision)) return busyBeforeSend();
     // Pi's manual compact aborts the active turn before it starts. Reserve the
     // idle session through preflight and until native completion is proven.
     let compact;
@@ -1636,14 +1670,14 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       cmd = { ...cmd, id: compact.id };
       changed(live);
     }
-    if (cmd.type === 'prompt' && (live.agentActive || live.pendingTurns.size) && !queueIfBusy) throw fail('runtime_busy');
+    if (cmd.type === 'prompt' && (live.agentActive || live.pendingTurns.size) && !queueIfBusy) return busyBeforeSend();
     // Public Pi prompt streamingBehavior atomically starts when idle and uses
     // the native follow-up queue when busy, including the end-of-turn race.
     if (queueIfBusy && cmd.type === 'prompt') cmd = { ...cmd, streamingBehavior: 'followUp' };
     requireActiveTurn();
     if (TURNS.has(cmd.type) && !isLocalCommand(cmd)) {
       live.stopAttempt = null;
-      cmd = { ...cmd, id: !confirmedSteer && typeof cmd.id === 'string' ? cmd.id : randomUUID() };
+      cmd = { ...cmd, id: !awaitReceipt && typeof cmd.id === 'string' ? cmd.id : randomUUID() };
       if (live.pendingTurns.has(cmd.id)) throw fail('invalid_command');
       if (live.pendingTurns.size >= MAX_PENDING_TURNS) throw fail('runtime_request_limit');
       // Additional input joins the same stoppable run. An idle fallback
@@ -1659,14 +1693,15 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       }
       live.error = null; live.activity = 'running'; changed(live);
     }
-    let receipt, receiptTimer, disposition;
+    let receipt, receiptTimer, disposition, enteredWrite = false;
     const beforeSend = () => {
+      enteredWrite = true;
       live = resolve(expected);
       requireCompactBranch();
       requireActiveTurn();
       if (compact && (live.compactRequest !== compact || live.activity !== 'idle' || live.agentActive)) throw fail('runtime_busy');
       if (TURNS.has(cmd.type) && (live.compactRequest || live.compactionRevision !== compactionRevision)) throw fail('runtime_busy');
-      if (confirmedSteer) {
+      if (awaitReceipt) {
         if (live.pendingTurns.get(cmd.id) !== cmd.type) throw fail('stale_history');
         receipt = new Promise(finish => {
           live.steerReceipts.set(cmd.id, finish);
@@ -1688,9 +1723,10 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     };
     try {
       await live.adapter.send(cmd, { requestConnected: admittedConnection, beforeSend });
-      if (confirmedSteer) {
+      if (awaitReceipt) {
         disposition = receipt ? await receipt : 'acceptance_unknown';
-        if (disposition !== 'queued' && disposition !== 'handled') throw fail(disposition);
+        if (disposition !== 'queued' && disposition !== 'handled' &&
+          !(confirmedPrompt && disposition === 'started')) throw fail(disposition);
       }
       resolve(expected);
       if (cmd.type === 'extension_ui_response' && live.approvals.get(cmd.id) === approvalResponse) live.approvals.delete(cmd.id);
@@ -1700,10 +1736,23 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         clearCompaction(live);
         changed(live);
       }
-      if (belongs(live) && TURNS.has(cmd.type) && !isLocalCommand(cmd)) {
+      // A lost preflight after writing a prompt must not unlock another send.
+      if (belongs(live) && TURNS.has(cmd.type) && !isLocalCommand(cmd) &&
+          !(confirmedPrompt && disposition === 'acceptance_unknown')) {
         live.pendingTurns.delete(cmd.id);
         if (!live.agentActive && !live.pendingTurns.size && live.activity !== 'stopping') live.activity = 'idle';
         changed(live);
+      }
+      // SessionRuntime checks asynchronous tool proofs before beforeSend,
+      // which is mandatory and synchronous at the RPC write boundary.
+      // A Stop may invalidate a proof first. Ask the original guard again,
+      // never infer a zero-write receipt from an adapter error code alone.
+      if (confirmedPrompt && !enteredWrite && admissionGuard?.isStopRefusal &&
+          ['stale_runtime', 'stop_in_progress'].includes(error?.code) && resolve(expected) === live) {
+        try { admissionGuard(); }
+        catch (refusal) {
+          if (stopRefusal(refusal)) return { ok: false, notSent: true, reason: 'stop_in_progress' };
+        }
       }
       throw error;
     } finally {

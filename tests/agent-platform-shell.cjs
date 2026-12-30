@@ -7,6 +7,7 @@ const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { testTemp } = require('./fixtures/test-temp.cjs');
 const { fixture } = require('./fixtures/agent-platform.cjs');
+const { permitFixture } = require('./agent-delegations-fixture.cjs');
 const { launchChromium } = require('./fixtures/provider-auth-rebuild-cdp.cjs');
 const { buildFixture } = require('./project-tasks-fixture.cjs');
 const root = path.resolve(__dirname, '../public');
@@ -27,63 +28,38 @@ function assets(req, res) {
 }
 async function main() {
   const script = await buildFixture(world);
-  let reason, enabled = false;
-  const launches = [], turns = [];
-  const cwd = path.join(world, 'simulation', 'work');
-  fs.mkdirSync(cwd, { recursive: true });
-  const identity = 'a'.repeat(64);
-  // The transport double never spawns a process. Exercise the actual scoped
-  // endpoint, material verification, private journal and native history match.
-  const f = await fixture({ world, assets, qualification: {
-    enabled: () => enabled, chatProfile: () => ({ reason }),
-    chat: () => ({ cwd, identity, claim: () => ({ identity }) }),
-  }, compose({ registry }) {
-    registry.reserveExternal = async ({ cwd, cleanup }) => ({
-      instanceId: 'fixture', cwd, assertCurrent() {}, release: () => cleanup({ instanceId: 'fixture' }),
-    });
-    return { drivers: { codex({ instanceId, onEvent, profile }) {
-      launches.push(profile ? 'simulation' : 'driver');
-      const threadId = 'local-thread';
-      return {
-        probe: () => profile ? { available: true, models: [{ id: 'offline', name: 'Offline' }],
-          evidence: { scope: 'simulation', source: 'codex', transport: 'stdio', production: false,
-            handshake: 'yes', account: 'yes', catalog: 'yes' } } : { available: false, reason: 'qualification_required', models: [] },
-        start: ({ model }) => ({ model, threadId }),
-        history: () => ({ threadId, turns }),
-        turn({ text }) {
-          const turnId = 'turn-' + (turns.length + 1);
-          if (text === 'reject') throw Object.assign(Error('rejected'), { acceptance: 'rejected' });
-          const answer = turns.length ? '第二轮已核对。' : '第一轮已核对。';
-          onEvent({ type: 'accepted', source: 'codex', scope: 'simulation', instanceId, threadId, turnId, seq: 1 });
-          turns.push({ turnId, status: 'completed', messages: [{ role: 'user', text }, { role: 'assistant', text: answer }] });
-          return { turnId, status: 'completed', text: answer };
-        },
-        close: () => ({ instanceId, cleanup: 'confirmed', exited: true, temporaryRemoved: true }),
-      };
-    } } };
-  } });
-  const report = { platform: process.platform, fixture: 'Production shell, localhost platform fixture and offline Codex detector', checks: [], errors: [], probes: 0 };
+  const { compose, attach, config } = permitFixture();
+  const f = await fixture({ world, assets, compose });
+  const session = attach(f.a);
+  const quoteTest = process.argv.includes('--quote');
+  if (quoteTest) {
+    const { roles } = require('./fixtures/agent-teams.cjs');
+    const seed = await f.request(f.a, 'teams', 'act', { type: 'savePreset', revision: 0,
+      name: 'Study', roles: roles.slice(0, 3) });
+    const run = await f.request(f.a, 'teams', 'act', { type: 'startManual', revision: 1,
+      presetId: seed.result.presets[0].id, issue: 'Claim', excerpt: 'one' });
+    assert.equal(run.ok, true);
+  }
+  const report = { checks: [], errors: [], requests: [] };
   let driver;
   try {
-    driver = await launchChromium({ world, profile: path.join(world, 'profile'), env: { ...process.env, TEMP: world, TMP: world }, baseUrl: f.baseUrl });
+    driver = await launchChromium({ world, profile: path.join(world, 'profile'), env: process.env, baseUrl: f.baseUrl });
     const { cdp, evaluate: js, wait, key, click, fill, screenshot } = driver;
     report.browser = (await cdp.send('Browser.getVersion')).product;
     cdp.on('Runtime.exceptionThrown', event => report.errors.push(event.exceptionDetails.exception?.description || 'exception'));
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: '(() => { const native = window.fetch.bind(window);' +
-      script + '; { const [a,b] = extensionTest.sessions;' +
-      'b.workspace = {...a.workspace}; const { projectId, workspaceId, workspaceEpoch } = a.workspace;' +
-      'Object.assign(b.owner,{ projectId, workspaceId, workspaceEpoch }); } const mock = window.fetch; window.fetch=(url,opt)=>url==="/api/agent-platform"?' +
+      script + '; const mock = window.fetch; window.fetch=(url,opt)=>url==="/api/agent-platform"?' +
       'native(url,{...opt,headers:{...opt.headers,"x-pi-gui-token":"fixture"}}):mock(url,opt); })()' });
     const show = selector => '!!document.querySelector(' + JSON.stringify(selector) + ')?.offsetWidth';
     const shot = async name => {
       await js('document.fonts.ready.then(()=>true)');
       await sleep(180);
       const data = await js('(' + function () {
-        const root = document.querySelector('.agent-platform') || document.querySelector('.pt-page');
+        const root = document.querySelector('.agent-platform');
         const visible = [...root.querySelectorAll('button, textarea, input, summary')].filter(n => n.offsetWidth);
-        return { width: innerWidth, height: innerHeight, language: document.documentElement.lang,
-          dpr: devicePixelRatio, scale: getComputedStyle(document.documentElement).getPropertyValue('--font-scale'),
-          reduced: matchMedia('(prefers-reduced-motion: reduce)').matches, theme: document.documentElement.dataset.theme, controls: visible.length,
+        return { width: innerWidth, height: innerHeight, dpr: devicePixelRatio, language: document.documentElement.lang,
+          fontScale: getComputedStyle(document.documentElement).getPropertyValue('--font-scale'),
+          theme: document.documentElement.dataset.theme, controls: visible.length,
           overflow: Math.max(...[root, document.documentElement, ...root.querySelectorAll('.ap-pane, .ap-body')]
             .map(el => el.scrollWidth - el.clientWidth)), focus: document.activeElement.className,
           outside: visible.filter(n => n.getBoundingClientRect().right > innerWidth + 1 || n.getBoundingClientRect().left < -1).length };
@@ -95,6 +71,9 @@ async function main() {
     for (const [width, theme, lang, project] of [[1320, 'light', 'zh-CN', 'classic'], [700, 'dark', 'en', 'A'],
       [1320, 'dark', 'en', 'classic'], [700, 'light', 'zh-CN', 'A']]) {
       const prefix = project + '-' + theme;
+      let instruction;
+      const instructionText = 'document.querySelector("[data-ad=instruction]").textContent';
+      const idle = '!!document.querySelector("[data-ad=refresh]:enabled")';
       // Each scenario starts with an unused fixture origin. An earlier Runtime
       // selection would otherwise restore over the Classic composer on reload.
       await cdp.send('Storage.clearDataForOrigin', { origin: f.baseUrl, storageTypes: 'local_storage' });
@@ -117,11 +96,8 @@ async function main() {
       await click('#projectTasks');
       await wait(show('.pt-collaborate'), 'tasks');
       assert.equal(f.calls.length, before);
-      await shot(prefix + '-entry');
       await click('.pt-collaborate');
       await wait(show('.ap-material summary'), 'material');
-      await wait('!document.querySelector(".agent-conversations").hasAttribute("aria-busy")', 'history loaded');
-      assert.equal(await js('document.querySelector(".ac-error").hidden'), true);
       await shot(prefix + '-chat');
       assert.equal(f.calls.length, before + 1);
       await click('.ap-material summary');
@@ -131,73 +107,54 @@ async function main() {
       assert.equal(await js('pt.body().includes("Example ' + (project === 'A' ? 0 : 2) + '")'), true);
       await shot(prefix + '-material');
       await click('[data-platform=attach]');
-      await click('[data-conversation=new]');
-      await fill('[data-conversation=prompt]', 'Notes · 请核对选定材料');
-      assert.equal(launches.length, report.probes);
-      reason = undefined;
-      await click('[data-conversation=probe]');
-      await wait('document.querySelector(".ac-hint[role=status]:not([hidden])")?.textContent.includes("Magpie") && !document.querySelector("[data-conversation=probe]").disabled', 'disabled host');
-      assert.equal(await js('document.querySelector("[data-conversation=review]").disabled'), true);
-      assert.match(await js('pt.body()'), /尚未启用 Magpie|Magpie is not enabled/);
-      await click('.ac-setup summary');
-      assert.match(await js('pt.body()'), /PI_GUI_REVIEW_PROJECT.*PI_GUI_CODEX_CONFIG/s);
-      report.probes++;
-      assert.equal(launches.length, report.probes);
-      await shot(prefix + '-disabled');
-      for (const [code, pattern] of [
-        ['invalid_configuration', /Magpie 配置无效|Invalid Magpie configuration/],
-        ['storage_unverified', /存储目录的安全性|storage could not be verified/],
-        ['profile_changed', /配置已变更|Profile changed/],
-      ]) {
-        reason = code;
-        await click('[data-conversation=probe]');
-        await wait('!document.querySelector("[data-conversation=probe]").disabled', code);
-        assert.match(await js('pt.body()'), pattern);
-        assert.equal(await js('document.querySelector("[data-conversation=review]").disabled'), true);
-        assert.equal(launches.length, ++report.probes);
-      }
-      async function cancelDeparture(action, destination) {
-        const calls = f.calls.length;
-        await js('pt.originalPrompt = document.querySelector("[data-conversation=prompt]"); true');
-        await action();
-        await wait('!document.querySelector("#confirmLayer").hidden || pt.view()!=="tasks"', destination);
-        assert.equal(await js('pt.view()'), 'tasks', destination + ' must wait for consent');
-        assert.equal(await js('document.activeElement.matches("#confirmCard .btn:not(.danger)")'), true);
-        if (['extensions', 'switch'].includes(destination)) await shot(prefix + '-' + destination + '-confirm');
-        await click('#confirmCard .btn:not(.danger)');
-        await wait('document.querySelector("#confirmLayer").hidden', 'cancel ' + destination);
-        assert.equal(await js('pt.view()'), 'tasks');
-        assert.equal(await js('pt.originalPrompt === document.querySelector("[data-conversation=prompt]")'), true);
-        assert.equal(await js('document.querySelector("[data-conversation=prompt]").value'), 'Notes · 请核对选定材料');
-        assert.equal(await js('document.querySelector("[data-platform=files]").value'), 'notice.txt');
-        assert.match(await js('document.querySelector(".ap-material summary").innerText'), /1/);
-        assert.equal(f.calls.length, calls, 'cancel must not remount collaboration');
-      }
-      await cancelDeparture(() => click('#navExtensions'), 'extensions');
-      assert.equal(await js('document.activeElement.id'), 'navExtensions');
-      await cancelDeparture(() => click('#navGlobalMore'), 'settings');
-      await cancelDeparture(async () => {
-        for (const type of ['keyDown', 'keyUp']) {
-          await cdp.send('Input.dispatchKeyEvent', { type, code: 'Digit4', key: '4', modifiers: 1, windowsVirtualKeyCode: 52 });
+      await js('document.querySelector(".ap-nav [aria-checked=true]").focus()');
+      for (const [i, area] of ['delegations', 'teams', 'integration'].entries()) {
+        if (i === 0) await key('ArrowRight');
+        else await click('.ap-nav button:nth-of-type(' + (i + 2) + ')');
+        await wait(show('[data-area=' + area + '] .ap-component button'), area);
+        assert.equal(await js('document.querySelector(".ap-nav [aria-checked=true]").dataset.value'), area);
+        await shot(prefix + '-' + area);
+        if (area === 'delegations' && project === 'A') {
+          const pane = '[data-area=delegations] ';
+          await wait(idle, 'delegation read');
+          await click('[data-platform=profiles]');
+          await wait(show('[data-ad=pi]') + ' && ' + idle, 'reviewer available');
+          await click(pane + '.ap-material summary');
+          await fill(pane + '[data-platform=files]', 'notice.txt');
+          await click(pane + '[data-platform=preview]');
+          await wait(show(pane + '[data-platform=attach]'), 'review material');
+          await click(pane + '[data-platform=attach]');
+          await fill('[data-ad=pi]', 'check fixture only');
+          await wait(show('[data-ad=permit]:enabled'), 'permission ready');
+          await click('[data-ad=permit]');
+          await wait(show('[data-ad=instruction]'), 'granted');
+          instruction = await js(instructionText);
+          assert.match(instruction, /gui_request_readonly_review.*[a-f0-9-]{36}$/);
         }
-      }, 'Alt+4');
-      const sidebar = id => '.pj-sess[data-conversation-id="' + id + '"] .pj-sess-primary';
-      const sibling = sidebar(f.b.conversationId);
-      if (project === 'A') {
-        await wait(show(sibling), 'same-project session B');
-        await cancelDeparture(() => click(sibling), 'switch');
-      } else {
-        await cancelDeparture(() => js('import("/palette-model.js").then(m => m.registeredCommands().find(c => c.id === "view.processes").run())'), 'processes');
-        await js('extensionTest.classic("confirm",{id:"approval-guard",title:"Pending",message:"Fixture"})');
-        await wait(show('#btnPendingClassicApproval'), 'pending approval');
-        await cancelDeparture(() => click('#btnPendingClassicApproval'), 'approval');
-        await js('extensionTest.emit({type:"extension_ui_expired",id:"approval-guard",bridgeRun:1})');
+        if (quoteTest && project === 'A' && area === 'teams') {
+          const s = key => '[data-team=' + key + ']';
+          await wait(show(s('claim')), 'claim');
+          await fill(s('claim'), 'Yes');
+          await fill(s('evidenceRef'), 'Line 1');
+          await click(s('answer-details-0'));
+          await sleep(450);
+          await fill(s('quote'), 'two');
+          await click(s('submit-manual'));
+          await wait(show('.agent-teams [role=alert]'), 'quote mismatch');
+          await shot(prefix + '-quote');
+          assert.match(await js('document.querySelector(".agent-teams [role=alert]").innerText'), /exact quote|引文与材料不符/);
+          assert.equal(await js('document.activeElement.dataset.team'), 'quote');
+          for (const [field, value] of [['claim', 'Yes'], ['quote', 'two'], ['evidenceRef', 'Line 1']])
+            assert.equal(await js('document.querySelector("' + s(field) + '").value'), value);
+          const result = await f.request(f.a, 'teams', 'read');
+          assert.equal(result.result.runs[0].members[0].status, 'pending');
+        }
       }
-      await click('[data-platform=pi]');
+      await click('[data-platform=back]');
       await wait(show('#confirmCard button'), 'discard confirmation');
       await key('Escape');
       await wait('document.querySelector("#confirmLayer").hidden', 'kept');
-      assert.equal(await js('document.querySelector("[data-conversation=prompt]").value'), 'Notes · 请核对选定材料');
+      await click('.ap-nav [data-value=conversations]');
       await click('.ap-material summary');
       assert.equal(await js('document.querySelector("[data-platform=files]").value'), 'notice.txt');
       await key('Escape');
@@ -206,114 +163,50 @@ async function main() {
       await wait(show('.pt-collaborate'), 'discard');
       assert.equal(await js('document.activeElement.matches(".pt-collaborate")'), true);
       await click('.pt-collaborate');
-      await wait(show('[data-conversation=new]'), 'new draft');
-      await click('[data-conversation=new]');
-      await fill('[data-conversation=prompt]', 'message only');
-      await click('#navExtensions');
-      await wait(show('#confirmCard .btn.danger'), 'discard message only');
-      await click('#confirmCard .btn.danger');
-      await wait('pt.view()==="extensions" && !!document.querySelector("#extensionsTabInstalled")', 'extensions after consent');
-      assert.equal(await js('document.querySelector(".agent-platform")'), null);
-      assert.equal(await js('document.querySelector("#navExtensions").getAttribute("aria-current")'), 'page');
-      await click('#projectTasks');
-      await click('.pt-collaborate');
       await wait(show('.ap-material summary'), 'reopen');
-      assert.equal(await js('document.querySelector("[data-conversation=prompt]").value'), '');
       await key('Escape');
       await wait(show('.pt-collaborate'), 'back');
-      await click('.pt-collaborate');
-      await wait(show('[data-platform=pi]'), 'direct Pi return');
-      await click('[data-platform=pi]');
+      await click('.project-tasks-back');
       await wait(show(input), 'chat');
       assert.equal(await js('document.querySelector("' + input + '").value'), 'draft-' + project);
-      await wait('document.activeElement.matches("' + input + '")', 'Pi composer focus');
-      assert.equal(await js('document.querySelector(".agent-platform")'), null);
-      if (project === 'classic') {
-        await click('#navGlobalMore');
-        await click('#navPlanner');
-        await click('.pt-collaborate');
-        await click('.ap-material summary');
-        await fill('[data-platform=files]', 'material-only.txt');
-        await click('#navAppearance');
-        await wait(show('#confirmCard .btn.danger'), 'settings detail');
-        await key('Escape');
-        assert.equal(await js('pt.view()'), 'planner');
-        assert.equal(await js('document.querySelector("[data-platform=files]").value'), 'material-only.txt');
-        await click('#navAppearance');
-        await click('#confirmCard .btn.danger');
-        await wait(show('.appearance-card'), 'settings detail after consent');
-        assert.equal(await js('document.querySelector("#navAppearance").getAttribute("aria-current")'), 'page');
-        assert.equal(await js('document.querySelector(".agent-platform")'), null);
-      }
       if (project === 'A') {
+        const { probes } = config;
+        config.unreadable = theme === 'dark';
         await click('#projectTasks');
+        await wait(show('.pt-collaborate'), 'return to tasks');
         await click('.pt-collaborate');
-        await click('.ap-material summary');
-        await fill('[data-platform=files]', 'unsent.txt');
-        await click(sibling);
-        await wait(show('#confirmCard .btn.danger'), 'discard material only');
-        await click('#confirmCard .btn.danger');
-        await wait('pt.view()==="runtime" && document.querySelector(".pj-sess.on")?.dataset.conversationId===pt.ids.B', 'selected B');
-        await click(sidebar(f.a.conversationId));
-        await wait('document.querySelector(".pj-sess.on")?.dataset.conversationId===pt.ids.A', 'selected A');
-        await click('#projectTasks');
-        await click('.pt-collaborate');
-        assert.equal(await js('document.querySelector("[data-platform=files]").value'), '');
+        await wait(show('.ap-nav [data-value=delegations]'), 'return to collaboration');
+        await click('.ap-nav [data-value=delegations]');
+        await wait(show('[data-ad=instruction]') + ' && ' + idle, 'recovered instruction');
+        assert.equal(await js(instructionText), instruction);
+        assert.equal(await js('!!document.querySelector("[data-ad=pi]")'), false);
+        assert.equal(await js(show('[data-ad=delegate]')), false);
+        assert.equal(await js('document.querySelector(".ad-message").textContent.includes("Could not read branch history")'), config.unreadable);
+        assert.equal(config.probes, probes);
+        await click('[data-ad=instruction]');
+        await key('Tab');
+        assert.equal(await js('document.activeElement.matches("[data-ad=revoke]:focus-visible")'), true);
+        await shot(prefix + '-recovered');
+        await key('Enter');
+        await wait('/已撤销|Unused permission revoked/.test(document.querySelector(".agent-delegations").innerText)', 'revoked');
+        assert.equal(await js('document.activeElement.dataset.ad'), 'refresh');
+        assert.equal(await js('!!document.querySelector("[data-ad=instruction], [data-ad=revoke]")'), false);
+        assert.deepEqual((await f.request(f.a, 'delegations', 'pendingPermit')).result, { permit: null });
+        await shot(prefix + '-revoked');
+        config.unreadable = false;
+        await key('Escape');
+        await wait(show('.pt-collaborate'), 'after revocation');
+        await click('.project-tasks-back');
+        await wait(show(input), 'original chat');
+        assert.equal(await js('document.querySelector("' + input + '").value'), 'draft-' + project);
       }
-      console.log(project, theme, 'pass');
+      console.log(project, 'pass');
     }
     assert.deepEqual(driver.blocked, []);
-    assert.deepEqual(launches, Array(16).fill('driver'));
-    assert.deepEqual(report.errors, []);
-    assert.deepEqual(fs.readdirSync(f.dataDir), []);
-    enabled = true;
-    const prompt = '[data-conversation=prompt]';
-    await click('[data-conversation=new]');
-    await click('[data-conversation=probe]');
-    await wait('!document.querySelector("[data-field=codex-model]").disabled', 'simulation enabled');
-    await click('[data-field=codex-model]');
-    await click('.ds-picker-option[data-value=offline]');
-    await click('.ap-material summary');
-    await fill('[data-platform=files]', 'notice.txt');
-    await click('[data-platform=preview]');
-    await wait(show('[data-platform=attach]'), 'material for simulation');
-    await click('[data-platform=attach]');
-    async function send(text, expected) {
-      await fill(prompt, text);
-      await wait('!document.querySelector("[data-conversation=review]").disabled', 'review enabled');
-      await click('[data-conversation=review]');
-      assert.match(await js('pt.body()'), /确认模拟发送/);
-      await click('[data-conversation=confirm]');
-      await wait('pt.body().includes(' + JSON.stringify(expected) + ') && !document.querySelector("textarea.ac-prompt").readOnly', expected);
-    }
-    await send('请核对材料。', '第一轮已核对');
-    assert.match(turns[0].messages[0].text, /Example 0/);
-    await click('.ap-material summary');
-    await click('[data-platform=clear]');
-    await click('.ap-material summary');
-    await send('reject', '未接收消息');
-    assert.equal(await js('document.querySelector("textarea.ac-prompt").value'), 'reject');
-    assert.doesNotMatch(await js('pt.body()'), /结果未知/);
-    await send('请再次核对。', '第二轮已核对');
-    assert.equal(turns[1].messages[0].text, '请再次核对。');
-    await click('[data-platform=back]');
-    await wait(show('.pt-collaborate'), 'back to tasks');
-    enabled = false;
-    const count = launches.length;
-    await click('.pt-collaborate');
-    await wait('!document.querySelector("[data-field=codex-history]").disabled', 'history without probe');
-    await click('[data-field=codex-history]');
-    await click('.ds-picker-option');
-    await wait('pt.body().includes("第二轮已核对")', 'reopen history');
-    assert.match(await js('pt.body()'), /第一轮已核对/);
-    assert.equal(launches.length, count);
-    assert.equal(turns.length, 2);
     assert.deepEqual(f.actions, []);
-    assert.equal(await js('document.querySelector("[data-conversation=review]").disabled'), true);
-    await shot('A-light-history');
-    assert.deepEqual(driver.blocked, []);
     assert.deepEqual(report.errors, []);
-    report.completedTurns = turns.length;
+    if (!quoteTest) assert.deepEqual(fs.readdirSync(f.dataDir), []);
+    else assert.equal((await f.request(f.a, 'teams', 'read')).result.revision, 2);
     report.passed = true;
   } catch (error) {
     if (driver) {
@@ -322,6 +215,7 @@ async function main() {
     }
     throw error;
   } finally {
+    session.dispose();
     if (driver) await driver.close();
     await f.close();
     report.requests = f.calls;
