@@ -27,6 +27,7 @@
  * 用户看到的是「上次被中断了，可以重试」，而不是一个卡死的转圈。
  */
 import crypto from 'node:crypto';
+import { decodeResultEvidence, encodeResultEvidence } from './review.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ATTEMPT_OUTCOME, PLAN_STATUS, TASK_STATUS, TERMINAL_PLAN_STATUS, VERIFICATION_STATUS, isPlanSettled, normalizeAttempt, normalizeReview, planStatusFromTasks, summarizePlan } from './model.js';
@@ -88,7 +89,7 @@ export function createPlanStore({ dataDir, maxPlans = 500 } = {}) {
     const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     const payload = { schemaVersion: PLAN_SCHEMA_VERSION, ...plan, updatedAt: Date.now() };
     try {
-      fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n', 'utf8');
+      fs.writeFileSync(tmp, JSON.stringify(encodeResultEvidence(payload), null, 2) + '\n', 'utf8');
       fs.renameSync(tmp, file);
       invalidateScans(plan.projectRoot);
     } catch (err) {
@@ -138,7 +139,7 @@ export function createPlanStore({ dataDir, maxPlans = 500 } = {}) {
       result: t.result ?? null,
       /* P11：人工验收门控是**可编辑的策略**，不是历史事实 —— 老计划缺这个字段
        * → false，于是行为与 P11 之前**完全一样**（additive，不用升 schemaVersion）。 */
-      reviewGate: Boolean(t.reviewGate),
+      reviewGate: Object.hasOwn(t, 'reviewGate') ? t.reviewGate : false,
     }));
 
     if (recover) {
@@ -203,8 +204,11 @@ export function createPlanStore({ dataDir, maxPlans = 500 } = {}) {
           a.verificationResult = {
             ...vr,
             status: VERIFICATION_STATUS.INTERRUPTED,
+            // A lost final write is indistinguishable from a crash. Preserve
+            // the original run id and require an explicit check before retry.
+            needsConfirmation: true,
             finishedAt: Date.now(),
-            error: '应用关闭时被中断',
+            error: '应用关闭时被中断，命令可能已执行，结果未确认。',
             /* 退出码与输出**不猜**：进程崩了，我们什么都没拿到。
              * durationMs 也只能留空 —— 拿「现在 − startedAt」冒充执行时长
              * 是在给历史编证据（它包含了应用关闭到重启之间的全部时间）。 */
@@ -216,7 +220,7 @@ export function createPlanStore({ dataDir, maxPlans = 500 } = {}) {
           verifRecovered = true;
         }
       }
-      if (verifRecovered) notes.push('有一次独立验证被中断（应用重启，原进程不存在了）');
+      if (verifRecovered) notes.push('重启时发现独立验证没有保存最终结果。');
       if (plan.status === PLAN_STATUS.RUNNING) {
         // 最后一项已成功但仍待人工验收时，重启也不能绕过门控。
         plan.status = isPlanSettled(plan) ? statusFromTasks(plan) : PLAN_STATUS.PAUSED;
@@ -249,6 +253,7 @@ export function createPlanStore({ dataDir, maxPlans = 500 } = {}) {
     if (typeof raw?.id !== 'string' || !/^[A-Za-z0-9._-]{1,80}$/.test(raw.id)
       || name !== raw.id + '.json' || !normRoot(raw.projectRoot) || !Array.isArray(raw.tasks)
       || raw.tasks.some(t => !t || typeof t.id !== 'string' || !t.id)) throw Error('invalid_plan');
+    decodeResultEvidence(raw);
     return raw;
   }
 

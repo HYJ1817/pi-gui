@@ -14,12 +14,13 @@ const AUXILIARY_FILE = new RegExp(`^(?:\\.writer-${UUID}\\.lock|\\.${UUID}\\.tmp
 
 /** Filesystem-only layer; names are backend UUIDs, never request-supplied paths. */
 export function createStoreDisk({ dataDir, protectedRoots = () => [], io = fs, checkpoint = () => {}, privacyCheck, maxBytes,
-  directoryName = 'subagent-tasks' }) {
+  directoryName = 'subagent-tasks', recheckPrivacy = false }) {
   if (typeof dataDir !== 'string' || !dataDir || !['subagent-tasks', 'subagent-conversations', 'subagent-thinking'].includes(directoryName)) fail('subagent_storage_unavailable');
   const data = path.resolve(dataDir), directory = path.join(data, directoryName);
   const permissions = createStorePermissions({ io, privacyCheck });
   const seenRoots = new Set();
   const pins = new Map();
+  const lockFiles = new WeakMap();
   let directoryIdentity = null;
   const fileFor = id => path.join(directory, `${id}.json`);
   function statMaybe(file) {
@@ -37,7 +38,7 @@ export function createStoreDisk({ dataDir, protectedRoots = () => [], io = fs, c
     // spellings above. Path policy stays in the shared canonicalPath primitive.
     if (identity(io.lstatSync(canonicalPath(target), { bigint: true })) !== identity(io.lstatSync(target, { bigint: true }))) fail('subagent_storage_unsafe');
   }
-  function guard(create = false) {
+  function guard(create = false, freshPrivacy = false) {
     noLinks(data);
     let protectedList;
     try { protectedList = protectedRoots(); } catch { fail('subagent_storage_unsafe'); }
@@ -56,22 +57,25 @@ export function createStoreDisk({ dataDir, protectedRoots = () => [], io = fs, c
     if (!stat) return false;
     noLinks(directory);
     if (directoryIdentity !== null && directoryIdentity !== identity(stat)) fail('subagent_storage_unsafe');
-    permissions.check(directory, true, fresh);
+    (freshPrivacy ? permissions.checkFresh : permissions.check)(directory, true, fresh);
     directoryIdentity = identity(stat);
     return true;
   }
-  function plainFile(file, limit = maxBytes) {
+  function plainFile(file, limit = maxBytes, freshPrivacy = false) {
     const stat = statMaybe(file);
     if (!stat) return null;
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n
       || identity(io.lstatSync(canonicalPath(file), { bigint: true })) !== identity(stat)) fail('subagent_storage_unsafe');
     if (stat.size > limit) fail('subagent_storage_limit');
-    permissions.check(file, false);
+    (freshPrivacy ? permissions.checkFresh : permissions.check)(file, false);
     return stat;
   }
-  function snapshotFile(file, limit = maxBytes) {
-    guard();
+  function snapshotFile(file, limit = maxBytes, freshPrivacy = false) {
+    if (!guard()) return null;
+    const stat = statMaybe(file);
+    if (freshPrivacy) permissions.checkTogether([[directory, true], ...(stat ? [[file, false]] : [])]);
     const before = plainFile(file, limit);
+    if (freshPrivacy && stamp(before) !== stamp(stat)) fail('subagent_storage_unsafe');
     if (!before) return null;
     const fd = io.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
     let bytes;
@@ -93,13 +97,13 @@ export function createStoreDisk({ dataDir, protectedRoots = () => [], io = fs, c
     return { bytes, stamp: stamp(before), digest: hash(bytes), identity: identity(before) };
   }
   function read(id) {
-    const snapshot = snapshotFile(fileFor(id));
+    const snapshot = snapshotFile(fileFor(id), maxBytes, recheckPrivacy);
     if (!snapshot && seenRoots.has(id)) fail('subagent_storage_corrupt');
     if (snapshot) seenRoots.add(id);
     return snapshot;
   }
   function ids() {
-    if (!guard()) return [];
+    if (!guard(false, recheckPrivacy)) return [];
     const roots = [];
     for (const name of io.readdirSync(directory)) {
       const match = ROOT_FILE.exec(name);
@@ -118,7 +122,7 @@ export function createStoreDisk({ dataDir, protectedRoots = () => [], io = fs, c
   function withLock(id, callback, create = false) {
     let lockPath, lockIdentity, fd;
     try {
-      if (!guard(create)) fail('subagent_root_missing');
+      if (!guard(create, recheckPrivacy)) fail('subagent_root_missing');
       lockPath = path.join(directory, `.writer-${id}.lock`);
       try { fd = io.openSync(lockPath, 'wx', 0o600); }
       catch (error) { if (error?.code === 'EEXIST') fail('subagent_storage_busy'); throw error; }
@@ -129,6 +133,7 @@ export function createStoreDisk({ dataDir, protectedRoots = () => [], io = fs, c
         guard();
         if (identity(plainFile(lockPath, 4096)) !== lockIdentity) fail('subagent_storage_unsafe');
       };
+      lockFiles.set(verify, lockPath);
       verify();
       return callback(verify);
     } catch (error) {
@@ -146,38 +151,66 @@ export function createStoreDisk({ dataDir, protectedRoots = () => [], io = fs, c
     if (bytes.length > maxBytes) fail('subagent_storage_limit');
     guard(); verify();
     const temp = path.join(directory, `.${randomUUID()}.tmp`), target = fileFor(id);
-    let fd, tempIdentity;
+    let fd, tempIdentity, complete = false;
     try {
       fd = io.openSync(temp, 'wx', 0o600);
       tempIdentity = identity(io.fstatSync(fd, { bigint: true }));
+      // ACL changes can leave the directory's file identity unchanged. Read
+      // the new file's actual ACL before giving it any private bytes.
+      if (recheckPrivacy) {
+        permissions.checkTogether([[directory, true], [temp, false]]);
+        if (identity(plainFile(temp)) !== tempIdentity) fail('subagent_storage_unsafe');
+      }
       io.writeFileSync(fd, bytes);
       io.fsyncSync(fd);
-      io.closeSync(fd); fd = undefined;
-      permissions.ownedFile(temp);
+      const writer = fd;
+      fd = undefined;
+      io.closeSync(writer);
+      if (!recheckPrivacy) permissions.ownedFile(temp);
       checkpoint('temp-flushed');
       guard(); verify();
       const tempSnapshot = snapshotFile(temp);
       if (!tempSnapshot || tempSnapshot.identity !== tempIdentity || !tempSnapshot.bytes.equals(bytes)) fail('subagent_storage_unsafe');
-      const current = read(id);
+      const current = recheckPrivacy ? snapshotFile(target) : read(id);
+      if (recheckPrivacy && !current && seenRoots.has(id)) fail('subagent_storage_corrupt');
       if (previous ? !current || current.stamp !== previous.stamp || current.digest !== previous.digest : current !== null) fail('subagent_conflict');
+      if (recheckPrivacy) permissions.checkTogether([[directory, true], [temp, false], [lockFiles.get(verify), false],
+        ...(current ? [[target, false]] : [])]);
       guard(); verify();
+      if (recheckPrivacy && (stamp(plainFile(temp)) !== tempSnapshot.stamp ||
+        stamp(plainFile(target)) !== (current?.stamp ?? null))) fail('subagent_storage_unsafe');
+      // NTFS can restore the old target's creation time on rename. Keep the
+      // verified file open so that even then the target must be that object.
+      if (process.platform === 'win32') {
+        fd = io.openSync(temp, fs.constants.O_RDONLY);
+        if (stamp(io.fstatSync(fd, { bigint: true })) !== tempSnapshot.stamp) fail('subagent_storage_unsafe');
+      }
       io.renameSync(temp, target);
       // A rename can succeed before a directory flush or an acknowledgement
       // fails. The caller must reload, never assume a failure means no commit.
-      permissions.ownedFile(target);
       guard();
-      if (identity(plainFile(target)) !== tempIdentity) fail('subagent_storage_unsafe');
+      const published = fd === undefined ? tempIdentity : identity(io.fstatSync(fd, { bigint: true }));
+      if (identity(statMaybe(target)) !== published) fail('subagent_storage_unsafe');
+      if (recheckPrivacy) permissions.checkTogether([[directory, true], [target, false]]);
+      else permissions.ownedFile(target);
+      if (identity(plainFile(target)) !== published) fail('subagent_storage_unsafe');
       seenRoots.add(id);
       if (process.platform !== 'win32') {
         const dirFd = io.openSync(directory, 'r');
         try { io.fsyncSync(dirFd); } finally { io.closeSync(dirFd); }
       }
+      complete = true;
     } finally {
-      if (fd !== undefined) io.closeSync(fd);
+      // A close error must not mask the original failure or skip cleanup.
+      // Never retry close on an fd whose ownership is already uncertain.
+      let closeError;
+      try { if (fd !== undefined) io.closeSync(fd); }
+      catch (error) { closeError = error; }
       if (tempIdentity) {
         removeOwned(temp, tempIdentity);
         permissions.forgetFile(temp);
       }
+      if (complete && closeError) throw closeError;
     }
   }
   return { read, ids, withLock, write };

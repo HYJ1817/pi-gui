@@ -14,6 +14,7 @@ const { launchChromium } = require('./fixtures/provider-auth-rebuild-cdp.cjs');
 const { buildFixture } = require('./project-tasks-fixture.cjs');
 
 const root = path.join(__dirname, '..');
+const verification = process.argv.includes('--verification');
 const world = testTemp('pi-project-tasks-', { evidence: true });
 const out = path.join(world, 'evidence');
 fs.mkdirSync(out);
@@ -25,7 +26,9 @@ function sources() {
     'public/planner.js', 'public/ui/workspace-surface.js', 'public/subagent-receipts.js',
     'public/ui/settings-surface.js', 'public/runtime-conversation.js', 'public/subagent-tasks.js',
     'public/session-plans.js', 'public/usage.js', 'public/git.js', 'public/skills/page.js', 'public/tokens.css', 'public/ui/primitives.css',
-    'server/planner/project-tasks.js', 'server/planner/model.js', 'server/ordinary-sessions.js'];
+    'server/planner/project-tasks.js', 'server/planner/model.js', 'server/ordinary-sessions.js',
+    'public/session-delivery.js', 'public/session-delivery.css', 'public/verification-evidence.js',
+    'public/planner-review.js', 'server/planner/review.js', 'lib/verification-evidence.js'];
   for (const file of fs.readdirSync(path.join(root, 'public'))) {
     if (file.startsWith('project-task')) files.push('public/' + file);
   }
@@ -254,6 +257,59 @@ async function exercise(driver, baseUrl) {
     check(name + ' restores search and review focus', await js('document.querySelector(".project-tasks-search input").value==="修复重复提醒"'
       + ' && document.activeElement.matches(".project-task-row") && document.activeElement.innerText.includes("待审阅")'));
   };
+  // node tests/project-tasks-shots.cjs --verification
+  if (verification) {
+    for (const [width, theme, lang] of [[1320, 'light', 'zh-CN'], [700, 'dark', 'zh-CN'], [700, 'light', 'en']]) {
+      const label = [width, theme, lang].join('-');
+      const warning = lang === 'en' ? 'Command passed, result version unconfirmed' : '命令通过，结果版本待核对';
+      await load();
+      await size(width, theme, lang);
+      await open('classic');
+      await wait(contains('修复重复提醒'), 'tasks loaded');
+      const scenarios = [['mismatch', '修复重复提醒'], ['legacy', '回归重连'], ['matched', '整理消息历史']];
+      for (const [scenario, title] of scenarios) {
+        await fill(search, title);
+        await wait('document.querySelector(".project-task-row")?.innerText.includes(' + JSON.stringify(title) + ')', title);
+        const hint = await js('document.querySelector(".project-task-row .pt-body").title');
+        await click('.project-task-row');
+        await detail();
+        const fact = await js('document.querySelector(".project-task-detail .pt-fact").innerText');
+        const expected = scenario === 'matched' ? (lang === 'en' ? 'Verification passed' : '验证通过') : warning;
+        check(label + ' task ' + scenario, hint.includes(fact) && fact.includes(expected)
+          && (scenario === 'matched' || !/验证通过|Verification passed/.test(fact)), fact);
+        await shot(label + '-task-' + scenario);
+        await key('Escape');
+      }
+      await click('.project-tasks-back');
+      await wait('pt.view()==="chat"', 'Classic restored');
+      await phase('delivery');
+      await js('import("/session-changes-panel.js").then(m=>{m.openSessionChangesPanel();return true})');
+      const tab = '.session-change-tabs [id$="-delivery"]';
+      await wait(visible(tab), 'delivery tab');
+      await click(tab);
+      const field = '.delivery-attempt .delivery-value';
+      for (const [scenario, title] of scenarios) {
+        if (scenario !== 'mismatch') await click('.delivery-pager button:last-child');
+        await wait(visible(field) + ' && document.querySelector(".delivery-attempt").innerText.includes('
+          + JSON.stringify(title) + ')', 'delivery verification');
+        await js('document.querySelector(".delivery-attempt .delivery-value").scrollIntoView({block:"center"})');
+        await shot(label + '-' + scenario);
+        const result = await js(`(() => {
+          const el = document.querySelector(".delivery-attempt .delivery-value");
+          const r = el.getBoundingClientRect(), body = el.closest(".session-change-body");
+          return { text: el.innerText, tone: el.dataset.tone, color: getComputedStyle(el).color,
+            visible: el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)),
+            overflow: body.scrollWidth - body.clientWidth };
+        })()`);
+        const valid = scenario === 'matched';
+        check(label + ' delivery ' + scenario, result.visible && result.overflow <= 1
+          && result.tone === (valid ? 'ok' : 'warn')
+          && result.text === (valid ? (lang === 'en' ? 'Passed' : '通过') : warning), result);
+      }
+      await archive();
+    }
+    return;
+  }
   await load();
   await size(1320, 'light');
   for (const name of ['classic', 'A']) {
@@ -505,7 +561,7 @@ async function main() {
       if (pathname.startsWith('/api/')) report.network.push({ method: request.method, pathname });
     });
     report.browser = (await cdp.send('Browser.getVersion')).product;
-    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: await buildFixture(world) });
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: await buildFixture(world, { verification }) });
     await exercise(driver, baseUrl);
     assert.deepEqual(report.errors, []);
     assert.deepEqual(driver.blocked, []);

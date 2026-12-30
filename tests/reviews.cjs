@@ -345,6 +345,7 @@ const reviewUrl = (planId, taskId, attempt) =>
   {
     runtime.setCurrentCwd(PROJ);
     const r = await hit(planner, 'PUT', '/api/plans/plan-b1', {
+      expectedStructure: (await hit(planner, 'GET', '/api/plans/plan-b1')).body.plan.structureVersion,
       tasks: [{ id: 'ok1', title: '任务 ok1', agent: 'fake', dependsOn: [], verification: { command: 'npm run test:unit' } }],
     });
     check('B13-prep. 改 verification 的 PUT 成功', () => r.body && r.body.ok === true, JSON.stringify(r.body).slice(0, 200));
@@ -440,6 +441,7 @@ const reviewUrl = (planId, taskId, attempt) =>
 
     /* 改掉验证要求，再重试 —— 这样两条 attempt 的 snapshot 会不同。 */
     await hit(planner, 'PUT', '/api/plans/plan-d1', {
+      expectedStructure: (await hit(planner, 'GET', '/api/plans/plan-d1')).body.plan.structureVersion,
       tasks: [{ id: 'two', title: '任务 two', agent: 'fake', dependsOn: [], verification: { command: 'npm run test:unit' } }],
     });
     runtime.setCurrentCwd(PROJ);
@@ -577,7 +579,10 @@ const reviewUrl = (planId, taskId, attempt) =>
     const a2Before = attemptOf(before, 'two', 2);
 
     /* H43：只改计划标题 */
-    const r1 = await hit(planner, 'PUT', '/api/plans/plan-d1', { title: '改过的标题' });
+    const r1 = await hit(planner, 'PUT', '/api/plans/plan-d1', {
+      expectedStructure: (await hit(planner, 'GET', '/api/plans/plan-d1')).body.plan.structureVersion,
+      title: '改过的标题',
+    });
     check('H43-prep. 改标题成功', () => r1.body.ok === true, JSON.stringify(r1.body).slice(0, 160));
     const after1 = store.load('plan-d1').plan;
     check('H43. 改 Plan title 不丢 Review', () => attemptOf(after1, 'two', 2).review.status === 'accepted', JSON.stringify(attemptOf(after1, 'two', 2).review));
@@ -585,6 +590,7 @@ const reviewUrl = (planId, taskId, attempt) =>
 
     /* H44：改任务标题 */
     const r2 = await hit(planner, 'PUT', '/api/plans/plan-d1', {
+      expectedStructure: r1.body.plan.structureVersion,
       title: '改过的标题',
       tasks: [{ id: 'two', title: '改过的任务标题', agent: 'fake', dependsOn: [], verification: { command: 'npm run test:unit' } }],
     });
@@ -604,7 +610,7 @@ const reviewUrl = (planId, taskId, attempt) =>
     /* H46：拿一份**陈旧**的 tasks（只有一条 attempt 的旧形状）去 PUT，
      * 不能把磁盘上已有的 3 条 attempt 擦掉。 */
     const staleTasks = [{ id: 'two', title: '旧副本里的标题', agent: 'fake', dependsOn: [], attempts: [], attempt: 0, verification: { command: 'npm test' } }];
-    const r3 = await hit(planner, 'PUT', '/api/plans/plan-d1', { tasks: staleTasks });
+    const r3 = await hit(planner, 'PUT', '/api/plans/plan-d1', { expectedStructure: r2.body.plan.structureVersion, tasks: staleTasks });
     check('H46-prep. 陈旧 PUT 成功', () => r3.body.ok === true, JSON.stringify(r3.body).slice(0, 160));
     const after3 = store.load('plan-d1').plan;
     check('H46. 陈旧 Plan PUT 不覆盖新 Attempt（仍是最新的 3 条）', () => {

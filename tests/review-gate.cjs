@@ -658,6 +658,7 @@ const reviewUrl = (planId, taskId, attempt) =>
     const putGate = async (gate) => {
       const p = seed();
       return hit(planner, 'PUT', '/api/plans/g2', {
+        expectedStructure: (await hit(planner, 'GET', '/api/plans/g2')).body.plan.structureVersion,
         title: p.title,
         goal: p.goal,
         tasks: p.tasks.map((t) => Object.assign({}, t, { reviewGate: gate(t.id) })),

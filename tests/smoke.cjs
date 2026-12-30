@@ -519,7 +519,9 @@ const stubPlanReview = {
         { path: 'src/new-name.js', change: 'renamed', oldPath: 'src/old-name.js', binary: false, additions: 0, deletions: 0, patch: '', truncated: false },
         { path: 'src/gone.js', change: 'deleted', oldPath: null, binary: false, additions: 0, deletions: 18, patch: R_EV_PATCH, truncated: false },
       ],
-    }), filesChanged: R_MANY_FILES, review: { status: 'accepted', note: '二十个文件', reviewedAt: 1758800300000, revision: 1 }, verificationResult: { status: 'passed', command: R_LONG_COMMAND, workingDirectory: R_LONG_PATH.replace(/[^/]+$/, ''), workingDirectorySource: 'attempt-snapshot', exitCode: 0, startedAt: 1758800310000, finishedAt: 1758800331800, durationMs: 21800, outputSummary: 'all good\n', truncated: false, error: '' } })]),
+    }), filesChanged: R_MANY_FILES, review: { status: 'accepted', note: '二十个文件', reviewedAt: 1758800300000, revision: 1 }, resultVersion: 'a'.repeat(64), resultTree: 'a'.repeat(40),
+      verificationResult: { source: 'local-shell', resultVersion: 'a'.repeat(64), beforeTree: 'a'.repeat(40), afterTree: 'a'.repeat(40),
+        status: 'passed', command: R_LONG_COMMAND, workingDirectory: R_LONG_PATH.replace(/[^/]+$/, ''), workingDirectorySource: 'attempt-snapshot', exitCode: 0, startedAt: 1758800310000, finishedAt: 1758800331800, durationMs: 21800, outputSummary: 'all good\n', truncated: false, error: '' } })]),
     mkTask('failed', [mkAtt(1, { success: false, exitCode: 1, error: '模型报 402', outcomeStatus: 'failed' })], { status: 'failed' }),
     mkTask('cancelled', [mkAtt(1, { changeEvidence: mkEv({
       note: XSS_NOTE,
@@ -610,7 +612,9 @@ const stubPlanTen = {
       mkAtt(2, { success: false, exitCode: 1, outcomeStatus: 'failed', error: '第二次失败' }),
     ], { status: 'failed', attempt: 2 }),
     mkTask('single', [mkAtt(1, {
-      verificationResult: { status: 'passed', command: 'npm test', workingDirectory: '.', workingDirectorySource: 'attempt-snapshot', exitCode: 0, startedAt: 1, finishedAt: 2, durationMs: 5000, outputSummary: 'all good', truncated: false, error: '' },
+      resultVersion: 'b'.repeat(64), resultTree: 'b'.repeat(40),
+      verificationResult: { source: 'local-shell', resultVersion: 'b'.repeat(64), beforeTree: 'b'.repeat(40), afterTree: 'b'.repeat(40),
+        status: 'passed', command: 'npm test', workingDirectory: '.', workingDirectorySource: 'attempt-snapshot', exitCode: 0, startedAt: 1, finishedAt: 2, durationMs: 5000, outputSummary: 'all good', truncated: false, error: '' },
       review: { status: 'accepted', note: '一次过', reviewedAt: 3, revision: 1 },
       changeEvidence: mkEv(),
     })]),
@@ -6402,6 +6406,10 @@ staticCheck();
       const t = T(vBlock('live'));
       return (/正在验证/.test(t) && Boolean(vBtn('live', '停止验证'))) || t;
     });
+    check('V6a. 旧记录命令成功但版本和来源缺失，必须显示待核对', () => {
+      const block = vBlock('xsstask');
+      return (/待核对/.test(T(block)) && !block.querySelector('.planner-verify-state')) || T(block);
+    });
     check('V6b. 状态都带**文字**，不是只画个点', () => {
       const st = vBlock('manyfiles') && vBlock('manyfiles').querySelector('.planner-verify-state');
       return Boolean(st && /通过/.test(st.textContent)) || '没有文字状态';
@@ -6437,9 +6445,20 @@ staticCheck();
     });
 
     /* ---------- 点「运行验证」/「停止验证」 ---------- */
+    const decideVerification = label => [...$('confirmCard').querySelectorAll('button')]
+      .find(button => T(button) === label).click();
     {
       verifyCalls.length = 0;
       vBtn('okcmd', '运行验证').onclick();
+      check('V10a. 确认执行前展示命令、目录来源、项目及写入风险，尚无请求', () => {
+        const text = T($('confirmCard'));
+        return (!verifyCalls.length && ['npm test', '当前任务目录', 'C:/demo', '可能写入文件'].every(s => text.includes(s))) || text;
+      });
+      decideVerification('取消');
+      await wait(20);
+      check('V10b. 取消后不执行，仍能发起验证', () => !verifyCalls.length && Boolean(vBtn('okcmd', '运行验证')));
+      vBtn('okcmd', '运行验证').onclick();
+      decideVerification('运行验证');
       await wait(90);
       check('V10. 点「运行验证」调 verify 接口，URL 带 planId/taskId/attempt', () => {
         const c = verifyCalls[0];
@@ -6465,6 +6484,7 @@ staticCheck();
       /* 用 manyfiles 的「重新运行验证」：它在夹具里是 passed，按钮标签与 tests
        * 当前那个「停止验证」不同 —— 避开「点了才发现按钮换了」的坑。 */
       vBtn('manyfiles', '重新运行验证').onclick();
+      decideVerification('运行验证');
       await wait(90);
       check('V13. 被拒绝时显示**后端原话**（不是 generic 错误）', () => {
         const t = $('toasts').textContent;
@@ -6539,7 +6559,9 @@ staticCheck();
       verifyCalls.length = 0;
       verifyDelayMs = 300;
       vBtn('revneed', '重新运行验证').onclick();
+      decideVerification('运行验证');
       await wait(40);
+      check('V14a. 切换前已发出一次验证请求', () => verifyCalls.length === 1);
       window.S.workspaceGeneration++;
       await wait(500);
       verifyDelayMs = 0;

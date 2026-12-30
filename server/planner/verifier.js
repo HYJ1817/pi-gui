@@ -26,7 +26,7 @@
  *    也不会把 Scheduler 的执行状态冲掉（见 docs/workflows.md 的字段所有权表）。
  *
  * 4. **同一个 Attempt 同时最多一个验证。** 在内存里按
- *    `planId:taskId:attempt` 记账；落盘的 `running` 只是给界面看的，
+ *    `planId:taskId:attempt` 记账；落盘的 `running` 和 runId 防止旧请求重放，
  *    **liveness 的唯一权威是这里的 Map**（进程重启后 Map 就空了，
  *    落盘的 running 由 store 的启动恢复翻成 interrupted）。
  *
@@ -37,7 +37,10 @@
  * 所以这里通过 `runShell` 注入拿执行能力，由 server.js 装配。
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { attemptVersion, gateError, gateInvalid, verificationVersion } from './review.js';
 import {
   MAX_VERIFICATION_OUTPUT,
   VERIFICATION_STATUS,
@@ -45,6 +48,40 @@ import {
   normalizeVerificationResult,
 } from './model.js';
 import { resolveProjectPath } from '../../lib/safe-path.js';
+import { directoryIdentityOf, sameStatIdentity } from '../../lib/file-identity.js';
+
+function directoryIdentity(dir) {
+  try {
+    const stat = fs.statSync(dir, { bigint: true });
+    return stat.isDirectory() && stat.ino !== 0n ? directoryIdentityOf(stat) : null;
+  } catch { return null; }
+}
+
+// GET and POST resolve the same frozen directory (or the explicit legacy
+// fallback). A cache belongs to a single detail rendering, never to a run.
+export function verificationTarget(plan, task, att, cache) {
+  const snapshot = att.workingDirectorySnapshot;
+  const usingSnapshot = typeof snapshot === 'string' && snapshot.trim() !== '';
+  const wantedDir = usingSnapshot ? snapshot : task.workingDirectory || '.';
+  let target = cache?.get(wantedDir);
+  if (!target) {
+    const rootIdentity = directoryIdentity(plan.projectRoot);
+    const resolved = resolveProjectPath(plan.projectRoot, wantedDir);
+    const cwdIdentity = resolved.ok && !resolved.missing && directoryIdentity(resolved.abs);
+    target = { rootIdentity, resolved, cwdIdentity, wantedDir };
+    cache?.set(wantedDir, target);
+  }
+  return { ...target, usingSnapshot };
+}
+
+// Resolve the original spelling again so retargeting an in-project junction
+// cannot silently redirect the frozen command. Tree ids describe contents only.
+function sameDirectories(entry, cwd) {
+  const dir = resolveProjectPath(entry.projectRoot, entry.wantedDir);
+  return dir.ok && !dir.missing && dir.abs === cwd
+    && sameStatIdentity(entry.rootIdentity, directoryIdentity(entry.projectRoot))
+    && sameStatIdentity(entry.cwdIdentity, directoryIdentity(cwd));
+}
 
 /**
  * 验证命令的超时。
@@ -80,7 +117,8 @@ export function createVerifier({
    */
   const running = new Map();
   /** 应用正在退出（由 shutdown() 置位）。退出后异步回来的结果不再改状态。 */
-  let shuttingDown = false;
+  // A completion that could not be committed is not a live process.
+  const pending = new Set();
 
   const keyOf = (planId, taskId, attempt) => `${planId}:${taskId}:${attempt}`;
 
@@ -107,8 +145,8 @@ export function createVerifier({
     if (!plan) return null;
     const task = (plan.tasks || []).find((x) => x.id === taskId);
     const att = task && (Array.isArray(task.attempts) ? task.attempts : []).find((x) => x.attempt === attempt);
-    if (!att) return null;
-    if (fn(att, plan) === false) return att;
+    if (!att || task.attempts.filter(a => a.attempt === attempt).length !== 1) return null;
+    if (fn(att, plan, task) === false) return null;
     store.save(plan);
     return att;
   }
@@ -171,7 +209,12 @@ export function createVerifier({
    *   `not-found` / `workspace-stale` / `no-project` / `plan-active` /
    *   `attempt-not-found` / `already-running` / `no-command` / `invalid-cwd` / `persistence-failed`
    */
-  function start({ planId, taskId, attempt }, cwd = runtime.getCurrentCwd()) {
+  function start(target, cwd = runtime.getCurrentCwd()) {
+    try { return begin(target, cwd); }
+    catch { return { ok: false, code: 'verification-start-failed', error: '无法保存验证开始状态，命令未执行。请检查存储。' }; }
+  }
+
+  function begin({ planId, taskId, attempt, expectedVersion, expectedVerification, checked }, cwd) {
     const fresh = store.load(planId);
     const plan = fresh ? fresh.plan : null;
     if (!plan) return { ok: false, code: 'not-found', error: '找不到这个计划' };
@@ -191,6 +234,7 @@ export function createVerifier({
       return { ok: false, code: 'plan-active', error: '有计划正在执行，等它结束或先停止计划，再运行验证' };
     }
 
+    if (gateInvalid(plan)) return { ok: false, code: 'invalid-gate', error: gateError };
     const blocked = scheduler?.writeBlocked?.(plan);
     if (blocked) return blocked;
     const task = (plan.tasks || []).find((x) => x.id === taskId);
@@ -215,6 +259,13 @@ export function createVerifier({
 
     /* 命令**只**从冻结的快照来。没有快照 → 不跑：拿当前 task.verification 顶上
      * 就是在伪造「当时的要求」，而 description 解析成命令更是在猜。 */
+    if (pending.has(key) || att.verificationResult?.status === VERIFICATION_STATUS.RUNNING) {
+      return { ok: false, code: 'verification-unconfirmed', error: '验证结果未确认。请检查存储并重启应用，核对本机执行结果。' };
+    }
+    const resultVersion = attemptVersion(plan, task, att);
+    if (expectedVersion !== undefined && expectedVersion !== resultVersion) {
+      return { ok: false, code: 'stale_attempt', error: '尝试或验证要求已变化，请刷新并重新确认。' };
+    }
     const command = att.verificationSnapshot && typeof att.verificationSnapshot.command === 'string'
       ? att.verificationSnapshot.command.trim()
       : '';
@@ -238,15 +289,13 @@ export function createVerifier({
      * 老 attempt（P9 收口之前产生的）没有这个字段，只能退到当前值 ——
      * 但**必须如实标记**：`current-task-fallback` 是「我现在猜它当初在哪儿跑的」，
      * 不是「我当时在哪儿跑的」。两者证据强度不一样，界面上也要分开说。 */
-    const snapshotDir = att.workingDirectorySnapshot;
-    const usingSnapshot = typeof snapshotDir === 'string' && snapshotDir.trim() !== '';
-    const wantedDir = usingSnapshot ? snapshotDir : task.workingDirectory || '.';
+    const target = verificationTarget(plan, task, att);
+    const { usingSnapshot, wantedDir, rootIdentity, resolved, cwdIdentity } = target;
     const dirSource = usingSnapshot ? WORKDIR_SOURCE.SNAPSHOT : WORKDIR_SOURCE.FALLBACK;
 
     /* **两条路都要过 safe-path** —— fallback 不等于可以不校验。
      * 冻结值同样可能被人手工改坏（绝对路径、`../`、junction），
      * 所以这里不区分来源，一律按同一把尺子量。 */
-    const resolved = resolveProjectPath(plan.projectRoot, wantedDir);
     if (!resolved.ok) {
       return {
         ok: false,
@@ -256,15 +305,29 @@ export function createVerifier({
           : `任务的工作目录不可用：${resolved.error}`,
       };
     }
-    if (resolved.missing) {
-      return { ok: false, code: 'invalid-cwd', error: '执行时的工作目录已经不存在了' };
+    if (!rootIdentity || !cwdIdentity) {
+      return { ok: false, code: 'invalid-cwd', error: '无法确认项目或执行目录，请检查目录是否仍然可用。' };
+    }
+    const previous = verificationVersion(resultVersion, att.verificationResult, target);
+    const recovered = att.verificationResult?.needsConfirmation === true;
+    const matches = expectedVersion === resultVersion && expectedVerification === previous;
+    if (recovered && (checked !== true || !matches)) {
+      return { ok: false, code: 'verification-unconfirmed', error: '请刷新并核对上次命令的进程和工作区变化，再决定是否重新运行。' };
+    }
+    // HTTP supplies null for a missing header. Only unversioned internal
+    // callers may start without a prior read, never for uncertain outcomes.
+    if ((expectedVerification !== undefined || expectedVersion !== undefined || checked)
+        && (!matches || Boolean(checked) !== recovered)) {
+      return { ok: false, code: 'stale-verification', error: '验证记录或目录已变化，请刷新并重新确认。' };
     }
     /* 存**项目相对路径**（绝对路径随项目搬走就失真）。与 normalizeTask 同一套换算。 */
     const relDir = resolved.rel ? resolved.rel.split(path.sep).join('/') : '.';
 
     const controller = new AbortController();
     const startedAt = now();
+    const runId = randomUUID();
     const result = normalizeVerificationResult({
+      runId, resultVersion, source: 'local-shell',
       status: VERIFICATION_STATUS.RUNNING,
       command,
       workingDirectory: relDir,
@@ -272,36 +335,79 @@ export function createVerifier({
       startedAt,
     });
 
-    /* 能走到 start() 就说明进程还在正常服务 —— 上一轮的 shutdown 已经过去了。
-     * 不复位的话调度器会**因为一次退出而永久失效**：`shuttingDown` 一直为真，
-     * 之后每次 runOnce 都在开头 return，验证结果永远停在 running。
-     * （scheduler.start() 里对同名字段有一样的复位，是同一个坑。）
-     * 生产里 shutdown 之后就是 exit，所以这条主要救的是「同一进程内复用」
-     * 的场景 —— 测试、以及将来可能的「重启服务而不退出进程」。 */
-    shuttingDown = false;
-
-    running.set(key, { planId, taskId, attempt, controller, command, startedAt, projectRoot: plan.projectRoot });
-    /* 先落盘 running 再跑命令：界面刷新一次就能看到「正在验证…」，
-     * 而不是等命令结束才出现一行结果。 */
-    mutateAttempt(planId, taskId, attempt, (a) => {
-      a.verificationResult = result;
-    });
-    emit(planId, taskId, attempt, 'verification_start', { command, workingDirectory: relDir, workingDirectorySource: dirSource, startedAt });
+    const entry = { planId, taskId, attempt, controller, command, startedAt, projectRoot: plan.projectRoot, runId, resultVersion,
+      workingDirectory: relDir, workingDirectorySource: dirSource, rootIdentity, cwdIdentity, wantedDir };
+    running.set(key, entry);
+    let persisted = false;
+    try {
+      persisted = Boolean(mutateAttempt(planId, taskId, attempt, (a, disk, t) => {
+        if (attemptVersion(disk, t, a) !== resultVersion || a.verificationResult?.status === 'running'
+            || verificationVersion(resultVersion, a.verificationResult, target) !== previous) return false;
+        a.verificationResult = result;
+      }));
+    } finally {
+      if (!persisted) running.delete(key);
+    }
+    if (!persisted) return { ok: false, code: 'stale_attempt', error: '验证目标已变化，命令未执行。' };
+    emit(planId, taskId, attempt, 'verification_start', { runId, command, workingDirectory: relDir, workingDirectorySource: dirSource, startedAt });
 
     /* 不 await：HTTP 立刻回「已启动」，结果走 SSE + 下一次读取。 */
-    runOnce({ planId, taskId, attempt, command, cwd: resolved.abs, relDir, dirSource, controller, startedAt }).catch(() => {
-      /* runOnce 内部已经尽力落盘；这里只保证不会变成 unhandledRejection */
+    runOnce(entry, resolved.abs).catch(() => {
+      if (running.get(key) === entry) unconfirmed(entry);
     });
 
     return { ok: true, verification: result };
   }
 
-  /** 真正跑一次。所有异常都收在这里，绝不让它冒成 unhandledRejection。 */
-  async function runOnce({ planId, taskId, attempt, command, cwd, relDir, dirSource, controller, startedAt }) {
+  function unconfirmed(entry) {
+    const { planId, taskId, attempt } = entry;
     const key = keyOf(planId, taskId, attempt);
+    running.delete(key);
+    pending.add(key);
+    emit(planId, taskId, attempt, 'verification_end', { status: 'unknown', code: 'verification-unconfirmed' });
+  }
+
+  function finish(entry, result) {
+    const { planId, taskId, attempt, runId, resultVersion, startedAt, command, workingDirectory, workingDirectorySource } = entry;
+    const key = keyOf(planId, taskId, attempt);
+    if (running.get(key) !== entry) return false;
+    try {
+      const saved = mutateAttempt(planId, taskId, attempt, (a, plan, task) => {
+        if (a.verificationResult?.runId !== runId || a.verificationResult.status !== 'running'
+            || attemptVersion(plan, task, a) !== resultVersion) return false;
+        a.verificationResult = normalizeVerificationResult({ ...result, source: 'local-shell', runId, resultVersion,
+          startedAt, command, workingDirectory, workingDirectorySource });
+      });
+      if (!saved) throw Error('stale_attempt');
+      running.delete(key);
+      return true;
+    } catch { unconfirmed(entry); return false; }
+  }
+
+  async function runOnce(entry, cwd) {
+    const { planId, taskId, attempt, command, controller, startedAt, projectRoot } = entry;
+    const key = keyOf(planId, taskId, attempt);
+    const beforeTree = scheduler?.versionTree ? await scheduler.versionTree(projectRoot) : null;
+    if (running.get(key) !== entry) return;
+    // A tree read yields to other requests. Recheck the persisted binding and
+    // directory immediately before handing the command to the runner.
+    const plan = store.load(planId)?.plan;
+    const task = plan?.tasks.find(t => t.id === taskId);
+    const a = task?.attempts.find(item => item.attempt === attempt);
+    if (a?.verificationResult?.runId !== entry.runId || a.verificationResult.status !== 'running'
+        || attemptVersion(plan, task, a) !== entry.resultVersion) return unconfirmed(entry);
+    const interrupt = launched => {
+      const finishedAt = now();
+      if (finish(entry, { status: VERIFICATION_STATUS.INTERRUPTED, finishedAt,
+        durationMs: finishedAt - startedAt, needsConfirmation: launched,
+        error: launched ? '验证期间目录身份发生变化，命令可能已执行，请核对本机结果。' : '验证目录或执行状态已变化，未执行命令。' })) {
+        emit(planId, taskId, attempt, 'verification_end', { status: VERIFICATION_STATUS.INTERRUPTED });
+      }
+    };
+    if (scheduler?.activePlanId?.() != null || !sameDirectories(entry, cwd)) return interrupt(false);
     let out;
     try {
-      out = await runShell({ command, cwd, signal: controller.signal, timeoutMs, maxStdoutBytes: maxOutputBytes });
+      out = controller.signal.aborted ? { cancelled: true } : await runShell({ command, cwd, signal: controller.signal, timeoutMs, maxStdoutBytes: maxOutputBytes });
     } catch (err) {
       out = {
         ok: false,
@@ -315,16 +421,16 @@ export function createVerifier({
         error: `无法启动：${err && err.message ? err.message : String(err)}`,
       };
     }
-    running.delete(key);
-
-    /* 退出中：状态已经由 shutdown() 定成 interrupted，这里不再改（同 scheduler
-     * 里那条规矩 —— 否则会把「应用被关掉」翻成「命令失败」）。 */
-    if (shuttingDown) return;
+    if (running.get(key) !== entry) return;
+    if (!sameDirectories(entry, cwd)) return interrupt(true);
+    const afterTree = scheduler?.versionTree ? await scheduler.versionTree(projectRoot) : null;
+    if (running.get(key) !== entry) return;
+    if (!sameDirectories(entry, cwd)) return interrupt(true);
 
     const finishedAt = now();
-    const status = out.cancelled
+    const status = out.cancelled || controller.signal.aborted
       ? VERIFICATION_STATUS.INTERRUPTED
-      : out.ok
+      : out.ok && !out.spawnFailed && !out.timedOut && (out.exitCode === 0 || out.exitCode == null)
         ? VERIFICATION_STATUS.PASSED
         : VERIFICATION_STATUS.FAILED;
     const { outputSummary, truncated } = summarize(out);
@@ -336,29 +442,18 @@ export function createVerifier({
           ? String(out.error || '无法启动验证命令')
           : '';
 
-    mutateAttempt(planId, taskId, attempt, (a) => {
-      a.verificationResult = normalizeVerificationResult({
-        status,
-        command,
-        /* 实际在哪个目录跑的、以及这个目录是怎么来的 —— 证据的一部分。 */
-        workingDirectory: relDir,
-        workingDirectorySource: dirSource,
-        exitCode: out.exitCode,
-        startedAt,
-        finishedAt,
-        durationMs: finishedAt - startedAt,
-        outputSummary,
-        truncated,
-        error,
-      });
-    });
+    if (!finish(entry, { beforeTree, afterTree, status, exitCode: out.exitCode, finishedAt,
+      durationMs: finishedAt - startedAt, outputSummary, truncated, error })) return;
     emit(planId, taskId, attempt, 'verification_end', { status, exitCode: out.exitCode, durationMs: finishedAt - startedAt });
   }
 
   /** 停止某次正在跑的验证。abort 之后 runOnce 会以 interrupted 收尾。 */
-  function stop({ planId, taskId, attempt }) {
+  function stop({ planId, taskId, attempt, expectedRun }) {
     const key = keyOf(planId, taskId, attempt);
     const entry = running.get(key);
+    if (expectedRun !== undefined && expectedRun !== entry?.runId) {
+      return { ok: false, code: 'stale-verification', error: '验证已变化，请核对当前验证。' };
+    }
     if (!entry) return { ok: false, code: 'not-running', error: '这次尝试当前没有在验证' };
     try {
       entry.controller.abort();
@@ -380,7 +475,7 @@ export function createVerifier({
    */
   function shutdown() {
     if (!running.size) return;
-    shuttingDown = true;
+
     const finishedAt = now();
     for (const [, entry] of running) {
       try {
@@ -388,23 +483,12 @@ export function createVerifier({
       } catch {
         /* noop */
       }
-      mutateAttempt(entry.planId, entry.taskId, entry.attempt, (a) => {
-        const cur = a.verificationResult;
-        /* 只改还停在 running 的那条（可能已经被别处收过尾）。 */
-        if (!cur || cur.status !== VERIFICATION_STATUS.RUNNING) return false;
-        a.verificationResult = normalizeVerificationResult({
-          ...cur,
-          status: VERIFICATION_STATUS.INTERRUPTED,
-          finishedAt,
-          durationMs: Number.isFinite(cur.startedAt) ? finishedAt - cur.startedAt : null,
-          error: '应用关闭时被中断',
-        });
-        return true;
-      });
+      finish(entry, { status: VERIFICATION_STATUS.INTERRUPTED, finishedAt,
+        durationMs: finishedAt - entry.startedAt, error: '应用关闭时被中断' });
     }
     running.clear();
   }
 
-  return { start, stop, shutdown, isRunning, hasRunning, activeVerification, runningKeys,
+  return { unconfirmed: (p, t, a) => pending.has(keyOf(p, t, a)), start, stop, shutdown, isRunning, hasRunning, activeVerification, runningKeys,
     activeProjectRoot: () => running.values().next().value?.projectRoot ?? null, _summarize: summarize };
 }

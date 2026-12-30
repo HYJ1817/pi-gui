@@ -1,0 +1,434 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { JSDOM } = require('jsdom');
+const { fixture, reply, scope } = require('./fixtures/agent-teams.cjs');
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+async function page(t) {
+  const dom = new JSDOM('<main></main>', { pretendToBeVisual: true, url: 'http://127.0.0.1/' });
+  const { window } = dom;
+  window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+  const globals = ['window', 'document', 'HTMLElement', 'Node', 'getComputedStyle', 'CustomEvent', 'requestAnimationFrame'];
+  const previous = globals.map(key => Object.getOwnPropertyDescriptor(globalThis, key));
+  globals.forEach(key => Object.defineProperty(globalThis, key, { configurable: true, value: window[key] }));
+  const { mountAgentTeams } = await import('../public/agent-teams.js');
+  const host = document.querySelector('main');
+  const get = key => host.querySelector('[data-team="' + key + '"]');
+  let current;
+  function mount(f) {
+    current = mountAgentTeams(host, { read: f.read, material: f.material,
+      act: f.service ? command => f.service.act(scope, command) : f.act });
+    return current;
+  }
+  function fill(key, value) {
+    const input = get(key);
+    input.value = value;
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  }
+  t.after(() => {
+    current?.dispose();
+    window.close();
+    globals.forEach((key, i) => {
+      if (previous[i]) Object.defineProperty(globalThis, key, previous[i]);
+      else delete globalThis[key];
+    });
+  });
+  return { host, get, fill, mount };
+}
+
+test('task detail creates a versioned preset and blocks unqualified execution with a reason', async t => {
+  const ui = await page(t);
+  const f = await fixture({ delegateReadOnly: null });
+  await ui.mount(f).ready;
+  assert.match(ui.host.textContent, /未接入受控只读/);
+  assert.match(ui.host.textContent, /还没有独立意见/);
+  ui.fill('name', '新团队');
+  const inputs = ui.host.querySelectorAll('[data-team=name]');
+  inputs[1].value = '复核';
+  inputs[1].dispatchEvent(new window.Event('input'));
+  ui.fill('duty', '检查');
+  ui.fill('profile', 'offline');
+  ui.fill('model', 'same-model');
+  ui.get('save-preset').click();
+  await tick();
+  assert.equal((await f.read()).presets[0].name, '新团队');
+  assert.equal(ui.get('start').disabled, true);
+  assert.equal(ui.host.querySelectorAll('select').length, 0);
+});
+
+test('12 items expand only gaps, keep raw text inert, show evidence source, record a conclusion without challenge', async t => {
+  const ui = await page(t);
+  const f = await fixture({ delegateReadOnly: (owner, r) => r.role.name === 'Review 4' ? { status: 'absent' }
+    : reply(r, { claim: r.role.name + '<img src=x>' }) });
+  await f.save(12);
+  await f.start();
+  await ui.mount(f).ready;
+  assert.equal(ui.host.querySelector('img'), null);
+  assert.equal(ui.get('opinions').parentElement.open, false);
+  assert.match(ui.get('opinions').textContent, /11$/);
+  assert.equal(ui.get('member-3').parentElement.open, true);
+  assert.equal(ui.get('member-0').parentElement.open, false);
+  assert.match(ui.host.textContent, /缺口 1/);
+  assert.match(ui.host.textContent, /evidence-2/);
+  assert.equal(ui.get('challenge'), null);
+  ui.get('record').click();
+  ui.fill('summary', '研究结论');
+  ui.fill('dissent', '尚有分歧');
+  ui.fill('revisit', '更换快照后');
+  ui.get('save-record').click();
+  await tick();
+  assert.equal((await f.read()).records.length, 1);
+  assert.match(ui.host.textContent, /已收录/);
+  assert.match(ui.host.textContent, /离线模拟/);
+});
+
+test('explicit challenge cannot be fired twice and never replaces first opinions', async t => {
+  const ui = await page(t);
+  const f = await fixture();
+  await f.save();
+  await ui.mount(f).ready;
+  ui.fill('issue', '有未跟踪文件吗？');
+  ui.get('start').click();
+  await tick();
+  assert.equal(f.calls.length, 3);
+  const challenge = ui.get('challenge');
+  challenge.click();
+  challenge.click();
+  await tick();
+  assert.equal(f.calls.length, 4);
+  assert.equal(ui.get('challenge'), null);
+  assert.match(ui.host.textContent, /保留原分歧/);
+  assert.match(ui.get('opinions').textContent, /3/);
+});
+
+test('A → B → A, late reads and detached controls, failed refresh is not confirmed zero', async t => {
+  const ui = await page(t);
+  const f = await fixture();
+  await f.save();
+  const lateA = Promise.withResolvers();
+  const a = ui.mount({ read: () => lateA.promise });
+  assert.match(ui.host.textContent, /正在读取/);
+  let fail = false;
+  let writes = 0;
+  const b = ui.mount({ act: async () => { writes++; }, read: async () => {
+    if (fail) throw Error('private');
+    return { ...await f.read(), presets: [] };
+  } });
+  await b.ready;
+  lateA.resolve(await f.read());
+  await a.ready;
+  assert.equal(ui.get('start'), null);
+  fail = true;
+  await b.refresh();
+  assert.match(ui.host.querySelector('[role=alert]').textContent, /无法确认/);
+  assert(!ui.host.textContent.includes('private'));
+  const stale = ui.get('save-preset');
+  const current = ui.mount(f);
+  await current.ready;
+  assert(stale);
+  stale.click();
+  assert.equal(writes, 0);
+  assert.equal(ui.get('start').disabled, false);
+  current.dispose();
+  current.dispose();
+  assert.equal(ui.host.childElementCount, 0);
+});
+
+test('read adapter alone does not expose write or follow-up actions', async t => {
+  const ui = await page(t);
+  const f = await fixture();
+  await f.save();
+  await f.start();
+  await ui.mount({ read: f.read }).ready;
+  assert.match(ui.host.textContent, /当前入口只能查看/);
+  assert.equal(ui.get('save-preset'), null);
+  assert.equal(ui.get('record'), null);
+  assert.equal(ui.get('challenge'), null);
+  assert.equal(ui.get('start').disabled, true);
+});
+
+test('save conflict keeps the active editor and its input', async t => {
+  const ui = await page(t);
+  const f = await fixture();
+  await f.save();
+  await ui.mount(f).ready;
+  ui.fill('name', '草稿');
+  const saved = (await f.read()).presets[0];
+  await f.act({ type: 'savePreset', presetId: saved.id, roles: saved.roles, name: '另一版' });
+  ui.get('save-preset').click();
+  await tick();
+  assert.equal(ui.get('name').value, '草稿');
+  assert.match(ui.host.querySelector('[role=alert]').textContent, /记录已变化/);
+  assert.equal((await f.read()).presets[0].name, '另一版');
+  ui.get('refresh').click();
+  await tick();
+  assert.equal(ui.get('name').value, '草稿');
+  assert.equal(ui.get('save-preset').textContent, '另存预设');
+  ui.get('save-preset').click();
+  await tick();
+  assert.deepEqual((await f.read()).presets.map(p => p.name), ['另一版', '草稿']);
+});
+
+const localAccess = { allowed: true, canEdit: true, canRecord: true, canManual: true };
+
+test('manual-only preset and review work without IDs, budget controls, delegation or unverified credentials', async t => {
+  const ui = await page(t);
+  const f = await fixture({ authorize: () => localAccess, delegateReadOnly: null });
+  await ui.mount(f).ready;
+  ui.fill('name', '本地检查');
+  const role = ui.host.querySelectorAll('[data-team=name]')[1];
+  role.value = '审阅者';
+  role.dispatchEvent(new window.Event('input'));
+  ui.fill('duty', '核查出处');
+  ui.get('save-preset').click();
+  await tick();
+  assert.equal(ui.get('maxTokens'), null);
+  assert.equal(ui.get('start'), null);
+  ui.fill('issue', '证据充足吗？');
+  ui.fill('excerpt', '摘录 <img src=x>');
+  ui.get('start-manual').click();
+  await tick();
+  assert.match(ui.host.textContent, /用户自填/);
+  assert.equal(ui.host.querySelector('img'), null);
+  ui.fill('claim', '尚未核验');
+  ui.get('submit-manual').click();
+  await tick();
+  assert.match(ui.host.querySelector('[role=alert]').textContent, /必填项/);
+  assert.equal(ui.get('claim').value, '尚未核验');
+  ui.fill('evidenceRef', '表 4 <img src=x>');
+  ui.get('submit-manual').click();
+  await tick();
+  assert.equal(ui.get('submit-manual'), null);
+  assert.equal(ui.get('challenge'), null);
+  assert.equal(ui.get('usage'), null);
+  assert.doesNotMatch(ui.host.textContent, /只读委派 ·|离线模拟|tokens|委派 · 尝试/);
+  assert.match(ui.host.textContent, /表 4 <img src=x>/);
+  assert.equal(ui.host.querySelector('img'), null);
+  ui.get('record').click();
+  ui.fill('summary', '暂不能确认');
+  ui.fill('revisit', '提交完整表格后');
+  ui.get('save-record').click();
+  await tick();
+  const saved = await f.read();
+  assert.equal(saved.records[0].mode, 'manual');
+  assert.match(ui.get('decision-' + saved.records[0].id).textContent, /用户自填/);
+  assert.equal(f.calls.length, 0);
+});
+
+test('lost manual receipt and refresh clear the previous role draft, read-only remount cannot continue', async t => {
+  const ui = await page(t);
+  const f = await fixture({ authorize: () => localAccess, delegateReadOnly: null });
+  await f.save(3);
+  const owner = ui.mount({ read: f.read, act: async command => {
+    const result = await f.service.act(scope, command);
+    if (command.type === 'submitManual') throw Error('receipt-lost');
+    return result;
+  } });
+  await owner.ready;
+  ui.fill('issue', '核查');
+  ui.fill('excerpt', '固定材料');
+  ui.get('start-manual').click();
+  await tick();
+  ui.fill('claim', '未公开的意见');
+  ui.fill('evidenceRef', '未公开的来源');
+  ui.get('submit-manual').click();
+  await tick();
+  assert.match(ui.host.querySelector('[role=alert]').textContent, /无法确认/);
+  await owner.refresh();
+  assert.equal(ui.get('claim').value, '');
+  assert.equal(ui.get('evidenceRef').value, '');
+  assert.match(ui.host.textContent, /已封存 1\/3/);
+  assert.doesNotMatch(ui.host.textContent, /未公开/);
+  await ui.mount({ read: f.read }).ready;
+  assert.equal(ui.get('start-manual'), null);
+  assert.equal(ui.get('submit-manual'), null);
+  assert.equal(ui.get('claim'), null);
+});
+
+test('manual write failure hides the answer until refresh, restores it only to the same pending role and task', async t => {
+  const ui = await page(t);
+  const f = await fixture({ authorize: () => localAccess, delegateReadOnly: null });
+  const preset = (await f.save(2)).presets[0];
+  await f.act({ type: 'startManual', presetId: preset.id, issue: 'Approval', excerpt: 'Line A\nLine B' });
+  let read = f.read;
+  const owner = ui.mount({ read: () => read(), act: async command => {
+    assert.equal(command.scopeKey, (await f.read()).scopeKey);
+    throw Object.assign(Error(), { code: 'storage' });
+  } });
+  await owner.ready;
+  ui.fill('claim', 'Private answer');
+  ui.fill('quote', 'Line B');
+  ui.fill('evidenceRef', 'Private source');
+  ui.get('submit-manual').click();
+  await tick();
+  assert.equal(ui.get('claim'), null);
+  assert.match(ui.host.textContent, /封存结果待核对/);
+  await owner.refresh();
+  assert.equal(ui.get('claim').value, 'Private answer');
+  assert.equal(ui.get('quote').value, 'Line B');
+  read = () => f.service.read({ ...scope, taskId: 'another' });
+  await owner.refresh();
+  assert.equal(ui.get('claim'), null);
+  assert.doesNotMatch(ui.host.textContent, /Line B|Approval/);
+  await owner.refresh();
+  assert.equal(ui.get('issue').value, '');
+});
+
+test('manual challenge and decision have separate drafts, quote mismatch is recoverable and disable retains evidence', async t => {
+  const ui = await page(t);
+  const f = await fixture({ authorize: () => localAccess, delegateReadOnly: null, manualChallengeEnabled: true });
+  const preset = (await f.save(2)).presets[0];
+  const start = { type: 'startManual', presetId: preset.id, issue: 'Approval', excerpt: 'Line A\nLine B' };
+  const run = (await f.act(start)).runs[0];
+  for (const [index, verdict] of ['supports', 'disputes'].entries()) {
+    await f.act({ type: 'submitManual', runId: run.id, index, verdict, claim: 'Opinion ' + index, evidenceRef: 'L' + index });
+  }
+  const owner = ui.mount(f);
+  await owner.ready;
+  ui.get('manual-challenge').click();
+  ui.get('record').click();
+  ui.fill('summary', 'Not ready');
+  ui.fill('revisit', 'When complete');
+  ui.fill('dissent', 'Review B');
+  ui.fill('claim', 'Counterexample');
+  ui.fill('evidenceRef', 'B');
+  ui.fill('quote', 'Wrong line');
+  ui.get('submit-challenge').click();
+  await tick();
+  assert.match(ui.host.textContent, /引文与材料不符/);
+  assert.equal(ui.get('summary').value, 'Not ready');
+  ui.fill('quote', 'Line B');
+  ui.get('submit-challenge').click();
+  await tick();
+  assert.equal(ui.get('submit-challenge'), null);
+  assert.equal(ui.get('dissent').value, 'Review B');
+  ui.get('save-record').click();
+  await tick();
+  const saved = (await f.read()).records[0];
+  assert.equal(saved.summary, 'Not ready');
+  await f.act(start);
+  await owner.refresh();
+  ui.get('source-' + saved.id).click();
+  assert.equal(ui.get('run-' + run.id).parentElement.open, true);
+  await ui.mount({ read: f.read }).ready;
+  assert.equal(ui.get('submit-manual'), null);
+  assert.equal(ui.get('submit-challenge'), null);
+  assert.equal(ui.get('save-record'), null);
+  assert.match(ui.host.textContent, /Not ready/);
+  assert.equal(f.calls.length, 0);
+});
+
+test('sealed automatic citations display literal locations and preserve the older reference fallback', async t => {
+  const ui = await page(t);
+  const { reviewFixture } = require('./fixtures/agent-teams.cjs');
+  const f = await reviewFixture();
+  const sealed = await f.act(f.command);
+  const [file, legacy, commit] = sealed.runs[0].members;
+  file.evidenceLocation.path = 'specs/<b>.md';
+  delete legacy.evidenceLocation;
+  const version = 'a'.repeat(40);
+  commit.evidenceLocation = { kind: 'commit', version, line: 1 };
+  await ui.mount({ read: async () => sealed }).ready;
+  const detail = i => ui.get('member-' + i).parentElement;
+  assert.equal(detail(0).querySelector('code').textContent, 'specs/<b>.md:1 · M1:L1');
+  assert.equal(detail(0).querySelector('b, a'), null);
+  assert.equal(detail(1).querySelector('code').textContent, 'M1:L2');
+  assert.match(detail(1).textContent, /旧记录未保存文件定位/);
+  assert.match(detail(2).textContent, /提交说明 · 第 1 行/);
+  assert.equal(detail(2).querySelector('.at-hint > code').textContent, version);
+});
+
+test('review previews the saved roles and complete attachment, invalidates consent and sends no text from the renderer', async t => {
+  const { reviewFixture } = require('./fixtures/agent-teams.cjs');
+  const f = await reviewFixture();
+  const ui = await page(t);
+  const calls = [];
+  let attached, submitted;
+  const owner = ui.mount({ read: f.read, material: () => attached, act: command => {
+    calls.push(command);
+    return submitted = f.act({ ...command, material: f.command.material });
+  } });
+  await owner.ready;
+  assert.equal(ui.get('profile'), null);
+  assert(ui.host.querySelector('[data-field=team-reviewer-0]'));
+  assert.equal(ui.get('send-review'), null);
+  ui.get('automatic').click();
+  ui.fill('review-issue', '确认内容');
+  assert(owner.hasDraft());
+  ui.get('preview-review').click();
+  assert.equal(ui.get('send-review'), null);
+  attached = { ...f.snapshot, truncated: true };
+  ui.get('preview-review').click();
+  assert.equal(ui.get('send-review'), null);
+  attached = f.snapshot;
+  ui.get('preview-review').click();
+  assert(ui.get('send-review').disabled);
+  assert.match(ui.host.textContent, /Pi \/ example\/review/);
+  assert.match(ui.host.textContent, /Codex \/ test-model/);
+  assert.match(ui.host.textContent, /selected-only/);
+  ui.get('approve-review').click();
+  ui.fill('review-issue', '修改主张');
+  assert.equal(ui.get('send-review'), null);
+  ui.get('preview-review').click();
+  ui.get('approve-review').click();
+  attached = null;
+  ui.get('send-review').click();
+  assert.equal(calls.length, 0);
+  assert.equal(ui.get('send-review'), null);
+  attached = f.snapshot;
+  ui.get('preview-review').click();
+  ui.get('approve-review').click();
+  const send = ui.get('send-review');
+  send.click();
+  send.click();
+  await submitted;
+  await tick();
+  assert.equal(calls.length, 1);
+  const [command] = calls;
+  assert.equal(command.type, 'startReview');
+  assert.equal(command.issue, '修改主张');
+  assert.equal(command.materialDigest, f.snapshot.digest);
+  assert.equal(command.confirm, true);
+  assert.doesNotMatch(JSON.stringify(command), /selected-only|checks.txt|test-model/);
+  assert.match(ui.host.textContent, /已返回 3\/3/);
+  assert.match(ui.host.textContent, /Token 用量未知/);
+  assert.doesNotMatch(ui.host.textContent, /undefined|selected-only/);
+  assert.equal(ui.get('challenge'), null);
+  assert.equal(ui.get('extra'), null);
+  assert(!owner.hasDraft());
+});
+
+test('no qualifying model or lost authority leaves manual available, stale confirmation cannot fire', async t => {
+  const { reviewFixture } = require('./fixtures/agent-teams.cjs');
+  const f = await reviewFixture();
+  const ui = await page(t);
+  const owner = ui.mount({ read: f.read, material: () => f.snapshot, act: () => assert.fail('unexpected dispatch') });
+  await owner.ready;
+  ui.fill('review-issue', 'question');
+  ui.get('preview-review').click();
+  ui.get('approve-review').click();
+  const button = ui.get('send-review');
+  f.review.profiles = () => [];
+  await owner.refresh();
+  button.click();
+  assert.equal(ui.get('automatic'), null);
+  assert(ui.get('start-manual'));
+  assert.match(ui.host.textContent, /暂无已获授权/);
+});
+
+test('unsaved recipient instructions prevent sending an earlier confirmed preview', async t => {
+  const { reviewFixture } = require('./fixtures/agent-teams.cjs');
+  const f = await reviewFixture();
+  const ui = await page(t);
+  await ui.mount({ read: f.read, material: () => f.snapshot, act: () => assert.fail('stale draft sent') }).ready;
+  ui.fill('review-issue', 'question');
+  ui.get('preview-review').click();
+  ui.get('approve-review').click();
+  ui.fill('duty', 'New duty');
+  ui.get('send-review').click();
+  assert.equal(ui.get('send-review'), null);
+  assert.match(ui.host.textContent, /未保存的改动/);
+  ui.get('preview-review').click();
+  assert.equal(ui.get('approve-review'), null);
+});

@@ -258,6 +258,26 @@ test('conversation journal rejects prior valid snapshots after subsequent comman
   assert.throws(() => journal.change(scope, () => {}), code('storage'));
 });
 
+test('known native rejection survives an independent cleanup failure', async () => {
+  const { scope, make, registry, journal } = await setup();
+  let attempts = 0;
+  const service = make({ createDriver: args => fakeDriver({
+    history: async () => ({ threadId: 'native-thread', turns: [] }),
+    turn: async () => { throw Object.assign(Error('private'), { acceptance: 'rejected', code: 'native_rejected' }); },
+    close: async () => ({ instanceId: args.instanceId, exited: true,
+      cleanup: ++attempts === 1 ? 'unknown' : 'confirmed' }),
+  })(args) });
+  await assert.rejects(service.submit(scope, command), code('cleanup_pending'));
+  const [row] = service.read(scope).items;
+  assert.equal(row.cleanupRetryable, true);
+  assert.equal(journal.read(scope).commands.at(-1).error, 'native_rejected');
+  await service.cleanup(scope, row.id);
+  const retry = { ...command, id: row.id, commandId: 'command-2' };
+  await assert.rejects(service.submit(scope, retry), code('native_rejected'));
+  assert.equal(attempts, 3);
+  assert.equal(registry.liveCount(), 0);
+});
+
 test('stale project during a turn: no stale receipt, no second launch, no live state after recreation', async () => {
   const { scope, make, live, registry } = await setup();
   let finish;

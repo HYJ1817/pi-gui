@@ -328,6 +328,7 @@ const reviewUrl = (planId, taskId, attempt) =>
 
     /* 改掉验证要求，再重试 —— 新 attempt 的 snapshot 必须取新值 */
     await hit(planner, 'PUT', '/api/plans/lc-b1', {
+      expectedStructure: (await hit(planner, 'GET', '/api/plans/lc-b1')).body.plan.structureVersion,
       tasks: [
         { id: 'okA', title: '任务 okA', agent: 'fake', dependsOn: [], verification: { command: 'npm run test:unit' } },
         { id: 'okB', title: '任务 okB', agent: 'fake', dependsOn: ['okA'], verification: null },

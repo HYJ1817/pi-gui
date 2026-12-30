@@ -4,6 +4,90 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { fixture } = require('./fixtures/agent-platform.cjs');
+const { roles } = require('./fixtures/agent-teams.cjs');
+const { permitFixture } = require('./agent-delegations-fixture.cjs');
+
+test('the platform pins delegation storage across HTTP requests and never repeats a lost batch',
+  { skip: process.platform !== 'win32' }, async t => {
+    const { open, profiles } = require('./agent-delegations-fixture.cjs');
+    const { a, world, inputs, request, close } = await open();
+    t.after(close);
+    const selection = { files: ['notice.txt'] };
+    const { result } = await request(a, 'preview', { selection }, 'material');
+    const command = { type: 'delegate', commandId: 'pinned', material: { selection, digest: result.digest },
+      members: profiles.map(p => ({ target: p.id, model: p.models[0].id, prompt: 'review-' + p.id })) };
+    const act = () => request(a, 'act', command);
+    assert.equal((await act()).ok, true);
+    assert.equal(inputs.length, command.members.length);
+    const root = path.join(world, 'data', 'agent-delegations');
+    fs.renameSync(root, root + '-saved');
+    assert.equal((await request(a, 'read')).code, 'ledger_unavailable');
+    assert.equal((await act()).code, 'ledger_unavailable');
+    assert.equal(fs.existsSync(root), false);
+    fs.mkdirSync(root);
+    assert.equal((await act()).code, 'ledger_unavailable');
+    assert.equal(inputs.length, command.members.length);
+    fs.rmdirSync(root);
+    fs.renameSync(root + '-saved', root);
+    assert.equal((await act()).result.replayed, true);
+    assert.equal(inputs.length, command.members.length);
+    const dir = path.join(root, 'subagent-tasks');
+    const file = path.join(dir, fs.readdirSync(dir).find(name => name.endsWith('.json')));
+    const original = fs.readFileSync(file);
+    const second = () => request(a, 'act', { ...command, commandId: 'other' });
+    assert.equal((await second()).ok, true);
+    fs.writeFileSync(file, original);
+    assert.equal((await second()).code, 'ledger_corrupt');
+    assert.equal(inputs.length, 2 * command.members.length);
+  });
+
+test('only the original owner can recover and revoke a pending Pi instruction without reading the branch', async t => {
+  const { compose, attach, config } = permitFixture();
+  const { a, b, classic, request, actions, dataDir, close } = await fixture({ compose });
+  const session = attach(a);
+  t.after(async () => { session.dispose(); await close(); });
+  const selection = { files: ['notice.txt'] };
+  const { digest } = (await request(a, 'material', 'preview', { selection })).result;
+  const member = { target: 'codex', model: 'demo-small', prompt: 'private instructions' };
+  const act = params => request(a, 'delegations', 'act', params);
+  const grant = () => act({ type: 'permit', commandId: crypto.randomUUID(), members: [member], material: { selection, digest } });
+  const peek = (entry = a, params) => request(entry, 'delegations', 'pendingPermit', params);
+  const { requestId, expiresAt } = (await grant()).result;
+  const revoke = { type: 'revoke', commandId: requestId };
+  const expected = { permit: { requestId, expiresAt, target: 'codex', model: 'demo-small' } };
+  const { branchReads, probes } = config;
+  assert.deepEqual((await peek()).result, expected);
+  assert.deepEqual((await peek(b)).result, { permit: null });
+  assert.deepEqual((await peek(classic)).result, { permit: null });
+  assert.equal((await peek(a, { commandId: requestId })).code, 'invalid_request');
+  assert.equal((await peek({ ...a, owner: b.owner })).code, 'stale_workspace');
+  const original = a.owner;
+  for (const field of ['sessionId', 'runtimeGeneration']) {
+    a.owner = { ...original, [field]: 'replacement' };
+    assert.deepEqual((await peek()).result, { permit: null });
+    assert.equal((await act(revoke)).ok, false);
+    a.owner = original;
+  }
+  config.unreadable = true;
+  assert.equal((await request(a, 'delegations', 'read')).code, 'stale_parent');
+  assert.deepEqual((await peek({ ...a, branchEpoch: 99 })).result, expected);
+  a.branchEpoch++;
+  assert.deepEqual((await peek()).result, { permit: { ...expected.permit, branchChanged: true } });
+  assert.equal((await act(revoke)).ok, true);
+  assert.deepEqual((await peek()).result, { permit: null });
+  assert.equal(config.branchReads, branchReads + 1);
+  assert.equal(config.probes, probes);
+  config.unreadable = false;
+  assert.ok((await grant()).ok);
+  config.bridgeRun++;
+  assert.deepEqual((await peek()).result, { permit: null });
+  assert.ok((await grant()).ok);
+  config.elapsed = 300001;
+  assert.deepEqual((await peek()).result, { permit: null });
+  assert.deepEqual(actions, []);
+  assert.deepEqual(fs.readdirSync(dataDir), []);
+});
+
 async function open(t) {
   const service = await fixture();
   t.after(service.close);
@@ -15,6 +99,7 @@ test('real local HTTP admission binds Classic and Runtime and fails closed on a 
   for (const entry of [a, b, classic]) {
     const view = await request(entry, 'conversations', 'read');
     assert.deepEqual(view, { status: 200, ok: true, result: { items: [] } });
+    assert.deepEqual((await request(entry, 'delegations', 'read')).result, { items: [] });
   }
   const read = options => request(a, 'conversations', 'read', {}, options);
   for (const headers of [{ host: 'not-local.test' }, { 'x-pi-gui-token': '' }, { origin: 'https://other.invalid' }])
@@ -26,7 +111,8 @@ test('real local HTTP admission binds Classic and Runtime and fails closed on a 
     assert.equal(reply.ok, false);
     assert.ok(!JSON.stringify(reply).includes('Project-B'));
   }
-  assert.equal((await request(classic, 'conversations', 'read', {}, { headers: { 'x-pi-gui-owner': '{}' } })).code, 'stale_runtime');
+  assert.equal((await request(classic, 'teams', 'read', {}, { headers: { 'x-pi-gui-owner': '{}' } })).code, 'stale_runtime');
+  assert.equal((await request(a, 'delegations', 'read', {}, { body: { branchEpoch: 1 } })).code, 'stale_parent');
   for (const [area, method] of [['integration', 'implement'], ['teams', 'constructor'], ['__proto__', 'read']])
     assert.equal((await request(a, area, method)).code, 'invalid_request');
   a.restricted = true;
@@ -58,4 +144,96 @@ test('preview proof belongs to this physical project and the actual file at send
   assert.equal((await submit(a)).code, 'material_changed');
   assert.deepEqual(actions, []);
   assert.deepEqual(fs.readdirSync(dataDir), []);
+});
+
+test('team storage cannot restart from revision zero after substitution between requests', async t => {
+  const { dataDir, a, request } = await open(t);
+  const draft = { type: 'savePreset', revision: 0, name: 'Team', roles: roles.slice(0, 3) };
+  assert.equal((await request(a, 'teams', 'act', draft)).ok, true);
+  const folder = path.join(dataDir, 'agent-teams');
+  fs.renameSync(folder, folder + '-saved');
+  assert.equal((await request(a, 'teams', 'read')).code, 'storage');
+  fs.mkdirSync(folder);
+  assert.equal((await request(a, 'teams', 'act', draft)).code, 'storage');
+  assert.deepEqual(fs.readdirSync(folder), []);
+});
+
+test('local presets persist in their project only, concurrent drafts conflict, dispatch needs a separate grant', async t => {
+  const { a, b, request, actions } = await open(t);
+  const read = async entry => (await request(entry, 'teams', 'read')).result;
+  const state = await read(a);
+  const draft = { type: 'savePreset', revision: state.revision, name: '独立复核', roles: roles.slice(0, 3) };
+  assert.equal((await request(a, 'teams', 'act', draft)).ok, true);
+  assert.equal((await request(a, 'teams', 'act', { ...draft, name: '另一个窗口' })).code, 'conflict');
+  assert.equal((await read(a)).presets[0].name, draft.name);
+  assert.deepEqual((await read(b)).presets, []);
+  assert.equal((await read(a)).capability, null);
+  assert.equal((await request(a, 'delegations', 'act', { type: 'delegate' })).code, 'qualification_required');
+  const profiles = (await request(a, 'delegations', 'profiles')).result.profiles;
+  assert.deepEqual(profiles.map(p => [p.id, p.available]), [['pi', false], ['codex', false]]);
+  assert.deepEqual(actions, []);
+  const probe = await request(a, 'conversations', 'probe');
+  assert.equal(probe.result.available, false);
+  assert.deepEqual(actions, ['driver']);
+});
+
+test('manual blind review requires a current parent and never schedules a model', async t => {
+  const { request, a, b, classic, actions } = await open(t);
+  for (const entry of [classic, a]) {
+    const read = async () => (await request(entry, 'teams', 'read')).result;
+    const initial = await read();
+    assert.equal(initial.canManual, true);
+    assert.equal(initial.manualChallengeEnabled, true);
+    const saved = (await request(entry, 'teams', 'act', { type: 'savePreset', revision: initial.revision,
+      name: '独立意见', roles: roles.slice(0, 3) })).result;
+    const command = { type: 'startManual', scopeKey: saved.scopeKey, presetId: saved.presets[0].id,
+      revision: saved.revision, issue: '核对测试结论', excerpt: 'A: 3 passed' };
+    const stale = await request(entry, 'teams', 'act', command, { body: { branchEpoch: 1 } });
+    assert.equal(stale.code, 'stale_parent');
+    assert.equal((await read()).revision, saved.revision);
+    const response = await request(entry, 'teams', 'act', command);
+    assert.equal(response.ok, true, response.code);
+    assert.equal(response.result.runs[0].sealed, false);
+    assert.equal(response.result.runs[0].mode, 'manual');
+    const opinion = { type: 'submitManual', revision: response.result.revision, index: 0,
+      runId: response.result.runs[0].id, verdict: 'supports', claim: 'OK', evidenceRef: 'Line 1' };
+    assert.equal((await request(entry, 'teams', 'act', { ...opinion, quote: 'wrong' })).code, 'unmatched');
+    const pending = await read();
+    assert.equal(pending.revision, opinion.revision);
+    assert.deepEqual(pending.runs[0].members[0], { status: 'pending' });
+    const fixed = await request(entry, 'teams', 'act', { ...opinion, quote: '3 passed' });
+    assert.deepEqual(fixed.result.runs[0].members[0], { status: 'submitted' });
+    assert.equal((await request(b, 'teams', 'read')).result.runs.length, 0);
+  }
+  assert.deepEqual(actions, []);
+});
+
+test('replacing an ordinary project at the very same path invalidates all previous workspace reads', async t => {
+  let resolve;
+  const f = await fixture({ compose({ projectDirectory }) { resolve = projectDirectory; } });
+  t.after(f.close);
+  const { a, request } = f;
+  const cwd = a.workspace.cwd;
+  const act = async cmd => {
+    const before = (await request(a, 'teams', 'read')).result;
+    const after = await request(a, 'teams', 'act', { ...cmd, revision: before.revision });
+    assert.equal(after.ok, true, after.code);
+    return after.result;
+  };
+  const saved = await act({ type: 'savePreset', name: 'prior-only', roles: roles.slice(0, 3) });
+  const runId = (await act({ type: 'startManual', presetId: saved.presets[0].id, issue: 'old', excerpt: 'A' })).runs[0].id;
+  for (let index = 0; index < 3; index++)
+    await act({ type: 'submitManual', runId, index, verdict: 'supports', claim: 'OK', evidenceRef: 'Line 1' });
+  const prior = await act({ type: 'record', runId, summary: 'private findings', revisit: 'later' });
+  assert.equal(prior.records.length, 1);
+  fs.renameSync(cwd, cwd + '-prior');
+  fs.mkdirSync(cwd);
+  assert.equal((await request(a, 'teams', 'read')).code, 'stale_workspace');
+  a.workspace = resolve(cwd);
+  a.owner = { ...a.owner, workspaceEpoch: a.workspace.workspaceEpoch };
+  const next = (await request(a, 'teams', 'read')).result;
+  assert.deepEqual(next.records, []);
+  assert.deepEqual(next.presets, []);
+  assert.deepEqual(next.runs, []);
+  assert.notEqual(prior.scopeKey, next.scopeKey);
 });

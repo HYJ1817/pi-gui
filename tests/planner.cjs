@@ -1101,14 +1101,15 @@ async function mkProject(name) {
     const listed = (await hit('GET', '/api/plans')).json();
     check('列表只列当前项目的计划', () => (listed.ok && listed.plans.some((p) => p.id === pid)) || JSON.stringify(listed.plans));
 
-    const cyc = (await hit('PUT', '/api/plans/' + pid, { tasks: [{ id: 'x', dependsOn: ['y'] }, { id: 'y', dependsOn: ['x'] }] })).json();
+    const expectedStructure = (await hit('GET', '/api/plans/' + pid)).json().plan.structureVersion;
+    const cyc = (await hit('PUT', '/api/plans/' + pid, { expectedStructure, tasks: [{ id: 'x', dependsOn: ['y'] }, { id: 'y', dependsOn: ['x'] }] })).json();
     check('§33. 成环的计划经路由被拒（不是 500）', () => (cyc.ok === false && cyc.errors.length > 0) || JSON.stringify(cyc));
 
-    const badAgent = (await hit('PUT', '/api/plans/' + pid, { tasks: [{ id: 'x', agent: 'nope' }] })).json();
+    const badAgent = (await hit('PUT', '/api/plans/' + pid, { expectedStructure, tasks: [{ id: 'x', agent: 'nope' }] })).json();
     check('§33. 未知 agent 经路由被拒', () => (badAgent.ok === false && badAgent.errors.some((e) => /未知/.test(e))) || JSON.stringify(badAgent));
 
     // 改成可用 agent 后启动
-    await hit('PUT', '/api/plans/' + pid, { tasks: [{ id: 'a', agent: 'fake' }] });
+    await hit('PUT', '/api/plans/' + pid, { expectedStructure, tasks: [{ id: 'a', agent: 'fake' }] });
     const started = (await hit('POST', `/api/plans/${pid}/start`)).json();
     check('§38. start 成功并返回 activePlanId', () => (started.ok && started.activePlanId === pid) || JSON.stringify(started));
 
@@ -1116,7 +1117,7 @@ async function mkProject(name) {
     const runId = sseEvents.find(e => e.kind === 'plan_start')?.data.runId;
     check('WF01 计划详情和调度事件携带同一轮次，非运行计划不继承', () =>
       !!runId && runId === detail.executionRunId && scheduler.activeRunId('other') === null);
-    const locked = (await hit('PUT', '/api/plans/' + pid, { tasks: [{ id: 'a' }, { id: 'b' }] })).json();
+    const locked = (await hit('PUT', '/api/plans/' + pid, { expectedStructure: detail.structureVersion, tasks: [{ id: 'a' }, { id: 'b' }] })).json();
     check('§46. 运行中改结构 → 409（结构锁定）', () => (locked.ok === false && /锁定|停止/.test(locked.error)) || JSON.stringify(locked));
 
     /* §40：计划运行中不许切项目（闸门在 projects 里，这里直接测那个闸门） */

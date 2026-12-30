@@ -1,0 +1,87 @@
+.agent-delegations,
+.agent-delegations .ad-stack:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: var(--ui-space-2);
+}
+.agent-delegations {
+  gap: var(--ui-space-3);
+  padding: var(--ui-space-3);
+  font: var(--font-weight-normal) var(--text-md)/var(--leading-ui) var(--font-sans);
+  color: var(--ds-text-primary);
+  overflow-wrap: anywhere;
+}
+.agent-delegations .ad-composer:not([hidden]) { display: flex; flex-direction: column; gap: inherit; min-width: 0; }
+.agent-delegations .ad-row,
+.agent-delegations .ad-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ui-space-2);
+  min-width: 0;
+}
+.agent-delegations .ad-actions { justify-content: flex-end; }
+.agent-delegations .ad-name { flex: 1 1 auto; min-width: 0; }
+.agent-delegations h3,
+.agent-delegations strong {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--leading-section);
+}
+.agent-delegations .ad-picker { width: min(62%, 20rem); min-width: 0; }
+.agent-delegations .ad-editor {
+  width: 100%;
+  height: auto;
+  min-height: 4.5em;
+  padding: var(--ui-space-2) var(--ui-space-3);
+  resize: vertical;
+  line-height: var(--leading-ui);
+}
+.agent-delegations .ad-hint,
+.agent-delegations .ad-id,
+.agent-delegations .ad-warning,
+.agent-delegations .ad-message {
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-caption);
+  color: var(--ds-text-secondary);
+  line-height: var(--leading-caption);
+}
+.agent-delegations .ad-warning,
+.agent-delegations .ad-message { color: var(--ds-text-warning); }
+.agent-delegations .ad-message { user-select: text; }
+.agent-delegations .ad-id,
+.agent-delegations .ad-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+  user-select: text;
+  font-family: var(--font-mono);
+}
+.agent-delegations .ad-text {
+  font-size: var(--text-sm);
+  max-height: 20em;
+  overflow: auto;
+  padding: var(--ui-space-2) var(--ui-space-3);
+  background: var(--ds-field-inset-bg);
+  border-radius: var(--radius-xs);
+}
+.agent-delegations article + article { margin-top: var(--ui-space-4); }
+.agent-delegations summary {
+  padding: var(--ui-space-1);
+  cursor: pointer;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-sm);
+}
+.agent-delegations summary:hover { background: var(--ds-bg-hover); }
+.agent-delegations summary:active { background: var(--ds-bg-active); }
+.agent-delegations summary:focus-visible,
+.agent-delegations .ad-instruction:focus-visible {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: 1px;
+}
+.agent-delegations .ad-fold > .ad-stack { padding: var(--ui-space-2) var(--ui-space-1); }
+@media (forced-colors: active) {
+  .agent-delegations :is(summary, .ad-instruction):focus-visible { outline-color: Highlight; }
+}

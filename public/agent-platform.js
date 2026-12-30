@@ -1,10 +1,18 @@
 import { mountConversations } from './agent-conversations.js';
-import { createSettingsToggle } from './ui/primitives.js';
+import { mountDelegations } from './agent-delegations.js';
+import { mountAgentTeams } from './agent-teams.js';
+import { mountAgentIntegration } from './agent-integration.js';
+import { createSegmentedControl, createSettingsToggle } from './ui/primitives.js';
 import { createIcon } from './ui/icons.js';
 import { resourceEl as el } from './ui/resource-dom.js';
 import { uiText as t, onUiLanguageChange } from './ui-language.js';
 
 const owners = new WeakMap();
+const labels = {
+  conversations: ['对话', 'Chat'], delegations: ['委派', 'Delegate'],
+  teams: ['团队', 'Teams'], integration: ['隔离预览', 'Preview'],
+};
+const areas = Object.keys(labels);
 const row = () => el('div', 'ap-row');
 const message = code => {
   switch (code) {
@@ -46,7 +54,7 @@ function selectionOf(draft) {
 }
 
 // Local preview and dispatch reference have different contracts. Only the
-// former contains text. Only the selection and digest go back to the host.
+// former contains text. Each destination has its own independent confirmation.
 function materialPicker(host, invoke, active, changed) {
   const draft = { files: '', sections: '', commit: '', patch: false };
   const box = el('details', 'ap-material');
@@ -140,7 +148,7 @@ function materialPicker(host, invoke, active, changed) {
         box.open = false;
         title.focus();
       }, 'tiny primary');
-      result.append(el('div', 'ap-note', t('本页各段对话共用这些材料，清除或更改选择后取消附加。', 'Shared across chats on this page until cleared or edited.')), attach);
+      result.append(el('div', 'ap-note', t('附加后将在此页发送时使用，直到清除或更改选择。', 'Used for sends in this tab until cleared or edited.')), attach);
     } else result.append(el('div', 'ap-note', t('已确认。更改选择会取消附加。', 'Confirmed. Editing the selection detaches it.')));
   }
   async function request() {
@@ -197,57 +205,208 @@ function materialPicker(host, invoke, active, changed) {
   };
 }
 
-// One mount belongs to one project and workspace generation. The host
-// rechecks identity before and after each request, including history reads.
+
+// The host binds one project/workspace generation and disposes on departure.
+// Switching tools keeps their independent editors alive, never moving a draft
+// or a profile response between tools. No probe is performed during mounting.
 export function mountAgentPlatform(container, { invoke, onBack, onPi }) {
   owners.get(container)?.dispose();
   const root = el('section', 'agent-platform');
   const toolbar = el('div', 'ap-header');
-  const heading = el('h2');
   const back = button('back', '', () => { if (alive()) onBack(); }, 'tiny ghost');
   const pi = button('pi', '', () => { if (alive()) onPi(); });
   pi.hidden = !onPi;
-  const pane = el('section', 'ap-pane');
-  pane.dataset.area = 'conversations';
-  const host = el('div', 'ap-component');
+  const heading = el('h2');
+  const navigation = el('div', 'ap-nav');
+  const body = el('div', 'ap-body');
+  const views = new Map();
+  let disposed = false, selected = 'conversations', nav;
+  const alive = () => !disposed && owners.get(container) === api && root.parentNode === container;
   toolbar.append(heading, back, pi);
-  root.append(toolbar, pane);
+  root.append(toolbar, navigation, body);
   container.append(root);
-  const alive = () => owners.get(container) === api && root.parentNode === container;
-  const api = {
-    ready: null,
-    hasDraft: () => picker.hasDraft() || chat.hasDraft(),
-    dispose() {
-      if (owners.get(container) !== api) return;
-      owners.delete(container);
-      unsubscribe();
-      picker.leave();
-      chat.dispose();
-      root.remove();
-    },
-  };
-  owners.set(container, api);
-  const picker = materialPicker(pane, invoke, alive, () => chat.materialChanged());
-  pane.append(host);
-  const chat = mountConversations(host, {
-    material: picker.snapshot,
-    async invoke(method, params) {
-      if (!alive()) throw Error('stale_workspace');
-      const command = method === 'submit' ? { ...params, material: picker.reference() } : params;
-      const result = await invoke('conversations', method, command);
-      if (!alive()) throw Error('stale_workspace');
-      return result;
-    },
-  });
+
+  function open(area) {
+    if (!alive()) return;
+    const previous = views.get(selected);
+    if (previous && area !== selected) {
+      previous.leave();
+      previous.node.hidden = true;
+      previous.node.inert = true;
+    }
+    selected = area;
+    if (!views.has(area)) views.set(area, build(area));
+    const next = views.get(area);
+    next.node.hidden = false;
+    next.node.inert = false;
+    return next.owner.ready;
+  }
+
+  function build(area) {
+    const node = el('section', 'ap-pane');
+    node.dataset.area = area;
+    const host = el('div', 'ap-component');
+    body.append(node);
+    const active = () => alive() && selected === area && !node.hidden;
+    let generation = 0, instance = 0, pending = 0, picker, profileCheck, profileNote;
+    const view = {
+      node, owner: null,
+      hasDraft: () => picker?.hasDraft() || view.owner?.hasDraft?.(),
+      leave() {
+        generation++;
+        picker?.leave();
+        if (profileCheck?.disabled) {
+          host.inert = false;
+          profileCheck.disabled = false;
+          profileCheck.removeAttribute('aria-busy');
+          profileNote.textContent = t('检测已过期，请重新检测。', 'Check expired. Check again.');
+        }
+      },
+      localize() {
+        node.setAttribute('aria-label', t(...labels[area]));
+        picker?.localize();
+        if (profileCheck) profileCheck.textContent = t('检测委派能力', 'Check reviewers');
+      },
+    };
+    function syncMaterial() {
+      view.owner?.materialChanged?.();
+    }
+    function childInvoke(bound) {
+      return async (method, params = {}) => {
+        const read = method === 'read' || method === 'capabilities' || method === 'activeStops';
+        if (!alive() || bound !== instance || (!active() && !read)) throw Error('stale_workspace');
+        const stamp = generation;
+        const command = { ...params };
+        delete command.material;
+        if ((area === 'conversations' && method === 'submit') ||
+          (area === 'teams' && method === 'act' && command.type === 'startReview') ||
+          (area === 'delegations' && method === 'act' && ['delegate', 'followup', 'permit'].includes(command.type))) {
+          command.material = picker.reference();
+        }
+        pending++;
+        try {
+          const result = await invoke(area, method, command);
+          if (!alive() || bound !== instance || (method === 'probe' && stamp !== generation)) throw Error('stale_workspace');
+          return result;
+        } catch (error) {
+          // Teams expects error.code, conversations expects Error.message.
+          const code = error?.code || error?.message || 'failed';
+          throw Object.assign(Error(code), { code });
+        } finally {
+          pending--;
+        }
+      };
+    }
+    function mount(profiles = []) {
+      view.owner?.dispose();
+      const call = childInvoke(++instance);
+      const material = () => picker.snapshot();
+      if (area === 'conversations') view.owner = mountConversations(host, { invoke: call, material });
+      if (area === 'delegations') view.owner = mountDelegations(host, { invoke: call, material, profiles });
+      if (area === 'teams') view.owner = mountAgentTeams(host, { material, read: () => call('read'), act: cmd => call('act', cmd) });
+      if (area === 'integration') {
+        const current = () => alive() && views.get(area) === view && active();
+        async function request(section, method, params) {
+          const stamp = generation;
+          if (!current()) throw Error('stale_workspace');
+          const result = await invoke(section, method, params);
+          if (!current() || stamp !== generation) throw Error('stale_workspace');
+          return result;
+        }
+        view.owner = mountAgentIntegration(host, { invoke: call, proposals: {
+          profiles: async () => (await request('delegations', 'profiles', {})).profiles,
+          preview: path => request('material', 'preview', { selection: { files: [path] } }),
+          async generate({ commandId, material, members }) {
+            const { item } = await request('delegations', 'act', { type: 'delegate', commandId, material, members });
+            const { items } = await request('delegations', 'read', {});
+            const recorded = items.find(row => row.id === item.id && row.commandId === commandId &&
+              row.materialDigest === material.digest);
+            if (!recorded) throw Error('unknown');
+            return recorded;
+          },
+        } });
+      }
+    }
+    if (area === 'conversations' || area === 'delegations' || area === 'teams') {
+      picker = materialPicker(node, invoke, active, syncMaterial);
+    }
+    if (area === 'delegations') {
+      const controls = el('div', 'ap-profiles');
+      profileNote = el('div', 'ap-note', t('检测可能启动本机工具。', 'Checking may start local tools.'));
+      profileNote.setAttribute('role', 'status');
+      const hasDraft = () => [...host.querySelectorAll('textarea')].some(input => input.value);
+      profileCheck = button('profiles', '', async () => {
+        if (!active()) return;
+        if (pending || hasDraft()) {
+          profileNote.textContent = t('请先处理未完成的请求或草稿，再重新检测。', 'Finish requests or drafts before checking again.');
+          return;
+        }
+        const stamp = generation;
+        profileCheck.disabled = true;
+        profileCheck.setAttribute('aria-busy', 'true');
+        profileNote.textContent = t('正在检测…', 'Checking…');
+        host.inert = true;
+        try {
+          const result = await invoke('delegations', 'profiles', {});
+          if (!active() || stamp !== generation) return;
+          if (!Array.isArray(result?.profiles) || result.ok === false) throw Error('unavailable');
+          const profiles = result.profiles;
+          if (hasDraft() || pending) throw Error('busy');
+          mount(profiles);
+          profileNote.textContent = profiles.some(p => p.available && p.models?.length) ? t('仅可选择已核实的模型。', 'Only verified models can be selected.') :
+            t('没有可用配置。', 'No profiles available.');
+        } catch {
+          if (active() && stamp === generation) {
+            if (!hasDraft() && !pending) mount();
+            profileNote.textContent = t('检测未完成，无法确认委派能力。', 'Reviewer availability unconfirmed. Try again.');
+          }
+        } finally {
+          if (stamp === generation && alive()) {
+            host.inert = false;
+            profileCheck.disabled = false;
+            profileCheck.removeAttribute('aria-busy');
+          }
+        }
+      });
+      controls.append(profileCheck, profileNote);
+      node.append(controls);
+    }
+    node.append(host);
+    view.localize();
+    mount();
+    return view;
+  }
+
   function localize() {
     back.textContent = t('返回项目任务', 'Back to project tasks');
     back.prepend(createIcon('chevronLeft', { size: 16 }));
     pi.textContent = t('返回 Pi', 'Back to Pi');
-    heading.textContent = t('协作', 'Collaborate');
-    pane.setAttribute('aria-label', t('独立 Codex 对话', 'Independent Codex chat'));
+    heading.textContent = t('Agent 协作', 'Agent workspace');
+    nav?.dispose();
+    nav = createSegmentedControl({
+      ariaLabel: heading.textContent, value: selected, options: areas.map(value => ({ value, label: t(...labels[value]) })),
+      onChange: open,
+    });
+    navigation.replaceChildren(nav.element);
+    for (const view of views.values()) view.localize();
   }
-  const unsubscribe = onUiLanguageChange(() => { localize(); picker.localize(); });
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    unsubscribe();
+    nav?.dispose();
+    for (const view of views.values()) {
+      view.leave();
+      view.owner.dispose();
+    }
+    views.clear();
+    root.remove();
+    if (owners.get(container) === api) owners.delete(container);
+  }
+  const api = { dispose, ready: null, hasDraft: () => [...views.values()].some(view => view.hasDraft()) };
+  owners.set(container, api);
+  const unsubscribe = onUiLanguageChange(localize);
   localize();
-  api.ready = chat.ready;
+  api.ready = open(selected);
   return api;
 }

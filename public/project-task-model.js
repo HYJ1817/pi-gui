@@ -36,7 +36,9 @@ function attemptState(task, record, historical, unsaved) {
     ? t('执行未成功', 'Run unsuccessful') : label(states, outcome);
   const verdict = review === 'needs_changes' || success && Object.hasOwn(reviews, review)
     ? label(reviews, review) : '';
-  const verification = Object.hasOwn(checks, check) ? label(checks, check) : t('验证未确认', 'Verification unconfirmed');
+  const verification = check === 'passed' && record.verification.confirmed !== true
+    ? t('命令通过，结果版本待核对', 'Command passed, result version unconfirmed')
+    : Object.hasOwn(checks, check) ? label(checks, check) : t('验证未确认', 'Verification unconfirmed');
   const fact = record ? join(execution, verdict, verification) : execution;
   const taskLink = t('查看任务', 'View task');
   const state = (lane, status, action = taskLink) => ({ lane, status, action, fact });

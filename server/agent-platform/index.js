@@ -1,13 +1,17 @@
 import { isDeepStrictEqual as same } from 'node:util';
 import { json, readJsonObject } from '../http-utils.js';
-import { check, privateJournal } from './journal.js';
+import { check, digest, privateJournal } from './journal.js';
 import { createConversations } from './conversations.js';
+import { createDispatch } from './dispatch.js';
 
-const allowed = new Set(('invalid_request stale_workspace native_rejected unavailable qualification_required model_unavailable '
+const allowed = new Set(('invalid_request stale_workspace stale_parent native_rejected unavailable qualification_required model_unavailable '
   + 'profile_changed history_mismatch material_changed material_incomplete invalid_material invalid_digest sensitive_input '
   + 'invalid_command invalid_scope input_limit secret unsafe_path stopped cleanup_pending conflict missing capacity storage '
-  + 'privacy_unavailable not_installed unsupported_platform login_required version_mismatch scope_changed denied unknown '
-  + 'invalid_selection sensitive_path git_unavailable workspace_changed').split(' '));
+  + 'not_found permission_denied command_conflict dispatch_unavailable delivery_unavailable already_claimed turn_consumed '
+  + 'ledger_busy ledger_corrupt ledger_full privacy_unavailable not_installed unsupported_platform login_required '
+  + 'version_mismatch scope_changed denied budget unqualified unknown challenge_disabled no_conflict unmatched followup_unavailable '
+  + 'budget_unknown isolation_unknown material_unverified no_delegate no_evidence invalid ledger_unavailable '
+  + 'target_unavailable isolation_unverified invalid_selection sensitive_path git_unavailable workspace_changed').split(' '));
 const object = v => v && Object.getPrototypeOf(v) === Object.prototype;
 function fields(value, keys) {
   check(object(value) && Object.keys(value).every(k => keys.includes(k)));
@@ -15,11 +19,18 @@ function fields(value, keys) {
 const methods = {
   conversations: ['read', 'probe', 'submit', 'interrupt', 'cleanup'],
   material: ['preview'],
+  integration: ['capabilities', 'inspect', 'prepare', 'recover', 'compare', 'save', 'preview', 'retest', 'archive'],
+  delegations: ['profiles', 'pendingPermit', 'activeStops', 'stopActive', 'read', 'act'],
+  teams: ['read', 'act'],
 };
+const disabled = () => ['pi', 'codex'].map(id => ({ id, name: id === 'pi' ? 'Pi' : 'Codex',
+  available: false, models: [], reason: 'qualification_required' }));
+
 // Only backend composition can provide an independently qualified driver and
 // budget. Neither a detector result nor renderer input can mint this capability.
 export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projectDirectory, registry,
-  classicOwner, closing, drivers, createMaterial, screen, createStoreDisk, qualification }) {
+  classicOwner, classicBranch, readClassicBranch, closing, drivers, createMaterial, screen, createDelegations,
+  createStoreDisk, createLedger, createTeams, createIntegration, createStorePermissions, qualification, permits }) {
   function resolve(conversationId) {
     check(!closing(), 'stale_workspace');
     const target = taskScope(conversationId);
@@ -36,13 +47,17 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
     catch { return false; }
   }
   const journal = privateJournal({ dataDir, protectedRoots, current, createStoreDisk });
+  // Keep the directory witnesses for the lifetime of this host. Request-local
+  // dispatch and authorization still capture the exact branch and owner.
+  const ledger = createLedger(dataDir, opts => createStoreDisk({ ...opts, protectedRoots }));
+  const teamStorage = { revisions: new Map() };
   const chats = createConversations({ journal, registry, current, createDriver: drivers.codex,
     enabled: scope => qualification?.enabled(scope, 'codex') === true,
     profileFor: (scope, chat) => qualification?.chat(scope, chat) });
 
   async function invoke(conversationId, request) {
     fields(request, ['area', 'method', 'params', 'owner', 'workspace', 'branchEpoch']);
-    const { area, method, params, workspace } = request;
+    const { area, method, params, branchEpoch, workspace } = request;
     check(typeof area === 'string' && Object.hasOwn(methods, area) && methods[area].includes(method) && object(params));
     const scope = resolve(conversationId);
     fields(workspace, ['cwd', 'projectId', 'workspaceId', 'workspaceEpoch']);
@@ -50,7 +65,70 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
       scope.workspace.workspaceEpoch === workspace.workspaceEpoch &&
       (!conversationId || same(scope.workspace, workspace)), 'stale_workspace');
     journal.verify(scope);
-    const { cwd } = scope;
+    function storageCurrent() {
+      try { journal.verify(scope); return true; }
+      catch { return false; }
+    }
+    const { projectId, workspaceId, workspaceEpoch, cwd, owner } = scope;
+    const parent = { projectId, workspaceId, workspaceEpoch, conversationId: owner.conversationId,
+      nativeSessionId: owner.sessionId };
+    const live = expected => same(expected, parent) && current(scope) && Boolean(owner.sessionId)
+      && Number.isSafeInteger(branchEpoch) && (conversationId
+        ? registry.isExecutionBranchCurrent(owner, branchEpoch) : classicBranch() === branchEpoch);
+    const stopBinding = { scope, branchEpoch };
+    function finish(result) {
+      journal.verify(scope);
+      check(current(scope) && (!['delegations', 'teams'].includes(area) || method === 'profiles' || live(parent)), 'stale_workspace');
+      return result;
+    }
+
+    // Epoch is a fence for an in-flight request only. Reopening the same
+    // conversation can reset it to zero while Pi is on a different branch.
+    // Lookup and revocation use the exact owner even when a growing history
+    // prevents a stable branch read. Neither operation can dispatch a review.
+    if (area === 'delegations' && method === 'pendingPermit') {
+      fields(params, []);
+      return { permit: conversationId && permits ? permits.peek(owner) : null };
+    }
+    if (area === 'delegations' && method === 'act' && params.type === 'revoke') {
+      fields(params, ['type', 'commandId']);
+      check(permits && conversationId, 'qualification_required');
+      return permits.revoke(owner, params.commandId);
+    }
+    if (area === 'delegations' && method === 'activeStops') {
+      fields(params, []);
+      check(live(parent), 'stale_parent');
+      return finish(createDelegations({ ledger, stopBinding }).activeStops());
+    }
+    if (area === 'delegations' && (method === 'stopActive' || method === 'act' && params.type === 'stop')) {
+      if (method === 'stopActive') fields(params, ['id', 'commandId']);
+      check(live(parent), 'stale_parent');
+      // A verified, still-current dispatch owns its original cancellation
+      // handles even when Pi cannot supply a stable or bounded history cut.
+      const stopping = createDelegations({ ledger, stopBinding })
+        .stopInFlight(method === 'stopActive' ? { ...params, type: 'stop' } : params,
+          () => live(parent) && storageCurrent());
+      if (stopping) {
+        const result = await stopping;
+        return finish(method === 'stopActive' ? { ok: true, id: result.item.id } : result);
+      }
+      check(method !== 'stopActive', 'not_found');
+    }
+    if ((area === 'teams' || area === 'delegations') && method !== 'profiles') {
+      check(live(parent), 'stale_parent');
+      let verified, boundary;
+      const capture = (_, cut, readBoundary) => {
+        verified = cut;
+        boundary = readBoundary();
+      };
+      const options = { pathOnly: true, branchIdentity: true, maxResponseBytes: 24 * 1024 * 1024 };
+      const cut = conversationId
+        ? await registry.executionBranch(owner, null, capture, options)
+        : await readClassicBranch(owner, capture, options);
+      check(cut && cut === verified && cut.branchEpoch === branchEpoch && boundary !== undefined && live(parent), 'stale_parent');
+      parent.branchId = digest(['native-branch-v1', owner.sessionId, boundary]);
+    }
+
     async function verified(material) {
       fields(material, ['selection', 'digest']);
       const result = await createMaterial({ cwd }).verify(material.selection, material.digest);
@@ -77,10 +155,67 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
         }
         return result;
       }
+      if (area === 'integration') {
+        const service = createIntegration({ cwd, createStorePermissions, storageRoot: dataDir, ownerId: digest([projectId, workspaceId, workspaceEpoch]),
+          authorize: storageCurrent, protectedRoots: protectedRoots().filter(p => p !== cwd) });
+        return service[method](params);
+      }
+      const canSend = () => Boolean(conversationId && live(parent) && storageCurrent() && qualification?.delegation(scope) === true);
+      const dispatch = createDispatch({ registry, drivers, current: live, verifyRoot: root => journal.verify(scope, root),
+        profileFor: (_, target, task) => canSend() ? qualification.review(scope, target, task) : null });
+      if (area === 'teams') {
+        check(live(parent), 'stale_parent');
+        const team = createTeams({ dataDir, createStoreDisk, teamStorage, manualChallengeEnabled: true,
+          current: () => storageCurrent() && live(parent),
+          review: { profiles: () => canSend() ? profiles() : [], verify: verified,
+            dispatch: (task, options) => dispatch(parent, task, options) },
+          authorize: () => ({ allowed: live(parent), canEdit: true, canRecord: true, canManual: true }) });
+        return team[method]({ projectId: digest([projectId, workspaceId, workspaceEpoch]), taskId: digest(parent) }, params);
+      }
+      function profiles() {
+        const result = conversationId && live(parent) ? qualification?.profiles(scope) ?? disabled() : disabled();
+        return permits?.available(owner) ? result.map(p => p.available ? { ...p, viaPi: true } : p) : result;
+      }
+      if (method === 'profiles') {
+        fields(params, []);
+        return { profiles: profiles() };
+      }
+      check(live(parent), 'stale_parent');
+      const service = createDelegations({ ledger, isCurrent: live, stopBinding,
+        dispatch,
+        deliver: async (_, { text, deliveryId }) => {
+          check(canSend(), 'stale_parent');
+          screen(text);
+          const result = await registry.command(owner, { type: 'prompt', id: deliveryId, message: text },
+            { requestConnected: canSend, confirmPrompt: true });
+          if (result?.ok === false && result.notSent === true && ['runtime_busy', 'stop_in_progress'].includes(result.reason))
+            return { accepted: false, notSent: true, reason: result.reason };
+          // A successful pipe write alone is not a native acceptance receipt.
+          return { accepted: canSend() && result?.ok === true && result.disposition === 'started' };
+        } });
+      if (method === 'read') { fields(params, []); return service.read(parent); }
+      check(params.autoReturn == null || params.autoReturn === false);
+      if (params.type === 'stop') return service.act(parent, params);
+      check(canSend(), 'qualification_required');
+      if (params.type === 'permit') {
+        fields(params, ['type', 'commandId', 'members', 'material']);
+        check(permits, 'qualification_required');
+        const reference = params.material;
+        const material = await verified(reference);
+        return permits.permit({ parent, owner, params, material, current: canSend, service, profiles: profiles(),
+          onBranch: () => registry.isExecutionBranchCurrent(owner, branchEpoch),
+          verify: () => verified(reference) });
+      }
+      if (params.type === 'deliver') {
+        check(params.mode === 'manual');
+        return service.act(parent, params);
+      }
+      check(['delegate', 'followup'].includes(params.type));
+      const material = await verified(params.material);
+      check(canSend(), 'stale_parent');
+      return service.act(parent, { ...params, material });
     }
-    const result = await execute();
-    check(current(scope), 'stale_workspace');
-    return result;
+    return finish(await execute());
   }
 
   async function handle(req, res) {

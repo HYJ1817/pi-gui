@@ -86,6 +86,8 @@ import { readClassicTaskRecap, readSessionMessages, readSessionText } from './se
 import { createRuntimeMessageImageReader } from './server/runtime-message-images.js';
 import { parseSessionTitleContext } from './server/session-title-context.js';
 import { createRpcBridge } from './server/rpc-bridge.js';
+import { createPiSupervisor } from './server/pi-supervisor.js';
+import { launchOwnedProcess } from './server/process-runner.js';
 import { createGuiBrowserLaunch } from './server/gui-browser-launch.js';
 import { createProcessBridge } from './server/process-bridge.js';
 import { createClassicBranch } from './server/classic-branch.js';
@@ -184,11 +186,23 @@ import { createExtensionMarket } from './server/extension-market.js';
 import { createExtensionPackages } from './server/extension-packages.js';
 import { createPiActivity } from './server/pi-activity.js';
 import { createAgentRegistry } from './server/agents/index.js';
-import { createMagpieHost } from './server/agent-platform/magpie-host.js';
+import { createPiInteractive } from './server/agents/pi-interactive.js';
+import { installation as piReviewInstallation } from './server/agents/pi-interactive-profile.js';
+import { reviewModel, pinReviewSource, createPiReviewProfile } from './server/agents/pi-review-profile.js';
+import { createStorePermissions } from './server/subagents/store-permissions.js';
+import { createPlatformHost } from './server/agent-platform/host.js';
 import { createAgentPlatform } from './server/agent-platform/index.js';
+import { createAgentTeamsService } from './server/agent-teams/index.js';
+import { createAgentIntegrationService } from './server/agent-integration/index.js';
+import { createLedger } from './server/agent-delegations/ledger.js';
+import { createDelegations } from './server/agent-delegations/index.js';
+import { commandOf, parentScope, digest as delegationDigest } from './server/agent-delegations/contract.js';
+import { createReviewPermits } from './server/agent-platform/permits.js';
+import { createPiDelegationHook } from './server/agents/pi-delegation.js';
+import { requestId as reviewRequestId } from './server/agents/pi-delegation-extension.js';
+import { activePath } from './server/session-edit-target.js';
 import { createAgentMaterial, screen } from './server/agent-material/index.js';
 import { createStoreDisk } from './server/subagents/store-fs.js';
-import { createStorePermissions } from './server/subagents/store-permissions.js';
 import { createPlanStore } from './server/planner/store.js';
 import { createScheduler } from './server/planner/scheduler.js';
 import { createVerifier } from './server/planner/verifier.js';
@@ -540,17 +554,18 @@ function sameClassicOwner(expected, current) {
     && Object.keys(current).every(key => Object.hasOwn(expected, key) && expected[key] === current[key]);
 }
 
-function classicExecutionBranch(expected, onVerifiedPath = null, { pathOnly = false, verifyHistoryState } = {}) {
+function classicExecutionBranch(expected, onVerifiedPath = null,
+  { pathOnly = false, verifyHistoryState, maxResponseBytes, branchIdentity } = {}) {
   const branchEpoch = classicExecutionEpoch;
   const nativeEpoch = rpc.providerSessionEpoch();
   return readExecutionBranch({
     scope: { kind: 'classic', bridgeInstance: expected.runtimeId, bridgeRun: Number(expected.runtimeGeneration),
       workspaceKey: expected.workspaceId, workspaceGeneration: Number(expected.workspaceEpoch),
       sessionId: expected.sessionId },
-    branchEpoch, onVerifiedPath, pathOnly, verifyHistoryState,
+    branchEpoch, onVerifiedPath, pathOnly, verifyHistoryState, maxResponseBytes, branchIdentity,
     readState: () => rpc.request({ type: 'get_state' }, { strict: true, timeoutMs: 3000 }),
     readEntries: () => rpc.request({ type: 'get_entries' }, { strict: true, timeoutMs: 3000,
-      maxResponseBytes: verifyHistoryState ? RUNTIME_HISTORY_LIMITS.bytes : null }),
+      maxResponseBytes: verifyHistoryState ? RUNTIME_HISTORY_LIMITS.bytes : maxResponseBytes ?? null }),
     isCurrent: () => classicExecutionEpoch === branchEpoch && rpc.providerSessionEpoch() === nativeEpoch
       && primarySessionWitnessEpoch === nativeEpoch && sameClassicOwner(expected, primaryOwner()),
   });
@@ -1541,6 +1556,7 @@ const scheduler = createScheduler({
   gitStatus,
   /* 「现在有没有独立验证在跑」—— 只注入这一个**只读**函数，Scheduler 不认识
    * Verifier。verifierRef 稍后才回填，闸门只在请求时被调用，那时它已经就位。 */
+  hasActiveVerification: () => verifierRef?.hasRunning() ?? true,
   /* P10：历史变更证据的采集原语（临时 index + 两棵树比 diff）。注入而不是让
    * Scheduler import —— 与 gitStatus 同一种做法。 */
   gitEvidence: { worktreeTree, treeDiff, treeNumstat },
@@ -1864,6 +1880,7 @@ function withWorkspaceIdentity(identity, action) {
     ? ordinarySessions.withWorkspace(identity,action) : worktrees.withWorkspace(identity,action);
 }
 const conversationWorkspaces = {withWorkspace:withWorkspaceIdentity};
+let reviewPermits, platformHost;
 const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
   dataDir: DATA_DIR, executionStore: executionTimelineStore,
   publish: event => { sse.publish(event); nativeSubagentsRef?.observe(event); nativeConversationsRef?.observe(event); try { collabProposalsRef?.observeRuntime(event); } catch { /* observation only */ } void candidateRunsRef?.observe(event).catch(() => {}); },
@@ -1918,10 +1935,13 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
     if (context.executionProfile) nativeRuntimeConversations.add(context.owner.conversationId);
     const browser = await runtimeBrowser.allocate(launch, context.owner, { isolated: Boolean(context.executionProfile) })
       .catch(() => null);
-    let adapter;
+    let adapter, reviewSession;
     try {
       if (launch.identityKey() !== launchKey) throw new Error('pi_entry_unproven');
-      adapter = await createSessionRuntime({ context, emit, piLaunch: launch, env: process.env, dataDir: DATA_DIR,
+      const review = reviewPermits && !context.executionProfile && platformHost.reviewParent?.(context.workspace);
+      adapter = await createSessionRuntime({ context, piLaunch: launch, env: process.env, dataDir: DATA_DIR,
+        extraArgs: review ? ['--extension', path.join(sourceRoot, 'server/agents/pi-delegation-extension.js')] : [],
+        emit(event) { emit(event); reviewSession?.observe(event); },
         history: agentHistory,
       guiPort: () => server.address()?.port, browser, processAdmission, readModelsConfig: providers.readModelsConfig, mutationAdmission, toolScheduler,
       requireToolApproval: () => toolApprovalSettings.requireApproval(),
@@ -1954,11 +1974,14 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
           if (!context.isCurrent()) throw Error('stale_runtime'); return action(workspace);
         }),
       }),
-    }); }
+    });
+      if (review) reviewSession = reviewPermits.attach(context, adapter);
+    }
     catch (error) { nativeRuntimeConversations.delete(context.owner.conversationId); await browser?.dispose(); throw error; }
     if (adapter.managed) processManagers.add(adapter.managed.manager);
     const dispose = adapter.dispose;
     adapter.dispose = async () => {
+      reviewSession?.dispose();
       await dispose();
       nativeRuntimeConversations.delete(context.owner.conversationId);
       if(adapter.managed)processManagers.delete(adapter.managed.manager);
@@ -2389,20 +2412,31 @@ const classicCommandRpc = {
     },
   };
 
-const codexChat = agentRegistry.get('codex');
-const chatHost = createMagpieHost({
+platformHost = createPlatformHost({
   dataDir: DATA_DIR, protectedRoots: resolveStoreProtectedRoots,
-  projectDirectory: cwd => ordinarySessions.projectDirectory(cwd),
+  projectDirectory: cwd => ordinarySessions.projectDirectory(cwd), modelsFile: MODELS_JSON,
   reviewProject: !runningInSea && !process.versions.electron && process.env.PI_GUI_REVIEW_PROJECT,
+  reviewModel: process.env.PI_GUI_REVIEW_MODEL,
   codexConfig: process.env.PI_GUI_CODEX_CONFIG,
-  createStorePermissions, createCodexProfile: codexChat.createProfile,
+}, {
+  createStorePermissions, createCodexProfile: agentRegistry.get('codex').createProfile,
+  pi: { ...reviewModel, pinReviewSource, createPiReviewProfile, installation: piReviewInstallation },
 });
+if (platformHost.reviewParent && process.env.PI_GUI_REVIEW_TOOLS === '1') {
+  reviewPermits = createReviewPermits({ commandOf, requestId: reviewRequestId,
+    createHook: options => createPiDelegationHook({ ...options, commandOf, parentScope, activePath, digest: delegationDigest }) });
+}
 const route = createRouter({
   agentPlatform: createAgentPlatform({
-    qualification: chatHost, dataDir: DATA_DIR, protectedRoots: resolveStoreProtectedRoots, taskScope,
+    qualification: platformHost, permits: reviewPermits,
+    dataDir: DATA_DIR, protectedRoots: resolveStoreProtectedRoots, taskScope,
     projectDirectory: cwd => ordinarySessions.projectDirectory(cwd), registry: runtimeRegistry,
-    classicOwner: primaryOwner, closing: runtime.isShuttingDown, drivers: { codex: codexChat.createInteractive },
-    createMaterial: createAgentMaterial, screen, createStoreDisk,
+    classicOwner: primaryOwner, classicBranch: () => classicExecutionEpoch, readClassicBranch: classicExecutionBranch,
+    closing: runtime.isShuttingDown,
+    drivers: { codex: agentRegistry.get('codex').createInteractive,
+      pi: options => createPiInteractive(options, { createRpcBridge, createPiSupervisor, launchOwnedProcess }) },
+    createMaterial: createAgentMaterial, screen, createDelegations, createLedger, createStoreDisk, createStorePermissions,
+    createTeams: createAgentTeamsService, createIntegration: createAgentIntegrationService,
   }),
   toolApprovalSettings, promptSuggestionSettings,
   systemStorage: createSystemStorage({ dataDir: DATA_DIR, piAgentDir: path.dirname(MODELS_JSON), env: process.env,

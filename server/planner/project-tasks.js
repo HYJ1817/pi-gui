@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
+import { confirmedVerification } from '../../lib/verification-evidence.js';
+import { attemptVersion } from './review.js';
 import { PLAN_SCHEMA_VERSION } from './store.js';
-import { MAX_TASK_ID, PLAN_STATUS, TASK_STATUS, VERIFICATION_STATUS, normalizeAttemptOutcome, normalizeReview, normalizeVerificationResult } from './model.js';
+import { MAX_TASK_ID, PLAN_STATUS, TASK_STATUS, VERIFICATION_STATUS, normalizeAttempt } from './model.js';
 
 const PAGE = 500;
 const fields = ['cwd', 'projectId', 'workspaceId', 'workspaceEpoch'];
@@ -73,21 +75,27 @@ function projectPlan(plan, scheduler, verifier) {
       if (!Number.isSafeInteger(a?.attempt) || a.attempt <= last || a.attempt > task.attempt) throw Error('invalid_attempt');
       if (a.attempt !== last + 1) partial = true;
       last = a.attempt;
-      const review = normalizeReview(a.review);
-      const verification = normalizeVerificationResult(a.verificationResult);
+      // scanProject reads raw records. Match Planner's normalized version
+      // inputs without processing unrelated file lists or diff contents.
+      const attempt = normalizeAttempt({ ...a, filesChanged: null, changeEvidence: null });
+      const { review, outcomeStatus, verificationResult: verification } = attempt;
       let status = verification?.status ?? null;
       if (status === VERIFICATION_STATUS.RUNNING && !verifier?.isRunning?.(plan.id, task.id, a.attempt)) {
         status = null;
         partial = true;
       }
-      const outcomeStatus = normalizeAttemptOutcome(a.outcomeStatus);
+      const check = { status };
+      if (status === VERIFICATION_STATUS.PASSED) {
+        check.confirmed = !!verification.resultVersion && !verifier?.unconfirmed?.(plan.id, task.id, a.attempt)
+          && confirmedVerification(attempt, attemptVersion(plan, task, attempt));
+      }
       const invalidReview = a.review != null && a.review.status !== review.status;
       const invalidOutcome = a.outcomeStatus != null && !outcomeStatus;
       if (invalidReview || invalidOutcome || (a.verificationResult != null && !verification)) partial = true;
       return {
         attempt: a.attempt, agent: typeof a.agent === 'string' ? a.agent : null, outcomeStatus,
         success: !invalidOutcome && typeof a.success === 'boolean' ? a.success : null,
-        review: { status: invalidReview ? null : review.status }, verification: { status },
+        review: { status: invalidReview ? null : review.status }, verification: check,
         startedAt: timestamp(a.startedAt), finishedAt: timestamp(a.endedAt),
       };
     });
