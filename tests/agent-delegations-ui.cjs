@@ -98,12 +98,85 @@ test('qualification, explicit material and a confirmed read are required', async
 const viaPi = [profiles[0], { ...profiles[1], viaPi: true }];
 const confirmed = cmd => ({ ok: true, requestId: cmd.commandId, expiresAt: Date.now() + 300000 });
 
+test('unreadable history exposes only live Stop, preserves the independent owner permit and hides old bodies', async t => {
+  const ui = await setup(t);
+  const completed = await ui.service.act(scope, { type: 'delegate', commandId: 'old', material,
+    members: [{ target: 'codex', model: 'codex-1', prompt: 'old' }] });
+  const id = crypto.randomUUID();
+  let unavailable = false, stopping = true, fail = true;
+  const calls = [];
+  const readPermit = () => ({ target: 'codex', model: 'codex-1', requestId: permitId, expiresAt: Date.now() + 120000 });
+  const permitId = crypto.randomUUID();
+  async function invoke(method, params) {
+    if (method === 'read') {
+      if (unavailable) throw Error('stale_parent');
+      return ui.invoke(method, params);
+    }
+    calls.push({ method, params });
+    if (method === 'activeStops') return { items: stopping ? [{ id }] : [] };
+    assert.equal(method, 'stopActive');
+    if (fail) throw Error('ledger_busy');
+    stopping = false;
+    return { ok: true, id };
+  }
+  await ui.mount({ invoke, readPermit }).ready;
+  assert.ok(ui.get('deliver'));
+  unavailable = true;
+  ui.get('refresh').click();
+  await tick();
+  assert.ok(ui.get('stop'));
+  assert.equal(ui.get('delegate'), null);
+  assert.equal(ui.get('deliver'), null);
+  assert.equal(ui.get('followup'), null);
+  assert.doesNotMatch(ui.host.textContent, /onerror=bad/);
+  assert.equal(ui.host.querySelector('[data-batch="' + completed.item.id + '"]'), null);
+  await ui.mount({ invoke, readPermit }).ready;
+  assert.ok(ui.get('revoke'));
+  ui.get('stop').click();
+  await tick();
+  assert.match(ui.host.textContent, /分支记录读取失败/);
+  assert.match(ui.host.textContent, /记录正在写入/);
+  fail = false;
+  ui.get('stop').click();
+  await tick();
+  assert.match(ui.host.textContent, /分支记录读取失败/);
+  assert.match(ui.host.textContent, /已请求停止，尚未确认退出/);
+  assert.equal(ui.get('stop'), null);
+  const stops = calls.filter(call => call.method === 'stopActive');
+  assert.equal(stops.length, 2);
+  assert.deepEqual(stops[0], stops[1]);
+  assert.deepEqual(stops[0].params, { id, commandId: stops[0].params.commandId });
+  unavailable = false;
+  ui.get('refresh').click();
+  await tick();
+  assert.ok(ui.get('deliver'));
+  assert.doesNotMatch(ui.host.textContent, /分支记录读取失败/);
+});
+
+test('late unreadable-history Stop lookup does not reappear after a view is replaced', async t => {
+  const ui = await setup(t);
+  const pending = Promise.withResolvers();
+  const id = crypto.randomUUID();
+  const old = ui.mount({ invoke(method) {
+    if (method === 'read') throw Error('stale_parent');
+    assert.equal(method, 'activeStops');
+    return pending.promise;
+  } });
+  await tick();
+  await ui.mount().ready;
+  pending.resolve({ items: [{ id }] });
+  await old.ready;
+  assert.equal(ui.get('stop'), null);
+  assert.doesNotMatch(ui.host.textContent, new RegExp(id));
+});
+
 test('reopen recovers the owner grant without profiles, revocation survives slow or unreadable history', async t => {
   const ui = await setup(t);
   const saved = { target: 'codex', model: 'demo-small', requestId: crypto.randomUUID(), expiresAt: Date.now() + 120000 };
   const history = Promise.withResolvers(), calls = [];
   const view = ui.mount({ profiles: [], material: null, readPermit: () => saved, invoke(method, params) {
     if (method === 'read') return history.promise;
+    if (method === 'activeStops') return { items: [] };
     calls.push({ method, params });
     return { ok: true };
   } });

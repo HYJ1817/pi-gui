@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual as same } from 'node:util';
 import { check, commandOf, completion, DelegationError, digest, hash, parentScope } from './contract.js';
 import { createLedger } from './ledger.js';
 
@@ -6,15 +7,15 @@ export { DelegationError };
 
 // Local cancellation handles are never authority to send. The durable claim
 // survives a crash, a lost response, and other windows with different keys.
-const active = new Map();
+const activeBatches = new Map();
+const activeDeliveries = new Set();
 const batchOf = (data, id) => data.items.find(item => item.id === id);
 const complete = member => member.status === 'completed';
 const pending = member => member.status === 'dispatching';
 const retryableNotSent = new Set(['runtime_busy', 'stop_in_progress']);
 
-function view(batch, includeText) {
+function view(batch, includeText, local) {
   const item = structuredClone(batch);
-  const local = active.get(item.id);
   for (const member of item.members) {
     delete member.profileIdentity;
     delete member.inputDigest;
@@ -24,7 +25,7 @@ function view(batch, includeText) {
       member.reason = 'dispatch_unconfirmed';
     }
   }
-  if (item.receipt.state === 'sending' && !active.has(item.receipt.deliveryId)) item.receipt.state = 'unknown';
+  if (item.receipt.state === 'sending' && !activeDeliveries.has(item.receipt.deliveryId)) item.receipt.state = 'unknown';
   if (item.receipt.state === 'unknown') item.receipt.reason = 'delivery_unconfirmed';
   const count = item.members.filter(complete).length;
   item.status = item.stopRequested ? 'stop_requested'
@@ -112,12 +113,6 @@ function deliveryText(item) {
       ({ id, target, model, status, resultDigest, text })) });
 }
 
-function response(item, replayed) {
-  // Keep command responses reference-only, including for a competing tool.
-  // The winner's only path for the body is the injected delivery adapter.
-  return { ok: true, replayed, item: view(item, false) };
-}
-
 /**
  * Server-only. Inject only qualified, read-only adapters. The host resolves
  * permissions, live owner and automatic-wakeup consent before calling act.
@@ -125,7 +120,7 @@ function response(item, replayed) {
  * All callbacks must check the captured binding again at their effect boundary.
  */
 export function createDelegations({ dataDir, createStoreDisk, ledger = createLedger(dataDir, createStoreDisk),
-  dispatch, deliver, isCurrent } = {}) {
+  dispatch, deliver, isCurrent, stopBinding } = {}) {
   function current(scope) {
     try {
       if (typeof isCurrent !== 'function') return false;
@@ -136,12 +131,26 @@ export function createDelegations({ dataDir, createStoreDisk, ledger = createLed
   }
   function requireCurrent(scope) { check(current(scope), 'stale_parent'); }
 
+  function ownsFlight(flight) {
+    if (!flight?.controllers.size) return false;
+    // Direct service callers without a runtime binding use the durable scope
+    // verified by ledger.read/update. They cannot operate on a bound flight.
+    if (stopBinding === undefined) return flight.binding === undefined;
+    return flight.ledger === ledger && same(flight.binding, stopBinding);
+  }
+
+  function itemView(scope, item, includeText) {
+    const flight = activeBatches.get(item.id);
+    const local = ownsFlight(flight) && same(flight.scope, scope) ? flight.controllers : null;
+    return view(item, includeText, local);
+  }
+
   function read(input) {
     const scope = parentScope(input);
     requireCurrent(scope);
     const data = ledger.read(scope);
     requireCurrent(scope);
-    return { items: data.items.map(item => view(item, true)) };
+    return { items: data.items.map(item => itemView(scope, item, true)) };
   }
 
   async function runMember(scope, batch, member, request, material, controllers) {
@@ -176,18 +185,18 @@ export function createDelegations({ dataDir, createStoreDisk, ledger = createLed
 
   async function dispatchBatch(scope, batch, requests, material) {
     const controllers = new Map();
-    active.set(batch.id, controllers);
+    activeBatches.set(batch.id, { scope, ledger, binding: structuredClone(stopBinding), controllers });
     try {
       const outcomes = await Promise.allSettled(batch.members.map((member, i) =>
         runMember(scope, batch, member, requests[i], material, controllers)));
       const failure = outcomes.find(outcome => outcome.status === 'rejected');
       if (failure) throw failure.reason;
-    } finally { active.delete(batch.id); }
+    } finally { activeBatches.delete(batch.id); }
   }
 
   async function send(scope, item, text) {
     const { deliveryId } = item.receipt;
-    active.set(deliveryId, true);
+    activeDeliveries.add(deliveryId);
     let state = 'unknown';
     let refusalReason;
     try {
@@ -212,17 +221,52 @@ export function createDelegations({ dataDir, createStoreDisk, ledger = createLed
         row.revision++;
         return true;
       });
-    } finally { active.delete(deliveryId); }
+    } finally { activeDeliveries.delete(deliveryId); }
   }
 
   async function act(input, raw) {
     const scope = parentScope(input);
     requireCurrent(scope);
-    const cmd = commandOf(raw), { type, commandId } = cmd;
+    return apply(scope, commandOf(raw), () => requireCurrent(scope));
+  }
+
+  // Do not publish ledger rows when the native branch history cannot be read.
+  function activeStops() {
+    const items = [];
+    for (const [id, flight] of activeBatches) {
+      if (stopBinding && ownsFlight(flight) && [...flight.controllers.values()].some(({ signal }) => !signal.aborted)) items.push({ id });
+    }
+    return { items };
+  }
+
+  // Use the branch already verified when this host admitted the dispatch.
+  // This entry point can only stop live controllers under that exact binding.
+  function stopInFlight(raw, isBindingCurrent) {
+    const cmd = commandOf(raw);
+    check(cmd.type === 'stop');
+    const flight = activeBatches.get(cmd.id);
+    if (!stopBinding || !ownsFlight(flight)) return null;
+    const requireBinding = () => {
+      check(activeBatches.get(cmd.id) === flight && isBindingCurrent() === true, 'stale_parent');
+    };
+    requireBinding();
+    return apply(flight.scope, cmd, requireBinding);
+  }
+
+  async function apply(scope, cmd, requireBinding) {
+    const { type, commandId } = cmd;
     const requestDigest = digest([scope, cmd]);
-    let item, requests, text, replayed = false, stop = false;
+    let item, requests, text, replayed = false, stopFlight;
+    function checkStopOwner() {
+      const flight = activeBatches.get(item.id);
+      if (!flight?.controllers.size) return undefined;
+      // A durable branch can reopen with a new owner. It may read history
+      // but may not stop a batch whose local controllers belong to an older binding.
+      check(ownsFlight(flight) && same(flight.scope, scope), 'stale_parent');
+      return flight;
+    }
     function applyCommand(data) {
-      requireCurrent(scope);
+      requireBinding();
       const prior = data.commands.find(row => row.type === type && row.commandId === commandId);
       if (prior) {
         check(prior.requestDigest === requestDigest, 'command_conflict');
@@ -231,7 +275,10 @@ export function createDelegations({ dataDir, createStoreDisk, ledger = createLed
         replayed = true;
         // A lost response may replay a durable Stop while this process still
         // owns live reviewer controllers.
-        if (type === 'stop') stop = true;
+        if (type === 'stop') {
+          check(item.id === cmd.id, 'ledger_corrupt');
+          stopFlight = checkStopOwner();
+        }
         return false;
       }
 
@@ -257,6 +304,7 @@ export function createDelegations({ dataDir, createStoreDisk, ledger = createLed
             item.revision++;
           } else replayed = true;
         } else {
+          const flight = checkStopOwner();
           // A sibling may settle while the user presses Stop. Membership is
           // immutable, so the same batch can still cancel its remaining work.
           check(!cmd.revision || item.revision === cmd.revision ||
@@ -266,7 +314,7 @@ export function createDelegations({ dataDir, createStoreDisk, ledger = createLed
           delete receipt.reason;
           receipt.state = 'withheld';
           item.revision++;
-          stop = true;
+          stopFlight = flight;
         }
       }
       data.commands.push({ commandId, type, requestDigest, batchId: item.id });
@@ -277,19 +325,23 @@ export function createDelegations({ dataDir, createStoreDisk, ledger = createLed
       // Once the bound Stop has passed all checks, cancel live work even if
       // publication fails or its acknowledgement is lost. Still report the
       // storage error to the caller. No other command may abort this batch.
-      if (stop) for (const controller of active.get(item.id)?.values() ?? []) controller.abort();
+      if (stopFlight && activeBatches.get(item.id) === stopFlight && ownsFlight(stopFlight) && same(stopFlight.scope, scope)) {
+        for (const controller of stopFlight.controllers.values()) controller.abort();
+      }
     }
 
     if (requests) await dispatchBatch(scope, item, requests, cmd.material);
     if (text) await send(scope, item, text);
     // Completion belongs to the original branch even if it left the screen.
     // Suppress the response to a stale caller, without erasing the evidence.
-    requireCurrent(scope);
+    requireBinding();
     const latest = batchOf(ledger.read(scope), item.id);
     check(latest, 'ledger_corrupt');
-    requireCurrent(scope);
-    return response(latest, replayed);
+    requireBinding();
+    // Keep command responses reference-only, including for a competing tool.
+    // The winner's only path for the body is the injected delivery adapter.
+    return { ok: true, replayed, item: itemView(scope, latest, false) };
   }
 
-  return { read, act };
+  return { read, act, activeStops, stopInFlight };
 }

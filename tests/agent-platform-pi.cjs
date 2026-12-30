@@ -287,7 +287,7 @@ test(live ? 'live WorkBuddy DS review through platform HTTP' : 'project-bound Pi
       reviewModel: pi.model, modelsFile };
     const make = opts => createPlatformHost(opts, { pi, createStorePermissions });
     const qualification = make(options);
-    startup = { make, options };
+    startup = { make, options, pi, projectDirectory };
     registryOwner = createRuntimeRegistry({ dataDir });
     registry.reserveExternal = registryOwner.reserveExternal;
     registry.command = async (owner, cmd, opts) => {
@@ -318,10 +318,29 @@ test(live ? 'live WorkBuddy DS review through platform HTTP' : 'project-bound Pi
   for (const entry of [b, classic]) assert.deepEqual(await profiles(entry), [false, false]);
   assert.deepEqual(await profiles(a), [true, false]);
   assert.equal(calls, 0);
-  const { make, options } = startup;
+  const { make, options, pi, projectDirectory } = startup;
   const scope = { ...a, ...a.workspace };
   for (const extra of [{ reviewModel: 'other' }, { reviewProject: null }, { reviewProject: 'relative' }])
     assert.equal(make({ ...options, ...extra }).delegation(scope), false);
+  if (!live) {
+    const fail = code => () => { throw Object.assign(Error('private fixture details'), { code }); };
+    const scoped = { ...scope, workspace: projectDirectory(a.workspace.cwd) };
+    const other = { ...b, ...b.workspace, workspace: projectDirectory(b.workspace.cwd) };
+    for (const [override, reason] of [
+      ...['not_installed', 'unsupported_platform', 'version_mismatch'].map(code =>
+        [{ installation: fail(code) }, code]),
+      [{ installation: fail('private fixture code') }, 'pi_installation_unverified'],
+      [{ pinReviewSource: fail('private fixture code') }, 'pi_gateway_unverified'],
+    ]) {
+      const q = createPlatformHost(options, { pi: { ...pi, ...override }, createStorePermissions });
+      assert.deepEqual(q.profiles(scoped)[0], { id: 'pi', name: 'Pi', available: false, models: [], reason });
+      assert.equal(q.profiles(other)[0].reason, 'qualification_required');
+      assert.equal(q.profiles({ ...scoped, conversationId: null })[0].reason, 'qualification_required');
+      assert.equal(q.reviewParent(scoped.workspace), false);
+      assert.equal(q.delegation(scoped), false);
+      assert.equal(q.review(scoped, 'pi', {}), null);
+    }
+  }
   const cwd = a.workspace.cwd, file = path.join(cwd, 'notice.txt');
   const sample = 'The sample color label is ORCHID.';
   fs.writeFileSync(file, sample);
@@ -353,6 +372,8 @@ test(live ? 'live WorkBuddy DS review through platform HTTP' : 'project-bound Pi
   if (!live) {
     fs.appendFileSync(options.modelsFile, ' ');
     assert.deepEqual(await profiles(a), [false, false]);
+    assert.equal((await request(a, 'delegations', 'profiles')).result.profiles[0].reason, 'pi_gateway_unverified');
+    assert.equal((await request(b, 'delegations', 'profiles')).result.profiles[0].reason, 'qualification_required');
     assert.equal((await act({ ...cmd, commandId: randomUUID() })).code, 'qualification_required');
   }
   t.diagnostic('one child, duplicate suppressed, lease released, private root removed, one simulated parent receipt');

@@ -9,6 +9,7 @@ const { roles } = require('./fixtures/agent-teams.cjs');
 const { createRuntimeRegistry } = require('../server/runtime-registry.js');
 const { readExecutionBranch, RUNTIME_HISTORY_LIMITS } = require('../server/execution-timeline.js');
 const { createDelegations } = require('../server/agent-delegations/index.js');
+const { createStoreDisk } = require('../server/subagents/store-fs.js');
 
 function grow(entries, count) {
   while (entries.length < count) {
@@ -77,6 +78,133 @@ test('only byte-bounded branch identity reads extend Classic paths and still ver
   assert.equal(await read({}), null);
   assert.equal(captures, 2);
 });
+
+for (const history of ['changing', 'oversized']) {
+  test(`P2 HTTP stops only the bound batch with ${history} native history`, { timeout: 15000 }, async t => {
+    const entries = [], held = new Map(), requests = [];
+    let unavailable = false, historyReads = 0;
+    grow(entries, 1);
+    const f = await fixture({ compose({ registry }) {
+      registry.executionBranch = (owner, _, onVerifiedPath, options) => readExecutionBranch({
+        scope: { kind: 'runtime', owner }, branchEpoch: owner.sessionId === 's-A' ? f.a.branchEpoch : f.b.branchEpoch,
+        ...options, onVerifiedPath, isCurrent: () => true, readState: () => ({ sessionId: owner.sessionId }),
+        readEntries: ({ since } = {}) => {
+          historyReads++;
+          if (unavailable && history === 'changing' && since) grow(entries, entries.length + 1);
+          const index = since ? entries.findIndex(e => e.id === since) : -1;
+          return { leafId: entries.at(-1).id, entries: entries.slice(index + 1) };
+        },
+      });
+      return { qualification: { delegation: () => true },
+        // Keep the on-disk ledger. Windows ACL checks have their own TEMP tests.
+        createStoreDisk: options => createStoreDisk({ ...options, privacyCheck: () => true }),
+        createDelegations: options => createDelegations({ ...options, dispatch: (_, { prompt }, { signal }) => {
+          const entry = held.get(prompt);
+          entry.started.resolve(signal);
+          signal.addEventListener('abort', () => entry.done.reject(Object.assign(Error('stopped'), { code: 'stopped' })), { once: true });
+          return entry.done.promise;
+        } }) };
+    } });
+    t.after(async () => {
+      for (const { done } of held.values()) done.resolve({ threadId: randomUUID(), turnId: randomUUID(), status: 'completed', text: 'fixture' });
+      await Promise.allSettled(requests);
+      await f.close();
+    });
+    const act = (record, cmd) => f.request(record, 'delegations', 'act', cmd);
+    const read = record => f.request(record, 'delegations', 'read');
+    const active = (record, params) => f.request(record, 'delegations', 'activeStops', params);
+    const stopActive = (record, params) => f.request(record, 'delegations', 'stopActive', params);
+    async function start(record, key, count = 1) {
+      const selection = { files: ['notice.txt'] };
+      const { digest } = (await f.request(record, 'material', 'preview', { selection })).result;
+      const members = Array.from({ length: count }, (_, i) => ({ target: 'pi', model: 'offline', prompt: key + '-' + i }));
+      const controls = members.map(({ prompt }) => {
+        const entry = { started: Promise.withResolvers(), done: Promise.withResolvers() };
+        held.set(prompt, entry);
+        return entry;
+      });
+      const request = act(record, { type: 'delegate', commandId: key, members, material: { selection, digest } });
+      requests.push(request);
+      const signals = await Promise.race([Promise.all(controls.map(c => c.started.promise)),
+        request.then(result => assert.fail('dispatch did not stay in flight: ' + JSON.stringify(result)))]);
+      const row = (await read(record)).result.items.find(item => item.commandId === key);
+      assert.equal(row.status, 'dispatching');
+      return { row, request, signals };
+    }
+    const target = await start(f.a, 'target', 2);
+    const sibling = await start(f.a, 'sibling');
+    const foreign = await start(f.b, 'foreign');
+    const stop = { type: 'stop', id: target.row.id, revision: target.row.revision, commandId: 'stop-target' };
+    assert.equal((await act(f.b, stop)).code, 'not_found');
+    assert.equal((await act(f.a, { ...stop, id: foreign.row.id })).code, 'not_found');
+    assert.equal((await act({ ...f.a, branchEpoch: f.a.branchEpoch + 1 }, stop)).code, 'stale_parent');
+
+    const owner = f.a.owner;
+    f.a.owner = { ...owner, runtimeGeneration: 'two' };
+    assert.equal((await act(f.a, stop)).code, 'stale_parent');
+    assert.ok(target.signals.every(signal => !signal.aborted));
+    const reopened = (await read(f.a)).result.items.find(item => item.id === target.row.id);
+    assert.equal(reopened.stopRequested, false);
+    assert.equal(reopened.revision, target.row.revision);
+    assert.equal(reopened.status, 'unknown');
+    assert.deepEqual(reopened.members.map(member => member.reason), ['dispatch_unconfirmed', 'dispatch_unconfirmed']);
+    f.a.owner = owner;
+    assert.equal((await read(f.a)).result.items.find(item => item.id === target.row.id).status, 'dispatching');
+
+    unavailable = true;
+    if (history === 'oversized') grow(entries, RUNTIME_HISTORY_LIMITS.entries + 1);
+    assert.equal((await read(f.a)).code, 'stale_parent');
+    assert.equal((await act(f.a, { ...stop, type: 'deliver', mode: 'manual' })).code, 'stale_parent');
+    assert.equal((await f.request(f.a, 'teams', 'read')).code, 'stale_parent');
+    assert.equal((await act(f.b, stop)).code, 'stale_parent');
+    const beforeList = historyReads;
+    const ids = { id: target.row.id, commandId: stop.commandId };
+    assert.deepEqual((await active(f.a)).result, { items: [{ id: target.row.id }, { id: sibling.row.id }] });
+    assert.deepEqual((await active(f.b)).result, { items: [{ id: foreign.row.id }] });
+    assert.equal((await active(f.a, { id: foreign.row.id })).code, 'invalid_request');
+    assert.equal((await stopActive(f.b, ids)).code, 'not_found');
+    assert.equal((await stopActive(f.a, { ...ids, mode: 'manual' })).code, 'invalid_request');
+    assert.equal(historyReads, beforeList);
+    const epoch = f.a.branchEpoch;
+    assert.equal((await active({ ...f.a, branchEpoch: epoch + 1 })).code, 'stale_parent');
+    f.a.branchEpoch++;
+    assert.deepEqual((await active(f.a)).result, { items: [] });
+    assert.equal((await stopActive(f.a, ids)).code, 'not_found');
+    assert.equal((await act(f.a, stop)).code, 'stale_parent');
+    f.a.branchEpoch = epoch;
+    f.a.owner = { ...owner, runtimeGeneration: 'two' };
+    assert.deepEqual((await active(f.a)).result, { items: [] });
+    assert.equal((await stopActive(f.a, ids)).code, 'not_found');
+    assert.equal((await act(f.a, stop)).code, 'stale_parent');
+    f.a.owner = owner;
+    assert.ok(target.signals.every(signal => !signal.aborted));
+
+    const beforeStop = historyReads;
+    const wrongRevision = await act(f.a, { ...stop, revision: stop.revision + 1 });
+    assert.ok(target.signals.every(signal => !signal.aborted));
+    const stopped = await stopActive(f.a, ids);
+    assert.equal(stopped.ok, true, JSON.stringify(stopped));
+    assert.equal(wrongRevision.code, 'conflict');
+    assert.equal(historyReads, beforeStop);
+    assert.deepEqual(stopped.result, { ok: true, id: ids.id });
+    assert.ok(target.signals.every(signal => signal.aborted));
+    assert.deepEqual((await active(f.a)).result, { items: [{ id: sibling.row.id }] });
+    assert.ok([...sibling.signals, ...foreign.signals].every(signal => !signal.aborted));
+    const settled = (await target.request).result.item;
+    assert.equal(settled.receipt.state, 'withheld');
+    assert.deepEqual(settled.members.map(member => member.reason), ['stopped', 'stopped']);
+    assert.equal((await act(f.a, stop)).code, 'stale_parent');
+    assert.equal((await stopActive(f.a, ids)).code, 'not_found');
+
+    unavailable = false;
+    entries.splice(1);
+    assert.equal((await stopActive(f.a, ids)).code, 'not_found');
+    assert.equal((await act(f.a, { type: 'stop', ...ids })).result.replayed, true);
+    assert.equal((await act(f.a, { ...stop, id: sibling.row.id })).code, 'command_conflict');
+    assert.equal((await read(f.b)).result.items[0].stopRequested, false);
+    assert.ok([...sibling.signals, ...foreign.signals].every(signal => !signal.aborted));
+  });
+}
 
 test('native fork, rewind, late completion and restart keep the correct HTTP ledger and team', async t => {
   const stopStarted = Promise.withResolvers(), stopped = Promise.withResolvers();

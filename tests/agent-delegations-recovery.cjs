@@ -20,6 +20,13 @@ const create = async (dataDir, options = {}) => {
     createStoreDisk: opts => createStoreDisk({ ...opts, privacyCheck: () => true }), ...options });
 };
 
+function allowFixtureUsers(file, inherited = false) {
+  const executable = path.join(process.env.SystemRoot, 'System32', 'icacls.exe');
+  const result = spawnSync(executable, [file, '/grant', '*S-1-5-32-545:' + (inherited ? '(OI)(CI)' : '') + '(R)'],
+    { windowsHide: true, stdio: 'ignore', timeout: 10000 });
+  assert.equal(result.status, 0);
+}
+
 // A separate Node instance leaves without running finally blocks. The test
 // parent created and owns the entire fixture. No server, model or user profile.
 async function interrupted(dir, stage) {
@@ -41,6 +48,50 @@ async function interrupted(dir, stage) {
 if (process.argv[2] === '--interrupt') {
   interrupted(process.argv[3], process.argv[4]).catch(() => { process.exitCode = 2; });
 } else {
+  test('Windows TEMP: a long-lived delegation ledger rechecks privacy before a new branch writes',
+    { skip: process.platform !== 'win32' }, async () => {
+      const { createStoreDisk } = await import('../server/subagents/store-fs.js');
+      const { createStorePermissions } = await import('../server/subagents/store-permissions.js');
+      const dataDir = testTemp('pi-delegation-acl-');
+      let started = 0;
+      const service = await create(dataDir, { createStoreDisk, dispatch: () => { started++; return result; } });
+      await service.act(scope, cmd);
+      const dir = path.join(dataDir, 'agent-delegations', 'subagent-tasks');
+      const names = fs.readdirSync(dir);
+      assert.equal(names.length, 1);
+      const file = path.join(dir, names[0]), bytes = fs.readFileSync(file);
+      allowFixtureUsers(dir, true);
+      assert.throws(() => createStorePermissions().check(dir, true),
+        { code: 'subagent_storage_private_unavailable' });
+      await assert.rejects(service.act({ ...scope, branchEpoch: 4 }, cmd), { code: 'privacy_unavailable' });
+      assert.throws(() => service.read(scope), { code: 'privacy_unavailable' });
+      assert.equal(started, 1);
+      assert.deepEqual(fs.readdirSync(dir), names);
+      assert.deepEqual(fs.readFileSync(file), bytes);
+    });
+
+  test('Windows TEMP: recheck the staged file ACL before publishing a delegation revision',
+    { skip: process.platform !== 'win32' }, async () => {
+      const { createStoreDisk } = await import('../server/subagents/store-fs.js');
+      const dataDir = testTemp('pi-delegation-staged-acl-');
+      const dir = path.join(dataDir, 'agent-delegations', 'subagent-tasks');
+      let started = 0, stage = 0;
+      const service = await create(dataDir, {
+        createStoreDisk: opts => createStoreDisk({ ...opts, checkpoint() {
+          if (++stage !== 1) return;
+          const staged = fs.readdirSync(dir).filter(name => name.endsWith('.tmp'));
+          assert.equal(staged.length, 1);
+          allowFixtureUsers(path.join(dir, staged[0]));
+        } }),
+        dispatch: () => { started++; return result; },
+      });
+      await assert.rejects(service.act(scope, cmd), { code: 'privacy_unavailable' });
+      assert.equal(stage, 1);
+      assert.equal(started, 0);
+      assert.deepEqual(fs.readdirSync(dir), []);
+      assert.equal(service.read(scope).items.length, 0);
+    });
+
   test('request-local services can share a host ledger without receiving store credentials', async () => {
     const { createDelegations } = await import('../server/agent-delegations/index.js');
     const { createLedger } = await import('../server/agent-delegations/ledger.js');
@@ -106,6 +157,44 @@ if (process.argv[2] === '--interrupt') {
     const settled = await task;
     assert.equal(settled.item.stopRequested, true);
     assert.equal(settled.item.receipt.state, 'withheld');
+  });
+
+  test('a durable Stop replay cannot cancel a bound flight from another generation or ledger', async t => {
+    const { createLedger } = await import('../server/agent-delegations/ledger.js');
+    const { createStoreDisk } = await import('../server/subagents/store-fs.js');
+    const dataDir = testTemp('pi-agent-delegations-stop-owner-');
+    const openLedger = () => createLedger(dataDir, opts => createStoreDisk({ ...opts, privacyCheck: () => true }));
+    const ledger = openLedger(), held = Promise.withResolvers();
+    const stopBinding = { scope: { owner: { runtimeGeneration: 'original' } }, branchEpoch: 3 };
+    let signal;
+    const service = await create(dataDir, { ledger, stopBinding, dispatch: async (_, __, options) => {
+      signal = options.signal;
+      await held.promise;
+      return result;
+    } });
+    const task = service.act(scope, cmd);
+    t.after(async () => { held.resolve(); await task; });
+    assert.ok(signal && !signal.aborted);
+    const halt = stop(service.read(scope).items[0]);
+    // The child cannot see the parent's controllers. It simulates a durable
+    // Stop receipt with no cancellation acknowledgement in the host process.
+    const child = spawnSync(process.execPath, [__filename, '--interrupt', dataDir, 'stop'], {
+      cwd: dataDir, windowsHide: true, timeout: 20000, env: { ...process.env, NODE_TEST_CONTEXT: '' },
+    });
+    assert.equal(child.status, 43, child.stderr?.toString());
+    for (const options of [
+      { ledger },
+      { ledger, stopBinding: { ...stopBinding, scope: { owner: { runtimeGeneration: 'new' } } } },
+      { ledger: openLedger(), stopBinding },
+    ]) {
+      const outside = await create(dataDir, options);
+      await assert.rejects(outside.act(scope, halt), { code: 'stale_parent' });
+      assert.equal(signal.aborted, false);
+    }
+    assert.equal((await service.act(scope, halt)).replayed, true);
+    assert.equal(signal.aborted, true);
+    held.resolve();
+    assert.equal((await task).item.receipt.state, 'withheld');
   });
 
   test('real private disk, reopened snapshots, single writer and damaged evidence', async () => {

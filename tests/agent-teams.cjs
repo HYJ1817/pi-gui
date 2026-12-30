@@ -646,6 +646,100 @@ test('CR-only and mixed material lines preserve first exact quotes and count dis
   }
 });
 
+test('sealed reviews reopen with the first matching approved path, source line and selected version', async () => {
+  const { createAgentMaterial } = await import('../server/agent-material/index.js');
+  const { digest } = await import('../server/agent-teams/contract.js');
+  const arrived = later(), gate = later();
+  const f = await reviewFixture({ async dispatch(task) {
+    if (task.target === 'codex') {
+      arrived.resolve();
+      await gate.promise;
+    }
+    return receipt(task);
+  } }, {}, '前言\r\nA passed\rnot-selected-body\n');
+  const spec = path.join(f.cwd, 'specs');
+  fs.mkdirSync(spec);
+  fs.writeFileSync(path.join(spec, '复核.md'), 'not-selected-before\r\n# Heading\rA passed\nB pending\rnot-selected-after');
+  const selection = { files: ['checks.txt'], sections: [{ path: 'specs/复核.md', startLine: 3, endLine: 4 }] };
+  const snapshot = await createAgentMaterial({ cwd: f.cwd }).preview(selection);
+  const command = { ...f.command, materialDigest: snapshot.digest, material: { selection, digest: snapshot.digest } };
+  const file = stateFile(f.config.dataDir);
+  const pending = f.act(command);
+  try {
+    await Promise.race([arrived.promise, pending.then(() => assert.fail('dispatch skipped'))]);
+    const during = await (await fixture(f.config)).read();
+    assert.equal(during.runs[0].sealed, false);
+    assert.deepEqual(during.runs[0].members.map(m => Object.keys(m).sort()),
+      Array.from({ length: 3 }, () => ['commandId', 'status']));
+    for (const frozen of [JSON.stringify(during), fs.readFileSync(file, 'utf8')]) {
+      assert.doesNotMatch(frozen, /A passed|B pending|checks\.txt|复核\.md|evidenceLocation|not-selected/);
+    }
+  } finally { gate.resolve(); }
+  await pending;
+  fs.unlinkSync(path.join(f.cwd, 'checks.txt'));
+  fs.unlinkSync(path.join(spec, '复核.md'));
+
+  const reopened = await fixture(f.config);
+  const { runs: [run] } = await reopened.read();
+  const first = { kind: 'file', path: 'checks.txt', version: 'working', line: 2 };
+  assert.equal(run.sealed, true);
+  assert.deepEqual(run.members.map(m => m.evidenceRef), ['M1:L2', 'M2:L2', 'M1:L2']);
+  assert.deepEqual(run.members.map(m => m.evidenceLocation), [first,
+    { kind: 'section', path: 'specs/复核.md', startLine: 3, endLine: 4, version: 'working', line: 4 }, first]);
+  assert.deepEqual(run.material, { id: 'M-' + snapshot.digest.slice(0, 12), digest: snapshot.digest });
+  assert.equal(run.usage.evidence, 2);
+  const recorded = await reopened.act(note(run));
+  assert.deepEqual(recorded.records[0].material, run.material);
+  const sibling = await reopened.service.read({ ...scope, taskId: 'another-task' });
+  assert.equal(sibling.runs.length, 0);
+  assert.doesNotMatch(JSON.stringify(sibling), /checks\.txt|复核\.md|A passed|B pending|evidenceLocation/);
+
+  const bytes = fs.readFileSync(file, 'utf8');
+  assert.doesNotMatch(bytes, /not-selected|sibling-only|# Heading/);
+  assert(!bytes.includes(JSON.stringify(f.cwd).slice(1, -1)));
+  const { state } = JSON.parse(bytes);
+  assert.deepEqual(state.runs[0].members, run.members);
+  for (const member of state.runs[0].members) delete member.evidenceLocation;
+  fs.writeFileSync(file, JSON.stringify({ state, checksum: digest(state) }));
+  const legacy = await (await fixture(f.config)).read();
+  assert.equal(legacy.runs[0].sealed, true);
+  assert.equal(legacy.runs[0].members[1].evidenceRef, 'M2:L2');
+  assert.equal(legacy.runs[0].members[1].evidenceLocation, undefined);
+});
+
+test('sealed citation metadata covers pinned Git sources and rejects unsafe paths', async () => {
+  const { createHash } = require('node:crypto');
+  const version = 'a'.repeat(40), base = 'b'.repeat(40);
+  const materials = [
+    { kind: 'commit', version },
+    { kind: 'file', path: 'src/checks.txt', version },
+    { kind: 'patch', path: 'src/checks.txt', version: 'staged', base },
+    { kind: 'file', path: 'C:/outside.txt', version: 'working' },
+  ];
+  for (const metadata of materials) {
+    const body = 'A passed\nB pending\n';
+    const info = { ...metadata, bytes: Buffer.byteLength(body), digest: createHash('sha256').update(body).digest('hex') };
+    const f = await reviewFixture({
+      verify: async ({ digest }) => ({
+        digest, text: JSON.stringify(info) + '\n' + body + '\n', included: [info], excluded: [], truncated: false,
+      }),
+      dispatch: task => receipt(task, task.target === 'codex'
+        ? { text: JSON.stringify({ verdict: 'unknown', claim: 'Insufficient evidence', quote: '' }) } : {}),
+    });
+    const run = (await f.act(f.command)).runs[0];
+    assert.equal(run.members[1].status, 'returned');
+    assert.equal(run.members[1].evidenceRef, null);
+    assert.equal(run.members[1].evidenceLocation, undefined);
+    if (metadata.path === 'C:/outside.txt') {
+      assert.equal(run.members[0].status, 'partial');
+      assert.doesNotMatch(JSON.stringify(run), /outside\.txt|evidenceLocation/);
+    } else {
+      assert.equal(run.members[0].status, 'returned');
+      assert.deepEqual(run.members[0].evidenceLocation, { ...metadata, line: 1 });
+    }
+  }
+});
+
 test('review requires a current explicit confirmation, complete pinned material and all qualified roles', async () => {
   const f = await reviewFixture();
   assert.equal(f.tasks.length, 0);

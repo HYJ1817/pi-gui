@@ -58,11 +58,38 @@ const details = () => [
   ['counterexample', t('反例', 'Counterexample')], ['gaps', t('待核实', 'Open questions')],
 ];
 
+function showCitation(body, member) {
+  const { evidenceRef, evidenceLocation: location } = member;
+  if (!location) {
+    body.append(el('code', evidenceRef),
+      hint(t('旧记录未保存文件定位。', 'This older review did not save the source location.')));
+    return;
+  }
+  const { kind, path, line, startLine, endLine, version, base } = location;
+  const kindLabel = kind === 'section' ? t('规范选区', 'Spec excerpt')
+    : kind === 'patch' ? t('补丁', 'Patch')
+      : kind === 'commit' ? t('提交说明', 'Commit message') : t('文件', 'File');
+  const versionLabel = version === 'working' ? t('工作区', 'Working tree')
+    : version === 'staged' ? t('暂存区', 'Staged')
+      : version === 'untracked' ? t('未跟踪', 'Untracked') : null;
+  const parts = [kindLabel];
+  if (kind === 'section') parts.push(t('选区 ', 'Selection ') + startLine + '–' + endLine);
+  if (kind === 'patch' || kind === 'commit') parts.push(t('第 ', 'Line ') + line + t(' 行', ''));
+  if (versionLabel) parts.push(versionLabel);
+  const meta = hint(parts.join(' · '));
+  if (!versionLabel) meta.append(' · ', el('code', version));
+  if (base) meta.append(t(' · 基线 ', ' · Base '), el('code', base));
+  body.append(el('code', path ? path + (kind === 'patch' ? '' : ':' + line) + ' · ' + evidenceRef : evidenceRef), meta);
+}
+
 function showMember(body, member, role) {
   body.classList.add('at-evidence');
   const source = member.source;
   if (member.claim) body.append(el('div', member.claim));
-  if (member.evidenceRef) body.append(el('code', member.evidenceRef));
+  if (member.evidenceRef) {
+    if (source?.kind === 'review') showCitation(body, member);
+    else body.append(el('code', member.evidenceRef));
+  }
   if (source?.kind === 'manual') {
     if (member.quote) body.append(hint(t('摘录首次匹配行 ', 'First matching line ') + member.quoteLine),
       el('div', member.quote, 'at-excerpt'));

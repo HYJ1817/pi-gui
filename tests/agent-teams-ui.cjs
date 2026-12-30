@@ -319,6 +319,26 @@ test('manual challenge and decision have separate drafts, quote mismatch is reco
   assert.equal(f.calls.length, 0);
 });
 
+test('sealed automatic citations display literal locations and preserve the older reference fallback', async t => {
+  const ui = await page(t);
+  const { reviewFixture } = require('./fixtures/agent-teams.cjs');
+  const f = await reviewFixture();
+  const sealed = await f.act(f.command);
+  const [file, legacy, commit] = sealed.runs[0].members;
+  file.evidenceLocation.path = 'specs/<b>.md';
+  delete legacy.evidenceLocation;
+  const version = 'a'.repeat(40);
+  commit.evidenceLocation = { kind: 'commit', version, line: 1 };
+  await ui.mount({ read: async () => sealed }).ready;
+  const detail = i => ui.get('member-' + i).parentElement;
+  assert.equal(detail(0).querySelector('code').textContent, 'specs/<b>.md:1 · M1:L1');
+  assert.equal(detail(0).querySelector('b, a'), null);
+  assert.equal(detail(1).querySelector('code').textContent, 'M1:L2');
+  assert.match(detail(1).textContent, /旧记录未保存文件定位/);
+  assert.match(detail(2).textContent, /提交说明 · 第 1 行/);
+  assert.equal(detail(2).querySelector('.at-hint > code').textContent, version);
+});
+
 test('review previews the saved roles and complete attachment, invalidates consent and sends no text from the renderer', async t => {
   const { reviewFixture } = require('./fixtures/agent-teams.cjs');
   const f = await reviewFixture();

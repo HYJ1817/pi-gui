@@ -63,6 +63,7 @@ async function main() {
     assert.equal(r.ok, false);
     assert.equal(r.code, code);
   };
+  await monotonicRecovery(pass, reject);
   const inspect = name => service.inspect({ files: [name] });
   const before = digest(cwd);
   assert.equal(service.capabilities().manual, true);
@@ -442,6 +443,102 @@ async function repeatedConflicts(pass, reject) {
   }
   assert.equal(digest(dir), snapshot);
   assert.equal(digest(cwd), before);
+}
+
+async function monotonicRecovery(pass, reject) {
+  const { cwd, root, files, storageRoot, options, factory, service } = await fixture();
+  const source = digest(cwd);
+  const { baselineId } = await pass(service.inspect({ files }));
+  const start = { files, baselineId, confirm: true };
+  const key = run => ({ id: run.id, revision: run.revision });
+  const edit = (run, side, text) => ({ ...key(run), side, index: 0, text, confirm: true });
+  const reopen = () => factory(options);
+  const prepare = await pass(service.prepare(start));
+  const active = path.join(storageRoot, fs.readdirSync(storageRoot)[0]);
+  const left = await pass(reopen().save(edit(prepare, 'left', 'first\nbeta\ngamma\n')));
+  const both = await pass(reopen().save(edit(left, 'right', 'alpha\nsecond\ngamma\n')));
+  const preview = () => reopen().preview({ ...key(both), comparisonId: both.comparisonId, confirm: true });
+  const candidate = await pass(preview());
+  const decide = decision => ({ ...key(candidate), candidateId: candidate.candidate.candidateId, decision, confirm: true });
+  const current = await pass(reopen().save(decide('accepted')));
+
+  const held = path.join(root, 'snapshot');
+  fs.mkdirSync(held);
+  const move = (from, to, names) => {
+    for (const name of names) fs.renameSync(path.join(from, name), path.join(to, name));
+  };
+  const decision = ['state-4.json', 'review-4.json'];
+  const trial = ['state-3.json', 'candidate-3'];
+  const latest = digest(active);
+  move(active, held, decision);
+  const older = digest(active);
+  await reject(reopen().recover(), 'recovery_required');
+  await reject(reopen().save(decide('changes_requested')), 'recovery_required');
+  assert.equal(digest(active), older);
+  move(active, held, trial);
+  const beforeTrial = digest(active);
+  await reject(reopen().recover(), 'recovery_required');
+  await reject(preview(), 'recovery_required');
+  assert.equal(digest(active), beforeTrial);
+  move(held, active, [...trial, ...decision]);
+  assert.equal(digest(active), latest);
+  assert.deepEqual((await pass(reopen().recover())).candidate, current.candidate);
+
+  // A separate process can publish a valid continuation. A full old snapshot
+  // also remains readable after a restart with no independent witness.
+  const child = (method, request) => JSON.parse(execFileSync(process.execPath, ['-e', `
+    const fs = require('node:fs');
+    const { options, method, request } = JSON.parse(fs.readFileSync(0, 'utf8'));
+    const { createAgentIntegrationService } = require('./server/agent-integration/index.js');
+    const { createStorePermissions } = require('./server/subagents/store-permissions.js');
+    createAgentIntegrationService({ ...options, createStorePermissions, authorize: () => true })[method](request)
+      .then(result => process.stdout.write(JSON.stringify(result)))`], {
+    cwd: path.resolve(__dirname, '..'), input: JSON.stringify({ options, method, request }), encoding: 'utf8',
+    windowsHide: true, timeout: 30000,
+  }));
+  const higher = await pass(child('save', edit(current, 'left', 'revised\nbeta\ngamma\n')));
+  assert.equal(higher.revision, current.revision + 1);
+  assert.equal((await pass(reopen().recover())).revision, higher.revision);
+  move(active, held, ['state-5.json']);
+  assert.equal(child('recover').code, 'recovery_required'); // Incomplete snapshot even after restart.
+  move(active, held, ['left-5']);
+  assert.equal(digest(active), latest);
+  await reject(reopen().recover(), 'recovery_required'); // Recovery itself advanced the parent witness.
+  await reject(reopen().save(edit(current, 'right', 'old edit')), 'recovery_required');
+  const restarted = await pass(child('recover'));
+  assert.equal(restarted.revision, current.revision);
+  assert.deepEqual(restarted.candidate, current.candidate);
+  assert.equal(digest(active), latest);
+  move(held, active, ['left-5', 'state-5.json']);
+  assert.equal((await pass(reopen().recover())).revision, higher.revision);
+
+  const displaced = path.join(root, 'displaced');
+  fs.renameSync(active, displaced);
+  await reject(reopen().recover(), 'recovery_required');
+  await reject(reopen().prepare(start), 'recovery_required');
+  fs.renameSync(displaced, active);
+  fs.renameSync(storageRoot, displaced);
+  fs.mkdirSync(storageRoot);
+  await reject(reopen().recover(), 'recovery_required');
+  await reject(reopen().prepare(start), 'recovery_required');
+  assert.deepEqual(fs.readdirSync(storageRoot), []);
+  fs.rmdirSync(storageRoot);
+  fs.renameSync(displaced, storageRoot);
+  assert.equal((await pass(reopen().recover())).revision, higher.revision);
+
+  await pass(reopen().archive({ ...key(higher), confirm: true }));
+  assert.equal((await pass(reopen().recover())).state, 'empty');
+  const archived = active + '-archived-' + higher.id;
+  fs.renameSync(archived, active);
+  await reject(reopen().recover(), 'recovery_required');
+  fs.renameSync(active, archived);
+  const next = await pass(reopen().prepare(start));
+  assert.equal(next.revision, 0);
+  assert.notEqual(next.id, higher.id);
+  assert.equal((await pass(reopen().recover())).id, next.id);
+  await reject(reopen().save(edit(higher, 'left', 'wrong run')), 'stale_run');
+  assert.equal(digest(cwd), source);
+  console.log('P4 monotonic recovery, correct snapshot, higher revision, tree reset, archive and process restart passed');
 }
 module.exports = { fixture, digest };
 if (require.main === module) main()

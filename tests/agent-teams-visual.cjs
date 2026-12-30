@@ -8,6 +8,7 @@ const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { testTemp } = require('./fixtures/test-temp.cjs');
+const { until } = require('./fixtures/provider-auth-rebuild-world.cjs');
 const { launchChromium } = require('./fixtures/provider-auth-rebuild-cdp.cjs');
 const { fixture, reply, scope } = require('./fixtures/agent-teams.cjs');
 
@@ -39,7 +40,7 @@ function inspect() {
   }
   const background = rgb(getComputedStyle(host).backgroundColor);
   const text = [];
-  for (const selector of ['h3', '.at-hint', '.at-warning', '.at-error', 'summary', '.btn:not(:disabled)', '.ds-input', '.ds-picker-trigger:not(:disabled)', ':focus-visible']) {
+  for (const selector of ['h3', '.at-hint', '.at-evidence code', '.at-warning', '.at-error', 'summary', '.btn:not(:disabled)', '.ds-input', '.ds-picker-trigger:not(:disabled)', ':focus-visible']) {
     const node = [...panel.querySelectorAll(selector)].find(n => n.offsetWidth && n.checkVisibility());
     if (!node) continue;
     const s = getComputedStyle(node);
@@ -55,12 +56,19 @@ function inspect() {
     expanded: [...panel.querySelectorAll('details[open] > summary')].map(n => n.dataset.team), text,
     focused: document.activeElement.dataset.team || document.activeElement.dataset.field, scroll: host.scrollTop,
     animations: panel.getAnimations({ subtree: true }).length,
-    hit: [...panel.querySelectorAll('button:not(:disabled),summary')].filter(node => {
-      const r = node.getBoundingClientRect();
-      return node.checkVisibility() && r.width && r.height && r.top >= 0 && r.bottom <= innerHeight;
-    }).every(node => {
-      const r = node.getBoundingClientRect();
-      return node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    misses: [...panel.querySelectorAll('button:not(:disabled),summary')].flatMap(node => {
+      const r = node.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+      if (!node.checkVisibility() || !r.width || !r.height || r.top < 0 || r.bottom > innerHeight) return [];
+      // checkVisibility does not account for clipping by a nested scrollport.
+      for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+        const bounds = parent.getBoundingClientRect(), style = getComputedStyle(parent);
+        const left = bounds.left + parent.clientLeft, top = bounds.top + parent.clientTop;
+        if ((style.overflowY !== 'visible' && (y < top || y >= top + parent.clientHeight)) ||
+          (style.overflowX !== 'visible' && (x < left || x >= left + parent.clientWidth))) return [];
+      }
+      const hit = document.elementFromPoint(x, y);
+      return node.contains(hit) ? [] : [[node.tagName, node.className, node.dataset.team, node.dataset.platform,
+        hit?.tagName, hit?.className, y]];
     }),
   };
 }
@@ -256,19 +264,22 @@ async function automaticReview(driver, capture, target, name) {
 }
 
 async function platformReview(driver, platform, capture) {
-  const { click, wait, evaluate, fill } = driver;
+  const { click, wait, evaluate, fill, key } = driver;
   const prior = platform.accepted.length;
-  await evaluate('(async()=>{const {mountAgentPlatform}=await import("/agent-platform.js");const context='
+  const mount = '(async()=>{const {mountAgentPlatform}=await import("/agent-platform.js");const context='
     + JSON.stringify(platform.a) + ';const {conversationId,...body}=context;window.owner=mountAgentPlatform(fixture,{'
     + 'onBack(){},async invoke(area,method,params){const response=await fetch("/api/agent-platform",{method:"POST",'
     + 'headers:{"x-pi-gui-token":"fixture","content-type":"application/json","x-pi-gui-planner-conversation":conversationId},'
     + 'body:JSON.stringify({...body,area,method,params})});const value=await response.json();'
-    + 'if(!value.ok)throw Error(value.code);return value.result}});await owner.ready;return true})()');
+    + 'if(!value.ok)throw Error(value.code);return value.result}});await owner.ready;return true})()';
+  await evaluate(mount);
   await click('[data-value=teams]');
   await wait('!!document.querySelector("[data-team=automatic]")', 'platform team mount');
   const here = '[data-area=teams] ';
   await click(here + '.ap-material > summary');
-  await fill(here + '[data-platform=files]', 'checks.txt');
+  await fill(here + '[data-platform=files]', citationFile);
+  await click(here + '.ap-material details > summary');
+  await fill(here + '[data-platform=sections]', 'specs/复核.md:3-4');
   await click(here + '[data-platform=preview]');
   await wait('!!document.querySelector("[data-area=teams] [data-platform=attach]")', 'attachment');
   await click(here + '[data-platform=attach]');
@@ -285,7 +296,15 @@ async function platformReview(driver, platform, capture) {
   await click('[data-team=approve-review]');
   assert.equal(platform.accepted.length, prior);
   await click('[data-team=send-review]');
-  await wait('!fixture.querySelector("[data-team=send-review]") && !!fixture.querySelector("[data-team=opinions]")', 'platform seal');
+  // The Windows fixture exercises the real private store and its repeated ACL reads.
+  try {
+    await until(() => evaluate('!fixture.querySelector("[data-team=send-review]") && !!fixture.querySelector("[data-team=opinions]")'
+      + ' || !!fixture.querySelector(".agent-teams [role=alert]")'), 'platform seal', 90_000);
+    assert.equal(await evaluate('fixture.querySelector(".agent-teams [role=alert]")?.textContent ?? null'), null);
+  } catch (error) {
+    await capture('platform-seal-failed', true);
+    throw error;
+  }
   assert.equal(platform.accepted.length, prior + 3);
   assert.equal(platform.registry.liveCount(), 0);
   await evaluate('document.querySelector("[data-area=teams]").scrollTop=0;true');
@@ -293,7 +312,46 @@ async function platformReview(driver, platform, capture) {
   assert(await evaluate('(()=>{const p=document.querySelector("[data-area=teams]");return p.scrollWidth<=p.clientWidth})()'));
   await capture('platform-sealed', true);
   await evaluate('owner.dispose();true');
+  await evaluate(mount);
+  await click('[data-value=teams]');
+  await wait('!!fixture.querySelector("[data-team=opinions]")', 'reopened sealed review');
+  assert.equal(platform.accepted.length, prior + 3);
+  assert(await evaluate('!fixture.querySelector("[data-team=opinions]").parentElement.open'));
+  await click('[data-team=opinions]');
+  await delay(420);
+  for (const [index, expected] of [[0, citationFile + ':2 · M1:L2'], [1, 'specs/复核.md:4 · M2:L2']]) {
+    const target = '[data-team=member-' + index + ']';
+    await click(target);
+    if (index === 1) {
+      assert(await evaluate('document.activeElement.matches(' + JSON.stringify(target) + ')'));
+      await key('Space');
+      await delay(420);
+      assert(await evaluate('!document.querySelector(' + JSON.stringify(target) + ').parentElement.open'));
+      await key('Enter');
+    }
+    await delay(420);
+    const actual = await evaluate(`(()=> {
+      const section = document.querySelector(${JSON.stringify(target)}).parentElement;
+      const source = section.querySelector('code');
+      source.scrollIntoView({block:"center"});
+      return { checked: source.checkVisibility(), source: source.textContent,
+        meta: source.nextElementSibling.textContent, font: getComputedStyle(source).fontFamily,
+        wrap: getComputedStyle(source).overflowWrap, links: section.querySelectorAll('a').length };
+    })()`);
+    assert.equal(actual.source, expected);
+    assert.equal(actual.checked, true);
+    assert.equal(actual.wrap, 'anywhere');
+    assert.match(actual.font, /OpenMono/i);
+    assert.equal(actual.links, 0);
+    assert.match(actual.meta, index === 0 ? /^(文件 · 工作区|File · Working tree)$/
+      : /^(规范选区 · 选区 3–4 · 工作区|Spec excerpt · Selection 3–4 · Working tree)$/);
+    await capture('platform-reopened-citation-' + index, true);
+    if (index === 0) { await click(target); await delay(420); }
+  }
+  await evaluate('owner.dispose();true');
 }
+
+const citationFile = 'evidence/回归-' + 'long-review-source-'.repeat(4) + 'checks.txt';
 
 async function main() {
   const { teamPlatform } = require('./fixtures/agent-teams.cjs');
@@ -307,6 +365,10 @@ async function main() {
     res.setHeader('content-type', mime);
     res.end(fs.readFileSync(file));
   });
+  const cwd = platform.a.workspace.cwd;
+  for (const name of ['evidence', 'specs']) fs.mkdirSync(path.join(cwd, name));
+  fs.writeFileSync(path.join(cwd, citationFile), 'Selected reference\nA passed\nselected-only\n');
+  fs.writeFileSync(path.join(cwd, 'specs/复核.md'), 'Unselected beginning\n# Review\nA passed\nB pending\nUnselected ending');
   const f = await fixture();
   const empty = await f.read();
   const preset = await f.save();
@@ -320,6 +382,8 @@ async function main() {
     source: 'task detail component with production CSS, offline TEMP data', platform: process.platform, states: [],
     files: Object.fromEntries(fs.readdirSync(pub).filter(name => /^agent-teams/.test(name)).map(name =>
       [name, createHash('sha256').update(fs.readFileSync(path.join(pub, name))).digest('hex')])) };
+  report.files['server/agent-teams/review.js'] = createHash('sha256')
+    .update(fs.readFileSync(path.join(root, 'server/agent-teams/review.js'))).digest('hex');
   let driver;
   try {
     const { baseUrl } = platform;
@@ -343,17 +407,10 @@ async function main() {
           '";document.documentElement.style.setProperty("--font-scale","' + scale + '");true');
         async function capture(state, save = false) {
           const row = await evaluate('(' + inspect + ')()');
-          report.states.push({ state, ...row });
+          report.states.push({ state, ...row, hit: row.misses.length === 0 });
           if (save) await screenshot(path.join(out, name + '-' + state + '.png'));
           assert.equal(row.overflow, 0, name + '-' + state);
-          if (state !== 'opening' && state !== 'pressed' && !row.hit) {
-            const misses = await evaluate(`[...fixture.querySelectorAll('button:not(:disabled),summary')].flatMap(n=>{
-              const r=n.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
-              return !n.checkVisibility() || !r.width || !r.height || r.top<0 || r.bottom>innerHeight || n.contains(h) ? []
-                : [[n.tagName,n.className,n.dataset.team,n.dataset.platform,h?.tagName,h?.className,r.y]];
-            })`);
-            assert.fail(name + '-' + state + '-hit ' + JSON.stringify(misses));
-          }
+          if (state !== 'opening' && state !== 'pressed') assert.deepEqual(row.misses, [], name + '-' + state + '-hit');
           for (const text of row.text) assert.ok(text.ratio >= 4.5, name + '-' + state + '-' + text.selector + '-' + text.ratio);
           return row;
         }

@@ -96,7 +96,7 @@ async function main() {
   const report = { platform: process.platform, fixture: 'loopback + offline Pi RPC and Codex stdio peers',
     source: {}, screens: [], errors: [] };
   for (const file of ['agent-delegations.js', 'agent-delegations.css', 'agent-platform.js', 'index.html',
-    '../server/agent-platform/dispatch.js', '../server/agent-platform/index.js', '../server/agent-platform/permits.js',
+    '../server/agent-platform/dispatch.js', '../server/agent-platform/host.js', '../server/agent-platform/index.js', '../server/agent-platform/permits.js',
     '../server/agent-delegations/index.js']) {
     report.source[file] = createHash('sha256').update(fs.readFileSync(path.join(root, file))).digest('hex');
   }
@@ -126,8 +126,12 @@ async function main() {
         if (!value.ok) throw Error(value.code);
         return value.result;
       };
-      window.host=mountAgentPlatform(fixture,{invoke,onBack(){}});
-      await host.ready;
+      window.reopenHost=async()=>{
+        window.host?.dispose();
+        window.host=mountAgentPlatform(fixture,{invoke,onBack(){}});
+        await host.ready;
+      };
+      await reopenHost();
       return true;
     ` + '})()');
     const ad = key => '[data-ad="' + key + '"]';
@@ -293,12 +297,47 @@ async function main() {
     await click(ad('delegate'));
     await wait('document.querySelector(".ad-message").textContent.includes("敏感") && ' + idle, 'blocked');
     await shot('blocked', '.ad-message');
+    await fill(ad('pi'), 'Cancel while the history is unavailable');
+    await click(ad('delegate'));
+    await wait(visible(ad('stop')) + ' && !document.querySelector("[data-ad=stop]").disabled', 'second stop available');
+    if (!f.slots.size) throw Error('production fixture driver missing');
+    f.config.historyUnavailable = true;
+    await click(ad('refresh'));
+    const historyDown = 'document.querySelector(".agent-delegations").textContent.includes("分支记录读取失败")';
+    await wait(historyDown + ' && ' + visible(ad('stop')) + ' && ' + idle, 'degraded refresh');
+    assert.equal(await js('document.querySelectorAll(".agent-delegations article").length'), 1);
+    assert.equal(await js(visible('.agent-delegations .ad-text')), false);
+    assert.equal(await js(visible(ad('delegate'))), false);
+    await shot('zh-CN-stale-history-stop', ad('stop'));
+    await js('reopenHost().then(()=>true)');
+    await layout(700, 'dark', 'en');
+    await click('.ap-nav button:nth-of-type(2)');
+    await wait(visible(ad('stop')) + ' && ' + idle, 'degraded reopen');
+    assert.equal(await js(visible(ad('pi'))), false);
+    assert.equal(await js(visible(ad('deliver'))), false);
+    await click(ad('refresh'));
+    await wait(idle, 'degraded keyboard entry');
+    await key('Tab');
+    assert.equal(await js('document.activeElement.dataset.ad'), 'stop');
+    await shot('en-stale-history-stop', ad('stop'));
+    await key('Enter');
+    await wait('fixture.textContent.includes("Stop requested. Exit unconfirmed.") && !document.querySelector("[data-ad=stop]") && ' + idle, 'stop with unavailable history');
+    assert.equal(await js('document.activeElement.dataset.ad'), 'refresh');
+    await shot('en-stale-history-stop-requested', '.ad-message');
+    f.config.historyUnavailable = false;
+    await key('Enter');
+    await wait('document.querySelector("article")?.textContent.includes("Stopped locally") && ' + idle, 'history recovered');
+    assert.equal(f.parent.length, 2);
+    assert.equal(f.slots.size, 0);
+    await layout(700, 'light', 'zh-CN');
     // Exercise the actual profile labels without claiming a live provider.
     await js(`host.dispose(); (async()=>{
       const {mountAgentPlatform}=await import('/agent-platform.js');
       const model='magpie/workbuddy/deepseek-v4.1-flash';
+      window.piRefusal = null;
       window.localView=mountAgentPlatform(fixture,{invoke:async(_,method)=>method==='pendingPermit'?{permit:null}:method==='profiles'?{profiles:[
-        {id:'pi',name:'Pi',available:true,models:[{id:model,name:model}]},
+        window.piRefusal ? {id:'pi',name:'Pi',available:false,models:[],reason:window.piRefusal}
+          : {id:'pi',name:'Pi',available:true,models:[{id:model,name:model}]},
         {id:'codex',name:'Codex',available:false,reason:'dedicated_profile_missing'}
       ]}:{items:[]},onBack(){}});
       await localView.ready;
@@ -311,6 +350,26 @@ async function main() {
     assert.ok(await js('fixture.textContent.includes("尚未配置") && fixture.textContent.includes("deepseek-v4.1-flash")'));
     assert.ok(await js('fixture.querySelector(".ad-id").offsetWidth && fixture.querySelector(".ad-id").innerText.endsWith("deepseek-v4.1-flash")'));
     await shot('single-pi', ad('pi'));
+    for (const [theme, language, reasons] of [
+      ['light', 'zh-CN', [['not_installed', '未安装 Pi。'], ['unsupported_platform', '当前系统不支持此驱动。'],
+        ['version_mismatch', '驱动版本不匹配。'], ['pi_installation_unverified', '无法核实 Pi 的安装，请检查后重启。'],
+        ['pi_gateway_unverified', '无法核实 Pi 审阅网关配置，请检查后重启。']]],
+      ['dark', 'en', [['not_installed', 'Pi is not installed.'], ['unsupported_platform', 'Driver unsupported on this platform.'],
+        ['version_mismatch', 'Driver version mismatch.'], ['pi_installation_unverified', 'Pi installation could not be verified. Check it and restart.'],
+        ['pi_gateway_unverified', 'Pi review gateway configuration could not be verified. Check it and restart.']]],
+    ]) {
+      await layout(700, theme, language);
+      for (const [code, message] of reasons) {
+        await js('window.piRefusal=' + JSON.stringify(code));
+        await click('[data-platform=profiles]');
+        const piWarning = '.ad-stack:has(> .ad-row > [data-ad=target-pi]) > .ad-warning';
+        const text = 'document.querySelector(' + JSON.stringify(piWarning) + ')?.textContent';
+        await wait(text + '===' + JSON.stringify(message) + ' && ' + idle, code);
+        assert.ok(await js('document.querySelector("[data-ad=target-pi]").disabled'));
+        assert.equal(await js(visible(ad('pi'))), false);
+        await shot(language + '-' + code, piWarning);
+      }
+    }
     assert.equal(await js('document.querySelector("#parent").value'), 'untouched parent draft');
     assert.equal(f.slots.size, 0);
     assert.equal(f.parent.length, 2);

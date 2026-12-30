@@ -89,7 +89,7 @@ export function projectStore(dataDir, { current, createStoreDisk }, pins = { rev
         fs.mkdirSync(parent, { mode: 0o700 });
         guard();
       }
-      const disk = createStoreDisk({ dataDir: parent, maxBytes: LIMIT, protectedRoots: guard });
+      const disk = createStoreDisk({ dataDir: parent, maxBytes: LIMIT, protectedRoots: guard, recheckPrivacy: true });
       function snapshot() {
         const previous = disk.read(id);
         guard();
@@ -112,7 +112,7 @@ export function projectStore(dataDir, { current, createStoreDisk }, pins = { rev
           check(bytes.length <= LIMIT, 'capacity');
           guard();
         } catch (error) { failure = error; return; }
-        disk.write(id, bytes, previous, () => { verify(); guard(); });
+        disk.write(id, bytes, previous, verify);
         check(rememberRevision(revisions, id, state.revision, checksum), 'storage');
         return value;
       }, true);

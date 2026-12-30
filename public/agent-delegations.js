@@ -6,6 +6,7 @@ import { createDisclosureMotion } from './ui/disclosure-motion.js';
 
 const mounted = new WeakMap();
 const permitWindow = 5 * 60 * 1000;
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const valid = value => typeof value === 'string' && !!value.trim();
 const stack = () => el('div', 'ad-stack');
 const hint = text => el('div', 'ad-hint', text);
@@ -47,6 +48,10 @@ function reason(code) {
     case 'delegation_disabled': return t('此配置未启用委派。', 'Delegation is disabled for this profile.');
     case 'unsupported_platform': return t('当前系统不支持此驱动。', 'Driver unsupported on this platform.');
     case 'version_mismatch': return t('驱动版本不匹配。', 'Driver version mismatch.');
+    case 'pi_installation_unverified': return t('无法核实 Pi 的安装，请检查后重启。',
+      'Pi installation could not be verified. Check it and restart.');
+    case 'pi_gateway_unverified': return t('无法核实 Pi 审阅网关配置，请检查后重启。',
+      'Pi review gateway configuration could not be verified. Check it and restart.');
     case 'evidence_expired': return t('审阅资格已过期。', 'Reviewer qualification expired.');
     case 'network_consent_required': return t('尚未授权外发材料。', 'Sending material is not authorized.');
     case 'budget': return t('尚未确认审阅预算。', 'Review budget unconfirmed.');
@@ -62,6 +67,8 @@ function reason(code) {
       return t('没有可核对的完整回执，请勿重发。', 'No verified receipt. Do not resend.');
     case 'conflict': case 'command_conflict': case 'turn_consumed': case 'already_claimed':
       return t('记录已变化，草稿已保留。请刷新后核对。', 'Record changed. Draft kept. Refresh and check.');
+    case 'not_found':
+      return t('该批次已不在运行。请刷新后核对。', 'This batch is no longer running. Refresh to check.');
     case 'material_changed': case 'material_incomplete':
       return t('材料已变更或不完整，草稿已保留。请重新核对。', 'Material changed or incomplete. Review it again. Draft kept.');
     case 'stale_workspace': case 'stale_parent': case 'denied':
@@ -120,6 +127,16 @@ function records(value) {
   return value.items;
 }
 
+function stopIds(value) {
+  const ids = new Set();
+  if (!Array.isArray(value?.items)) throw Error('invalid');
+  for (const { id } of value.items) {
+    if (typeof id !== 'string' || !uuid.test(id) || ids.has(id)) throw Error('invalid');
+    ids.add(id);
+  }
+  return ids;
+}
+
 // One host instance per captured parent. Never read a composer, cache content
 // in browser storage, or include preview text in a renderer command.
 export function mountDelegations(container, { invoke, material, profiles } = {}) {
@@ -134,8 +151,9 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
   let lookupTimer;
   let permit, permitTimer, permitOutcome = '', permitReadFailed = false, branchUnavailable = false;
   let disposed = false, version = 0, known = false, loading = false, items = [], revoked = false;
+  let stoppable = new Set();
   let preview = snapshot(material), readError = '', notice = '', cleanups = [], gates = [];
-  let refresh, message, log, historyCleanup = [], historyGates = [];
+  let refresh, message, historyError, log, historyCleanup = [], historyGates = [];
   const alive = () => !disposed && mounted.get(container) === owner;
   function button(key, title, run, variant = '') {
     const node = el('button', ('btn ' + variant).trim(), title);
@@ -179,7 +197,9 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
     if (!alive()) return;
     refresh.disabled = loading || revoked;
     refresh.setAttribute('aria-busy', String(loading));
-    message.textContent = readError || notice;
+    historyError.textContent = readError;
+    historyError.hidden = !readError;
+    message.textContent = notice;
     message.hidden = !message.textContent;
     for (const update of [...gates, ...historyGates]) update();
   }
@@ -196,6 +216,7 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
     revoked = true;
     known = false;
     items = [];
+    stoppable.clear();
     preview = null;
     drafts.clear();
     keys.clear();
@@ -214,7 +235,7 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
       if (saved === null) {
         if (permit) clearPermit('missing');
       } else {
-        if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(saved.requestId)
+        if (!uuid.test(saved.requestId)
           || !['pi', 'codex'].includes(saved.target) || !valid(saved.model)
           || !Number.isSafeInteger(saved.expiresAt) || saved.expiresAt > Date.now() + permitWindow) throw Error('invalid');
         permit = { commandId: saved.requestId, name: saved.target === 'pi' ? 'Pi' : 'Codex',
@@ -239,33 +260,50 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
     loading = true;
     sync();
     const lookup = checkPermit && recoverPermit(token);
-    const wasUnavailable = branchUnavailable;
+    let renderedUnavailable = branchUnavailable;
+    const current = () => alive() && version === token;
     const priorId = permit?.commandId;
     try {
       const result = await invoke('read', {});
       await lookup;
-      if (!alive() || version !== token) return;
+      if (!current()) return;
       items = records(result);
+      stoppable.clear();
       const id = permit?.commandId || (permitOutcome === 'missing' && priorId);
       if (id && items.some(item => item.commandId === id)) clearPermit('recorded');
       branchUnavailable = false;
       known = true;
       readError = '';
     } catch (error) {
-      if (!alive() || version !== token) return;
+      if (!current()) return;
       known = false;
       items = [];
+      stoppable.clear();
       const code = codeOf(error);
       readError = code === 'stale_parent'
         ? t('分支记录读取失败，请刷新或重新打开。', 'Could not read branch history. Refresh or reopen this view.')
         : t('读取失败。', 'Read failed. ') + reason(code);
-      if (code === 'stale_parent') branchUnavailable = true;
       if (['denied', 'stale_workspace'].includes(code)) revoke();
+      if (code === 'stale_parent') {
+        branchUnavailable = true;
+        if (!renderedUnavailable) render();
+        else { renderHistory(); sync(); }
+        renderedUnavailable = true;
+        try {
+          const result = await invoke('activeStops', {});
+          if (current()) stoppable = stopIds(result);
+        } catch (lookupError) {
+          if (current() && ['denied', 'stale_workspace'].includes(codeOf(lookupError))) {
+            readError = reason(codeOf(lookupError));
+            revoke();
+          }
+        }
+      }
     } finally {
       await lookup;
-      if (alive() && version === token) {
+      if (current()) {
         loading = false;
-        if (branchUnavailable !== wasUnavailable) render();
+        if (branchUnavailable !== renderedUnavailable) render();
         else { renderHistory(); sync(); }
         // A route can still be verifying material when the first read wins.
         // Only look up the reserved ID. Never repeat the write on a timer.
@@ -453,7 +491,8 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
   }
 
   async function act(key, command) {
-    if (!alive() || revoked || !known || flights.has(key)) return;
+    const fallbackStop = command.type === 'stop' && !known && stoppable.has(command.id);
+    if (!alive() || revoked || loading || (!known && !fallbackStop) || flights.has(key)) return;
     const writing = command.type === 'delegate' || command.type === 'followup';
     if (writing && !rereadMaterial()) return;
     const stamp = JSON.stringify([command, writing ? preview.digest : null]);
@@ -461,11 +500,13 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
     const commandId = keys.get(stamp);
     const sent = command.members?.map(m => [m.target, drafts.get(m.target)])
       || (writing ? [[key, drafts.get(key)]] : []);
+    const restoreStopFocus = fallbackStop && document.activeElement?.matches('[data-ad="stop"]:focus-visible');
     permitOutcome = '';
     flights.add(key);
     alert('');
     try {
-      const pending = invoke('act', { ...command, commandId });
+      const pending = fallbackStop ? invoke('stopActive', { id: command.id, commandId })
+        : invoke('act', { ...command, commandId });
       // A slow dispatch can be stopped using its durable ID before it resolves.
       if (writing) {
         awaitingBatch.add(commandId);
@@ -473,6 +514,11 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
       }
       const result = await pending;
       if (!alive() || revoked) return;
+      if (fallbackStop) {
+        if (!result?.ok || result.id !== command.id) throw Error('unconfirmed');
+        notice = label(statuses, 'stop_requested');
+        return;
+      }
       const item = result?.item;
       if (!result?.ok || !item || (writing ? item.commandId !== commandId : item.id !== command.id)) throw Error('unconfirmed');
       if (writing && item.status === 'completed') {
@@ -489,14 +535,19 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
       if (!alive() || revoked) return;
       const code = codeOf(error);
       notice = reason(code);
-      if (['denied', 'stale_parent', 'stale_workspace'].includes(code)) {
+      if (['denied', 'stale_workspace'].includes(code) || code === 'stale_parent' && !fallbackStop) {
         readError = '';
         revoke();
       }
     } finally {
       flights.delete(key);
       awaitingBatch.delete(commandId);
-      if (alive() && !revoked) await reload();
+      if (alive() && !revoked) {
+        await reload();
+        if (restoreStopFocus && alive() && !revoked && document.activeElement === document.body) {
+          (log.querySelector('article[data-batch="' + command.id + '"] [data-ad="stop"]:enabled') || refresh).focus();
+        }
+      }
     }
   }
   function recipient(profile) {
@@ -510,11 +561,14 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
     row.append(toggle.element, el('strong', 'ad-name', profile.name));
     block.append(row);
     if (!profile.enabled) {
-      block.append(warning(profile.available && !profile.models.length ? reason('no_models')
+      const message = profile.id === 'pi' && profile.reason === 'not_installed' ? t('未安装 Pi。', 'Pi is not installed.')
+        : profile.available && !profile.models.length ? reason('no_models')
         : ['not_installed', 'not-installed', 'no_models', 'unavailable', 'dedicated_profile_missing',
           'dedicated_auth_missing', 'login_required', 'delegation_disabled', 'unsupported_platform', 'version_mismatch',
+          'pi_installation_unverified', 'pi_gateway_unverified',
           'evidence_expired', 'network_consent_required', 'budget', 'storage_unverified'].includes(profile.reason)
-          ? reason(profile.reason) : reason('unqualified')));
+          ? reason(profile.reason) : reason('unqualified');
+      block.append(warning(message));
       return block;
     }
     const picker = createPicker({
@@ -614,9 +668,23 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
     log.replaceChildren();
     if (!known) {
       if (!readError) log.append(hint(t('正在读取委派记录…', 'Loading delegations…')));
-      return;
-    }
-    if (!items.length) log.append(hint(t('本分支还没有委派。', 'No delegations on this branch.')));
+      for (const id of [...stoppable].reverse()) {
+        const box = el('article', 'ad-stack'), actions = el('div', 'ad-actions');
+        box.dataset.batch = id;
+        const key = 'stop-' + id;
+        const control = button('stop', t('停止本批', 'Stop batch'),
+          () => void act(key, { type: 'stop', id }), 'tiny danger ghost');
+        control.setAttribute('aria-label', control.textContent + ' · ' + id);
+        actions.append(control);
+        box.append(hint(t('正在运行的委派批次', 'Delegation in progress')),
+          el('code', 'ad-id', id), actions);
+        historyGates.push(() => {
+          control.disabled = loading || flights.has(key);
+          control.setAttribute('aria-busy', String(flights.has(key)));
+        });
+        log.append(box);
+      }
+    } else if (!items.length) log.append(hint(t('本分支还没有委派。', 'No delegations on this branch.')));
     const continued = new Set(items.map(item => item.previousMemberId));
     for (const item of [...items].reverse()) {
       const box = el('article', 'ad-stack'), head = el('div', 'ad-row');
@@ -679,7 +747,9 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
     header.append(el('h3', 'ad-name', t('只读委派', 'Read-only delegation')), refresh);
     message = el('div', 'ad-message');
     message.setAttribute('role', 'status');
-    root.append(header, message);
+    historyError = el('div', 'ad-message');
+    historyError.setAttribute('role', 'status');
+    root.append(header, message, historyError);
     if (!revoked && !branchUnavailable) {
       if (!first) {
         const unavailable = warning(t('没有已核实的只读驱动，当前只能查看记录。',
@@ -730,6 +800,7 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
     drafts.clear();
     keys.clear();
     items = [];
+    stoppable.clear();
     preview = null;
     root.remove();
     mounted.delete(container);

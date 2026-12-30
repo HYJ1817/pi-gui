@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { safeName } from '../../lib/agent-material-path.js';
 import { passesMaterialScreen } from '../../lib/agent-material-screen.js';
 import { check, digest, fields, line, ref } from './contract.js';
 
@@ -47,6 +48,27 @@ function wire(prompt, material) {
   return hash(text);
 }
 
+const isCommit = value => typeof value === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(value);
+
+function citationLocation(info, line) {
+  const { kind, version, base, startLine, endLine } = info;
+  check(['file', 'section', 'patch', 'commit'].includes(kind));
+  if (kind === 'commit') {
+    check(isCommit(version));
+    return { kind, version, line };
+  }
+  const location = { kind, path: safeName(info.path), version, line };
+  if (kind === 'patch') {
+    check(['staged', 'working', 'untracked'].includes(version) && isCommit(base));
+    return { ...location, base };
+  }
+  check(version === 'working' || isCommit(version));
+  if (kind !== 'section') return location;
+  check(Number.isSafeInteger(startLine) && Number.isSafeInteger(endLine) &&
+    startLine >= 1 && endLine - startLine >= line - 1);
+  return { ...location, startLine, endLine, line: startLine + (line - 1) };
+}
+
 // Only source bodies count. File names, digest headers and the prompt are
 // not evidence. Use the material service's byte framing even for UTF-8 text.
 function locate(material, quote) {
@@ -59,7 +81,10 @@ function locate(material, quote) {
     const body = bytes.subarray(cursor, cursor + info.bytes).toString();
     check(hash(body) === info.digest);
     const at = body.indexOf(quote);
-    if (at >= 0) return 'M' + (index + 1) + ':L' + body.slice(0, at).split(/\r\n?|\n/).length;
+    if (at >= 0) {
+      const line = body.slice(0, at).split(/\r\n?|\n/).length;
+      return { evidenceRef: 'M' + (index + 1) + ':L' + line, evidenceLocation: citationLocation(info, line) };
+    }
     cursor += info.bytes + 1;
   }
   return null;
@@ -82,9 +107,9 @@ function parse(result, task, expected) {
     check(['supports', 'disputes', 'unknown'].includes(verdict));
     const claim = line(data.claim);
     const quote = line(data.quote, 240, verdict === 'unknown');
-    const evidenceRef = quote ? locate(task.material, quote) : null;
-    check(!quote || evidenceRef);
-    return { status: 'returned', source, verdict, claim, quote, evidenceRef };
+    const citation = quote ? locate(task.material, quote) : { evidenceRef: null };
+    check(citation);
+    return { status: 'returned', source, verdict, claim, quote, ...citation };
   } catch { return { status: 'partial', source }; }
 }
 

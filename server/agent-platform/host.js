@@ -18,7 +18,7 @@ export function createPlatformHost({ dataDir, protectedRoots, projectDirectory, 
     createStorePermissions, createCodexProfile: adapters.createCodexProfile }) ??
     createCodexQualification({ dataDir, protectedRoots, projectDirectory, host }, adapters);
   if (!reviewProject || reviewModel !== pi.model || !path.isAbsolute(reviewProject)) return codex;
-  let grant, installation, sourceCurrent, temp;
+  let grant, installation, sourceCurrent, temp, startupReason;
   const stat = file => fs.lstatSync(file, { bigint: true });
   const overlaps = (a, b) => isInside(a, b) || isInside(b, a);
   function outsideProjects() {
@@ -31,17 +31,36 @@ export function createPlatformHost({ dataDir, protectedRoots, projectDirectory, 
     temp = fs.realpathSync.native(os.tmpdir());
     grant = projectDirectory(reviewProject);
     if (!outsideProjects()) return codex;
-    installation = pi.installation().identity;
-    sourceCurrent = pi.pinReviewSource(modelsFile);
   } catch { return codex; }
-  function authorized(scope) {
-    try {
-      return !!scope.conversationId && !!scope.owner?.sessionId &&
-        scope.conversationId === scope.owner.conversationId && same(grant, scope.workspace) &&
-        same(projectDirectory(grant.cwd), grant) && outsideProjects() &&
-        pi.installation().identity === installation && sourceCurrent() === true;
-    } catch { return false; }
+  function installationReason(error) {
+    switch (error?.code) {
+      case 'not_installed': case 'unsupported_platform': case 'version_mismatch': return error.code;
+      default: return 'pi_installation_unverified';
+    }
   }
+  try { installation = pi.installation().identity; }
+  catch (error) { startupReason = installationReason(error); }
+  if (!startupReason) {
+    try { sourceCurrent = pi.pinReviewSource(modelsFile); }
+    catch { startupReason = 'pi_gateway_unverified'; }
+  }
+  function readiness() {
+    if (startupReason) return startupReason;
+    try {
+      if (pi.installation().identity !== installation) return 'pi_installation_unverified';
+    } catch (error) { return installationReason(error); }
+    try { if (sourceCurrent() === true) return null; } catch { /* closed below */ }
+    return 'pi_gateway_unverified';
+  }
+  function refusal(scope) {
+    try {
+      if (scope.conversationId && scope.owner?.sessionId &&
+          scope.conversationId === scope.owner.conversationId && same(grant, scope.workspace) &&
+          same(projectDirectory(grant.cwd), grant) && outsideProjects()) return readiness();
+    } catch { /* do not disclose diagnostics outside the grant */ }
+    return 'qualification_required';
+  }
+  const authorized = scope => refusal(scope) === null;
   function review(scope, target, task) {
     if (target !== 'pi') return codex.review(scope, target, task);
     if (!authorized(scope) || task.target !== target || task.model !== pi.model || task.threadId != null ||
@@ -69,10 +88,14 @@ export function createPlatformHost({ dataDir, protectedRoots, projectDirectory, 
     reviewParent(workspace) {
       try {
         return same(projectDirectory(grant.cwd), grant) && Object.keys(grant).every(key => grant[key] === workspace[key])
-          && outsideProjects() && pi.installation().identity === installation && sourceCurrent() === true;
+          && outsideProjects() && readiness() === null;
       } catch { return false; }
     },
     delegation: scope => authorized(scope) || codex.delegation(scope),
-    profiles: scope => codex.profiles(scope).map(item => item.id === 'pi' && authorized(scope)
-      ? { id: 'pi', name: 'Pi', available: true, models: [{ id: pi.model, name: pi.model }] } : item) });
+    profiles: scope => codex.profiles(scope).map(item => {
+      if (item.id !== 'pi') return item;
+      const reason = refusal(scope);
+      return reason ? { ...item, reason }
+        : { id: 'pi', name: 'Pi', available: true, models: [{ id: pi.model, name: pi.model }] };
+    }) });
 }

@@ -76,7 +76,8 @@ export function privateJournal({ dataDir, protectedRoots = () => [], current, cr
       store ??= dir;
     };
     pin();
-    disk ??= createStoreDisk({ dataDir: base, protectedRoots, maxBytes: limit, directoryName: 'subagent-conversations' });
+    disk ??= createStoreDisk({ dataDir: base, protectedRoots, maxBytes: limit,
+      directoryName: 'subagent-conversations', recheckPrivacy: true });
     function decode(snapshot) {
       if (!snapshot) {
         check(!revisions.has(id), 'storage');

@@ -45,6 +45,7 @@ async function open({ world = testTemp('pi-delegations-route-'), assets, permits
   const config = { pi: 'early', codex: 'normal', accepted: true };
   const registry = {
     executionBranch(owner, _, capture) {
+      if (config.historyUnavailable) return null;
       const cut = { leafId: 'fixture', branchEpoch: byId(owner.conversationId).branchEpoch };
       capture([], cut, () => config.boundary ?? null);
       return cut;

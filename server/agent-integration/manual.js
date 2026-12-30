@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
+import { normalizeForCompare } from '../../lib/safe-path.js';
 import { check, hash, closed, read, directory, manifest, sides, IntegrationError, idPattern } from './material.js';
 import { store, load, privateDirectory, verifyPrivateTree } from './ownership.js';
 import { bindManual, inspectSource, limit, pathsOf, exists, textOnly } from './manual-source.js';
@@ -15,6 +16,31 @@ const show = contents => [...contents].map(([name, bytes]) => ({ path: name, tex
 const fail = error => ({ ok: false, code: error instanceof IntegrationError ? error.message : 'integration_unavailable' });
 const folder = dir => fs.mkdirSync(dir, { mode: 0o700 });
 const decisions = ['accepted', 'changes_requested'];
+
+// The host creates a service per request. Share witnesses for the lifetime of
+// this process, keyed by the canonical active slot so replacing a storage
+// directory cannot erase its witness. A fresh process can validate the history
+// on disk, but cannot distinguish a complete old snapshot from the latest one.
+const observedRuns = new Map();
+const slotKey = scope => normalizeForCompare(scope.active);
+
+function witnessFor(scope) {
+  const known = observedRuns.get(slotKey(scope));
+  check(!known || known.identity === scope.identity, 'recovery_required');
+  return known;
+}
+
+function hasActive(scope) {
+  const known = witnessFor(scope);
+  const present = exists(scope.active);
+  check(!known || present !== known.archived, 'recovery_required');
+  return present;
+}
+
+function rememberRun(scope, run, archived = false) {
+  observedRuns.set(slotKey(scope), { identity: scope.identity, id: run.id, token: run.token,
+    revision: run.revision, checksum: hash(run), archived });
+}
 
 // Source filenames are only metadata. Private files have service-generated
 // numeric names and each revision is immutable, even when editing a conflict.
@@ -62,11 +88,12 @@ function decisionOf(root, run) {
 
 // The state files are immutable snapshots. Check the bounded sequence of
 // transitions too: an older missing decision must not disappear after an edit.
-function verifyHistory(root, run) {
+function verifyHistory(root, run, known) {
   let previous = run.revision ? record(path.join(root, 'state-0.json')) : run;
   check(previous.revision === 0 && same(previous.history, []) && !previous.review && !previous.candidate &&
     sides.every(side => previous[side]?.label === side + '-0' && previous[side].digest === previous.base.digest),
     'invalid_evidence');
+  let observed = known?.revision === 0 ? previous : null;
   for (let revision = 1; revision <= run.revision; revision++) {
     const next = revision === run.revision ? run : record(path.join(root, 'state-' + revision + '.json'));
     const label = run.history[revision - 1];
@@ -87,14 +114,21 @@ function verifyHistory(root, run) {
       else delete expected.review; // Pre-review snapshots have no such field.
     }
     check(same(next, expected), 'invalid_evidence');
+    if (known?.revision === revision) observed = next;
     previous = next;
   }
+  check(!known || hash(observed) === known.checksum, 'recovery_required');
 }
 
 function loadRun(scope) {
+  privateDirectory(scope, scope.active);
+  return readRun(scope, witnessFor(scope));
+}
+
+// Call only after checking the private tree. This read has no host callbacks.
+function readRun(scope, known) {
   const root = scope.active;
   const token = directory(root);
-  privateDirectory(scope, root);
   const entries = fs.readdirSync(root);
   const records = entries.filter(name => /^state-\d+\.json$/.test(name));
   const revision = records.length - 1;
@@ -102,6 +136,8 @@ function loadRun(scope) {
   const run = record(path.join(root, 'state-' + revision + '.json'));
   check(run.revision === revision && isId(run.id) && isId(run.baselineId) &&
     run.identity === scope.identity && token === run.token, 'owner_mismatch');
+  check(!known || (!known.archived && run.id === known.id && token === known.token && revision >= known.revision),
+    'recovery_required');
   pathsOf(run.files);
   // A missing tail record must not silently resurrect a superseded result.
   const expected = new Set(['base-0', 'left-0', 'right-0', 'state-0.json']);
@@ -113,7 +149,7 @@ function loadRun(scope) {
     expected.add('state-' + (i + 1) + '.json');
   });
   check(entries.length === expected.size && entries.every(name => expected.has(name)), 'recovery_required');
-  verifyHistory(root, run);
+  verifyHistory(root, run, known);
   return run;
 }
 
@@ -128,7 +164,7 @@ function stageRevision(scope) {
   return { root, token };
 }
 
-function publish(scope, run, stage) {
+function publish(scope, run, stage, previous) {
   const state = 'state-' + run.revision + '.json';
   const file = path.join(stage.root, state);
   check(directory(stage.root) === stage.token, 'directory_changed');
@@ -144,22 +180,35 @@ function publish(scope, run, stage) {
   if (run.revision) verifyPrivateTree(scope, scope.active);
   check(directory(stage.root) === stage.token, 'directory_changed');
   if (!run.revision) {
-    check(!exists(scope.active), 'resource_reserved');
+    check(!hasActive(scope), 'resource_reserved');
     fs.renameSync(stage.root, scope.active);
   } else {
     // With the writer lock held, publish the immutable payload first and
     // its state last. An interruption between renames blocks recovery.
-    check(directory(scope.active) === run.token, 'directory_changed');
+    check(same(readRun(scope, witnessFor(scope)), previous), 'recovery_required');
     for (const name of [run.history.at(-1), state]) {
       const target = path.join(scope.active, name);
       check(!exists(target), 'recovery_required');
       fs.renameSync(path.join(stage.root, name), target);
     }
+  }
+  check(same(readRun(scope, previous ? witnessFor(scope) : null), run), 'recovery_required');
+  rememberRun(scope, run);
+  if (previous) {
     check(directory(stage.root) === stage.token, 'directory_changed');
     fs.rmdirSync(stage.root);
   }
-  check(directory(scope.active) === run.token && same(record(path.join(scope.active, state)), run), 'recovery_required');
   return view;
+}
+
+function confirmRead(scope, run, result) {
+  scope.guard();
+  check(!exists(scope.active + '.busy'), 'resource_busy');
+  const current = loadRun(scope);
+  check(!exists(scope.active + '.busy'), 'resource_busy');
+  check(same(current, run), 'stale_run');
+  rememberRun(scope, current);
+  return result;
 }
 
 function evaluate(scope, run, stage) {
@@ -219,9 +268,10 @@ function previousEdit(scope, run, side, { trees, indexBase }) {
 
 function prepare(scope, req) {
   check(closed(req, ['baselineId', 'files', 'confirm']) && req.confirm === true && isId(req.baselineId));
+  hasActive(scope);
   const { contents, baselineId, coverage } = inspectSource(scope, req.files);
   check(baselineId === req.baselineId, 'baseline_changed');
-  check(!exists(scope.active), 'resource_reserved');
+  check(!hasActive(scope), 'resource_reserved');
   const stage = stageRevision(scope);
   const run = { id: hash(randomUUID()), identity: scope.identity, token: stage.token, revision: 0, history: [],
     files: req.files, baselineId, coverage, privateGit: true };
@@ -238,7 +288,7 @@ function operate(scope, method, req) {
   }
   if (method === 'prepare') return prepare(scope, req);
   if (method === 'recover') check(closed(req, []));
-  if (!exists(scope.active)) {
+  if (!hasActive(scope)) {
     check(method === 'recover', 'run_missing');
     return { state: 'empty' };
   }
@@ -247,38 +297,41 @@ function operate(scope, method, req) {
   const identity = ['id', 'revision'];
   const evaluation = evaluate(scope, run);
   const { view } = evaluation;
+  if (['save', 'preview', 'archive'].includes(method)) rememberRun(scope, run);
   if (method === 'archive') {
     check(closed(req, [...identity, 'confirm']) && req.confirm === true);
     const target = scope.active + '-archived-' + run.id;
     check(!exists(target), 'resource_reserved');
     scope.guard();
     verifyPrivateTree(scope, scope.active);
-    check(directory(scope.active) === run.token, 'directory_changed');
+    check(same(readRun(scope, witnessFor(scope)), run), 'recovery_required');
     fs.renameSync(scope.active, target);
-    check(directory(target) === run.token, 'recovery_required');
+    check(directory(target) === run.token && !exists(scope.active), 'recovery_required');
+    rememberRun(scope, run, true);
     return { state: 'archived', id: run.id, filesRetained: true };
   }
   if (method === 'recover') {
+    let result = view;
     try { fresh(scope, run); }
     catch (error) {
       // Permit explicit archival of a stale copy without disclosing its text.
       scope.guard();
       if (!(error instanceof IntegrationError) ||
         ['permission_denied', 'git_busy', 'material_changed', 'invalid_evidence'].includes(error.message)) throw error;
-      return { id: run.id, revision: run.revision, state: 'stale', reason: error.message };
+      result = { id: run.id, revision: run.revision, state: 'stale', reason: error.message };
     }
-    return view;
+    return confirmRead(scope, run, result);
   }
   fresh(scope, run);
   if (method === 'compare') {
-    if (closed(req, [...identity, 'previous'])) return previousEdit(scope, run, req.previous, evaluation);
+    if (closed(req, [...identity, 'previous'])) return confirmRead(scope, run, previousEdit(scope, run, req.previous, evaluation));
     check(closed(req, identity));
-    return view;
+    return confirmRead(scope, run, view);
   }
   if (method === 'retest') {
     check(closed(req, [...identity, 'candidateId']));
     check(isId(req.candidateId) && view.candidate?.candidateId === req.candidateId, 'candidate_changed');
-    return { ...view, retested: true };
+    return confirmRead(scope, run, { ...view, retested: true });
   }
   return change(scope, run, method, req, evaluation);
 }
@@ -286,7 +339,8 @@ function operate(scope, method, req) {
 function change(scope, run, method, req, { view, trees, current, indexBase }) {
   const identity = ['id', 'revision'];
   check(req.confirm === true && run.revision < 100, 'confirmation_or_revision_required');
-  run.revision++;
+  const previous = run;
+  run = { ...run, revision: run.revision + 1, history: [...run.history] };
   let stage;
   if (method === 'save' && Object.hasOwn(req, 'decision')) {
     check(closed(req, [...identity, 'candidateId', 'decision', 'confirm']) && decisions.includes(req.decision));
@@ -303,16 +357,16 @@ function change(scope, run, method, req, { view, trees, current, indexBase }) {
     check(closed(req, [...identity, 'side', 'index', 'text', 'confirm']) && sides.includes(req.side) &&
       Number.isInteger(req.index) && req.index >= 0 && req.index < run.files.length &&
       typeof req.text === 'string' && req.text.length <= limit);
-    const name = run.files[req.index], files = trees[req.side], previous = files.get(name);
+    const name = run.files[req.index], files = trees[req.side], priorBytes = files.get(name);
     const normalized = req.text.replace(/\r\n/g, '\n');
     // A temporary single-line edit has no EOL witness. Fall back to the
     // baseline so a recovered CRLF draft can round-trip through textarea.
-    const prior = textOnly(previous);
+    const prior = textOnly(priorBytes);
     const style = prior.includes('\n') ? prior : view.baseline[req.index].text;
     const text = style.includes('\r\n') ? normalized.replace(/\n/g, '\r\n') : normalized;
     const bytes = Buffer.from(text);
     check(textOnly(bytes) === text, 'unsupported_text');
-    check(!previous.equals(bytes), 'unchanged');
+    check(!priorBytes.equals(bytes), 'unchanged');
     files.set(name, bytes);
     stage = stageRevision(scope);
     run[req.side] = put(stage.root, req.side + '-' + run.revision, files, indexBase);
@@ -331,7 +385,7 @@ function change(scope, run, method, req, { view, trees, current, indexBase }) {
     run.history.push(ref.label);
     run.candidate = { id: hash([run.id, plan, ref]), ref, order: plan.order };
   }
-  return publish(scope, run, stage);
+  return publish(scope, run, stage, previous);
 }
 
 // All manual operations are bounded, synchronous filesystem steps. mkdir
@@ -358,11 +412,10 @@ export function manualService(options, disabled) {
         check(!exists(lock), 'resource_busy');
         if (['inspect', 'recover', 'compare', 'retest'].includes(method)) {
           const result = operate(scope, method, req);
-          scope.guard();
-          check(!exists(lock), 'resource_busy');
-          if (result.id) {
-            const current = loadRun(scope);
-            check(current.id === result.id && current.revision === result.revision, 'stale_run');
+          if (!result.id) {
+            scope.guard();
+            check(!exists(lock), 'resource_busy');
+            if (method === 'recover') check(!hasActive(scope), 'stale_run');
           }
           return { ok: true, ...evidence, ...result };
         }

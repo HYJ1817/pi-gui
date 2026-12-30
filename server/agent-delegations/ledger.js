@@ -50,7 +50,7 @@ export function createLedger(dataDir, createStoreDisk) {
   }
   function available(create) {
     check(typeof createStoreDisk === 'function', 'ledger_unavailable');
-    disk ??= createStoreDisk({ dataDir: root, maxBytes: limit });
+    disk ??= createStoreDisk({ dataDir: root, maxBytes: limit, recheckPrivacy: true });
     const parent = fs.lstatSync(dataDir);
     check(parent.isDirectory() && (!base || sameStatIdentity(parent, base)), 'ledger_unavailable');
     base ??= parent;

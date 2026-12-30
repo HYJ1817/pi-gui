@@ -20,7 +20,7 @@ const methods = {
   conversations: ['read', 'probe', 'submit', 'interrupt', 'cleanup'],
   material: ['preview'],
   integration: ['capabilities', 'inspect', 'prepare', 'recover', 'compare', 'save', 'preview', 'retest', 'archive'],
-  delegations: ['profiles', 'pendingPermit', 'read', 'act'],
+  delegations: ['profiles', 'pendingPermit', 'activeStops', 'stopActive', 'read', 'act'],
   teams: ['read', 'act'],
 };
 const disabled = () => ['pi', 'codex'].map(id => ({ id, name: id === 'pi' ? 'Pi' : 'Codex',
@@ -75,6 +75,12 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
     const live = expected => same(expected, parent) && current(scope) && Boolean(owner.sessionId)
       && Number.isSafeInteger(branchEpoch) && (conversationId
         ? registry.isExecutionBranchCurrent(owner, branchEpoch) : classicBranch() === branchEpoch);
+    const stopBinding = { scope, branchEpoch };
+    function finish(result) {
+      journal.verify(scope);
+      check(current(scope) && (!['delegations', 'teams'].includes(area) || method === 'profiles' || live(parent)), 'stale_workspace');
+      return result;
+    }
 
     // Epoch is a fence for an in-flight request only. Reopening the same
     // conversation can reset it to zero while Pi is on a different branch.
@@ -88,6 +94,25 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
       fields(params, ['type', 'commandId']);
       check(permits && conversationId, 'qualification_required');
       return permits.revoke(owner, params.commandId);
+    }
+    if (area === 'delegations' && method === 'activeStops') {
+      fields(params, []);
+      check(live(parent), 'stale_parent');
+      return finish(createDelegations({ ledger, stopBinding }).activeStops());
+    }
+    if (area === 'delegations' && (method === 'stopActive' || method === 'act' && params.type === 'stop')) {
+      if (method === 'stopActive') fields(params, ['id', 'commandId']);
+      check(live(parent), 'stale_parent');
+      // A verified, still-current dispatch owns its original cancellation
+      // handles even when Pi cannot supply a stable or bounded history cut.
+      const stopping = createDelegations({ ledger, stopBinding })
+        .stopInFlight(method === 'stopActive' ? { ...params, type: 'stop' } : params,
+          () => live(parent) && storageCurrent());
+      if (stopping) {
+        const result = await stopping;
+        return finish(method === 'stopActive' ? { ok: true, id: result.item.id } : result);
+      }
+      check(method !== 'stopActive', 'not_found');
     }
     if ((area === 'teams' || area === 'delegations') && method !== 'profiles') {
       check(live(parent), 'stale_parent');
@@ -156,7 +181,7 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
         return { profiles: profiles() };
       }
       check(live(parent), 'stale_parent');
-      const service = createDelegations({ ledger, isCurrent: live,
+      const service = createDelegations({ ledger, isCurrent: live, stopBinding,
         dispatch,
         deliver: async (_, { text, deliveryId }) => {
           check(canSend(), 'stale_parent');
@@ -190,10 +215,7 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
       check(canSend(), 'stale_parent');
       return service.act(parent, { ...params, material });
     }
-    const result = await execute();
-    journal.verify(scope);
-    check(current(scope) && (!['delegations', 'teams'].includes(area) || method === 'profiles' || live(parent)), 'stale_workspace');
-    return result;
+    return finish(await execute());
   }
 
   async function handle(req, res) {

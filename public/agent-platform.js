@@ -279,7 +279,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi }) {
     }
     function childInvoke(bound) {
       return async (method, params = {}) => {
-        const read = method === 'read' || method === 'capabilities';
+        const read = method === 'read' || method === 'capabilities' || method === 'activeStops';
         if (!alive() || bound !== instance || (!active() && !read)) throw Error('stale_workspace');
         const stamp = generation;
         const command = { ...params };
