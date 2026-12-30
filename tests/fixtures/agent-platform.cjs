@@ -97,7 +97,9 @@ async function fixture({ world = testTemp('pi-platform-http-'), assets, qualific
       ...options.headers };
     const body = { owner, workspace, branchEpoch, area, method, params, ...options.body };
     const response = await new Promise((resolve, reject) => {
-      const req = http.request(baseUrl + '/api/agent-platform', { method: options.verb || 'POST', headers }, resolve);
+      // Native fixture work can block this process past the idle timeout.
+      // Each call tests the route over a fresh connection without retrying writes.
+      const req = http.request(baseUrl + '/api/agent-platform', { method: options.verb || 'POST', headers, agent: false }, resolve);
       req.on('error', reject);
       req.end(JSON.stringify(body));
     });
