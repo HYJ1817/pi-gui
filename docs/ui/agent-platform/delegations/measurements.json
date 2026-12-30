@@ -2,14 +2,15 @@
   "platform": "win32",
   "fixture": "loopback + offline Pi RPC and Codex stdio peers",
   "source": {
-    "agent-delegations.js": "c1b54df6b3a0e9404d994a28e2b97d11a39ff0cc0137c6d7ff071954f6cbbb55",
-    "agent-delegations.css": "f054197ca017dea9a70be92106d87825357ff53dd2804898af8b093bffcba294",
-    "agent-platform.js": "efe1a6c876b9459e1730e9cbda4ad37bda405c946b9225c9b61a2b1756d8029c",
+    "agent-delegations.js": "458e32edf21f5f09ec693a0f3fe49119279fa16278a65db6d2fd572d7c67cfec",
+    "agent-delegations.css": "f8e9ae2ec2166c92bd1b5bdcb7e7aa99c778e1e1321fa69717c854c0f70b8e2d",
+    "agent-platform.js": "10a66fae504cff0ef1a61b5973dc726a8839abebceac02191f9a972b94d689bc",
     "index.html": "e8927760e7e1a3732b15f5d8a4f9572dacebe50cf180bac937a30d03532005d8",
     "../server/agent-platform/dispatch.js": "3c4f2a3c008f70af38ffb8a5c60d562d059cbc421b09dfbfd1f28f05bac4dbe3",
-    "../server/agent-platform/index.js": "e7a361952287817dde8624c7e15dd3d6d4ca4746e5775b239ec811699830c05a",
+    "../server/agent-platform/host.js": "60f7a209ae0b8e0c227bc0c2dfc6f7989588ba47fb11c60d21a7b714e18ca76c",
+    "../server/agent-platform/index.js": "260d40ec8620cb688e3200452471660c07ac493871ea9a8abca2d5033504b900",
     "../server/agent-platform/permits.js": "9ec91530edc02bffe616123d40f0fe7caaf6e5254f0a39e0673e0316b75f083c",
-    "../server/agent-delegations/index.js": "250bbaf9b1580ef62feacbb05473a5930032ec001f13f659e891b935b9f1e6d2"
+    "../server/agent-delegations/index.js": "f5b73e95c113affa64cc24efc74b9663defc8e80b1cc49b2c89bbed715750ff1"
   },
   "screens": [
     {
@@ -25,10 +26,67 @@
       "scale": "1",
       "reduced": false,
       "focus": "ds-segment-item is-active",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 20
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            39,
+            39,
+            42
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 14.517901361735994,
+          "outline": "3px none oklch(0.274 0.006 286.033)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 0
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 18
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 13.506291463022139,
-      "minimumFocus": null
+      "missed": []
     },
     {
       "name": "permit-ready",
@@ -43,10 +101,162 @@
       "scale": "1.2",
       "reduced": true,
       "focus": "pi",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            39,
+            39,
+            42
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 14.517901361735994,
+          "outline": "3px none oklch(0.274 0.006 286.033)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".btn.primary:enabled",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            27,
+            78,
+            216
+          ],
+          "ratio": 6.713701779509729,
+          "outline": "3px none rgb(255, 255, 255)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": "[data-ad=permit]:enabled",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            235,
+            235,
+            237
+          ],
+          "ratio": 14.880944388498413,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            255,
+            255,
+            255
+          ],
+          "ratio": 17.71676507806213,
+          "outline": "2px solid oklch(0.488 0.217 264)",
+          "focusRatio": 6.543910921313023,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 66
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        },
+        {
+          "selector": ":focus-visible",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            255,
+            255,
+            255
+          ],
+          "ratio": 17.71676507806213,
+          "outline": "2px solid oklch(0.488 0.217 264)",
+          "focusRatio": 6.543910921313023,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 66
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 6.713701779509729,
-      "minimumFocus": 6.543910921313023
+      "missed": []
     },
     {
       "name": "permit-zh",
@@ -61,10 +271,181 @@
       "scale": "1.2",
       "reduced": true,
       "focus": "",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            39,
+            39,
+            42
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 14.517901361735994,
+          "outline": "3px none oklch(0.274 0.006 286.033)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".btn.primary:enabled",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            27,
+            78,
+            216
+          ],
+          "ratio": 6.713701779509729,
+          "outline": "3px none rgb(255, 255, 255)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": "[data-ad=revoke]:enabled",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            235,
+            235,
+            237
+          ],
+          "ratio": 14.880944388498413,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        },
+        {
+          "selector": ".ad-instruction",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            250,
+            250,
+            250
+          ],
+          "ratio": 16.973898642198108,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "OpenMono, \"Cascadia Code\", SFMono-Regular, \"SF Mono\", Menlo, Consolas, \"Liberation Mono\", MiSans, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", monospace",
+          "height": 88
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            250,
+            250,
+            250
+          ],
+          "ratio": 16.973898642198108,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 66
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        },
+        {
+          "selector": ".ad-text",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            250,
+            250,
+            250
+          ],
+          "ratio": 16.973898642198108,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "OpenMono, \"Cascadia Code\", SFMono-Regular, \"SF Mono\", Menlo, Consolas, \"Liberation Mono\", MiSans, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", monospace",
+          "height": 88
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 6.713701779509729,
-      "minimumFocus": null
+      "missed": []
     },
     {
       "name": "permit-en",
@@ -79,10 +460,200 @@
       "scale": "1.2",
       "reduced": true,
       "focus": "revoke",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".btn.primary:enabled",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            52,
+            107,
+            241
+          ],
+          "ratio": 4.646772676681364,
+          "outline": "3px none rgb(255, 255, 255)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": "[data-ad=revoke]:enabled",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            10,
+            10,
+            10
+          ],
+          "ratio": 18.159588039824865,
+          "outline": "2px solid oklch(0.571 0.21 264)",
+          "focusRatio": 4.519265619638144,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        },
+        {
+          "selector": ".ad-instruction",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            8,
+            8,
+            8
+          ],
+          "ratio": 18.36985363398714,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "OpenMono, \"Cascadia Code\", SFMono-Regular, \"SF Mono\", Menlo, Consolas, \"Liberation Mono\", MiSans, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", monospace",
+          "height": 112
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            8,
+            8,
+            8
+          ],
+          "ratio": 18.36985363398714,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 66
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            17,
+            17,
+            17
+          ],
+          "ratio": 17.320238625461315,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        },
+        {
+          "selector": ".ad-text",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            8,
+            8,
+            8
+          ],
+          "ratio": 18.36985363398714,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "OpenMono, \"Cascadia Code\", SFMono-Regular, \"SF Mono\", Menlo, Consolas, \"Liberation Mono\", MiSans, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", monospace",
+          "height": 112
+        },
+        {
+          "selector": ":focus-visible",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            10,
+            10,
+            10
+          ],
+          "ratio": 18.159588039824865,
+          "outline": "2px solid oklch(0.571 0.21 264)",
+          "focusRatio": 4.519265619638144,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 4.646772676681364,
-      "minimumFocus": 4.519265619638144
+      "missed": []
     },
     {
       "name": "permit-revoked",
@@ -97,10 +668,162 @@
       "scale": "1.2",
       "reduced": true,
       "focus": "permit",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".btn.primary:enabled",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            52,
+            107,
+            241
+          ],
+          "ratio": 4.646772676681364,
+          "outline": "3px none rgb(255, 255, 255)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": "[data-ad=permit]:enabled",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            10,
+            10,
+            10
+          ],
+          "ratio": 18.159588039824865,
+          "outline": "2px solid oklch(0.571 0.21 264)",
+          "focusRatio": 4.519265619638144,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            8,
+            8,
+            8
+          ],
+          "ratio": 18.36985363398714,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 66
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            17,
+            17,
+            17
+          ],
+          "ratio": 17.320238625461315,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        },
+        {
+          "selector": ":focus-visible",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            10,
+            10,
+            10
+          ],
+          "ratio": 18.159588039824865,
+          "outline": "2px solid oklch(0.571 0.21 264)",
+          "focusRatio": 4.519265619638144,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 4.646772676681364,
-      "minimumFocus": 4.519265619638144
+      "missed": []
     },
     {
       "name": "permit-unavailable",
@@ -115,10 +838,181 @@
       "scale": "1.2",
       "reduced": true,
       "focus": "permit",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 43
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".btn.primary:enabled",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            52,
+            107,
+            241
+          ],
+          "ratio": 4.646772676681364,
+          "outline": "3px none rgb(255, 255, 255)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": "[data-ad=permit]:enabled",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            10,
+            10,
+            10
+          ],
+          "ratio": 18.159588039824865,
+          "outline": "2px solid oklch(0.571 0.21 264)",
+          "focusRatio": 4.519265619638144,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            8,
+            8,
+            8
+          ],
+          "ratio": 18.36985363398714,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 66
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            17,
+            17,
+            17
+          ],
+          "ratio": 17.320238625461315,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        },
+        {
+          "selector": ":focus-visible",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            10,
+            10,
+            10
+          ],
+          "ratio": 18.159588039824865,
+          "outline": "2px solid oklch(0.571 0.21 264)",
+          "focusRatio": 4.519265619638144,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 4.646772676681364,
-      "minimumFocus": 4.519265619638144
+      "missed": []
     },
     {
       "name": "dark-1320",
@@ -133,10 +1027,143 @@
       "scale": "1",
       "reduced": false,
       "focus": "",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 20
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 18
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 18
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        },
+        {
+          "selector": ".btn.primary:enabled",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            47,
+            96,
+            217
+          ],
+          "ratio": 5.5321875151487365,
+          "outline": "3px none rgb(255, 255, 255)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            8,
+            8,
+            8
+          ],
+          "ratio": 18.36985363398714,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 58
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            17,
+            17,
+            17
+          ],
+          "ratio": 17.320238625461315,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 5.5321875151487365,
-      "minimumFocus": null
+      "missed": []
     },
     {
       "name": "dark-700",
@@ -151,10 +1178,143 @@
       "scale": "1.2",
       "reduced": true,
       "focus": "",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 43
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".btn.primary:enabled",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            47,
+            96,
+            217
+          ],
+          "ratio": 5.5321875151487365,
+          "outline": "3px none rgb(255, 255, 255)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            8,
+            8,
+            8
+          ],
+          "ratio": 18.36985363398714,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 66
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            17,
+            17,
+            17
+          ],
+          "ratio": 17.320238625461315,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 5.5321875151487365,
-      "minimumFocus": null
+      "missed": []
     },
     {
       "name": "light-700",
@@ -169,10 +1329,143 @@
       "scale": "1.2",
       "reduced": true,
       "focus": "",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            39,
+            39,
+            42
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 14.517901361735994,
+          "outline": "3px none oklch(0.274 0.006 286.033)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 43
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".btn.primary:enabled",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            49,
+            96,
+            219
+          ],
+          "ratio": 5.48784796740626,
+          "outline": "3px none rgb(255, 255, 255)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            250,
+            250,
+            250
+          ],
+          "ratio": 16.973898642198108,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 66
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 5.48784796740626,
-      "minimumFocus": null
+      "missed": []
     },
     {
       "name": "light-1320",
@@ -187,10 +1480,143 @@
       "scale": "1",
       "reduced": false,
       "focus": "",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 20
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            39,
+            39,
+            42
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 14.517901361735994,
+          "outline": "3px none oklch(0.274 0.006 286.033)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 18
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 18
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        },
+        {
+          "selector": ".btn.primary:enabled",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            49,
+            96,
+            219
+          ],
+          "ratio": 5.48784796740626,
+          "outline": "3px none rgb(255, 255, 255)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            250,
+            250,
+            250
+          ],
+          "ratio": 16.973898642198108,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 58
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 5.48784796740626,
-      "minimumFocus": null
+      "missed": []
     },
     {
       "name": "pressed",
@@ -205,10 +1631,143 @@
       "scale": "1",
       "reduced": false,
       "focus": "delegate",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 20
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            39,
+            39,
+            42
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 14.517901361735994,
+          "outline": "3px none oklch(0.274 0.006 286.033)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 18
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 18
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        },
+        {
+          "selector": ".btn.primary:enabled",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            53,
+            103,
+            222
+          ],
+          "ratio": 5.064803867716619,
+          "outline": "3px none rgb(255, 255, 255)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            250,
+            250,
+            250
+          ],
+          "ratio": 16.973898642198108,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 58
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 5.064803867716619,
-      "minimumFocus": null
+      "missed": []
     },
     {
       "name": "dual",
@@ -223,10 +1782,162 @@
       "scale": "1",
       "reduced": false,
       "focus": "",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 20
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            39,
+            39,
+            42
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 14.517901361735994,
+          "outline": "3px none oklch(0.274 0.006 286.033)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 18
+        },
+        {
+          "selector": "[data-ad=deliver]:enabled",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            244,
+            244,
+            245
+          ],
+          "ratio": 16.118381484528566,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        },
+        {
+          "selector": ".ad-message",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 18
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            250,
+            250,
+            250
+          ],
+          "ratio": 16.973898642198108,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 58
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        },
+        {
+          "selector": ".ad-text",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            250,
+            250,
+            250
+          ],
+          "ratio": 16.973898642198108,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "OpenMono, \"Cascadia Code\", SFMono-Regular, \"SF Mono\", Menlo, Consolas, \"Liberation Mono\", MiSans, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", monospace",
+          "height": 36
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 13.506291463022139,
-      "minimumFocus": null
+      "missed": []
     },
     {
       "name": "followup",
@@ -241,10 +1952,181 @@
       "scale": "1",
       "reduced": false,
       "focus": "followup",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 20
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            39,
+            39,
+            42
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 14.517901361735994,
+          "outline": "3px none oklch(0.274 0.006 286.033)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 18
+        },
+        {
+          "selector": "[data-ad=deliver]:enabled",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            244,
+            244,
+            245
+          ],
+          "ratio": 16.118381484528566,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        },
+        {
+          "selector": ".ad-message",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 18
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            250,
+            250,
+            250
+          ],
+          "ratio": 16.973898642198108,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 58
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        },
+        {
+          "selector": ".ad-text",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            250,
+            250,
+            250
+          ],
+          "ratio": 16.973898642198108,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "OpenMono, \"Cascadia Code\", SFMono-Regular, \"SF Mono\", Menlo, Consolas, \"Liberation Mono\", MiSans, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", monospace",
+          "height": 36
+        },
+        {
+          "selector": ":focus-visible",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            244,
+            244,
+            245
+          ],
+          "ratio": 16.118381484528566,
+          "outline": "2px solid oklch(0.488 0.217 264)",
+          "focusRatio": 6.543910921313023,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 13.506291463022139,
-      "minimumFocus": 6.543910921313023
+      "missed": []
     },
     {
       "name": "unconfirmed",
@@ -259,10 +2141,162 @@
       "scale": "1",
       "reduced": false,
       "focus": "",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 20
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            39,
+            39,
+            42
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 14.517901361735994,
+          "outline": "3px none oklch(0.274 0.006 286.033)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 18
+        },
+        {
+          "selector": "[data-ad=deliver]:enabled",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            244,
+            244,
+            245
+          ],
+          "ratio": 16.118381484528566,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        },
+        {
+          "selector": ".ad-message",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 18
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            250,
+            250,
+            250
+          ],
+          "ratio": 16.973898642198108,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 58
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        },
+        {
+          "selector": ".ad-text",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            250,
+            250,
+            250
+          ],
+          "ratio": 16.973898642198108,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "OpenMono, \"Cascadia Code\", SFMono-Regular, \"SF Mono\", Menlo, Consolas, \"Liberation Mono\", MiSans, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", monospace",
+          "height": 36
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 13.506291463022139,
-      "minimumFocus": null
+      "missed": []
     },
     {
       "name": "busy-zh",
@@ -277,10 +2311,200 @@
       "scale": "1.2",
       "reduced": true,
       "focus": "",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            39,
+            39,
+            42
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 14.517901361735994,
+          "outline": "3px none oklch(0.274 0.006 286.033)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": "article .ad-warning",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": "[data-ad=deliver]:enabled",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            235,
+            235,
+            237
+          ],
+          "ratio": 14.880944388498413,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        },
+        {
+          "selector": ".ad-message",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            250,
+            250,
+            250
+          ],
+          "ratio": 16.973898642198108,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 66
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        },
+        {
+          "selector": ".ad-text",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            250,
+            250,
+            250
+          ],
+          "ratio": 16.973898642198108,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "OpenMono, \"Cascadia Code\", SFMono-Regular, \"SF Mono\", Menlo, Consolas, \"Liberation Mono\", MiSans, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", monospace",
+          "height": 40
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 13.506291463022139,
-      "minimumFocus": null
+      "missed": []
     },
     {
       "name": "busy-en",
@@ -295,10 +2519,200 @@
       "scale": "1.2",
       "reduced": true,
       "focus": "deliver",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": "article .ad-warning",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": "[data-ad=deliver]:enabled",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            10,
+            10,
+            10
+          ],
+          "ratio": 18.159588039824865,
+          "outline": "2px solid oklch(0.571 0.21 264)",
+          "focusRatio": 4.519265619638144,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            8,
+            8,
+            8
+          ],
+          "ratio": 18.36985363398714,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 66
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            17,
+            17,
+            17
+          ],
+          "ratio": 17.320238625461315,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        },
+        {
+          "selector": ".ad-text",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            8,
+            8,
+            8
+          ],
+          "ratio": 18.36985363398714,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "OpenMono, \"Cascadia Code\", SFMono-Regular, \"SF Mono\", Menlo, Consolas, \"Liberation Mono\", MiSans, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", monospace",
+          "height": 40
+        },
+        {
+          "selector": ":focus-visible",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            10,
+            10,
+            10
+          ],
+          "ratio": 18.159588039824865,
+          "outline": "2px solid oklch(0.571 0.21 264)",
+          "focusRatio": 4.519265619638144,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 16.69506290550616,
-      "minimumFocus": 4.519265619638144
+      "missed": []
     },
     {
       "name": "narrow-receipts",
@@ -313,10 +2727,143 @@
       "scale": "1.2",
       "reduced": true,
       "focus": "",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": ".ad-message",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            8,
+            8,
+            8
+          ],
+          "ratio": 18.36985363398714,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 66
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            17,
+            17,
+            17
+          ],
+          "ratio": 17.320238625461315,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        },
+        {
+          "selector": ".ad-text",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            8,
+            8,
+            8
+          ],
+          "ratio": 18.36985363398714,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "OpenMono, \"Cascadia Code\", SFMono-Regular, \"SF Mono\", Menlo, Consolas, \"Liberation Mono\", MiSans, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", monospace",
+          "height": 40
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 16.69506290550616,
-      "minimumFocus": null
+      "missed": []
     },
     {
       "name": "partial",
@@ -331,10 +2878,219 @@
       "scale": "1.2",
       "reduced": true,
       "focus": "",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": "article .ad-warning",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": "[data-ad=deliver]:enabled",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            10,
+            10,
+            10
+          ],
+          "ratio": 18.159588039824865,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        },
+        {
+          "selector": ".ad-message",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".btn.primary:enabled",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            52,
+            107,
+            241
+          ],
+          "ratio": 4.646772676681364,
+          "outline": "3px none rgb(255, 255, 255)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            8,
+            8,
+            8
+          ],
+          "ratio": 18.36985363398714,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 66
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            17,
+            17,
+            17
+          ],
+          "ratio": 17.320238625461315,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        },
+        {
+          "selector": ".ad-text",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            8,
+            8,
+            8
+          ],
+          "ratio": 18.36985363398714,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "OpenMono, \"Cascadia Code\", SFMono-Regular, \"SF Mono\", Menlo, Consolas, \"Liberation Mono\", MiSans, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", monospace",
+          "height": 40
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 4.646772676681364,
-      "minimumFocus": null
+      "missed": []
     },
     {
       "name": "pending",
@@ -349,10 +3105,181 @@
       "scale": "1.2",
       "reduced": true,
       "focus": "",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": "article .ad-warning",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": "[data-ad=deliver]:enabled",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            10,
+            10,
+            10
+          ],
+          "ratio": 18.159588039824865,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            8,
+            8,
+            8
+          ],
+          "ratio": 18.36985363398714,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 66
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            17,
+            17,
+            17
+          ],
+          "ratio": 17.320238625461315,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        },
+        {
+          "selector": ".ad-text",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            8,
+            8,
+            8
+          ],
+          "ratio": 18.36985363398714,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "OpenMono, \"Cascadia Code\", SFMono-Regular, \"SF Mono\", Menlo, Consolas, \"Liberation Mono\", MiSans, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", monospace",
+          "height": 40
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 16.69506290550616,
-      "minimumFocus": null
+      "missed": []
     },
     {
       "name": "stopped",
@@ -367,10 +3294,294 @@
       "scale": "1.2",
       "reduced": true,
       "focus": "",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 43
+        },
+        {
+          "selector": "article .ad-warning",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 43
+        },
+        {
+          "selector": "[data-ad=deliver]:enabled",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            10,
+            10,
+            10
+          ],
+          "ratio": 18.159588039824865,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        },
+        {
+          "selector": ".ad-message",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".btn.primary:enabled",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            52,
+            107,
+            241
+          ],
+          "ratio": 4.646772676681364,
+          "outline": "3px none rgb(255, 255, 255)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": "[data-ad=permit]:enabled",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            10,
+            10,
+            10
+          ],
+          "ratio": 18.159588039824865,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            8,
+            8,
+            8
+          ],
+          "ratio": 18.36985363398714,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 66
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            17,
+            17,
+            17
+          ],
+          "ratio": 17.320238625461315,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        },
+        {
+          "selector": ".ad-text",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            8,
+            8,
+            8
+          ],
+          "ratio": 18.36985363398714,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "OpenMono, \"Cascadia Code\", SFMono-Regular, \"SF Mono\", Menlo, Consolas, \"Liberation Mono\", MiSans, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", monospace",
+          "height": 40
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 4.646772676681364,
-      "minimumFocus": null
+      "missed": []
+    },
+    {
+      "name": "en-stop-confirmed-after-history-loss",
+      "viewport": [
+        700,
+        600
+      ],
+      "pane": 366,
+      "dpr": 1,
+      "theme": "dark",
+      "lang": "en",
+      "scale": "1.2",
+      "reduced": true,
+      "focus": "refresh",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-message",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        }
+      ],
+      "overflow": 0,
+      "missed": []
     },
     {
       "name": "blocked",
@@ -385,10 +3596,482 @@
       "scale": "1.2",
       "reduced": true,
       "focus": "",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            39,
+            39,
+            42
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 14.517901361735994,
+          "outline": "3px none oklch(0.274 0.006 286.033)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": "article .ad-warning",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": "[data-ad=deliver]:enabled",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            244,
+            244,
+            245
+          ],
+          "ratio": 16.118381484528566,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        },
+        {
+          "selector": ".ad-message",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": "summary",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".btn.primary:enabled",
+          "fg": [
+            255,
+            255,
+            255
+          ],
+          "bg": [
+            27,
+            78,
+            216
+          ],
+          "ratio": 6.713701779509729,
+          "outline": "3px none rgb(255, 255, 255)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": "[data-ad=permit]:enabled",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            244,
+            244,
+            245
+          ],
+          "ratio": 16.118381484528566,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 32
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            250,
+            250,
+            250
+          ],
+          "ratio": 16.973898642198108,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 66
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        },
+        {
+          "selector": ".ad-text",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            250,
+            250,
+            250
+          ],
+          "ratio": 16.973898642198108,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "OpenMono, \"Cascadia Code\", SFMono-Regular, \"SF Mono\", Menlo, Consolas, \"Liberation Mono\", MiSans, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", monospace",
+          "height": 40
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 6.713701779509729,
-      "minimumFocus": null
+      "missed": []
+    },
+    {
+      "name": "zh-CN-stale-history-stop",
+      "viewport": [
+        700,
+        600
+      ],
+      "pane": 366,
+      "dpr": 1,
+      "theme": "light",
+      "lang": "zh-CN",
+      "scale": "1.2",
+      "reduced": true,
+      "focus": "refresh",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            39,
+            39,
+            42
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 14.517901361735994,
+          "outline": "3px none oklch(0.274 0.006 286.033)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": ".ad-message",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        }
+      ],
+      "overflow": 0,
+      "missed": []
+    },
+    {
+      "name": "en-stale-history-stop",
+      "viewport": [
+        700,
+        600
+      ],
+      "pane": 366,
+      "dpr": 1,
+      "theme": "dark",
+      "lang": "en",
+      "scale": "1.2",
+      "reduced": true,
+      "focus": "stop",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": ".ad-message",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 43
+        },
+        {
+          "selector": ":focus-visible",
+          "fg": [
+            246,
+            203,
+            203
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 14.323299816043603,
+          "outline": "2px solid oklch(0.571 0.21 264)",
+          "focusRatio": 4.519265619638144,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        }
+      ],
+      "overflow": 0,
+      "missed": []
+    },
+    {
+      "name": "en-stale-history-stop-requested",
+      "viewport": [
+        700,
+        600
+      ],
+      "pane": 366,
+      "dpr": 1,
+      "theme": "dark",
+      "lang": "en",
+      "scale": "1.2",
+      "reduced": true,
+      "focus": "refresh",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-message",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": ":focus-visible",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "2px solid oklch(0.571 0.21 264)",
+          "focusRatio": 4.519265619638144,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 28
+        }
+      ],
+      "overflow": 0,
+      "missed": []
     },
     {
       "name": "single-pi",
@@ -403,10 +4086,855 @@
       "scale": "1.2",
       "reduced": true,
       "focus": "btn tiny",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            39,
+            39,
+            42
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 14.517901361735994,
+          "outline": "3px none oklch(0.274 0.006 286.033)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        },
+        {
+          "selector": ".ds-input",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            250,
+            250,
+            250
+          ],
+          "ratio": 16.973898642198108,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 66
+        },
+        {
+          "selector": ".ds-picker-trigger:enabled",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 34
+        }
+      ],
       "overflow": 0,
-      "missed": [],
-      "minimumText": 13.506291463022139,
-      "minimumFocus": null
+      "missed": []
+    },
+    {
+      "name": "zh-CN-not_installed",
+      "viewport": [
+        700,
+        600
+      ],
+      "pane": 366,
+      "dpr": 1,
+      "theme": "light",
+      "lang": "zh-CN",
+      "scale": "1.2",
+      "reduced": true,
+      "focus": "btn tiny",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            39,
+            39,
+            42
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 14.517901361735994,
+          "outline": "3px none oklch(0.274 0.006 286.033)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 0
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        }
+      ],
+      "overflow": 0,
+      "missed": []
+    },
+    {
+      "name": "zh-CN-unsupported_platform",
+      "viewport": [
+        700,
+        600
+      ],
+      "pane": 366,
+      "dpr": 1,
+      "theme": "light",
+      "lang": "zh-CN",
+      "scale": "1.2",
+      "reduced": true,
+      "focus": "btn tiny",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            39,
+            39,
+            42
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 14.517901361735994,
+          "outline": "3px none oklch(0.274 0.006 286.033)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 0
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        }
+      ],
+      "overflow": 0,
+      "missed": []
+    },
+    {
+      "name": "zh-CN-version_mismatch",
+      "viewport": [
+        700,
+        600
+      ],
+      "pane": 366,
+      "dpr": 1,
+      "theme": "light",
+      "lang": "zh-CN",
+      "scale": "1.2",
+      "reduced": true,
+      "focus": "btn tiny",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            39,
+            39,
+            42
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 14.517901361735994,
+          "outline": "3px none oklch(0.274 0.006 286.033)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 0
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        }
+      ],
+      "overflow": 0,
+      "missed": []
+    },
+    {
+      "name": "zh-CN-pi_installation_unverified",
+      "viewport": [
+        700,
+        600
+      ],
+      "pane": 366,
+      "dpr": 1,
+      "theme": "light",
+      "lang": "zh-CN",
+      "scale": "1.2",
+      "reduced": true,
+      "focus": "btn tiny",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            39,
+            39,
+            42
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 14.517901361735994,
+          "outline": "3px none oklch(0.274 0.006 286.033)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 0
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        }
+      ],
+      "overflow": 0,
+      "missed": []
+    },
+    {
+      "name": "zh-CN-pi_gateway_unverified",
+      "viewport": [
+        700,
+        600
+      ],
+      "pane": 366,
+      "dpr": 1,
+      "theme": "light",
+      "lang": "zh-CN",
+      "scale": "1.2",
+      "reduced": true,
+      "focus": "btn tiny",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            24,
+            24,
+            27
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 17.26870455260738,
+          "outline": "3px none oklch(0.21 0.006 285.885)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            39,
+            39,
+            42
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 14.517901361735994,
+          "outline": "3px none oklch(0.274 0.006 286.033)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 0
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            59,
+            41,
+            23
+          ],
+          "bg": [
+            252,
+            252,
+            252
+          ],
+          "ratio": 13.506291463022139,
+          "outline": "3px none color(srgb 0.230671 0.160412 0.0895412)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        }
+      ],
+      "overflow": 0,
+      "missed": []
+    },
+    {
+      "name": "en-not_installed",
+      "viewport": [
+        700,
+        600
+      ],
+      "pane": 366,
+      "dpr": 1,
+      "theme": "dark",
+      "lang": "en",
+      "scale": "1.2",
+      "reduced": true,
+      "focus": "btn tiny",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 0
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        }
+      ],
+      "overflow": 0,
+      "missed": []
+    },
+    {
+      "name": "en-unsupported_platform",
+      "viewport": [
+        700,
+        600
+      ],
+      "pane": 366,
+      "dpr": 1,
+      "theme": "dark",
+      "lang": "en",
+      "scale": "1.2",
+      "reduced": true,
+      "focus": "btn tiny",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 0
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        }
+      ],
+      "overflow": 0,
+      "missed": []
+    },
+    {
+      "name": "en-version_mismatch",
+      "viewport": [
+        700,
+        600
+      ],
+      "pane": 366,
+      "dpr": 1,
+      "theme": "dark",
+      "lang": "en",
+      "scale": "1.2",
+      "reduced": true,
+      "focus": "btn tiny",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 0
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        }
+      ],
+      "overflow": 0,
+      "missed": []
+    },
+    {
+      "name": "en-pi_installation_unverified",
+      "viewport": [
+        700,
+        600
+      ],
+      "pane": 366,
+      "dpr": 1,
+      "theme": "dark",
+      "lang": "en",
+      "scale": "1.2",
+      "reduced": true,
+      "focus": "btn tiny",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 0
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        }
+      ],
+      "overflow": 0,
+      "missed": []
+    },
+    {
+      "name": "en-pi_gateway_unverified",
+      "viewport": [
+        700,
+        600
+      ],
+      "pane": 366,
+      "dpr": 1,
+      "theme": "dark",
+      "lang": "en",
+      "scale": "1.2",
+      "reduced": true,
+      "focus": "btn tiny",
+      "text": [
+        {
+          "selector": "h3",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "500",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 24
+        },
+        {
+          "selector": ".ad-hint",
+          "fg": [
+            245,
+            245,
+            245
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 19.261973035868383,
+          "outline": "3px none oklch(0.97 0 none)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 0
+        },
+        {
+          "selector": ".ad-warning",
+          "fg": [
+            247,
+            228,
+            178
+          ],
+          "bg": [
+            0,
+            0,
+            0
+          ],
+          "ratio": 16.69506290550616,
+          "outline": "3px none color(srgb 0.968095 0.89292 0.698422)",
+          "focusRatio": null,
+          "weight": "400",
+          "font": "Allo, MiSans, -apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+          "height": 22
+        }
+      ],
+      "overflow": 0,
+      "missed": []
     }
   ],
   "errors": [],
