@@ -220,6 +220,7 @@ async function main() {
   const toolScheduler = createSessionToolScheduler({ admission: mutationAdmission });
   const externalMutationAdmission = createSubagentMutationAdmission({ admission: mutationAdmission,
     isCoordinating: () => toolScheduler.coordinating() });
+  const unexpectedAgentCall = () => assert.fail('Stop test entered the Agent platform');
   const context = {
     // Construct the actual lazy comment dependencies; this Stop-only fixture
     // never enters their routes and must not hide production assembly drift.
@@ -244,7 +245,17 @@ async function main() {
     // lifecycle is covered by candidate-runs and normal-sandbox Electron.
     createCandidateRuns: () => ({busy: () => false}), createCandidateRoutes: () => null, candidateRunsRef: null,
     DATA_DIR: os.tmpdir(), MODELS_JSON: path.join(os.tmpdir(), 'fixture-agent', 'models.json'), __dirname: ROOT,
-    path, process: { env: {} }, runningInSea: false, createSystemStorage,
+    path, process: { env: {}, versions: {} }, runningInSea: false, createSystemStorage,
+    // Stop 只装配路由。两种宿主都关闭，误入 Agent 调用或存储时立即失败。
+    agentRegistry: new Map([['codex', { createProfile: unexpectedAgentCall, createInteractive: unexpectedAgentCall }]]),
+    createMagpieHost: () => null, createPlatformHost: () => ({ reviewParent: null }),
+    platformHost: null, reviewPermits: null, reviewModel: {},
+    pinReviewSource: unexpectedAgentCall, createPiReviewProfile: unexpectedAgentCall, piReviewInstallation: unexpectedAgentCall,
+    createAgentPlatform: () => ({ handle: unexpectedAgentCall }), taskScope: unexpectedAgentCall,
+    createAgentMaterial: unexpectedAgentCall, screen: unexpectedAgentCall,
+    createStoreDisk: unexpectedAgentCall, createStorePermissions: unexpectedAgentCall,
+    createDelegations: unexpectedAgentCall, createLedger: unexpectedAgentCall,
+    createAgentTeamsService: unexpectedAgentCall, createAgentIntegrationService: unexpectedAgentCall,
     withWorkspaceIdentity: (...args) => context.conversationWorkspaces.withWorkspace(...args),
     createSessionRevertRoutes, createSessionRevertAuthority, createSessionRevertMutationAuthority, createSessionRevertStopAndDrain,
     mutationAdmission, toolScheduler, externalMutationAdmission,
@@ -296,7 +307,7 @@ async function main() {
     primaryToolOwner() { assert.fail('Stop test requested compaction history owner'); },
     classicExecutionEpoch: 1,
     createSessionExport: () => null,
-    runtime: { getCurrentCwd: () => cwd },
+    runtime: { getCurrentCwd: () => cwd, isShuttingDown: () => serverStopped },
     sessionChanges: { assertReady: async () => { if (captureGate) { admissionEntered = true; await captureGate; } }, disable: async () => ({ ok: true }) },
     toolApprovalSettings: { requireApproval: () => false },
     promptSuggestionSettings: null, // This fixture exercises Stop, not optional prompt inference.
