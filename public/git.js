@@ -424,6 +424,9 @@ onRuntimeChange(frame => {
   if (frame?.event?.type === 'execution_branch' || secondaryOwnerKeys.some(key => next?.[key] !== gitOwner?.[key])) {
     gitOwner = next;
     resetChanges(); // Also rejects an in-flight status from an older incarnation.
+    // A sleeping/replaced owner invalidates the badge. A passive task view
+    // must not launch Git just to populate it for an invisible conversation.
+    if (document.getElementById('workSurface')?.classList.contains('project-tasks')) return;
     scheduleGitRefresh();
   }
 });

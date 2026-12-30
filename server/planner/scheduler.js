@@ -825,7 +825,7 @@ export function createScheduler({
 
   async function start(plan) {
     if (active) {
-      return { ok: false, code: 'busy', error: `已经有一个计划正在执行（${active.planId}），请先停止它` };
+      return { ok: false, code: 'busy', error: '已经有一个计划正在执行，请先停止它' };
     }
     const blocked = writeBlocked(plan);
     if (blocked) return blocked;
@@ -1199,5 +1199,7 @@ export function createScheduler({
     });
   }
 
-  return { start, stop, cancelTask, retryTask, skipTask, shutdown, activePlanId, activeRunId, waitIdle, persistenceIssue, writeBlocked, on: (ev, fn) => emitter.on(ev, fn), _diffSnapshots: diffSnapshots };
+  return { start, stop, cancelTask, retryTask, skipTask, shutdown, activePlanId, activeRunId,
+    activeProjectRoot: () => active?.plan.projectRoot ?? null,
+    waitIdle, persistenceIssue, writeBlocked, on: (ev, fn) => emitter.on(ev, fn), _diffSnapshots: diffSnapshots };
 }

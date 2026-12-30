@@ -1,8 +1,8 @@
 /* 一级工作区只管理承载和生命周期；业务模块各自渲染唯一的一份内容。 */
 import { $ } from '../state.js';
 
-const rail = { chat: 'navHome', settings: 'navGlobalMore', planner: 'navPlanner', extensions: 'navExtensions', runtime: 'navHome', history: 'navHome' };
-const titles = { settings: '设置', planner: '任务与审阅', extensions: '扩展', history: '会话' };
+const rail = { chat: 'navHome', settings: 'navGlobalMore', tasks: 'projectTasks', planner: 'navPlanner', extensions: 'navExtensions', runtime: 'navHome', history: 'navHome' };
+const titles = { settings: '设置', tasks: '项目任务', planner: '任务与审阅', extensions: '扩展', history: '会话' };
 let current = { view: 'chat', token: 0, dispose: null };
 let chatScroll = { top: 0, atBottom: true };
 
@@ -32,6 +32,7 @@ export function projectWorkSurface(view, { navigation = rail[view], title = titl
   $('workViewTitle').textContent = title;
   for (const id of new Set([...Object.values(rail), 'navMcp'])) {
     const button = $(id);
+    if (!button) continue;
     const active = button.id === navigation;
     button.classList.toggle('is-active', active);
     if (active) button.setAttribute('aria-current', 'page');
@@ -65,6 +66,10 @@ export function showRuntimeConversation() {
   const returning = current.view !== 'runtime';
   if (current.dispose) current.dispose();
   current = { view: 'runtime', token: current.token + 1, dispose: null };
+  if (returning) {
+    $('workSurface').replaceChildren();
+    $('workSurface').className = 'work-surface';
+  }
   sync('runtime');
   return returning;
 }

@@ -33,7 +33,7 @@ function settingsSearchHint(query) {
   return uiText('没有匹配的设置，请换个关键词。', 'No matching settings. Try another keyword.');
 }
 
-export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) {
+export function initSettingsSurface({ captureRuntimeReturn = () => null, interceptReturn = () => false } = {}) {
   const menu = $('globalMoreMenu');
   const trigger = $('navGlobalMore');
   const sidebar = $('projectSidebar');
@@ -57,8 +57,14 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
   returnStatus.className = 'settings-return-status'; returnStatus.setAttribute('role', 'status');
   returnStatus.hidden = true; back.after(returnStatus);
 
-  async function returnToWorkspace() {
-    if (returnView !== 'runtime' || !resumeRuntime) { showChat({ focusComposer: true }); return; }
+  async function returnToWorkspace({ fromMenu = false } = {}) {
+    if (interceptReturn()) return;
+    if (returnView !== 'runtime' || !resumeRuntime) {
+      showChat({ focusComposer: !fromMenu });
+      if (fromMenu) trigger.focus();
+      return;
+    }
+    if (fromMenu) trigger.focus();
     const request = ++returnRequest;
     const isCurrent = () => request === returnRequest;
     back.setAttribute('aria-busy', 'true');
@@ -77,8 +83,8 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
     back.removeAttribute('aria-busy'); returnStatus.hidden = true;
     const view = workspaceView();
     const open = ['settings', 'planner'].includes(view);
-    if (open && previousView === 'runtime') resumeRuntime = captureRuntimeReturn();
-    if (!open) {
+    if ((open || view === 'tasks') && previousView === 'runtime') resumeRuntime = captureRuntimeReturn();
+    if (!open && view !== 'tasks') {
       returnView = view === 'runtime' ? 'runtime' : 'chat';
       if (searchInput?.value && ['settings', 'planner'].includes(previousView)) {
         composing = false;
@@ -264,7 +270,7 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
     if (event.defaultPrevented || inComposition(event)) return;
     if (event.key === 'Escape' && $('modal').hidden && $('confirmLayer').hidden) {
       event.preventDefault(); event.stopPropagation();
-      returnToWorkspace(); trigger.focus();
+      returnToWorkspace({ fromMenu: true });
     }
     if (event.target === searchInput || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();

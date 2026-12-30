@@ -43,14 +43,32 @@ export const PLAN_SCHEMA_VERSION = 1;
 
 /** 归一化路径用于比较（Windows 大小写不敏感）。 */
 function normRoot(p) {
-  if (!p) return '';
-  const r = path.resolve(String(p));
+  if (typeof p !== 'string' || !path.isAbsolute(p) || p.includes('\0')
+    || p.split(path.sep === '\\' ? /[\\/]/ : '/').includes('..')) return '';
+  const r = path.resolve(p);
   return process.platform === 'win32' ? r.toLowerCase() : r;
+}
+
+export function sameProjectRoot(root, cwd) {
+  const want = normRoot(cwd);
+  return Boolean(want && normRoot(root) === want);
+}
+
+function comparePlans(a, b) {
+  return (b.createdAt || 0) - (a.createdAt || 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
 export function createPlanStore({ dataDir, maxPlans = 500 } = {}) {
   if (!dataDir) throw new Error('createPlanStore 需要 dataDir');
   const dir = path.join(dataDir, 'plans');
+  // Only in-flight queries. A write between two batches must not produce a
+  // supposedly complete snapshot containing both pre- and post-write rows.
+  const scans = new Set();
+  function invalidateScans(projectRoot) {
+    for (const scan of scans) {
+      if (sameProjectRoot(projectRoot, scan.root)) scan.changed = true;
+    }
+  }
 
   function ensureDir() {
     fs.mkdirSync(dir, { recursive: true });
@@ -72,6 +90,7 @@ export function createPlanStore({ dataDir, maxPlans = 500 } = {}) {
     try {
       fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n', 'utf8');
       fs.renameSync(tmp, file);
+      invalidateScans(plan.projectRoot);
     } catch (err) {
       try {
         fs.unlinkSync(tmp);
@@ -223,58 +242,107 @@ export function createPlanStore({ dataDir, maxPlans = 500 } = {}) {
    *  同在一处）—— 这里只保留 store 的入口名，**不维护第二份规则**。 */
   const statusFromTasks = planStatusFromTasks;
 
+  // Never recover or link a plan under another file's id. Broken entries
+  // have no proven owner, so even their filenames must stay off the wire.
+  function parseFile(text, name) {
+    const raw = JSON.parse(text.replace(/^\uFEFF/, ''));
+    if (typeof raw?.id !== 'string' || !/^[A-Za-z0-9._-]{1,80}$/.test(raw.id)
+      || name !== raw.id + '.json' || !normRoot(raw.projectRoot) || !Array.isArray(raw.tasks)
+      || raw.tasks.some(t => !t || typeof t.id !== 'string' || !t.id)) throw Error('invalid_plan');
+    return raw;
+  }
+
   function readFileSafe(file) {
     try {
-      const text = fs.readFileSync(file, 'utf8');
-      const parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { error: '文件内容不是一个 JSON 对象' };
-      }
-      return { raw: parsed };
-    } catch (err) {
-      return { error: err && err.code === 'ENOENT' ? '文件不存在' : `读不出来：${err.message}` };
+      if (!fs.lstatSync(file).isFile()) return { error: true };
+      return { raw: parseFile(fs.readFileSync(file, 'utf8'), path.basename(file)) };
+    } catch {
+      return { error: true };
     }
+  }
+
+  // A cold read has no index. Retain only the requested projection and
+  // bound concurrent reads, including when plans contain large Diff evidence.
+  async function scanProject(projectRoot, project, cancelled = () => false) {
+    if (!normRoot(projectRoot)) throw Error('missing_project');
+    const scan = { root: projectRoot, changed: false };
+    scans.add(scan);
+    try {
+      const result = await readProject(projectRoot, project, () => scan.changed || cancelled());
+      return scan.changed ? { changed: true } : result;
+    } finally { scans.delete(scan); }
+  }
+
+  async function readProject(projectRoot, project, cancelled) {
+    let stat;
+    try {
+      stat = await fs.promises.lstat(dir);
+    } catch (err) {
+      if (err.code === 'ENOENT' && (await fs.promises.stat(dataDir)).isDirectory()) return { items: [], partial: false };
+      throw err;
+    }
+    if (!stat.isDirectory()) throw Error('invalid_directory');
+    const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    const files = entries.filter(entry => entry.name.endsWith('.json'));
+    const items = [];
+    let partial = false;
+    for (let i = 0; i < files.length; i += 8) {
+      if (cancelled()) return { changed: true };
+      await Promise.all(files.slice(i, i + 8).map(async entry => {
+        if (!entry.isFile()) { partial = true; return; }
+        try {
+          const text = await fs.promises.readFile(path.join(dir, entry.name), 'utf8');
+          const raw = parseFile(text, entry.name);
+          if (sameProjectRoot(raw.projectRoot, projectRoot)) items.push(project(raw));
+        } catch { partial = true; }
+      }));
+    }
+    return { items: items.sort(comparePlans), partial };
   }
 
   /**
    * 列出计划。
-   * @param projectRoot 只列这个项目的（规格 §35「不同项目隔离」）。不传则列全部。
+   * @param projectRoot 只列这个项目的（规格 §35「不同项目隔离」）。未选择项目时不扫描。
    *
    * 注意这里**不做崩溃恢复**（原因见 revive 的说明）—— 恢复只在启动时做一次。
    */
   function list({ projectRoot = null, limit = maxPlans } = {}) {
     const out = [];
-    const broken = [];
+    if (!normRoot(projectRoot)) return { plans: [], broken: [] };
+    const broken = [{ error: '部分计划无法读取，请核对本地记录。' }];
+    let partial = false;
     let files = [];
     try {
+      if (!fs.lstatSync(dir).isDirectory()) return { plans: [], broken };
       files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
     } catch (err) {
       if (err && err.code === 'ENOENT') return { plans: [], broken: [] };
-      return { plans: [], broken: [{ file: dir, error: `目录读不出来：${err.message}` }] };
+      return { plans: [], broken };
     }
 
-    const want = normRoot(projectRoot);
     for (const f of files) {
       const full = path.join(dir, f);
       const r = readFileSafe(full);
       if (r.error) {
         // 一个坏文件不能拖垮整个列表（规格 §33）
-        broken.push({ file: f, error: r.error });
+        partial = true;
         continue;
       }
-      const { plan } = revive(r.raw);
-      if (want && normRoot(plan.projectRoot) !== want) continue;
-      out.push(plan);
+      if (!sameProjectRoot(r.raw.projectRoot, projectRoot)) continue;
+      try { out.push(revive(r.raw).plan); } catch { partial = true; }
     }
-    out.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-    return { plans: out.slice(0, limit), broken };
+    out.sort(comparePlans);
+    return { plans: out.slice(0, limit), broken: partial ? broken : [], truncated: out.length > limit };
   }
 
   function load(id) {
+    if (typeof id !== 'string' || !/^[A-Za-z0-9._-]{1,80}$/.test(id)) return null;
     const r = readFileSafe(fileOf(id));
-    if (r.error) return null;
-    const { plan, notes } = revive(r.raw);
-    return { plan, recovered: false, notes };
+    if (r.error || r.raw.id !== id) return null;
+    try {
+      const { plan, notes } = revive(r.raw);
+      return { plan, recovered: false, notes };
+    } catch { return null; }
   }
 
   /**
@@ -294,7 +362,8 @@ export function createPlanStore({ dataDir, maxPlans = 500 } = {}) {
       const full = path.join(dir, f);
       const r = readFileSafe(full);
       if (r.error) continue;
-      const res = revive(r.raw, { recover: true });
+      let res;
+      try { res = revive(r.raw, { recover: true }); } catch { continue; }
       if (!res.recovered) continue;
       try {
         save(res.plan);
@@ -308,7 +377,9 @@ export function createPlanStore({ dataDir, maxPlans = 500 } = {}) {
 
   function remove(id) {
     try {
+      const root = scans.size ? load(id)?.plan.projectRoot : null;
       fs.unlinkSync(fileOf(id));
+      if (root) invalidateScans(root);
       return true;
     } catch {
       return false;
@@ -333,7 +404,7 @@ export function createPlanStore({ dataDir, maxPlans = 500 } = {}) {
     };
   }
 
-  return { dir, save, load, list, remove, summary, revive, recoverAll, statusFromTasks, _fileOf: fileOf };
+  return { dir, save, load, list, scanProject, remove, summary, revive, recoverAll, statusFromTasks, _fileOf: fileOf };
 }
 
 /** 让外部能判断「这个 plan 是不是已经结束了」。 */

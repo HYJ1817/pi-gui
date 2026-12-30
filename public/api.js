@@ -1184,6 +1184,13 @@ export const fetchAgents = conversationId => plannerGet('/api/agents', conversat
 
 /** 当前项目的计划列表（摘要）。 */
 export const fetchPlans = conversationId => plannerGet('/api/plans', conversationId);
+export function fetchProjectTasks({ conversationId, workspace }, cursor, signal) {
+  const query = cursor ? '?cursor=' + encodeURIComponent(cursor) : '';
+  return getJSON('/api/plans/project-tasks/list' + query, {
+    ...plannerHeaders(conversationId),
+    'X-Pi-Gui-Task-Scope': encodeURIComponent(JSON.stringify(workspace)),
+  }, { signal });
+}
 
 export const fetchPlan = (id, conversationId) => plannerGet('/api/plans/' + encodeURIComponent(id), conversationId);
 

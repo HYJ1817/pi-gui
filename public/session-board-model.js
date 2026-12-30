@@ -5,29 +5,32 @@ import { extractStableLocator, sameStableLocator } from './runtime-draft.js';
 import { runtimeDisplayTitle } from './session-title.js';
 import { nativeSubagentStore, projectNativeTask, subagentParentKey } from './subagent-model.js';
 import { runtimeTaskParent } from './subagent-scope.js';
+import { taskReceiptFacts } from './subagent-receipts.js';
 import { uiText as t } from './ui-language.js';
 import { sameProjectPath } from './util.js';
 import { isRuntimePlanCurrent } from './runtime-store.js';
 
 const workspaceKeys = ['projectId', 'workspaceId', 'workspaceEpoch'];
 const hasIdentity = value => typeof value === 'string' && !!value.trim();
-const sameWorkspace = (a, b) => workspaceKeys.every(key => hasIdentity(a?.[key]) && a[key] === b?.[key])
+export const sameBoardWorkspace = (a, b) => workspaceKeys.every(key => hasIdentity(a?.[key]) && a[key] === b?.[key])
   && hasIdentity(a.cwd) && hasIdentity(b?.cwd) && sameProjectPath(a.cwd, b.cwd);
 
 export function boardSession(record, workspace, backend = null) {
   const item = record?.item;
   if (!['project', 'worktree'].includes(item?.kind) || item.projectDraft || item.provisional
       || item.draftUnavailable || item.unstartedProjectSession || item.archived || item.deleted
-      || !sameWorkspace(workspace, item.workspace) || !hasIdentity(item.nativeSessionId)) return null;
+      || !sameBoardWorkspace(workspace, item.workspace) || !hasIdentity(item.nativeSessionId)
+      || backend && record.owner && record.owner.backendInstance !== backend) return null;
   const locator = extractStableLocator(item, record.owner);
   if (!locator) return null;
   const unnamed = t('未命名会话', 'Untitled session');
   const title = runtimeDisplayTitle(item, item.title || item.sessionName || unnamed, unnamed);
-  const key = JSON.stringify([locator, 'session']);
   const parent = runtimeTaskParent(record, backend);
   if (!parent) return null;
-  return { kind: 'session', key, locator, title, sessionTitle: title, editable: true, parent,
-    scopeKey: subagentParentKey(parent) };
+  const scopeKey = subagentParentKey(parent);
+  if (!scopeKey) return null;
+  const key = JSON.stringify([scopeKey, 'session']);
+  return { kind: 'session', key, locator, title, sessionTitle: title, editable: true, parent, scopeKey };
 }
 
 export function matchesBoardRoot(plan, cwd) {
@@ -35,6 +38,16 @@ export function matchesBoardRoot(plan, cwd) {
   const normalize = path => /^[A-Za-z]:[\\/]/.test(path) ? path.replaceAll('/', '\\') : path;
   return hasIdentity(plan?.projectRoot) && hasIdentity(cwd)
     && sameProjectPath(normalize(plan.projectRoot), normalize(cwd));
+}
+
+export function boardStepRow(session, task, { turnId, revision, running, provisional }) {
+  const key = JSON.stringify([session.scopeKey, 'step', turnId, task.id, turnId ? null : task.title]);
+  const active = task.status === 'in_progress' && running && !provisional;
+  const status = provisional ? t('步骤待确认', 'Unconfirmed step')
+    : active ? t('进行中', 'Running') : task.status === 'in_progress' ? t('未完成', 'Unfinished')
+    : task.status === 'failed' ? t('失败', 'Failed') : t('待处理', 'Pending');
+  return { ...session, kind: 'step', key, title: task.title, status, taskId: task.id, turnId,
+    lane: active ? 'doing' : 'todo', editable: !provisional, revision };
 }
 
 // A full gui_plan snapshot replaces the earlier one in the same turn. In old
@@ -61,22 +74,17 @@ function sessionSteps(session, record, history) {
   const rows = new Map();
   for (const { plan, live } of byTurn.values()) {
     for (const task of plan.tasks) {
-      const key = JSON.stringify([session.locator, 'step', plan.turnId, task.id, plan.turnId ? null : task.title]);
-      if (['completed', 'cancelled'].includes(task.status)) { rows.delete(key); continue; }
-      const active = task.status === 'in_progress' && live && running;
-      const provisional = live && record.planCalls.size > 0;
-      const status = provisional ? t('步骤待确认', 'Unconfirmed step')
-        : active ? t('进行中', 'Running') : task.status === 'in_progress' ? t('未完成', 'Unfinished')
-        : task.status === 'failed' ? t('失败', 'Failed') : t('待处理', 'Pending');
-      rows.set(key, { ...session, kind: 'step', key, title: task.title, status,
-        lane: active ? 'doing' : 'todo', editable: !provisional, revision: plan.revision });
+      const row = boardStepRow(session, task, { turnId: plan.turnId, revision: plan.revision,
+        running: live && running, provisional: live && record.planCalls.size > 0 });
+      if (['completed', 'cancelled'].includes(task.status)) rows.delete(row.key);
+      else rows.set(row.key, row);
     }
   }
   return [...rows.values()];
 }
 
-function childRow(session, task, unverified, scopeVerified) {
-  const unknown = unverified || task.recoveryRequired || task.state === 'unknown';
+function childRow(session, task, inventory, scopeVerified) {
+  const unknown = inventory.unverified.has(task.taskId) || task.recoveryRequired || task.state === 'unknown';
   const lane = unknown ? 'todo' : task.state === 'completed' ? 'review'
     : ['preparing', 'starting', 'running', 'waiting', 'cancelling'].includes(task.state) ? 'doing' : 'todo';
   const status = unknown ? t('状态未确认', 'Unconfirmed') : ({
@@ -86,31 +94,45 @@ function childRow(session, task, unverified, scopeVerified) {
     cancelling: t('取消中', 'Cancelling'), cancelled: t('已取消', 'Cancelled'),
     interrupted: t('已中断', 'Interrupted'), failed: t('失败', 'Failed'),
   })[task.state];
-  const key = JSON.stringify([session.locator, 'child', task.rootJobId, task.taskId]);
+  const key = JSON.stringify([session.scopeKey, 'child', task.rootJobId, task.taskId]);
   // Details are not a capability to operate on a child. Never route to its
   // conversation, pass its ID as a Planner scope, or inherit its controls.
   const allowed = task.canViewDetails && scopeVerified && !unknown;
   const summary = allowed ? task.result?.summary || '' : '';
+  const receipt = scopeVerified && !unknown && taskReceiptFacts(task, inventory, { project: true });
   return { ...session, key, kind: 'child', title: task.name, lane, status, revision: task.revision,
+    taskId: task.taskId, rootJobId: task.rootJobId, state: unknown || !scopeVerified ? 'unknown' : task.state,
+    receiptText: receipt?.text || '', decision: receipt?.decision || null, waitReason: task.waitReason,
+    recorded: Boolean(receipt && task.receipt?.state === 'recorded'),
     restricted: !allowed, editable: allowed,
     summary, truncated: !!summary && task.result.truncated, description: summary || (allowed ? task.task : '') };
 }
 
+export function projectBoardChildren(session) {
+  const inventory = nativeSubagentStore.peek(session.parent);
+  if (!inventory) return { rows: [], partial: true, unknown: true };
+  const scopeVerified = inventory.scopeVerified && !inventory.error;
+  const unknown = !inventory.scopeVerified || !inventory.loaded && !inventory.error;
+  const rows = [];
+  let partial = Boolean(unknown || inventory.cursor || inventory.pending || inventory.error || inventory.unverified.size);
+  for (const value of inventory.tasks.values()) {
+    const task = projectNativeTask(value);
+    if (!task || task.state === 'unknown' || task.recoveryRequired) partial = true;
+    if (task) rows.push(childRow(session, task, inventory, scopeVerified));
+  }
+  return { rows, partial, unknown };
+}
+
 export function projectBoardSession(session, record, saved = null) {
   const parent = runtimeTaskParent(record, session.parent.scope.backendInstance);
-  if (!parent || subagentParentKey(parent) !== session.scopeKey) return { rows: [], partial: true };
-  const inventory = nativeSubagentStore.peek(parent);
-  const scopeVerified = inventory?.scopeVerified && !inventory.error;
-  const rows = sessionSteps(session, record, saved?.blocks);
-  if (inventory) {
-    for (const value of inventory.tasks.values()) {
-      const task = projectNativeTask(value);
-      if (task) rows.push(childRow(session, task, inventory.unverified.has(task.taskId), scopeVerified));
-    }
-  }
-  return { rows, partial: Boolean(saved ? saved.partial : record.timelineTruncated || record.truncated || record.needsNativeHistory)
-    || !saved && record.timeline.some(block => block.kind === 'plan' && !isRuntimePlanCurrent(record, block.plan))
-    || Boolean(inventory?.cursor || inventory?.pending || inventory?.error || inventory?.unverified.size || inventory && !scopeVerified) };
+  if (!parent || subagentParentKey(parent) !== session.scopeKey) return { rows: [], partial: true, unknown: true };
+  const children = projectBoardChildren(session);
+  const rows = sessionSteps(session, record, saved?.blocks).concat(children.rows);
+  const unknown = children.unknown || Boolean(!saved && record.needsNativeHistory);
+  const partial = unknown || children.partial || Boolean(saved ? saved.partial : record.timelineTruncated
+    || record.truncated || record.item.historyRequired || record.planCalls.size
+    || record.timeline.some(block => block.kind === 'plan' && !isRuntimePlanCurrent(record, block.plan)));
+  return { rows, partial, unknown };
 }
 
 function plannerState(task, attempt, pending) {
@@ -154,6 +176,6 @@ export function boardDraft(title, description) {
 export function boardSavedHistory(result, locator) {
   if (!result?.ok || !sameStableLocator(result.locator, locator) || result.sessionId !== locator.nativeSessionId
       || !Array.isArray(result.execution?.timeline)) return null;
-  return { blocks: result.execution.timeline.filter(b => b?.kind === 'plan').map(b => ({ kind: 'plan', plan: normalizePlan(b.plan) })),
-    partial: Boolean(result.truncated || result.execution.truncated) };
+  const blocks = result.execution.timeline.filter(b => b?.kind === 'plan').map(b => ({ kind: 'plan', plan: normalizePlan(b.plan) }));
+  return { blocks, partial: Boolean(result.truncated || result.execution.truncated || blocks.some(block => !block.plan)) };
 }

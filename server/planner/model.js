@@ -64,6 +64,7 @@ export const TERMINAL_PLAN_STATUS = Object.freeze([PLAN_STATUS.COMPLETED, PLAN_S
 
 /** 第一版同一 workspace 只允许一个 running Plan（规格 §32）。 */
 export const MAX_TASKS = 24;
+export const MAX_TASK_ID = 120;
 export const MAX_TITLE = 200;
 export const MAX_DESCRIPTION = 8000;
 export const MAX_GOAL = 4000;
@@ -609,7 +610,7 @@ export function normalizeTask(raw, { index = 0, agentIds = [], projectRoot = nul
   const warnings = [];
   if (!isPlainObject(raw)) return { ok: false, errors: ['任务不是对象'], warnings };
 
-  const id = clampStr(raw.id, 120).trim() || `task-${index + 1}`;
+  const id = clampStr(raw.id, MAX_TASK_ID).trim() || `task-${index + 1}`;
   const title = clampStr(raw.title, MAX_TITLE).trim() || id;
   const description = clampStr(raw.description, MAX_DESCRIPTION);
 

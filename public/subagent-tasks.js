@@ -22,6 +22,9 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
     details.clear();
   }
   let releaseParent = null, snapshot = null, deferInventory = false;
+  // Returning to a covered conversation may bind a replacement owner. The
+  // Registry echoes focus in runtime_state, so this guard must outlive draw().
+  let passiveKey = null;
   const node = el('section', 'native-subagent-tasks'); node.hidden = true;
   const head = el('div', 'native-subagent-heading');
   const summary = createReceiptSummary();
@@ -124,6 +127,7 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
   }
   async function load({ more: next = false, refresh = false } = {}) {
     if (!alive || !parent) return false;
+    passiveKey = null;
     const target = subagentParent(parent), record = store.get(target);
     if ((record.pending && !refresh) || (next && !record.cursor)) return false;
     // Pagination covers only the prefix the user has opened. Live events
@@ -251,12 +255,26 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
   refresh.onclick = () => void load(); more.onclick = () => void load({ more: true });
   const unsubscribe = store.subscribe((changed, tasks) => { if (changed === key) draw(tasks); });
   return { node, refresh: ({ reconnect = false } = {}) => reconnect && deferInventory ? false : load({ refresh: true }), draw,
+    allowInventory() { passiveKey = null; },
+    reveal(target, taskId) {
+      const row = rows.get(taskId);
+      if (!alive || !snapshot || !row?.isConnected || key !== subagentParentKey(target)) return false;
+      snapshot.open = true;
+      draw();
+      setEntryExpanded(row, true);
+      row.tabIndex = -1;
+      row.focus({ preventScroll: true });
+      row.scrollIntoView({ block: 'center' });
+      return true;
+    },
     setParent(value, options = {}) {
       const next = subagentParent(value), nextKey = subagentParentKey(next), changed = key !== nextKey;
       const modeChanged = readOnly !== (options.readOnly === true);
       const wasDeferred = deferInventory;
       deferInventory = options.deferInventory === true;
       parent = next; key = nextKey; readOnly = options.readOnly === true;
+      if (changed) passiveKey = null;
+      if (parent && options.passiveReturn) passiveKey = key;
       if (changed) {
         releaseDetails();
         if (snapshot) snapshot.expanded = new Set([...rows].filter(([, row]) => row.classList.contains('open')).map(([id]) => id));
@@ -264,11 +282,11 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
         releaseParent = parent ? store.retain(parent) : null;
         snapshot = parent ? store.get(parent) : null;
         rows.clear(); cancelErrors.clear(); pendingCancels.clear(); list.replaceChildren();
-        if (snapshot && deferInventory && !snapshot.pending) snapshot.unverified = new Set(snapshot.tasks.keys());
+        if (snapshot && (deferInventory || options.passiveReturn) && !snapshot.pending) snapshot.unverified = new Set(snapshot.tasks.keys());
       }
       // A new live parent may have no persisted native branch until settlement.
       // Live task events still render immediately. Query when the locator exists.
-      if (parent && !deferInventory && !snapshot.pending && (changed || wasDeferred || !snapshot.loaded && !snapshot.error)) void load();
+      if (parent && passiveKey !== key && !deferInventory && !snapshot.pending && (changed || wasDeferred || !snapshot.loaded && !snapshot.error)) void load();
       else if (changed || modeChanged || !node.hidden && node.parentNode !== getHost?.()) draw();
     },
     dispose() { alive = false; offLanguage(); unsubscribe(); releaseDetails(); releaseParent?.(); releaseParent = null; node.remove(); rows.clear(); cancelErrors.clear(); },

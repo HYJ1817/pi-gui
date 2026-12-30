@@ -851,6 +851,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         if (requestId === lease.promptId) lease.launchEpoch = null;
       }
       if (frame.owner?.conversationId !== id) return;
+      if (!frame._replay && frame.event?.type === 'agent_settled') subagentTasks?.allowInventory();
       announceRuntimeEvent(frame);
     }
     if (!channel && !active) return;
@@ -4783,7 +4784,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     locateNotice.textContent = runtimeNoticeText(view.locateNotice);
   }
 
-  function draw() {
+  function draw({ passiveReturn = false } = {}) {
     cancelPendingPaint();
     if (!host || !alive) return;
     // Settings and Planner keep the selected conversation alive. Store updates,
@@ -5035,6 +5036,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       output.prepend(earlierButton);
     }
     if (subagentTasks) subagentTasks.setParent(runtimeTaskParent(r, store.backendInstance()), {
+      passiveReturn,
       readOnly: Boolean(view.history) || !r?.owner,
       // After an interrupted first turn even a dormant session can lack a
       // verified file. Wait for binding before querying its native branch.
@@ -5298,6 +5300,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     get activeConversationId() { return presented() ? id : null; },
     /** 会话选择只影响显示。普通历史会话立即呈现历史并在后台自动恢复运行实例。 */
     show(next, { automaticHistory = true, autoResume = true } = {}) {
+      subagentTasks?.allowInventory();
       if (next !== id) {
         if (!channel && id) leaveHistory(current());
         resetReadingIntent();
@@ -5347,6 +5350,17 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     },
     draw,
     refreshSubagents: () => subagentTasks?.refresh({ reconnect: true }),
+    revealTask(row) {
+      if (!presented() || row.locator?.conversationId !== id) return false;
+      if (row.kind === 'child') return subagentTasks?.reveal(row.parent, row.taskId);
+      if (row.kind !== 'approval') return true;
+      const target = [...approvals.children].find(node => node._runtimeApproval?.id === row.requestId
+        && store.get(id)?.approvals.includes(node._runtimeApproval));
+      if (!target) return false;
+      target.tabIndex = -1;
+      target.focus();
+      return true;
+    },
     /** Embedded child reads use the same proven history endpoint; never resume. */
     async readHistory() {
       const record = store.get(id), locator = extractStableLocator(record?.item, record?.owner);

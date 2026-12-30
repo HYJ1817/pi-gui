@@ -355,6 +355,7 @@ async function exercise(){
  await focus(sessions.B.conversationId);
  if(!await visible('#navPlanner'))await click('#navGlobalMore');
  await click('#navPlanner');
+ await click('.pt-manage');
  await clickText('.planner button','新建空计划');
  const plannerHeader=id=>({'X-Pi-Gui-Planner-Conversation':id});
  let plan;

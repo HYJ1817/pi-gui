@@ -24,9 +24,8 @@
  *    少了任何一层都会出现「切换后短暂显示上一个上下文的关联」。
  */
 import { resourceEl as el } from './ui/resource-dom.js';
-import { fetchSessionPlans } from './api.js';
-import { S, ownsWorkspace } from './state.js';
-import { openPlanner } from './planner.js';
+import { fetchSessionPlans, gitConversationScope } from './api.js';
+import { openPlanner, plannerScopeGuard } from './planner.js';
 
 /** 收起时只显示一条（多任务时给「展开」）。 */
 const COLLAPSED = 1;
@@ -35,6 +34,7 @@ let host = null;
 let token = 0;
 let currentSessionId = '';
 let currentConversationId = null;
+let validScope = null;
 let expanded = false;
 
 /** 由 app.js 在装配阶段把标题旁的那个容器交给本模块。 */
@@ -46,6 +46,7 @@ export function mountSessionPlans(node) {
 export function clearSessionPlans() {
   currentSessionId = '';
   currentConversationId = null;
+  validScope = null;
   expanded = false;
   token++; // 让在途的响应作废
   if (host) {
@@ -63,7 +64,7 @@ export function clearSessionPlans() {
 export async function refreshSessionPlans(sessionId, conversationId = null, { force = false } = {}) {
   if (!host) return;
   const id = typeof sessionId === 'string' ? sessionId : '';
-  if (!force && id === currentSessionId && conversationId === currentConversationId) return;
+  if (!force && id === currentSessionId && conversationId === currentConversationId && validScope?.()) return;
   if (!id) {
     clearSessionPlans();
     return;
@@ -71,8 +72,9 @@ export async function refreshSessionPlans(sessionId, conversationId = null, { fo
   currentSessionId = id;
   currentConversationId = conversationId;
   expanded = false;
-  const gen = S.workspaceGeneration;
+  const valid = validScope = plannerScopeGuard(conversationId);
   const my = ++token;
+  const current = () => my === token && valid() && conversationId === gitConversationScope();
   host.replaceChildren();
   host.hidden = true;
 
@@ -83,18 +85,27 @@ export async function refreshSessionPlans(sessionId, conversationId = null, { fo
     return; // 关联信息拿不到就不显示 —— 它不该影响会话本身的任何功能
   }
   // 乱序返回 / 切了项目 / 又切了会话 —— 三种都丢弃
-  if (my !== token || !conversationId && !ownsWorkspace(gen) || id !== currentSessionId || currentConversationId !== conversationId) return;
-  if (!r || !r.ok) return;
-  const matches = Array.isArray(r.matches) ? r.matches : [];
-  if (!matches.length) return;
-  render(matches);
+  if (!current()) return;
+  // Older relation responses only carry matches. An explicit mismatch is
+  // never usable. Planner rechecks the native session on the actual attempt.
+  if (!r?.ok || r.hasProject === false || Object.hasOwn(r, 'sessionId') && r.sessionId !== id || !Array.isArray(r.matches)) {
+    // Retain the attempted scope even on failure. Selecting a different
+    // session or an explicit refresh may retry, passive redraws must not.
+    return;
+  }
+  const matches = r.matches.filter(m => typeof m?.planId === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(m.planId)
+    && typeof m.taskId === 'string' && m.taskId && Number.isSafeInteger(m.attempt) && m.attempt > 0);
+  const partial = r.partial || r.truncated || matches.length !== r.matches.length;
+  if (!matches.length && !partial) return;
+  render(matches, partial, current);
 }
 
-function render(matches) {
-  if (!host) return;
+function render(matches, partial, current) {
+  if (!host || !current()) return;
   host.replaceChildren();
 
-  host.append(el('span', 'sp-label', matches.length > 1 ? `关联 ${matches.length} 个任务` : '关联任务'));
+  host.append(el('span', 'sp-label', partial ? '关联任务 · 部分记录未核实'
+    : matches.length > 1 ? `关联 ${matches.length} 个任务` : '关联任务'));
 
   const shown = expanded ? matches : matches.slice(0, COLLAPSED);
   for (const m of shown) {
@@ -105,9 +116,11 @@ function render(matches) {
     b.type = 'button';
     /* 直接打开 Planner 并定位到那个任务 —— 不新开一个「关联详情」弹层，
      * 用户想看的就是那个任务本身。 */
-    const conversationId = currentConversationId;
     b.onclick = () => {
-      if (b.isConnected && currentConversationId === conversationId) openPlanner({ planId: m.planId, taskId: m.taskId, conversationId });
+      if (b.isConnected && current()) openPlanner({
+        planId: m.planId, taskId: m.taskId, attempt: m.attempt,
+        conversationId: currentConversationId, nativeSessionId: currentSessionId,
+      });
     };
     row.append(b);
     host.append(row);
@@ -117,8 +130,9 @@ function render(matches) {
     const t = el('button', 'sp-toggle', expanded ? '收起' : `展开全部 ${matches.length} 条`);
     t.type = 'button';
     t.onclick = () => {
+      if (!current() || !t.isConnected) return;
       expanded = !expanded;
-      render(matches);
+      render(matches, partial, current);
     };
     host.append(t);
   }

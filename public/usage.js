@@ -652,7 +652,7 @@ export function observeRuntimeQuotaModel(id, value) {
   else renderRemoteQuota();
 }
 
-export function setRuntimeUsageScope(owner, refresh = false, { modelChanged = false, lifecycle, modelState } = {}) {
+export function setRuntimeUsageScope(owner, refresh = false, { modelChanged = false, lifecycle, modelState, deferRead = false } = {}) {
   // undefined leaves Runtime; null is an ordinary conversation without a live owner.
   if (owner === undefined) {
     if (runtimeUsage) { retireQuota(); runtimeUsage = null; renderUsageState(); }
@@ -680,6 +680,14 @@ export function setRuntimeUsageScope(owner, refresh = false, { modelChanged = fa
   }
   if (!owner || !changed && !refresh) return;
   const revision = ++scope.statsRequest;
+  if (deferRead) {
+    // A covered turn may have settled after an in-flight stats request.
+    // Retire it and show unknown until the next live update or explicit read.
+    scope.stats = scope.statsSource = null;
+    scope.statsFailed = false;
+    paintUsageTotals(nativeContextUsage(null), null);
+    return;
+  }
   const source = scope.ready ? scope.motionSource : null;
   void runtimeSessionAction({ action: 'read', owner, command: { type: 'get_session_stats' } }).then(result => {
     if (runtimeUsage !== scope || scope.statsRequest !== revision) return;
