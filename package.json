@@ -65,7 +65,7 @@
     "test:agent-browser": "node tests/gui-browser-policy.cjs && node tests/gui-browser-controller.cjs && node tests/gui-browser-bridge.cjs && node tests/gui-browser-tools.cjs && node tests/gui-browser-ui.cjs && node tests/gui-browser-host.cjs && node tests/gui-browser-stop.cjs",
     "test:agent-browser-live": "node tests/agent-browser-live.cjs && node tests/agent-browser-ui-live.cjs",
     "test:model-fallback": "node tests/model-fallback.cjs && node tests/runtime-fallback.cjs",
-    "test:task-workflows": "node --test tests/task-checkpoint.cjs tests/subagent-receipts.cjs tests/workflow-templates.cjs tests/session-board.cjs tests/git-status-batching.cjs && node tests/session-delivery.cjs && node tests/session-scale.cjs",
+    "test:task-workflows": "node --test tests/project-task-query.cjs tests/project-task-model.cjs tests/project-task-planner.cjs tests/project-tasks-server.cjs tests/task-checkpoint.cjs tests/subagent-receipts.cjs tests/workflow-templates.cjs tests/session-board.cjs tests/git-status-batching.cjs && node tests/session-delivery.cjs && node tests/session-scale.cjs",
     "test:task-reminders": "node tests/task-reminders.cjs",
     "test:model-capabilities": "node tests/model-capabilities.cjs && node tests/thinking-availability.cjs",
     "test:provider-management": "node --test tests/provider-management-contract.cjs tests/provider-config-store.cjs tests/provider-management-http.cjs tests/provider-credential-sdk.cjs tests/provider-management-ui.cjs tests/provider-management-p5.cjs tests/provider-overhaul-backend.cjs tests/provider-overhaul-ui.cjs tests/provider-model-panes-overhaul.cjs tests/provider-closeout-driver.cjs && npm run test:provider-oauth && npm run test:provider-auth-rebuild",

@@ -183,7 +183,8 @@ export function createOrdinarySessions({ getProjects, sessions, getRegistry, cur
     fail('unknown_workspace');
   }
   return {
-    workspaceFor, validate, withWorkspace,
+    // Identity only. No Git root discovery, session binding or lease.
+    projectDirectory, workspaceFor, validate, withWorkspace,
     // Backend-owned dormant record only; the renderer cannot supply a native
     // UUID or locator. Resume must re-prove the same authority as initial open.
     async withResume(target,action) {

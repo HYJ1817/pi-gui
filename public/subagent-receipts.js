@@ -64,22 +64,34 @@ export function createReceiptSummary() {
   return { node, update };
 }
 
+// The project list consumes the same receipt, without mounting controls or
+// mistaking a page-local decision for a durable Planner review.
+export function taskReceiptFacts(task, record, { project = false } = {}) {
+  if (record.unverified.has(task.taskId) || task.recoveryRequired || task.state === 'unknown') {
+    return { text: t('状态待核对', 'Status unconfirmed'), decision: null };
+  }
+  if (!hasReport(task.state)) return { text: '', decision: null };
+  const completed = task.state === 'completed', decision = decisionFor(record, task);
+  const state = task.receipt?.state || 'unknown';
+  const label = state === 'recorded' && !completed ? t('执行记录已收录', 'Outcome recorded') : t(...delivery[state]);
+  const verdict = decision && project ? t('本页意见', 'Page review') + ' · ' + t(...review[decision])
+    : t(...review[decision || 'pending']);
+  return { text: [label, completed && t('待验证', 'Unverified'), completed && verdict].filter(Boolean).join(' · '), decision };
+}
+
 export function updateTaskReceipt(row, task, record, readOnly, decide) {
   let line = row.querySelector('.native-subagent-receipt');
   let actions = row.querySelector('.native-subagent-review');
   const unverified = record.unverified.has(task.taskId);
   const report = hasReport(task.state) && !task.recoveryRequired;
-  const completed = task.state === 'completed', decision = decisionFor(record, task);
+  const { text, decision } = taskReceiptFacts(task, record);
   if (report || unverified) {
     if (!line) {
       line = document.createElement('span');
       line.className = 'native-subagent-receipt';
       row.querySelector('.tl-head').append(line);
     }
-    const state = task.receipt?.state || 'unknown';
-    const label = state === 'recorded' && !completed ? t('执行记录已收录', 'Outcome recorded') : t(...delivery[state]);
-    setText(line, unverified ? t('状态待核对', 'Status unconfirmed') : [label,
-      completed && t('待验证', 'Unverified'), completed && t(...review[decision || 'pending'])].filter(Boolean).join(' · '));
+    setText(line, text);
     line.hidden = false;
   } else line?.remove();
 

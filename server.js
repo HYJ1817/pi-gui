@@ -188,6 +188,7 @@ import { createPlanStore } from './server/planner/store.js';
 import { createScheduler } from './server/planner/scheduler.js';
 import { createVerifier } from './server/planner/verifier.js';
 import { createPlanner } from './server/planner/index.js';
+import { createTaskScope } from './server/planner/project-tasks.js';
 /* P9：独立验证要真的跑一条命令，而全项目唯一的 spawn 出口在 cli.js。
  * planner/ 下的模块不许跨目录 import（tests/modules.cjs 的守卫），
  * 所以执行能力**在这里注入**过去 —— 与 scheduler 拿 gitStatus 是同一种装配。 */
@@ -1561,15 +1562,21 @@ verifierRef = verifier;
  * P9：planner 再拿到 verifier —— 验证的路由挂在 Planner 的接口下，
  * 但「能不能跑、跑什么」的判断全在 Verifier 里。 */
 const planner = createPlanner({
+  taskScope: createTaskScope({
+    runtime, worktrees, getRegistry: () => runtimeRegistryRef,
+    projectDirectory: cwd => ordinarySessions.projectDirectory(cwd),
+  }),
   withConversation: (conversationId, action) => {
     const identity = runtimeRegistryRef.workspaceIdentityOf(conversationId);
     if (!identity) throw Error('stale_workspace');
     return withWorkspaceIdentity(identity, workspace => {
       const target = runtimeRegistryRef.historyTarget(conversationId);
-      if (!target || target.locator.workspaceId !== identity.id || target.locator.workspaceEpoch !== identity.epoch)
+      if (!target || target.locator.workspaceId !== identity.id || target.locator.workspaceEpoch !== identity.epoch
+        || target.locator.projectId !== workspace.projectId || !samePath(target.cwd, workspace.cwd))
         throw Error('stale_workspace');
       const projectName = projects.read().items.find(item => samePath(item.path, workspace.cwd))?.name || null;
-      return action({ cwd: workspace.cwd, sessionId: target.sessionId, ...(projectName ? { projectName } : {}) });
+      return action({ cwd: workspace.cwd, sessionId: target.sessionId, projectId: workspace.projectId,
+        workspaceId: identity.id, workspaceEpoch: identity.epoch, ...(projectName ? { projectName } : {}) });
     });
   },
   executionBlocked: cwd => {

@@ -327,6 +327,23 @@ export function createWorktrees({ dataDir, getProjects, getContext = () => ({ cw
       return hash(JSON.stringify([r.id, r.epoch, r.rootIdentity, r.adminIdentity]));
     } catch { return null; }
   }
+  // Only the last admitted manifest + surviving directory identities. Even a
+  // match is not a live Git/branch check and cannot authorize an action.
+  function taskSnapshot(cwd, locator = null) {
+    const canonical = canonicalPath(cwd);
+    if (!fs.statSync(cwd).isDirectory()) return null;
+    if (!isInside(root, path.resolve(cwd)) && !isInside(root, canonical)) {
+      return locator && !locator.workspaceId.startsWith('project-') ? null : { managed: false };
+    }
+    if (!historyIdentity(cwd, locator)) return null;
+    const r = entries.find(entry => isInside(target(entry), path.resolve(cwd)));
+    if (!r || r.archived || !['healthy', 'locked'].includes(r.health)
+      || !samePath(cwd, path.join(target(r), r.prefix)) || !samePath(canonical, cwd)
+      || !getProjects().some(p => samePath(p.path, r.project))) return null;
+    const projectId = worktreeProjectId(r.project);
+    if (!projectId || (locator && projectId !== locator.projectId)) return null;
+    return { managed: true };
+  }
   async function validateCurrent() {
     return serialize(async () => {
       const cwd = getContext().cwd, r = entries.find(r => !r.removed && within(r, cwd));
@@ -375,7 +392,7 @@ export function createWorktrees({ dataDir, getProjects, getContext = () => ({ cw
       return json(res, 200, await actions[action](args, contextGeneration));
     } catch (e) { if (sendRequestError(res, e)) return; const code = Object.hasOwn(MESSAGES, e.code) ? e.code : 'invalid_request'; return json(res, code === 'invalid_request' ? 400 : 409, { ok: false, code, error: MESSAGES[code] }); }
   }
-  return { prepare, create, createTask, list, open, archive, remove, projectFor, historyIdentity, validateCurrent, withActivation, withWorkspace, handle,
+  return { prepare, create, createTask, list, open, archive, remove, projectFor, historyIdentity, taskSnapshot, validateCurrent, withActivation, withWorkspace, handle,
     prepareCandidate:(args,expected)=>serialize(()=>prepareImpl(args,true),expected),
     createCandidate:(args,expected,verify)=>createImpl(args,expected,verify),
     monitor() { if (!timer) { timer = setInterval(() => { void validateCurrent().catch(() => {}); }, 5000); timer.unref(); } },

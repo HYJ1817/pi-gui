@@ -444,6 +444,7 @@ async function main() {
   await shotOf('#navChanges', '64-rail-changes', 'P14-A：文件变更激活', [], [['文件变更为唯一激活', `document.querySelector('#navChanges[aria-pressed="true"]') && document.querySelectorAll('#globalRail [aria-current="page"]').length === 1`]]);
   await evalJs(`document.querySelector('#navHome').click()`);
   await evalJs(`document.querySelector('#navPlanner').click()`);
+  await evalJs('document.querySelector(".pt-manage").click()');
   await shotOf('#globalRail', '65-rail-planner', 'P14-A：任务激活', [], [['任务为唯一激活', `document.querySelector('#navPlanner[aria-current="page"]') && document.querySelectorAll('#globalRail [aria-current="page"]').length === 1`]]);
   await evalJs(`document.querySelector('#navHome').click()`);
   await send('Emulation.setDeviceMetricsOverride', { width: 700, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -633,6 +634,7 @@ async function main() {
   await sleep(250);
 
   await evalJs('document.querySelector("#navPlanner").click()');
+  await evalJs('document.querySelector(".pt-manage").click()');
   await sleep(900);
   const pickPlan = async (i) => {
     const ok = await evalJs(
@@ -698,6 +700,7 @@ async function main() {
       await evalJs('document.body.dispatchEvent(new MouseEvent("mousedown", {bubbles:true}))');
       await sleep(250);
       await evalJs('document.querySelector("#navPlanner").click()');
+      await evalJs('document.querySelector(".pt-manage").click()');
       await sleep(700);
       await pickPlan(0);
     };
@@ -948,6 +951,7 @@ async function main() {
   if (ATTACH.length) { await setFiles(ATTACH.slice(0, 1)); await sleep(1650); }
   await evalJs(`(() => { const stream=document.querySelector('#stream'); stream.scrollTop=Math.floor((stream.scrollHeight-stream.clientHeight)*.5); window.__p14d={node:document.querySelector('#stream .msg'),scroll:stream.scrollTop,atBottom:stream.scrollHeight-stream.clientHeight-stream.scrollTop<=24,attachment:document.querySelector('#attachTray .att')}; })()`);
   await evalJs(`document.querySelector('#navPlanner').click()`);
+  await evalJs('document.querySelector(".pt-manage").click()');
   await sleep(550);
   await shotOf('#workSurface', '106-workspace-planner', 'P14-D：Planner Stage 工作区', ['生成计划'], [...surfaceChecks('planner'), ['计划列表与详情真实可见', `(() => {const l=document.querySelector('#workSurface .planner-list'),d=document.querySelector('#workSurface .planner-detail');return l?.getBoundingClientRect().width>0&&d?.getBoundingClientRect().width>0})()`]]);
   await evalJs(`document.querySelector('#workSurface .planner-list .ext-item')?.click()`);
@@ -1004,6 +1008,7 @@ async function main() {
   for (const [width, label] of [[700,'120-workspace-700'],[900,'121-workspace-900'],[1200,'122-workspace-1200'],[1536,'123-workspace-1536']]) {
     await send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
     await evalJs(`document.querySelector('#navPlanner').click()`);
+    await evalJs('document.querySelector(".pt-manage").click()');
     await sleep(350);
     await shotOf('#workSurface', label, `P14-D：${width}px Planner 无整体横向溢出`, ['生成计划'], [...surfaceChecks('planner'), ['页面无横向溢出', `document.documentElement.scrollWidth<=innerWidth+1`]]);
   }
@@ -1045,6 +1050,7 @@ async function main() {
   await shotOf('.pop', '128-neutral-popover', 'P14-E：Popover 当前项为灰阶', [], [['计算后的交互色为中性', neutralControls], ['选中项可见', `!!document.querySelector('.pop-item.on')`]]);
   await closePop();
   await evalJs(`document.querySelector('#navPlanner').click()`);
+  await evalJs('document.querySelector(".pt-manage").click()');
   await sleep(450);
   await shotOf('#workSurface', '129-neutral-planner', 'P14-E：Planner 主次按钮为灰阶', ['生成计划'], [...viewportChecks('#workSurface')]);
   await evalJs(`document.querySelector('#workSurface .planner-list .ext-item')?.click()`);
@@ -1119,6 +1125,7 @@ async function main() {
   await evalJs(`document.querySelector('#modal').dispatchEvent(new MouseEvent('click',{bubbles:true}))`);
   await send('Emulation.setDeviceMetricsOverride', { width:701,height:602,deviceScaleFactor:1,mobile:false });
   await evalJs(`document.querySelector('#navPlanner').click()`);
+  await evalJs('document.querySelector(".pt-manage").click()');
   await sleep(220);
   await shotOf('#workspace', '153-dpi-rounded-701', 'P14-E：Electron DPI 取整后仍进入窄屏布局', ['生成计划'], [
     ...viewportChecks('#workSurface'),
@@ -1131,6 +1138,7 @@ async function main() {
   await send('Page.reload');
   await sleep(1600);
   await evalJs(`document.querySelector('#navPlanner').click()`);
+  await evalJs('document.querySelector(".pt-manage").click()');
   await sleep(350);
   const sessionPoint = await evalJs(`(() => {
     const b=[...document.querySelectorAll('#projects .pj-sess-primary')].find(x=>x.tagName==='BUTTON'&&x.textContent.includes('README'));

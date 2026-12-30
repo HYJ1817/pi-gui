@@ -4,8 +4,7 @@ import { createIcon } from './ui/icons.js';
  *
  * ---------- 这个面板的立场 ----------
  *
- * **pi 没有原生 sub-agent / plan mode。** 所以这里是 Pi GUI 自己的编排层，
- * 文案里不许写成「pi 的多 Agent」—— 那是在冒领别人的能力。
+ * 这里只投影 Planner 的批处理适配器，不推断 Pi 原生子代理的可用性。
  *
  * ---------- 两件必须说清的事 ----------
  *
@@ -38,17 +37,19 @@ import {
   stopPlanAttemptVerification,
   gitConversationScope,
 } from './api.js';
-import { openModal, confirmModal } from './ui/modal.js';
+import { openModal, confirmModal, confirmSurfaceMeta, dismissConfirm } from './ui/modal.js';
 import { toast } from './ui/toast.js';
 import { sessionDisplayTitle } from './session-title.js';
 import { S, ownsWorkspace } from './state.js';
-import { runtimeStore } from './runtime-state.js';
+import { onRuntimeChange, runtimeStore } from './runtime-state.js';
 import { afterSessionSwitch } from './rpc.js';
 import { classicThreadSessionId } from './messages.js';
 import { openChangesPanel } from './git.js';
 import { openWorkSurface } from './ui/workspace-surface.js';
 import { uiText } from './ui-language.js';
 import { createSessionBoard } from './session-board.js';
+import { matchesBoardRoot } from './session-board-model.js';
+import { createPicker } from './ui/picker.js';
 
 /* ---------- 状态与文案表 ---------- */
 
@@ -418,25 +419,45 @@ export function onExecutionEvent(evt) {
 
 /* ---------- 侧栏计数 ---------- */
 
-let badgeRequest = 0;
-export async function loadPlannerBadge(conversationId = gitConversationScope()) {
+const incomplete = r => Boolean(r.partial || r.truncated || r.hasMore || r.broken?.length);
+// The settings badge outlives the Planner surface. Invalidate both its
+// rendered value and any pending read without triggering a workspace read.
+let badgeOwner = null;
+function clearPlannerBadge() {
+  badgeOwner = null;
   const node = document.getElementById('planCount');
   if (!node) return;
-  const request = ++badgeRequest;
-  try {
-    const r = await fetchPlans(conversationId);
-    if (request !== badgeRequest) return;
-    if (!r?.ok || !Array.isArray(r.plans)) {
-      node.textContent = '';
-      node.title = '暂时无法读取计划数量';
-      return;
-    }
+  node.textContent = '';
+  node.removeAttribute('title');
+}
+document.addEventListener('pi-gui:git-scope', clearPlannerBadge);
+document.addEventListener('pi-gui:workspace-generation', clearPlannerBadge);
+onRuntimeChange(() => {
+  if (badgeOwner && !badgeOwner()) clearPlannerBadge();
+});
+
+function paintBadge(node, r) {
+  node.textContent = '';
+  if (!r?.ok || !Array.isArray(r.plans)) {
+    node.title = '暂时无法读取计划数量';
+  } else if (r.hasProject === false) {
+    node.title = '尚未选择项目';
+  } else if (incomplete(r)) {
+    node.textContent = r.plans.length ? r.plans.length + '+' : '…';
+    node.title = '仅显示部分计划，数量尚未核实';
+  } else {
     const n = r.plans.length;
     node.textContent = n ? String(n) : '';
     node.title = r.activePlanId ? `有 1 个计划正在执行，共 ${n} 个` : `共 ${n} 个计划`;
-  } catch {
-    if (request === badgeRequest) node.textContent = '';
   }
+}
+
+export async function loadPlannerBadge(conversationId = gitConversationScope()) {
+  const node = document.getElementById('planCount');
+  if (!node || conversationId !== gitConversationScope()) return;
+  const valid = badgeOwner = plannerScopeGuard(conversationId);
+  const r = await fetchPlans(conversationId);
+  if (valid === badgeOwner && valid()) paintBadge(node, r);
 }
 
 /* ---------- 主面板 ---------- */
@@ -458,20 +479,72 @@ function emptyTaskInstruction(task) {
   return !title || (task.id === 'task-1' && title === '第一个任务') || (/^task-\d+$/.test(task.id) && title === task.id);
 }
 
-/**
- * 打开 Planner 面板。
- *
- * @param focus 可选 `{ planId, taskId }` —— 从「会话头部的关联任务」跳进来时用，
- *              会直接把那个计划选中并滚到对应任务（P7 §8 的「查看任务」）。
- */
+// Legacy callers can supply a conversation independently of the selected
+// session. Preserve that explicit binding, including null for Classic.
+export function plannerScopeGuard(conversationId) {
+  const generation = S.workspaceGeneration, selected = gitConversationScope();
+  const epoch = runtimeStore.backendEpoch();
+  const item = () => conversationId && runtimeStore.get(conversationId)?.item;
+  const initial = item(), native = initial?.nativeSessionId, hadItem = Boolean(initial);
+  const workspace = { ...(conversationId ? initial?.workspace : S.legacyOwner) };
+  const cwd = conversationId ? workspace.cwd : S.cwd;
+  return () => {
+    if (!ownsWorkspace(generation) || selected !== gitConversationScope()) return false;
+    const next = item();
+    if (conversationId && (epoch !== runtimeStore.backendEpoch() || next?.nativeSessionId !== native
+        || next?.archived || next?.deleted || hadItem !== Boolean(next))) return false;
+    const now = conversationId ? next?.workspace : S.legacyOwner;
+    return cwd === (conversationId ? now?.cwd : S.cwd)
+      && ['projectId', 'workspaceId', 'workspaceEpoch'].every(key => workspace[key] === now?.[key]);
+  };
+}
+
+function matchesTarget(plan, target) {
+  if (plan.id !== target.planId) return false;
+  if (target.taskId == null) return target.attempt == null && !target.nativeSessionId;
+  const tasks = plan.tasks.filter(task => task?.id === target.taskId);
+  if (tasks.length !== 1) return false;
+  if (target.attempt == null) return !target.nativeSessionId;
+  const n = Number(target.attempt);
+  if (!Number.isSafeInteger(n) || n < 1 || String(n) !== String(target.attempt)) return false;
+  const records = tasks[0].attempts;
+  if (!Array.isArray(records)) return false;
+  const matches = records.filter(a => a?.attempt === n);
+  return matches.length === 1 && (!target.nativeSessionId || matches[0].sessionId === target.nativeSessionId);
+}
+
+// An anonymous busy flag must not turn a previously disabled start or retry
+// back on merely because the server no longer exposes another project's IDs.
+const otherBusy = plan => plan.busy === true && !plan.executionActive && !plan.verificationActive;
+
+// The shell must know synchronously that this navigation was consumed,
+// including while the user is deciding whether to discard edits.
+let returnFromPlanner = null;
+export function requestPlannerReturn({ workspace = false } = {}) {
+  if (!returnFromPlanner) return false;
+  void returnFromPlanner(workspace);
+  return true;
+}
+
+/** 可选精确定位 {conversationId, planId, taskId, attempt, nativeSessionId}。
+ * 项目任务提供与页面实例无关的 isScopeCurrent() 和 returnToTasks()。 */
 export function openPlanner(focus = null) {
-  const conversationId = focus?.conversationId || gitConversationScope();
+  const conversationId = focus?.conversationId === undefined ? gitConversationScope() : focus.conversationId;
+  const valid = plannerScopeGuard(conversationId);
+  const scopeCurrent = () => valid() && (!focus?.isScopeCurrent || focus.isScopeCurrent());
+  if (!scopeCurrent()) return;
+  const cwd = conversationId ? runtimeStore.get(conversationId)?.item.workspace?.cwd : S.cwd;
+  const inScope = plan => !(focus?.isScopeCurrent || focus?.nativeSessionId) || matchesBoardRoot(plan, cwd);
   const selectionKey = plannerSelectionKey(conversationId);
   let plans = [];
   let agents = [];
+  const agentPickers = new Map();
+  let agentState = 'loading';
   let current = null; // 当前选中的 plan（完整对象）
   let navigation = 0, editVersion = 0, detailRequest = 0, listRequest = 0;
   let listError = '';
+  const pageSize = 100;
+  let partial = false, noProject = false, listStart = 0;
   // 只记录用户动过的字段。执行状态、尝试历史、验收结论始终来自后端。
   const edits = new Map(); // null = 计划标题，其他键是 taskId
   const added = new Set();
@@ -502,31 +575,18 @@ export function openPlanner(focus = null) {
    * 没记录的走默认：每条任务只展开**最新一次**（十次尝试的历史不该每次重绘都摊开一面墙）。
    * 用户点过的**不许被重绘改掉** —— 这是 P13 的 Blocker 2。 */
   const attemptOpen = new Map();
-  /** 打开这个面板时的工作区代号。切过项目之后回来的响应一律丢弃（§三十九）。 */
-  const openedGeneration = S.workspaceGeneration;
-
-  openWorkSurface('planner', (card, instance) => {
+  return openWorkSurface('planner', (card, instance) => {
     card.classList.add('wide', 'planner');
 
-    /* ---------- 工作区身份：这个面板还属于当前项目吗 ----------
-     *
-     * 下面三个 helper 必须放在**这个回调里面** —— `renderList` / `renderDetail`
-     * 都是在这个作用域里声明的，放外面根本看不见它们。
-     * `openedGeneration` 在外层捕获，内层闭包照样读得到。
-     */
-
-    /**
-     * **这个 Planner 面板还属于当前工作区吗？**
-     *
-     * `openedGeneration` 在 openPlanner() 打开面板时捕获，所以它就是
-     * 「这个面板实例属于哪个 workspace」的身份。项目一换 `S.workspaceGeneration`
-     * 自增，这里立刻变 false。
-     *
-     * 它要回答的问题只有一个：**旧面板还该不该继续工作**。
-     * 旧面板手上的 plan / attempt / 草稿全属于旧 workspace —— 切走之后它们
-     * 既不该再显示、也不该再发请求。
-     */
-    const plannerAlive = () => (conversationId || ownsWorkspace(openedGeneration)) && instance.isCurrent();
+    // A → B → A never revives a previously mounted editor.
+    let stale = false;
+    const plannerAlive = () => !stale && instance.isCurrent() && scopeCurrent();
+    function checkScope() {
+      if (!stale && !plannerAlive()) renderStalePlanner();
+    }
+    const offRuntime = conversationId ? onRuntimeChange(checkScope) : null;
+    document.addEventListener('pi-gui:git-scope', checkScope);
+    document.addEventListener('pi-gui:workspace-generation', checkScope);
 
     /**
      * 丢弃这个面板实例攒下的全部临时 UI 状态。
@@ -541,6 +601,7 @@ export function openPlanner(focus = null) {
      * 恰恰相反 —— 项目切换就意味着草稿的生命周期结束。
      */
     function dropPlannerState() {
+      destroyPickers();
       edits.clear();
       added.clear();
       liveEvents.clear();
@@ -550,6 +611,11 @@ export function openPlanner(focus = null) {
       attemptOpen.clear();
     }
     instance.onDispose(() => {
+      if (returnFromPlanner === returnToTasks) returnFromPlanner = null;
+      dismissReturn();
+      offRuntime?.();
+      document.removeEventListener('pi-gui:git-scope', checkScope);
+      document.removeEventListener('pi-gui:workspace-generation', checkScope);
       board.dispose();
       clearTimeout(settleTimer);
       setExecutionHandler(null);
@@ -566,13 +632,74 @@ export function openPlanner(focus = null) {
      * 早已从文档里摘掉，这些写入是空操作，一个像素都影响不到新面板。
      */
     function renderStalePlanner() {
-      dropPlannerState();
-      if (!instance.isCurrent()) return;
+      if (stale || !instance.isCurrent()) return;
+      stale = true;
+      if (returnFromPlanner === returnToTasks) returnFromPlanner = null;
+      dismissReturn();
+      board.leave();
+      clearTimeout(settleTimer);
+      plans = [];
+      agents = [];
+      current = null;
+      goalInput.value = '';
+      goalInput.disabled = genBtn.disabled = emptyBtn.disabled = true;
+      clearDiagnostics();
+      agentsPane.replaceChildren();
+      showTab(0);
+      for (const control of toolbar.querySelectorAll('button')) control.disabled = true;
       renderList();
       renderDetail();
     }
 
-    const tabs = el('div', 'ext-tabs');
+    const toolbar = el('div', 'ext-tabs');
+    const tabs = el('div');
+    let returning = false, draftRevision = 0, savedGoal = '';
+    function dismissReturn() {
+      if (confirmSurfaceMeta()?.plannerReturn === instance.token) dismissConfirm();
+    }
+    async function returnToTasks(workspace = false) {
+      if (returning || !plannerAlive()) { checkScope(); return; }
+      // Never replace a pending approval or the board's create-task dialog.
+      if (!document.getElementById('confirmLayer').hidden || !document.getElementById('modal').hidden) return;
+      const dirty = [];
+      const goal = goalInput.value;
+      if (goal.trim() && goal.trim() !== savedGoal) dirty.push(uiText('生成目标', 'generation goal'));
+      if (edits.size) dirty.push(uiText('计划或任务修改', 'plan or task edits'));
+      if (reviewDrafts.size) dirty.push(uiText('审阅草稿', 'review drafts'));
+      if (dirty.length) {
+        // An execution event can update the same plan object in place.
+        const plan = current, detail = detailRequest, nav = navigation;
+        const version = editVersion, drafts = draftRevision;
+        returning = true;
+        try {
+          const confirmed = await confirmModal({
+            title: uiText('放弃未保存的内容？', 'Discard unsaved changes?'),
+            message: uiText(`离开计划会丢失未保存的${dirty.join('、')}。`,
+              `Leaving the plan will discard your unsaved ${dirty.join(', ')}.`),
+            okText: uiText('放弃并返回', 'Discard and return'), cancelText: uiText('取消', 'Cancel'),
+            danger: true, meta: { plannerReturn: instance.token },
+          });
+          if (!plannerAlive()) { checkScope(); return; }
+          if (!confirmed) return;
+          if (current !== plan || detail !== detailRequest || navigation !== nav || version !== editVersion
+              || drafts !== draftRevision || goalInput.value !== goal) {
+            toast(uiText('内容已更新，已保留当前编辑。', 'Content changed. Your edits have been kept.'), 'warn');
+            return;
+          }
+        } finally {
+          returning = false;
+        }
+      }
+      if (workspace && focus.returnToWorkspace) focus.returnToWorkspace();
+      else focus.returnToTasks();
+    }
+    if (typeof focus?.returnToTasks === 'function') {
+      returnFromPlanner = returnToTasks;
+      const back = btn(uiText('返回项目任务', 'Back to project tasks'), 'tiny ghost planner-return-tasks', () => returnToTasks());
+      back.prepend(createIcon('chevronLeft'));
+      toolbar.append(back);
+    }
+    toolbar.append(tabs);
     tabs.setAttribute('role', 'tablist');
     tabs.setAttribute('aria-label', uiText('任务视图', 'Task views'));
     const body = el('div', 'ext-body');
@@ -591,15 +718,17 @@ export function openPlanner(focus = null) {
         if (stillHere && !stillHere()) return;
         void doOpenSession(id, task, attempt, true, stillHere);
       },
-      async viewTask(planId, taskId, stillHere) {
-        if (current?.id !== planId && !await loadSelection(planId, false, stillHere)) return;
+      async viewTask(planId, taskId, stillHere, attempt) {
+        const target = { planId, taskId, attempt };
+        if (current?.id !== planId && !await loadSelection(planId, false, stillHere, target)) return;
         if (!stillHere() || current?.id !== planId) return;
-        const target = [...detailWrap.querySelectorAll('.planner-task')].find(n => n.dataset.taskId === taskId);
-        if (!target) return toast(uiText('任务已变化，请刷新看板', 'Task changed. Refresh the board.'), 'warn');
+        if (!matchesTarget(current, target)) return toast(uiText('任务已变化，请刷新看板', 'Task changed. Refresh the board.'), 'warn');
+        if (attempt != null && !attemptIsOpen(planId, current.tasks.find(t => t.id === taskId), target)) {
+          attemptOpen.set(draftKey(planId, taskId, attempt), true);
+          renderDetail();
+        }
         showTab(0);
-        target.tabIndex = -1;
-        target.focus({ preventScroll: true });
-        target.scrollIntoView?.({ block: 'center' });
+        revealTarget(target);
       },
     });
     function showTab(index) {
@@ -635,7 +764,7 @@ export function openPlanner(focus = null) {
       tabs.append(tab);
       body.append(pane);
     });
-    card.append(tabs, body);
+    card.append(toolbar, body);
     showTab(0);
 
     /* ================= 计划列表（左） ================= */
@@ -646,6 +775,7 @@ export function openPlanner(focus = null) {
     split.append(listWrap, detailWrap);
 
     const goalInput = el('textarea', 'planner-goal');
+    goalInput.oninput = () => { draftRevision++; };
     goalInput.rows = 3;
     goalInput.placeholder = '用一句话写清楚要做什么，例如：给这个项目补完整的登录功能，并跑测试';
     const genBtn = btn('生成计划', 'primary', () => doGenerate());
@@ -661,6 +791,8 @@ export function openPlanner(focus = null) {
 
     function selectPlan(plan, remember = true) {
       current = plan;
+      const index = plan ? plans.findIndex(p => p.id === plan.id) : -1;
+      if (index >= 0) listStart = index - index % pageSize;
       if (remember && selectionKey && selectionKey === plannerSelectionKey(conversationId)) {
         try {
           if (!plan) localStorage.removeItem(selectionKey);
@@ -689,20 +821,42 @@ export function openPlanner(focus = null) {
       return owns;
     }
 
-    const validDetail = (r, id = r?.plan?.id) => r?.ok && id && r.plan?.id === id && Array.isArray(r.plan.tasks);
+    const validDetail = (r, id = r?.plan?.id) => r?.ok && id && r.plan?.id === id && Array.isArray(r.plan.tasks) && inScope(r.plan);
 
-    async function loadSelection(id, restore = false, sourceCurrent = null) {
+    function revealTarget(target) {
+      const task = [...detailWrap.querySelectorAll('.planner-task')].find(n => n.dataset.taskId === target.taskId);
+      if (!task) return;
+      const node = target.attempt == null ? task
+        : [...task.querySelectorAll('.planner-attempt')].find(n => n.dataset.attempt === String(target.attempt))
+          ?.querySelector('.planner-attempt-toggle');
+      if (!node) return;
+      if (node === task) node.tabIndex = -1;
+      node.focus({ preventScroll: true });
+      node.scrollIntoView?.({ block: 'center' });
+    }
+
+    function targetError() {
+      const notice = el('div', 'ext-empty', uiText('无法核对计划、任务或尝试，请刷新后重试。',
+        'Could not verify this plan, task or attempt. Refresh and try again.'));
+      notice.setAttribute('role', 'alert');
+      notice.append(btn(uiText('重试', 'Retry'), 'tiny ghost', () => openTarget()));
+      detailWrap.replaceChildren(notice);
+    }
+
+    async function loadSelection(id, restore = false, sourceCurrent = null, target = null) {
       if (sourceCurrent && !sourceCurrent()) return false;
       const owns = await beginSelection();
       const currentSelection = () => owns?.() && (!sourceCurrent || sourceCurrent()) && (!restore || (selectionKey === plannerSelectionKey(conversationId)
         && plans.some(plan => plan.id === id)));
-      if (!currentSelection()) return false;
+      if (!currentSelection()) { checkScope(); return false; }
       const r = await fetchPlan(id, conversationId);
-      if (!currentSelection()) return false;
-      if (!validDetail(r, id)) {
-        toast(r?.error || '读取计划失败，请重试', 'warn');
+      if (!currentSelection()) { checkScope(); return false; }
+      if (!validDetail(r, id) || target && !matchesTarget(r.plan, target)) {
+        if (target && target === focus) targetError();
+        else toast(target ? '任务已变化，请刷新看板' : r?.error || '读取计划失败，请重试', 'warn');
         return false;
       }
+      if (target?.attempt != null) attemptOpen.set(draftKey(id, target.taskId, target.attempt), true);
       selectPlan(r.plan, !restore);
       return true;
     }
@@ -731,11 +885,12 @@ export function openPlanner(focus = null) {
           return;
         }
         clearDiagnostics();
+        if (r.plan.goal === goal) savedGoal = goal;
         selectPlan(r.plan);
         await reload();
         if (owns()) toast('计划已生成，确认后再点「开始执行」', 'ok');
       } catch (err) {
-        showDiagnostics('生成请求失败：' + err.message, [], '');
+        if (owns()) showDiagnostics('生成请求失败：' + err.message, [], '');
       } finally {
         genBtn.disabled = false;
         genBtn.textContent = '生成计划';
@@ -745,17 +900,21 @@ export function openPlanner(focus = null) {
     async function doCreateEmpty() {
       const owns = await beginSelection();
       if (!owns?.()) return;
+      const goal = goalInput.value.trim();
       try {
-        const r = await createPlan({ title: '手工计划', goal: goalInput.value.trim(), tasks: [{ id: 'task-1', title: '第一个任务', agent: 'auto', workingDirectory: '.', dependsOn: [] }] }, conversationId);
+        const r = await createPlan({ title: '手工计划', goal, tasks: [{ id: 'task-1', title: '第一个任务', agent: 'auto', workingDirectory: '.', dependsOn: [] }] }, conversationId);
         if (!plannerAlive()) return;
         if (!validDetail(r)) {
           toast(r?.error || '新建失败', 'error');
           return;
         }
-        if (owns()) selectPlan(r.plan);
+        if (owns()) {
+          if (r.plan.goal === goal) savedGoal = goal;
+          selectPlan(r.plan);
+        }
         await reload();
       } catch (err) {
-        toast('新建失败：' + err.message, 'error');
+        if (owns()) toast('新建失败：' + err.message, 'error');
       }
     }
 
@@ -800,21 +959,43 @@ export function openPlanner(focus = null) {
         listWrap.append(el('div', 'ext-empty', '项目已切换，请重新打开 Planner'));
         return;
       }
-      if (listError) {
-        const warning = el('div', 'ext-empty', '读取计划失败：' + listError);
+      if (noProject) {
+        listWrap.append(el('div', 'ext-empty', uiText('尚未选择项目', 'No project selected')));
+        return;
+      }
+      if (listError || partial) {
+        const warning = el('div', 'ext-empty', listError ? '读取计划失败：' + listError
+          : uiText('部分计划未能读取，数量尚未核实。', 'Some plans could not be loaded. Total unknown.'));
+        warning.setAttribute('role', 'status');
         warning.append(btn('重试', 'ghost', () => reload()));
         listWrap.append(warning);
         if (!plans.length) return;
       }
       const head = el('div', 'ext-sec-head');
-      const label = listError ? '上次读取的计划' : '当前项目的计划';
+      const label = listError ? '上次读取的计划' : partial ? '已读取的计划' : '当前项目的计划';
       head.append(el('span', null, label + '（' + plans.length + '）'));
       listWrap.append(head);
       if (!plans.length) {
         listWrap.append(el('div', 'ext-empty', '还没有计划。上面写个目标点「生成计划」，或者新建一个空计划手工加任务。'));
         return;
       }
-      for (const p of plans) {
+      if (plans.length > pageSize) {
+        const pager = el('div', 'ext-bar');
+        const change = offset => {
+          if (!plannerAlive()) return;
+          listStart += offset;
+          renderList();
+          listWrap.scrollTop = 0;
+          listWrap.querySelector('.ext-item')?.focus();
+        };
+        const prev = btn(uiText('上一页', 'Previous'), 'tiny ghost', () => change(-pageSize));
+        const next = btn(uiText('下一页', 'Next'), 'tiny ghost', () => change(pageSize));
+        prev.disabled = listStart === 0;
+        next.disabled = listStart + pageSize >= plans.length;
+        pager.append(prev, el('span', 'ext-item-desc', `${listStart + 1}–${Math.min(listStart + pageSize, plans.length)}`), next);
+        listWrap.append(pager);
+      }
+      for (const p of plans.slice(listStart, listStart + pageSize)) {
         const item = el('button', 'ext-item' + (current && current.id === p.id ? ' on' : ''));
         item.type = 'button';
         item.setAttribute('aria-current', current && current.id === p.id ? 'true' : 'false');
@@ -841,6 +1022,7 @@ export function openPlanner(focus = null) {
     /* ================= 详情渲染 ================= */
 
     function renderDetail() {
+      destroyPickers();
       detailWrap.replaceChildren();
       /* 项目已经切走 —— 这个面板属于旧 workspace，明细不该继续可交互。
        * 收成一句提示就够：把整个 detailWrap 换掉，里面所有按钮（含审阅的）
@@ -848,6 +1030,10 @@ export function openPlanner(focus = null) {
       if (!plannerAlive()) {
         dropPlannerState();
         detailWrap.append(el('div', 'ext-empty', '项目已切换，请重新打开 Planner'));
+        return;
+      }
+      if (noProject) {
+        detailWrap.append(el('div', 'ext-empty', uiText('请先打开项目。', 'Open a project first.')));
         return;
       }
       if (!current) {
@@ -881,9 +1067,10 @@ export function openPlanner(focus = null) {
        * 前端先禁掉 + 说明原因，免得用户点了才发现「为什么不行」。
        * 后端仍然是最终权威 —— 这只是 UX。 */
       const vActive = current.verificationActive || null;
-      const vTip = vActive ? `有独立验证正在运行（${vActive.taskId} 第 ${vActive.attempt} 次），先停止它` : '';
-      const lockBtn = (b) => {
-        if (vActive) {
+      const vTip = vActive ? `有独立验证正在运行（${vActive.taskId} 第 ${vActive.attempt} 次），先停止它`
+        : '执行资源已占用，请稍后刷新。';
+      const lockBtn = (b, start = false) => {
+        if (vActive || start && otherBusy(plan)) {
           b.disabled = true;
           b.title = vTip;
         }
@@ -894,7 +1081,7 @@ export function openPlanner(focus = null) {
       if (running && (!pendingSave || plan.executionActive)) {
         acts.append(btn('停止计划', 'danger planner-stop', () => doStop(plan)));
       } else if (!locked) {
-        const start = lockBtn(btn('开始执行', 'primary', () => submitPlan(plan, true)));
+        const start = lockBtn(btn('开始执行', 'primary', () => submitPlan(plan, true)), true);
         if (!vActive && !edits.size && plan.workflowReason === 'waiting-review' && !plan.tasks.some(t => t.status === 'ready')) {
           start.disabled = true;
           start.title = '当前没有可执行的任务，请先验收结果。';
@@ -926,7 +1113,9 @@ export function openPlanner(focus = null) {
         prog.append(el('span', 'planner-gate-sum', `人工门控 ${gs.satisfied}/${gs.gated} 已通过` + (gs.waiting ? ` · 待验收 ${gs.waiting}` : '')));
       }
       /* 验证在跑时把话说明白（禁用的按钮只靠 title 是发现不了的）。 */
-      if (vActive) {
+      if (otherBusy(plan)) {
+        prog.append(el('span', 'planner-warn', vTip));
+      } else if (vActive) {
         prog.append(el('span', 'planner-warn', `有独立验证正在运行（${vActive.taskId} 第 ${vActive.attempt} 次）—— 先停止它，再开始执行 / 编辑 / 删除 / 重试`));
       }
       detailWrap.append(prog);
@@ -944,7 +1133,7 @@ export function openPlanner(focus = null) {
         next.append(el('span', 'planner-next-text ' + attention.kind, attention.text));
         if (attention.sub) next.append(el('span', 'planner-next-sub', attention.sub));
         if (attention.action === 'start') {
-          next.append(btn('开始执行', 'primary', () => submitPlan(plan, true)));
+          next.append(lockBtn(btn('开始执行', 'primary', () => submitPlan(plan, true)), true));
         } else if (attention.action === 'focus-task' && attention.taskId) {
           const tid = attention.taskId;
           next.append(
@@ -1073,7 +1262,7 @@ export function openPlanner(focus = null) {
       detailWrap.querySelector('.ext-acts button:nth-child(2)')?.classList.add('primary');
       // 未保存的结构修改可能产生可执行任务；保存后仍由后端作最终判定。
       const held = detailWrap.querySelector('.planner-await-review');
-      if (held) {
+      if (held && !otherBusy(current)) {
         held.disabled = false;
         held.title = '';
       }
@@ -1120,6 +1309,7 @@ export function openPlanner(focus = null) {
         return;
       }
       const cur = reviewOf(attemptOf(taskId, attempt));
+      draftRevision++;
       reviewDrafts.set(draftKey(planId, taskId, attempt), {
         status,
         note: note != null ? note : cur.note,
@@ -1132,6 +1322,7 @@ export function openPlanner(focus = null) {
     }
 
     function closeEditor(planId, taskId, attempt) {
+      draftRevision++;
       reviewDrafts.delete(draftKey(planId, taskId, attempt));
       renderDetail();
     }
@@ -1167,6 +1358,7 @@ export function openPlanner(focus = null) {
 
       if (draft) {
         if (draft.saving) return; // 防双击
+        draftRevision++;
         draft.saving = true;
         draft.error = '';
         draft.conflict = false;
@@ -1193,6 +1385,7 @@ export function openPlanner(focus = null) {
         return;
       }
       if (!current || current.id !== planId) return; // 切计划了
+      draftRevision++;
       const t2 = attemptOf(taskId, attempt);
       if (!t2) return; // 计划被换成另一份了 —— 宁可不画，也不要画错
 
@@ -1317,6 +1510,7 @@ export function openPlanner(focus = null) {
         b.type = 'button';
         b.disabled = Boolean(draft.saving);
         b.onclick = () => {
+          draftRevision++;
           draft.status = value;
           renderDetail();
         };
@@ -1335,6 +1529,7 @@ export function openPlanner(focus = null) {
       ta.disabled = Boolean(draft.saving);
       ta.placeholder = '写一句判断依据（可选）';
       ta.oninput = () => {
+        draftRevision++;
         draft.note = ta.value;
         counter.textContent = ta.value.length + ' / ' + REVIEW_NOTE_MAX;
       };
@@ -1456,7 +1651,7 @@ export function openPlanner(focus = null) {
         applyVerification(planId, taskId, attempt, r.verification);
         toast('已开始独立验证', 'ok');
       } catch (err) {
-        toast('运行验证失败：' + err.message, 'error');
+        if (plannerAlive()) toast('运行验证失败：' + err.message, 'error');
       }
     }
 
@@ -1477,7 +1672,7 @@ export function openPlanner(focus = null) {
         }
         toast('已请求停止验证，稍等一下会收成「已中断」', 'info');
       } catch (err) {
-        toast('停止验证失败：' + err.message, 'error');
+        if (plannerAlive()) toast('停止验证失败：' + err.message, 'error');
       }
     }
 
@@ -1505,7 +1700,9 @@ export function openPlanner(focus = null) {
         if (vr && vr.status === 'running') {
           if (live) row.append(miniBtn('停止验证', '', () => doStopVerification(planId, task.id, a.attempt)));
         } else {
-          row.append(miniBtn(vr ? '重新运行验证' : '运行验证', 'primary', () => doRunVerification(planId, task.id, a.attempt)));
+          const run = miniBtn(vr ? '重新运行验证' : '运行验证', 'primary', () => doRunVerification(planId, task.id, a.attempt));
+          run.disabled = otherBusy(current);
+          row.append(run);
         }
       }
       return row;
@@ -1919,6 +2116,7 @@ export function openPlanner(focus = null) {
      * 不这么做就会出现「会话切了但界面还挂着上一个会话的消息」。
      */
     async function doOpenSession(planId, taskId, attempt, fromBoard = false, boardValid = null) {
+      if (!plannerAlive() || fromBoard && !boardValid?.()) return;
       const preview = Boolean(fromBoard || conversationId || S.streaming || S.submitting || S.stopping || S.fallbackActive);
       const previousSessionId = preview ? null : classicThreadSessionId();
       try {
@@ -1933,7 +2131,7 @@ export function openPlanner(focus = null) {
         afterSessionSwitch(previousSessionId, { title: sessionDisplayTitle({ title: r.title }), sessionKey: r.id || null });
         toast('已切到任务会话：' + (r.title || '（无标题）'), 'info');
       } catch (err) {
-        toast('打开会话失败：' + err.message, 'error');
+        if (plannerAlive()) toast('打开会话失败：' + err.message, 'error');
       }
     }
 
@@ -2031,7 +2229,7 @@ export function openPlanner(focus = null) {
       const wrap = el('div', 'planner-task');
       // P7：从会话头部的「查看任务」跳进来时要能定位到这一条
       wrap.dataset.taskId = t.id;
-      if (focus && focus.taskId === t.id) wrap.classList.add('focus');
+      if (focus?.planId === current.id && focus.taskId === t.id) wrap.classList.add('focus');
       const issue = current.persistenceIssue;
       const pending = Boolean(issue?.pending);
       const observed = issue?.outcomes?.find(o => o.taskId === t.id && o.attempt === t.attempt);
@@ -2065,11 +2263,12 @@ export function openPlanner(focus = null) {
       const settled = ['success', 'failed', 'cancelled', 'skipped', 'interrupted'].includes(t.status);
       /* P9 收口：验证在跑时 Retry 会被后端拒（全局互斥）。跳过 / 取消不受影响 ——
        * 它们只改计划里的状态，不在工作区里跑命令，后端也没锁它们。 */
-      const taskLocked = planRunning || current.executionActive || current.verificationActive;
+      const taskLocked = planRunning || current.executionActive || current.verificationActive || otherBusy(current);
       const lockTaskBtn = (b) => {
         if (taskLocked) {
           b.disabled = true;
-          b.title = current.verificationActive ? '有独立验证正在运行，先停止它再重试' : '请等计划执行结束，或先停止计划，再重试任务';
+          b.title = otherBusy(current) ? '执行资源已占用，请稍后刷新。'
+            : current.verificationActive ? '有独立验证正在运行，先停止它再重试' : '请等计划执行结束，或先停止计划，再重试任务';
         }
         return b;
       };
@@ -2109,19 +2308,16 @@ export function openPlanner(focus = null) {
       wrap.append(desc);
 
       const row = el('div', 'planner-task-row');
-      const agentSel = el('select', 'ext-sel');
-      const opts = [{ id: 'auto', name: 'auto（自动挑一个可用的）' }].concat(
-        agents.map((a) => ({ id: a.id, name: a.name + (a.available ? '' : '（不可用）') }))
-      );
-      for (const o of opts) {
-        const op = el('option', null, o.name);
-        op.value = o.id;
-        agentSel.append(op);
-      }
-      agentSel.value = t.agent || 'auto';
-      agentSel.disabled = planRunning;
-      agentSel.onchange = () => { t.agent = agentSel.value; markDirty(t.id, 'agent'); renderDetail(); };
-      row.append(el('span', 'planner-lbl', 'Agent'), agentSel);
+      const picker = createPicker({ label: 'Agent', value: t.agent || 'auto', options: agentOptions(t),
+        disabled: planRunning || agentState !== 'ready', tabBehavior: 'advance', align: 'start',
+        onSelect(value) {
+          if (!plannerAlive() || !current?.tasks.includes(t)) return false;
+          t.agent = value;
+          top.querySelector('.planner-task-agent').textContent = value;
+          markDirty(t.id, 'agent');
+        } });
+      agentPickers.set(t, { picker, planRunning });
+      row.append(el('span', 'planner-lbl', 'Agent'), picker.element);
 
       // 依赖选择器（普通列表 + 勾选，不做拖拽 DAG 编辑器 —— 规格 §8）
       const depBox = el('div', 'planner-deps');
@@ -2277,7 +2473,7 @@ export function openPlanner(focus = null) {
       let expected = plan;
       const owns = () => plannerAlive() && navigation === nav && current === expected;
       const unchanged = () => owns() && run === runGeneration && editVersion === version && !current.executionActive
-        && current.status !== 'running' && !current.verificationActive;
+        && current.status !== 'running' && !current.verificationActive && !(start && otherBusy(current));
       if (!unchanged() || (start && needsTaskInstruction(plan))) return;
       pendingPlans.add(id);
       try {
@@ -2386,7 +2582,7 @@ export function openPlanner(focus = null) {
       if (!plannerAlive() || !plan?.tasks.includes(task) || pendingTaskActions.has(task)) return;
       const { id: taskId, status, attempt } = task;
       const ownsTask = () => plannerAlive() && current === plan && current.tasks.includes(task) && task.id === taskId;
-      if (action === 'retry' && (plan.status === 'running' || plan.executionActive || plan.verificationActive)) return;
+      if (action === 'retry' && (plan.status === 'running' || plan.executionActive || plan.verificationActive || otherBusy(plan))) return;
       pendingTaskActions.add(task);
       try {
         if (action === 'cancel') {
@@ -2432,16 +2628,33 @@ export function openPlanner(focus = null) {
       const request = ++listRequest;
       const selected = current, detail = detailRequest;
       const r = await fetchPlans(conversationId);
-      if (!plannerAlive() || request !== listRequest) return false;
+      if (!plannerAlive()) { checkScope(); return false; }
+      if (request !== listRequest) return false;
+      const badge = document.getElementById('planCount');
+      const updateBadge = badge && gitConversationScope() === conversationId;
+      if (updateBadge) badgeOwner = valid;
       if (!r?.ok || !Array.isArray(r.plans)) {
+        if (updateBadge) paintBadge(badge, r);
         listError = r?.error || '暂时无法读取，请重试';
         renderList();
         return false;
       }
-      plans = r.plans;
+      noProject = r.hasProject === false;
+      plans = noProject ? [] : r.plans.filter(inScope);
+      partial = incomplete(r) || plans.length !== r.plans.length;
+      if (updateBadge) paintBadge(badge, { ...r, plans, partial });
+      listStart = Math.min(listStart, Math.floor(Math.max(0, plans.length - 1) / pageSize) * pageSize);
       listError = '';
+      if (noProject) {
+        current = null;
+        dropPlannerState();
+        genBtn.disabled = emptyBtn.disabled = true;
+        renderList();
+        renderDetail();
+        return false;
+      }
       if (selected && current === selected && detail === detailRequest) {
-        if (!edits.size && !plans.some(p => p.id === selected.id)) {
+        if (!partial && !edits.size && !plans.some(p => p.id === selected.id)) {
           selectPlan(null);
         } else if (Object.hasOwn(r, 'activePlanId') && !!current.executionActive !== (r.activePlanId === selected.id)) {
           current.executionActive = r.activePlanId === selected.id;
@@ -2449,7 +2662,6 @@ export function openPlanner(focus = null) {
         }
       }
       renderList();
-      void loadPlannerBadge(conversationId);
       return true;
     }
 
@@ -2483,7 +2695,8 @@ export function openPlanner(focus = null) {
       }
       const requested = current, request = ++detailRequest;
       const r = await fetchPlan(requested.id, conversationId);
-      if (!plannerAlive() || current !== requested || request !== detailRequest) return;
+      if (!plannerAlive()) { checkScope(); return; }
+      if (current !== requested || request !== detailRequest) return;
       if (!validDetail(r, requested.id)) {
         toast(r?.error || '读取计划失败，请重试', 'warn');
         return;
@@ -2498,32 +2711,41 @@ export function openPlanner(focus = null) {
       renderList();
     }
 
-    /* Agent 页。
-     *
-     * 早先这里复用了 Skills 列表的 .ext-item 样式，而 .ext-item.static 是
-     * **flex 行**布局 —— 于是「标题行 + 描述 + 能力 + 不可用原因」全部并排挤在
-     * 一行里，Claude 那条的原因还被推到右侧窄列折行折断。整宽的页面需要的是
-     * **纵向卡片**：标题行（状态/名称/版本）→ 描述 → 能力胶囊 → 原因块。
-     *
-     * 能力不再拼成「·」分隔的一长串，改成胶囊：一眼能看出谁支持什么，
-     * 缺哪项用虚线弱化。不可用的卡片整体降调，但**它的原因块最显眼** ——
-     * 那一行里最该被读到的就是「为什么不可用、该怎么办」。 */
+    function destroyPickers() {
+      for (const { picker } of agentPickers.values()) picker.destroy();
+      agentPickers.clear();
+    }
+
+    function agentOptions(task) {
+      const id = task.agent || 'auto';
+      if (agentState !== 'ready') {
+        return [{ value: id, label: id + (agentState === 'loading' ? uiText('（读取中）', ' (loading)')
+          : uiText('（读取失败，请在 Agent 页重试）', ' (retry in Agent)')) }];
+      }
+      const options = [{ value: 'auto', label: uiText('auto（自动挑一个可用的）', 'auto (pick an available Agent)') },
+        ...agents.map(a => ({ value: a.id, label: a.name + (a.available ? '' : uiText('（不可用）', ' (unavailable)')) }))];
+      if (!options.some(o => o.value === id)) options.push({ value: id, label: id + uiText('（未核实）', ' (unverified)') });
+      return options;
+    }
+
+    // Only display batch capabilities explicitly reported by a usable adapter.
     const AGENT_REASON = {
-      'not-installed': '未安装',
-      'entry-missing': '安装不完整',
-      'no-bin': '包缺少 bin 定义',
-      'unsupported-entry': '入口类型不支持',
-      'detect-failed': '探测失败',
-      'not-adapted': '尚未适配调用方式',
+      'not-installed': uiText('未安装', 'Not installed'),
+      'entry-missing': uiText('安装不完整', 'Incomplete installation'),
+      'no-bin': uiText('包缺少 bin 定义', 'Missing executable entry'),
+      'bad-package': uiText('安装信息读取失败', 'Package information unavailable'),
+      'unsupported-entry': uiText('入口类型不支持', 'Unsupported entry type'),
+      'detect-failed': uiText('探测失败', 'Detection failed'),
+      'not-adapted': uiText('尚未适配调用方式', 'Batch integration unavailable'),
     };
     const AGENT_CAPS = [
-      ['streaming', '流式输出', '无流式'],
-      ['cancellation', '可取消', '不可取消'],
-      ['resume', '可续会话', '不续会话'],
-      ['toolEvents', '工具级事件', '仅文本摘要'],
+      ['streaming', uiText('流式输出', 'Streaming'), uiText('无流式', 'No streaming')],
+      ['cancellation', uiText('可取消', 'Cancellable'), uiText('不可取消', 'Cannot cancel')],
+      ['resume', uiText('支持批处理续跑', 'Batch resume'), uiText('不支持批处理续跑', 'No batch resume')],
+      ['toolEvents', uiText('工具级事件', 'Tool events'), uiText('仅文本摘要', 'Text summaries only')],
       /* P7：能不能把「这次执行」关联到一条会话。不支持就是「不关联会话」——
        * 界面据此显示「无可关联会话」，而不是假装有。 */
-      ['sessionLinking', '可关联会话', '不关联会话'],
+      ['sessionLinking', uiText('可关联会话', 'Session links'), uiText('不关联会话', 'No session links')],
     ];
 
     /** 后端给的 note 有时会以原因标签开头（「安装不完整：…」），
@@ -2545,7 +2767,10 @@ export function openPlanner(focus = null) {
        * 右边那一列并不承担扫描作用。 */
       const head = el('div', 'agent-head');
       head.append(el('span', dotClass(a.available ? { dot: 'ok' } : { dot: 'err' }), ''));
-      head.append(el('span', 'agent-status ' + (a.available ? 'ok' : 'err'), a.available ? '可用' : '不可用'));
+      const installation = a.available || a.reason === 'not-adapted' ? uiText('已安装', 'Installed')
+        : a.reason === 'not-installed' ? uiText('未安装', 'Not installed') : uiText('安装状态未核实', 'Installation unverified');
+      head.append(el('span', 'agent-status ' + (a.available ? 'ok' : 'err'),
+        installation + (a.available ? uiText(' · 批处理可用', ' · Batch available') : uiText(' · 批处理不可用', ' · Batch unavailable'))));
       head.append(el('span', 'agent-name', a.name));
       head.append(el('span', 'agent-id', a.id));
       if (a.version) head.append(el('span', 'agent-ver', 'v' + a.version));
@@ -2556,22 +2781,20 @@ export function openPlanner(focus = null) {
       const caps = a.capabilities || {};
       const capBox = el('div', 'agent-caps');
       for (const [key, yes, no] of AGENT_CAPS) {
-        const on = Boolean(caps[key]);
-        capBox.append(el('span', 'agent-cap' + (on ? '' : ' no'), on ? yes : no));
+        if (!a.available || typeof caps[key] !== 'boolean') continue;
+        capBox.append(el('span', 'agent-cap', caps[key] ? yes : no));
       }
-      card.append(capBox);
+      if (capBox.childElementCount) card.append(capBox);
 
       if (!a.available) {
-        /* 原因与建议**合成一块**：分开渲染会出现两块彩色框、而且「安装不完整」
-         * 这句会重复两遍。事实在前、建议用 → 起一行，一块就够。 */
         const label = AGENT_REASON[a.reason] || a.reason || '不可用';
-        const box = el('div', 'agent-reason err');
-        box.append(el('div', 'agent-reason-k', label));
+        const box = el('div', 'agent-desc');
+        if (a.reason !== 'not-installed') box.append(el('div', 'agent-reason-v', label));
         if (a.detail) box.append(el('div', 'agent-reason-v', a.detail));
         for (const n of a.notes || []) {
           box.append(el('div', 'agent-reason-v agent-advice', '→ ' + stripReasonPrefix(n, label)));
         }
-        card.append(box);
+        if (box.childElementCount) card.append(box);
       } else {
         /* 可用的 agent 只是「注意」（例如「这个 CLI 没有 JSON 事件流」），
          * 用警示色边框太响 —— 降成一行淡色说明。 */
@@ -2581,14 +2804,24 @@ export function openPlanner(focus = null) {
     }
 
     async function loadAgents() {
+      if (!plannerAlive()) return;
+      agentState = 'loading';
+      agentsPane.setAttribute('aria-busy', 'true');
+      agentsPane.replaceChildren(el('div', 'ext-empty', uiText('读取 Agent 能力中…', 'Loading Agent capabilities…')));
       try {
         const r = await fetchAgents(conversationId);
-        agents = r.agents || [];
+        if (!plannerAlive()) return;
+        if (!r?.ok || !Array.isArray(r.agents) || r.agents.some(a => !a?.id || !a.name || typeof a.available !== 'boolean')) {
+          throw Error('invalid_agent_list');
+        }
+        agents = r.agents;
+        agentState = 'ready';
         const okCount = agents.filter((a) => a.available).length;
         agentsPane.replaceChildren();
 
         const sum = el('div', 'agent-summary');
-        sum.append(el('span', null, `本机检测到 ${agents.length} 个 Agent，其中 ${okCount} 个可用`));
+        sum.append(el('span', null, uiText(`已登记 ${agents.length} 个适配器，其中 ${okCount} 个可用于批处理`,
+          `${okCount} of ${agents.length} registered adapters available for batch tasks`)));
         if (r.auto) sum.append(el('span', 'agent-auto', `auto → ${r.auto}`));
         agentsPane.append(sum);
 
@@ -2596,17 +2829,33 @@ export function openPlanner(focus = null) {
           el(
             'div',
             'agent-hint',
-            '所有 Agent 都经适配器调用（shell:false + 参数数组），Planner 不拼命令字符串。不可用的会在点「开始执行」之前被拦下来，并说明是哪个任务。'
+            uiText('交互式会话请使用 Pi 聊天，其他 Agent 目前仅提供已适配的批处理能力。',
+              'Use Pi for interactive chat. Other Agents support batch tasks only where available.')
           )
         );
 
         for (const a of agents) agentsPane.append(renderAgentCard(a));
 
         agentsPane.append(
-          el('div', 'agent-boundary', '注：pi 没有原生 sub-agent / plan mode —— 这一层是 Pi GUI 自己的编排，不是 pi 的能力。')
+          el('div', 'agent-desc', uiText('即使当前会话没有原生 sub-agent，也可通过 Planner 编排批处理任务。',
+            'Planner can run batch tasks even when the current session has no native subagents.'))
         );
-      } catch (err) {
-        agentsPane.replaceChildren(el('div', 'ext-empty', '读取 Agent 失败：' + err.message));
+      } catch {
+        if (!plannerAlive()) return;
+        agentState = 'error';
+        const error = el('div', 'ext-empty', uiText('读取 Agent 能力失败，请重试。', 'Could not read Agent capabilities.'));
+        error.setAttribute('role', 'alert');
+        error.append(btn(uiText('重试', 'Retry'), 'tiny', loadAgents));
+        agentsPane.replaceChildren(error);
+      } finally {
+        if (plannerAlive()) {
+          agentsPane.removeAttribute('aria-busy');
+          // Refresh only the controls. A late registry response must not
+          // replace a focused review draft or move the selected attempt.
+          for (const [task, { picker, planRunning }] of agentPickers) {
+            picker.setOptions(agentOptions(task), { disabled: planRunning || agentState !== 'ready' });
+          }
+        } else checkScope();
       }
     }
 
@@ -2710,38 +2959,30 @@ export function openPlanner(focus = null) {
 
     /* ================= 初始化 ================= */
 
+    async function openTarget() {
+      if (!plannerAlive()) return;
+      if (!/^[A-Za-z0-9_.-]{1,80}$/.test(focus.planId) || ['.', '..'].includes(focus.planId)) return targetError();
+      detailWrap.replaceChildren(el('div', 'ext-empty', uiText('读取计划中…', 'Loading plan…')));
+      if (!await loadSelection(focus.planId, false, null, focus)) return;
+      if (!plannerAlive() || current?.id !== focus.planId || plansPane.style.display === 'none') return;
+      listWrap.querySelector('.ext-item.on')?.scrollIntoView?.({ block: 'nearest' });
+      if (focus.taskId) revealTarget(focus);
+    }
+
     loadAgents();
+    listWrap.append(el('div', 'ext-empty', uiText('读取计划中…', 'Loading plans…')));
     renderDetail();
     reload().then(async loaded => {
-      if (!plannerAlive() || navigation) return;
-      if (!focus?.planId) {
-        if (!loaded || !selectionKey) return;
-        let saved;
-        try { saved = localStorage.getItem(selectionKey); } catch { return; }
-        if (saved && /^[A-Za-z0-9_-]{1,80}$/.test(saved) && plans.some(plan => plan.id === saved)) {
-          await loadSelection(saved, true);
-        }
-        return;
+      if (!plannerAlive() || navigation || noProject) return;
+      if (focus?.planId != null || focus?.taskId != null || focus?.attempt != null) {
+        if (focus.planId == null) return targetError();
+        return openTarget();
       }
-      if (!(await loadSelection(focus.planId)) || !plannerAlive() || current?.id !== focus.planId) return;
-      /* P13 §八：focus 带 attempt 时**先站住那条再渲染** —— 否则「跳回上次那一次」
-       * 会被「默认只展开最新一条」的规则重新收起（Blocker 4）。记的是显式选择，
-       * 用户之后照样能手动收起。 */
-      if (focus.taskId && focus.attempt != null && focus.attempt !== '') {
-        attemptOpen.set(draftKey(current.id, focus.taskId, focus.attempt), true);
-      }
-      renderDetail();
-      /* 从会话跳进来时把对应任务滚进视野 —— 否则用户要在一个长计划里自己找
-       * 「我刚才点的是哪个任务」。用 dataset 比对而不是拼属性选择器：
-       * task id 来自模型输出，拼进选择器会踩到转义问题。 */
-      if (focus.taskId) {
-        const node = [...detailWrap.querySelectorAll('.planner-task')].find((n) => n.dataset.taskId === focus.taskId);
-        const att =
-          node && focus.attempt != null && focus.attempt !== ''
-            ? [...node.querySelectorAll('.planner-attempt')].find((n) => n.dataset.attempt === String(focus.attempt))
-            : null;
-        const target = att || node;
-        if (target && typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'center' });
+      if (!loaded || !selectionKey) return;
+      let saved;
+      try { saved = localStorage.getItem(selectionKey); } catch { return; }
+      if (saved && /^[A-Za-z0-9_-]{1,80}$/.test(saved) && plans.some(plan => plan.id === saved)) {
+        await loadSelection(saved, true);
       }
     });
   });

@@ -66,6 +66,8 @@
 
 ## 当前设计、历史方案和验收记录
 
+2026-12-30 [项目任务入口与 P0 验收](project-tasks.md)说明来源、分页、只读返回及跨项目隔离。另见[渲染数据](ui/project-tasks/summary.json)。
+
 2026-12-29 [任务回顾、交付与工作流](task-workbench.md)说明待处理中心、Diff 引用及其余八方向的当前入口和权限边界；[验收记录](task-workbench-acceptance.md)单列累计测试、浏览器证据与独立复审缺口。
 
 2026-12-26 [手动重启影响核验与配套修复验收](runtime-restart-acceptance.md)记录有工作时的取消和确认、空闲直达、异常恢复、开发进程实测、界面和独立审查范围。

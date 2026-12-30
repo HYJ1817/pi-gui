@@ -246,6 +246,7 @@ async function run(page, world, baseUrl, engine) {
     await page.click('#navGlobalMore');
     await page.wait(`!document.querySelector('#globalMoreMenu').hidden`, 'settings navigation');
     await evaluate(`document.querySelector(${j(nav)}).click()`);
+    if (name === 'tasks') await page.click('.pt-manage');
     await sleep(250);
     if (name === 'appearance') await page.wait(`!!document.querySelector('.settings-font-trigger')`, 'appearance');
   }

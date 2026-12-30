@@ -27,6 +27,7 @@
 <link rel="stylesheet" href="/task-checkpoint.css">
 <link rel="stylesheet" href="/workflow-templates.css">
 <link rel="stylesheet" href="/session-board.css">
+<link rel="stylesheet" href="/project-tasks.css">
 <link rel="stylesheet" href="/session-delivery.css">
 <link rel="stylesheet" href="/attachments.css">
 <link rel="stylesheet" href="/ui3-model.css">
@@ -74,7 +75,10 @@
         <button type="button" class="group-add" id="btnAddProject" data-ui-zh="添加文件夹" data-ui-en="Add folder">添加文件夹</button>
         <button type="button" class="group-add" id="btnProjectSettings" data-ui-zh="项目设置" data-ui-en="Project settings">项目设置</button>
       </div>
-      <div class="group-body" id="groupBody"><div class="projects" id="projects"><div class="hint-empty">加载中…</div></div></div>
+      <div class="group-body" id="groupBody">
+        <button type="button" class="nav-item" id="projectTasks"><svg class="ni-ic" data-icon="task" aria-hidden="true" focusable="false"></svg><span class="ni-label" data-ui-zh="项目任务" data-ui-en="Project tasks">项目任务</span></button>
+        <div class="projects" id="projects"><div class="hint-empty">加载中…</div></div>
+      </div>
     </div>
     <nav class="global-more-menu settings-menu" id="globalMoreMenu" hidden aria-label="设置">
       <div class="settings-search-bar ds-search-field ds-search-control" id="settingsSearchBar">
@@ -86,7 +90,7 @@
         <button type="button" id="navShortcutHelp" title="查看键盘快捷键" data-ui-title-zh="查看键盘快捷键" data-ui-title-en="View keyboard shortcuts"><svg data-icon="keyboard" aria-hidden="true" focusable="false"></svg><span data-ui-zh="快捷键" data-ui-en="Shortcuts">快捷键</span></button>
       </section>
       <section role="group" aria-labelledby="settingsWorkspace"><h3 id="settingsWorkspace" data-ui-zh="工作区" data-ui-en="Workspace">工作区</h3>
-        <button type="button" class="settings-destination" id="navPlanner" data-search="计划 任务与审阅 plan planner tasks reviews" aria-label="任务" data-ui-aria-zh="任务" data-ui-aria-en="Tasks" title="任务" data-ui-title-zh="任务" data-ui-title-en="Tasks"><svg data-icon="task" aria-hidden="true" focusable="false"></svg><span data-ui-zh="任务与审阅" data-ui-en="Tasks and reviews">任务与审阅</span><span class="rail-badge" id="planCount"></span></button>
+        <button type="button" class="settings-destination" id="navPlanner" data-search="项目任务 计划 任务与审阅 会话看板 project tasks plan planner reviews" aria-label="任务" data-ui-aria-zh="任务" data-ui-aria-en="Tasks" title="任务" data-ui-title-zh="任务" data-ui-title-en="Tasks"><svg data-icon="task" aria-hidden="true" focusable="false"></svg><span data-ui-zh="任务与审阅" data-ui-en="Tasks and reviews">任务与审阅</span><span class="rail-badge" id="planCount"></span></button>
         <button type="button" id="navBrowser" data-search="浏览器 浏览 权限 配置 临时 browser profile agent preview"><svg data-icon="globe" aria-hidden="true" focusable="false"></svg><span data-ui-zh="浏览器" data-ui-en="Browser">浏览器</span></button>
       </section>
       <section role="group" aria-labelledby="settingsAccounts"><h3 id="settingsAccounts" data-ui-zh="模型与账户" data-ui-en="Models and accounts">模型与账户</h3>

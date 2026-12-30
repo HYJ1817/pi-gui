@@ -62,6 +62,13 @@ function writeSkillBadge(result) {
 
 const skillBadgeState = { request: 0, pendingKey: '', pending: null };
 
+export function clearSkillsBadge() {
+  skillBadgeState.request++;
+  skillBadgeState.pending = null;
+  skillBadgeState.pendingKey = '';
+  writeSkillBadge(null);
+}
+
 function skillBadgeContext() {
   const generation = S.workspaceGeneration;
   const conversationId = gitConversationScope() || '';

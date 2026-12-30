@@ -83,6 +83,7 @@ function connect(url) {
   };
   if (VIEW === 'planner') {
     await evaluate(`document.querySelector('#navPlanner').click()`);
+    await evaluate(`document.querySelector('.pt-manage').click()`);
     await sleep(450);
   }
   if (VIEW === 'extensions') {

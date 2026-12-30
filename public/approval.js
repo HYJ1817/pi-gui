@@ -296,7 +296,7 @@ function refreshPendingEntry() {
     pendingButton.onclick = () => {
       const entry = [...pending.values()].find(item => !item.expired && !item.settled);
       if (!entry) return;
-      showChat(); present(entry);
+      showClassicApproval(entry.request.requestId);
     };
     host.before(pendingButton);
   }
@@ -304,6 +304,14 @@ function refreshPendingEntry() {
   pendingButton.textContent = `主会话待审批 ${count}`;
   pendingButton.setAttribute('aria-label', `返回主会话处理 ${count} 条待审批请求`);
 }
+export function showClassicApproval(requestId) {
+  const entry = pending.get(requestId);
+  if (!entry || entry.expired || entry.settled || entry.submitting || !stillCurrent(entry.request)) return false;
+  showChat();
+  present(entry);
+  return true;
+}
+
 function suspend(entry) {
   if (!entry || entry.submitting || entry.settled || entry.expired) return;
   const card = entry.surface === 'confirm' ? document.getElementById('confirmCard') : document.getElementById('modalCard');

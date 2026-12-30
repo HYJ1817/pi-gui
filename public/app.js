@@ -42,7 +42,7 @@ import { observeGuiBrowserEvent, initGuiBrowserState } from './gui-browser-capab
 import { observeMcpEvent } from './mcp-observer.js';
 import { createToolReplay } from './tool-observation.js';
 import { initEnvironmentSetup, observeEnvironmentEvent, openEnvironmentSettings, environmentNeedsSetup } from './environment-setup.js';
-import { cancelPendingApprovals, expireAll, observeApprovalEvent, approvalSnapshot } from './approval.js';
+import { cancelPendingApprovals, expireAll, observeApprovalEvent, approvalSnapshot, showClassicApproval } from './approval.js';
 import { acceptSubagentEvent } from './subagent-capabilities.js';
 import { configureFeedbackContext, configureNotificationLogging, refreshFeedbackContext, toast, withdrawToast, withNotificationSource } from './ui/toast.js';
 import { resumePendingMessageEdit, clearPendingMessageEdit, messageEditErrorText } from './ui/message-edit.js';
@@ -112,10 +112,10 @@ import { loadProviders, openProvidersPanel, openProviderAuthPanel, setProviderMo
 import { applyProjectPreferences, openProjectSettings, hasProjectSettingsTarget, setRuntimeModelCatalog } from './project-config.js';
 import { loadGitStatus, openChangesPanel, refreshGitNow } from './git.js';
 import { openExtensions } from './extensions/page.js';
-import { loadSkillsBadge, openSkillsSettings } from './skills/page.js';
+import { clearSkillsBadge, loadSkillsBadge, openSkillsSettings } from './skills/page.js';
 import { openMcpSettings } from './mcp-settings.js';
 import { resetDrift } from './schema-drift.js';
-import { loadPlannerBadge, onExecutionEvent, openPlanner, setTaskSessionViewer, setSessionBoardViewer } from './planner.js';
+import { loadPlannerBadge, onExecutionEvent, openPlanner, requestPlannerReturn, setTaskSessionViewer, setSessionBoardViewer } from './planner.js';
 import { clearSessionPlans, mountSessionPlans, refreshSessionPlans } from './session-plans.js';
 import { renderSidebarSessions, refreshSidebarSessions, renderProjectPreviewRows, currentSessionTitle, renameCurrentSession, expandSidebarSessions, createSidebarPreviewRow, openSidebarPreviewSession, setRuntimeHistoryHandler, setSessionOpenHandler, setSelectedSession, withSidebarSessionMotion } from './sessions.js';
 import { handleSessionTitleEvent, loadSessionTitleSettings, renameSessionTitle } from './session-titles.js';
@@ -129,7 +129,9 @@ import { openLogs } from './logs.js';
 import { initUpdateAuto } from './update.js';
 import { initSidebarNotifications } from './sidebar-notifications.js';
 import { initPiUpdateAuto } from './pi-update.js';
-import { showChat, showRuntimeConversation, runtimeViewElement, workspaceView } from './ui/workspace-surface.js';
+import { showChat, showRuntimeConversation, runtimeViewElement, runtimeComposerInput, workspaceView } from './ui/workspace-surface.js';
+import { captureTaskScope } from './project-task-query.js';
+import { openProjectTasks } from './project-tasks.js';
 import { createRuntimeConversation } from './runtime-conversation.js';
 import { createSubagentTasks } from './subagent-tasks.js';
 import { openSubagentConversation, observeSubagentConversation } from './subagent-conversation.js';
@@ -298,7 +300,8 @@ const syncRuntimeFocus = createSessionFocus({
 let navigatedDuringRecovery = false;
 function syncSelectedFocus(frame, navigation = false) {
   const showingRuntime = workspaceView() === 'runtime';
-  const record = showingRuntime ? runtimeStore.get(sessionSelection.selected) : null;
+  const covered = !showingRuntime && gitConversationScope() && ['settings', 'planner', 'tasks'].includes(workspaceView());
+  const record = showingRuntime || covered ? runtimeStore.get(sessionSelection.selected) : null;
   const owner = record?.owner;
   const transport = getRuntimeTransport();
   // A manual recheck is read-only through trailing snapshots and redraws.
@@ -306,7 +309,7 @@ function syncSelectedFocus(frame, navigation = false) {
   if (frame?.type === 'runtime_transport' && transport.recovering) navigatedDuringRecovery = false;
   if (navigation) navigatedDuringRecovery = true;
   if (transport.online && !transport.recovering && (!transport.readOnly || navigatedDuringRecovery)) {
-    syncRuntimeFocus(owner?.sessionId ? owner : null);
+    syncRuntimeFocus(showingRuntime && owner?.sessionId ? owner : null);
   }
   // 同一 owner 在离线期间也可能完成一轮，恢复快照不会重放全部收尾事件。
   const recovered = frame?.type === 'runtime_transport' && frame.online && !frame.recovering;
@@ -316,7 +319,10 @@ function syncSelectedFocus(frame, navigation = false) {
   const refreshStats = event?.type === 'message_end' && event.message?.role === 'assistant'
     || event?.type === 'response' && event.success && ['set_model', 'cycle_model'].includes(event.command)
     || ['agent_settled', 'compaction_end'].includes(event?.type);
-  setRuntimeUsageScope(showingRuntime ? (owner?.sessionId ? owner : null) : undefined, recovered || refreshStats, {
+  // Keep owner changes and invalidations live behind overlays, without
+  // entering Git/worktree admission just to repaint the usage indicator.
+  setRuntimeUsageScope(showingRuntime || covered ? (owner?.sessionId ? owner : null) : undefined, recovered || refreshStats, {
+    deferRead: Boolean(covered),
     lifecycle: record?.item.lifecycle,
     modelState: () => owner && runtimeModels.get(owner.conversationId),
     modelChanged: event?.type === 'response' && event.success && ['set_model', 'cycle_model'].includes(event.command),
@@ -2046,7 +2052,15 @@ $('navSearch').onclick = () => toggleSessionSearch($('navSearch'));
 /* 「回到对话」的既有语义：关掉二级弹层与 More 菜单、切回 Chat、把焦点给输入框。
  * P24 起它被两处复用（侧栏 Home、切到对话快捷键），所以抽成一个函数 ——
  * 各写一份迟早会出现「从某条路回去焦点不对」。 */
+function returnFromTasks() {
+  if (requestPlannerReturn({ workspace: true })) return true;
+  if (!taskPage?.isCurrent()) return false;
+  taskPage.resume();
+  return true;
+}
+
 function goChat() {
+  if (returnFromTasks()) return;
   if (!$('modal').hidden) closeModal();
   if (!sessionSelection.selected || !sessionSelection.select(sessionSelection.selected, null, { focusComposer: true })) {
     showChat({ focusComposer: true });
@@ -2062,9 +2076,56 @@ function scopedRuntimeConversation() {
   return id && runtimeStore.get(id) ? id : null;
 }
 
-function openSelectedPlanner() {
-  const id = scopedRuntimeConversation();
-  return openPlanner(id ? { conversationId: id } : null);
+let taskPage;
+function openSelectedPlanner({ currentTarget } = {}) {
+  if (requestPlannerReturn()) return;
+  if (taskPage?.isCurrent() && taskPage.current()) return taskPage.focus();
+  const scope = captureTaskScope();
+  const fromSettings = currentTarget === $('navPlanner') || ['settings', 'planner'].includes(workspaceView());
+  const { conversationId } = scope;
+  const unavailable = () => toast(uiText('来源已变化，请重新选择会话。', 'Source changed. Reselect the conversation.'), 'warn');
+
+  // The covered view is still mounted. Selecting it again could resume a
+  // sleeping session or replace a search bookmark with ordinary history.
+  function resume() {
+    if (!conversationId) {
+      if (gitConversationScope()) return unavailable();
+      showChat({ focusComposer: true });
+      return true;
+    }
+    if (!scope.current() || runtimeConversation.conversationId !== conversationId
+        || sessionSelection.selected !== conversationId) return unavailable();
+    showRuntimeConversation();
+    runtimeConversation.draw({ passiveReturn: true });
+    syncSelectedFocus(null, true);
+    runtimeComposerInput()?.focus({ preventScroll: true });
+    return true;
+  }
+  function navigate(row, restore) {
+    if (row === undefined) return mount(restore);
+    if (!scope.current()) return unavailable();
+    if (!row || row.kind === 'planner') {
+      return openPlanner({ conversationId, planId: row?.planId, taskId: row?.taskId, attempt: row?.attempt,
+        isScopeCurrent: scope.current, returnToTasks: () => mount(restore), returnToWorkspace: resume });
+    }
+    const target = row.locator?.conversationId;
+    if (target) {
+      const record = runtimeStore.get(target);
+      if (!record || !sameStableLocator(row.locator, extractStableLocator(record.item, record.owner))) return unavailable();
+      if (target === conversationId) {
+        if (!resume()) return;
+      } else if (!sessionSelection.select(target, null, { history: true })) return unavailable();
+      if (!runtimeConversation.revealTask(row)) unavailable();
+    } else if (conversationId) unavailable();
+    else if (row.kind === 'approval') {
+      if (!showClassicApproval(row.requestId)) unavailable();
+    } else if (resume() && row.kind === 'child' && !classicSubagentTasks.reveal(row.parent, row.taskId)) unavailable();
+  }
+  function mount(restore) {
+    taskPage = { ...openProjectTasks({ scope, fromSettings, resume, navigate, restore,
+      onLeave: () => { taskPage = null; } }), resume };
+  }
+  mount();
 }
 
 $('navHome').onclick = goChat;
@@ -2103,11 +2164,13 @@ $('btnProjectSettings').onclick = openProjectSettings;
 // 扩展是应用主导航里的独立页面；技能与 MCP 在设置里（Agent 能力 / 扩展与 MCP）。
 $('navExtensions').onclick = () => openScopedExtensions();
 $('navPlanner').onclick = openSelectedPlanner;
+$('projectTasks').onclick = openSelectedPlanner;
 
 hydrateIcons(document);
 initFileLinks();
 
 const settingsSurface = initSettingsSurface({
+  interceptReturn: returnFromTasks,
   captureRuntimeReturn: () => {
     const id = runtimeConversation.conversationId;
     const identity = item => item && JSON.stringify([item.nativeSessionId, item.workspace?.projectId, item.workspace?.workspaceId, item.workspace?.workspaceEpoch]);
@@ -2378,7 +2441,7 @@ const commandGroups = { '视图': 'View', '全局': 'Application', '会话': 'Se
 const commandTitles = {
   'view.processes': 'Development processes', 'app.preferences': 'Preferences', 'app.system': 'System',
   'app.info': 'About', 'app.environment': 'Environment and dependencies', 'view.chat': 'Chat',
-  'view.planner': 'Tasks (Planner)', 'view.changes': 'File changes', 'view.extensions': 'Extensions',
+  'view.planner': 'Project tasks (Planner)', 'view.changes': 'File changes', 'view.extensions': 'Extensions',
   'view.browser': 'Open built-in browser', 'view.skills': 'Skills', 'view.mcp': 'MCP servers', 'view.usage': 'Usage and quota',
   'session.new': 'New conversation', 'app.help': 'Input help', 'session.fork': 'Fork from a message',
   'session.nextAttention': 'Open next attention item',
@@ -2397,7 +2460,7 @@ defineCommands([
   { id: 'app.info', title: '信息', group: '全局', keywords: 'about info 信息 更新 版本 重启 日志 update restart logs version pi gui', run: () => $('navInfo').click() },
   { id: 'app.environment', title: '环境与依赖', group: '全局', keywords: 'environment 环境 node npm pi git 安装 修复', run: () => openEnvironmentSettings() },
   { id: 'view.chat', title: '对话', group: '视图', keywords: 'chat 会话 首页 home', shortcutId: 'view-chat', run: goChat },
-  { id: 'view.planner', title: '任务（Planner）', group: '视图', keywords: 'planner 计划 任务 plan', shortcutId: 'view-planner', run: openSelectedPlanner },
+  { id: 'view.planner', title: '项目任务', group: '视图', keywords: 'planner 计划 任务与审阅 plan tasks reviews', shortcutId: 'view-planner', run: openSelectedPlanner },
   { id: 'view.changes', title: '文件变更', group: '视图', keywords: 'git diff changes 变更', shortcutId: 'view-changes', run: () => openChangesPanel() },
   { id: 'view.extensions', title: '扩展（Extensions）', group: '视图', keywords: 'extension 扩展 注册表 已安装 插件 市场', shortcutId: 'view-extensions', run: () => openScopedExtensions() },
   /* 内置浏览器：只是**右栏的一个面板**，不是第四个一级视图 —— 所以它在这里，
@@ -2508,6 +2571,7 @@ onRuntimeChange(() => {
   const next = owner ? [id, owner.runtimeId, owner.runtimeGeneration, owner.sessionId || ''].join('|') : '';
   if (next === skillsBadgeOwnerKey) return;
   skillsBadgeOwnerKey = next;
+  if (taskPage?.isCurrent()) return clearSkillsBadge();
   void loadSkillsBadge();
 });
 

@@ -175,8 +175,9 @@ async function showPlanner(group, sessionId, conversationId, active) {
   }
   // Keep only identifiers. Fetch at most one plan per explicit selection.
   const matches = result.matches.map(m => ({ planId:m?.planId, taskId:m?.taskId, attempt:m?.attempt }));
-  if (!matches.length && !result.truncated) { info.textContent = t('未查到关联任务', 'No linked tasks found'); return; }
-  if (result.truncated) note(group, t('仅显示部分关联记录', 'Partial list of links'), 'warn');
+  const partial = result.partial || result.truncated;
+  if (!matches.length && !partial) { info.textContent = t('未查到关联任务', 'No linked tasks found'); return; }
+  if (partial) note(group, t('部分关联记录未核实，请刷新后核对。', 'Some links are unverified. Refresh to check.'), 'warn');
   if (!matches.length) { info.textContent = unknown(); return; }
   const detail = el('div', 'delivery-attempt');
   let index = 0, version = 0, previous, next;
@@ -218,7 +219,9 @@ async function showPlanner(group, sessionId, conversationId, active) {
       button.setAttribute('aria-disabled', 'true');
       try {
         const { openPlanner } = await import('./planner.js');
-        if (current() && button.isConnected) openPlanner({ planId, taskId, attempt, conversationId });
+        if (current() && button.isConnected && conversationId === gitConversationScope()) {
+          openPlanner({ planId, taskId, attempt, conversationId, nativeSessionId: sessionId });
+        }
       } catch {
         if (current()) unavailable(name, t('无法打开任务，请重试。', 'Could not open task. Try again.'));
       } finally {

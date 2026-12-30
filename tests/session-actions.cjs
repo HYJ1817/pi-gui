@@ -364,6 +364,107 @@ const item = id => ({ conversationId: ids[id] || id, kind: 'project', title: 'Ti
       w.showChat(); await tick();
       assert.equal(w.gitConversationScope(), null, 'returning to classic chat releases the scope again');
     });
+    await check('project task browse and return reuse the same runtime without stats or workspace admission', async () => {
+      select('A'); await tick();
+      for (const entry of ['projectTasks', 'navPlanner']) {
+        const before = calls.length;
+        d.getElementById(entry).click(); await tick();
+        d.querySelector('.project-tasks-refresh').click(); await tick();
+        d.querySelector('.project-tasks-back').click(); await tick();
+        assert.equal(w.gitConversationScope(), ids.A);
+        assert.equal(d.getElementById('workSurface').childElementCount, 0);
+        const round = calls.slice(before);
+        assert.equal(round.filter(c => c.path === '/api/plans/project-tasks/list').length, 2);
+        assert.deepEqual(round.filter(c => c.path.startsWith('/api/git')
+          || c.path === '/api/runtime-sessions' && !['focus', 'blur'].includes(c.body?.action)), []);
+      }
+      w.showChat(); await tick();
+    });
+    await check('task return after a failed relation read does not retry workspace admission', async () => {
+      const fetch = w.fetch;
+      let reads = 0;
+      w.fetch = (url, opts) => {
+        if (!String(url).includes('/plans/relations')) return fetch(url, opts);
+        reads++;
+        return Promise.resolve({ ok: false, status: 503, json: async () => ({ ok: false }) });
+      };
+      try {
+        select('B'); await tick();
+        assert.equal(reads, 1);
+        d.getElementById('projectTasks').click(); await tick();
+        d.querySelector('.project-tasks-back').click(); await tick();
+        w.observeRuntimeFrame({ type: 'runtime_event', owner: owner('B'),
+          eventSequence: w.runtimeStore.get(ids.B).cursor + 1, event: { type: 'agent_start' } });
+        await tick();
+        assert.equal(reads, 1);
+      } finally { w.fetch = fetch; w.showChat(); await tick(); }
+    });
+    await check('covered settlement invalidates usage without reading on return or accepting late stats', async () => {
+      const fetch = w.fetch;
+      let reads = 0, late;
+      w.fetch = (url, opts) => {
+        if (!opts?.body || JSON.parse(opts.body).command?.type !== 'get_session_stats') return fetch(url, opts);
+        const sample = tokens => json({ ok: true, data: { sessionId: 'native-B', contextUsage: { tokens, contextWindow: 100000 } } });
+        if (++reads === 2) return new Promise(resolve => { late = () => resolve(sample(15000)); });
+        return Promise.resolve(sample(reads === 1 ? 7000 : 31000));
+      };
+      const settle = () => w.observeRuntimeFrame({ type: 'runtime_event', owner: owner('B'),
+        eventSequence: w.runtimeStore.get(ids.B).cursor + 1, event: { type: 'agent_settled' } });
+      try {
+        select('B'); await tick();
+        assert.equal(w.el.uPct.textContent, '7%');
+        settle(); await tick();
+        d.getElementById('navPlanner').click(); await tick();
+        settle(); await tick();
+        late(); await tick();
+        d.getElementById('settingsReturn').click(); await tick();
+        assert.equal(reads, 2);
+        assert.equal(w.el.uPct.textContent, '—');
+        settle(); await tick();
+        assert.equal(w.el.uPct.textContent, '31%');
+      } finally { w.fetch = fetch; w.showChat(); await tick(); }
+    });
+    await check('replacement and sleeping owners return from settings search without reads or resume', async () => {
+      const probe = item('ReturnProbe');
+      items.push(probe);
+      w.seedRuntimeSnapshot({ backendInstance: 'app-fixture', items });
+      for (const asleep of [false, true]) {
+        select(probe.conversationId); await tick();
+        d.getElementById('navPlanner').click(); await tick();
+        items = items.map(entry => entry.conversationId !== probe.conversationId ? entry : { ...entry,
+          revision: entry.revision + 1, lifecycle: asleep ? 'dormant' : 'ready', hasHistory: true,
+          owner: asleep ? null : { ...entry.owner, runtimeGeneration: 'generation-3' } });
+        w.seedRuntimeSnapshot({ backendInstance: 'app-fixture', items }); await tick();
+        const before = calls.length;
+        const search = d.getElementById('settingsSearchInput');
+        search.focus();
+        search.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await tick();
+        assert.equal(w.workspaceView(), 'runtime');
+        assert.equal(w.gitConversationScope(), probe.conversationId);
+        assert.deepEqual(calls.slice(before).filter(c => c.body?.action === 'resume'
+          || c.body?.command?.type === 'get_session_stats' || c.path === '/api/plans/relations'), []);
+        w.showChat(); await tick();
+      }
+    });
+    await check('settings return and chat command protect the dirty Planner reached from tasks', async () => {
+      select('A'); await tick();
+      d.getElementById('navPlanner').click(); await tick();
+      d.querySelector('.pt-manage').click(); await tick();
+      const goal = d.querySelector('.planner-goal');
+      goal.value = '保留这个草稿';
+      goal.dispatchEvent(new w.Event('input', { bubbles: true }));
+      for (const button of ['settingsReturn', 'navHome']) {
+        d.getElementById(button).click(); await tick();
+        assert.equal(d.getElementById('confirmLayer').hidden, false);
+        d.querySelector('#confirmCard .btn:not(.danger)').click(); await tick();
+        assert.equal(d.querySelector('.planner-goal').value, '保留这个草稿');
+      }
+      d.getElementById('settingsReturn').click(); await tick();
+      d.querySelector('#confirmCard .danger').click(); await tick();
+      assert.equal(w.workspaceView(), 'runtime');
+      w.showChat(); await tick();
+    });
     await check('production Classic composer completes @ after Chinese punctuation without sending', async () => {
       w.showChat(); await tick(); w.S.hasProject = true; w.S.cwd = '/fixture/project';
       const input = d.getElementById('input'), before = calls.length;
@@ -424,6 +525,10 @@ const item = id => ({ conversationId: ids[id] || id, kind: 'project', title: 'Ti
         const call = calls.filter(call => call.path === '/api/session-export').at(-1);
         assert.equal(call.headers['X-Pi-Gui-Runtime-Owner'], undefined);
       } finally { w.S.state = state; w.S.hasProject = false; }
+    });
+    await check('real Registry focus feedback after task return never admits a native query or Git', async () => {
+      const { verifyTaskFocus } = require('./fixtures/project-task-focus.cjs');
+      await verifyTaskFocus({ w, d, tick, json });
     });
     assert.deepEqual(errors, []);
     global.console.log(`Session actions: ${passed}/${passed + failed}; failed=${failed}; skipped=0; jsdom not pixel acceptance`);

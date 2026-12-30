@@ -9019,6 +9019,8 @@ staticCheck();
     window.S.streaming = true;
     check('P14-D 默认 Chat 且 Home 唯一激活', () => $('workspace').dataset.workspaceView === 'chat' && $('navHome').getAttribute('aria-current') === 'page' && $('projectSidebar').querySelectorAll('[aria-current="page"]').length === 1);
     $('navPlanner').click();
+    check('旧任务入口先进入只读列表', () => host.classList.contains('project-tasks') && !host.querySelector('.planner-goal'));
+    host.querySelector('.pt-manage').click();
     check('P14-D Planner 在 Stage 且 Chat 节点仅隐藏', () => $('workspace').dataset.workspaceView === 'planner' && !$('workSurface').hidden && $('chatView').hidden && composer.hidden && $('modal').hidden && conversation.isConnected);
     check('P14-E Planner Tab 语义与可见面板一致', () => [...host.querySelectorAll('[role="tab"]')].every((tab) => tab.getAttribute('aria-selected') === String(tab.classList.contains('on')) && Boolean(window.document.getElementById(tab.getAttribute('aria-controls')))));
     check('P14-D Planner rail 唯一激活', () => $('navPlanner').getAttribute('aria-current') === 'page' && $('projectSidebar').querySelectorAll('[aria-current="page"]').length === 1);
@@ -9155,6 +9157,7 @@ staticCheck();
       $('fileInput') === classicFilePicker && !runtimePicker.isConnected);
 
     $('navPlanner').click();
+    $('workSurface').querySelector('.pt-manage').click();
     const oldSurface = $('workSurface').querySelector('.planner-pane');
     const projectSwitch = window.activateProject('C:\\p14d-project-b', 'P14-D B');
     check('P14-D 切项目立即返回 Chat 并卸载旧 Surface', () => $('workspace').dataset.workspaceView === 'chat' && $('workSurface').childElementCount === 0 && oldSurface && !oldSurface.isConnected);

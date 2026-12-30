@@ -188,7 +188,7 @@ export function createVerifier({
      * 原来只比 `=== plan.id`，于是「Plan A 在跑，去验证同一个 workspace 的 Plan B」
      * 能穿过去：两个主体同时在同一个工作区里跑命令。 */
     if (scheduler && typeof scheduler.activePlanId === 'function' && scheduler.activePlanId() !== null) {
-      return { ok: false, code: 'plan-active', error: `计划 ${scheduler.activePlanId()} 正在执行，等它结束或先停止计划，再运行验证` };
+      return { ok: false, code: 'plan-active', error: '有计划正在执行，等它结束或先停止计划，再运行验证' };
     }
 
     const blocked = scheduler?.writeBlocked?.(plan);
@@ -206,11 +206,10 @@ export function createVerifier({
      * 一个实际执行者，所以只要还有别的验证在跑就直接拒绝，**不排队**
      *（排队意味着「点一下、等一会儿、自己开始跑」，那更吓人也更难解释）。 */
     if (running.size > 0) {
-      const other = activeVerification();
       return {
         ok: false,
         code: 'verification-active',
-        error: `另一次独立验证正在运行（${other.planId} / ${other.taskId} 第 ${other.attempt} 次），请先停止它`,
+        error: '另一次独立验证正在运行，请先停止它',
       };
     }
 
@@ -281,7 +280,7 @@ export function createVerifier({
      * 的场景 —— 测试、以及将来可能的「重启服务而不退出进程」。 */
     shuttingDown = false;
 
-    running.set(key, { planId, taskId, attempt, controller, command, startedAt });
+    running.set(key, { planId, taskId, attempt, controller, command, startedAt, projectRoot: plan.projectRoot });
     /* 先落盘 running 再跑命令：界面刷新一次就能看到「正在验证…」，
      * 而不是等命令结束才出现一行结果。 */
     mutateAttempt(planId, taskId, attempt, (a) => {
@@ -406,5 +405,6 @@ export function createVerifier({
     running.clear();
   }
 
-  return { start, stop, shutdown, isRunning, hasRunning, activeVerification, runningKeys, _summarize: summarize };
+  return { start, stop, shutdown, isRunning, hasRunning, activeVerification, runningKeys,
+    activeProjectRoot: () => running.values().next().value?.projectRoot ?? null, _summarize: summarize };
 }

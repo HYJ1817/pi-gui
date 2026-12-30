@@ -1,0 +1,97 @@
+/* A workspace list, using the same navigation, filters and text controls as
+   the rest of the shell. The conversation stays mounted behind the surface. */
+.project-sidebar:not(.settings-mode) #projectTasks[aria-current="page"] {
+  background: var(--ds-bg-sidebar-selected);
+  color: var(--ds-text-sidebar);
+}
+.project-sidebar:has(#projectTasks[aria-current="page"]) .pj-sess.on:not(:hover) {
+  background: transparent;
+}
+.project-tasks {
+  container-type: inline-size;
+  color: var(--ds-text-primary);
+  overflow-wrap: anywhere;
+  font-size: var(--text-md);
+}
+.pt-page {
+  width: min(100%, 840px);
+  margin-inline: auto;
+  padding: var(--ui-space-2) var(--ui-space-3) var(--ui-space-6);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.pt-toolbar, .pt-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  flex-wrap: wrap;
+}
+.pt-toolbar { margin-bottom: var(--ui-space-5); }
+.project-tasks-back { margin-right: auto; }
+.pt-heading { justify-content: space-between; margin-bottom: var(--ui-space-4); }
+.pt-page h2 {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--leading-body);
+}
+.project-tasks-search { width: min(100%, 224px); }
+.project-tasks-search > svg, .project-task-row > svg {
+  flex: none;
+  color: var(--ds-text-muted);
+}
+.pt-page .ds-segment-item.is-active { font-weight: var(--font-weight-semibold); }
+.pt-note, .pt-meta, .pt-empty {
+  color: var(--ds-text-muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-body);
+}
+.pt-note { margin: var(--ui-space-3) 0; }
+.pt-note.pt-error { color: var(--ds-text-danger); }
+.pt-list { margin: 0 calc(-1 * var(--ui-space-2)); }
+.project-task-row {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-3);
+  width: 100%;
+  min-width: 0;
+  padding: var(--ui-space-3) var(--ui-space-2);
+  font: inherit;
+  line-height: var(--leading-body);
+  color: inherit;
+  text-align: start;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+}
+.project-task-row:hover { background: var(--ds-bg-hover); }
+.project-task-row:active { background: var(--ds-bg-active); }
+.project-task-row:focus-visible, #projectTasks:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.pt-body { flex: 1; min-width: 0; }
+.pt-title, .project-task-row .pt-meta {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.pt-title, .pt-status { font-weight: var(--font-weight-medium); }
+.project-task-row .pt-meta { margin-top: 2px; }
+.pt-state { text-align: end; max-width: 36%; font-size: var(--text-sm-plus); }
+.pt-empty, .pt-expand { margin-inline: var(--ui-space-2); }
+.project-tasks-more { margin-top: var(--ui-space-3); }
+.project-task-detail > p { margin: var(--ui-space-3) 0; }
+.pt-fact, .pt-summary { white-space: pre-wrap; line-height: var(--leading-relaxed); }
+.project-task-open { margin-top: var(--ui-space-4); }
+@container (max-width: 480px) {
+  .pt-page { padding-inline: var(--ui-space-2); scrollbar-gutter: auto; }
+  .pt-toolbar { margin-bottom: var(--ui-space-3); }
+  .project-tasks-search { width: 100%; }
+  .project-task-row { gap: var(--ui-space-2); }
+  .project-task-row > svg:first-child { display: none; }
+  .pt-title, .project-task-row .pt-meta { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+}

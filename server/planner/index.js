@@ -20,6 +20,8 @@
  */
 import { json, readBody, parseJsonObject } from '../http-utils.js';
 import { isSafeSessionId } from '../../lib/session-id.js';
+import { createProjectTasks, matchesTaskScope } from './project-tasks.js';
+import { sameProjectRoot } from './store.js';
 import {
   DEFAULT_CONCURRENCY,
   MAX_CONCURRENCY,
@@ -41,6 +43,8 @@ import {
 } from './model.js';
 
 const MAX_BODY = 512 * 1024;
+// Keep the single segment "project-tasks" available to existing plan IDs.
+const PROJECT_TASKS_PATH = '/api/plans/project-tasks/list';
 /** 一次反向查询最多回多少条命中（一个会话被几十个任务用过是可能的，
  *  但界面上只需要一个能展开的列表，不需要把整个项目的历史都端上来）。 */
 const MAX_RELATION_MATCHES = 50;
@@ -127,7 +131,7 @@ export function buildPlannerPrompt({ goal, title, agentIds, maxTasks = 8 }) {
   ].join('\n');
 }
 
-export function createPlanner({ runtime, registry, store, scheduler, env = process.env, sessionDir = null, generate = null, sessions = null, verifier = null, executionBlocked = () => false, withConversation = null }) {
+export function createPlanner({ runtime, registry, store, scheduler, env = process.env, sessionDir = null, generate = null, sessions = null, verifier = null, executionBlocked = () => false, withConversation = null, taskScope = null }) {
   const generating = new Map();
   function isolationError(cwd) {
     const blocked = executionBlocked(cwd);
@@ -204,7 +208,9 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
     if (!parsed) {
       return { ok: false, error: '模型没有返回可解析的 JSON 计划', raw: g.raw, errors: ['抽不出 JSON 对象'] };
     }
-    const normalized = normalizePlan({ ...parsed, goal: parsed.goal || goal, title: parsed.title || title, source: g.raw }, {
+    // A generated draft cannot choose an existing plan's file, including one
+    // belonging to a different project.
+    const normalized = normalizePlan({ ...parsed, id: undefined, goal: parsed.goal || goal, title: parsed.title || title, source: g.raw }, {
       agentIds: registry.ids(),
       projectRoot: cwd,
     });
@@ -459,9 +465,9 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
    *
    * 没注入 sessions 时（单测）原样返回，行为与 P7 之前一致。
    */
-  async function planView(plan) {
+  async function planView(plan, activity) {
     // 与本次读取的计划绑定；会话注解 await 后不能把更新一轮的标识贴给旧视图。
-    const executionActive = scheduler.activePlanId() === plan.id;
+    const executionActive = activity.activePlanId === plan.id;
     const persistenceIssue = scheduler.persistenceIssue?.(plan) || null;
     const executionRunId = executionActive ? scheduler.activeRunId?.(plan.id) ?? null : null;
     const resolve = sessions?.resolveManyByUuidAsync || sessions?.resolveManyByUuid;
@@ -481,12 +487,8 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
     const byId = new Map(plan.tasks.map((t) => [t.id, t]));
     return {
       ...plan,
-      /* P9 收口：**全 workspace 级**的「现在有独立验证在跑」。放在 plan view 上
-       * 而不是响应的顶层，是因为前端只存 `r.plan` —— 放顶层会被丢掉，
-       * 于是「验证在跑时禁用开始/编辑/删除/重试」就永远不生效。
-       * 带身份（planId / taskId / attempt）是刻意的：用户要知道该去停哪一条。
-       * 与上面那些一样是**视图字段，绝不写回文件**。 */
-      verificationActive: verifier && typeof verifier.activeVerification === 'function' ? verifier.activeVerification() : null,
+      verificationActive: activity.verificationActive,
+      busy: activity.busy,
       // Terminal-looking tasks can still belong to a scheduler that is draining.
       executionActive,
       executionRunId,
@@ -526,7 +528,8 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
              * 留着一条 running（要等下次启动的 recoverAll 才翻正）。liveness 的
              * 权威是 Verifier 内存里的那张表，所以这里把它注进来 ——
              * 界面据此决定给不给「停止验证」。同样是**视图字段，绝不写回文件**。 */
-            if (verifier) out.verificationRunning = verifier.isRunning(plan.id, t.id, a.attempt);
+            if (verifier) out.verificationRunning = activity.verificationActive?.planId === plan.id
+              && verifier.isRunning(plan.id, t.id, a.attempt);
             return out;
           }),
         };
@@ -535,7 +538,9 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
   }
 
   async function payload(plan, extra = {}) {
-    return { ok: true, plan: await planView(plan), counts: summarizePlan(plan), ...extra };
+    const activity = projectActivity(plan.projectRoot);
+    return { ok: true, plan: await planView(plan, activity), counts: summarizePlan(plan),
+      activePlanId: activity.activePlanId, busy: activity.busy, ...extra };
   }
 
   function loadPlan(id) {
@@ -545,15 +550,40 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
 
   /** 计划属于哪个项目 —— 防止 A 项目的计划被 B 项目的界面操作（§35）。 */
   function ownedByCurrentProject(plan, cwd) {
-    if (!cwd) return false;
-    const norm = (p) => (process.platform === 'win32' ? String(p || '').toLowerCase() : String(p || ''));
-    return norm(plan.projectRoot) === norm(cwd);
+    return sameProjectRoot(plan.projectRoot, cwd);
+  }
+
+  function projectActivity(cwd) {
+    if (!cwd) return { activePlanId: null, verificationActive: null, busy: false };
+    const active = scheduler.activePlanId();
+    const verification = verifier?.activeVerification?.();
+    // Use the live owner's root even if its file has disappeared or changed.
+    const belongs = (source, id) => id && sameProjectRoot(
+      source.activeProjectRoot ? source.activeProjectRoot() : loadPlan(id)?.projectRoot, cwd);
+    return {
+      activePlanId: belongs(scheduler, active) ? active : null,
+      verificationActive: belongs(verifier, verification?.planId) ? verification : null,
+      busy: Boolean(active || verification || verifier?.hasRunning?.()),
+    };
+  }
+
+  const projectTasks = createProjectTasks({ taskScope, store, scheduler, verifier });
+  async function readTasks(req, res, url, conversationId) {
+    if (req.method !== 'GET') return json(res, 405, { ok: false, error: 'Method not allowed' });
+    const page = await projectTasks(conversationId, req.headers?.['x-pi-gui-task-scope'], url.searchParams, () => res.destroyed);
+    if (res.destroyed) return;
+    return json(res, page.ok ? 200 : page.code === 'plans_unavailable' ? 503 : 409, page);
+  }
+
+  function staleWorkspace(res) {
+    return json(res, 409, { ok: false, code: 'stale_workspace', error: '会话所属工作区不可用。' });
   }
 
   async function handleScoped(req, res, url) {
     const conversationId = req.headers['x-pi-gui-planner-conversation'];
-    if (typeof conversationId !== 'string' || !/^[a-f\d-]{36}$/i.test(conversationId) || !withConversation)
-      return json(res, 409, { ok: false, code: 'stale_workspace', error: '会话所属工作区不可用。' });
+    if (typeof conversationId !== 'string' || !/^[a-f\d-]{36}$/i.test(conversationId)) return staleWorkspace(res);
+    if (url.pathname === PROJECT_TASKS_PATH) return readTasks(req, res, url, conversationId);
+    if (!withConversation) return staleWorkspace(res);
     try { return await withConversation(conversationId, scope => handle(req, res, url, scope)); }
     catch (error) {
       /* 只有 scope 解析失败才翻译成 409；handler 内部异常（计划落盘失败、
@@ -570,17 +600,23 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
     const pathname = url.pathname;
     const method = req.method;
     const cwd = scope ? scope.cwd : runtime.getCurrentCwd();
+    if (pathname === PROJECT_TASKS_PATH) return readTasks(req, res, url, null);
+    const generationAtEntry = scope ? null : runtime.getWorkspaceGeneration?.();
+    if (!matchesTaskScope(req.headers?.['x-pi-gui-task-scope'], scope || {
+      cwd, workspaceEpoch: String(generationAtEntry),
+    })) return staleWorkspace(res);
 
     /* GET /api/agents */
     if (pathname === '/api/agents') {
       if (method !== 'GET') return json(res, 405, { ok: false, error: 'Method not allowed' });
       const agents = registry.list();
+      const { activePlanId, busy } = projectActivity(cwd);
       return json(res, 200, {
         ok: true,
         agents,
         available: agents.filter((a) => a.available).map((a) => a.id),
         auto: registry.resolveAuto(null),
-        activePlanId: scheduler.activePlanId(),
+        activePlanId, busy,
         hasProject: Boolean(cwd),
       });
     }
@@ -623,8 +659,8 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
        *
        * **刻意不维护第二份索引。** 答案直接来自 plan 文件里的 `attempt.sessionId`
        * —— 那是单一真相（规格 §5 明确要求「不要出现 task 说 A、session-index 说 B」
-       * 这种两份可漂移的关系）。所以这里是一次有界扫描：先按 projectRoot 过滤出
-       * 当前项目的计划（计划数有上限），再遍历它们的 attempts。
+       * 这种两份可漂移的关系）。先按 projectRoot 过滤出当前项目的计划，
+       * 再遍历它们的 attempts，返回命中数有上限。
        * 会话正文一个字都不读 —— 只读关系字段。
        *
        * 位置：必须排在下面的 `:id` 处理之前，和 `generate` 同一类特例。 */
@@ -635,7 +671,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
         // 来自 HTTP 的不可信输入：先按 pi 的字符集挡一道，再拿去找东西
         if (!isSafeSessionId(sessionId)) return json(res, 400, { ok: false, error: '缺少合法的 sessionId' });
         if (scope && scope.sessionId !== sessionId) return json(res, 409, { ok: false, code: 'stale_session' });
-        const { plans } = store.list({ projectRoot: cwd });
+        const { plans, broken } = store.list({ projectRoot: cwd, limit: Infinity });
         const matches = [];
         for (const p of plans) {
           for (const t of p.tasks) {
@@ -664,6 +700,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
           hasProject: true,
           sessionId,
           matches: matches.slice(0, MAX_RELATION_MATCHES),
+          partial: Boolean(broken?.length),
           truncated: matches.length > MAX_RELATION_MATCHES,
         });
       }
@@ -671,16 +708,14 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
       /* GET /api/plans  |  POST /api/plans */
       if (parts.length === 0) {
         if (method === 'GET') {
-          const { plans, broken } = store.list({ projectRoot: cwd });
+          // A selection outside the first 500 would otherwise be cleared on reload.
+          const { plans, broken } = cwd ? store.list({ projectRoot: cwd, limit: Infinity }) : { plans: [], broken: [] };
           return json(res, 200, {
             ok: true,
             hasProject: Boolean(cwd),
             plans: plans.map(p => ({ ...store.summary(p), persistenceIssue: scheduler.persistenceIssue?.(p) || null })),
-            broken,
-            activePlanId: scheduler.activePlanId(),
-            /* P9 收口：列表页也要知道「有验证在跑」，否则刷新那一侧会把
-             * 禁用态丢掉（`reload()` 走的是这个接口）。 */
-            verificationActive: verifier && typeof verifier.activeVerification === 'function' ? verifier.activeVerification() : null,
+            broken, partial: Boolean(broken?.length),
+            ...projectActivity(cwd),
           });
         }
         if (method === 'POST') {
@@ -737,6 +772,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
           expectedCancellation = body;
         }
       }
+      if (!cwd) return json(res, 403, { ok: false, error: '还没有选择项目' });
       const plan = loadPlan(id);
       if (!plan) return json(res, 404, { ok: false, error: '找不到这个计划' });
       if (!ownedByCurrentProject(plan, cwd)) {
@@ -745,7 +781,10 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
 
       if (parts.length === 1) {
         if (method === 'GET') {
-          return json(res, 200, await payload(plan, { agents: checkAgents(plan), activePlanId: scheduler.activePlanId() }));
+          const result = await payload(plan, { agents: checkAgents(plan) });
+          if (!scope && (cwd !== runtime.getCurrentCwd() || generationAtEntry !== runtime.getWorkspaceGeneration?.()))
+            return staleWorkspace(res);
+          return json(res, 200, result);
         }
         if (method === 'PUT') {
           // 读请求体会让出执行权。读之前快速拒绝，读完后直到写盘的同步段再验一次。
@@ -933,7 +972,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
         if (plan.concurrency == null) plan.concurrency = DEFAULT_CONCURRENCY;
         const r = await scheduler.start(plan);
         if (!r.ok) return json(res, 200, { ok: false, error: r.error, code: r.code });
-        return json(res, 200, { ok: true, planId: plan.id, activePlanId: scheduler.activePlanId() });
+        return json(res, 200, { ok: true, planId: plan.id, activePlanId: projectActivity(cwd).activePlanId });
       }
       if (action === 'stop') {
         // stop() 操作的是全局活动实例。校验到停止必须在同一个同步段内，

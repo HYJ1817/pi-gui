@@ -1,0 +1,656 @@
+{
+  "head": "174ede53e65c94d8854a2f16e1ab88ee44b7c122",
+  "source": {
+    "tests/project-tasks-shots.cjs": "e840c5c77896acfb6f39e37ed8793cde2ff8163cf7118eb5b7069b4dbed6f3d4",
+    "tests/project-tasks-fixture.cjs": "77a59e777c2262f8fccc3387e6a08a3c28f76ba0409fb007d9c3052e76a148b4",
+    "public/app.js": "9600328131670e37db823d642e9fce2c84e063cf5109478ee63ecdd4d0f0cfc0",
+    "public/api.js": "8b3d8344ecb06e035b7bfc7c96b6fbcd435ad9ca58aec0e88bfbb1f6826ec654",
+    "public/index.html": "0dc5fea6c096311592589d1d47d22ccb6ad86759f530ae7b1a92a2f1543aefa6",
+    "public/session-board-model.js": "5f27170a8cda9db24ab2efeedcca71e414a618ad42c09ce04fd931ffda0f13a8",
+    "public/planner.js": "9de365beb64dd59c8fd85e34d182114bf1794a7b676160b350bc9b822409c11f",
+    "public/ui/workspace-surface.js": "0c944e13efdf2cc8ba37f8ba41897ab27067fc348736a5251c8389fb55986345",
+    "public/subagent-receipts.js": "197a655d77610a9107c93c45e006ce7b633cdbcb90a854d0cc7169fc3135c0ac",
+    "public/ui/settings-surface.js": "7fb729fdc2d7d5313387f87a64c37a4e0ac694854bc87f334810f3c86aea8205",
+    "public/runtime-conversation.js": "3dff982c81a6ff8d3cc5f8cc54e9de97329fbdc728919109a39fbb71f1959d28",
+    "public/subagent-tasks.js": "7540f7cd595978eee7fd9bb4b5a604f51301c2a02017f9c17d76eb3598832300",
+    "public/session-plans.js": "0192b3f7cea8de543d173bcb80f50f21565de64550f207ba5bf6737b0aff93e4",
+    "public/usage.js": "44868a5a33711cf23937d516348e736985b9ea17bdf2c89c7b3dbd682ce7befc",
+    "public/git.js": "8a25409d10338d94ad1d2f14a604772468965bdb8a95cd0a017000e1414451ec",
+    "public/skills/page.js": "b9dea6c7042f991ed904684122eea401d0ba9ed5fbec4e61d74f6db2b0e27d26",
+    "public/tokens.css": "73780e20d75d2a4a484a0510019469559fe68412cc3c13179d6cebc6ca303856",
+    "public/ui/primitives.css": "c628f6b58ae6bc1d7649104279322146e5388595c81deca373b549f6acdf833d",
+    "server/planner/project-tasks.js": "f61321b8f5a98e619f2606e541645458f7024aad3bca22959d5dbfc6c3d07cc7",
+    "server/planner/model.js": "717de5cd4d95733dc9b86a8e30d7c24f39533d9e4db058e47fb7860358214ab2",
+    "server/ordinary-sessions.js": "7e48d4288773d63d0e5c07c9c0a3bab6c3e71ddccd9038bd7bab2841c5319482",
+    "public/project-task-model.js": "0ca790b1bab23db07d9e176ef8a9c943de293f7a8f1a1410859489aff738420a",
+    "public/project-task-query.js": "27665e52a720dc9bb057a777c4dda0b60262b70a6627053ebe9bdf48db277c0c",
+    "public/project-tasks.css": "b25e13eaaf73af8778cba82f72079158523183998baf4e80e11d780cea9a5879",
+    "public/project-tasks.js": "7e6989621e34a8379745b1798f776fb1d4386e8c43efacfe22555596d0a98244"
+  },
+  "platform": "win32",
+  "browser": "Chrome/159.0.8154.113",
+  "inputs": "CDP keyboard / pointer, isolated fetch and SSE",
+  "checks": 280,
+  "passed": true,
+  "errors": [],
+  "unexpectedNetwork": [],
+  "screenshots": 65,
+  "samples": [
+    {
+      "name": "classic-thinking",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "retained": false
+    },
+    {
+      "name": "classic-tasks",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "classic-focus",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "classic-attempt",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "classic-planner",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "retained": false
+    },
+    {
+      "name": "classic-return",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "retained": true
+    },
+    {
+      "name": "classic-settings",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "classic-shortcut",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "A-thinking",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "retained": false
+    },
+    {
+      "name": "A-tasks",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "A-focus",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "A-attempt",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "A-planner",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "retained": true
+    },
+    {
+      "name": "A-return",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "retained": true
+    },
+    {
+      "name": "A-settings",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "A-shortcut",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "1320-zh-CN-light-list",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": true
+    },
+    {
+      "name": "1320-zh-CN-light-review",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "1320-zh-CN-light-long",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "1320-zh-CN-light-loading",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "1320-zh-CN-light-error",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "1320-zh-CN-light-partial",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "1320-zh-CN-light-unverified",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "1320-zh-CN-dark-list",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "1320-zh-CN-dark-review",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "1320-zh-CN-dark-long",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "1320-zh-CN-dark-loading",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "1320-zh-CN-dark-error",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "1320-zh-CN-dark-partial",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": true
+    },
+    {
+      "name": "1320-zh-CN-dark-unverified",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "700-zh-CN-light-list",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "700-zh-CN-light-review",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "700-zh-CN-light-long",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "700-zh-CN-light-loading",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "700-zh-CN-light-error",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": true
+    },
+    {
+      "name": "700-zh-CN-light-partial",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "700-zh-CN-light-unverified",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "700-zh-CN-dark-list",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "700-zh-CN-dark-review",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": true
+    },
+    {
+      "name": "700-zh-CN-dark-long",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "700-zh-CN-dark-loading",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": true
+    },
+    {
+      "name": "700-zh-CN-dark-error",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "700-zh-CN-dark-partial",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "700-zh-CN-dark-unverified",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "700-en-light-list",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "700-en-light-review",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "700-en-light-long",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": false
+    },
+    {
+      "name": "700-en-dark-list",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": true
+    },
+    {
+      "name": "700-en-dark-review",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "700-en-dark-long",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "large-page-1",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "large-unloaded",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "large-page-2",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 7.662827876742547,
+      "retained": false
+    },
+    {
+      "name": "large-final-attempt",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": true
+    },
+    {
+      "name": "large-planner",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "retained": false
+    },
+    {
+      "name": "large-restored",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "race-012",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "race-210",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "approval",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "approval-location",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "retained": false
+    },
+    {
+      "name": "light-empty",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 4.705273738581486,
+      "retained": true
+    },
+    {
+      "name": "dark-empty",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "cold-cache",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": true
+    },
+    {
+      "name": "stale",
+      "width": 700,
+      "height": 600,
+      "overflow": 0,
+      "contrast": 8.128002882918869,
+      "retained": false
+    },
+    {
+      "name": "sleeping-return",
+      "width": 1320,
+      "height": 820,
+      "overflow": 0,
+      "retained": true
+    }
+  ],
+  "interactions": [
+    "classic project opens one scoped instance",
+    "classic second attempt facts",
+    "classic Escape to same row",
+    "classic exact review focused",
+    "classic restores search and review focus",
+    "classic disposes task DOM",
+    "classic restores chat",
+    "classic settings opens one scoped instance",
+    "classic-settings disposes task DOM",
+    "classic-settings restores chat",
+    "classic shortcut opens one scoped instance",
+    "classic-shortcut disposes task DOM",
+    "classic-shortcut restores chat",
+    "A project opens one scoped instance",
+    "A second attempt facts",
+    "A Escape to same row",
+    "A exact review focused",
+    "A restores search and review focus",
+    "A disposes task DOM",
+    "A restores chat",
+    "A settings opens one scoped instance",
+    "A-settings disposes task DOM",
+    "A-settings restores chat",
+    "A shortcut opens one scoped instance",
+    "A-shortcut disposes task DOM",
+    "A-shortcut restores chat",
+    "A shortcut opens one scoped instance",
+    "1320-zh-CN-light pressed",
+    "1320-zh-CN-light long title and action",
+    "1320-zh-CN-light disabled while loading",
+    "1320-zh-CN-light error not empty",
+    "1320-zh-CN-light partial not empty",
+    "1320-zh-CN-light unverified not empty",
+    "1320-zh-CN-light recovered",
+    "A shortcut opens one scoped instance",
+    "1320-zh-CN-dark pressed",
+    "1320-zh-CN-dark long title and action",
+    "1320-zh-CN-dark disabled while loading",
+    "1320-zh-CN-dark error not empty",
+    "1320-zh-CN-dark partial not empty",
+    "1320-zh-CN-dark unverified not empty",
+    "1320-zh-CN-dark recovered",
+    "A project opens one scoped instance",
+    "700-zh-CN-light pressed",
+    "700-zh-CN-light long title and action",
+    "700-zh-CN-light disabled while loading",
+    "700-zh-CN-light error not empty",
+    "700-zh-CN-light partial not empty",
+    "700-zh-CN-light unverified not empty",
+    "700-zh-CN-light recovered",
+    "A project opens one scoped instance",
+    "700-zh-CN-dark pressed",
+    "700-zh-CN-dark long title and action",
+    "700-zh-CN-dark disabled while loading",
+    "700-zh-CN-dark error not empty",
+    "700-zh-CN-dark partial not empty",
+    "700-zh-CN-dark unverified not empty",
+    "700-zh-CN-dark recovered",
+    "A shortcut opens one scoped instance",
+    "700-en-light pressed",
+    "700-en-light long title and action",
+    "700-en-light reduced motion",
+    "A shortcut opens one scoped instance",
+    "700-en-dark pressed",
+    "700-en-dark long title and action",
+    "700-en-dark reduced motion",
+    "A project opens one scoped instance",
+    "bounded local expansion",
+    "restore list anchor",
+    "incomplete search distinguishes empty",
+    "501st plan has one review and one past attempt",
+    "501st review only in attention lane",
+    "last plan in Planner",
+    "last plan restored",
+    "A project opens one scoped instance",
+    "B project opens one scoped instance",
+    "A project opens one scoped instance",
+    "A-B-A 012",
+    "A project opens one scoped instance",
+    "B project opens one scoped instance",
+    "A project opens one scoped instance",
+    "A-B-A 210",
+    "A project opens one scoped instance",
+    "approval distinct from review",
+    "B shortcut opens one scoped instance",
+    "B shortcut opens one scoped instance",
+    "B shortcut opens one scoped instance",
+    "cold cache is not empty",
+    "B has only its own plans",
+    "stale workspace clears tasks",
+    "B settings opens one scoped instance",
+    "covered session becomes dormant",
+    "Escape clears settings search before leaving",
+    "settings menu Escape does not resume",
+    "dormant history still visible",
+    "retirement only refreshes sidebar and saved history",
+    "all pages bound",
+    "browse no get_session_stats or Git",
+    "browse no business writes, starts, models or extra reads",
+    "return no get_session_stats or Git",
+    "return no business writes, starts, models or extra reads",
+    "settings no get_session_stats or Git",
+    "settings no business writes, starts, models or extra reads"
+  ]
+}

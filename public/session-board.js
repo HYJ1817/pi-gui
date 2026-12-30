@@ -240,7 +240,7 @@ export function createSessionBoard(pane, { conversationId, plannerAlive, viewSes
     }
     if (row.kind === 'planner') {
       actions.append(button(t('查看任务', 'View task'), () =>
-        navigate(valid => viewTask(row.planId, row.taskId, valid)), 'tiny'));
+        navigate(valid => viewTask(row.planId, row.taskId, valid, row.attempt)), 'tiny'));
       if (row.attempt) actions.append(button(t('执行会话', 'Run history'), () =>
         navigate(valid => viewAttempt(row.planId, row.taskId, row.attempt, valid))));
     }
@@ -336,7 +336,8 @@ export function createSessionBoard(pane, { conversationId, plannerAlive, viewSes
       const result = await fetchPlans(conversationId);
       if (!valid()) return;
       const ids = new Set();
-      failed = !result?.ok || !Array.isArray(result.plans) || !!result.broken?.length;
+      failed = !result?.ok || !Array.isArray(result.plans) || !!result.broken?.length
+        || !!result.partial || !!result.truncated || !!result.hasMore;
       if (result?.ok && Array.isArray(result.plans)) for (const item of result.plans) {
         if (!matchesBoardRoot(item, cwd) || !/^[a-zA-Z0-9_-]{1,80}$/.test(item.id)) { failed = true; continue; }
         ids.add(item.id);
