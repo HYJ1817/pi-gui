@@ -93,9 +93,6 @@ pending 不接受第二次思考写入，只发送原生清单中的值。HTTP A
 Pi response 和实际回读；思考值与原模型身份、请求值都须吻合，模型切换也核对目标身份。
 失败或夹档/忽略不报告成功。
 
-此合同取代 [P32.4 §11](p32-4-acceptance.md#11-model-isolation) 当时的保守操作规则，
-不追溯修改历史验收结论。验证、窗口截图与边界见 [Z5-2 验收](Z5-2-acceptance.md)。
-
 ## UI 与安全边界
 
 模型列表保持 Provider 折叠交互，第二行最多展示推理、图片、Tools、Context；

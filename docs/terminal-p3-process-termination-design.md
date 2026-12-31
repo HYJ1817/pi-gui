@@ -3,8 +3,7 @@
 日期：2026-11-13  
 分支：设计时 `feat/terminal-p3-keep-alive`（P3-A）；P3-B 实现分支
 `feat/terminal-p3b-identity-kill`  
-状态：**设计 / 审计。P3-A 未实现终止改造；P3-B 已于 2026-11-13 按第 6.2 节实现，
-验收见 [terminal-p3b-termination-acceptance.md](terminal-p3b-termination-acceptance.md)。**  
+P3-B 已于 2026-11-13 按第 6.2 节实现。仍存在第 2.7 节所述的进程身份风险。
 范围：Windows 10/11、Electron 44、node-pty 1.1.0、ConPTY；审计
 `server/terminal-process.js`、`server/terminal.js`、`electron/main.cjs` 以及仓库中其它
 `taskkill /T` 路径。
@@ -198,7 +197,7 @@ Node 的 `ChildProcess` 对象通常还持有后端进程句柄，`server.kill()
 
 ### 2.7 P2 已经记录了这个风险
 
-`docs/terminal-p2-acceptance.md:215-218` 明确写着：
+进程树清理有以下限制。
 
 > `taskkill /T` 只能清理当时仍在进程树中的后代；若子进程先自行脱离父链，P2 不声称
 > 能追踪到它。Windows 的树杀仍以 PID 为句柄：若 shell 的 PID 在 exit 丢失后被系统
@@ -705,8 +704,7 @@ PID 可以作为内存字段用于 `OpenProcess`，但不进日志/诊断报告�
   退出不会解引用已置空的 `server`。
 
 实现没有改变第 3 节的根因判断：查询与 `taskkill` 仍是两步，TOCTOU 仍在；后代枚举
-仍按 PID，P3-C 的 Job Object 仍是完整修复。验收结果见
-[terminal-p3b-termination-acceptance.md](terminal-p3b-termination-acceptance.md)。
+仍按 PID，P3-C 的 Job Object 仍是完整修复。
 
 ### 6.3 P3-C：上游 node-pty Job-at-creation
 
@@ -1260,7 +1258,7 @@ gone.”（`:838-844` 附近的注释）。P3-B/P3-C 应沿用这个模式，并
 | 后端树杀 | `electron/main.cjs:394-422` |
 | Agent 树杀 | `server/agents/cli.js:155-166` |
 | Git 树杀 | `lib/git.js:127-132` |
-| P2 验收（既有风险） | `docs/terminal-p2-acceptance.md:215-218` |
+| 进程树清理风险 | 本文第 2.7 节 |
 | 终端安全边界 | `docs/security.md:729-768` |
 | P31 Job 范式 | `docs/p31-managed-process.md`、`extensions/pi-gui-process/runner-win.ps1` |
 | ADR 0032 PID 复用要求 | `docs/adr/0032-worktree-multisession.md:171` |
@@ -1284,17 +1282,14 @@ gone.”（`:838-844` 附近的注释）。P3-B/P3-C 应沿用这个模式，并
 - 没有运行完整 `npm test`；这是纯文档变更，按 `docs/testing.md:19` 的“纯文档 /
   无行为影响”条款说明原因后跳过，且没有重建产物；
 - 本文交付只新增本文；`AGENTS.md`、`REVIEW.md`、`docs/security.md` 与生产代码不在
-  本文的改动范围内；工作区中的 P3-A keep-alive 修改与其它既有改动属于各自的范围；
-- 本文写作时没有提交、推送、合并或发版；P3-A 分支的提交、推送、审查与 PR 由该分支
-  的验收流程分别记录，见
-  [terminal-p3-keep-alive-acceptance.md](terminal-p3-keep-alive-acceptance.md)。
+  本文的改动范围内。
 
 ### 13.2 本轮实际做过什么
 
 - 读取并审计了 `server/terminal-process.js`、`server/terminal.js`、
   `electron/main.cjs`、`server/agents/cli.js`、`lib/git.js`、
   `tests/files-terminal.cjs`、`tests/terminal-source-check.cjs`、
-  `tests/terminal-electron-check.cjs`、`docs/terminal-p2-acceptance.md`、
+  `tests/terminal-electron-check.cjs`、
   `docs/security.md`、`docs/code-signing.md`、`docs/testing.md`；
 - 读取了 `node_modules/node-pty` 1.1.0 的 `conpty.cc`、`windowsPtyAgent.js`、
   `conpty_console_list.cc`、`conpty_console_list_agent.js`；
@@ -1320,7 +1315,7 @@ gone.”（`:838-844` 附近的注释）。P3-B/P3-C 应沿用这个模式，并
    `server/agents/cli.js` / `lib/git.js` 的 `killTree`；`installer/pi-gui.nsi` 的
    `/IM` 杀法另行审查。
 5. **文档同步**：如果 P3-B/P3-C 落地，更新 `docs/security.md` 的终端段、
-   `docs/terminal-p2-acceptance.md` 的剩余风险、`docs/architecture.md` 的终端原语
+   本文第 2.7 节的剩余风险、`docs/architecture.md` 的终端原语
    说明；不要只改本文。
 
 ### 13.4 回滚

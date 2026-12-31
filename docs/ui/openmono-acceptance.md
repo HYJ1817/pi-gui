@@ -46,22 +46,11 @@
 
 在 `76006937` 的初次验收中，`node tests/terminal-electron-check.cjs` 能启动打包应用及真实 PowerShell ConPTY，但旧测试入口没有挂载 xterm。该问题在下述最终收尾复验中已覆盖。
 
-## 代表截图
-
-截图来自打包资源渲染矩阵的生产组件和合成内容。完整矩阵和结构化检查由上述命令生成。
-
-| 外观 · 深色 100% | 代码与源码 · 浅色 100% |
-| --- | --- |
-| [![外观字体设置](openmono-evidence/settings.png)](openmono-evidence/settings.png) | [![混排、行内代码、代码块与源码预览](openmono-evidence/code.png)](openmono-evidence/code.png) |
-| **Diff 与 Changes · 浅色 150%** | **终端 · 深色 150%** |
-| [![Diff 与 Changes](openmono-evidence/diff.png)](openmono-evidence/diff.png) | [![终端混排和 Nerd 图标](openmono-evidence/terminal.png)](openmono-evidence/terminal.png) |
-
 ## 修改文件与验证边界
 
 - 前端：`public/about.js`、`appearance.js`、`fonts.js`、`styles.css`、`terminal-xterm.js`、`theme-init.js`、`tokens.css`、`ui/font-picker.js`、`ui4-pane.css`。
 - 字体：`.gitattributes`、`public/fonts/README.md`、`sources.json`、`openmono/` 下 6 份字体和 18 份许可及声明文件。Git 保留官方原始字节，逐件文件见 [sources.json](../../public/fonts/sources.json)。
 - 测试：`package.json`、`tests/font-picker.cjs`、`typography.cjs`、`openmono.cjs`、`openmono-appearance.cjs`、`terminal-fonts.cjs`、`openmono-visual.cjs`。
-- 文档与证据：`docs/ui/design-system.md`、本记录及 `openmono-evidence/` 四张截图。
 
 实际字形验收使用独立窗口、合成输入和生产前端模块。Changes 的部分样例复用生产样式与 Diff 渲染器。安装后使用真实用户主题和项目的测试、Windows 系统显示设置及多屏切换、macOS 和 Linux 的实际渲染均尚未验证。打包时显示的 PDF.js Liberation 字体来源告警有独立的既有记录，见 [PDF 字体许可核查](../pdf-font-license-verification.md)。
 
@@ -78,7 +67,5 @@
 - Arial 在界面字体搜索可见。终端搜索无匹配，按 Enter 也保持 OpenMono Nerd。
 
 定向验证：`node tests/font-picker.cjs` 57/57。`npm run test:typography` 的资源/Token 41/41、独立偏好及候选 10/10、外观交互 11/11、终端生命周期 16/16、视觉驱动自检 11/11 和 17/17。`node tests/openmono-visual.cjs --electron --quick` 因编程候选变化复测，91/91，含同一 profile 的完整进程重启。重建的 Electron 包内 `fonts.js` SHA256 为 `904a563c8a6d19e45a5950e2d140122d3d6a766491275290104540d3e9d13ade`，启动产物 `Pi GUI.exe` SHA256 为 `af72f1525f37dc1d09a76834c7645a5684f6ae5937fb95991176b39d5c3ade6d`。
-
-[真实 ConPTY 默认字体](openmono-evidence/terminal-openmono-nerd.png) · [终端过滤 Arial](openmono-evidence/terminal-openmono-proportional-filter.png)
 
 本轮未运行完整 `npm test`，未复跑完整视觉矩阵。符号筛选是有界采样，第三方系统字体的全部 Unicode 和 Nerd 私用区覆盖不在保证范围内。切到 Consolas 时抽测的 Nerd 图标显示缺字占位，仍保持单格。默认 OpenMono Nerd 的图标已验证。终端专项使用隔离工作区及真实 PowerShell，不涉及真实用户会话。未验证其他操作系统、真实多屏缩放切换和安装升级。回滚时按相反顺序回退本轮产品与验收提交，再重建 Electron 产物。

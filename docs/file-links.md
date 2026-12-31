@@ -261,9 +261,7 @@ T3 的远程 / SSH / WSL 打开路径不在本阶段范围内。
 
 `npm run test:file-links` 覆盖模型、后端身份、外部授权、编辑器配置/UI、文件链接
 UI、Runtime 与高亮；真实桌面验收入口是 `node tests/file-links-desktop.cjs`
-（打包后的 Electron + 真实原生对话框 + 真实 VS Code），截图和结果同时归档在
-[docs/file-links-evidence/](file-links-evidence/)。完整数字、产物摘要和未验证项见
-[文件引用验收材料](file-links-acceptance.md)。
+（打包后的 Electron、真实原生对话框和真实 VS Code）。
 
 已知限制：
 

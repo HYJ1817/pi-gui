@@ -2,13 +2,11 @@
 
 ## 状态与基线
 
-已在 `codex/t4-b-candidate-diff` 实现受限候选执行。实际验证及审查状态见
-[验收记录](T4-B-acceptance.md)，不代表允许合并或发布。
+已在 `codex/t4-b-candidate-diff` 实现受限候选执行。
 基线 `03a223d7ac5f69f33a359e51f95905bfb07253b8` 包含已合并的
 [T4-A PR #20](https://github.com/HYJ1817/pi-gui/pull/20)；
 [准确 main CI](https://github.com/HYJ1817/pi-gui/actions/runs/39823004520) 成功。
-初始勘察提交 `4bb1199` 的缺口通过原始输入事务、独立确认和逐工具证据处理；
-[旧实验](evidence/t4-b-feasibility/observations.json) 保留为历史材料，不是新功能证明。
+初始勘察提交 `4bb1199` 的缺口通过原始输入事务、独立确认和逐工具证据处理。
 任意 shell 和外部写者的完整归因仍不具备，不能包装成强隔离能力。
 
 ## 复用地图
@@ -109,5 +107,5 @@ Diff 来自输入 pre 与实际文件 post，使用受限 Git `--no-index --no-e
 
 临时 Git + fake Pi 验证输入、确认、故障和真实 Diff；正常沙箱 Electron 走生产模块，
 验证审批、原文件/index/草稿不变、重启、Stop、四档窗口、Specs 和原生 Browser 分屏。
-定向后取得最终行为提交 canonical 证明并重建 App/SEA，结果见[验收记录](T4-B-acceptance.md)。
+定向后取得最终行为提交 canonical 证明并重建 App/SEA。
 用户禁止子代理，本轮仅作者自审；独立功能、安全和恢复审查待外部验收，不宣称代码验收通过。

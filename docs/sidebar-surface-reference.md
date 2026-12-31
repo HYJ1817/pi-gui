@@ -4,7 +4,7 @@
 
 - 参考仓库：[pingdotgg/t3code](https://github.com/pingdotgg/t3code)。
 - 固定提交：[`d1a1ede52b02a7e346c3a6b212f013e20d176c9a`](https://github.com/pingdotgg/t3code/tree/d1a1ede52b02a7e346c3a6b212f013e20d176c9a)，提交时间 `2026-11-29T06:11:31Z`。
-- 阅读源码和上游浏览器测试，不执行下载的参考代码，不安装参考项目依赖。下表是实现证据，不是本机运行 T3 的性能结论。pi-GUI 的实测单列在[验收记录](sidebar-surface-acceptance.md)。
+- 阅读源码和上游浏览器测试，不执行下载的参考代码，不安装参考项目依赖。下表是实现证据，不是本机运行 T3 的性能结论。
 - 上游为 MIT，Copyright © 2026 T3 Tools Inc.。默认颜色、玻璃配方及表面纹理保留上游来源，随产物附 [T3 MIT 声明](../public/ui/T3-MIT-LICENSE.txt)；侧栏、偏好存储与浮层生命周期沿用 pi-GUI 的实现，不引入 React/store、Tailwind 依赖或上游运行时代码。
 
 以下源码链接全部固定到上述 SHA，不随主分支漂移。
@@ -85,6 +85,6 @@ pi-GUI 只增加宽度偏好，维持现有“重启默认展开”测试契约�
 
 本任务不新增面板动画设置，不更改现有思考动画。不把 T3 的关窗动画、延迟卸载或 mobile Sheet 行为套到 pi-GUI 的会话/工具生命周期；调宽时停用 sidebar transition，其他地方遵循现有 motion owner。
 
-## 5. 验证和限制
+## 5. 验证范围
 
-上游 `useResizeDrag.browser.test.tsx`、`useResizableWidth.browser.test.tsx`、`sidebar.browser.test.tsx`、`AppSidebarLayout.browser.test.tsx` 用来核对作者意图。它们没有在本机执行，不计入 pi-GUI 通过数。pi-GUI 的实现 API、Token 映射、首帧/存储测试、实际 Windows 截图、正常沙箱资格、进程重启与字体组合回归分别在[验收记录](sidebar-surface-acceptance.md)绑定实际代码状态。
+上游 `useResizeDrag.browser.test.tsx`、`useResizableWidth.browser.test.tsx`、`sidebar.browser.test.tsx` 和 `AppSidebarLayout.browser.test.tsx` 仅用于核对设计意图。本地未执行这些用例。侧栏实现与渲染检查见[应用外壳](app-shell.md)和[视觉验收](ui/design-system.md#视觉验收)。

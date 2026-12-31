@@ -131,7 +131,7 @@ EXE：`C:/Users/21022/.codex/worktrees/provider-management-overhaul/pi-GUI/dist-
 
 目录：`C:/Users/21022/.codex/worktrees/provider-management-overhaul/pi-GUI/dist-app/Pi GUI-win32-x64`
 
-EXE 246,324,736 bytes，SHA256 `af72f1525f37dc1d09a76834c7645a5684f6ae5937fb95991176b39d5c3ade6d`，整包约 375.1 MiB。EXE 是 Electron shell，哈希不变不证明产品代码未变；backend/private worker/frontend 的重建对照见[产物身份](ui/evidence/provider-management-overhaul/p0-inline-package-identity.json)。[最终布局报告](ui/evidence/provider-management-overhaul/p0-inline-layout-report.json)和[窄窗浅色截图](ui/evidence/provider-management-overhaul/inline-key-narrow-light-ready.png)保留证据。离线复制 runtime 的 73/73 文件 SHA 与原安装一致，用于规避原路径 pre-JS `0x80000003`；正常沙箱未绕过，这仍不是正式应用默认用户链。
+EXE 246,324,736 bytes，SHA256 `af72f1525f37dc1d09a76834c7645a5684f6ae5937fb95991176b39d5c3ade6d`，整包约 375.1 MiB。EXE 是 Electron shell，哈希不变不证明产品代码未变。离线复制 runtime 的 73/73 文件 SHA 与原安装一致，用于规避原路径 pre-JS `0x80000003`；正常沙箱未绕过，这仍不是正式应用默认用户链。
 
 以下最终验收尚未取得结果，不由 fixture 推导：
 

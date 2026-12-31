@@ -1,7 +1,6 @@
 # Provider Auth 重构：冻结源码参考
 
 日期：2026-11-28。本文是精简、可长期定位的源码对照，不是实现验收或远端登录证明。
-实际运行、失败历史和未验证项单列于[验收材料](provider-auth-rebuild-acceptance.md)。
 
 ## 1. 身份、来源与许可
 
@@ -14,7 +13,7 @@
 - 原调查只读上述源码、CSS、i18n 与测试；没有运行参考程序、脚本、构建、测试或包管理器，
   没有安装依赖、查看真实凭据或执行 OAuth。静态读到 test 声明不算测试通过。
 - [LICENSE](https://github.com/vastsa/PI-Desktop/blob/6ff8d4fd05ff203e5caa98fd27a29ca249cf8368/LICENSE#L1-L17)
-  为 LGPL v3。依本项目[参考规则](ui/pi-desktop-reference/README.md)，仅提炼行为、结构与尺寸，
+  为 LGPL v3。本项目仅提炼行为、结构与尺寸，
   用本项目原生 JS/公共组件独立实现；不整段复制 React、CSS、测试、文案或资源。
   未来若需代码复用，应另作许可与项目决策，本文不授予许可。
 
@@ -124,4 +123,4 @@
 它们是历史缺陷，不是当前行为结论。native-only 首次 commit 的 guard 顺序（H5）与 worker URL 双重转义（H6）
 也已从待修列表移出：代码已修，分别有作者端管理回归与实际 worker 合法/危险 URL 检查；不再记录为未解决。
 这些作者回归不代表第三方 OAuth、远端账户有效性、所有 SDK/RPC 版本、存储 ACL、正常 sandbox 或最终 GUI 已验收；
-已安装 Pi 1.6 的公开源码形状也不放宽各自独立资格。当前实际证据与仍待分类/验证的项见[重构验收材料](provider-auth-rebuild-acceptance.md)。
+已安装 Pi 1.6 的公开源码形状也不放宽各自独立资格。

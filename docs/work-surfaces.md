@@ -55,7 +55,7 @@ PTY 的生命周期由后端持有，前端换面板不结束进程：
 - **截断的降级。** 当请求的游标早于缓存起点时，回放不再把尾部 ANSI 片段当作完整屏幕重放：前端调用 `reset()` 清屏并显示「较早的输出已超出缓存上限，无法完整恢复；显示已重置，输入仍可用。」PTY 不停止，键盘输入和 resize 保留。alternate-screen 的完整快照不在本期范围。
 - **验证环境分开记录。** 源码 Node、Node SEA 便携版和 Electron 桌面安装版是三个运行时；`npm run test:terminal:source` 证明普通 `node server.js` + 仓库 node-pty，`npm run test:app` 只证明打包后的 `server.cjs` 在 Node 下可启动，`npm run test:exe` 只证明 SEA，真实 Electron 用 `npm run test:terminal:electron`（Windows 11 桌面 + Electron 44.4.3）单独验收，详见 [测试分层](testing.md)。
 
-参考文件管理器的任意文件编辑、最大化及拖放不属于该阶段。实际证据与未验证边界见 [阶段 E 实施记录](ui/pi-desktop-reference/16-phase-e-implementation.md)。
+参考文件管理器的任意文件编辑、最大化及拖放不属于该阶段。
 
 2026-11-01 Refined 工作区将会话顶栏的 Changes、Specs、Browser 等按钮移入右栏内的持久导航，
 顶栏只保留总开关。导航在 `.rp-body` 外，业务 Surface 切换不会卸载入口；关闭后焦点回到顶栏总开关。
@@ -75,9 +75,8 @@ Browser 的原生 WebContentsView 沿用同一控制器与 session；布局切�
 不清除页面表单与导航历史。关闭按钮仍遵守原有销毁/运行时隐藏语义。
 右栏观察实际 viewport：隐藏页签、弹窗或拖动时统一 detach，重新显示前先提交新几何；
 主进程按窗口 zoom 转换为 DIP 后 clamp，不使用 devicePixelRatio。
-细节和验证见 [Specs](specs.md)、[T2-A 验收](T2-A-acceptance.md) 与 [T2-B 验收](T2-B-acceptance.md)。
-Diff 单行/区间评论当前行为见 [Git Changes](git-changes.md#十多行区间评论t3-c)；
-[T3-A 验收](T3-A-acceptance.md) 只保留对应阶段限制，修改时仍须核对当前实现。
+分屏行为见 [Specs](specs.md) 和 [Browser](browser.md)。
+Diff 单行/区间评论当前行为见 [Git Changes](git-changes.md#十多行区间评论t3-c)。
 
 ## P14-D 历史记录
 

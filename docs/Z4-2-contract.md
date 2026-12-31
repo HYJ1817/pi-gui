@@ -1,6 +1,4 @@
-# Z4-2 接口契约与执行计划
-
-本文件保留 C0 冻结设计、最初分工与执行清单；末尾复选框不是当前完成状态。实际交付、桌面应用协作、验证与剩余边界见 [Z4-2 验收](Z4-2-acceptance.md)。
+# Z4-2 协同流程图接口契约
 
 基线 `c9ac555a43c7b72216f347a63ddeeb52afa6c72c`。Z3 schema 不变；无新增依赖、Pi 修改或项目文件写入。产品验证只用离线 fake Pi；外部协作应用代码审查按用户授权执行。
 
@@ -52,19 +50,3 @@ CSS 独立 `public/collab.css`；窄栏/深浅主题/键盘/焦点/冲突覆盖�
 服务端 `server/collab-service.js` 持有有界 editor 运行态；`server/collab-routes.js` 只接受 open/create/operations/undo/redo/close 和服务端队列 proposalId 动作。HTTP 不接受整文档覆盖、磁盘路径或来源自述。路由位于既有 Origin+Token 认证之后、classic-only owner guard 之前，通过独立 authority。客户端 `public/collab-panel.js` 通过 api.js 请求，secondary-surface 挂载；顶部会话工具按钮打开，无新全局导航。所有异步回写需同 surface/workspace/conversation/owner，切换同步禁写。
 
 阶段 3 未取得可信 RPC 来源前，生产建议队列为空，UI 明示未接入；fixture 只用于测试，不伪装生产 Agent 闭环。
-
-## 文件归属与执行顺序
-
-| Worktree 分支 | 独占文件 |
-|---|---|
-| codex/z4-2-integration | lib/collab-doc.js、tests/collab-doc.cjs、server/collab-service.js、server/collab-routes.js、public/collab-panel.js、集成入口、package.json、tests/modules.cjs、集成/Electron 测试、验收 |
-| antigravity/z4-2-backend | server/collab-store.js、server/collab-authority.js、tests/collab-store.cjs、tests/collab-authority.cjs、docs/Z4-2-agent-source-research.md |
-| zcode/z4-2-canvas | public/collab-canvas.js、public/collab-proposal.js、public/collab.css、tests/collab-canvas.cjs |
-
-- [ ] 基线：git fetch、精确 CI、原型 49、本地完整 canonical（高风险）。
-- [ ] C0 契约提交；三 Worktree 从契约提交起步，之后并行 C1/A1-A4/Z1-Z4。
-- [ ] 各自定向红绿测试、中文独立提交；不运行争用资源的全量测试/构建。
-- [ ] 主 Agent 逐提交复审集成；HTTP/Owner/存储/生命周期定向测试。
-- [ ] 独立功能与安全审查，最多三轮增量修复。
-- [ ] 本地完整 npm test，构建 App/SEA 与正常沙箱 Electron 真交互截图；未运行/失败逐项记录。
-- [ ] docs/Z4-2-acceptance.md 写入来源 SHA、命令/退出码/实测数量/故障证据/限制/回滚；代码、测试、文档完成后停止，不 push/PR/merge/tag/release。

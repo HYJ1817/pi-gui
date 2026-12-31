@@ -94,8 +94,6 @@ binding 三十秒到期后终态失效，readback 最多三次、每次一秒。
 
 本机 1.6.0 的本次只读核验覆盖上述声明，以及 runner/agent-session 中 hook 的 await、
 阻断异常传播和 settled 顺序；这只认证专项所依赖的边界，**不更新全产品当前验证基线或兼容矩阵**。
-离线 fixture、真实模型与打包 Electron 的证据范围、尚未验证的场景分别见
-[专项验收记录](parallel-runtime-acceptance.md)。
 
 ### 版本真值多了一个维度
 
@@ -725,4 +723,3 @@ Pi 对用量的支持完全停留在**本地运行指标**层。这里必须严�
 4. **远端配额（Quota）**：
    - **Pi 核心完全不提供任何远端 Quota / Balance 查询接口**（33 条 RPC 命令中无任何配额相关指令）。
    - 配额完全由 Pi-GUI 独立 adapter（`server/quota.js`）按官方规范接口异步采集，与 Pi 核心运行时零耦合。详见 [usage-quota.md](usage-quota.md)。
-

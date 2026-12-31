@@ -2,7 +2,7 @@
 
 > **后续收尾状态（2026-11-21）**：[P2 最终定向修复](system-settings-p2-final-fix.md) 单列 `b2acedc7` 后新增的显式端点授权、供应商元数据迁移、Pi 实际线路 fixture 与准确覆盖限制。修复、独立审查与两版桌面专项已完成；完整 canonical 按用户要求在 293/300 个命令正常退出后停止，未通过完整验收。下文旧证据不继承到本轮新行为；仅获当前 P2 提交和推送授权，不含合并或发布。
 
-- **范围**：P1 电源、关闭/托盘与系统页，加 P2 应用内网络配置、冷迁移、多桶缓存。详细实现、安全矩阵与恢复策略见 [P2 验收](system-settings-p2-acceptance.md)；[P1 历史记录](system-settings-p1-acceptance.md) 仅证明其当时提交，不把当时的“等待 P2”当作当前状态。
+- **范围**：P1 电源、关闭/托盘与系统页，加 P2 应用内网络配置、冷迁移、多桶缓存。详细实现、安全矩阵与恢复策略见 [P2 验收](system-settings-p2-acceptance.md)。
 - **身份**：`feat/system-settings`；P1 基线 `9d1fd4e76b6cb2fb412a4a447b2ba6043c58e15e`（P1 产品提交 `6aa09da0`）。本轮测试在该 HEAD 加 P2 工作区进行；随后按相同文件字节拆为产品提交 `1ab11970db392abf2b2685973eec598e5b94de33` 与测试提交 `9cd9c39f0fc42980ebf153c8bd9efa9448f4f975`。用 `git log -1 --format=%H -- docs/system-settings-final-acceptance.md` 定位本报告交付提交；文档提交不改变已验证行为，不把本地运行称为新提交 CI。
 - **版本**：仍为 `0.34.0`。不创建 PR、不合并、不打 tag、不发版；只在专项与审查收敛后按用户原授权提交/推送当前分支。
 - **完整证明**：按用户预先选择，本轮**未运行完整本地 `npm test`**。当前没有统一 PR，完整 canonical 与最终人工验收仍为**待验证**；不能从专项数量推导完整代码验收已通过。整改后计划核验为 297 leaves / 5 groups / exact。
@@ -104,9 +104,7 @@ P2 三阶段（整改后 source 与 packaged）均捕获 **8 个**进程身份�
 - 宽 `1320×820` CSS px / `1980×1230` pixels；窄实际约 `701×602` / `1052×903`，DPR 1.5；无页面水平溢出，字段、长路径与动作保持边界。
 - 标题 **20px / 600**，公共按钮 **32px**、开关轨道 **22px**、分段 **26px**；System 与 General 几何/字体一致。窄窗 120% 字体、中英长文案 fixture、真实 Tab/Shift+Tab、方向键/Enter/Escape、hover/pressed、取消及回焦均执行。
 - Default/selected、Disabled、Loading、Empty、Error、Success、未知与重试用生产 CSS + 合成桥单独检查，不能冒充真实 I/O 故障。真实清理 partial 另有独立实测。
-- 文字样本按实际合成色验证 AA；键盘 focus 与错误文字有独立实测。公共开关 off 边框深/浅主题仍有 P1 已记录的非文本对比度不足，本轮复用且未单页覆写；**不宣称所有状态均符合 AA**。精确色值/比值及代表图见最小证据。
-
-已归档 [代表证据说明](ui/system-settings-p2-evidence/README.md)、[深色宽窗自定义代理](ui/system-settings-p2-evidence/dark-wide.png)、[浅色窄窗自定义代理](ui/system-settings-p2-evidence/light-narrow.png)、[磁盘清理结果](ui/system-settings-p2-evidence/cache-disk.png)、[迁移确认深色宽窗](ui/system-settings-p2-evidence/migration-dark-wide.png)、[迁移确认深色窄窗](ui/system-settings-p2-evidence/migration-dark-narrow.png)、[迁移确认浅色宽窗](ui/system-settings-p2-evidence/migration-light-wide.png)、[迁移确认浅色窄窗](ui/system-settings-p2-evidence/migration-light-narrow.png) 及 [最小核验 JSON](ui/system-settings-p2-evidence/verification.json)。没有归档完整 TEMP profile、用户业务/凭据数据或原始服务日志。
+- 文字样本按实际合成色验证 AA；键盘 focus 与错误文字有独立实测。公共开关 off 边框深/浅主题仍有 P1 已记录的非文本对比度不足，本轮复用且未单页覆写；**不宣称所有状态均符合 AA**。实测数据见[核验记录](ui/system-settings-p2-evidence/verification.json)。
 
 ## 4. 构建与产物身份
 

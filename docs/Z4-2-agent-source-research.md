@@ -1,7 +1,6 @@
 # Z4-2 A4：Agent 建议来源研究与后端专项证据
 
 本 A4 研究材料的实际执行者为 **Codex 内置协作 Agent**；该研究阶段没有调用外部 Antigravity，也不将任务包文件名视为其执行证明。
-后续桌面 Antigravity/ZCode 的独立审查与测试协作另见 [审查记录](Z4-2-reviews.md) 和 [总验收](Z4-2-acceptance.md)。
 只读源码研究以冻结契约 `0f2340ee6bfd492bc5dea4adb2008bb7cbe40b0f` 为基础；数据协议依赖主 Agent 的
 `183aa39b38fc2d937c99655dd3783d625313e486`，本工作树 cherry-pick 对应 `797594d`。
 本报告不声称真实 Pi、模型、外部 Antigravity、生产建议闭环或完整安全资格已通过。

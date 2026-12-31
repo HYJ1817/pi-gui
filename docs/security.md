@@ -184,8 +184,7 @@ HTTPS 与每一跳重定向都要过白名单，包大小有上限并校验 SHA2
 或更新源；偏好文件只写 userData。自动偏好只对确认的 Windows NSIS 安装版生效，
 且只决定「后台下载」和「正常安全退出时尝试安装」，退出前仍重新做维护预检，
 安装流程内仍重新校验包与官方元数据。完整边界见
-[windows-in-app-update.md](windows-in-app-update.md) 与
-[应用更新偏好验收](in-app-update-preferences-acceptance.md)。
+[windows-in-app-update.md](windows-in-app-update.md)。
 
 - **Pi 运行时更新：自动检查可以，自动安装禁止。** 启动后延迟 **12 秒**只检查一次，不轮询、不安装；
   真正更新必须用户显式确认（`confirm === true`），且确认框里先说明「更新期间会暂时
@@ -735,13 +734,11 @@ fresh descendant 或 replacement about:blank 可以执行 JS 并拥有原生 RTC
 仍必须受 opaque sandbox、真实 frame 身份、宿主 IPC 拒绝和 Session 网络边界约束。
 最终正常沙箱测试实际执行这些文档，尝试 STUN、TURN TCP/TLS、主机名/localhost、
 HTTP/WebSocket/WebTransport，核对接收端零到达和禁止目标零 DNS 解析，并保留普通
-网络及接收端正控。旧 49/51 失败记录与断言转换依据保留；资格只覆盖报告中的 Windows
-及 Electron/Chromium 版本，详见[本次验证与限制](generative-ui-acceptance.md)。
+网络及接收端正控。隔离资格仅适用于实测的操作系统及 Electron/Chromium 版本。
 
 组件只能经绑定当前会话/快照/实例的窄状态与提交桥参与任务；不会取得任意 Pi 工具或
-其他会话权限。状态与版本、故障和真实原生验证边界见 [Generative UI](generative-ui.md)
-及其[验收记录](generative-ui-acceptance.md)。独立的 html_preview 继续使用自己的
-qualification 与静态降级路径，不能从内嵌组件测试推断其资格。
+其他会话权限。状态与版本、故障和真实原生验证边界见 [Generative UI](generative-ui.md)。
+`html_preview` 单独核验交互资格，沿用自身的静态降级路径。内嵌组件测试不能证明它具备交互资格。
 
 ### 外链白名单
 
@@ -1409,7 +1406,7 @@ message、filesystem root、channelDir、requestFile、replyFile、raw request b
 原子替换前的进程中断保留旧提交，丢失确认时必须重载，不强行覆盖。
 
 具体格式、容量和 UI 语义见 [Git Changes](git-changes.md#九行级评论持久化t3-b)，
-验证范围见 [T3-B 验收](T3-B-acceptance.md)。不改变 Agent 执行、用户文件写入或撤销权限。
+不改变 Agent 执行、用户文件写入或撤销权限。
 
 T4-A 只在内存组合用户选中的已确认审查意见，不新增存储或执行入口。
 任务中的意见、路径与会话是被引用的数据，DOM 使用文本节点；预览过期即阻止复制和填入。

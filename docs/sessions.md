@@ -222,7 +222,6 @@ worker 身份包含 auth / models 文件的 `mtimeMs:size` 指纹，用户在 Pi
 同一个 `/api/session-titles/rename`，不再直连 Pi 的 `set_session_name`
 （只有尚未落盘的 pending 当前会话保留原生改名作为兼容退路）。
 
-验收与实测范围见 [ai-session-title-acceptance.md](ai-session-title-acceptance.md)；
 测试入口是 `npm run test:session-title-ai`。
 
 ## 七、归档
@@ -540,8 +539,6 @@ pi-GUI 不设会话总量、独立 Runtime 或并行模型任务的数量上限�
 
 这是合作式工具调度，不是 OS sandbox、多文件事务或任意 Shell/Git 副作用的完整保护。
 外部编辑、脱离工具生命周期的子进程、跨根访问和 Git 共享元数据仍需按实际边界处理。
-本专项的修改范围、参考源码、真实模型与 Windows Electron 证据、未验证项和回滚见
-[并行专项验收记录](parallel-runtime-acceptance.md)；当前行为说明不替代专项通过证明。
 
 ### 压缩请求、停止与恢复
 

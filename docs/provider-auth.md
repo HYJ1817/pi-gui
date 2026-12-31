@@ -1,8 +1,7 @@
 # 供应商与认证
 
 本文描述认证 owner 与公开合同，不是验收通过声明。2026-11-28 重构的冻结源码参考见
-[源码对照](provider-auth-rebuild-reference.md)，当前证据和未验证范围见
-[重构验收材料](provider-auth-rebuild-acceptance.md)；后者完成前不得沿用历史 P25 通过结论。
+[源码对照](provider-auth-rebuild-reference.md)。认证变更须重新验证，不能沿用历史 P25 通过结论。
 
 Provider 描述模型来源与公开认证方法；Auth 描述 **Pi 确认的本地状态**。
 「已连接（本机凭据）」只表示 Pi 确认保存了 OAuth 登录，不证明远端账户仍有效，
@@ -236,7 +235,6 @@ worker 环境会剥掉 `PI_GUI_TOKEN`。worker 身份包含 auth / models 文件
 | 已有回归与视觉 | `tests/smoke.cjs`、`tests/models-api.cjs`、`tests/capability-install.cjs`、`tests/visual-harness.cjs`、`tests/cdp-shot.cjs` |
 | 测试入口 | `package.json` |
 | 文档 | `README.md`、`docs/architecture.md`、`docs/security.md`、`docs/testing.md`、`docs/provider-auth.md` |
-| 实施记录 | `docs/superpowers/specs/2026-10-03-provider-auth-design.md`（历史设计，现行入口见本表） |
 
 本次供应商专项的源码对照和验证限制见[重构方案](provider-management-rebuild-plan.md#12-2026-12-07-供应商专项实现对照)。
 受控 socket 与 UI fixture 只证明对应受控路径；本机曾出现普通 Windows 沙箱

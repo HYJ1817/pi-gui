@@ -8,8 +8,7 @@ Release 页面或安装包。
 用户可以在「设置 → 信息 → 软件更新」显式改为「自动」；自动模式也只是把
 「后台下载」和「正常安全退出时安装」交给主进程调度，下载、SHA256、维护锁、
 安装助手与回滚的每一步都不跳过。开发模式仅检查，便携版下载后手动替换。
-新流程、偏好持久化与安全边界见 [Windows 应用内更新](windows-in-app-update.md)；
-本次验收证据见 [应用更新偏好验收](in-app-update-preferences-acceptance.md)。
+新流程、偏好持久化与安全边界见 [Windows 应用内更新](windows-in-app-update.md)。
 
 这里其实是**两件不同的事**，本文分成两部分写，因为把它们混在一句话里迟早会出事
 （「Pi 更新」和「Pi GUI 更新」说的不是同一个对象）：
@@ -406,12 +405,6 @@ npm run test:update          # 版本检查
 npm run test:app-update      # 桌面更新：偏好、调度、下载/取消、退出安装、回滚
 npm run test:info            # 信息页（含更新偏好与状态展示）
 ```
-
-桌面更新组当前为 **109 项**（`app-update-policy` 10、`manager` 24、`quit` 13、
-原有更新器 16、维护 2、活动 6、后端 1、桌面偏好 4、桌面回归 6、UI 20、回滚 7）。
-真实 Electron 更新界面 **23/23**，信息页 **47/47**；隔离开的 Windows 安装专项
-**13/13**，两种部分写入故障回滚各 **13/13**。具体命令、环境与未运行项见
-[应用更新偏好验收](in-app-update-preferences-acceptance.md)。
 
 覆盖：SemVer 边界（含非法版本与 prerelease 优先级）、13 种 GitHub 响应形态、
 缓存与 TTL、并发 single-flight、请求隐私、路由与鉴权、外链白名单

@@ -20,8 +20,8 @@ npm run app        # 桌面窗口（Electron 会自己拉起一份后端，不�
 不运行上游构建脚本、不读取用户文档。源码开发需要完整开发依赖（含 esbuild）；使用
 `--ignore-scripts` 准备依赖或手动清理该目录后，先执行 `npm run sync:preview` 再启动/测试。
 `build:exe`（及 `build:app -- --rebuild`）仍在收集资源前显式生成，不依赖安装钩子已运行。
-`npm run sync:preview` 和本地构建的成功不代表第三方再分发获准；PPTX 当前许可边界见
-[第二阶段验收材料](unified-file-viewer-acceptance.md#独立审查许可与残余风险)。
+`npm run sync:preview` 和本地构建成功不代表第三方再分发获准。
+[预览资源构建脚本](../scripts/sync-preview-vendor.mjs)会拒绝依赖清单或锁文件中的 `pptx-preview`。PDF 字体的分发限制见[许可核验](pdf-font-license-verification.md)。
 
 ## 二、三种形态，三条资源解析路径
 

@@ -29,4 +29,4 @@ Registry 在同一 Runtime 的 Pi 代次变更时，私有网关将原记录重�
 - `onOpen({scope,tabId})` 表示普通会话中 Agent 首次成功导航该标签。它是展示意图，调用方用完整 scope 核对归属。 `preferences()` 返回 `linkTarget` 与 `autoShowAgent`。这两项都在 P2 有实际消费者。小窗位置、尺寸、关闭后展示等配置由 P3 随消费者引入。
 - `onFocus({scope})` 只确认显示绑定已提交。`onProfiles` 提供 Profile 元数据和使用状态。使用其分区的会话仍保有自己的标签、历史和控制状态。
 
-主要实现见 [设置页](../public/browser-settings.js)、[工作台标签](../public/browser-tabs-toolbar.js)、[主进程 host](../electron/browser-runtime-host.cjs)、[私有启动适配](../server/runtime-browser-launch.js) 和 [验收材料](browser-settings-p2-acceptance.md)。
+主要实现见 [设置页](../public/browser-settings.js)、[工作台标签](../public/browser-tabs-toolbar.js)、[主进程 host](../electron/browser-runtime-host.cjs)、[私有启动适配](../server/runtime-browser-launch.js)。

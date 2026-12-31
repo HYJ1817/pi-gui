@@ -43,7 +43,7 @@
 
 手动重启影响核验的离线回归包括 `node --test tests/runtime-restart-impact.cjs`、`node --test tests/subagent-restart-impact.cjs tests/subagent-restart-failsafe.cjs`、`node --test tests/session-runtime-actions.cjs` 和 `node tests/runtime-ui.cjs`。这些检查随默认链执行，分别验证登记表、子任务、追问清理重试、侧栏与独立会话面板。`node tests/runtime-conversation.cjs` 还覆盖短轮结束到本地交付之间的重启、取消及计时到期。
 
-Windows 另运行 `npm run test:runtime-restart:electron`。它把本机已安装的 Electron 复制到临时目录，在正常沙箱里打开生产面板，接入生产路由、登记表、适配器、Process 管理器和真实计数子进程。Pi 协议和会话历史使用临时夹具。独立管道和顺序落盘证明工作是否继续。六组依次覆盖取消、已结束但仍显示就绪、确认中断、纯空闲、同数量换进程和同一进程 ID 换代。后两组在确认框打开期间替换工作，要求旧决定被拒绝、界面告知原因、新工作完整执行。摘要见[手动重启验收](runtime-restart-acceptance.md)。
+Windows 另运行 `npm run test:runtime-restart:electron`。它把本机已安装的 Electron 复制到临时目录，在正常沙箱里打开生产面板，接入生产路由、登记表、适配器、Process 管理器和真实计数子进程。Pi 协议和会话历史使用临时夹具。独立管道和顺序落盘证明工作是否继续。六组依次覆盖取消、已结束但仍显示就绪、确认中断、纯空闲、同数量换进程和同一进程 ID 换代。后两组在确认框打开期间替换工作，要求旧决定被拒绝、界面告知原因、新工作完整执行。
 
 离线 POSIX 退出专项：准备项目已有依赖与预览资源后运行
 `node tests/fixtures/owned-shutdown-posix.cjs`。在临时目录启动实际后端和夹具 Pi，分别验证
@@ -101,9 +101,7 @@ Stop 隔离、单次启动失败隔离、持久化、确认清理和重启 dorma
 复制到 TEMP 后用观察 bootstrap 加载未修改的生产 main/backend/renderer；不关闭正常 sandbox。
 身份摘要必须说明入口观察层与正式零插桩启动的区别。
 
-真实专项结果、时间区间/截图、首次失败、独立审查、未验证矩阵与回滚统一见
-[并行专项验收记录](parallel-runtime-acceptance.md)。不以 fixture、API accepted、截图文件存在
-或 source capability true 代替真实 Pi hook、模型任务重叠和实际窗口交互的证据。
+fixture、API accepted、截图文件存在或 source capability true 均不能证明真实 Pi hook、模型任务重叠和实际窗口交互。
 
 ## 首次环境安装验证
 
@@ -127,7 +125,7 @@ Stop 隔离、单次启动失败隔离、持久化、确认清理和重启 dorma
 组内顺序、C: profile TEMP、端口与 Native 安全标准不变；实际 wall 收益须由同状态 PR CI 证明。
 
 `node scripts/classify-doc-pr.mjs --event pull_request --base <完整SHA> --head <完整SHA>` 仅作只读候选诊断。
-白名单精确限定两篇历史视觉报告，见 [G3 验收报告](G3-acceptance.md)；混合/未知/敏感、删除/重命名/类型变化或范围异常不减测。
+[分类脚本](../scripts/classify-doc-pr.mjs)只列出两篇历史视觉报告。混合、未知、敏感、删除、重命名、类型变化或范围异常均不减测。
 候选结果不验证调用者提供 SHA 的 PR 来源，也不等于文档检查通过。生产 CI 未调用分类器，始终完整 canonical 和构建，
 包括 main push 和合格文档 PR；`requiredMode` 始终为 full。回归入口仍为 `npm run test:ci`。
 保护方案只是 [disabled 配置草案](G3-main-ruleset.proposed.json)，另需用户管理授权才可启用，不由 CI 自动应用。
@@ -157,11 +155,9 @@ Actions gate 另加 `--actions`，按 `test-results-<group>-attempt-<n>` 和 `ci
 不支持的平台或启动环境阻塞必须非零退出并保留未验证结论。本机共享 Electron 路径异常时，可显式指定同版本、同摘要的
 私有离线 `ELECTRON_OVERRIDE_DIST_PATH`，但不能因此声称默认路径或其他环境也已通过。
 当前仅取得本地正常沙箱证据，尚未证明 GitHub Windows runner 稳定性，故保留专项入口，暂不扩展 CI 必需步骤或仓库设置。
-本轮证据与待远端验证项见 [G2 验收材料](G2-acceptance.md)；历史 CI 不替代 G2 新代码的完整证明。
 
 ## Z4-2 协同文档验证
 
-Z4-6 稳定性补验见 [验收矩阵](Z4-6-test-matrix.md) 与 [验收报告](Z4-6A-acceptance.md)。
 `test:collab` 复用原套件并增加有90秒总上限的 `tests/collab-stability.cjs`：40轮混合通道
 存储/建议历史、40轮面板导出销毁、40轮画布复制布局及PNG资源上限；只证明TEMP离线状态机。
 可用 `node --expose-gc tests/collab-stability.cjs` 补充短程GC后heap取样，不等于长时内存资格。
@@ -175,36 +171,35 @@ Z4-2 的 `npm run test:collab` 随 `npm test` 运行原型 49 项历史基线及
 完整 Owner、服务、真实 Router HTTP、画布与面板套件。原型没有被生产入口导入。
 `npm run test:collab:electron` 是需离线桌面运行时的正常沙箱专项，使用 TEMP Git/fake Pi、
 生产 server/renderer/preload，独立验证交互、持久化、Runtime 与项目隔离和原生 Browser 遮挡；
-不属于无桌面 canonical，未执行或失败时必须单列。证据范围与当前状态见 [Z4-2 验收](Z4-2-acceptance.md)。
+不属于无桌面 canonical，未执行或失败时必须单列。
 
 `npm run test:collab:packaged` 在离线重建后实际启动 App 内嵌后端和 SEA，核对八项前端资源摘要、认证和无 Owner 拒写；它只证明产物后端，不冒充完整桌面 UI。
 
 ## T3-B 评论持久化验证
 
 T4-C 在同一个 `test:candidates` 链中增加 adoption、writer、write-faults、transactions、apply、recovery-errors 及 UI 套件。
-`npm run test:candidates:crash-electron` 是需要已准备离线 Electron 的补充专项，沿用其他 Electron 专项的单独入口，不属于无桌面 canonical。它在 TEMP fixture 的五个确定阶段强杀应用进程树，再以未插桩后端验证日志、遗留锁、原文件/index 和 UI 拒绝继续写入；结果与平台限制见 [T4-C 验收](T4-C-acceptance.md)。
+`npm run test:candidates:crash-electron` 是需要已准备离线 Electron 的补充专项，沿用其他 Electron 专项的单独入口，不属于无桌面 canonical。它在 TEMP fixture 的五个确定阶段强杀应用进程树，再以未插桩后端验证日志、遗留锁、原文件/index 和 UI 拒绝继续写入。
 写入全部使用临时 Git fixture。正常沙箱专项为 `T4C_APPLY_ADOPTION=1 node tests/candidate-electron.cjs`（PowerShell 设置局部环境变量）；
 覆盖只读预检、来源冲突、确认后真实写入、index 保留、重启、stale 评论、第二次有效任务和 Stop、四档窗口与 Browser 遮挡。
 故障与恢复由原生 helper、控制器、UI 及上述五阶段强杀专项分别验证；关键矩阵不代表已覆盖所有原生系统调用内部中断或断电场景。
-数字、跳过、失败历史与未验证项见 [T4-C 验收](T4-C-acceptance.md)。
 
 T4-B 的 `npm run test:candidates` 随 `npm test` 纳入五个候选输入/存储/运行/HTTP/UI 套件。
 正常沙箱专项为 `node tests/candidate-electron.cjs`，使用独立临时 Git 与 fake Pi，覆盖审批、真实文件差分、重启、Stop、
 原项目/index/草稿不变及原生 Browser 遮挡。重建后运行 `node tests/candidate-packaged.cjs` 核验 App/SEA 的新资源及授权边界。
-这些专项不替代完整 canonical 或独立审查；数字、失败历史及平台限制见 [T4-B 验收](T4-B-acceptance.md)。
+这些专项不替代完整 canonical 或独立审查。
 
 T4-A 的 `npm run test:review-tasks` 随既有 `test:diff-comments` 纳入 canonical，
 覆盖纯任务投影、容量整体拒绝、引用数据、选择与过期快照、刷新进行中、经典/并行 Composer
 和草稿隔离。`npm run test:review-tasks:electron` 复用临时真实 Git + 正常沙箱 Electron，
-验证选择/返回/填入、Specs/Browser 原生遮挡、四档宽度与未发送/未改源文件；数字与失败历史见
-[T4-A 验收](T4-A-acceptance.md)。不替代完整 canonical、独立验收或 T4-B 隔离执行验证。
+验证选择/返回/填入、Specs/Browser 原生遮挡、四档宽度与未发送/未改源文件。
+不替代完整 canonical、独立验收或 T4-B 隔离执行验证。
 
 T3-C 扩展同一 canonical alias：`test:diff-comments` 增加区间解析/schema/匹配与 UI，
 `test:review-comments` 增加 v1→v2 原子升级和故障验证；原套件断言保留。
 `npm run test:diff-comment-ranges:electron` 复用生产后端重启夹具，正常沙箱下保存单行 v1、
 加入区间升级、退出/重启恢复编辑、修改临时代码后过期、删除并再次重启。
 `npm run test:diff-comment-ranges:split` 扩展原 Electron 夹具验证 Specs/Browser、原生视图遮挡、
-四档窄窗和长行横向滚动。专项入口不替代 canonical；数字与失败历史见 [T3-C 验收](T3-C-acceptance.md)。
+四档窄窗和长行横向滚动。专项入口不替代 canonical。
 
 `npm run test:review-comments` 已进入 canonical，覆盖真实临时文件、损坏/版本/UTF-8、
 CAS/残留锁、链接与目录替换、完整 owner、真实 Git Worktree + Runtime Registry 重建、
@@ -215,7 +210,6 @@ T3-A 的单元、Changes 与 Specs 分屏回归继续保留，并增加失败保
 `npm run test:review-comments:electron` 是专项：四个独立 Electron/后端进程共用专用临时数据，
 保存→退出→恢复并修改→重启后删除→再重启确认删除。默认正常沙箱；辅助诊断可显式
 `T3B_TEST_NO_SANDBOX=1`，结果必须分开记录。既有 `test:diff-comments:electron` 覆盖原生 Browser 分屏生命周期。
-验收数字与环境只见 [T3-B 验收](T3-B-acceptance.md)，不替代当前提交的完整证明。
 
 ## 2026-10-19 原始审查剩余回归
 
@@ -244,7 +238,7 @@ DevTools 时，会换用同机另一个 Chromium（例如 Edge）再试一次。
 若沙箱阻止打包产物的子进程在仓库外新建数据目录，可仅对 `app-check` /
 `exe-check` 使用隔离的仓库内 TEMP；这是夹具放行，不是产品目录或 CI 默认路径。
 遇到 PowerShell 策略限制时先核实失败原因，测试进程策略不替代 SACL 权限，
-真实跳过必须照实记录。详见[本轮验收记录](remaining-review-fixes-20261019.md)。
+真实跳过必须照实记录。
 
 ## 2026-10-18 高风险问题回归
 
@@ -414,7 +408,7 @@ Ctrl+C、ANSI 颜色、光标定位、alternate screen、resize、面板关闭/�
 P2 还通过界面按钮创建三个标签、验证并行输出与各自视图、切换标签不重建 PTY、关闭一个
 标签不影响其余会话、关闭并重开面板后按 `list` 恢复两个标签，最后在两个会话内各启动一个
 带命令行标记的 Node 子进程，验证关闭应用后两组进程树都按身份清理。加
-`--shots <dir>` 会写出真实窗口截图；仓库的 P2 证据在 `docs/terminal-p2-evidence/`。
+`--shots <dir>` 会写出真实窗口截图。
 非 Windows 或缺少构建产物返回 exit 2（skip）；Windows 上无桌面会话、Electron 起不来或
 任一断言失败会明确非零退出，不得记为通过。运行前必须重建 `build:app`。
 
@@ -545,7 +539,6 @@ Pi RPC 没有 tool registry，真实 tool 来源需要上游新增可验证接�
 
 `npm test` 包含全部默认自动化套件；当前叶子数量和分组以 `--validate` 从 `package.json`
 展开的结果为准，耗时与执行状态以当次运行记录为准。
-[CI 性能优化审计](ci-optimization-audit.md) 记录当时的资源边界与优化背景，不是当前数量或耗时的证明。
 
 > `daily-use`（P24）是**纯逻辑**套件：快捷键注册表、行内 `/` 命令注册表模型、状态文案。
 > 它不碰 DOM、不碰网络、不碰真 pi —— 所以这些规则在任何机器上结论都一样。
