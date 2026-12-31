@@ -496,11 +496,15 @@ test('pinned package version and isolated Pi interactive RPC reach exactly one v
   assert.equal(fs.existsSync(path.dirname(profiles[0].cwd)), false);
 });
 
-test('unreserved Pi profile retains its own disposer after a failed reservation and cleanup without sending', async t => {
+for (const draft of [true, false]) test('unreserved Pi profile retains its own disposer after a failed reservation and cleanup without sending · ' +
+  (draft ? 'draft' : 'running owner'), async t => {
   const { createConversations } = require('../server/agent-platform/conversations.js');
   const { selectionFor } = require('../server/agent-platform/catalog.js');
   const { createStoreDisk } = require('../server/subagents/store-fs.js');
   const f = fixture(t), host = f.open(), scope = f.scope;
+  const owner = { ...scope.workspace, conversationId: scope.conversationId, sessionId: randomUUID(),
+    runtimeId: randomUUID(), runtimeGeneration: '1', backendInstance: randomUUID() };
+  if (!draft) scope.owner = owner;
   const current = () => true;
   const journal = privateJournal({ ...f.options, current,
     createStoreDisk: opts => createStoreDisk({ ...opts, privacyCheck: () => true }) });
@@ -523,7 +527,18 @@ test('unreserved Pi profile retains its own disposer after a failed reservation 
     assert.equal(row.sendError, 'workspace_in_use');
     assert.equal(row.cleanupRetryable && row.cleanupPending && row.unbound, true);
     await assert.rejects(service.cleanup({ ...scope, workspaceEpoch: 'changed' }, id), { code: 'missing' });
+    const sibling = f.draft();
+    if (!draft) sibling.owner = { ...owner, conversationId: sibling.conversationId, sessionId: randomUUID() };
+    const replacement = { ...scope, owner: { ...owner, runtimeGeneration: '2' } };
+    for (const next of [sibling, replacement]) {
+      const other = service.read(next, id);
+      assert.equal(other.cleanupPending, true);
+      assert.equal(other.cleanupRetryable, false);
+      await assert.rejects(service.cleanup(next, id), { code: 'missing' });
+    }
     await assert.rejects(service.cleanup(scope, id), { code: 'cleanup_pending' });
+    assert.equal(service.read(sibling, id).cleanupRetryable, false);
+    await assert.rejects(service.cleanup(replacement, id), { code: 'missing' });
     assert.equal(fs.readFileSync(witness, 'utf8'), 'preserve');
     assert.equal(attempts, 1);
   } finally { if (witness && fs.existsSync(witness)) fs.unlinkSync(witness); }

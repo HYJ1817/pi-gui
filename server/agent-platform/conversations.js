@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { check, digest, uniqueId } from './journal.js';
 import { MAGPIE_MODELS } from '../../lib/agent-versions.js';
 import { codexModel, piModel, selectionOf, validExecution } from './catalog.js';
@@ -11,6 +12,10 @@ const nativeId = v => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(v);
 const hash = v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
 const terminal = v => ['completed', 'interrupted', 'failed'].includes(v);
 const keyOf = scope => digest([scope.projectId, scope.workspaceId, scope.workspaceEpoch]);
+// A profile that never reached the Registry has no lease to attest its
+// owner. Keep its disposer private to the original host conversation.
+const canRelease = (entry, scope, key) => entry?.key === key &&
+  (!entry.binding || isDeepStrictEqual(entry.binding, scope));
 const lookup = (state, id) => state.chats.find(item => item.id === id);
 const receipt = (state, commandId) => state.commands.find(item => item.commandId === commandId);
 const reasons = new Set(('invalid_request unavailable qualification_required model_unavailable login_required '
@@ -124,7 +129,7 @@ export function createConversations({ journal, registry, createDriver, profileFo
         ...(command?.execution && { execution: command.execution }),
         ...(sendError && { sendError }), ...(!threadId && !pending && cleanupPending && { unbound: true }),
         cleanupPending: !!cleanupPending || blocked.get(id)?.key === key,
-        cleanupRetryable: blocked.get(id)?.key === key };
+        cleanupRetryable: canRelease(blocked.get(id), scope, key) };
     });
     if (id === undefined) return { items };
     const item = items.find(row => row.id === id);
@@ -136,10 +141,10 @@ export function createConversations({ journal, registry, createDriver, profileFo
       ? { text: job.text, denied: job.denied, commandId: job.commandId, execution: job.execution } : null };
   }
 
-  async function release(scope, id, retry) {
+  async function release(scope, id, retry, binding) {
     try { await retry(); }
     catch {
-      blocked.set(id, { retry, key: keyOf(scope) });
+      blocked.set(id, { retry, key: keyOf(scope), binding });
       check(false, 'cleanup_pending');
     }
   }
@@ -326,6 +331,7 @@ export function createConversations({ journal, registry, createDriver, profileFo
         driverScope: job.driverScope, turnId: answer.turnId, status: answer.status, denied: job.denied };
     }
     const executePi = async () => {
+      const cleanupScope = structuredClone(scope);
       const guard = () => {
         assertScope(scope);
         assertPi(scope);
@@ -344,7 +350,7 @@ export function createConversations({ journal, registry, createDriver, profileFo
       try {
         await runPiChat({ scope, job, model, text, registry, createDriver: pi.createDriver, profileFor: pi.profileFor,
           guard, settleGuard, release: lease => release(scope, chat.id, () => lease.release()),
-          releaseTemporary: dispose => release(scope, chat.id, dispose),
+          releaseTemporary: dispose => release(scope, chat.id, dispose, cleanupScope),
           verifyRoot: root => journal.verify(job.sent && job.turnId ? receiptScope(scope) : scope, root) });
       } finally {
         const answer = job.piAnswer;
@@ -430,10 +436,10 @@ export function createConversations({ journal, registry, createDriver, profileFo
   async function cleanup(scope, id) {
     assertScope(scope);
     const pending = blocked.get(id);
-    check(uniqueId(id) && !id.startsWith('probe-') && pending?.key === keyOf(scope), 'missing');
+    check(uniqueId(id) && !id.startsWith('probe-') && canRelease(pending, scope, keyOf(scope)), 'missing');
     check(!pending.cleaning && !active.has(id), 'cleanup_pending');
     pending.cleaning = true;
-    try { await release(scope, id, pending.retry); }
+    try { await release(scope, id, pending.retry, pending.binding); }
     finally { pending.cleaning = false; }
     assertScope(scope);
     persist(scope, state => {

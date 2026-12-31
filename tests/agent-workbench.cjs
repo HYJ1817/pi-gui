@@ -224,6 +224,45 @@ test('HTTP probe exposes unavailable rows, rejects client authority and never gr
   assert.deepEqual(f.actions, ['driver']);
 });
 
+test('HTTP keeps unleased Pi cleanup with the original conversation and Runtime generation', async t => {
+  const root = fs.realpathSync.native(testTemp('pi-workbench-dispose-'));
+  const cwd = require('node:path').join(root, 'work');
+  fs.mkdirSync(cwd);
+  let disposals = 0, attempts = 0;
+  const f = await fixture({ compose({ registry }) {
+    return { registry: { ...registry, reserveExternal() {
+      attempts++;
+      throw Object.assign(Error(), { code: 'workspace_in_use' });
+    } }, qualification: {
+      piChat: () => ({ available: true, model: pi }),
+      piProfile: (_, materialDigest) => ({ identity, cwd, model: pi, materialDigest, claim: assert.fail,
+        dispose: () => ({ temporaryRemoved: ++disposals > 1 }) }),
+    }, readMagpieCatalog: async () => [{ id: grok }] };
+  } });
+  t.after(f.close);
+  f.b.workspace = f.a.workspace;
+  f.b.owner = { ...f.a.owner, conversationId: f.b.conversationId, sessionId: 's-B', runtimeId: 'rt-B' };
+  const send = (record, method, params) => f.request(record, 'conversations', method, params);
+  const command = ask(pi);
+  assert.equal((await send(f.a, 'submit', command)).code, 'cleanup_pending');
+  const [{ id }] = (await send(f.a, 'read')).result.items;
+  const original = f.a.owner;
+  for (const record of [f.b, f.a]) {
+    if (record === f.a) f.a.owner = { ...original, runtimeGeneration: 'two' };
+    const { result } = await send(record, 'read', { id });
+    assert.equal(result.cleanupPending, true);
+    assert.equal(result.cleanupRetryable, false);
+    assert.equal((await send(record, 'cleanup', { id })).code, 'missing');
+    assert.equal(disposals, 1);
+  }
+  f.a.owner = structuredClone(original);
+  assert.equal((await send(f.a, 'read', { id })).result.cleanupRetryable, true);
+  assert.equal((await send(f.a, 'cleanup', { id })).result.released, true);
+  assert.equal((await send(f.a, 'submit', command)).code, 'workspace_in_use');
+  assert.deepEqual([attempts, disposals], [1, 2]);
+  assert.deepEqual(f.actions, []);
+});
+
 test('an occupied Codex directory cannot hide a separately qualified Pi model on HTTP', async t => {
   const root = fs.realpathSync.native(testTemp('pi-workbench-conflict-'));
   const cwd = require('node:path').join(root, 'work');
