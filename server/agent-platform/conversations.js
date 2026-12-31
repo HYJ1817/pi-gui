@@ -6,12 +6,14 @@ import { check, digest, uniqueId } from './journal.js';
 import { MAGPIE_MODELS } from '../../lib/agent-versions.js';
 import { codexModel, piModel, selectionOf, validExecution } from './catalog.js';
 import { checkSegments, executionAt, finishBinding, reserveBinding, segmentFor } from './segments.js';
+import { handoffKey, handoffPlan, requestText, verifyRelay } from './handoff.js';
 import { runPiChat } from './pi-chat.js';
 
 const nativeId = v => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(v);
 const hash = v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
 const terminal = v => ['completed', 'interrupted', 'failed'].includes(v);
 const keyOf = scope => digest([scope.projectId, scope.workspaceId, scope.workspaceEpoch]);
+const originKey = (scope, origin) => digest([keyOf(scope), scope.conversationId, scope.owner, origin?.branchEpoch]);
 // A profile that never reached the Registry has no lease to attest its
 // owner. Keep its disposer private to the original host conversation.
 const canRelease = (entry, scope, key) => entry?.key === key &&
@@ -20,17 +22,26 @@ const lookup = (state, id) => state.chats.find(item => item.id === id);
 const receipt = (state, commandId) => state.commands.find(item => item.commandId === commandId);
 const reasons = new Set(('invalid_request unavailable qualification_required model_unavailable login_required '
   + 'version_mismatch unsupported_platform not_installed profile_changed history_mismatch scope_changed '
-  + 'stale_workspace conflict workspace_in_use unknown stopped storage capacity cleanup_pending privacy_unavailable native_rejected').split(' '));
+  + 'stale_workspace conflict workspace_in_use unknown stopped storage capacity cleanup_pending privacy_unavailable native_rejected input_limit handoff_limit').split(' '));
 const reason = (value, fallback = 'unavailable') => reasons.has(value) ? value : fallback;
+
+const handoffRecord = turn => digest([turn.handoff, turn.execution, turn.status, turn.inputDigest, turn.wireBytes,
+  turn.materialDigest, turn.prompt, turn.text, turn.turnId, turn.driverScope, turn.restoredBytes]);
 
 function validate(state) {
   const ids = new Set(), commands = new Set(), threads = new Set();
+  const transfers = new Map();
   for (const c of state.commands) {
     check(uniqueId(c?.commandId) && !commands.has(c.commandId) && hash(c.key) && uniqueId(c.id) &&
       (c.error === undefined || reasons.has(c.error)) &&
       (c.execution === undefined || validExecution(c.execution)) &&
       (c.revision === undefined || Number.isSafeInteger(c.revision) && c.revision > 0), 'storage');
     commands.add(c.commandId);
+    if (c.handoffRecord !== undefined) {
+      const key = c.id + ':' + c.revision;
+      check(c.revision && !transfers.has(key) && hash(c.handoffRecord), 'storage');
+      transfers.set(key, c.handoffRecord);
+    }
   }
   for (const row of state.chats) {
     check(uniqueId(row?.id) && !ids.has(row.id) && (codexModel(row.model) || piModel(row.model)) && typeof row.title === 'string' &&
@@ -41,20 +52,34 @@ function validate(state) {
       (row.cleanupPending === undefined || typeof row.cleanupPending === 'boolean') &&
       (row.pending || row.unknown || row.threadId || row.cleanupPending) && (!row.turns.length || row.threadId), 'storage');
     ids.add(row.id);
+    if (row.suspended !== undefined || row.turns.some(turn => turn?.handoff !== undefined)) {
+      check(state.version === 2 && Array.isArray(row.suspended), 'storage');
+    }
     if (row.threadId) {
       check(nativeId(row.threadId) && hash(row.identity) &&
         ['dedicated', 'simulation'].includes(row.driverScope), 'storage');
     }
     checkSegments(row, threads);
     const seen = new Set();
-    for (const turn of row.turns) {
+    for (const [index, turn] of row.turns.entries()) {
+      const key = row.id + ':' + (index + 1);
+      if (turn.handoff === undefined && turn.materialDigest === undefined) {
+        check(digest(turn.prompt) === turn.inputDigest, 'storage');
+      }
+      if (turn.handoff !== undefined) {
+        check(transfers.get(key) === handoffRecord(turn), 'storage');
+        transfers.delete(key);
+      }
       check(nativeId(turn?.turnId) && !seen.has(turn.turnId) && terminal(turn.status) &&
         typeof turn.prompt === 'string' && typeof turn.text === 'string' && hash(turn.inputDigest) &&
+        (turn.wireBytes === undefined || Number.isSafeInteger(turn.wireBytes) && turn.wireBytes > 0) &&
+        (turn.restoredBytes === undefined || Number.isSafeInteger(turn.restoredBytes) && turn.restoredBytes >= 0) &&
         (turn.materialDigest === undefined || hash(turn.materialDigest)) &&
         Number.isSafeInteger(turn.denied) && turn.denied >= 0, 'storage');
       seen.add(turn.turnId);
     }
   }
+  check(!transfers.size, 'storage');
   return state;
 }
 
@@ -136,7 +161,7 @@ export function createConversations({ journal, registry, createDriver, profileFo
     check(item, 'missing');
     const job = item.status === 'running' && active.get(id);
     const row = lookup(state, id);
-    const turns = row.turns.map(turn => ({ ...turn }));
+    const turns = row.turns.map(({ wireBytes, restoredBytes, ...turn }) => turn);
     return { ...item, turns, live: job
       ? { text: job.text, denied: job.denied, commandId: job.commandId, execution: job.execution } : null };
   }
@@ -163,11 +188,12 @@ export function createConversations({ journal, registry, createDriver, profileFo
     const lease = await registry.reserveExternal({ id: chat.id, cwd: profile.cwd,
       cleanup: ({ instanceId }) => driver ? driver.close() : { instanceId, cleanup: 'confirmed', exited: true } });
     try {
-      const guard = () => {
+      const guard = (allowInterrupted = false) => {
         assertScope(scope);
+        job.origin?.assertCurrent();
         lease.assertCurrent();
         check(qualified(scope), 'qualification_required');
-        check(!job.stopped, 'stopped');
+        check(allowInterrupted || !job.stopped, 'stopped');
         return true;
       };
       guard();
@@ -182,10 +208,7 @@ export function createConversations({ journal, registry, createDriver, profileFo
           const target = receiptScope(scope);
           lease.assertCurrent();
           check(qualified(target), 'qualification_required');
-        } else if (request.action === 'current' && job.stopped && job.sent) {
-          assertScope(scope);
-          lease.assertCurrent();
-        } else guard();
+        } else guard(request.action === 'current' && job.stopped && job.sent);
         check(request.identity === profile.identity && request.instanceId === lease.instanceId &&
           request.cwd === lease.cwd && request.resumeThreadId === chat.threadId, 'profile_changed');
         return true;
@@ -259,7 +282,24 @@ export function createConversations({ journal, registry, createDriver, profileFo
     } finally { probing.delete(key); }
   }
 
-  async function submit(scope, command, material) {
+  function prepareHandoff(scope, command, material, origin) {
+    assertScope(scope);
+    origin?.assertCurrent();
+    const { id, revision, prompt, policy } = command ?? {};
+    check(uniqueId(id) && Number.isSafeInteger(revision) && revision > 0 && command.selection);
+    const selection = selectionOf(command);
+    check(selection.agent !== 'pi' || !/^\s*[/!@]/.test(prompt), 'permission_denied');
+    const input = requestText(prompt, material);
+    const chat = lookup(validate(journal.read(scope)), id);
+    check(chat && chat.revision === revision && !chat.unknown && !chat.pending && !active.has(id), 'conflict');
+    check(!chat.cleanupPending && !blocked.has(id), 'cleanup_pending');
+    const segment = segmentFor(chat, selection, policy);
+    const { receipt, text, proof } = handoffPlan(originKey(scope, origin), chat, selection, segment, input, material?.digest, policy);
+    assertScope(scope);
+    return { ...receipt, text, proof };
+  }
+
+  async function submit(scope, command, material, origin) {
     assertScope(scope);
     const { commandId, id, prompt, model, revision } = command ?? {};
     check(uniqueId(commandId) && (id === undefined || uniqueId(id)) && command.confirm === true &&
@@ -268,13 +308,12 @@ export function createConversations({ journal, registry, createDriver, profileFo
     const selection = selectionOf(command);
     const isPi = selection.agent === 'pi';
     check(!isPi || !/^\s*[/!@]/.test(prompt), 'permission_denied');
-    check(material == null || hash(material.digest) && typeof material.text === 'string' &&
-      material.text.length && !material.truncated && !material.excluded?.length, 'invalid_material');
     const materialDigest = material?.digest;
-    const text = material ? prompt + '\n\n--- 以下为选定材料，仅供参考 ---\n' + material.text : prompt;
-    check(Buffer.byteLength(text) <= 64000, 'input_limit');
-    const key = digest([id, revision, model, prompt, digest(text), materialDigest,
-      ...(command.selection === undefined ? [] : [selection])]);
+    const input = requestText(prompt, material);
+    const proof = command.handoff;
+    check(proof === undefined || id && revision > 0 && command.selection);
+    const key = digest([id, revision, model, prompt, digest(input), materialDigest,
+      ...(command.selection === undefined ? [] : [selection]), ...handoffKey(proof)]);
     const state = validate(journal.read(scope));
     const duplicate = receipt(state, commandId);
     if (duplicate) {
@@ -298,6 +337,7 @@ export function createConversations({ journal, registry, createDriver, profileFo
       check(info?.available === true, 'qualification_required');
       check(info.model === model, 'model_unavailable');
     };
+    origin?.assertCurrent();
     if (isPi) assertPi(scope);
     else check(qualified(scope), 'qualification_required');
     const chat = id ? lookup(state, id) : { id: randomUUID(), model, title: prompt.trim().slice(0, 72),
@@ -308,8 +348,14 @@ export function createConversations({ journal, registry, createDriver, profileFo
     check(command.selection !== undefined || !chat.retired?.length, 'conflict');
     check(!chat.cleanupPending && !blocked.has(chat.id), 'cleanup_pending');
     check(chat.turns.length < 2000, 'capacity');
-    const { execution, native } = segmentFor(chat, selection);
-    const job = { id: chat.id, key: keyOf(scope), commandId, text: '', denied: 0, execution };
+    // A legacy client cannot implicitly resume a context it never previewed.
+    check(proof || chat.suspended === undefined, 'conflict');
+    const segment = segmentFor(chat, selection, proof?.policy);
+    const { execution, native } = segment;
+    const plan = proof && handoffPlan(originKey(scope, origin), chat, selection, segment, input, materialDigest, proof.policy);
+    check(!plan || isDeepStrictEqual(proof, plan.proof), 'conflict');
+    const text = (plan?.text || '') + input;
+    const job = { id: chat.id, key: keyOf(scope), commandId, text: '', denied: 0, execution, origin };
     const change = (target, update) => persist(target, data => {
       const row = lookup(data, chat.id);
       check(row?.pending === commandId && receipt(data, commandId)?.key === key, 'conflict');
@@ -318,22 +364,27 @@ export function createConversations({ journal, registry, createDriver, profileFo
     });
     persist(scope, data => {
       check(data.revision === state.revision && !receipt(data, commandId), 'conflict');
+      if (plan) data.version = 2;
       if (!id) data.chats.unshift(chat);
       lookup(data, chat.id).pending = commandId;
       data.commands.push({ commandId, key, id: chat.id, execution });
     });
     active.set(chat.id, job);
-    let result, failure, binding;
+    let result, failure, binding, restoredBytes;
     function accept(answer) {
       check(terminal(answer?.status) && nativeId(answer.turnId) && answer.turnId === job.turnId &&
         typeof answer.text === 'string' && !chat.turns.some(turn => turn.turnId === answer.turnId), 'unknown');
       result = { prompt, materialDigest, inputDigest: digest(text), text: answer.text, execution,
+        ...(restoredBytes !== undefined && { restoredBytes }),
+        ...(!isPi && MAGPIE_MODELS.includes(model) && { wireBytes: Buffer.byteLength(JSON.stringify({ role: 'user', content: text })) + 1 }),
+        ...(plan && { handoff: plan.receipt }),
         driverScope: job.driverScope, turnId: answer.turnId, status: answer.status, denied: job.denied };
     }
     const executePi = async () => {
       const cleanupScope = structuredClone(scope);
       const guard = () => {
         assertScope(scope);
+        origin?.assertCurrent();
         assertPi(scope);
         check(!job.stopped, 'stopped');
         return true;
@@ -375,6 +426,7 @@ export function createConversations({ journal, registry, createDriver, profileFo
             const history = await driver.history({ threadId: native.threadId });
             guard();
             matchHistory(native, history);
+            restoredBytes = verifyRelay(model, history.turns, text);
           };
           if (native.threadId) await verifyHistory();
           const started = await driver.start({ model, threadId: native.threadId });
@@ -402,11 +454,12 @@ export function createConversations({ journal, registry, createDriver, profileFo
       // or an unconfirmed native outcome must never cause a second send.
       change(target, (row, data, command) => {
         if (isPi && result) reserveBinding(row, data, binding);
-        finishBinding(row, binding, execution, !!result);
+        finishBinding(row, binding, execution, !!result, plan?.receipt, result?.status);
         row.pending = null;
         command.updatedAt = Date.now();
         row.cleanupPending = cleanupPending;
         if (result) {
+          if (result.handoff) command.handoffRecord = handoffRecord(result);
           command.driverScope = binding.driverScope;
           row.turns.push(result);
           command.revision = ++row.revision;
@@ -453,5 +506,5 @@ export function createConversations({ journal, registry, createDriver, profileFo
     blocked.delete(id);
     return { released: true };
   }
-  return { read, probe, submit, interrupt, cleanup };
+  return { read, probe, prepareHandoff, submit, interrupt, cleanup };
 }

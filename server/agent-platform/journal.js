@@ -84,7 +84,7 @@ export function privateJournal({ dataDir, protectedRoots = () => [], current, cr
         return empty();
       }
       const { state, checksum } = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(snapshot.bytes));
-      check(state?.version === 1 && state.key === key && digest(state) === checksum &&
+      check([1, 2].includes(state?.version) && state.key === key && digest(state) === checksum &&
         Number.isSafeInteger(state.revision) && state.revision > 0 &&
         Array.isArray(state.chats) && state.chats.length <= 128 &&
         Array.isArray(state.commands) && state.commands.length <= 2048, 'storage');

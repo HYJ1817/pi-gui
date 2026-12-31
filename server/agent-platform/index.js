@@ -8,7 +8,7 @@ import { createDispatch } from './dispatch.js';
 const allowed = new Set(('invalid_request stale_workspace stale_parent native_rejected unavailable qualification_required model_unavailable '
   + 'profile_changed history_mismatch material_changed material_incomplete invalid_material invalid_digest sensitive_input '
   + 'invalid_command invalid_scope input_limit secret unsafe_path stopped cleanup_pending conflict missing capacity storage '
-  + 'not_found permission_denied command_conflict dispatch_unavailable delivery_unavailable already_claimed turn_consumed '
+  + 'not_found permission_denied command_conflict dispatch_unavailable delivery_unavailable already_claimed turn_consumed handoff_limit '
   + 'ledger_busy ledger_corrupt ledger_full privacy_unavailable not_installed unsupported_platform login_required '
   + 'version_mismatch workspace_in_use scope_changed denied budget unqualified unknown challenge_disabled no_conflict unmatched followup_unavailable '
   + 'budget_unknown isolation_unknown material_unverified no_delegate no_evidence invalid ledger_unavailable '
@@ -18,7 +18,7 @@ function fields(value, keys) {
   check(object(value) && Object.keys(value).every(k => keys.includes(k)));
 }
 const methods = {
-  conversations: ['read', 'probe', 'submit', 'interrupt', 'cleanup'],
+  conversations: ['read', 'probe', 'prepareHandoff', 'submit', 'interrupt', 'cleanup'],
   material: ['preview'],
   integration: ['capabilities', 'inspect', 'prepare', 'recover', 'compare', 'save', 'preview', 'retest', 'archive'],
   delegations: ['profiles', 'pendingPermit', 'activeStops', 'stopActive', 'read', 'act'],
@@ -201,10 +201,16 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
         return createMaterial({ cwd }).preview(params.selection);
       }
       if (area === 'conversations') {
-        if (method === 'submit') {
-          fields(params, ['id', 'revision', 'commandId', 'prompt', 'confirm', 'model', 'material', 'selection']);
+        if (method === 'submit' || method === 'prepareHandoff') {
+          fields(params, ['id', 'revision', 'prompt', 'model', 'material', 'selection',
+            ...(method === 'submit' ? ['commandId', 'confirm', 'handoff'] : ['policy'])]);
           screen(params.prompt);
-          return chats.submit(scope, params, params.material == null ? null : await verified(params.material));
+          const material = params.material == null ? null : await verified(params.material);
+          const origin = method === 'prepareHandoff' || params.handoff !== undefined
+            ? { branchEpoch, assertCurrent() {
+              check(current(scope) && (!owner?.sessionId || live(parent)), 'stale_workspace');
+            } } : null;
+          return chats[method](scope, params, material, origin);
         }
         fields(params, method === 'probe' ? [] : method === 'interrupt' ? ['id', 'commandId'] : ['id']);
         if (method !== 'probe') return chats[method](scope, params.id, params.commandId);
@@ -223,7 +229,7 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
           if (['dedicated_profile_missing', 'stale_workspace', 'profile_changed', 'invalid_configuration',
             'storage_unverified'].includes(reason)) result = { ...result, reason };
         }
-        return { ...result, catalog: workbenchCatalog(result, await piCatalog(scope, result), chatEnabled) };
+        return { ...result, handoffVersion: 1, catalog: workbenchCatalog(result, await piCatalog(scope, result), chatEnabled) };
       }
       if (area === 'integration') {
         const service = createIntegration({ cwd, createStorePermissions, storageRoot: dataDir, ownerId: digest([projectId, workspaceId, workspaceEpoch]),

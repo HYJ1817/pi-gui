@@ -6,6 +6,24 @@ import { fault } from './codex-stdio.js';
 const gateway = 'http://127.0.0.1:3425/v1';
 function check(ok, code = 'binding_mismatch') { if (!ok) throw fault(code); }
 
+export function relayHistory(turns) {
+  return turns.flatMap(turn => {
+    check(turn.messages[0]?.role === 'user' &&
+      turn.messages.slice(1).every(m => m.role === 'assistant'), 'history_mismatch');
+    // Keep native IDs and interrupted turns in the verified local timeline.
+    // Only completed exchanges may be resent as model context.
+    if (turn.status === 'interrupted' || turn.status === 'failed') return [];
+    check(turn.status === 'completed' && turn.messages.length > 1, 'history_mismatch');
+    return turn.messages.map(({ role, text }) => ({ role, content: text }));
+  });
+}
+
+export const relayLimit = 512 * 1024;
+export function relayBody(model, history, text) {
+  const input = [...history, { role: 'user', content: text }];
+  return JSON.stringify({ model, input, stream: true, store: false });
+}
+
 async function bounded(stream, limit) {
   const chunks = [];
   for await (const chunk of stream) {
@@ -39,22 +57,11 @@ export async function openMagpie(guard) {
     guard('models');
     return readMagpieCatalog(AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]));
   }
-  function restore(turns) {
-    history = turns.flatMap(turn => {
-      check(turn.messages[0]?.role === 'user' &&
-        turn.messages.slice(1).every(m => m.role === 'assistant'), 'history_mismatch');
-      // Keep native IDs and interrupted turns in the verified local timeline.
-      // Only completed exchanges may be resent as model context.
-      if (turn.status === 'interrupted' || turn.status === 'failed') return [];
-      check(turn.status === 'completed' && turn.messages.length > 1, 'history_mismatch');
-      return turn.messages.map(({ role, text }) => ({ role, content: text }));
-    });
-  }
+  function restore(turns) { history = relayHistory(turns); }
   function admit(model, text) {
     check(!pending && supports(model) && !lifetime.signal.aborted);
-    const input = [...history, { role: 'user', content: text }];
-    const body = JSON.stringify({ model, input, stream: true, store: false });
-    check(Buffer.byteLength(body) <= 512 * 1024, 'input_limit');
+    const body = relayBody(model, history, text);
+    check(Buffer.byteLength(body) <= relayLimit, 'input_limit');
     pending = { model, text, body };
   }
   async function handle(req, res) {
