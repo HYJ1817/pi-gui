@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { safeName } from '../../lib/agent-material-path.js';
 import { passesMaterialScreen } from '../../lib/agent-material-screen.js';
-import { check, digest, fields, line, ref } from './contract.js';
+import { check, digest, fields, line, ref, TeamError } from './contract.js';
 
 // Single-round P2 driver contract. It proves a completed turn, never token
 // accounting or an enforceable spend limit. Do not mint an execution() grant.
@@ -114,8 +114,9 @@ function parse(result, task, expected) {
   } catch { return { status: 'partial', source }; }
 }
 
-async function invoke(host, scope, permission, run, task, role, now, recheck) {
+async function invoke(host, scope, permission, run, task, role, now, recheck, job) {
   const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, job.signal]);
   let timer;
   const work = async () => {
     const expected = wire(task.prompt, task.material);
@@ -128,10 +129,14 @@ async function invoke(host, scope, permission, run, task, role, now, recheck) {
     await permission(scope, 'dispatch', { commandId: task.commandId, role,
       model: task.model, materialDigest: task.material.digest, inputDigest: expected });
     if (!eligible(reviewCapability(host), role)) return { status: 'unavailable' };
-    if (controller.signal.aborted || now() >= run.deadline) return { status: 'timeout' };
-    const result = await host.dispatch(structuredClone(task), { signal: controller.signal });
+    if (job.signal.aborted) return { status: 'not_sent' };
+    if (signal.aborted || now() >= run.deadline) return { status: 'timeout' };
+    const result = await host.dispatch(structuredClone(task), { signal,
+      onCleanup: retry => job.retain(task.commandId, retry) });
     if (now() >= run.deadline) return { status: 'timeout' };
-    return parse(result, task, expected);
+    const member = parse(result, task, expected);
+    if (result?.cleanupPending === true) member.cleanupPending = true;
+    return member;
   };
   try {
     return await Promise.race([work(), new Promise(resolve => {
@@ -144,6 +149,7 @@ async function invoke(host, scope, permission, run, task, role, now, recheck) {
     switch (error?.code) {
       case 'denied': case 'stale_parent': case 'permission_denied': return { status: 'denied' };
       case 'target_unavailable': case 'qualification_required': return { status: 'unavailable' };
+      case 'stopped': return { status: 'stopped' };
       case 'cleanup_pending': return { status: 'cleanup_pending' };
       case 'material_changed': case 'material_incomplete': case 'workspace_in_use': return { status: 'not_sent' };
       default: return { status: 'unknown' };
@@ -164,7 +170,7 @@ function validate(command, scope) {
     command.materialDigest, command.material.selection]);
 }
 
-export async function startReview({ host, scope, command, store, permission, now, seal }) {
+async function claimReview({ host, scope, command, store, permission, now }) {
   const fingerprint = validate(command, scope);
   function claimed(state) {
     const previous = state.runs.find(run => run.mode === 'review' && run.commandId === command.commandId);
@@ -175,13 +181,19 @@ export async function startReview({ host, scope, command, store, permission, now
   }
   if (claimed(store.read(scope.projectId))) return;
   check(connected(host), 'no_delegate');
-  const material = await host.verify(command.material);
+  let material;
+  try { material = await host.verify(command.material); }
+  catch (error) {
+    if (['material_changed', 'material_incomplete', 'git_unavailable', 'stale_parent', 'stale_workspace',
+      'permission_denied', 'denied', 'privacy_unavailable', 'storage'].includes(error?.code)) throw error;
+    throw new TeamError('material_unverified');
+  }
   check(material?.digest === command.materialDigest && material.truncated === false &&
     Array.isArray(material.included) && material.included.length && Array.isArray(material.excluded) &&
     !material.excluded.length && material.text && passesMaterialScreen(material.text), 'material_unverified');
   await permission(scope, 'startReview', command);
   if (claimed(store.read(scope.projectId))) return;
-  const batch = store.change(scope.projectId, state => {
+  return store.change(scope.projectId, state => {
     check(!claimed(state), 'conflict');
     const preset = state.presets.find(p => p.id === command.presetId);
     check(preset && command.presetVersion === preset.version, 'conflict');
@@ -202,7 +214,44 @@ export async function startReview({ host, scope, command, store, permission, now
     state.runs.push(run);
     return { run, tasks };
   });
+}
+
+// Different request-scoped services can validate the same command at once.
+// A failing validator cannot speak for another admission still in flight.
+const admitting = new Map();
+
+function reconcileClaim({ scope, command, store }, error) {
+  if (!['unavailable', 'invalid', 'no_delegate', 'material_changed', 'material_incomplete', 'material_unverified',
+    'input_limit', 'sensitive_input', 'git_unavailable', 'capacity', 'conflict']
+    .includes(error?.code)) throw error;
+  // Read again after every async material check. A matching winner is an
+  // idempotent replay. If we cannot prove absence, keep the outcome unknown.
+  const prior = store.read(scope.projectId).runs.find(r => r.mode === 'review' && r.commandId === command.commandId);
+  if (prior) {
+    check(prior.taskId === scope.taskId && prior.fingerprint === validate(command, scope), 'command_conflict');
+    return;
+  }
+  if (admitting.get(command.commandId) !== 1) throw new TeamError('conflict');
+  throw Object.assign(new TeamError(error.code), { accepted: false });
+}
+
+// A seal or readback failure may have exactly the same error code as a
+// rejected claim. Only this boundary can certify a refusal before dispatch.
+export async function startReview(options) {
+  const { host, scope, command, permission, now, seal, controls } = options;
+  let batch;
+  const id = command.commandId;
+  admitting.set(id, (admitting.get(id) ?? 0) + 1);
+  try { batch = await claimReview(options); }
+  catch (error) { return reconcileClaim(options, error); }
+  finally {
+    const left = admitting.get(id) - 1;
+    if (left) admitting.set(id, left);
+    else admitting.delete(id);
+  }
+  if (!batch) return;
   const { run, tasks } = batch;
+  const job = controls.begin(run, scope);
   // Pi review profiles mint a fresh disposable cwd per claim. Codex profiles
   // share a dedicated cwd even across models. Wait for release, never retry a
   // busy lease or advance after an unconfirmed cleanup or a timeout.
@@ -211,17 +260,20 @@ export async function startReview({ host, scope, command, store, permission, now
     const { commandId } = task;
     if (previous) {
       const last = await previous;
-      if (['cleanup_pending', 'timeout', 'not_sent'].includes(last.status) || now() >= run.deadline) {
+      if (last.cleanupPending || ['cleanup_pending', 'timeout', 'not_sent'].includes(last.status) || now() >= run.deadline) {
         return { commandId, status: 'not_sent' };
       }
     }
-    const result = await invoke(host, scope, permission, run, task, run.preset.roles[index], now, previous && command);
+    if (job.signal.aborted) return { commandId, status: 'not_sent' };
+    const result = await invoke(host, scope, permission, run, task, run.preset.roles[index], now, previous && command, job);
     return { commandId, ...result };
   }
-  const results = await Promise.all(tasks.map((task, index) => {
-    if (task.target === 'pi') return dispatch(task, index);
-    codex = dispatch(task, index, codex);
-    return codex;
-  }));
-  seal(scope, run, results);
+  try {
+    const results = await Promise.all(tasks.map((task, index) => {
+      if (task.target === 'pi') return dispatch(task, index);
+      codex = dispatch(task, index, codex);
+      return codex;
+    }));
+    seal(scope, run, results);
+  } finally { job.finish(); }
 }

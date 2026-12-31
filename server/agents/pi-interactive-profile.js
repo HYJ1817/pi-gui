@@ -24,7 +24,7 @@ export function installation() {
     && entry.kind === 'node' && JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).name === pkgName,
   'invalid_installation');
   check(entry.version === version, 'version_mismatch');
-  return { executable: process.execPath, args: [entry.entryPath], identity: stamp(entry.entryPath, false) };
+  return { executable: process.execPath, args: [entry.entryPath], identity: stamp(entry.entryPath, false), version };
 }
 
 function snapshot({ root, cwd, home, accountId, provider, materialDigest, offlineLaunch }) {

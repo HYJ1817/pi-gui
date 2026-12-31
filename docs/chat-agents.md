@@ -2,7 +2,11 @@
 
 基线为 pi-GUI `abf34e66`。目标是从输入区直接选择独立对话或邀请其他 Agent，回到原聊天仍能找到进度和结果。只用 Pi 的人不用配置协作。项目任务保留跨会话查找、定位到本次尝试与管理计划。
 
-## T3 Code 源码核对
+## 多 Provider 工作台
+
+后续开发从 `ffa2073d` 开始。当前行为见[独立 Agent 对话](agent-platform-chat.md)，依据见[新版调研](research/t3-code-agent-architecture.md)和[实施规划](plans/multi-agent-provider-workbench-plan.md)。下面保留早期调研的版本与背景。
+
+## 早期 T3 Code 源码核对
 
 本次只读检出 [d47ddecd](https://github.com/pingdotgg/t3code/tree/d47ddecd843bea215af1c1d540dc9c0464c559fd)，按调用链核对。以下是借鉴的行为和取舍。没有安装 T3 依赖、执行 T3 或复制其组件。
 

@@ -139,9 +139,9 @@ function dispatchFixture({ afterClose, refuse = false, defer, missingAcceptance 
         await defer?.(target);
         return { status: 'completed', turnId, text: receipt(task).text };
       },
-      close() {
+      async close() {
         events.push('close:' + target);
-        afterClose?.(target);
+        await afterClose?.(target, instanceId);
         return { instanceId, cleanup: 'confirmed', exited: true };
       },
     };
@@ -157,13 +157,15 @@ function dispatchFixture({ afterClose, refuse = false, defer, missingAcceptance 
 }
 module.exports.dispatchFixture = dispatchFixture;
 
-async function teamPlatform(assets, { afterClose } = {}) {
+async function teamPlatform(assets, { afterClose, defer, historyAvailable = () => true } = {}) {
   const { fixture: platform } = require('./agent-platform.cjs');
   let context;
-  const d = dispatchFixture({ afterClose: target => afterClose?.(context, target) });
+  const d = dispatchFixture({ defer, afterClose: target => afterClose?.(context, target) });
   const service = await platform({ compose(options) {
     context = options;
-    return d.compose(options);
+    const setup = d.compose(options);
+    setup.registry.executionBranch = (...args) => historyAvailable() && options.registry.executionBranch(...args);
+    return setup;
   }, assets });
   const { a, request } = service;
   const fs = require('node:fs'), path = require('node:path');

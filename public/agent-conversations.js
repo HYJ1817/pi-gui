@@ -1,34 +1,23 @@
 import { createPicker } from './ui/picker.js';
+import { agentDirectory, codexModel, createAgentSelector, executionLabel, legacyCatalog, localModel,
+  outgoingSummary, piModel, sameSelection, validCatalog } from './agent-selector.js';
 import { uiText as t, onUiLanguageChange } from './ui-language.js';
 
 const owners = new WeakMap();
 const validId = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(id);
-// Match the routes in lib/agent-versions.js by ID, never by display name.
-const magpieProviders = new Map([
-  ['workbuddy/deepseek-v4.1-flash', ['WorkBuddy', 'WorkBuddy']],
-  ['raccoon/sn-deepseek-v4-1-flash-1214', ['小浣熊', 'Raccoon (小浣熊)']],
-  ['grok/grok-4.7', ['Grok', 'Grok']],
-]);
-const validModel = id => typeof id === 'string' &&
-  (/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(id) || magpieProviders.has(id));
 const statuses = ['completed', 'failed', 'interrupted'];
 
-function outgoingSummary(model, simulated, counts) {
-  if (simulated) return t('仅发送至离线模拟端，不消耗真实额度。模型 ',
-    'Offline simulation only. No real quota used. Model ') + model + ' · ' + counts;
-  const route = magpieProviders.get(model);
-  if (!route) return t('将以下内容发给 OpenAI 的 Codex，使用模型 ', 'Send the content below to OpenAI Codex using ') +
-    model + t('。会消耗账号额度，可能产生费用。', '. Uses account quota and may incur charges. ') + counts;
-  const provider = t(...route);
-  return [
-    t(`Codex 经本地 Magpie 将请求发送给 ${provider}，消耗 ${provider} 额度，可能产生费用。`,
-      `Codex sends this request via local Magpie to ${provider}. It uses that provider’s quota and may incur charges.`),
-    t('外发内容包括该独立会话的上下文、当前问题和附加材料。',
-      'This sends the context of this independent chat, your current question and any attached material.'),
-    t('此模式仅允许所选文本，不发送项目其他文件，不能写入文件或调用工具。',
-      'Only selected text is allowed. No other project files are sent. Codex cannot write files or call tools.'),
-    model + ' · ' + counts,
-  ].join('\n');
+function validExecution(value) {
+  return value && (value.agent === 'codex' ? codexModel(value.model) : value.agent === 'pi' && piModel(value.model)) &&
+    typeof value.provider === 'string' && typeof value.reasoning === 'string' && Array.isArray(value.tools) &&
+    value.tools.every(tool => typeof tool === 'string') && value.permission === 'isolated' &&
+    (value.context === 'fresh' || value.agent === 'codex' && value.context === 'resume');
+}
+
+function matchesTurn(row, request) {
+  const turn = row.turns.at(-1);
+  return row.model === request.model && row.revision === request.revision + 1 && turn?.prompt === request.prompt &&
+    (!request.selection || sameSelection(request.selection, turn.execution));
 }
 
 function explain(code) {
@@ -43,6 +32,9 @@ function explain(code) {
     invalid_configuration: ['Magpie 配置无效，请核对项目目录和 Codex 配置文件。', 'Invalid Magpie configuration. Check the project directory and Codex configuration file.'],
     storage_unverified: ['无法核实 Magpie 存储目录的安全性，已停用发送。', 'Magpie storage could not be verified. Sending is disabled.'],
     version_mismatch: ['Codex 版本不兼容。', 'Incompatible Codex version.'],
+    permission_denied: ['独立 Pi 只接受普通文本，请移除开头的 /、! 或 @。', 'Isolated Pi only accepts text. Remove the leading /, ! or @.'],
+    invalid_request: ['所选参数不可用，请重新检测。', 'Invalid selection. Check again.'],
+    project_changed: ['未能切回项目 Pi，请重新检测并核对项目配置。', 'Could not switch to project Pi. Check the project configuration again.'],
     model_unavailable: ['此模型已不可用，请重新检测。', 'Model unavailable. Check again.'],
     profile_changed: ['配置已变更，请重新检测。原对话只能在原配置下继续。', 'Profile changed. Check again. Resuming requires the original profile.'],
     history_mismatch: ['原生历史与本地记录不一致，已停止续聊。', 'Native history differs from this record. Cannot resume.'],
@@ -56,8 +48,9 @@ function explain(code) {
     storage: ['无法验证对话记录，已停止读写。', 'Cannot verify conversation storage.'],
     privacy_unavailable: ['无法验证存储权限。', 'Cannot verify storage permissions.'],
     capacity: ['对话存储已达到上限。', 'Conversation storage is full.'],
-    native_rejected: ['Codex 拒绝了本次请求，未接收消息。草稿已保留，可编辑后重新核对发送。',
-      'Codex rejected this request and did not accept the message. Edit the saved draft and review it before sending again.'],
+    workspace_in_use: ['工作目录正被占用，本次未发送。', 'Workspace in use. Nothing was sent.'],
+    native_rejected: ['Agent 拒绝了本次请求，未接收消息。草稿已保留，可编辑后重新核对发送。',
+      'The agent rejected this request and did not accept the message. Edit the saved draft and review it before sending again.'],
     cleanup_unverified: ['无法核实原进程是否已退出。此记录只读，请人工确认原进程已退出后另开对话。',
       'The original process exit cannot be verified. This record is read-only. Manually confirm the process has exited before starting a new chat.'],
     stopped: ['已在发送前中断，草稿已保留。', 'Stopped before sending. Draft kept.'],
@@ -74,7 +67,8 @@ function check(value, code = 'read') {
 }
 
 function rowValid(row) {
-  return validId(row?.id) && validModel(row.model) && typeof row.title === 'string' &&
+  return validId(row?.id) && (codexModel(row.model) || piModel(row.model)) &&
+    (row.execution === undefined || validExecution(row.execution)) && typeof row.title === 'string' &&
     Number.isSafeInteger(row.revision) && row.revision >= 0 && typeof row.cleanupPending === 'boolean' &&
     ['running', 'idle', 'unknown'].includes(row.status);
 }
@@ -82,8 +76,10 @@ function rowValid(row) {
 function detail(value, id) {
   check(rowValid(value) && (!id || value.id === id) && Array.isArray(value.turns) &&
     value.turns.every(turn => typeof turn?.prompt === 'string' && typeof turn.text === 'string' &&
-      statuses.includes(turn.status) && typeof turn.turnId === 'string'));
-  check(value.status === 'running' ? validId(value.live?.commandId) && typeof value.live.text === 'string' : !value.live);
+      statuses.includes(turn.status) && typeof turn.turnId === 'string' &&
+      (turn.execution === undefined || validExecution(turn.execution))));
+  check(value.status === 'running' ? validId(value.live?.commandId) && typeof value.live.text === 'string' &&
+    (value.live.execution === undefined || validExecution(value.live.execution)) : !value.live);
   return value;
 }
 
@@ -103,7 +99,7 @@ function snapshot(material) {
 
 // A mount owns exactly one workspace generation. The host must bind invoke to
 // that generation and dispose on departure. No drafts or profile data go to storage.
-export function mountConversations(container, { invoke, material = null, onProfile, chat = false, onHistory } = {}) {
+export function mountConversations(container, { invoke, material = null, onProfile, chat = false, onHistory, projectPi } = {}) {
   owners.get(container)?.dispose();
   const doc = container.ownerDocument;
   function el(tag, className = '', text = '') {
@@ -128,6 +124,11 @@ export function mountConversations(container, { invoke, material = null, onProfi
   const profileRow = el('div', 'ac-row');
   const probe = button('probe', detect, 'tiny');
   const capability = el('div', 'ac-hint');
+  const extraSlot = el('div', 'ac-extra');
+  const project = el('div', 'ac-row ac-project');
+  const projectNote = el('span', 'ac-hint');
+  const useProject = button('project-pi', switchProject, 'primary');
+  project.append(projectNote, useProject);
   const setup = el('details', 'ac-setup ac-hint');
   const setupLabel = el('summary');
   const setupText = el('div');
@@ -158,21 +159,33 @@ export function mountConversations(container, { invoke, material = null, onProfi
   const modelSlot = el('div', 'ac-model');
   const drafts = new Map();
   const returned = new Map();
+  // A choice belongs to the local draft, never to a polled read or a turn.
+  const choices = new Map();
   const alive = () => !disposed && owners.get(container) === api && root.parentNode === container;
   let disposed = false, selected = chat ? '' : null, back = null, items = null, view = null;
   let loading = false, detecting = false, available = false, models = [], reason = '', draftModel = '';
   let epoch = 0, readVersion = 0, job = null, timer, pendingAction = null;
   let simulated = false, navKey = '', modelKey = '';
+  let directory, selector, switching = false, projectError = false, legacy = true;
   let reviewState = null, issue = '', dataError = '', historyPicker, modelPicker, painted, shownTurns = 20;
-  const model = () => selected === '' ? draftModel : view?.model;
   const target = () => selected !== null && (selected === '' || view?.id === selected);
   const currentJob = () => job && selected === job.key;
-  const permitted = () => available && models.some(m => m.id === model()) &&
-    (!view?.driverScope || (view.driverScope === 'simulation') === simulated);
-  const blocked = () => !target() || detecting || loading || !permitted() || !!job ||
+  const choiceKey = () => job && selected && job.id === selected ? job.key : selected;
+  const choice = () => choices.get(choiceKey()) ?? directory?.initial(view);
+  const entry = () => directory?.resolve(choice());
+  const model = () => directory ? choice()?.model : selected === '' ? draftModel : view?.model;
+  const selection = () => !legacy && directory?.selection(choice()) || undefined;
+  const simulation = () => simulated && (!directory || choice()?.agent === 'codex');
+  const scopeMismatch = () => view?.driverScope && (legacy || view.model === model()) &&
+    (view.driverScope === 'simulation') !== simulation();
+  const permitted = () => !scopeMismatch() && (legacy
+    ? available && (!directory || !!directory.selection(choice())) && (!selected || model() === view?.model) &&
+      models.some(m => m.id === model())
+    : !!selection());
+  const blocked = () => !target() || detecting || switching || loading || !permitted() || !!job ||
     !!pendingAction || !!dataError || !!returned.get(selected)?.unknown ||
     (selected !== '' && (view.status !== 'idle' || view.cleanupPending));
-  const invalidate = () => { reviewState = null; contents.replaceChildren(); };
+  const invalidate = () => { reviewState = null; contents.replaceChildren(); summary.textContent = ''; };
   const report = code => { issue = code; paint(); };
   const stamp = () => ({ epoch, selected, version: ++readVersion });
   const active = ref => alive() && ref.epoch === epoch && ref.selected === selected && ref.version === readVersion;
@@ -199,14 +212,14 @@ export function mountConversations(container, { invoke, material = null, onProfi
   error.setAttribute('role', 'alert');
   title.hidden = chat;
   header.append(title, refresh, create, cancel);
-  profileRow.append(probe, modelSlot);
+  profileRow.append(probe, extraSlot, modelSlot);
   actions.append(stop, cleanup, acknowledge, review);
   editor.append(input, actions);
   contents.tabIndex = 0;
   confirmActions.append(edit, send);
   confirmation.append(summary, contents, confirmActions);
   if (chat) header.prepend(nav);
-  root.append(header, ...(chat ? [] : [nav]), transcript, status, error, profileRow, capability, setup, editor, confirmation);
+  root.append(header, ...(chat ? [] : [nav]), transcript, status, error, profileRow, capability, setup, project, editor, confirmation);
   container.replaceChildren(root);
 
   function pickerOptions() {
@@ -215,7 +228,10 @@ export function mountConversations(container, { invoke, material = null, onProfi
         row.cleanupPending ? t('待清理', 'Cleanup pending') :
         row.status === 'running' ? t('进行中', 'Running') : row.status === 'unknown' ? t('结果未知', 'Unknown') : '';
       const origin = row.driverScope === 'simulation' && t('离线模拟', 'Offline simulation');
-      return { value: row.id, label: [state, origin, row.title, row.model].filter(Boolean).join(' · ') };
+      const current = row.status === 'running' ? row.execution : row.turns?.at(-1)?.execution ||
+        (row.execution?.model === row.model && row.execution);
+      const source = current && [current.agent, current.provider].join(' / ');
+      return { value: row.id, label: [state, origin, row.title, source, current?.model || row.model].filter(Boolean).join(' · ') };
     });
     if (selected === '' || drafts.get('') || job?.key === '') {
       options.unshift({ value: '', label: job?.key === '' ? t('正在发送新对话', 'Sending new chat') : t('新草稿', 'New draft') });
@@ -231,29 +247,21 @@ export function mountConversations(container, { invoke, material = null, onProfi
     invalidate();
     navKey = modelKey = '';
     historyPicker?.destroy();
-    modelPicker?.destroy();
     historyPicker = createPicker({
-      document: doc, className: 'ac-picker', label: t('Codex 历史', 'Codex history'), fallbackLabel: t('选择历史对话', 'Select a conversation'),
+      document: doc, className: 'ac-picker', label: t('独立对话历史', 'Independent chat history'), fallbackLabel: t('选择历史对话', 'Select a conversation'),
       field: 'codex-history', align: 'start', tabBehavior: 'advance', onSelect: id => select(id),
     });
-    modelPicker = createPicker({
-      document: doc, className: 'ac-picker', label: t('Codex 模型', 'Codex model'), fallbackLabel: t('选择模型', 'Choose model'),
-      field: 'codex-model', align: 'start', tabBehavior: 'advance',
-      onSelect(id) {
-        if (!alive() || selected !== '' || detecting || !available || currentJob()) return false;
-        draftModel = id;
-        invalidate();
-        paint();
-      },
-    });
     nav.append(historyPicker.element);
-    modelSlot.append(modelPicker.element);
+    mountModels();
+    useProject.textContent = t('切回项目 Pi 并应用配置', 'Apply and return to project Pi');
+    projectNote.textContent = t('沿用项目会话、工具、扩展和审批。独立对话的草稿、历史和材料不会转交。',
+      'Uses the project session, tools, extensions and approvals. Drafts, history and material stay in this chat.');
     setupLabel.textContent = t('如何启用 Magpie', 'How to enable Magpie');
     setupText.textContent = t(
       '默认读取本机 Codex 配置中的 Magpie。如需同时限定项目和配置，可将 PI_GUI_REVIEW_PROJECT 设为项目绝对路径，PI_GUI_CODEX_CONFIG 设为配置文件绝对路径。修改后重启主机。',
       'Magpie is read from your local Codex configuration. Optionally restrict projects via PI_GUI_REVIEW_PROJECT or set PI_GUI_CODEX_CONFIG for a custom path. Restart after edits.');
     refresh.textContent = t('刷新', 'Refresh');
-    title.textContent = t('独立 Codex 对话', 'Independent Codex chat');
+    title.textContent = t('独立 Agent 对话', 'Independent agent chat');
     cancel.textContent = t('收起草稿', 'Hide draft');
     stop.textContent = t('中断本轮', 'Interrupt turn');
     cleanup.textContent = t('重试清理', 'Retry cleanup');
@@ -261,9 +269,9 @@ export function mountConversations(container, { invoke, material = null, onProfi
     review.textContent = t('核对发送', 'Review request');
     edit.textContent = t('返回编辑', 'Back to edit');
     send.textContent = t('确认外发并使用额度', 'Send and use quota');
-    input.placeholder = t('给 Codex 的消息', 'Message Codex');
+    input.placeholder = t('独立对话消息', 'Message in this independent chat');
     input.setAttribute('aria-label', input.placeholder);
-    transcript.setAttribute('aria-label', t('Codex 对话记录', 'Codex conversation'));
+    transcript.setAttribute('aria-label', t('独立对话记录', 'Independent conversation'));
     contents.setAttribute('aria-label', t('本次外发内容', 'Outgoing content'));
     painted = null;
     pickerOptions();
@@ -271,7 +279,39 @@ export function mountConversations(container, { invoke, material = null, onProfi
     paint();
   }
 
+  function mountModels() {
+    modelPicker?.destroy();
+    selector?.destroy();
+    modelPicker = selector = null;
+    modelKey = '';
+    extraSlot.hidden = !directory;
+    if (directory) {
+      selector = createAgentSelector({ directory, doc, el, onSelect(next) {
+        if (!alive() || detecting || switching || !target()) return;
+        choices.set(choiceKey(), next);
+        invalidate();
+        issue = '';
+        paint();
+      } });
+      modelSlot.append(selector.controls);
+      extraSlot.append(selector.extras);
+    } else {
+      modelPicker = createPicker({
+        document: doc, className: 'ac-picker', label: t('Codex 模型', 'Codex model'), fallbackLabel: t('选择模型', 'Choose model'),
+        field: 'codex-model', align: 'start', tabBehavior: 'advance',
+        onSelect(id) {
+          if (!alive() || selected !== '' || detecting || !available || currentJob()) return false;
+          draftModel = id;
+          invalidate();
+          paint();
+        },
+      });
+      modelSlot.append(modelPicker.element);
+    }
+  }
+
   function updateModels() {
+    if (selector) return;
     const choices = models.map(m => ({ value: m.id, label: m.name || m.id, title: m.id }));
     if (model() && !models.some(m => m.id === model())) choices.unshift({ value: model(), label: model(), disabled: true });
     const next = JSON.stringify([model(), choices]);
@@ -299,12 +339,16 @@ export function mountConversations(container, { invoke, material = null, onProfi
         more.textContent = t('查看更早消息', 'Earlier messages') + ' · ' + (turns.length - shownTurns);
         history.append(more);
       }
+      const legacyModel = !turns.some(turn => turn.execution) && view?.model;
       for (const turn of turns.slice(-shownTurns)) {
         const label = turn.status === 'failed' ? t('失败', 'Failed') :
           turn.status === 'interrupted' ? t('已中断', 'Interrupted') : t('已完成', 'Completed');
-        const info = ['Codex', view.driverScope === 'simulation' && t('离线模拟', 'Offline simulation'), label, turn.materialDigest && t('含材料', 'With material'),
+        const source = turn.execution ? executionLabel(turn.execution) : ['Codex', legacyModel,
+          t('旧记录', 'Legacy')].filter(Boolean).join(' · ');
+        const info = [source, (turn.driverScope || view.driverScope) === 'simulation' && t('离线模拟', 'Offline simulation'),
+          label, turn.materialDigest && t('含材料', 'With material'),
           turn.denied > 0 && t('已拒绝 ', 'Denied ') + turn.denied].filter(Boolean).join(' · ');
-        history.append(el('div', 'ac-message ac-user', turn.prompt), el('div', 'ac-hint', info),
+        history.append(el('div', 'ac-message ac-user', turn.prompt), el('div', 'ac-hint ac-execution', info),
           el('div', 'ac-message', turn.text));
       }
       if (!turns.length && !view?.live) {
@@ -312,7 +356,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
           selected === '' ? t('输入消息后，可在发送前核对外发内容。', 'Review what leaves this workspace before sending.') :
           view ? t('暂无已保存的消息', 'No saved messages') :
           items?.length ? t('选择一段历史，或开始新对话。', 'Choose a conversation or start a new one.') :
-          t('暂无 Codex 对话', 'No Codex conversations yet');
+          t('暂无独立对话', 'No independent conversations yet');
         history.append(el('div', 'ac-empty', empty));
       }
       if (first) transcript.scrollTop = transcript.scrollHeight;
@@ -333,22 +377,24 @@ export function mountConversations(container, { invoke, material = null, onProfi
     const saved = returned.get(selected);
     const pending = currentJob() || !!(selected && job?.id === selected);
     const locked = !!pendingAction;
-    const modelMissing = available && model() && !permitted();
+    const projectMode = target() && choice()?.agent === 'pi-runtime';
     const unknown = view?.status === 'unknown' || saved?.unknown;
     const cleanupLost = view?.cleanupPending && view.cleanupRetryable !== true;
     const statusText = [];
     if (unknown) statusText.push(explain('unknown'));
     if (view?.cleanupPending) statusText.push(explain(cleanupLost ? 'cleanup_unverified' : 'cleanup_pending'));
     if (running || pending) {
+      const activeConfig = view?.live?.execution || (pending && job.selection);
+      if (activeConfig) statusText.push(t('本轮 ', 'This turn ') + executionLabel(activeConfig));
       statusText.push(pendingAction === 'interrupt' || (jobId() && saved?.stopping === jobId())
         ? t('正在等待中断结果…', 'Waiting for the stop result…')
-        : running ? t('Codex 正在回复…', 'Codex is responding…') : t('正在等待发送回执…', 'Waiting for receipt…'));
+        : running ? t('正在回复…', 'Responding…') : t('正在等待发送回执…', 'Waiting for receipt…'));
       if (view?.live?.denied > 0) statusText.push(t('已拒绝越权请求 ', 'Requests denied ') + view.live.denied);
     } else if (job) statusText.push(t('另一段对话正在发送。', 'Another message is in flight.'));
     if (loading) statusText.push(t('正在读取历史…', 'Reading history…'));
     setText(status, statusText.join(' · '));
     const refusal = view?.sendError === 'native_rejected' && !saved && !drafts.has(selected)
-      ? t('Codex 拒绝了上次请求，未接收消息。', 'Codex rejected the last request and did not accept the message.') : '';
+      ? t('Agent 拒绝了上次请求，未接收消息。', 'The agent rejected the last request and did not accept the message.') : '';
     const messages = [dataError, issue, saved?.issue === 'unknown' ? '' : saved?.issue].filter(Boolean).map(explain);
     setText(error, [...new Set([...messages, refusal].filter(Boolean))].join(' '));
     error.hidden = !error.textContent;
@@ -359,34 +405,79 @@ export function mountConversations(container, { invoke, material = null, onProfi
     create.hidden = selected === '';
     setText(create, drafts.get('') ? t('返回草稿', 'Resume draft') : t('新对话', 'New chat'));
     cancel.hidden = chat || selected !== '' || pending;
-    setText(probe, detecting ? t('检测中…', 'Checking…') :
-      available ? t('重新检测', 'Check again') : t('检测 Codex', 'Check Codex'));
-    probe.disabled = detecting || !!job || !!reviewState;
-    const badge = available && simulated ? t('离线模拟 · ', 'Offline simulation · ') :
-      available && models.some(m => magpieProviders.has(m.id)) ? 'Magpie · ' : '';
-    setText(capability, badge + (detecting ? t('正在检查专用配置和模型…', 'Checking profile and models…') :
-      reason ? explain(reason) : modelMissing ? explain(view?.driverScope &&
-        (view.driverScope === 'simulation') !== simulated ? 'profile_changed' : 'model_unavailable') :
-      !available ? t('检测会启动本机 Codex。查看历史无需检测。',
-        'Checking starts local Codex. History works offline.') :
-      selected && model() ? t('此对话固定使用 ', 'Using the original model ') + model() :
-      t('可用模型 ', 'Available models ') + models.length));
-    setup.hidden = detecting || !['dedicated_profile_missing', 'invalid_configuration'].includes(reason);
-    if (setup.hidden) setup.open = false;
-    modelSlot.hidden = !target();
-    modelPicker.setDisabled(selected !== '' || !available || detecting || pending || !!reviewState);
+    paintModels(running || pending, projectMode);
     editor.hidden = !editing || !!cleanupLost && !input.value;
-    input.readOnly = !!pending || !!cleanupLost || !!view?.unbound;
+    input.readOnly = !!pending || !!cleanupLost || !!view?.unbound || projectMode;
     stop.hidden = !running || !!cleanupLost;
     stop.disabled = locked || !jobId() || saved?.stopping === jobId();
     cleanup.hidden = !view?.cleanupPending || cleanupLost;
     cleanup.disabled = cleanup.hidden || locked || pending || loading || !!dataError;
     acknowledge.hidden = !!cleanupLost || !saved?.unknown || !!dataError || loading || running || view?.status === 'unknown';
-    review.hidden = running || !!view?.cleanupPending || !!unknown;
+    review.hidden = running || !!view?.cleanupPending || !!unknown || projectMode;
     review.disabled = blocked() || !input.value.trim();
     confirmation.hidden = !reviewState;
     send.disabled = !reviewState || blocked();
     timeline();
+  }
+
+  function paintModels(running, projectMode) {
+    setText(probe, detecting ? t('检测中…', 'Checking…') :
+      directory || available ? t('重新检测', 'Check again') : t('检测能力', 'Check capabilities'));
+    probe.disabled = detecting || switching || !!job || !!reviewState;
+    modelSlot.hidden = !target();
+    extraSlot.hidden = !selector || !target();
+    profileRow.classList.toggle('ac-workbench', !!selector);
+    selector?.update(choice(), detecting || switching || !target(), selected);
+    modelPicker?.setDisabled(selected !== '' || !available || detecting || running || !!reviewState);
+    const current = entry();
+    const runtimeReady = current?.runtime && current.available && current.levels.includes(choice().reasoning);
+    project.hidden = useProject.hidden = !projectMode;
+    useProject.disabled = !projectMode || !runtimeReady || switching || detecting || loading;
+    if (switching) useProject.setAttribute('aria-busy', 'true');
+    else useProject.removeAttribute('aria-busy');
+    const badge = available && simulation() ? t('离线模拟 · ', 'Offline simulation · ') :
+      !directory && available && models.some(m => localModel(m.id)) ? 'Magpie · ' : '';
+    let note = '';
+    if (detecting) note = t('正在检查专用配置和模型…', 'Checking profile and models…');
+    else if (projectMode) note = runtimeReady ? '' : explain('model_unavailable');
+    else if (directory && target() && permitted()) {
+      const scope = choice().agent === 'pi' ? t('独立 Pi · 每轮新上下文', 'Isolated Pi · Fresh context each turn') :
+        t('独立 Codex', 'Independent Codex');
+      note = (running ? t('下次使用 ', 'Next turn ') : '') + scope + ' · ' + choice().provider + ' · ' + model();
+    } else if (reason) note = explain(reason);
+    else if (directory && !target()) note = t('选择对话后可配置模型。', 'Choose a conversation to configure models.');
+    else if (directory || available && model() && !permitted()) note = explain(scopeMismatch() ? 'profile_changed' : 'model_unavailable');
+    else if (!available) note = t('检测会启动本机 Codex。查看历史无需检测。', 'Checking starts local Codex. History works offline.');
+    else note = selected && model() ? t('此对话固定使用 ', 'Using the original model ') + model() :
+      t('可用模型 ', 'Available models ') + models.length;
+    if (projectError && !detecting) note += t(' 项目 Pi 目录读取失败，请重新检测。', ' Project Pi catalog unavailable. Check again.');
+    setText(capability, badge + note);
+    capability.hidden = !capability.textContent;
+    setup.hidden = detecting || !['dedicated_profile_missing', 'invalid_configuration'].includes(reason);
+    if (setup.hidden) setup.open = false;
+  }
+
+  async function switchProject() {
+    const current = entry();
+    const next = choice();
+    if (!projectPi || !target() || !current?.runtime || !current.available || !current.levels.includes(next.reasoning) ||
+      switching || detecting || loading) return;
+    const generation = epoch;
+    switching = true;
+    issue = '';
+    invalidate();
+    paint();
+    let applied = false;
+    const currentVisit = () => alive() && generation === epoch && entry() === current;
+    try { applied = await projectPi.select(current.row, next.reasoning, currentVisit) === true; }
+    catch { /* The project owner may no longer be attached. */ }
+    finally {
+      switching = false;
+      if (alive()) {
+        if (!applied && generation === epoch && entry() === current) issue = 'project_changed';
+        paint();
+      }
+    }
   }
 
   function schedule() {
@@ -454,11 +545,11 @@ export function mountConversations(container, { invoke, material = null, onProfi
         const found = row || (id && detail(await invoke('read', { id }), id));
         if (!active(ref)) return;
         if (returned.get(key) === saved && drafts.get(key) === saved.prompt &&
-          found?.commandId === saved.commandId && found.model === saved.model && found.status === 'idle' &&
-          found.revision === saved.revision + 1 && found.turns.at(-1)?.prompt === saved.prompt &&
+          found?.commandId === saved.commandId && found.status === 'idle' && matchesTurn(found, saved) &&
           found.turns.at(-1).status === 'completed') {
           returned.delete(key);
           drafts.delete(key);
+          moveChoice(key, found);
           selected = found.id;
           input.value = drafts.get(selected) || '';
           dataError = issue = '';
@@ -482,6 +573,12 @@ export function mountConversations(container, { invoke, material = null, onProfi
     }
   }
 
+  function moveChoice(key, row) {
+    if (key === row.id || row.unbound || !choices.has(key)) return;
+    if (!choices.has(row.id)) choices.set(row.id, choices.get(key));
+    choices.delete(key);
+  }
+
   function select(id, focus = false) {
     if (!alive() || id === selected) return;
     if (id && !items?.some(item => item.id === id)) return false;
@@ -503,55 +600,68 @@ export function mountConversations(container, { invoke, material = null, onProfi
   }
 
   async function detect() {
-    if (detecting || job || reviewState) return;
+    if (detecting || switching || job || reviewState) return;
     detecting = true;
-    available = false;
     issue = '';
     paint();
+    const [host, runtime] = await Promise.allSettled([
+      Promise.resolve().then(() => invoke('probe', {})),
+      Promise.resolve().then(() => projectPi?.catalog()),
+    ]);
+    if (!alive()) return;
+    const projectData = validCatalog(runtime.value) && typeof projectPi?.select === 'function' ? runtime.value : null;
+    projectError = !!projectPi && !projectData;
+    let catalog;
     try {
-      const result = await invoke('probe', {});
-      if (!alive()) return;
+      if (host.status === 'rejected') throw host.reason;
+      const result = host.value;
       check(typeof result?.available === 'boolean' && Array.isArray(result.models) &&
-        result.models.every(m => validModel(m?.id) && typeof m.name === 'string'), 'failed');
+        result.models.every(m => codexModel(m?.id) && typeof m.name === 'string') &&
+        (result.catalog === undefined || validCatalog(result.catalog)), 'failed');
       const evidence = result.evidence;
       simulated = evidence?.scope === 'simulation' && evidence.production === false;
       const qualified = evidence?.source === 'codex' && evidence.transport === 'stdio' &&
         evidence.scope === 'dedicated' && evidence.production === true && evidence.handshake === 'yes' &&
         evidence.catalog === 'yes' && ['yes', 'local'].includes(evidence.account) &&
-        result.models.every(m => magpieProviders.has(m.id) === (evidence.account === 'local'));
+        result.models.every(m => localModel(m.id) === (evidence.account === 'local'));
       available = result.available && result.models.length > 0 && (simulated || qualified);
       models = available ? result.models.map(({ id, name }) => ({ id, name })) : [];
       if (chat && available && !draftModel && models.length === 1) draftModel = models[0].id;
       reason = available ? '' : result.reason || (result.models.length ? 'qualification_required' : 'model_unavailable');
+      catalog = result.catalog;
       onProfile?.({ ...result, available, reason, models: available ? result.models : [] });
     } catch (err) {
       reason = err?.message || 'failed';
       models = [];
-      available = false;
-    } finally {
-      if (alive()) {
-        detecting = false;
-        updateModels();
-        paint();
-      }
+      available = simulated = false;
     }
+    if (!alive()) return;
+    legacy = !catalog;
+    directory = catalog || projectData?.agents.length ? agentDirectory(catalog ?? legacyCatalog(models, reason),
+      projectData, new Set(models.map(m => m.id))) : null;
+    detecting = false;
+    mountModels();
+    if (directory && selected === null && items?.length === 0 && !dataError) select('');
+    updateModels();
+    paint();
   }
 
   function preview() {
     if (blocked() || !input.value.trim()) return;
     try {
+      check(selection()?.agent !== 'pi' || !/^\s*[/!@]/.test(input.value), 'permission_denied');
       const chosen = snapshot(material);
       const prompt = input.value;
       check(!chosen || chosen.included > 0 && !chosen.excluded && !chosen.truncated, 'material_incomplete');
       check(prompt.length <= 32000 && new TextEncoder().encode(prompt +
         (chosen ? '\n\n--- 以下为选定材料，仅供参考 ---\n' + chosen.text : '')).length <= 64000, 'input_limit');
       issue = '';
-      reviewState = { id: selected, prompt, model: model(), revision: view?.revision ?? 0, chosen };
+      reviewState = { id: selected, prompt, model: model(), selection: selection(), revision: view?.revision ?? 0, chosen };
       const counts = chosen ? t('材料已选 ', 'Included ') + chosen.included + t('，排除 ', ', excluded ') +
         chosen.excluded + (chosen.truncated ? t('，内容已截断', ', content truncated') : '') :
         t('不附加材料', 'No attached material');
-      summary.textContent = outgoingSummary(reviewState.model, simulated, counts);
-      send.textContent = simulated ? t('确认模拟发送', 'Confirm simulation') : t('确认外发并使用额度', 'Send and use quota');
+      summary.textContent = outgoingSummary(reviewState, simulation(), counts, view);
+      send.textContent = simulation() ? t('确认模拟发送', 'Confirm simulation') : t('确认外发并使用额度', 'Send and use quota');
       contents.replaceChildren(el('div', 'ac-message', prompt));
       if (chosen) contents.append(el('strong', '', t('附加材料', 'Attached material')), el('pre', 'ac-material', chosen.text));
       paint();
@@ -565,7 +675,8 @@ export function mountConversations(container, { invoke, material = null, onProfi
     let commandId;
     try {
       check(approval.id === selected && approval.model === model() && approval.prompt === input.value &&
-        approval.revision === (view?.revision ?? 0), 'conflict');
+        approval.revision === (view?.revision ?? 0) && (legacy ? !approval.selection :
+          sameSelection(approval.selection, selection())), 'conflict');
       check(JSON.stringify(approval.chosen) === JSON.stringify(snapshot(material)), 'material_changed');
       commandId = crypto.randomUUID();
     } catch (err) {
@@ -574,7 +685,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
       input.focus();
       return;
     }
-    const work = job = { key: selected, id: selected || null, commandId };
+    const work = job = { key: selected, id: selected || null, commandId, selection: approval.selection };
     const { prompt, revision, model: chosenModel } = approval;
     returned.delete(selected);
     pickerOptions();
@@ -586,11 +697,11 @@ export function mountConversations(container, { invoke, material = null, onProfi
     let row, failure;
     try {
       const result = await invoke('submit', { commandId, ...(work.id ? { id: work.id } : {}),
-        revision, model: chosenModel, prompt, confirm: true });
+        revision, model: chosenModel, prompt, confirm: true, ...(work.selection && { selection: work.selection }) });
       if (!alive()) return;
       row = detail(result, work.id);
-      check((!row.commandId || row.commandId === commandId) && row.model === chosenModel && row.revision === revision + 1 &&
-        row.turns.at(-1)?.prompt === prompt && row.status === 'idle', 'unknown');
+      check((!work.selection && !row.commandId || row.commandId === commandId) &&
+        matchesTurn(row, approval) && row.status === 'idle', 'unknown');
     } catch (err) {
       row = null;
       failure = err?.message || 'unknown';
@@ -606,9 +717,9 @@ export function mountConversations(container, { invoke, material = null, onProfi
           }
           if (id) {
             const saved = detail(await invoke('read', { id }), id);
-            if (saved.commandId === commandId && saved.model === chosenModel &&
-              (saved.status === 'unknown' || saved.cleanupPending ||
-                saved.revision === revision + 1 && saved.turns.at(-1)?.prompt === prompt)) row = saved;
+            const pending = saved.status === 'unknown' || saved.cleanupPending;
+            const sameCommand = work.selection ? sameSelection(saved.execution, work.selection) : saved.model === chosenModel;
+            if (saved.commandId === commandId && (pending && sameCommand || matchesTurn(saved, approval))) row = saved;
           }
         } catch { /* Keep the draft and original uncertainty. */ }
       }
@@ -616,8 +727,8 @@ export function mountConversations(container, { invoke, material = null, onProfi
     if (!alive() || job !== work) return;
     job = null;
     const dest = row?.id ?? work.key;
-    if (row?.status === 'idle' && row.revision === revision + 1 &&
-      row.turns.at(-1)?.prompt === prompt && row.turns.at(-1).status === 'completed') {
+    if (row) moveChoice(work.key, row);
+    if (row?.status === 'idle' && matchesTurn(row, approval) && row.turns.at(-1).status === 'completed') {
       if (drafts.get(work.key) === prompt) drafts.delete(work.key);
       returned.delete(work.key);
     } else {
@@ -627,14 +738,14 @@ export function mountConversations(container, { invoke, material = null, onProfi
         drafts.set(dest, prompt);
         drafts.delete(work.key);
       }
-      const uncertain = !row && !['native_rejected', 'input_limit', 'conflict', 'model_unavailable', 'qualification_required',
+      const uncertain = !row && !['native_rejected', 'workspace_in_use', 'permission_denied', 'invalid_request', 'input_limit', 'conflict', 'model_unavailable', 'qualification_required',
         'history_mismatch', 'invalid_material', 'profile_changed', 'stopped', 'material_incomplete',
         'material_changed', 'sensitive_input', 'login_required', 'not_installed', 'unsupported_platform', 'version_mismatch'].includes(failure);
       const message = row?.sendError || (row?.status === 'unknown' || row?.cleanupPending ? '' :
         ['cleanup_pending', 'capacity', 'storage', 'privacy_unavailable', 'stale_workspace'].includes(failure) ? failure :
         uncertain ? 'unknown' : failure || (row.turns.at(-1)?.status === 'failed' ? 'failed' : ''));
       returned.set(dest, { issue: message, sendError: row?.sendError, unknown: uncertain, editable: failure === 'unavailable',
-        prompt, commandId, model: chosenModel, revision });
+        prompt, commandId, model: chosenModel, selection: work.selection, revision });
     }
     if (selected === work.key) {
       readVersion++;
@@ -705,7 +816,9 @@ export function mountConversations(container, { invoke, material = null, onProfi
     clearTimeout(timer);
     unsubscribe();
     historyPicker.destroy();
-    modelPicker.destroy();
+    modelPicker?.destroy();
+    selector?.destroy();
+    choices.clear();
     drafts.clear();
     returned.clear();
     invalidate();

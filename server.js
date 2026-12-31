@@ -190,6 +190,7 @@ import { createPiInteractive } from './server/agents/pi-interactive.js';
 import { installation as piReviewInstallation } from './server/agents/pi-interactive-profile.js';
 import { reviewModels, pinReviewSource, createPiReviewProfile } from './server/agents/pi-review-profile.js';
 import { createStorePermissions } from './server/subagents/store-permissions.js';
+import { readMagpieCatalog } from './server/agents/codex-magpie.js';
 import { createChatAgentHost } from './server/agent-platform/chat-host.js';
 import { createAgentPlatform } from './server/agent-platform/index.js';
 import { createAgentTeamsService } from './server/agent-teams/index.js';
@@ -2429,7 +2430,8 @@ if (platformHost.reviewParent && process.env.PI_GUI_REVIEW_TOOLS === '1') {
 }
 const route = createRouter({
   agentPlatform: createAgentPlatform({
-    qualification: platformHost, permits: reviewPermits,
+    qualification: platformHost, permits: reviewPermits, readMagpieCatalog,
+    chatEnabled: process.env.PI_GUI_CHAT_AGENTS !== '0',
     dataDir: DATA_DIR, protectedRoots: resolveStoreProtectedRoots, taskScope,
     projectDirectory: cwd => ordinarySessions.projectDirectory(cwd), registry: runtimeRegistry,
     classicOwner: primaryOwner, classicBranch: () => classicExecutionEpoch, readClassicBranch: classicExecutionBranch,

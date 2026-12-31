@@ -26,7 +26,7 @@ import { renderModelPicker, rememberRecentModel } from './ui3-model-picker.js';
 import { createInlineCommandMenu } from './ui/inline-command-menu.js';
 import { observeFallbackEvent, cancelFallback } from './fallback.js';
 import { recoveryForFailure } from './error-recovery.js';
-import { sendCommand, runtimeSessionAction, setRuntimeOperationObserver, setRequestFailureReporter, fetchSessions, fetchRuntimeSessions, messageEditStatus, messageEditRecover, fetchProjectConfig, readCompactionSummary } from './api.js';
+import { sendCommand, runtimeSessionAction, setRuntimeOperationObserver, setRequestFailureReporter, fetchSessions, fetchRuntimeSessions, fetchExtensions, messageEditStatus, messageEditRecover, fetchProjectConfig, readCompactionSummary } from './api.js';
 import { createCompactionDialogs } from './compaction.js';
 import { installRendererLogging, logRendererEvent } from './log-client.js';
 import { configureRuntimeSessions } from './runtime-sessions.js';
@@ -74,6 +74,7 @@ import {
   setSessionListRefresh,
   setThinkingLevel,
   refreshModelState,
+  currentClassicModelCatalog,
   refreshModelCatalog,
   stop,
   submit,
@@ -624,6 +625,12 @@ const runtimeSecondary = rightPane ? createRuntimeSecondary({ pane: rightPane })
 
 function openAgentWorkspace(anchor) { chatAgents.menu(anchor); }
 chatAgents = createChatAgents({ pane: rightPane, toast,
+  projectModels: {
+    runtime: runtimeModels,
+    canSelectRuntime: id => runtimeConversation.canSelectProjectModel(id),
+    classic: { catalog: currentClassicModelCatalog, refreshModelCatalog, setModel, setThinkingLevel },
+    readExtensions: fetchExtensions,
+  },
   cancelPending: () => { if (!sessionSelection.selectionIsLatest()) sessionSelection.cancelPending(); },
   onSwitch: () => syncSelectedFocus(null, true),
 });

@@ -9,6 +9,7 @@ export function reason(code) {
     case 'stale_workspace': return t('项目或任务已切换，请重新打开团队。', 'The task changed. Reopen Teams.');
     case 'no_conflict': return t('没有符合条件的分歧，请刷新核对。', 'No eligible dispute. Refresh to check.');
     case 'unmatched': return t('引文与材料不符，请复制本轮摘录里的原文。', 'Copy the exact quote from this excerpt.');
+    case 'git_unavailable': return t('暂时无法复核 Git 材料。请重新选择并确认。', 'Git material could not be verified. Select it again and confirm.');
     case 'no_delegate': return t('未接入受控只读委派，无法调用模型。', 'Controlled read-only delegation is unavailable.');
     case 'unqualified': return t('只读隔离或授权未核实，请重新授权。', 'Verify read-only isolation and renew access.');
     case 'material_incomplete':
@@ -38,6 +39,7 @@ function status(item) {
     case 'absent': return t('缺席', 'Absent');
     case 'refused': return t('拒绝继续', 'Declined');
     case 'partial': return t('结果不完整', 'Partial result');
+    case 'stopped': return t('本机已停止，远端结果未知', 'Stopped locally. Remote outcome unknown.');
     case 'cleanup_pending': return t('清理未确认', 'Cleanup unconfirmed');
     case 'not_sent': return t('未派发', 'Not sent');
     case 'timeout': return t('等待超时，停止未确认', 'Timed out, stop unconfirmed');
@@ -89,6 +91,9 @@ function showCitation(body, member) {
 function showMember(body, member, role) {
   body.classList.add('at-evidence');
   const source = member.source;
+  if (member.cleanupPending) body.append(warning(t('本机清理未确认。', 'Local cleanup unconfirmed.')));
+  if (member.cleanupConfirmed) body.append(hint(t('本机清理已确认，执行结果仍以原回执为准。',
+    'Local cleanup confirmed. The original execution receipt still applies.')));
   if (member.claim) body.append(el('div', member.claim));
   if (member.evidenceRef) {
     if (source?.kind === 'review') showCitation(body, member);

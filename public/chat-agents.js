@@ -4,6 +4,7 @@ import { classicExecutionBranchEpoch } from './execution-timeline-state.js';
 import { agentPlatformRequest } from './api.js';
 import { captureTaskScope } from './project-task-query.js';
 import { mountAgentPlatform } from './agent-platform.js';
+import { createProjectPi } from './agent-project-pi.js';
 import { openActionMenu } from './ui/action-menu.js';
 import { openSecondarySurface } from './ui/secondary-surface.js';
 import { workspaceView, runtimeComposerInput } from './ui/workspace-surface.js';
@@ -63,7 +64,7 @@ const editorKey = (ctx, mode) => JSON.stringify([mode, ctx.key]);
 // The chat and tab are presentations. Keep editors with their original
 // workspace and owner, even when the tab is closed or a sibling is selected.
 // Only the visible owner can issue commands. No content goes into web storage.
-export function createChatAgents({ pane, toast, cancelPending, onSwitch }) {
+export function createChatAgents({ pane, toast, cancelPending, onSwitch, projectModels }) {
   const center = $('codexChat'), threads = $('codexThreads');
   const editors = new Map();
   let chat, side, surface, trigger, renderedBranch, sidebarKey;
@@ -87,6 +88,7 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch }) {
   function returnToPi(focus = false) {
     if (!chat) return;
     const previous = chat;
+    previous.visit++;
     chat = null;
     center.hidden = true;
     delete $('workspace').dataset.codex;
@@ -122,7 +124,7 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch }) {
     input?.prepend(summary);
   }
   function renderThreads(ctx, saved) {
-    const heading = el('div', 'agent-history-label', 'Codex · ' + ctx.scope.workspace.cwd.split(/[\\/]/).pop());
+    const heading = el('div', 'agent-history-label', t('独立对话 · ', 'Independent chat · ') + ctx.scope.workspace.cwd.split(/[\\/]/).pop());
     threads.append(heading);
     for (const { value, label } of saved.history.slice(0, 5)) {
       const button = el('button', 'nav-item');
@@ -134,6 +136,17 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch }) {
       threads.append(button);
     }
     threads.hidden = false;
+  }
+  function captureProject(entry) {
+    const bound = current(entry);
+    if (!bound || bound.branch !== entry.branch || !chatView() || S.openingRuntimeChat || chat !== entry) return null;
+    const { generation, visit } = entry;
+    return {
+      ...bound,
+      generation,
+      current: () => chat === entry && visit === entry.visit && generation === entry.generation
+        && chatView() && !S.openingRuntimeChat && bound.scope.current() && bound.stillBound(),
+    };
   }
   function editor(ctx, mode, initialArea) {
     const key = editorKey(ctx, mode);
@@ -155,12 +168,15 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch }) {
       }
       return existing;
     }
-    const entry = { key, mode, contextKey: ctx.key, branch: ctx.branch, generation: 0,
+    const entry = { key, mode, contextKey: ctx.key, branch: ctx.branch, generation: 0, visit: 0,
       host: el('div', 'agent-editor'), status: new Map(), writes: new Map(), pending: 0,
       deferredReads: new Set(), versions: new Map() };
     editors.set(key, entry);
     entry.panel = mountAgentPlatform(entry.host, {
       mode, initialArea,
+      projectPi: mode === 'chat' && projectModels ? createProjectPi({
+        ...projectModels, capture: () => captureProject(entry), returnToPi: () => returnToPi(true),
+      }) : undefined,
       readDraft: mode === 'side' ? () => {
         if (!current(entry) || !surface?.isVisible() || chat || S.openingRuntimeChat) return '';
         return (ctx.scope.conversationId ? runtimeComposerInput() : $('input'))?.value || '';
@@ -212,7 +228,11 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch }) {
           // An obsolete response is not a server revocation. Never let it
           // revoke the new editor or clear its unsubmitted drafts.
           if (!ownsResponse()) throw Error('superseded');
-          if (response?.ok !== true) throw Error(response?.code || (method === 'submit' ? 'unknown' : 'unavailable'));
+          if (response?.ok !== true) {
+            const error = Error(response?.code || (method === 'submit' ? 'unknown' : 'unavailable'));
+            if (response?.accepted === false) error.accepted = false;
+            throw error;
+          }
           if ((trackRead || statusWrite) && entry.versions.get(area) === version) {
             const text = params.type === 'stop'
               ? t('已请求停止', 'Stop requested')
@@ -298,7 +318,7 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch }) {
     const choose = fn => () => { if (context()?.branch === ctx.branch) fn(); };
     openActionMenu(anchor, [
       { label: t('Pi · 当前对话', 'Pi · Current chat'), onClick: focusPi },
-      { label: t('Codex · 独立对话', 'Codex · Independent chat'), onClick: choose(() => showChat()) },
+      { label: t('Codex / Pi · 独立对话', 'Codex / Pi · Independent chat'), onClick: choose(() => showChat()) },
       { separator: true },
       { label: t('委派给 Agent', 'Delegate to agents'), onClick: choose(() => showSide('delegations')) },
       { label: t('团队审阅', 'Team review'), onClick: choose(() => showSide('teams')) },

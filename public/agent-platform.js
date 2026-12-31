@@ -234,7 +234,7 @@ function materialPicker(host, invoke, active, changed, readDraft) {
 // The host binds one project/workspace generation and disposes on departure.
 // Switching tools keeps their independent editors alive, never moving a draft
 // or a profile response between tools. No probe is performed during mounting.
-export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'tasks', initialArea, onHistory, readDraft }) {
+export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'tasks', initialArea, onHistory, readDraft, projectPi }) {
   const chat = mode === 'chat', side = mode === 'side';
   const tools = chat ? ['conversations'] : side ? areas.slice(1) : areas;
   owners.get(container)?.dispose();
@@ -331,7 +331,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'ta
         } catch (error) {
           // Teams expects error.code, conversations expects Error.message.
           const code = error?.code || error?.message || 'failed';
-          throw Object.assign(Error(code), { code });
+          throw Object.assign(Error(code), { code, ...(error?.accepted === false && { accepted: false }) });
         } finally {
           pending--;
         }
@@ -341,7 +341,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'ta
       view.owner?.dispose();
       const call = childInvoke(++instance);
       const material = () => picker.snapshot();
-      if (area === 'conversations') view.owner = mountConversations(host, { invoke: call, material, chat, onHistory });
+      if (area === 'conversations') view.owner = mountConversations(host, { invoke: call, material, chat, onHistory, projectPi });
       if (area === 'delegations') view.owner = mountDelegations(host, { invoke: call, material, profiles });
       if (area === 'teams') view.owner = mountAgentTeams(host, { material, read: () => call('read'), act: cmd => call('act', cmd) });
       if (area === 'integration') {
@@ -421,7 +421,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'ta
     back.textContent = chat ? t('返回 Pi', 'Back to Pi') : side ? t('收起', 'Hide') : t('返回项目任务', 'Back to project tasks');
     back.prepend(createIcon('chevronLeft', { size: 16 }));
     pi.textContent = t('返回 Pi', 'Back to Pi');
-    heading.textContent = chat ? 'Codex' : t('Agent 协作', 'Agent workspace');
+    heading.textContent = chat ? t('独立对话', 'Independent chat') : t('Agent 协作', 'Agent workspace');
     nav?.dispose();
     if (!chat) nav = createSegmentedControl({
       ariaLabel: heading.textContent, value: selected, options: tools.map(value => ({ value, label: t(...labels[value]) })),

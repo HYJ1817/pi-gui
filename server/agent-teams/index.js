@@ -3,6 +3,7 @@ import { TeamError, check, conflicts, digest, execution, fields, line, opinion, 
 import { challengeManual, startManual, submitManual } from './manual.js';
 import { compareManual, manualReport } from './measurement.js';
 import { projectStore } from './store.js';
+import { reviewControls } from './review-controls.js';
 import { reviewCapability, startReview } from './review.js';
 export { measureTeams } from './measurement.js';
 
@@ -119,6 +120,7 @@ function uniqueAnswers(previous, answers) {
 export function createAgentTeamsService({ dataDir, authorize, delegateReadOnly, createStoreDisk, current, teamStorage,
   challengeEnabled = false, manualChallengeEnabled = false, review, now = Date.now } = {}) {
   const store = projectStore(dataDir, { current, createStoreDisk }, teamStorage);
+  const controls = reviewControls(teamStorage ?? {}, review?.binding);
 
   async function permission(scope, action, request) {
     let grant;
@@ -148,7 +150,7 @@ export function createAgentTeamsService({ dataDir, authorize, delegateReadOnly, 
       manualChallengeEnabled: manualChallengeEnabled === true, review: reviewCapability(review),
       runs: runs.map(run => {
         if (run.mode === 'review') {
-          return { ...run, usage: run.sealed ? totals(run.members) : null,
+          return { ...run, ...controls.describe(run), usage: run.sealed ? totals(run.members) : null,
             pairs: run.sealed ? conflicts(run.members) : [], combined: null, blocked: 'closed' };
         }
         if (run.mode === 'manual') {
@@ -235,9 +237,14 @@ export function createAgentTeamsService({ dataDir, authorize, delegateReadOnly, 
     try { command = structuredClone(raw); }
     catch { throw new TeamError('invalid'); }
     const type = command?.type;
+    if (type === 'stopReview' || type === 'cleanupReview') {
+      await permission(scope, type, command);
+      await controls.control(scope, command, store);
+      return read(scope);
+    }
     if (type === 'startReview') {
       await permission(scope, type, command);
-      await startReview({ host: review, scope, command, store, permission, now, seal });
+      await startReview({ host: review, scope, command, store, permission, now, seal, controls });
       return read(scope);
     }
     const manual = ['startManual', 'submitManual', 'challengeManual', 'compareManual'].includes(type);
@@ -275,5 +282,22 @@ export function createAgentTeamsService({ dataDir, authorize, delegateReadOnly, 
     if (run) await collect(scope, run, capability);
     return read(scope);
   }
-  return { read, act };
+  // A control receipt carries no task data. Reading any answers still
+  // requires the host's full, current native branch proof.
+  async function controlBound(command) {
+    check(['stopReview', 'cleanupReview'].includes(command.type));
+    const scope = controls.boundScope(command);
+    await permission(scope, command.type, command);
+    await controls.control(scope, command, store);
+    return { scopeKey: command.scopeKey, commandId: command.commandId,
+      ...(command.type === 'stopReview' ? { stopRequested: true } : { cleaned: command.memberId }) };
+  }
+
+  // Host-only proof for a failure before the parent branch could be read.
+  // No team records or task identities leave the store on this path.
+  function reviewAbsent(projectId, commandId) {
+    check(typeof commandId === 'string' && /^[0-9a-f-]{36}$/.test(commandId));
+    return !store.read(ref(projectId)).runs.some(run => run.mode === 'review' && run.commandId === commandId);
+  }
+  return { read, act, controlBound, reviewAbsent };
 }

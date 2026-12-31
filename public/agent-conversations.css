@@ -84,15 +84,15 @@
   line-height: var(--leading-caption);
   overflow-wrap: anywhere;
 }
-.agent-conversations .ac-setup summary {
+.agent-conversations :is(.ac-setup, .ac-details) summary {
   cursor: pointer;
   width: fit-content;
   min-height: var(--ds-control-size);
   padding-block: var(--ui-space-1);
   border-radius: var(--radius-xs);
 }
-.agent-conversations .ac-setup summary:hover { background: var(--ds-bg-hover); }
-.agent-conversations .ac-setup summary:active { background: var(--ds-bg-active); }
+.agent-conversations :is(.ac-setup, .ac-details) summary:hover { background: var(--ds-bg-hover); }
+.agent-conversations :is(.ac-setup, .ac-details) summary:active { background: var(--ds-bg-active); }
 .agent-conversations .ac-summary { white-space: pre-line; }
 .agent-conversations .ac-error {
   color: var(--ds-text-danger);
@@ -120,7 +120,7 @@
   font-size: var(--text-sm);
   line-height: var(--leading-ui);
 }
-.agent-conversations .ac-setup summary:focus-visible,
+.agent-conversations :is(.ac-setup, .ac-details) summary:focus-visible,
 .agent-conversations .ac-log:focus-visible,
 .agent-conversations .ac-preview:focus-visible {
   outline: 2px solid var(--ds-focus);
@@ -136,3 +136,74 @@
 .agent-conversations .ac-prompt::placeholder { color: var(--ds-text-secondary); }
 .agent-conversations .ac-row > * { max-width: 100%; }
 .agent-conversations .ac-log:empty { display: none; }
+
+/* Keep the independent composer compact even when the dock narrows it. */
+.agent-conversations .ac-workbench {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+}
+.agent-conversations .ac-workbench .ac-model {
+  container-type: inline-size;
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.agent-conversations .ac-selectors {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr);
+  gap: var(--ui-space-2);
+}
+.agent-conversations .ac-field {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  align-items: end;
+  min-width: 0;
+  gap: var(--ui-space-1);
+}
+@container (max-width: 540px) {
+  .agent-conversations .ac-selectors {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  }
+}
+@container (max-width: 240px) {
+  .agent-conversations .ac-selectors { grid-template-columns: minmax(0, 1fr); }
+}
+.agent-conversations .ac-extra,
+.agent-conversations .ac-selector-extra,
+.agent-conversations .ac-details {
+  min-width: 0;
+}
+.agent-conversations .ac-selector-extra {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-1) var(--ui-space-2);
+}
+.agent-conversations .ac-search {
+  flex: 1 1 200px;
+  max-width: 100%;
+  font-weight: var(--font-weight-control);
+}
+.agent-conversations .ac-results,
+.agent-conversations .ac-details[open] {
+  flex-basis: 100%;
+}
+.agent-conversations .ac-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 228px), 1fr));
+  column-gap: var(--ui-space-4);
+  overflow: auto;
+  max-height: min(30vh, 260px);
+  overscroll-behavior: contain;
+  padding-inline: var(--ui-space-1);
+}
+.agent-conversations .ac-facts:focus-visible {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: -2px;
+}
+.agent-conversations .ac-project > .ac-hint { flex: 1 1 240px; }
+.agent-conversations .ac-project { justify-content: flex-end; }
+.agent-conversations .ac-execution { padding-inline: var(--ui-space-3); }
+.agent-conversations .ac-execution,
+.agent-conversations .ac-facts,
+.agent-conversations .ac-summary { user-select: text; }

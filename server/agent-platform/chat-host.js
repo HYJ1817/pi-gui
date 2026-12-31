@@ -1,5 +1,5 @@
 import { isDeepStrictEqual as same } from 'node:util';
-import { createPlatformHost } from './host.js';
+import { createPlatformHost, withoutPiChat } from './host.js';
 import { createCodexQualification } from './qualification-config.js';
 
 // Resolve lazily from an already registered workspace. Renderer requests
@@ -7,7 +7,7 @@ import { createCodexQualification } from './qualification-config.js';
 export function createChatAgentHost({ disabled, ...options }, adapters) {
   const { reviewProject, reviewModel, projectDirectory, modelsFile } = options;
   const { pi } = adapters;
-  const off = createCodexQualification();
+  const off = withoutPiChat(createCodexQualification());
   if (disabled) return off;
   function create(cwd) {
     const routes = pi.reviewModels;
@@ -42,6 +42,7 @@ export function createChatAgentHost({ disabled, ...options }, adapters) {
   const delegate = name => (scope, ...args) => resolve(scope)[name](scope, ...args);
   return Object.freeze({
     enabled: delegate('enabled'), chat: delegate('chat'), chatProfile: delegate('chatProfile'),
+    piChat: delegate('piChat'), piProfile: delegate('piProfile'),
     delegation: delegate('delegation'), review: delegate('review'), profiles: delegate('profiles'),
     reviewParent: workspace => resolve(workspace).reviewParent?.(workspace) === true,
   });

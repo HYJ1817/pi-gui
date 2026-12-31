@@ -137,15 +137,31 @@ const HISTORY_READ_TIMEOUT = 5000;
 const HISTORY_FRAME_LIMIT = 800;
 const HISTORY_LENGTH_LIMIT = 8 * 1024 * 1024;
 
-export function refreshModelCatalog() {
-  const owner = JSON.stringify([S.workspaceGeneration, S.bridgeInstance, S.bridgeRun]);
-  if (modelCatalog?.owner === owner && (modelCatalog.pending || modelCatalog.valid)) return;
-  const catalog = modelCatalog = { owner, id: `composer-catalog-${pageId}-${++modelCatalogRevision}`, pending: true, valid: false };
-  sendCommand({ type: 'get_available_models', id: catalog.id }).then(result => {
-    if (!result?.ok && modelCatalog === catalog) catalog.pending = false;
-  });
+const catalogOwner = () => JSON.stringify([S.workspaceGeneration, S.bridgeInstance, S.bridgeRun]);
+
+// S.models can still contain the last display list after an invalidation.
+export function currentClassicModelCatalog() {
+  return modelCatalog?.valid && modelCatalog.owner === catalogOwner() ? S.models : null;
 }
-document.addEventListener('pi-gui:model-catalog-change', () => { modelCatalog = null; });
+
+export function refreshModelCatalog() {
+  const owner = catalogOwner();
+  if (modelCatalog?.owner === owner && (modelCatalog.pending || modelCatalog.valid)) return modelCatalog.done.promise;
+  modelCatalog?.done.resolve();
+  const catalog = modelCatalog = { owner, id: `composer-catalog-${pageId}-${++modelCatalogRevision}`,
+    pending: true, valid: false, done: Promise.withResolvers() };
+  sendCommand({ type: 'get_available_models', id: catalog.id }).then(result => {
+    if (!result?.ok && modelCatalog === catalog) {
+      catalog.pending = false;
+      catalog.done.resolve();
+    }
+  });
+  return catalog.done.promise;
+}
+document.addEventListener('pi-gui:model-catalog-change', () => {
+  modelCatalog?.done.resolve();
+  modelCatalog = null;
+});
 
 function clearRecoveryHint(load) {
   const hint = load?.hint;
@@ -610,8 +626,9 @@ function sendModelSwitch(request) {
 function acceptModelResponse(evt) {
   if (typeof evt.id === 'string' && evt.id.startsWith('composer-catalog-')) {
     if (evt.command !== 'get_available_models' || !modelCatalog || evt.id !== modelCatalog.id
-      || modelCatalog.owner !== JSON.stringify([S.workspaceGeneration, S.bridgeInstance, S.bridgeRun])) return true;
+      || modelCatalog.owner !== catalogOwner()) return true;
     modelCatalog.pending = false;
+    modelCatalog.done.resolve();
     if (evt.success && Array.isArray(evt.data?.models)) { modelCatalog.valid = true; onModels(evt.data); renderModelControls(); }
     return true;
   }

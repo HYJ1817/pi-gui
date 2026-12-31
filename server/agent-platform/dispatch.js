@@ -23,7 +23,7 @@ function matchesHistory(actual, expected, threadId, identity) {
 // Each reviewer gets a fresh lease, even for a follow-up. Only a qualified
 // backend profile can bind the previous native thread to this exact parent.
 export function createDispatch({ registry, profileFor, drivers, current, verifyRoot }) {
-  return async (scope, task, { signal }) => {
+  return async (scope, task, { signal, onCleanup }) => {
     const { target, model, prompt, material, threadId, id, history } = task;
     const live = () => check(current(scope) === true && !signal.aborted, 'stale_parent');
     live();
@@ -33,7 +33,7 @@ export function createDispatch({ registry, profileFor, drivers, current, verifyR
     const text = prompt + '\n\n--- 以下为选定材料，仅供参考 ---\n' + material.text;
     check(Buffer.byteLength(text) <= 64000, 'input_limit');
     const inputDigest = hash(text);
-    let driver, lease, binding, accepted, turning = false;
+    let driver, lease, binding, accepted, turning = false, completed;
     const stop = () => { void Promise.resolve().then(() => driver?.interrupt()).catch(() => {}); };
     const profile = profileFor(scope, target, task);
     let disposed = false;
@@ -92,22 +92,45 @@ export function createDispatch({ registry, profileFor, drivers, current, verifyR
       const result = await driver.turn({ text });
       guard();
       check(result.status === 'completed' && accepted && result.turnId === accepted && result.text, 'dispatch_unavailable');
-      return { threadId: binding.threadId, turnId: result.turnId, text: result.text, status: result.status,
+      completed = { threadId: binding.threadId, turnId: result.turnId, text: result.text, status: result.status,
         profileIdentity: profile.identity, inputDigest };
+      return completed;
+    } catch (error) {
+      // Teams treats these admission failures as proof of zero sends. Once
+      // turn() was entered even a missing native acknowledgement proves none
+      // of that. A later guard or driver error must leave the outcome unknown.
+      if (turning && ['workspace_in_use', 'material_changed', 'material_incomplete'].includes(error?.code)) {
+        check(false, 'dispatch_unavailable');
+      }
+      throw error;
     } finally {
       turning = false;
       signal.removeEventListener('abort', stop);
-      if (lease) {
-        const receipt = await lease.release();
-        // Registry resolves void on a confirmed removal and rejects otherwise.
-        check(receipt === undefined || receipt?.cleanup === 'confirmed', 'cleanup_pending');
+      const release = async () => {
+        try {
+          if (lease) {
+            const receipt = await lease.release();
+            check(receipt === undefined || receipt?.cleanup === 'confirmed', 'cleanup_pending');
+            lease = null;
+          }
+          if (!disposed && profile?.dispose) {
+            await profile.dispose();
+            disposed = true;
+          }
+        } catch { check(false, 'cleanup_pending'); }
+      };
+      const reserved = !!lease;
+      try { await release(); }
+      catch (error) {
+        onCleanup?.(release);
+        // A team retains both the validated answer and the original release
+        // handle. The queue must still stop at this member until cleanup.
+        if (!completed || !onCleanup) throw error;
+        completed.cleanupPending = true;
       }
-      // Unreserved profiles and owners without a Registry finalizer.
-      try { if (!disposed) await profile?.dispose?.(); }
-      catch { check(false, 'cleanup_pending'); }
       // Only the original instance's completed release proves a local stop.
       // It says nothing about remote processing, billing or a final reply.
-      if (lease && signal.aborted) check(false, 'stopped');
+      if (reserved && !completed && signal.aborted) check(false, 'stopped');
     }
   };
 }

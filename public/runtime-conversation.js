@@ -951,6 +951,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     draw(); void models?.setThinking(target, level);
   };
   const pickerScope = () => JSON.stringify([active, id, focusEpoch, store.get(id)?.owner]);
+  function canConfigureModels(record, view) {
+    return Boolean(alive && active && models && !view?.pending && !isBlockingHistory(view)
+      && (record?.owner && record.item.lifecycle === 'ready' || !record?.owner && record?.item.provisional === true && record.item.lifecycle === 'dormant'));
+  }
   const modelPicker = createRuntimeModelPicker({
     scope: pickerScope,
     getState: () => {
@@ -961,8 +965,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       return { models: options, current: data?.model || null, levels: data?.levels || [],
         currentLevel: data?.thinkingLevel || null, readStatus: data?.readStatus || 'success', pending: Boolean(data?.pending),
         preview: data?.preview === true, preparing: data?.preparing === true, catalogValid: data?.catalogValid === true,
-        available: Boolean(alive && active && models && !view?.pending && !isBlockingHistory(view)
-          && (record?.owner && record.item.lifecycle === 'ready' || !record?.owner && record?.item.provisional === true && record.item.lifecycle === 'dormant')) };
+        available: canConfigureModels(record, view) };
     },
     onSelect: choice => models?.setModel(id, choice),
     onSelectThinking: level => models?.setThinking(id, level),
@@ -5314,6 +5317,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     presentAttachmentPicker,
     get conversationId() { return id; },
     get activeConversationId() { return presented() ? id : null; },
+    // The independent chat keeps this composer mounted. Only its current,
+    // editable project session may accept a model selection from that chat.
+    canSelectProjectModel(target) {
+      if (channel || !target || id !== target || !presented() || navigationPending()) return false;
+      const record = store.get(id), view = views.get(id);
+      return canConfigureModels(record, view) && !record.item.error && !record.item.draftUnavailable
+        && !view?.pendingHistory && !view?.pendingStop && !view?.dispatching && !runtimeSubmissionPending(id)
+        && !isRuntimeCompacting(record) && !fallback?.active?.(id);
+    },
     /** 会话选择只影响显示。普通历史会话立即呈现历史并在后台自动恢复运行实例。 */
     show(next, { automaticHistory = true, autoResume = true } = {}) {
       subagentTasks?.allowInventory();

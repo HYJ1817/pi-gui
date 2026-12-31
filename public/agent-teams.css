@@ -20,6 +20,17 @@
   gap: var(--ui-space-2);
 }
 .agent-teams .at-header { justify-content: space-between; }
+.agent-teams .at-retry > .at-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--ds-text-warning);
+}
+.agent-teams .at-limits { text-wrap: pretty; }
+.agent-teams .at-retry .btn {
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .agent-teams h3,
 .agent-teams strong {
   margin: 0;

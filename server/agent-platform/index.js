@@ -1,6 +1,7 @@
 import { isDeepStrictEqual as same } from 'node:util';
 import { json, readJsonObject } from '../http-utils.js';
 import { check, digest, privateJournal } from './journal.js';
+import { piModel, workbenchCatalog } from './catalog.js';
 import { createConversations } from './conversations.js';
 import { createDispatch } from './dispatch.js';
 
@@ -9,7 +10,7 @@ const allowed = new Set(('invalid_request stale_workspace stale_parent native_re
   + 'invalid_command invalid_scope input_limit secret unsafe_path stopped cleanup_pending conflict missing capacity storage '
   + 'not_found permission_denied command_conflict dispatch_unavailable delivery_unavailable already_claimed turn_consumed '
   + 'ledger_busy ledger_corrupt ledger_full privacy_unavailable not_installed unsupported_platform login_required '
-  + 'version_mismatch scope_changed denied budget unqualified unknown challenge_disabled no_conflict unmatched followup_unavailable '
+  + 'version_mismatch workspace_in_use scope_changed denied budget unqualified unknown challenge_disabled no_conflict unmatched followup_unavailable '
   + 'budget_unknown isolation_unknown material_unverified no_delegate no_evidence invalid ledger_unavailable '
   + 'target_unavailable isolation_unverified invalid_selection sensitive_path git_unavailable workspace_changed').split(' '));
 const object = v => v && Object.getPrototypeOf(v) === Object.prototype;
@@ -30,7 +31,8 @@ const disabled = () => ['pi', 'codex'].map(id => ({ id, name: id === 'pi' ? 'Pi'
 // budget. Neither a detector result nor renderer input can mint this capability.
 export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projectDirectory, registry,
   classicOwner, classicBranch, readClassicBranch, closing, drivers, createMaterial, screen, createDelegations,
-  createStoreDisk, createLedger, createTeams, createIntegration, createStorePermissions, qualification, permits }) {
+  createStoreDisk, createLedger, createTeams, createIntegration, createStorePermissions, qualification, permits, readMagpieCatalog,
+  chatEnabled = true }) {
   function resolve(conversationId) {
     check(!closing(), 'stale_workspace');
     const target = taskScope(conversationId);
@@ -65,8 +67,34 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
   // dispatch and authorization still capture the exact branch and owner.
   const ledger = createLedger(dataDir, opts => createStoreDisk({ ...opts, protectedRoots }));
   const teamStorage = { revisions: new Map() };
+  const reviewRequests = new Map();
+  function piStatus(scope) {
+    const info = chatEnabled && qualification?.piChat?.(scope);
+    if (!info?.available || !piModel(info.model) || !drivers.pi || !qualification?.piProfile) {
+      return { available: false, reason: info?.reason ?? 'qualification_required' };
+    }
+    return info;
+  }
+  async function piCatalog(scope, codex) {
+    const info = piStatus(scope);
+    if (!info.available) return info;
+    let routes;
+    try {
+      routes = codex?.available && codex.evidence?.account === 'local'
+        ? codex.models : await readMagpieCatalog?.();
+    } catch { /* Missing gateway evidence cannot qualify a Pi route. */ }
+    check(current(scope), 'stale_workspace');
+    if (!routes?.some(m => 'magpie/' + m.id === info.model)) {
+      return { available: false, reason: 'model_unavailable' };
+    }
+    const refreshed = piStatus(scope);
+    check(refreshed.available && refreshed.model === info.model, 'profile_changed');
+    return refreshed;
+  }
   const chats = createConversations({ journal, registry, current, settlementScope, createDriver: drivers.codex,
-    enabled: scope => qualification?.enabled(scope, 'codex') === true,
+    enabled: scope => chatEnabled && qualification?.enabled(scope, 'codex') === true,
+    pi: { status: piStatus, catalog: piCatalog, createDriver: drivers.pi,
+      profileFor: (scope, inputDigest) => qualification.piProfile(scope, inputDigest) },
     profileFor: (scope, chat) => qualification?.chat(scope, chat) });
 
   async function invoke(conversationId, request) {
@@ -129,6 +157,14 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
       }
       check(method !== 'stopActive', 'not_found');
     }
+    if (area === 'teams' && method === 'act' && ['stopReview', 'cleanupReview'].includes(params.type)) {
+      // Only the original live owner/epoch and its exact in-memory handle
+      // can control work when the native history cut is no longer readable.
+      check(live(parent), 'stale_parent');
+      const service = createTeams({ dataDir, createStoreDisk, teamStorage, review: { binding: stopBinding },
+        current: () => storageCurrent() && live(parent), authorize: () => ({ allowed: live(parent) }) });
+      return finish(await service.controlBound(params));
+    }
     if ((area === 'teams' || area === 'delegations') && method !== 'profiles') {
       check(live(parent), 'stale_parent');
       let verified, boundary;
@@ -137,10 +173,19 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
         boundary = readBoundary();
       };
       const options = { pathOnly: true, branchIdentity: true, maxResponseBytes: 24 * 1024 * 1024 };
-      const cut = conversationId
-        ? await registry.executionBranch(owner, null, capture, options)
-        : await readClassicBranch(owner, capture, options);
-      check(cut && cut === verified && cut.branchEpoch === branchEpoch && boundary !== undefined && live(parent), 'stale_parent');
+      try {
+        const cut = conversationId
+          ? await registry.executionBranch(owner, null, capture, options)
+          : await readClassicBranch(owner, capture, options);
+        check(cut && cut === verified && cut.branchEpoch === branchEpoch && boundary !== undefined && live(parent), 'stale_parent');
+      } catch (error) {
+        if (area !== 'teams' || method !== 'act' || params.type !== 'startReview' || !live(parent)) throw error;
+        // No new review can start without a stable cut. An earlier request
+        // might already own this command, so verify its absence separately.
+        const team = createTeams({ dataDir, createStoreDisk, teamStorage, current: () => storageCurrent() && live(parent) });
+        const absent = team.reviewAbsent(digest([projectId, workspaceId, workspaceEpoch]), params.commandId);
+        throw Object.assign(Error('stale_parent'), { code: 'stale_parent', ...(absent && { accepted: false }) });
+      }
       parent.branchId = digest(['native-branch-v1', owner.sessionId, boundary]);
     }
 
@@ -157,18 +202,28 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
       }
       if (area === 'conversations') {
         if (method === 'submit') {
-          fields(params, ['id', 'revision', 'commandId', 'prompt', 'confirm', 'model', 'material']);
+          fields(params, ['id', 'revision', 'commandId', 'prompt', 'confirm', 'model', 'material', 'selection']);
           screen(params.prompt);
           return chats.submit(scope, params, params.material == null ? null : await verified(params.material));
         }
         fields(params, method === 'probe' ? [] : method === 'interrupt' ? ['id', 'commandId'] : ['id']);
-        const result = await chats[method](scope, params.id, params.commandId);
-        if (method === 'probe' && !result.available && result.reason === 'qualification_required') {
+        if (method !== 'probe') return chats[method](scope, params.id, params.commandId);
+        let result;
+        try { result = await chats.probe(scope); }
+        catch (error) {
+          // A lease conflict on one driver is not a failure of the shared
+          // workspace, journal or the other driver's independent lease.
+          if (!['workspace_in_use', 'conflict', 'cleanup_pending', 'profile_changed'].includes(error?.code)) throw error;
+          check(current(scope), 'stale_workspace');
+          journal.verify(scope);
+          result = { available: false, models: [], reason: error.code };
+        }
+        if (!result.available && result.reason === 'qualification_required') {
           const reason = qualification?.chatProfile?.(scope)?.reason ?? 'dedicated_profile_missing';
           if (['dedicated_profile_missing', 'stale_workspace', 'profile_changed', 'invalid_configuration',
-            'storage_unverified'].includes(reason)) return { ...result, reason };
+            'storage_unverified'].includes(reason)) result = { ...result, reason };
         }
-        return result;
+        return { ...result, catalog: workbenchCatalog(result, await piCatalog(scope, result), chatEnabled) };
       }
       if (area === 'integration') {
         const service = createIntegration({ cwd, createStorePermissions, storageRoot: dataDir, ownerId: digest([projectId, workspaceId, workspaceEpoch]),
@@ -182,7 +237,7 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
         check(live(parent), 'stale_parent');
         const team = createTeams({ dataDir, createStoreDisk, teamStorage, manualChallengeEnabled: true,
           current: () => storageCurrent() && live(parent),
-          review: { profiles: () => canSend() ? profiles() : [], verify: verified,
+          review: { binding: stopBinding, profiles: () => canSend() ? profiles() : [], verify: verified,
             dispatch: (task, options) => dispatch(parent, task, options) },
           authorize: () => ({ allowed: live(parent), canEdit: true, canRecord: true, canManual: true }) });
         return team[method]({ projectId: digest([projectId, workspaceId, workspaceEpoch]), taskId: digest(parent) }, params);
@@ -235,16 +290,27 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
 
   async function handle(req, res) {
     if (req.method !== 'POST') return json(res, 405, { ok: false, code: 'invalid_request' });
+    let admission;
     try {
       const key = 'x-pi-gui-planner-conversation';
       const id = Object.hasOwn(req.headers, key) ? req.headers[key] : null;
       check(id === null || typeof id === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(id) && id !== 'classic-chat');
       const body = await readJsonObject(req, 1024 * 1024);
+      if (body.area === 'teams' && body.method === 'act' && body.params?.type === 'startReview' &&
+          typeof body.params.commandId === 'string') {
+        const key = body.params.commandId;
+        admission = reviewRequests.get(key) ?? { key, count: 0 };
+        if (admission.count++) admission.concurrent = true;
+        reviewRequests.set(key, admission);
+      }
       const result = await invoke(id, body);
       return json(res, 200, { ok: true, result });
     } catch (error) {
       const code = allowed.has(error?.code) ? error.code : 'unavailable';
-      return json(res, code === 'invalid_request' ? 400 : 409, { ok: false, code });
+      const refused = admission && !admission.concurrent && error?.accepted === false;
+      return json(res, code === 'invalid_request' ? 400 : 409, { ok: false, code, ...(refused && { accepted: false }) });
+    } finally {
+      if (admission && --admission.count === 0) reviewRequests.delete(admission.key);
     }
   }
   return { handle };

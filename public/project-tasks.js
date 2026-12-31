@@ -165,7 +165,11 @@ export function openProjectTasks({ scope, fromSettings, resume, navigate, restor
           if (!active()) throw Error('stale_workspace');
           const response = await agentPlatformRequest(scope.conversationId, { ...expected, workspace, area, method, params });
           if (!active()) throw Error('stale_workspace');
-          if (response?.ok !== true) throw Error(response?.code || (method === 'submit' ? 'unknown' : 'unavailable'));
+          if (response?.ok !== true) {
+            const error = Error(response?.code || (method === 'submit' ? 'unknown' : 'unavailable'));
+            if (response?.accepted === false) error.accepted = false;
+            throw error;
+          }
           return response.result;
         },
       });
