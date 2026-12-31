@@ -58,6 +58,13 @@ async function main() {
   const project = path.join(world, 'project'), env = environment(world), report = { version: 1, world, startedAt: new Date().toISOString(), layer: packaged ? 'production packaged Electron with isolated fake Pi' : 'production source Electron with isolated fake Pi', externalModel: false, actualUserProfile: false, phases: [], completed: false };
   const save = () => fs.writeFileSync(path.join(out, 'summary.json'), JSON.stringify(report, null, 2)); console.log('Empty-session evidence: ' + out); save();
   Object.assign(env, { EMPTY_SESSION_WORLD: world, EMPTY_SESSION_ROOT: ROOT, EMPTY_SESSION_PROJECT: project, EMPTY_SESSION_APP_MAIN: path.join(ROOT, 'electron/main.cjs'), PI_CWD: project }); fakePackage(world, env);
+  if (process.argv.includes('--workbench')) {
+    // Pin the package's actual Node entry. The legacy two-line .cmd shim
+    // is not a verified npm shim and cannot qualify the tool coordinator.
+    env.PI_BIN = path.join(world, 'node_modules/@earendil-works/pi-coding-agent/cli.cjs');
+    env.EMPTY_SESSION_WORKBENCH = '1';
+    env.PI_GUI_CHAT_AGENTS = '0';
+  }
   const seed = seedHistory(world, project); fs.writeFileSync(path.join(world, 'seed.json'), JSON.stringify(seed));
   fs.writeFileSync(path.join(world, 'data/projects.json'), JSON.stringify({ active: project, items: [{ path: project, name: '空会话验收 Empty session' }] }));
   fs.writeFileSync(path.join(world, 'data/session-title-settings.json'), JSON.stringify({ version: 1, autoEnabled: false, revision: 1, enabledAt: new Date().toISOString() }));
@@ -66,6 +73,9 @@ async function main() {
   if (packaged) {
     exe = path.join(copy, 'Pi GUI.exe'); args = []; const appDir = path.join(copy, 'resources/app'), manifest = JSON.parse(fs.readFileSync(path.join(appDir, 'package.json'), 'utf8')); env.EMPTY_SESSION_APP_MAIN = path.join(appDir, manifest.main);
     const names = ['public/app.js', 'public/runtime-store.js', 'public/subagent-tasks.js', 'public/session-selection.js'];
+    if (env.EMPTY_SESSION_WORKBENCH) names.push(...['chat-agents.js', 'agent-platform.js', 'agent-selector.js',
+      'agent-project-pi.js', 'agent-conversations.js', 'agent-conversations.css', 'agent-teams.js',
+      'agent-task-receipt.js', 'agent-delegations.js'].map(name => 'public/' + name));
     report.package = { mainMatches: sha(env.EMPTY_SESSION_APP_MAIN) === sha(path.join(ROOT, 'electron/main.cjs')), rendererMatches: names.every(name => sha(path.join(appDir, name)) === sha(path.join(ROOT, name))), backendSha256: sha(path.join(appDir, 'server.cjs')), executableSha256: sha(exe) };
     if (!report.package.mainMatches || !report.package.rendererMatches) throw Error('package_not_rebuilt');
     manifest.main = 'empty-session-observer.cjs'; fs.writeFileSync(path.join(appDir, manifest.main), `require(${JSON.stringify(FIXTURE)});\n`, { flag: 'wx' }); fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify(manifest));

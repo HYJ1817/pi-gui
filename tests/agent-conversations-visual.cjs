@@ -1,6 +1,7 @@
 'use strict';
 // Opt-in real browser. All conversation and billing data are synthetic.
 const fs = require('node:fs');
+const checkWorkbench = require('./fixtures/agent-workbench-visual.cjs');
 const path = require('node:path');
 const http = require('node:http');
 const assert = require('node:assert/strict');
@@ -33,7 +34,7 @@ function measure() {
   }
   const samples = [];
   const background = rgb(getComputedStyle(container).backgroundColor);
-  for (const selector of ['h3', '.ac-hint', '[role=status]:not([hidden])', '.ac-summary', '.ac-error', '.ac-user', '.ac-material', '.ac-empty', 'textarea',
+  for (const selector of ['h3', '.ac-hint', '[role=status]:not([hidden])', '.ac-summary', '.ac-error', '.ac-user', '.ac-material', '.ac-empty', '.ac-results', '.ac-details summary', '.ac-facts .ds-settings-row-label', 'textarea',
     '.btn.primary:not(:disabled)', '[data-conversation=confirm]', ':focus-visible']) {
     const node = [...container.querySelectorAll(selector)].find(n => n.offsetWidth);
     if (!node) continue;
@@ -137,7 +138,7 @@ async function fixture() {
 async function main() {
   let origin, driver;
   const report = { source: 'mountConversations, local synthetic invoke, keyboard and mouse', platform: process.platform,
-    checks: [], files: Object.fromEntries(['agent-conversations.js', 'agent-conversations.css', 'index.html'].map(name =>
+    checks: [], files: Object.fromEntries(['agent-conversations.js', 'agent-selector.js', 'agent-conversations.css', 'index.html'].map(name =>
       [name, createHash('sha256').update(fs.readFileSync(path.join(pub, name))).digest('hex')])) };
   const server = http.createServer((req, res) => {
     if (req.url === '/') { res.setHeader('content-type', 'text/html'); return res.end(page); }
@@ -173,7 +174,8 @@ async function main() {
       for (const theme of ['light', 'dark']) {
         const name = [width, language, theme].join('-');
         const shot = async state => {
-          if (state !== 'picker') await wait('!document.querySelector(".ds-picker-menu")', 'picker exit');
+          if (state !== 'picker' && state !== 'workbench-picker') await wait('!document.querySelector(".ds-picker-menu")', 'picker exit');
+          else await wait('document.querySelector(".ds-picker-menu")?.getAnimations().every(a=>a.playState!=="running")', 'picker settled');
           await evaluate('document.fonts.ready.then(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true)))))');
           const data = await evaluate('(' + measure.toString() + ')()');
           report.checks.push({ name, state, scale, ...data });
@@ -290,6 +292,7 @@ async function main() {
         await act('refresh');
         await shot('error');
         await evaluate('window.fail=false');
+        await checkWorkbench(driver, state => shot(state === 'picker' ? 'workbench-picker' : 'workbench-' + state));
         console.log(name, 'passed');
       }
     }
