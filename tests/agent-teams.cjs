@@ -711,6 +711,7 @@ test('sealed citation metadata covers pinned Git sources and rejects unsafe path
   const { createHash } = require('node:crypto');
   const version = 'a'.repeat(40), base = 'b'.repeat(40);
   const materials = [
+    { kind: 'note' },
     { kind: 'commit', version },
     { kind: 'file', path: 'src/checks.txt', version },
     { kind: 'patch', path: 'src/checks.txt', version: 'staged', base },

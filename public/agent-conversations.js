@@ -3,10 +3,11 @@ import { uiText as t, onUiLanguageChange } from './ui-language.js';
 
 const owners = new WeakMap();
 const validId = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(id);
-// Match the two routes in lib/agent-versions.js by ID, never by display name.
+// Match the routes in lib/agent-versions.js by ID, never by display name.
 const magpieProviders = new Map([
   ['workbuddy/deepseek-v4.1-flash', ['WorkBuddy', 'WorkBuddy']],
   ['raccoon/sn-deepseek-v4-1-flash-1214', ['小浣熊', 'Raccoon (小浣熊)']],
+  ['grok/grok-4.7', ['Grok', 'Grok']],
 ]);
 const validModel = id => typeof id === 'string' &&
   (/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(id) || magpieProviders.has(id));
@@ -102,7 +103,7 @@ function snapshot(material) {
 
 // A mount owns exactly one workspace generation. The host must bind invoke to
 // that generation and dispose on departure. No drafts or profile data go to storage.
-export function mountConversations(container, { invoke, material = null, onProfile } = {}) {
+export function mountConversations(container, { invoke, material = null, onProfile, chat = false, onHistory } = {}) {
   owners.get(container)?.dispose();
   const doc = container.ownerDocument;
   function el(tag, className = '', text = '') {
@@ -158,7 +159,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
   const drafts = new Map();
   const returned = new Map();
   const alive = () => !disposed && owners.get(container) === api && root.parentNode === container;
-  let disposed = false, selected = null, back = null, items = null, view = null;
+  let disposed = false, selected = chat ? '' : null, back = null, items = null, view = null;
   let loading = false, detecting = false, available = false, models = [], reason = '', draftModel = '';
   let epoch = 0, readVersion = 0, job = null, timer, pendingAction = null;
   let simulated = false, navKey = '', modelKey = '';
@@ -196,6 +197,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
   capability.setAttribute('role', 'status');
   status.setAttribute('role', 'status');
   error.setAttribute('role', 'alert');
+  title.hidden = chat;
   header.append(title, refresh, create, cancel);
   profileRow.append(probe, modelSlot);
   actions.append(stop, cleanup, acknowledge, review);
@@ -203,7 +205,8 @@ export function mountConversations(container, { invoke, material = null, onProfi
   contents.tabIndex = 0;
   confirmActions.append(edit, send);
   confirmation.append(summary, contents, confirmActions);
-  root.append(header, nav, transcript, status, error, profileRow, capability, setup, editor, confirmation);
+  if (chat) header.prepend(nav);
+  root.append(header, ...(chat ? [] : [nav]), transcript, status, error, profileRow, capability, setup, editor, confirmation);
   container.replaceChildren(root);
 
   function pickerOptions() {
@@ -220,6 +223,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
     const next = JSON.stringify([selected, options]);
     if (navKey === next) return;
     navKey = next;
+    onHistory?.(options, selected);
     historyPicker.setOptions(options, { value: selected ?? '--', disabled: !options.length });
   }
 
@@ -246,8 +250,8 @@ export function mountConversations(container, { invoke, material = null, onProfi
     modelSlot.append(modelPicker.element);
     setupLabel.textContent = t('如何启用 Magpie', 'How to enable Magpie');
     setupText.textContent = t(
-      '从源码启动主机时，需同时将 PI_GUI_REVIEW_PROJECT 设为项目目录的绝对路径，将 PI_GUI_CODEX_CONFIG 设为 Codex 配置文件的绝对路径。重启主机后重新检测。',
-      'When starting the host from source, set both PI_GUI_REVIEW_PROJECT to the absolute project directory path and PI_GUI_CODEX_CONFIG to the absolute Codex configuration file path. Restart the host and check again.');
+      '默认读取本机 Codex 配置中的 Magpie。如需同时限定项目和配置，可将 PI_GUI_REVIEW_PROJECT 设为项目绝对路径，PI_GUI_CODEX_CONFIG 设为配置文件绝对路径。修改后重启主机。',
+      'Magpie is read from your local Codex configuration. Optionally restrict projects via PI_GUI_REVIEW_PROJECT or set PI_GUI_CODEX_CONFIG for a custom path. Restart after edits.');
     refresh.textContent = t('刷新', 'Refresh');
     title.textContent = t('独立 Codex 对话', 'Independent Codex chat');
     cancel.textContent = t('收起草稿', 'Hide draft');
@@ -354,7 +358,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
     refresh.disabled = loading;
     create.hidden = selected === '';
     setText(create, drafts.get('') ? t('返回草稿', 'Resume draft') : t('新对话', 'New chat'));
-    cancel.hidden = selected !== '' || pending;
+    cancel.hidden = chat || selected !== '' || pending;
     setText(probe, detecting ? t('检测中…', 'Checking…') :
       available ? t('重新检测', 'Check again') : t('检测 Codex', 'Check Codex'));
     probe.disabled = detecting || !!job || !!reviewState;
@@ -363,8 +367,8 @@ export function mountConversations(container, { invoke, material = null, onProfi
     setText(capability, badge + (detecting ? t('正在检查专用配置和模型…', 'Checking profile and models…') :
       reason ? explain(reason) : modelMissing ? explain(view?.driverScope &&
         (view.driverScope === 'simulation') !== simulated ? 'profile_changed' : 'model_unavailable') :
-      !available ? t('检测会启动本机 Codex。Magpie 需由主机显式开启。查看历史无需检测。',
-        'Checking starts local Codex. Magpie requires host opt-in. History works offline.') :
+      !available ? t('检测会启动本机 Codex。查看历史无需检测。',
+        'Checking starts local Codex. History works offline.') :
       selected && model() ? t('此对话固定使用 ', 'Using the original model ') + model() :
       t('可用模型 ', 'Available models ') + models.length));
     setup.hidden = detecting || !['dedicated_profile_missing', 'invalid_configuration'].includes(reason);
@@ -495,6 +499,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
         result.models.every(m => magpieProviders.has(m.id) === (evidence.account === 'local'));
       available = result.available && result.models.length > 0 && (simulated || qualified);
       models = available ? result.models.map(({ id, name }) => ({ id, name })) : [];
+      if (chat && available && !draftModel && models.length === 1) draftModel = models[0].id;
       reason = available ? '' : result.reason || (result.models.length ? 'qualification_required' : 'model_unavailable');
       onProfile?.({ ...result, available, reason, models: available ? result.models : [] });
     } catch (err) {
@@ -686,7 +691,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
     if (owners.get(container) === api) owners.delete(container);
   }
   const api = {
-    dispose, ready: null,
+    dispose, ready: null, selectChat: id => select(id, true),
     hasDraft: () => [...drafts.values()].some(Boolean),
     materialChanged() {
       if (!reviewState) return;
@@ -697,6 +702,6 @@ export function mountConversations(container, { invoke, material = null, onProfi
   owners.set(container, api);
   const unsubscribe = onUiLanguageChange(() => { if (alive()) localize(); });
   localize();
-  api.ready = load(null);
+  api.ready = load(selected);
   return api;
 }

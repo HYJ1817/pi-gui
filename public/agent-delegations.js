@@ -933,6 +933,6 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
   const owner = { dispose };
   mounted.set(container, owner);
   render();
-  return { dispose, ready: reload(true), hasDraft: () => !!permit || [...drafts.values()].some(Boolean),
+  return { dispose, ready: reload(true), refresh: () => reload(true), hasDraft: () => !!permit || [...drafts.values()].some(Boolean),
     materialChanged() { if (alive() && !revoked) rereadMaterial(false); } };
 }

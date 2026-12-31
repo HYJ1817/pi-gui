@@ -188,9 +188,9 @@ import { createPiActivity } from './server/pi-activity.js';
 import { createAgentRegistry } from './server/agents/index.js';
 import { createPiInteractive } from './server/agents/pi-interactive.js';
 import { installation as piReviewInstallation } from './server/agents/pi-interactive-profile.js';
-import { reviewModel, pinReviewSource, createPiReviewProfile } from './server/agents/pi-review-profile.js';
+import { reviewModels, pinReviewSource, createPiReviewProfile } from './server/agents/pi-review-profile.js';
 import { createStorePermissions } from './server/subagents/store-permissions.js';
-import { createPlatformHost } from './server/agent-platform/host.js';
+import { createChatAgentHost } from './server/agent-platform/chat-host.js';
 import { createAgentPlatform } from './server/agent-platform/index.js';
 import { createAgentTeamsService } from './server/agent-teams/index.js';
 import { createAgentIntegrationService } from './server/agent-integration/index.js';
@@ -2412,15 +2412,16 @@ const classicCommandRpc = {
     },
   };
 
-platformHost = createPlatformHost({
+platformHost = createChatAgentHost({
   dataDir: DATA_DIR, protectedRoots: resolveStoreProtectedRoots,
   projectDirectory: cwd => ordinarySessions.projectDirectory(cwd), modelsFile: MODELS_JSON,
-  reviewProject: !runningInSea && !process.versions.electron && process.env.PI_GUI_REVIEW_PROJECT,
+  reviewProject: process.env.PI_GUI_REVIEW_PROJECT,
   reviewModel: process.env.PI_GUI_REVIEW_MODEL,
-  codexConfig: process.env.PI_GUI_CODEX_CONFIG,
+  codexConfig: process.env.PI_GUI_CODEX_CONFIG ?? path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'config.toml'),
+  disabled: process.env.PI_GUI_CHAT_AGENTS === '0',
 }, {
   createStorePermissions, createCodexProfile: agentRegistry.get('codex').createProfile,
-  pi: { ...reviewModel, pinReviewSource, createPiReviewProfile, installation: piReviewInstallation },
+  pi: { reviewModels, pinReviewSource, createPiReviewProfile, installation: piReviewInstallation },
 });
 if (platformHost.reviewParent && process.env.PI_GUI_REVIEW_TOOLS === '1') {
   reviewPermits = createReviewPermits({ commandOf, requestId: reviewRequestId,

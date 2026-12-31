@@ -432,3 +432,20 @@ test('unsaved recipient instructions prevent sending an earlier confirmed previe
   ui.get('preview-review').click();
   assert.equal(ui.get('approve-review'), null);
 });
+
+test('Pi and Codex starter uses verified models, never overwrites edits or submits', async t => {
+  const ui = await page(t);
+  const profiles = [{ id: 'pi', model: 'magpie/grok/grok-4.7' }, { id: 'codex', model: 'another' },
+    { id: 'codex', model: 'grok/grok-4.7' }];
+  let calls = 0;
+  const view = { revision: 0, canEdit: true, canManual: true, presets: [], runs: [], records: [], review: { profiles } };
+  const panel = ui.mount({ read: () => view, act: () => { calls++; } });
+  await panel.ready;
+  ui.fill('name', 'custom');
+  assert.equal(ui.get('pair').disabled, true);
+  ui.fill('name', '');
+  ui.get('pair').click();
+  assert.deepEqual([...ui.host.querySelectorAll('[data-team=name]')].map(n => n.value), ['Pi + Codex', 'Pi', 'Codex']);
+  assert.equal(panel.hasDraft(), true);
+  assert.equal(calls, 0);
+});

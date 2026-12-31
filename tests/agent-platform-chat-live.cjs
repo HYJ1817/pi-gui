@@ -11,6 +11,9 @@ const { createRuntimeRegistry } = require('../server/runtime-registry.js');
 const { createStorePermissions } = require('../server/subagents/store-permissions.js');
 const { createCodexInteractive, createCodexProfile } = require('../server/agents/codex-interactive.js');
 const { createMagpieHost } = require('../server/agent-platform/magpie-host.js');
+const { createChatAgentHost } = require('../server/agent-platform/chat-host.js');
+const { reviewModels } = require('../server/agents/pi-review-profile.js');
+const draft = process.argv.includes('--draft');
 const { MAGPIE_MODELS } = require('../lib/agent-versions.js');
 
 test('HTTP, project material, real Codex, host restart, replay and disabled history',
@@ -24,17 +27,20 @@ test('HTTP, project material, real Codex, host restart, replay and disabled hist
       let registry;
       const f = await fixture({ world, compose({ dataDir, roots, projectDirectory, registry: parent }) {
         registry = createRuntimeRegistry({ dataDir });
-        const qualification = phase === 'disabled' ? null : createMagpieHost({
+        const qualification = draft ? createChatAgentHost({
+          dataDir, protectedRoots: () => roots, projectDirectory, codexConfig, disabled: phase === 'disabled',
+        }, { pi: { reviewModels }, createStorePermissions, createCodexProfile }) : phase === 'disabled' ? null : createMagpieHost({
           dataDir, protectedRoots: () => roots, projectDirectory, reviewProject: roots[0],
           codexConfig, createStorePermissions, createCodexProfile,
         });
-        if (qualification) {
+        if (qualification && phase !== 'disabled') {
           const evidence = qualification.chatProfile(projectDirectory(roots[0]));
           assert.ok(evidence.available, evidence.reason);
         }
         return { registry: { ...parent, reserveExternal: registry.reserveExternal }, qualification,
           drivers: { codex: options => { launches++; return createCodexInteractive(options); } } };
       } });
+      if (draft) f.a.owner = null;
       const ask = async (method, params, entry = f.a, area = 'conversations') => {
         const response = await f.request(entry, area, method, params);
         assert.ok(response.ok, method + ': ' + response.code);
@@ -49,7 +55,7 @@ test('HTTP, project material, real Codex, host restart, replay and disabled hist
           const selection = { files: ['notice.txt'] };
           const { digest } = await ask('preview', { selection }, f.a, 'material');
           first = { commandId: randomUUID(), confirm: true, revision: 0, model, material: { selection, digest },
-            prompt: 'Remember the label LIME. Reply only with the digit after Example in the provided file.' };
+            prompt: 'Remember the label LIME for a later question. In the attached notice.txt the word Example is followed by a number. Your entire reply now must be that single digit, without formatting or punctuation.' };
           last = await ask('submit', first);
           assert.equal(last.turns[0].status, 'completed');
           assert.ok(last.turns[0].text.trim() === '0', 'material answer did not match');
@@ -62,7 +68,7 @@ test('HTTP, project material, real Codex, host restart, replay and disabled hist
             assert.deepEqual(replay.turns, last.turns);
             assert.equal(launches, count);
             last = await ask('submit', { commandId: randomUUID(), id: last.id, confirm: true,
-              revision: 1, model, prompt: 'Reply with only the label I asked you to remember.' });
+              revision: 1, model, prompt: 'Reply with only the four uppercase letters of the label I asked you to remember. No punctuation or formatting.' });
             assert.equal(last.turns.length, 2);
             assert.ok(last.turns[1].text.trim() === 'LIME', 'context answer did not match');
           } else assert.equal(launches, count);

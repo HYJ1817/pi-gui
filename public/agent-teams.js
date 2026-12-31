@@ -97,6 +97,25 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
     else body.append(hint(t('没有可用的预设。', 'No presets available.')));
     if (!drafts.has(selected)) drafts.set(selected, preset ? structuredClone(preset) : { name: '', roles: [newRole()] });
     const draft = drafts.get(selected);
+    const profiles = view.review?.profiles || [];
+    const pi = profiles.find(p => p.id === 'pi');
+    const codex = profiles.find(p => p.id === 'codex' && pi?.model === 'magpie/' + p.model)
+      || profiles.find(p => p.id === 'codex');
+    if (!preset && view.canEdit && pi && codex) {
+      const empty = () => !draft.name && draft.roles.length === 1 && JSON.stringify(draft.roles[0]) === JSON.stringify(newRole());
+      const starter = button('pair', t('填入 Pi + Codex 分工', 'Set up Pi + Codex'), () => {
+        if (!empty()) return;
+        draft.name = 'Pi + Codex';
+        draft.roles = [pi, codex].map(({ id, model }, i) => ({
+          ...newRole(), profile: id, model, name: i ? 'Codex' : 'Pi',
+          duty: i ? t('独立检查反例和遗漏。', 'Check for counterexamples and omissions.')
+            : t('核对主张与原始材料。', 'Check the claim against the source.'),
+        }));
+        redraw('name');
+      }, 'tiny', !empty());
+      body.append(actions(starter));
+      body.addEventListener('input', () => { starter.disabled = !empty(); });
+    }
     if (options.length) body.append(editor(view, ui, draft, send, redraw));
     if (!view.canEdit && options.length) body.append(hint(t('预设只读。', 'Presets are read-only.')));
     if (!preset) return pane.details;

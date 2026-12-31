@@ -52,6 +52,7 @@ const isCommit = value => typeof value === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]
 
 function citationLocation(info, line) {
   const { kind, version, base, startLine, endLine } = info;
+  if (kind === 'note') return { kind, line };
   check(['file', 'section', 'patch', 'commit'].includes(kind));
   if (kind === 'commit') {
     check(isCommit(version));

@@ -4,9 +4,10 @@ import path from 'node:path';
 import { isInside } from '../../lib/safe-path.js';
 import { check, fault, hash, stamp } from './pi-interactive-scope.js';
 
-const provider = 'magpie', modelId = 'workbuddy/deepseek-v4.1-flash';
-const model = provider + '/' + modelId;
-export const reviewModel = Object.freeze({ provider, modelId, model });
+const provider = 'magpie';
+export const reviewModels = Object.freeze(['workbuddy/deepseek-v4.1-flash', 'grok/grok-4.7']
+  .map(modelId => Object.freeze({ provider, modelId, model: provider + '/' + modelId })));
+export const [reviewModel] = reviewModels;
 const baseUrl = 'http://127.0.0.1:3425/v1', api = 'openai-completions';
 const claims = new WeakMap();
 
@@ -18,7 +19,7 @@ function local(file) {
 
 // Only this fixed local deployment is qualified. Never copy provider objects,
 // routing overrides, commands, arbitrary headers or inherited environment names.
-function validateSource(file, witness) {
+function validateSource(file, witness, modelId) {
   valid(stamp(file, false) === witness && fs.statSync(file).size <= 4 * 1024 * 1024);
   const bytes = fs.readFileSync(file);
   valid(stamp(file, false) === witness);
@@ -28,33 +29,36 @@ function validateSource(file, witness) {
   const matches = source.models.filter(m => m?.id === modelId);
   const m = matches[0];
   valid(matches.length === 1 && m.headers === undefined && m.apiKey === undefined &&
-    (m.api === undefined || m.api === api) && (m.baseUrl === undefined || m.baseUrl === baseUrl));
+    (m.api === undefined || m.api === api || modelId === 'grok/grok-4.7' && m.api === 'openai-responses') &&
+    (m.baseUrl === undefined || m.baseUrl === baseUrl));
   const key = source.apiKey;
   valid(typeof key === 'string' && /^[\x21-\x7e]{1,4096}$/.test(key) && !key.startsWith('!') && !key.includes('$'));
-  return hash(bytes);
+  return { fingerprint: hash(bytes), wire: m.api ?? api };
 }
 
 // The output is constant for the approved model. Pi 1.12 interpolates $NAME
 // from its own environment. No original configuration bytes go to the fixture.
-const config = JSON.stringify({ providers: { magpie: { api, baseUrl, apiKey: '$PI_REVIEW_MAGPIE_API_KEY',
+const configFor = (modelId, wire) => JSON.stringify({ providers: { magpie: { api: wire, baseUrl, apiKey: '$PI_REVIEW_MAGPIE_API_KEY',
   models: [{ id: modelId, input: ['text'], reasoning: true }] } } });
 
 // Pin the configured provider file at host startup. Editing it invalidates the
 // grant, even if the selected model keeps its display name.
-export function pinReviewSource(file) {
+export function pinReviewSource(file, modelId = reviewModel.modelId) {
+  valid(reviewModels.some(entry => entry.modelId === modelId));
   valid(local(file) && path.basename(file) === 'models.json');
   const witness = stamp(file, false);
-  const fingerprint = validateSource(file, witness);
+  const { fingerprint } = validateSource(file, witness, modelId);
   return () => {
-    try { return stamp(file, false) === witness && validateSource(file, witness) === fingerprint; }
+    try { return stamp(file, false) === witness && validateSource(file, witness, modelId).fingerprint === fingerprint; }
     catch { return false; }
   };
 }
 
 export function createPiReviewProfile(options = {}) {
   try {
-    const { root, modelsFile, materialDigest, qualify } = options;
-    valid(options.provider === provider && options.modelId === modelId && typeof qualify === 'function' &&
+    const { root, modelsFile, materialDigest, qualify, modelId } = options;
+    const route = reviewModels.find(entry => entry.modelId === modelId);
+    valid(options.provider === provider && route && typeof qualify === 'function' &&
       typeof materialDigest === 'string' && /^[a-f0-9]{64}$/.test(materialDigest));
     valid(local(root) && local(modelsFile) && path.basename(modelsFile) === 'models.json' &&
       isInside(os.tmpdir(), root) && !isInside(root, os.tmpdir()) &&
@@ -64,7 +68,8 @@ export function createPiReviewProfile(options = {}) {
     valid(!fs.readdirSync(root).length);
     if (process.platform !== 'win32') valid((fs.statSync(root).mode & 0o077) === 0);
     const sourceId = stamp(modelsFile, false);
-    const sourceDigest = validateSource(modelsFile, sourceId);
+    const { fingerprint: sourceDigest, wire } = validateSource(modelsFile, sourceId, modelId);
+    const config = configFor(modelId, wire), model = route.model;
 
     // The backend owns root's ACL and validates the project boundary on each
     // authorization. Pin all three directories before handing cwd to Registry.

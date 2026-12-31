@@ -127,6 +127,22 @@ test('real local HTTP admission binds Classic and Runtime and fails closed on a 
   assert.deepEqual(fs.readdirSync(dataDir), []);
 });
 
+test('a registered draft can start independent chat before Pi, never act as a parent', async t => {
+  const { request, a, actions } = await open(t);
+  const owner = a.owner;
+  a.owner = null;
+  const read = () => request(a, 'conversations', 'read');
+  assert.deepEqual((await read()).result, { items: [] });
+  assert.equal((await request(a, 'material', 'preview', { selection: { files: ['notice.txt'] } })).ok, true);
+  for (const area of ['delegations', 'teams']) assert.equal((await request(a, area, 'read')).code, 'stale_parent');
+  assert.equal((await request(a, 'conversations', 'read', {}, { body: { owner } })).code, 'stale_workspace');
+  a.sessionId = owner.sessionId;
+  assert.equal((await read()).code, 'stale_workspace');
+  a.owner = owner;
+  assert.equal((await request(a, 'conversations', 'read', {}, { body: { owner: null } })).code, 'stale_workspace');
+  assert.deepEqual(actions, []);
+});
+
 test('preview proof belongs to this physical project and the actual file at send time', async t => {
   const { a, b, request, actions, dataDir } = await open(t);
   const selection = { files: ['notice.txt'] };

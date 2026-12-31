@@ -31,6 +31,8 @@
 /* A flying glyph must not extend either send button's hit area. */
 :is(#btnSend,.rtc-send) > [data-icon="paperPlane"] {pointer-events:none}
 #chatComposer .chip-dot,.model-chip .chip-dot {display:none}
+#chatComposer .agent-workspace-trigger,.rtc-agent-workspace {display:inline-flex;align-items:center;gap:4px}
+#chatComposer .agent-workspace-trigger svg,.rtc-agent-workspace svg {width:15px;height:15px;fill:none;stroke:currentColor}
 #chatComposer .chip,.chip.model-chip {font-size:var(--text-sm-plus);border-radius:var(--radius-md)}
 #chatComposer #btnModel,.chip.model-chip {font-weight:var(--font-weight-semibold)}
 #chatComposer #btnThink {background:var(--ds-tile);border-radius:var(--radius-full)}

@@ -115,6 +115,17 @@ export function createAgentMaterial({ cwd } = {}) {
   } catch { throw new MaterialError('workspace_unavailable'); }
 
   async function build(request) {
+    // A pasted excerpt is an independent source. It can never replace
+    // file contents or be cited as a path, commit or patch.
+    if (closed(request, ['note']) && Object.hasOwn(request, 'note')) {
+      const { note } = request;
+      requireFact(typeof note === 'string' && note.trim() && note.length <= 32000 && note.isWellFormed());
+      requireFact(directory(root) === owner, 'workspace_changed');
+      screen(note);
+      const info = { kind: 'note', bytes: Buffer.byteLength(note), digest: hash(note) };
+      const text = JSON.stringify(info) + '\n' + note + '\n';
+      return { digest: stamp([1, owner, info]), text, included: [info], excluded: [], truncated: false };
+    }
     const selection = parse(request);
     const { items, commit, patch } = selection;
     requireFact(directory(root) === owner, 'workspace_changed');

@@ -318,3 +318,18 @@ test('exception and short read from an opened file return a closed exclusion and
     assert.equal(closed, i + 1);
   }
 });
+
+test('typed excerpts are scoped and screened and cannot stand in for files', async () => {
+  const a = await world(), b = await world();
+  const selection = { note: 'First line\n第二行' };
+  const snapshot = await a.preview(selection);
+  assert.equal(snapshot.included[0].kind, 'note');
+  assert.equal(snapshot.included[0].bytes, Buffer.byteLength(selection.note));
+  assert.deepEqual(await a.verify(selection, snapshot.digest), snapshot);
+  await assert.rejects(b.verify(selection, snapshot.digest), { code: 'material_changed' });
+  await assert.rejects(a.verify({ note: 'edited' }, snapshot.digest), { code: 'material_changed' });
+  await assert.rejects(a.preview({ note: 'Bearer example-token' }), { code: 'secret' });
+  for (const data of [{ ...selection, files: ['a'] }, { ...selection, text: 'forged' }, { note: ' ' }, { note: 'a'.repeat(32001) }]) {
+    await assert.rejects(a.preview(data), { code: 'invalid_selection' });
+  }
+});

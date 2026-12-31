@@ -413,7 +413,7 @@ export function initRightPane() {
   }
 
   root.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || event.defaultPrevented || overlaysVisible()) return;
+    if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented || overlaysVisible()) return;
     event.preventDefault(); event.stopPropagation(); close();
   });
   document.addEventListener('pi-gui:workspace-view', event => {

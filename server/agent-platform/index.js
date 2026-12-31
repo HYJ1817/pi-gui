@@ -38,6 +38,11 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
     const workspace = projectDirectory(target.scope.cwd);
     check(workspace.cwd === target.scope.cwd && (!conversationId || same(workspace, target.scope)), 'stale_workspace');
     const owner = conversationId ? registry.getOwner(conversationId) : classicOwner();
+    // A new registered project draft has a verified workspace but no Pi
+    // process. Its independent Codex thread needs no fabricated Pi owner.
+    if (conversationId && owner === null && registry.historyTarget(conversationId)?.sessionId === null) {
+      return { ...workspace, owner, conversationId, workspace: target.scope };
+    }
     check(owner && owner.conversationId === (conversationId || 'classic-chat')
       && owner.workspaceEpoch === target.scope.workspaceEpoch, 'stale_workspace');
     return { ...workspace, owner, conversationId, workspace: target.scope };
@@ -70,7 +75,8 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
       catch { return false; }
     }
     const { projectId, workspaceId, workspaceEpoch, cwd, owner } = scope;
-    const parent = { projectId, workspaceId, workspaceEpoch, conversationId: owner.conversationId,
+    check(owner || area === 'conversations' || area === 'material', 'stale_parent');
+    const parent = owner && { projectId, workspaceId, workspaceEpoch, conversationId: owner.conversationId,
       nativeSessionId: owner.sessionId };
     const live = expected => same(expected, parent) && current(scope) && Boolean(owner.sessionId)
       && Number.isSafeInteger(branchEpoch) && (conversationId

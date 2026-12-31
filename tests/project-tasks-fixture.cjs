@@ -127,7 +127,8 @@ function install({ scopes, verification, plans, pages, history, classicMessages,
   const response = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
   const f = window.pt = { mode: 'success', phase: 'setup', calls: [], held: [], ids,
     view: () => document.querySelector('#workspace')?.dataset.workspaceView,
-    body: () => document.querySelector('.project-tasks')?.innerText || '',
+    body: () => [document.querySelector('.project-tasks')?.innerText,
+      document.querySelector('.agent-platform')?.innerText].filter(Boolean).join('\n'),
     focus: async name => (await import('/runtime-nav.js')).focusRuntimeById(ids[name]),
     approval() {
       const item = sessions[0];
