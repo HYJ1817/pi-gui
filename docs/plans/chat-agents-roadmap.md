@@ -50,9 +50,9 @@
 
 ### P1　先修复普通委派清理覆盖结果
 
-- [ ] 在 `tests/agent-delegations.cjs`、`tests/agent-platform-http.cjs` 或对应既有离线套件构造原生成功、释放拒绝、第二次清理成功。先证明当前丢答或状态误报。核对团队已通过的相邻路径。
-- [ ] 沿 `server/agent-platform/dispatch.js` → `server/agent-delegations/index.js` → `ledger.js` 保留校验后的结果和原实例清理句柄。执行结果、是否可继续以及清理状态分别保存。释放未确认不可重派、覆盖旧实例或复用资源。重试只能调用原清理操作。
-- [ ] 验证失败、取消、提交结果未知、清理重试并发、工作区重绑与进程重启。重启后内存句柄丢失仍保留结果并明确待核查。`node tests/agent-delegations.cjs`、`node tests/agent-delegations-recovery.cjs`、`node tests/agent-platform-http.cjs`、`node tests/agent-teams.cjs`。失败前后的原生发送次数都应为 1。
+- [x] 在 `tests/agent-delegations.cjs`、`tests/agent-platform-http.cjs` 或对应既有离线套件构造原生成功、释放拒绝、第二次清理成功。先证明当前丢答或状态误报。核对团队已通过的相邻路径。
+- [x] 沿 `server/agent-platform/dispatch.js` → `server/agent-delegations/index.js` → `ledger.js` 保留校验后的结果和原实例清理句柄。执行结果、是否可继续以及清理状态分别保存。释放未确认不可重派、覆盖旧实例或复用资源。重试只能调用原清理操作。
+- [x] 验证失败、取消、提交结果未知、清理重试并发、工作区重绑与进程重启。重启后内存句柄丢失仍保留结果并明确待核查。`node tests/agent-delegations.cjs`、`node tests/agent-delegations-recovery.cjs`、`node tests/agent-platform-http.cjs`、`node tests/agent-teams.cjs`。失败前后的原生发送次数都应为 1。
 
 ### P2　统一目录和主聊天
 

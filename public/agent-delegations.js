@@ -339,7 +339,8 @@ function mount(container, { invoke, material, profiles }, previous) {
   function scheduleRead() {
     // The reservation precedes dispatch. After it appears, one member can
     // finish long before the command returns. Read only while work is live.
-    if (!known || !awaitingBatch.size && !items.some(item => item.members.some(m => m.status === 'dispatching'))) return;
+    if (!known || !awaitingBatch.size && !items.some(item => item.members.some(m =>
+      m.status === 'dispatching' || m.cleanupReason === 'cleanup_in_progress'))) return;
     lookupTimer = setTimeout(() => {
       if (!alive() || revoked) return;
       if (document.hidden || !root.isConnected || root.closest('[hidden], [inert]')) scheduleRead();
@@ -375,7 +376,13 @@ function mount(container, { invoke, material, profiles }, previous) {
         const old = items[i];
         return item.id === old.id && item.revision === old.revision && item.status === old.status
           && item.receipt.state === old.receipt.state && item.members.length === old.members.length
-          && item.members.every((m, j) => m.id === old.members[j].id && m.status === old.members[j].status);
+          && item.members.every((m, j) => {
+            const prior = old.members[j];
+            return ['id', 'status', 'cleanupPending', 'cleanupRetryable', 'cleanupReason', 'cleanupConfirmed',
+              'settlementPending', 'canFollowUp'].every(field => m[field] === prior[field])
+              && m.cleanupRequest?.commandId === prior.cleanupRequest?.commandId
+              && m.cleanupRequest?.revision === prior.cleanupRequest?.revision;
+          });
       })) repaint = false;
       items = next;
       if (explicit) confirmedExplicitRead = token;
@@ -539,9 +546,13 @@ function mount(container, { invoke, material, profiles }, previous) {
   function alreadyRecorded(draft) {
     return draft && recordedCommands.has(keys.get(commandStamp(draft, preview.digest)));
   }
+  function blockedByCleanup(draft) {
+    return draft?.members.some(({ target }) => items.some(item =>
+      item.members.some(m => m.target === target && m.cleanupPending)));
+  }
   function canCreatePermit(draft) {
     return known && !loading && !permit && !permitChecking && !permitReadFailed &&
-      !flights.has('delegate') && !flights.has('permit') && !!draft && !alreadyRecorded(draft);
+      !flights.has('delegate') && !flights.has('permit') && !!draft && !alreadyRecorded(draft) && !blockedByCleanup(draft);
   }
 
   function permitPanel() {
@@ -617,8 +628,8 @@ function mount(container, { invoke, material, profiles }, previous) {
     return panel;
   }
 
-  async function act(key, command) {
-    const stopping = command.type === 'stop';
+  async function act(key, command, batchId, retryId) {
+    const stopping = command.type === 'stop', cleaning = command.type === 'cleanup';
     const fallbackStop = stopping && !known && stoppable.has(command.id);
     // An unrelated history refresh must not strand the last verified Stop.
     // The service checks the live owner, batch identity and revision again.
@@ -628,7 +639,9 @@ function mount(container, { invoke, material, profiles }, previous) {
     if (writing && (!rereadMaterial() || alreadyRecorded(command))) return;
     const startedAt = version;
     const stamp = commandStamp(command, writing ? preview.digest : null);
-    if (!keys.has(stamp)) keys.set(stamp, crypto.randomUUID());
+    // A different window can win the durable cleanup claim. Always use
+    // the server's original key and revision after rereading that member.
+    if (retryId || !keys.has(stamp)) keys.set(stamp, retryId ?? crypto.randomUUID());
     const commandId = keys.get(stamp);
     const sent = command.members?.map(m => [m.target, drafts.get(m.target)])
       || (writing ? [[key, drafts.get(key)]] : []);
@@ -654,7 +667,10 @@ function mount(container, { invoke, material, profiles }, previous) {
         return;
       }
       const item = result?.item;
-      if (!result?.ok || !item || (writing ? item.commandId !== commandId : item.id !== command.id)) throw Error('unconfirmed');
+      if (!result?.ok || !item || (writing ? item.commandId !== commandId : item.id !== (cleaning ? batchId : command.id))) throw Error('unconfirmed');
+      const cleaned = cleaning && item.members?.find(m => m.id === command.id);
+      const savedOnly = cleaned?.cleanupPending && !cleaned.settlementPending && cleaned.cleanupReason === 'cleanup_unconfirmed';
+      if (cleaning && !savedOnly && (cleaned?.cleanupConfirmed !== true || cleaned.cleanupPending)) throw Error('unconfirmed');
       if (stopping && item.stopRequested !== true) throw Error('unconfirmed');
       if (writing) recordedCommands.add(commandId);
       if (writing && item.status === 'completed') {
@@ -667,7 +683,9 @@ function mount(container, { invoke, material, profiles }, previous) {
       }
       if (stopping) acknowledgeStop(command.id);
       const receipt = taskReceipt('delegation', item, { stopConfirmed: confirmedStops.has(item.id) });
-      notice = result.replayed && command.type !== 'deliver' ? t('已查回原回执。', 'Existing receipt retrieved.')
+      notice = savedOnly ? t('结果已保存，清理状态仍待核对。', 'Result saved. Cleanup remains unconfirmed.')
+        : cleaning ? t('已确认清理。', 'Cleanup confirmed.')
+        : result.replayed && command.type !== 'deliver' ? t('已查回原回执。', 'Existing receipt retrieved.')
         : command.type === 'deliver' ? receiptStatus(item, receipt) : batchStatus(receipt);
     } catch (error) {
       if (!alive() || revoked) return;
@@ -765,8 +783,39 @@ function mount(container, { invoke, material, profiles }, previous) {
     const name = (profile?.name || projection.driver) + ' · ' + projection.model;
     row.append(el('strong', 'ad-name', name), hint(label(statuses, member.status)));
     section.append(row);
+    if (member.cleanupPending) {
+      const retryable = member.cleanupRetryable === true;
+      const saveOnly = member.settlementPending && !retryable && member.cleanupReason === 'cleanup_unconfirmed';
+      const message = saveOnly ? t('结果尚未保存。保存后仍需核对原进程。', 'Result not saved. Check the original process after saving.')
+        : member.settlementPending
+        ? t('结果尚未保存。重试将补写记录并核对清理状态。', 'Result not saved. Retry to save the record and check cleanup.')
+        : member.cleanupReason === 'cleanup_in_progress'
+        ? t('正在清理执行环境。', 'Cleaning up the execution environment.')
+        : retryable ? t('清理未完成。重试只释放资源，不会重新派发。', 'Cleanup pending. Retrying only releases resources.')
+          : t('尚未确认原执行实例已清理，请核对原进程。', 'Cleanup unconfirmed. Check the original process.');
+      section.append(warning(message));
+      if (retryable || saveOnly) {
+        const key = 'cleanup-' + member.id;
+        const retry = button(key, saveOnly ? t('保存结果', 'Save result') : t('重试清理', 'Retry cleanup'), () => {
+          const request = member.cleanupRequest;
+          void act(key, { type: 'cleanup', id: member.id, revision: request ? request.revision : item.revision },
+            item.id, request?.commandId);
+        }, 'tiny');
+        const actions = el('div', 'ad-actions');
+        actions.append(retry);
+        section.append(actions);
+        historyGates.push(() => {
+          retry.disabled = loading || !known || flights.has(key);
+          retry.setAttribute('aria-busy', String(flights.has(key)));
+        });
+      }
+    }
     if (member.status !== 'completed') {
-      if (member.reason) section.append(warning(reason(member.reason)));
+      if (projection.state === 'stopped') section.append(warning(reason('stopped')));
+      else if (member.reason === 'sensitive_input') section.append(warning(t(
+        '回复可能含敏感内容，未显示或保存。请核对外发和费用。',
+        'The reply may contain sensitive content. It was not shown or saved. Check delivery and charges.')));
+      else if (member.reason && !(member.cleanupPending && member.reason === 'cleanup_pending')) section.append(warning(reason(member.reason)));
       return section;
     }
     section.append(el('pre', 'ad-text', member.text));
@@ -797,7 +846,7 @@ function mount(container, { invoke, material, profiles }, previous) {
         send.setAttribute('aria-busy', String(flights.has(member.id)));
       });
     }
-    if (locked && projection.canFollowUp) {
+    if (hasNext || locked && projection.canFollowUp) {
       section.append(hint(hasNext ? t('已有后续追问，请查看最新回复。', 'See the latest follow-up.')
         : !permitted ? t('原驱动或模型不可用。', 'Original driver or model unavailable.')
           : t('追问需重新选择同一份材料。', 'Select the same material to follow up.')));
@@ -930,7 +979,8 @@ function mount(container, { invoke, material, profiles }, previous) {
           + destinations.map(p => p.name).join('、') + t('，可能产生费用。', '. Charges may apply.')
           : first ? t('请选择至少一位成员。', 'Select at least one reviewer.') : '';
         const draft = draftCommand('delegate'), recorded = alreadyRecorded(draft);
-        send.disabled = loading || !known || flights.has('delegate') || flights.has('permit') || !draft || recorded;
+        send.disabled = loading || !known || flights.has('delegate') || flights.has('permit') || !draft || recorded || blockedByCleanup(draft);
+        if (blockedByCleanup(draft)) summary.textContent = reason('cleanup_pending');
         if (recorded) summary.textContent = t('这次委派已有记录。请核对成员回执，避免重复发送。',
           'This request is already recorded. Check the member receipts before sending again.');
         send.setAttribute('aria-busy', String(flights.has('delegate')));

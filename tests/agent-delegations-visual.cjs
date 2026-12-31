@@ -243,10 +243,30 @@ async function main() {
     await fill('article textarea', 'Only Codex should receive this');
     await key('Tab');
     await shot('followup', ad('followup'));
+    let cleanupCalls = 0;
+    f.config.afterClose = receipt => {
+      if (++cleanupCalls === 1) throw Error('fixture lost release');
+      return receipt;
+    };
     await key('Enter');
     await wait('document.querySelectorAll(".agent-delegations article .ad-text").length===3 && ' + idle, 'followed');
     assert.equal(f.inputs.length, 3);
     assert.equal(f.inputs[2].target, 'codex');
+    const cleanup = '.agent-delegations article button[data-ad^="cleanup-"]';
+    await wait(visible(cleanup), 'completed answer with pending cleanup');
+    assert.ok(await js('fixture.textContent.includes("已有后续追问，请查看最新回复。")'));
+    for (const [width, theme, language] of [[1320, 'light', 'zh-CN'], [700, 'dark', 'en'], [700, 'light', 'zh-CN'], [1320, 'dark', 'en']]) {
+      await layout(width, theme, language);
+      await shot('cleanup-' + width + '-' + theme, cleanup);
+      assert.equal(await js('document.querySelectorAll(".agent-delegations article .ad-text").length'), 3);
+    }
+    await layout(1320, 'light', 'zh-CN');
+    await click(cleanup);
+    await wait('!document.querySelector(' + JSON.stringify(cleanup) + ') && ' + idle, 'cleanup confirmed');
+    delete f.config.afterClose;
+    assert.equal(cleanupCalls, 2);
+    assert.equal(f.inputs.length, 3);
+    assert.equal(await js('document.querySelectorAll(".agent-delegations article .ad-text").length'), 3);
     assert.equal(f.parent.length, 0);
     f.config.accepted = false;
     await click(ad('deliver'));
@@ -299,6 +319,33 @@ async function main() {
     await click(ad('stop'));
     await wait('document.querySelector("article").textContent.includes("Stopped locally") && ' + idle, 'stopped');
     await shot('stopped', 'article');
+    const beforeStop = f.inputs.length;
+    let stopReleases = 0;
+    f.config.afterClose = proof => {
+      if (++stopReleases === 1) throw Error('temporary close failure');
+      return proof;
+    };
+    await fill(ad('pi'), 'Stop with a lost local close receipt');
+    await click(ad('delegate'));
+    await wait(visible(ad('stop')) + ' && !document.querySelector("[data-ad=stop]").disabled', 'stop to retry');
+    await wait('document.querySelector("article")?.dataset.taskState==="dispatching"', 'stoppable batch');
+    // The Stop button precedes driver.start. This case must interrupt a
+    // real turn, not cancel admission before the child sees its prompt.
+    for (let i = 0; i < 400 && f.inputs.length === beforeStop; i++) await delay(25);
+    assert.equal(f.inputs.at(-1).target, 'pi');
+    assert.ok(f.inputs.at(-1).text.startsWith('Stop with a lost local close receipt'));
+    await click(ad('stop'));
+    await wait(visible(cleanup) + ' && ' + idle, 'unconfirmed stop pending cleanup');
+    assert.equal(await js('document.querySelector("article").dataset.taskState'), 'stop_requested');
+    await shot('stopped-pending-cleanup', cleanup);
+    await click(cleanup);
+    await wait('document.querySelector("article")?.dataset.taskState==="stopped" && ' + idle, 'confirmed local stop');
+    assert.ok(await js('document.querySelector("article").textContent.includes("Remote outcome unconfirmed")'));
+    assert.equal(stopReleases, 2);
+    assert.equal(f.inputs.length, beforeStop + 1);
+    assert.equal(f.slots.size, 0);
+    delete f.config.afterClose;
+    await shot('stopped-after-cleanup', 'article');
     await fill(ad('pi'), 'Stop sent before branch history becomes unavailable');
     await click(ad('delegate'));
     await wait(visible(ad('stop')) + ' && !document.querySelector("[data-ad=stop]").disabled', 'readable Stop');

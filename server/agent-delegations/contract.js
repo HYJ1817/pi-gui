@@ -86,7 +86,7 @@ export function commandOf(input) {
   const { type, commandId } = input ?? {};
   const base = { type, commandId: token(commandId) };
   const names = ['type', 'commandId'];
-  if (type === 'stop' || type === 'deliver') {
+  if (type === 'stop' || type === 'deliver' || type === 'cleanup') {
     fields(input, [...names, 'id', 'revision', ...(type === 'deliver' ? ['mode'] : [])]);
     const command = { ...base, id: token(input.id) };
     if (input.revision !== undefined) {

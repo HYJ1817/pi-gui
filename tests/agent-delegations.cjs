@@ -16,6 +16,7 @@ const completed = (msg, text = 'result') => ({ status: 'completed', threadId: ms
   turnId: 'turn-' + msg.id, text });
 const back = (id, mode = 'manual') => ({ type: 'deliver', commandId: mode, id, mode });
 const follow = id => ({ type: 'followup', commandId: 'follow', id, prompt: 'clarify', material });
+const cleanup = id => ({ type: 'cleanup', commandId: 'cleanup', id });
 const fixtureDisk = createStoreDisk => opts => createStoreDisk({ ...opts, privacyCheck: () => true });
 
 async function fixture(overrides = {}) {
@@ -32,6 +33,207 @@ async function fixture(overrides = {}) {
   const act = cmd => service.act(parent, cmd);
   const list = () => service.read(parent).items;
   return { dataDir, sent, deliveries, fresh, service, act, list, createStoreDisk };
+}
+
+test('cleanup is single-flight, independent of manual return and never advances the child thread', async () => {
+  const gate = Promise.withResolvers();
+  let turns = 0, calls = 0;
+  const { act, list, deliveries } = await fixture({ dispatch(_, msg, { onCleanup }) {
+    turns++;
+    if (turns === 1) onCleanup(async () => {
+      if (++calls === 1) throw Error('private cleanup failure');
+      await gate.promise;
+    });
+    return completed(msg);
+  } });
+  const { item } = await act(start), id = item.members[0].id;
+  const retry = cleanup(id);
+  await assert.rejects(act(retry), { code: 'cleanup_pending' });
+  assert.equal(list()[0].members[0].cleanupRetryable, true);
+  const pending = act(retry);
+  const [busy] = list()[0].members;
+  assert.equal(busy.cleanupRetryable, false);
+  assert.equal(busy.cleanupReason, 'cleanup_in_progress');
+  for (const commandId of ['cleanup', 'other'])
+    await assert.rejects(act({ ...retry, commandId }), { code: 'conflict' });
+  await assert.rejects(act({ ...retry, id: 'other' }), { code: 'command_conflict' });
+  await assert.rejects(act(follow(id)), { code: 'cleanup_pending' });
+  const sent = await act(back(item.id));
+  assert.equal(sent.item.receipt.state, 'accepted');
+  assert.equal(JSON.parse(deliveries[0].text).members[0].text, 'result');
+  assert.doesNotMatch(deliveries[0].text, /cleanup|private/);
+  gate.resolve();
+  const cleaned = await pending;
+  assert.deepEqual(cleaned.item.receipt, sent.item.receipt);
+  assert.equal(cleaned.item.members[0].canFollowUp, true);
+  assert.equal((await act(retry)).replayed, true);
+  assert.equal((await act(start)).replayed, true);
+  assert.equal(turns, 1);
+  assert.equal(calls, 2);
+  assert.equal(deliveries.length, 1);
+  assert.equal((await act(follow(id))).item.status, 'completed');
+  assert.equal(list()[0].members[0].canFollowUp, false);
+  assert.equal(turns, 2);
+});
+
+test('a late cleanup receipt only updates the original branch after workspace rebinding', async () => {
+  let current = parent, releases = 0, turns = 0;
+  const gate = Promise.withResolvers();
+  const { act, list, service } = await fixture({
+    isCurrent: scope => scope.workspaceEpoch === current.workspaceEpoch,
+    dispatch(_, msg, { onCleanup }) {
+      turns++;
+      onCleanup(async () => { releases++; await gate.promise; });
+      return completed(msg);
+    },
+  });
+  const { item } = await act(start);
+  const retry = cleanup(item.members[0].id);
+  const pending = act(retry);
+  current = { ...parent, workspaceEpoch: 'rebound' };
+  await assert.rejects(service.act(current, retry), { code: 'not_found' });
+  gate.resolve();
+  await assert.rejects(pending, { code: 'stale_parent' });
+  assert.deepEqual(service.read(current).items, []);
+  current = parent;
+  const [saved] = list()[0].members;
+  assert.equal(saved.text, 'result');
+  assert.equal(saved.cleanupConfirmed, true);
+  assert.equal((await act(retry)).replayed, true);
+  assert.equal(releases, 1);
+  assert.equal(turns, 1);
+});
+
+test('one pending Pi release does not consume a sibling answer or grant a reopened ledger control', async () => {
+  let releases = 0;
+  const turns = [];
+  const { act, fresh, list } = await fixture({
+    dispatch(_, msg, { onCleanup }) {
+      turns.push(msg.target);
+      if (msg.target === 'pi') onCleanup(() => { releases++; });
+      return completed(msg, msg.target + ' answer');
+    },
+  });
+  const command = { type: 'delegate', commandId: 'pair', material, members: [{ ...member, target: 'pi' }, member] };
+  const { item } = await act(command);
+  const [pi, codex] = item.members;
+  assert.equal(pi.cleanupRetryable, true);
+  assert.equal(codex.canFollowUp, true);
+  const other = fresh();
+  assert.equal(other.read(parent).items[0].members[0].cleanupRetryable, false);
+  await assert.rejects(other.act(parent, cleanup(pi.id)), { code: 'not_found' });
+  await assert.rejects(act(cleanup(codex.id)), { code: 'not_found' });
+  assert.equal(releases, 0);
+  await act(follow(codex.id));
+  await act(cleanup(pi.id));
+  assert.equal((await act(command)).replayed, true);
+  const [saved] = list();
+  assert.deepEqual(saved.members.map(m => m.text), ['pi answer', 'codex answer']);
+  assert.deepEqual(saved.members.map(m => m.canFollowUp), [false, false]);
+  assert.deepEqual(saved.receipt, item.receipt);
+  assert.deepEqual(turns, ['pi', 'codex', 'codex']);
+  assert.equal(releases, 1);
+});
+
+for (const target of ['codex', 'pi']) {
+  test(`${target} final unknown close proof requires investigation, never a fake retry`, async t => {
+    const { createDispatch } = await import('../server/agent-platform/dispatch.js');
+    const { createRuntimeRegistry } = await import('../server/runtime-registry.js');
+    const registry = createRuntimeRegistry({ dataDir: testTemp('pi-delegations-sticky-') });
+    t.after(() => assert.rejects(registry.dispose(), { code: 'cleanup_pending' }));
+    const cwd = testTemp('pi-delegations-sticky-driver-'), identity = hash(cwd);
+    let turns = 0, closes = 0;
+    const dispatch = createDispatch({
+      registry, current: () => true, verifyRoot() {},
+      profileFor: () => ({ cwd, identity, model: member.model, materialDigest: material.digest,
+        claim: () => ({ identity }) }),
+      drivers: { [target]: ({ instanceId, onEvent }) => {
+        const final = Promise.resolve({ instanceId, cleanup: 'unknown', exited: false });
+        return {
+          probe: () => ({ available: true, models: [{ id: member.model }] }),
+          start: () => ({ threadId: 'child', model: member.model }),
+          turn() {
+            turns++;
+            onEvent({ type: 'accepted', source: target, instanceId, threadId: 'child', turnId: 'one' });
+            return { status: 'completed', turnId: 'one', text: 'verified' };
+          },
+          close() { closes++; return final; },
+        };
+      } },
+    });
+    const { act, list } = await fixture({ dispatch });
+    await act({ ...start, target });
+    const [saved] = list()[0].members;
+    assert.equal(saved.text, 'verified');
+    assert.equal(saved.cleanupPending, true);
+    assert.equal(saved.cleanupRetryable, false);
+    assert.equal(saved.cleanupReason, 'cleanup_unconfirmed');
+    await assert.rejects(act(cleanup(saved.id)), { code: 'not_found' });
+    await assert.rejects(act({ ...start, target, commandId: 'new' }), { code: 'cleanup_pending' });
+    assert.deepEqual([turns, closes, registry.liveCount()], [1, 1, 1]);
+  });
+}
+
+for (const outcome of ['failed', 'no-ack', 'cancel', 'invalid']) {
+  test(`${outcome} turn stays unverified after original-instance cleanup`, async t => {
+    const { createDispatch } = await import('../server/agent-platform/dispatch.js');
+    const { createRuntimeRegistry } = await import('../server/runtime-registry.js');
+    const registry = createRuntimeRegistry({ dataDir: testTemp('pi-delegations-registry-') });
+    t.after(() => registry.dispose());
+    const cwd = testTemp('pi-delegations-lease-'), identity = hash(cwd);
+    const entered = Promise.withResolvers(), gate = Promise.withResolvers();
+    let turns = 0, closes = 0;
+    const dispatch = createDispatch({
+      registry, current: () => true, verifyRoot() {},
+      profileFor: () => ({ cwd, identity, model: member.model, materialDigest: material.digest,
+        claim: () => ({ identity }) }),
+      drivers: { codex: ({ instanceId, onEvent }) => ({
+        probe: () => ({ available: true, models: [{ id: member.model }] }),
+        start: () => ({ threadId: 'child', model: member.model }),
+        interrupt() {},
+        async turn() {
+          turns++;
+          entered.resolve();
+          if (outcome !== 'no-ack') onEvent({ type: 'accepted', source: 'codex', instanceId,
+            threadId: 'child', turnId: 'one' });
+          if (outcome === 'cancel') await gate.promise;
+          if (outcome === 'failed') throw Object.assign(Error('private failure'), { code: 'material_changed' });
+          return { status: 'completed', turnId: 'one', text: outcome === 'invalid' ? 'password=hidden' : 'unverified' };
+        },
+        close() {
+          return { instanceId: ++closes === 1 ? 'replacement' : instanceId, cleanup: 'confirmed', exited: true };
+        },
+      }) },
+    });
+    const { act, list } = await fixture({ dispatch });
+    const task = act(start);
+    await Promise.race([entered.promise, task]);
+    if (outcome === 'cancel') {
+      await act({ type: 'stop', commandId: 'stop', id: list()[0].id });
+      gate.resolve();
+    }
+    const { item } = await task, [child] = item.members;
+    assert.equal(child.cleanupPending, true);
+    assert.equal(child.status, 'unknown');
+    assert.equal(child.reason, outcome === 'cancel' ? 'cancel_unconfirmed' :
+      outcome === 'invalid' ? 'sensitive_input' : 'dispatch_unavailable');
+    assert.equal(child.text, undefined);
+    assert.equal(item.receipt.state, 'withheld');
+    assert.equal(registry.liveCount(), 1);
+    await act(cleanup(child.id));
+    const [saved] = list()[0].members;
+    assert.equal(saved.status, 'unknown');
+    assert.equal(saved.reason, child.reason);
+    assert.equal(saved.cleanupConfirmed, true);
+    assert.equal(saved.canFollowUp, false);
+    assert.equal(registry.liveCount(), 0);
+    await assert.rejects(act(follow(child.id)), { code: 'followup_unavailable' });
+    await assert.rejects(act(back(item.id)), { code: 'delivery_unavailable' });
+    assert.equal((await act(start)).replayed, true);
+    assert.equal(turns, 1);
+    assert.equal(closes, 2);
+    assert.doesNotMatch(JSON.stringify(list()), /password=hidden|private failure|material_changed/);
+  });
 }
 
 test('verified material fans out once per target, survives reopening by reference only, follow-up is bound to one thread', async () => {
@@ -223,6 +425,14 @@ test('late response for A cannot be returned through B or another epoch, even wi
   assert.equal(calls, 1);
   assert.equal(deliveries.length, 0);
   await assert.rejects(act(back(id, 'auto')), { code: 'auto_not_authorized' });
+});
+
+test('a late Stop after release cannot withdraw an answer that is ready for return', async () => {
+  const { act, list } = await fixture();
+  const { item } = await act(start);
+  await assert.rejects(act({ type: 'stop', id: item.id, commandId: 'late' }), { code: 'conflict' });
+  assert.equal(list()[0].receipt.state, 'pending');
+  assert.equal((await act(back(item.id))).item.receipt.state, 'accepted');
 });
 
 test('group stop fences late results and aborts every live attempt without claiming process cleanup', async () => {

@@ -11,17 +11,19 @@ export function taskReceipt(kind, task, { stopConfirmed = false } = {}) {
     const role = team ? task.preset.roles[index] : null;
     const driver = team ? role.profile : member.target;
     const returned = !hidden && member.status === (team ? 'returned' : 'completed');
-    const state = hidden ? 'unsealed' : returned ? 'returned'
-      : !team && member.reason === 'stopped' ? 'stopped' : member.status;
+    const exited = !team && !member.cleanupPending && (member.reason === 'stopped' ||
+      member.reason === 'cancel_unconfirmed' && member.cleanupConfirmed === true);
+    const state = hidden ? 'unsealed' : returned ? 'returned' : exited ? 'stopped' : member.status;
     return {
       driver, model: team ? role.model : member.model, role: role?.name, state,
-      canFollowUp: !team && !stopped && returned && driver === 'codex',
+      canFollowUp: !team && !stopped && returned && driver === 'codex' &&
+        !member.cleanupPending && member.canFollowUp !== false,
     };
   });
   const total = members.length;
   const returned = hidden ? null : members.filter(m => m.state === 'returned').length;
-  const running = members.filter(m => m.state === 'dispatching').length;
-  const locallyStopped = stopped && members.some(m => m.state === 'stopped')
+  const running = members.filter((m, i) => m.state === 'dispatching' && !task.members[i].cleanupPending).length;
+  const locallyStopped = stopped && !task.members.some(m => m.cleanupPending) && members.some(m => m.state === 'stopped')
     && members.every(m => m.state === 'returned' || m.state === 'stopped');
   const state = hidden ? 'unsealed' : locallyStopped ? 'stopped' : stopped ? 'stop_requested'
     : !team && task.status === 'dispatching' ? 'dispatching'

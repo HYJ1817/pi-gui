@@ -6,6 +6,23 @@ import { check, DelegationError, digest } from './contract.js';
 
 const limit = 16 * 1024 * 1024;
 
+// A reply may contain 32 KiB of quotes, backslashes or line breaks. JSON
+// doubles those bytes. Reserve IDs, digests, receipt references and space
+// for one cleanup claim too, before any external effect can be admitted.
+function reserveBytes(data) {
+  let reserved = 0;
+  for (const { members } of data.items) {
+    for (const member of members) {
+      // Only newly admitted turns can still publish to a v2 ledger. A
+      // different process cannot reclaim their reservation by reading it.
+      // A v1 orphan has no v2 writer or recoverable answer.
+      if (member.status === 'dispatching' && member.resultReserved === true) reserved += 68 * 1024;
+      else if (member.cleanupPending) reserved += member.cleanupClaim ? 32 : 512;
+    }
+  }
+  return reserved;
+}
+
 // The disk primitive takes UUID filenames. Derive one v8 UUID for the writer
 // lock and snapshot, and compare the entire parent tuple on every read.
 function rootId(scope) {
@@ -15,9 +32,9 @@ function rootId(scope) {
 }
 
 function decode(snapshot, scope) {
-  if (!snapshot) return { version: 1, scope, revision: 0, items: [], commands: [] };
+  if (!snapshot) return { version: 2, scope, revision: 0, items: [], commands: [] };
   const { data, checksum } = JSON.parse(snapshot.bytes.toString('utf8'));
-  check(data?.version === 1 && checksum === digest(data) && digest(data.scope) === digest(scope)
+  check([1, 2].includes(data?.version) && checksum === digest(data) && digest(data.scope) === digest(scope)
     && Number.isSafeInteger(data.revision) && data.revision > 0
     && Array.isArray(data.items) && Array.isArray(data.commands), 'ledger_corrupt');
   return data;
@@ -80,17 +97,21 @@ export function createLedger(dataDir, createStoreDisk) {
       let rejection;
       const result = disk.withLock(key, verify => {
         const snapshot = disk.read(key);
-        let data, changed;
+        let data, changed, checksum, bytes;
         try {
           data = checked(snapshot, scope, key);
           changed = mutate(data);
           check(typeof changed === 'boolean', 'invalid_transaction');
           if (!changed) return data;
+          // Upgrade only on a real write. A v1 writer must never resume a
+          // completed thread while its original lease is still outstanding.
+          data.version = 2;
           data.revision++;
           check(data.commands.length <= 4096 && data.items.length <= 512, 'ledger_full');
+          checksum = digest(data);
+          bytes = Buffer.from(JSON.stringify({ data, checksum }));
+          check(bytes.length + reserveBytes(data) <= limit, 'ledger_full');
         } catch (error) { rejection = error; return null; }
-        const checksum = digest(data);
-        const bytes = Buffer.from(JSON.stringify({ data, checksum }));
         disk.write(key, bytes, snapshot, verify);
         check(rememberRevision(revisions, key, data.revision, checksum), 'ledger_corrupt');
         return data;

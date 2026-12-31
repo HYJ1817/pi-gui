@@ -265,7 +265,9 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
         } });
       if (method === 'read') { fields(params, []); return service.read(parent); }
       check(params.autoReturn == null || params.autoReturn === false);
-      if (params.type === 'stop') return service.act(parent, params);
+      // Cleanup needs the verified parent and original lease, never a fresh
+      // profile, model qualification or selection of material.
+      if (params.type === 'stop' || params.type === 'cleanup') return service.act(parent, params);
       check(canSend(), 'qualification_required');
       if (params.type === 'permit') {
         fields(params, ['type', 'commandId', 'members', 'material']);
