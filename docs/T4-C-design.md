@@ -28,7 +28,7 @@ FlushFileBuffers 与文件 fsync/readback 用于进程崩溃下的保守恢复�
 原候选弹窗依次展示准备采纳、来源与完整文件范围、确认采纳、已验证数量和事务 ID；恢复是另一轮明确授权。迟到响应按原 epoch/owner 丢弃。真实 Diff、原审批、Stop、Specs 和 Browser 原生遮挡机制复用。
 固定 HTTP 动作为 adoption-prepare / adoption-confirm / adoption-cancel / adoption-recovery-prepare / adoption-recovery-confirm；拒绝额外目标字段及 force 动作。C1 内部只读检查保留，旧只读 HTTP action 不再暴露。
 
-验证、剩余缺口及回滚见 [验收记录](T4-C-acceptance.md)。单 Coding Agent，独立功能与安全验收待外部完成。
+验证范围与独立审查要求见 [REVIEW.md](../REVIEW.md)。
 
 ---
 

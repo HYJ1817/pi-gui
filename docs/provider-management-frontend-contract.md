@@ -4,7 +4,7 @@
 
 HTTP 入口为 `/api/provider-management`。自 P6 起该入口默认开启；管理员可在启动后端前设置 `PI_GUI_PROVIDER_MANAGEMENT=0` 显式关闭。关闭时该路由返回 `unsupported`，旧路由继续使用同一仓储。请求通过 [public/api.js](../public/api.js)，校验和状态枚举见 [contract.js](../public/provider-management/contract.js)。页面使用应用级鉴权，无须传 Runtime owner，但仍受 token、Host、Origin 访问控制。示例包含供应商、模型、认证、冲突和降级状态。[非秘密 UI fixture](../tests/fixtures/provider-management-scenarios.json)
 
-2026-11-28 provider-auth 重构的[源码参考](provider-auth-rebuild-reference.md)与[验收材料](provider-auth-rebuild-acceptance.md)分别记录参考依据和实际证据。2026-12-07 供应商专项的当前源码映射、根因与验证限制见[重构方案的本次实现记录](provider-management-rebuild-plan.md#12-2026-12-07-供应商专项实现对照)。本合同说明 DTO/操作边界，不代表正常 Windows 沙箱、真实账户或完整 canonical 已通过；受控 socket 与 UI fixture 不能替代这些验证。
+认证行为的[源码参考](provider-auth-rebuild-reference.md)仅用于对照。2026-12-07 供应商专项的当前源码映射、根因与验证限制见[重构方案的本次实现记录](provider-management-rebuild-plan.md#12-2026-12-07-供应商专项实现对照)。本合同说明 DTO/操作边界，不代表正常 Windows 沙箱、真实账户或完整 canonical 已通过；受控 socket 与 UI fixture 不能替代这些验证。
 
 ## 当前可用接口
 

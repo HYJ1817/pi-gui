@@ -65,5 +65,3 @@ Capabilities / MCP 过滤器仍在扩展页面内可访问；设置的分组入�
 4. 更新旧测试中 Changes 的容器/语义，保留原 Diff/撤销覆盖与断言数量。
 5. npm test；offline visual harness；三个分辨率和关键状态、键盘与缩放；Electron 检查。
 6. 离线重建 SEA/Electron，验证产物；按回滚边界提交，不推送、不合并、不发版。
-
-验收数字、截图与限制记录在 `docs/p30-acceptance.md`。

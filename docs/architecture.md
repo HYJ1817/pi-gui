@@ -38,7 +38,7 @@ generation 防护；无缓存、无文件监听、无项目写入。见 [specs.m
 不复制文档索引或 Git 事实源。`openSecondarySurface()` 仍保留单实例 API，但将所有
 disposer 改为集合，使一个工作台可以可靠释放两个子面板。高度不足时容器切换为
 Specs / Changes 单面板页签，不压缩聊天区。见 [specs.md](specs.md) 与
-[T2-A-acceptance.md](T2-A-acceptance.md)。
+[工作区与生命周期](work-surfaces.md)。
 
 ## T2-B Browser + Changes
 
@@ -532,7 +532,7 @@ Classic 的 start/end 接线，Runtime 则把计划放进 `runtime-store` 的每
       另含「从任务打开会话」与「会话 → 任务」反查两条 P7 接口
   - `uploads.js` — 附件上传与落盘（`safeName`）
   - `terminal.js` / `terminal-process.js` / `lib/process-identity.cjs` — 工作区范围的 PTY 账本（多会话、绝对游标、上限、scope sweep）与进程原语（受信目录加载 node-pty、ConPTY spawn、Windows 身份门控的 `taskkill /T` 与有界重试）。身份查询与 `taskkill` 之间仍有 TOCTOU，完整修复属于 P3-C。HTTP 动作、标签语义与工作区隔离见 [work-surfaces.md](work-surfaces.md)
-  - `review-comment-authority.js` / `review-comment-store.js` / `review-comment-routes.js` — 当前 owner/稳定身份取证、有界原子存储与认证 HTTP；见 [评论设计](T3-B-plan.md)
+  - `review-comment-authority.js` / `review-comment-store.js` / `review-comment-routes.js` — 当前 owner/稳定身份取证、有界原子存储与认证 HTTP；见 [行级评论持久化](git-changes.md#九行级评论持久化t3-b)
   - `git-routes.js` — Git 接口的 **HTTP 适配层**，业务逻辑全在 `lib/git.js`
   - `router.js` — 路由表与静态资源。**顺序即语义**
   - `http-utils.js` — `json` / `readBody` / `readRawBody`。被五条链路共用，

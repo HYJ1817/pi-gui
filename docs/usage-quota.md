@@ -243,7 +243,7 @@ interface RemoteQuota {
      如果额度专用读回确认的 provider / model 与当前页面模型控件不一致，金额下方会显示已确认的来源。
      这只是来源说明，不会替换模型选择，也不会改变草稿、发送或费用计算。
 
-   详见[战略 P4 验收记录](quota-lifecycle-acceptance.md)和[渲染证据](ui/quota-evidence/README.md)。
+   渲染与交互验证见[额度渲染说明](ui/quota-evidence/README.md)。
 
 ---
 

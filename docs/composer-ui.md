@@ -2,11 +2,11 @@
 
 Composer 保留原有的 `composerBox`、`input` 和所有控制按钮 ID。它是 `.stage` 底部的单个浮动面板，与对话阅读列共用中央轴；阶段 D 改为消费既有 `--ds-composer-width`（760px），底部留 16px。20px 圆角、表面与阴影使用 A 阶段的 `--ds-*` 变量，发送/停止为 28px 圆形控件。对话仍由 `#stream` 独立滚动，底部渐隐不改变滚动或消息状态。
 
-阶段 F 去除命令菜单的遗留 320px 上限，宽度继续由原 `inline-command-menu.js` 按输入框与原生右栏实测，CSS 只保留视口上限。命令菜单、模型及用量浮层消费既有语义文字与选中色，额度警告保留自己的状态色。Composer 支持行首 `/` 命令菜单和独立标记 `@` 的当前项目文件补全，候选按当前会话工作区读取并在会话切换或工作区变化时失效；文件继续通过 Attach 原流程处理。`/help` 在本地显示输入帮助，`/fork` 和“更多”中的“从消息分叉”沿用现有分支树及会话身份校验。实测及差异见 [阶段 F 验收](ui/pi-desktop-reference/19-phase-f-acceptance.md)。
+阶段 F 去除命令菜单的遗留 320px 上限，宽度继续由原 `inline-command-menu.js` 按输入框与原生右栏实测，CSS 只保留视口上限。命令菜单、模型及用量浮层消费既有语义文字与选中色，额度警告保留自己的状态色。Composer 支持行首 `/` 命令菜单和独立标记 `@` 的当前项目文件补全，候选按当前会话工作区读取并在会话切换或工作区变化时失效；文件继续通过 Attach 原流程处理。`/help` 在本地显示输入帮助，`/fork` 和“更多”中的“从消息分叉”沿用现有分支树及会话身份校验。
 
 ## 高度与滚动
 
-文件补全中的 `@` 只用于开启搜索。选择候选后插入纯路径并追加空格；含空白的路径包在反引号内，例如 `src/file.ts ` 或 `` `docs/my file.md` ``。路径自身的 `@` 保留，例如 `@types/pkg`。选择不会直接发送消息或上传文件，Classic 与 Runtime 沿用原有文本提交链路。此行为对齐 Pi 1.11 的公开输入契约；本次定向与实际页面证据见 [文件补全验收](roam-composer-paths-acceptance.md)。
+文件补全中的 `@` 只用于开启搜索。选择候选后插入纯路径并追加空格；含空白的路径包在反引号内，例如 `src/file.ts ` 或 `` `docs/my file.md` ``。路径自身的 `@` 保留，例如 `@types/pkg`。选择不会直接发送消息或上传文件，Classic 与 Runtime 沿用原有文本提交链路。此行为对齐 Pi 1.11 的公开输入契约。
 
 `composer.js` 对 `.composer` 外层建立一个 `ResizeObserver`，把实际高度写入 `.stage` 的 `--composer-reserved-height`。`.thread` 的底部 padding 使用这个变量加少量间隙，因此附件和多行输入增加高度时，末条消息仍能滚到面板上方。Observer 只读外层矩形、只写 CSS 变量。Classic / Runtime textarea 共用限高自动增高，高度不超过 `min(184px, 24vh)`，超出时在 textarea 内滚动。输入或布局宽度变化时重新测量，两个界面都不绘制 textarea 原生拖拽调高柄。
 
@@ -82,11 +82,11 @@ Runtime 首发收到可重试的原生拒绝后，保留本次提交的原稿和
 
 Model、Thinking 和 Context 共用 `ui/popover.js`，优先放在 Composer 上方。选项是可聚焦的 button；触发按钮维护 `aria-expanded` 和 `aria-controls`，当前项有 `aria-current`。Escape 关闭选择器并把焦点还给触发按钮。输入框原有的 Enter 发送、Shift+Enter 换行、IME 合成时不发送、Escape 停止行为不变。普通会话输入区底部不渲染常驻快捷键提示（`Enter 发送 · Shift+Enter 换行`），也不在输入区重复渲染「正在读取当前模型支持的思考等级」等同步说明，对应空/隐藏节点不占布局高度与间距；模型选择弹层保留忙碌语义和请求保护，真正的模型错误与子代理会话的执行权限/恢复状态提示按需显示。700px 下各控件仍在同一行，通过缩小间距和模型名截断保持可用；700×600 下 textarea 高度受视口约束。
 
-阶段 D 修复了 Context 焦点仍在触发按钮时 Escape 无法关闭的问题，继续使用同一个 Popover。Runtime 保留自己的 owner、原生选择器及草稿通道，只统一表面、字体和动作尺寸；只读历史中的发送保护不变。详细源码与实测证据见 [阶段 D 记录](ui/pi-desktop-reference/14-phase-d-implementation.md)。
+阶段 D 修复了 Context 焦点仍在触发按钮时 Escape 无法关闭的问题，继续使用同一个 Popover。Runtime 保留自己的 owner、原生选择器及草稿通道，只统一表面、字体和动作尺寸；只读历史中的发送保护不变。
 
 ## 验证与边界
 
-附件紧凑化的官方 T3 源码对照、当前证据和限制见 [附件验收](attachments-acceptance.md)。`npm run test:attachments` 已纳入 canonical；`npm run test:attachments:electron` 为正常沙箱的独立真实布局／交互专项，`node tests/attachments-packaged.cjs <构建根>` 检查 App 与 SEA 的上传、解析及前端摘要。完整 canonical 仍按测试政策单独提供，不以这些专项代替。
+`npm run test:attachments` 已纳入 canonical；`npm run test:attachments:electron` 为正常沙箱的独立真实布局／交互专项，`node tests/attachments-packaged.cjs <构建根>` 检查 App 与 SEA 的上传、解析及前端摘要。完整 canonical 仍按测试政策单独提供，不以这些专项代替。
 
 以下 P14 历史验证只描述原阶段，不代表后续附件改动也已被其当时证据覆盖。
 

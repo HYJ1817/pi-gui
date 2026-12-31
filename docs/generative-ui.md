@@ -2,7 +2,7 @@
 
 普通可视化继续使用 `html_render`。需要保存业务数据、提交表单或让 Agent 持续修改的小应用使用 `html_widget`。两者共用原来的 HTML Artifact、消息时间线、主题和 iframe 隔离，不增加另一套会话或聊天系统。
 
-参考源码、固定 SHA 和能力对照见 [源码研究](generative-ui-reference.md)，本次验证与限制见 [验收记录](generative-ui-acceptance.md)。开发与合并边界仍由 [AGENTS](../AGENTS.md)、[REVIEW](../REVIEW.md) 和 [安全规范](security.md) 持有。
+参考源码、固定 SHA 和能力对照见 [源码研究](generative-ui-reference.md)。开发与合并边界仍由 [AGENTS](../AGENTS.md)、[REVIEW](../REVIEW.md) 和 [安全规范](security.md) 持有。
 
 ## 原实现审计
 
@@ -105,7 +105,7 @@ accepted / queued 仅证明接收或入队，不代表模型已完成。停止�
 
 捕捉 JavaScript error、unhandledrejection、资源失败和初始化异常。有界错误按内容去重，每版本最多 20 项，包含次数；frames 用 15 秒 heartbeat 识别活跃实例。Agent 按需 errors/frames/run 排查并更新原组件，不把大量技术信息推给用户或永久注入上下文。
 
-run 只在精确 session/artifact/instance/request 绑定的 iframe 中执行最多 8192 UTF-8 字节的 async 函数体，返回最多 16 KiB JSON。普通 HTML 不具备此桥。页面没有宿主 token、Node、Electron、文件或任意 Pi 工具；既有 CSP、opaque origin、导航/RTC/权限约束保留。UI Session 另有持续绑定的原生拒绝代理，仅精确 HTTP backend origin 可直连；RTC 禁用非代理 UDP。启动前关闭 app 的推测 DNS，普通 Browser 导航和 Node 网络仍使用独立所有者。新文档能够执行 JavaScript 或拥有 RTC 构造器不代表越权；后代与 replacement realm 仍须满足宿主/存储/IPC/媒体/网络边界。最终正常沙箱实测和范围见[验收记录](generative-ui-acceptance.md)。
+run 只在精确 session/artifact/instance/request 绑定的 iframe 中执行最多 8192 UTF-8 字节的 async 函数体，返回最多 16 KiB JSON。普通 HTML 不具备此桥。页面没有宿主 token、Node、Electron、文件或任意 Pi 工具；既有 CSP、opaque origin、导航/RTC/权限约束保留。UI Session 另有持续绑定的原生拒绝代理，仅精确 HTTP backend origin 可直连；RTC 禁用非代理 UDP。启动前关闭 app 的推测 DNS，普通 Browser 导航和 Node 网络仍使用独立所有者。新文档能够执行 JavaScript 或拥有 RTC 构造器不代表越权；后代与 replacement realm 仍须满足宿主/存储/IPC/媒体/网络边界。
 
 **超时只停止等待，不能抢占同步 JavaScript 或回滚副作用。**run 不是 CPU 隔离器；模型必须避免无限循环，超时后查状态而非自动重试。运行观察和活跃实例在重启后不保留；源码版本和已确认业务状态保留。
 

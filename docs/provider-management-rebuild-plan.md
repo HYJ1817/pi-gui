@@ -427,8 +427,6 @@ Historical r4/r5 packaged copies:
   packaged server.cjs: CAC79E017E5C1A00D0A6DB62F9BC787EBE7489C184D546EFB9E6FD6DB1DAC0A8
 ```
 
-精选截图：[浅色修改前](ui/evidence/provider-management-overhaul/before-light.png) / [浅色修改后](ui/evidence/provider-management-overhaul/after-light.png)、[深色修改前](ui/evidence/provider-management-overhaul/before-dark.png) / [深色修改后](ui/evidence/provider-management-overhaul/after-dark.png)、[浅色 Picker](ui/evidence/provider-management-overhaul/after-picker-light.png)、[窄窗放大](ui/evidence/provider-management-overhaul/after-narrow-large-light.png)、[可信输入窗深色](ui/evidence/provider-management-overhaul/credential-dark.png)、[正常沙箱正式产物供应商页](ui/evidence/provider-management-overhaul/packaged-provider-settings-dark.png)；完整布局矩阵见 [closeout 布局记录](ui/evidence/provider-management-overhaul/layout-report-closeout.json)。当前组合包 r9-live 另保留[密钥暂存](ui/evidence/provider-management-overhaul/r9-key-staged.png)、[受控推理](ui/evidence/provider-management-overhaul/r9-controlled-inference.png)、[端点隔离](ui/evidence/provider-management-overhaul/r9-endpoint-isolation.png)与[最终服务列表](ui/evidence/provider-management-overhaul/r9-final-services.png)。前六张来自 API doubles driver；可信输入窗图来自正常沙箱页面布局，r4/r9 图来自正式产物正常沙箱操作。均不含真实密钥。
-
 ### 21 项验收点与实际层级
 
 下表沿用户原验收编号映射证据。“受控已证”仅指列明的 fixture/socket/开发路径，不能解读为该项的真实账户或正常 Windows 验收已全部通过。下表 r4/r5 均属于后端摘要 `CAC79E01…` 的历史副本；r9-live 是当前组合产物 `834EB24F…` 的正常沙箱验收，使用隔离目录与受控 loopback，仍不升级为真实账户、商业远端或正式安装版证明。

@@ -6,7 +6,7 @@
 
 桌面工作区按 T3 默认配色：深色主区与侧栏都是黑底，浅色分别为 zinc-25、zinc-50；右栏内容延续主画布。CSS 顶栏、原生窗口底色和原生按钮覆盖层分开绘制（详见下方源码对照）。只有浮层及 Composer 使用玻璃，不做全窗口透明或 Acrylic。右栏 dock/overlay、Surface 实例及 Browser 原生遮挡的 owner 不变；侧栏拖动通过原有集中入口临时遮挡原生视图。
 
-[T3 固定源码对照](sidebar-surface-reference.md)、[实现与当次验收状态](sidebar-surface-acceptance.md)及[全局设计规范](ui/design-system.md#应用表面与公共材质)记录各自范围的来源与证据；当前侧栏样式和材质不从历史截图推定。
+侧栏材质见[全局设计规范](ui/design-system.md#应用表面与公共材质)，实现来源见 [T3 固定源码对照](sidebar-surface-reference.md)。
 
 ## Refined 基础实施（2026-11-01，历史验收范围）
 
@@ -26,7 +26,6 @@
 以下为旧阶段记录，不覆盖上述新入口。
 
 以下 IA 段落是 P30 阶段记录，不描述当前入口；当前 DOM 与行为见本节后的“当前侧栏与会话入口”。
-P30 IA 和验收链接仅说明当时的项目状态，不作为当前菜单映射： [P30 IA 审计](p30-ui-ia.md) · [P30 验收报告](p30-acceptance.md)。
 
 ## 当前侧栏与会话入口（2026-12-05 源码核对）
 
@@ -46,7 +45,7 @@ P30 IA 和验收链接仅说明当时的项目状态，不作为当前菜单映�
 
 P14 阶段关于搜索 toggle、项目 disclosure、行尾动作与读取状态的详细记录已由[全局设计规范](ui/design-system.md#侧栏项目行与会话搜索)恢复并结合当前实现校正。项目用量摘要与明细仍按会话自身状态展示；相关数据路径由会话模块维护。
 
-P14-A 期间捕获的标题栏、原生按钮和材质结论仍作为当期记录；当前渲染约束见[侧栏与材质验收](sidebar-surface-acceptance.md)和[全局设计规范](ui/design-system.md)。
+标题栏、原生按钮和材质的渲染约束见[全局设计规范](ui/design-system.md)。
 
 本 P14 阶段没有修改 Planner DAG、Attempt、审阅、Git Changes、会话存储与分支、provider / diagnostics API 或 pi RPC。工作区仅调整外层尺寸和背景，消息流、工具时间线与输入框内部保持原样。
 

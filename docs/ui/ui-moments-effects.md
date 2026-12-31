@@ -8,7 +8,7 @@
 
 侧栏 `session-orbit.js` 由 `sessions.js` 的原 activity/approval/outcome 投影驱动：运行条目右侧仅有 16px 双星，删除旧左点及可见「运行中」，ARIA 状态保留。`orbit-pair` 采用原 1.4s、`cubic-bezier(.45,.05,.55,.95)`、反向绕行及半周期缩放，使用现有前景/次级 Token，省去原样例轨道边框以符合侧栏规范。多个前后台会话分别播放，空闲选择不触发；审批、未读和终态标记保留。共享可见性 owner 管理离屏、折叠、页面隐藏、节点移除及最后 owner 销毁，减少动态效果为静态双点。
 
-两个组件来源均固定为 [UI Moments a82d4693](https://github.com/guanmo-ai/ui-moments/blob/a82d4693aa965034e676f0abf3bd4fcbdac8243c/gallery/loaders/motifs.mjs)，原创 loader 的许可由同 SHA 的 `CREDITS.md` 与 `LICENSE` 确认为 MIT；完整声明随包携带在 `public/ui/UI-MOMENTS-MIT-LICENSE.txt`。既有 Notch Slider 和底部按钮内 thinking-dots 的动画及挂载不变。旧记录以下按当时范围保留，不能替代本轮验收。
+两个组件来源均固定为 [UI Moments a82d4693](https://github.com/guanmo-ai/ui-moments/blob/a82d4693aa965034e676f0abf3bd4fcbdac8243c/gallery/loaders/motifs.mjs)，原创 loader 的许可由同 SHA 的 `CREDITS.md` 与 `LICENSE` 确认为 MIT；完整声明随包携带在 `public/ui/UI-MOMENTS-MIT-LICENSE.txt`。既有 Notch Slider 和底部按钮内 thinking-dots 的动画及挂载不变。
 
 | 在哪里试 | 看到什么 | 状态由谁决定 |
 | --- | --- | --- |
@@ -21,33 +21,8 @@
 
 开启系统「减少动态效果」后，对勾、通知、展开状态、扫描文字和下载进度仍然可见；不飞、不摆、不逐字起伏，也不等待展开过渡。验证时使用临时项目、假剪贴板和更新桥；不以真实消息、真实安装或模型调用验证动效。
 
-## 应用通知与输入框同款弹层：本地验收
+## 应用通知与输入框弹层
 
 通知、普通与并行会话的模型列表、上下文占用弹层都沿用聊天输入框的卡片色、透明度、细边和阴影，不额外叠加磨砂纹理、渐变反光或内亮边。输入框本身不变。
 
-- **在哪里试：** 在普通会话、并行会话或设置里打开左下角铃铛，应用提醒相同。会话级扩展诊断不进铃铛，原文仍在扩展页；原有错误 Toast 的呈现规则不变。点击输入区的模型名称打开模型列表；悬停上下文占用百分比打开实际的额度明细，不是侧栏「上下文」折叠项。普通与并行模型列表分别实测。
-- **实际截图：** [浅色宽窗](evidence/ui-moments/composer-glass-light.png) · [深色窄窗](evidence/ui-moments/composer-glass-dark.png)。上方为调整前的输入框，下方为这次包内的四个弹层，均为原比例实拍。图中蓝色轮廓是焦点提示，不是材质边框。
-- **真实绘制：** 正常沙箱 Chromium 158、临时 profile、软件渲染，1320×820 与 700×600、DPR 1、深浅主题，离线数据通过实际入口打开弹层。新旧包对照 244/244 项。普通与并行输入框的材质、圆角、尺寸在 8/8 组对照中未变；新包 48/48 组中，弹层的背景色、背景图（无）、滤镜、边框颜色/宽度/线型、阴影及元素 opacity 均与同屏输入框一致。宽窗下切换黑白后景，40% / 80% 的 RGB 最大通道差分别为 153 / 51；100%、减少透明度、强制颜色时为 0。自然画布的 120/120 个文字样点达到 4.5:1，最低 4.705:1，不代表全站 AA。
-- **产物：** `npm run build:app -- --rebuild` 使用本机 Electron zip；隔离 TEMP 下 `node tests/fixtures.mjs` 与 `node tests/app-check.cjs` 冒烟 27/27。包内 `public/` 的 698/698 个文件与源码逐字节一致，按本页下述方法计算的目录 SHA-256 为 `820357a553741c750271877df5e4df996a536ae67646431cb27cb6f372a80345`。未使用真实 Pi、账号或更新服务，未验证安装升级。
-- **回归与限制：** `node tests/<名称>.cjs`：`bridge-state-recovery` 78/78、`runtime-finish-ui` 49/49、`ui3-model` 65/65。`surface-materials` 19/23 组、2582/2989 断言，新增的输入框配方与降级检查通过；仍是对照版本已有的四组 407 项对比度失败，未改阈值。本轮按用户要求未运行全量 `npm test`。
-
-上一轮试用的额外磨砂外观仅作历史对照：[浅色](evidence/ui-moments/application-notices-frost-light.png) · [深色](evidence/ui-moments/application-notices-frost-dark.png)。那一轮的 `npm test` 退出码 1，停在 `ui2-visual` 的 54/57，不是本次运行结果。
-
-本节对应 `f1f5b4e71cf743cfa37ff647a534dffa5cab46ce` 上的本地改动，不是已发布版本。独立静态复审未发现本次材质调整的阻断或重要问题。另把桌面视觉夹具中模型列表的旧菜单公式改为与真实输入框对照，普通菜单仍按原公式验证；`sidebar-surface-electron.cjs --check-driver` 183/183（不启动 Electron），`t3-surface-consumers` 8/8。未运行完整的 Electron 场景矩阵。若只回滚本次外观，可把这些浮层恢复为默认菜单材质并重新构建；无需撤销应用通知、重设外观偏好或清除用户数据。
-
-## 怎样核对铃铛和起飞时机
-
-以下是此前六项动效的历史证据；当前通知面板以上一节为准。
-
-- [左下角工具行：通知为空时的铃铛](evidence/ui-moments/700-light-clean-sidebar.png)。无需先打开设置或等待扩展发出通知。
-- 正常速度的实际录制：[普通会话，浅色窄窗](evidence/ui-moments/700-light-classic-natural-flight.png) · [并行会话，深色宽窗](evidence/ui-moments/1320-dark-runtime-natural-flight.png)。两段都暂扣了后端应答，从输入框发起一次有效发送。画面仅裁去控件以外的部分，未暂停或慢放动画。
-
-**实测范围。** 基线 `99c27ad4832832742d24d6a0b60ee52c34ad6f48`；下列本地证据对应 `d2c4478f20aa15bfc1e2e9f572d85d2e7c5061d5`，本节及三张图不改变产品行为。
-
-| 检查 | 结果 |
-| --- | --- |
-| Windows 桌面包：`npm run build:app -- --rebuild`；隔离临时目录中 `npm run fixtures && npm run test:app` | Electron 44.4.3 离线重建，冒烟 27/27。27 个前端资源与源码逐字节一致，按相对路径排序、依次散列「路径、NUL、文件内容」所得 SHA-256 为 `952b0c1fbdb578b8b7d8b289a852bdec8f260c5c18ad03652c6e2584bfa9b6e0`。 |
-| 正常沙箱 Chromium 158 加载**包内页面**；1320×820、700×600，各测深浅色，使用离线演示数据 | 100/100 项交互检查，40 张检查截图。两种会话都在应答前飞行：图形高出按钮上沿至少 12px 且不透明度不低于 0.65 的采样段约 317ms，最高 37px。另测了拒绝保留草稿、减少动态效果、设置侧栏铃铛和 Escape 回焦。 |
-| `node tests/model-fallback.cjs`、`node tests/runtime-conversation.cjs`、`node tests/bridge-state-recovery.cjs`、`node tests/agent-capability-pages.cjs` | 分别为 75/75、123/123、70/70、55/55。包括后端重启复用运行编号时，已打开的铃铛面板清除旧提示并拒绝旧事件。 |
-
-这些是定向和包内证据，不是最终提交的完整 `npm test` 或独立复审通过证明。作为对照，未改的基线与整合候选 `7895e3accbac0c60aeab00bf4ecf80223d0aa3f4` 的 `surface-materials` 均为 2513/2920；本次没有修改主线颜色或放宽断言。[该基线的 push CI](https://github.com/HYJ1817/pi-gui/actions/runs/46280314244) 也未通过。未用真实模型、未安装或升级。回滚时只撤销上述基线之后的本功能提交，并重新构建桌面包；无需回退基线 UI 或恢复用户数据。
+- **在哪里试：** 在普通会话、并行会话或设置里打开左下角铃铛，应用提醒相同。会话级扩展诊断不进铃铛，原文仍在扩展页；原有错误 Toast 的呈现规则不变。点击输入区的模型名称打开模型列表；悬停上下文占用百分比打开实际的额度明细，不是侧栏「上下文」折叠项。

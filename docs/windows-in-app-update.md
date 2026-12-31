@@ -207,18 +207,17 @@ node tests/app-update-windows-faults.cjs
 
 默认专项完全离线，已纳入 `npm test` 的唯一测试链。Windows 验收不下载资产；输入 ZIP 必须匹配脚本内记录的官方 SHA256。所有写用例使用 `os.tmpdir()` 夹具；受限 Windows 测试仅给新夹具设置 Low 完整性标签，沙箱开关也仅存在于测试环境。
 
-更新偏好层的当前定向结果：`npm run test:app-update` **109/109**，`npm run test:info`
+更新偏好层的历史定向结果：`npm run test:app-update` **109/109**，`npm run test:info`
 **41/41**，`npm run test:info:electron` **47/47**，`npm run test:app-update:electron`
 **23/23**（该脚本在本机需要 `ELECTRON_DISABLE_SANDBOX=1`），隔离安装专项
 **13/13**（使用测试专用自动确认夹具，不等于人工点击原生对话框），
 `failure=exit` 与 `failure=version` **各 13/13**。`test:app-update:helper-startup`
-在本机未能启动裸 Electron 正常沙箱（退出码 `2147483651`），属于环境限制，
-详见[应用更新偏好验收](in-app-update-preferences-acceptance.md)。
+当时未能在本机启动裸 Electron 正常沙箱（退出码 `2147483651`），该环境下的启动验证未通过。
 
 设置 `PI_UPDATE_E2E_CONTINUE_FAILURE=1` 可在成功安装专项后按顺序执行两种失败回滚，输出目录分别为 `failure-exit` 和 `failure-version`。真实故障 NSIS 实际写入旧版不存在的文件和嵌套目录，并保留执行凭据；回滚后比较完整程序目录清单和每个文件的 SHA256。默认 canonical 中的 `tests/app-update-rollback.cjs` 使用真实 Win32 句柄与 TEMP 文件覆盖嵌套恢复、备份损坏、junction、hardlink、身份替换及安装后外部新增的拒绝恢复行为，不依赖 NSIS 下载。
 
-`test:app-update:installed` 是补充专项：需要现有离线 Electron ZIP、NSIS 和先重建的 `dist-app`，从 TEMP 源码副本分别构建当前版与下一补丁测试版，实际运行主进程、preload、后端、下载器、助手和 NSIS。测试版不修改仓库版本或正式 Release。默认等待操作者确认真实原生窗口；无人值守可显式设置 `PI_UPDATE_E2E_AUTOMATED_CONFIRM=1`，报告会记录确认应答为测试夹具，不能声称完成原生点击验收。设置 `APP_UPDATE_EVIDENCE` 可指定证据输出目录。测试安装器副本使用独立 exe 身份、较快压缩并去掉全局注册表/快捷方式写入；安装位置识别和公开 Release 传输是隔离夹具，不能冒充正式发布包原位置升级证明。`test:app-update:helper-startup` 独立验证生产启动器执行脚本并跨真实 Electron 父进程退出继续工作，路径包含中文、空格和单引号。2026-10-27 的历史结果见[当时验收](in-app-update-20261027-acceptance.md)；更新偏好层本身的结果见[应用更新偏好验收](in-app-update-preferences-acceptance.md)。
+`test:app-update:installed` 是补充专项：需要现有离线 Electron ZIP、NSIS 和先重建的 `dist-app`，从 TEMP 源码副本分别构建当前版与下一补丁测试版，实际运行主进程、preload、后端、下载器、助手和 NSIS。测试版不修改仓库版本或正式 Release。默认等待操作者确认真实原生窗口；无人值守可显式设置 `PI_UPDATE_E2E_AUTOMATED_CONFIRM=1`，报告会记录确认应答为测试夹具，不能声称完成原生点击验收。设置 `APP_UPDATE_EVIDENCE` 可指定证据输出目录。测试安装器副本使用独立 exe 身份、较快压缩并去掉全局注册表/快捷方式写入；安装位置识别和公开 Release 传输是隔离夹具，不能冒充正式发布包原位置升级证明。`test:app-update:helper-startup` 独立验证生产启动器执行脚本并跨真实 Electron 父进程退出继续工作，路径包含中文、空格和单引号。
 
-真实升级验收使用完整旧版和新包、真实 Electron/NSIS/外部助手。为避免触碰正在运行的用户应用，测试副本使用独立 exe 名称，并仅在 NSIS **测试副本**移除注册表/快捷方式写入、改用较快压缩。它验证实际文件替换、退出等待、失败回滚、重新启动及版本确认；不是用户正式安装位置或正式签名发布产物的覆盖安装证明。最终数字、截图与未验证边界见[应用更新偏好验收](in-app-update-preferences-acceptance.md)；更早的 Windows 更新补齐范围见 [2026-10-27 验收](in-app-update-20261027-acceptance.md)。
+真实升级验收使用完整旧版和新包、真实 Electron/NSIS/外部助手。为避免触碰正在运行的用户应用，测试副本使用独立 exe 名称，并仅在 NSIS **测试副本**移除注册表/快捷方式写入、改用较快压缩。它验证实际文件替换、退出等待、失败回滚、重新启动及版本确认；不是用户正式安装位置或正式签名发布产物的覆盖安装证明。
 
 回滚开发改动：独立分支撤销对应提交或继续使用原安装包。分支推送依用户明确授权；不自动合并 main、不创建 Release，不调整签名或发布审批。

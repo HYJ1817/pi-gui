@@ -66,6 +66,6 @@ P3 在这些 P1 接口之上追加连续帧订阅与会话小窗，见 [会话�
 | 配置、网络边界、Profile | [访问配置](../electron/browser-access-store.cjs)、[Profile](../electron/browser-profiles.cjs)、[网络边界](../electron/browser-network-boundary.cjs) |
 | Agent CDP、契约、私有 HTTP | [CDP](../electron/browser-agent.cjs)、[结构化动作](../electron/browser-agent-actions.cjs)、[契约](../lib/browser-runtime-contract.cjs)、[桥](../electron/browser-agent-bridge.cjs) |
 | Pi 与子代理 | [启动路径](../server/runtime-browser-launch.js)、[子代理来源证明](../server/subagents/tool-policy.js)、[Pi 扩展](../extensions/pi-gui-browser/index.js) |
-| 测试与参考 | [T3 源码映射](browser-runtime-p1-reference.md)、[验收记录](browser-runtime-p1-acceptance.md) |
+| 测试与参考 | [T3 源码映射](browser-runtime-p1-reference.md) |
 
 暂停使用时关闭对应层级的 Agent 浏览器访问。回滚代码后，Chromium Profile 数据留在原路径。Profile 清理从可信设置入口单独发起。

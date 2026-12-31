@@ -118,8 +118,7 @@ child Web 调用未必广播为父 RPC 独立事件，不读 transcript 或按�
 npm test 串行包含 tests/subagents.cjs 和 tests/session-ux-phase4a.cjs，完全离线，不安装、不读真实 Agent、不启动 child model/detached runner、不消耗 quota。
 UI smoke 验证真实 SSE 并发/stale/Stop/Git 防抖/重启确认。Chrome shots:harness 157/158 检查 workflow 状态、父关系及 background launch。
 P4-A 的 jsdom 契约与真实 Chromium 视觉证据分别见 `tests/session-ux-phase4a.cjs` 与
-`tests/session-ux-phase4a-shots.cjs`；截图和测量在
-[docs/ui/session-ux-phase4a-evidence](ui/session-ux-phase4a-evidence/)。
+`tests/session-ux-phase4a-shots.cjs`。
 
 Live 是人工可选流程，不在 CI/default tests，本阶段未自动运行。安装可信 Extension 并配置真实模型后，在隔离项目显式授权验证：
 

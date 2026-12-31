@@ -1,6 +1,6 @@
 # 任务回顾、交付与工作流
 
-本页说明 Alma 研究后落地的十个方向。它们复用既有 Runtime Registry、Pi RPC、原生子任务与 Planner，不新增执行器。实测范围、首次失败和未验证项见[验收记录](task-workbench-acceptance.md)。
+本页说明 Alma 研究后落地的十个方向。它们复用既有 Runtime Registry、Pi RPC、原生子任务与 Planner，不新增执行器。
 
 ## 可见入口
 

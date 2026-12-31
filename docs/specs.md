@@ -98,5 +98,4 @@ workspace generation 与 conversation scope 防护，没有第二份文档索引
   不改变 Specs 的只读读取边界，也不增加项目写入路径。
 
 验证入口：`npm run test:split`（jsdom 生命周期与交互）和
-`npm run test:split:electron`（真实 Electron 布局、截图与缩放）。完整证据见
-[`T2-A-acceptance.md`](T2-A-acceptance.md)。
+`npm run test:split:electron`（真实 Electron 布局、截图与缩放）。

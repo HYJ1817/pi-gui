@@ -24,7 +24,7 @@ Conversation 使用工作区内居中的阅读列。PI-Desktop 阶段 D 将内�
 - 提交前先预检工具闸门、变更采集与写入互斥，避免移动 leaf 后再因闸门失败被迫回滚；提交前失败会导航回原 leaf（旧 leaf 是用户消息或 `custom_message` 时先追加内部 guard entry）；提交已被 Pi 接受后保留新路径并走正常生成失败流程。Pi 1.8+ 在树导航后通过 `_recordSelection()` 写入的 `thinking_level_change` / `model_change` 等事务内非消息元数据条目不阻断新用户消息归属确认；`extensions/pi-gui-edit` 在前置校验或导航失败时静默返回（由后端 `get_entries` 判据收口），不抛 `extension_error` 误伤 `toolGuard`。
 - 应答丢失用 `requestId` 查询事务状态并由后端有界核对，不盲目重试。`reconcile()` 在 Pi 空闲时不因缺失 model 死等；已分叉、锚点缺失或连续三次显式恢复/读取失败时，由同一稳定 owner 的宿主先隔离旧执行通道并确认清理，才以 `recovery_required` 收口。Runtime 复用 `retire` 的 generation 失效、整树清理及 lease 屏障，之后仍从同一 conversation/native 文件恢复；Classic 复用维护暂停并精确重开后端核验的原 session 文件。清理未确认仍保留保护，不凭超时、次数或一次 idle 快照清锁。Registry 的 `editing`/`editUnresolved`/`editTurn` 与事务结论统一更新。前端重载权威历史，隔离导致时间线卸载时保留失败文本草稿；`starting`/旧 owner 等临时错误不清除唯一 requestId。
 - HTML 可视化读取在历史会话自动恢复的 `dormant → starting → ready`（两阶段 `sessionId` 绑定）过渡期间暂缓发出无 owner 请求，待权威 `owner` 绑定且目标会话一致后再加载（恢复失败回落 `dormant` 路径）；后端在保持 `branchEpoch` 与分支前缀不变的前提下允许同分支顺序前向追加，区分临时存储忙与永久文件缺失，并写入结构化诊断日志。
-- 刷新、切换会话和重启都从 Pi 原生活动路径恢复；渲染器只做乐观裁剪，不持久化第二份历史。完整实现与历史基线验收见 [message-edit-resend-acceptance.md](message-edit-resend-acceptance.md)。
+- 刷新、切换会话和重启都从 Pi 原生活动路径恢复；渲染器只做乐观裁剪，不持久化第二份历史。
 
 ## Thinking 与 Tool Timeline
 
@@ -100,7 +100,7 @@ Runtime 与 Classic 共用工作记录：连续过程按真实 block 顺序合�
 
 保存的原生快照可以在初次恢复期间就地翻页。当前运行实例尚未核实这份快照时，正文可选取和复制，旧链接和图片操作不会生效。断线、实例换代或核对失败后保留可辨认的旧页，暂停翻页。重新连上后自动核对，失败时才显示「重新核对」。选择「返回最新」仍可离开旧页。明确发现目标或分支变化时，撤下整份旧页，避免把公共祖先之后的另一条分支接上来。
 
-核对通过后用同一次读取的消息和工具位置刷新，保留当前可见消息、偏移、正文选区和键盘焦点。长消息重排时优先定位到可见段落或文字。向上阅读时，回复增长和工具展开不会主动拉回底部。回到底部后继续跟随新消息。切换会话会取消原来的滚动和布局校正。详见[运行恢复](runtime-recovery.md)和[历史阅读验收](history-reading-acceptance.md)。
+核对通过后用同一次读取的消息和工具位置刷新，保留当前可见消息、偏移、正文选区和键盘焦点。长消息重排时优先定位到可见段落或文字。向上阅读时，回复增长和工具展开不会主动拉回底部。回到底部后继续跟随新消息。切换会话会取消原来的滚动和布局校正。详见[运行恢复](runtime-recovery.md)。
 
 `runtime-feedback.js` 只投影当前会话阶段。首个增量、类型变化、审批和终态即时呈现，连续的同段正文和思考增量在下一绘制帧更新，所有原生事件仍按顺序进入 store。排队提示跟随当前输入，收到新输入回声或结束本轮后撤下。发送、停止确认、待核对与草稿接纳各自沿用原判据。
 

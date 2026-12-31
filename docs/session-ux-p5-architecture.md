@@ -13,19 +13,19 @@
 | Thinking | Classic 处理公开 thinking 事件及 `type: 'thinking'` 的消息 content，Runtime 有同源 block、状态和长度上限。工作动画分别由 Classic working 行、Runtime 状态行和回底部按钮持有。 | 只改变已结束思考文本的位置与默认折叠。进程动画宿主、节点生命周期、调用点和条件一律沿用。 [Classic working 与思考](../public/messages.js#L348) · [Runtime 状态行](../public/runtime-conversation.js#L632) · [滚动按钮](../public/scroll-button.js) |
 | 工具 | `tool_execution_start/update/end` 按 `toolCallId` 配对。Classic 复用 `tool-model.js`、`tools.js`、`tool-view.js`；partialResult 是累积值。Runtime 有状态、已知耗时、等待写入及 Plan 例外，投影主动移除通用 args/result。上游 1.5.2 声明 end 有 toolName，已有兼容实现允许旧 end 省略它，持续采用 start 绑定。 | 收拢现有渲染，保留真实调用粒度；在 Runtime 安全边界前提取小型结构化摘要，详情另走按需读取。 [模型](../public/tool-model.js#L307) · [Classic 工具](../public/tools.js) · [Runtime 投影](../server/session-runtime.js#L28) |
 | Plan | 仓库自有扩展 `gui_plan` v1，任务带 `id/title/status`，结果带 `revision/updatedAt/turnId`，运行中的补充输入继承该计划。两端已有窄投影、Plan 组件与中断显示。扩展可保留遗漏的终态任务。 | `turnId` 是 Plan 范围的佐证，无 Plan 的轮次也需可识别。v1 支持多任务同时进行，缺少任务父子字段和单任务起止时间。 [扩展](../extensions/pi-gui-plan/index.js#L140) · [Plan 投影](../server/plan-projection.js) · [Classic Plan](../public/plan-live.js) · [组件](../public/plan-view.js) |
-| 子代理 | P4-A 以可信 details 显示父工具和子项。绑定通过实际 call ID、workflow ID / child ID 或 run ID + producer index，附真实模型、状态和限额。Runtime 当前只展示安全父行，前端接到的工具 summary 没有子项事实。 | 复用现有 allowlist；需要 Runtime 子项时在投影边界前按父调用校验，再发送同样有界的摘要。后台脱离、控制工具、unknown 等沿用现有保守回退。 [子代理投影](../public/subagent-activity.js) · [P4-A](session-ux-phase4a-acceptance.md#数据契约与回退) |
+| 子代理 | P4-A 以可信 details 显示父工具和子项。绑定通过实际 call ID、workflow ID / child ID 或 run ID + producer index，附真实模型、状态和限额。Runtime 当前只展示安全父行，前端接到的工具 summary 没有子项事实。 | 复用现有 allowlist；需要 Runtime 子项时在投影边界前按父调用校验，再发送同样有界的摘要。后台脱离、控制工具、unknown 等沿用现有保守回退。 [子代理投影](../public/subagent-activity.js) |
 | 历史 | Classic 用关联的 `get_state/get_messages` 和 `tool-history.js`，按 P4-D 分块挂载。Runtime live reconnect 用 registry ring/events、游标与 `get_messages`。只读历史使用原生 JSONL 有界尾读和 `timelineFromMessages`，目前按物理消息行扫描，临时 block ID 重建；`get_messages` 没有 entry ID。 | 受控通过原生 entry/leaf 绑定，不用物理尾部或文本相似性判活跃分支。保留真实回放缺口；活跃/只读/Classic 三条历史路径统一实体键。 [Classic 回读](../public/rpc.js#L59) · [Runtime 恢复](../public/runtime-recovery.js) · [原生历史](../server/session-history.js#L82) · [既有 branch 解析](../server/session-edit-target.js#L59) |
-| 多会话与变更分支 | Runtime registry 验证完整 owner，store 分会话验 generation 与序号，普通会话已可后台执行。Classic 维护 bridge/workspace/session 和切换隔离。编辑重发通过事务及 native entry/leaf 定位，存在 pending echo、分支变化和恢复分支。 | 适配器在原入口接收身份，DOM 挂载只读当前视图。不得绕开审批、Stop、写入排队、编辑事务或后台通知；多模型和子代理的身份/用量分层。 [Runtime 状态](../public/runtime-store.js#L422) · [会话并行](../server/ordinary-sessions.js) · [编辑重发](message-edit-resend-acceptance.md) |
+| 多会话与变更分支 | Runtime registry 验证完整 owner，store 分会话验 generation 与序号，普通会话已可后台执行。Classic 维护 bridge/workspace/session 和切换隔离。编辑重发通过事务及 native entry/leaf 定位，存在 pending echo、分支变化和恢复分支。 | 适配器在原入口接收身份，DOM 挂载只读当前视图。不得绕开审批、Stop、写入排队、编辑事务或后台通知；多模型和子代理的身份/用量分层。 [Runtime 状态](../public/runtime-store.js#L422) · [会话并行](../server/ordinary-sessions.js) |
 
 ### P1–P4 与明确冲突
 
 | 已有行为 | 保护点 |
 | --- | --- |
-| P1 的结态、单次汇总和错误/重试反馈 | 复用 `deriveTurnOutcome` 与实际 `agent_settled`/Stop 证据。保留原恢复入口；渲染层的新分组不驱动副作用。 [P1](session-ux-phase1-acceptance.md) · [终态组件](../public/turn-outcome.js) |
-| P2 的阅读位置、展开补偿、历史定位和自动跟随 | 外层 wrapper 会影响 `reading-position.js` 直接子元素扫描和导航索引，需要在 P5-B/C 将稳定锚点映射到任务与实际消息。锚点失败继续明确提示。 [P2](session-ux-phase2-final-acceptance.md) · [锚点扫描](../public/reading-position.js#L34) |
-| P3 的工具等待、组耗时、Plan-only usage 和读屏语义 | 用量现随 block，P5 改归属到任务内逐消息账本，保留 Plan-only 明细和折叠可达性。旧 renderer 保留原路径至 P5-C 验收。 [P3](session-ux-phase3-acceptance.md) · [用量组件](../public/message-meta.js) |
-| P4-A/B 的子代理和错误恢复 | 子项身份/限额、安全回退和重试授权沿原实现。P4-B 判终态时机也适用于 P5。 [P4-A](session-ux-phase4a-acceptance.md) · [P4-B/C](session-ux-phase4bc-acceptance.md) |
-| P4-C/D/E 的密度、性能与后台提示 | 保留已收窄的布置、Classic 分块和 Runtime 裁剪反馈。后台提示只订阅现有合法终态与 scope/revision 去重；恢复和折叠不产生提示。 [P4-D](session-ux-phase4d-acceptance.md) · [P4-E](session-ux-phase4e-acceptance.md) |
+| P1 的结态、单次汇总和错误/重试反馈 | 复用 `deriveTurnOutcome` 与实际 `agent_settled`/Stop 证据。保留原恢复入口；渲染层的新分组不驱动副作用。 [终态组件](../public/turn-outcome.js) |
+| P2 的阅读位置、展开补偿、历史定位和自动跟随 | 外层 wrapper 会影响 `reading-position.js` 直接子元素扫描和导航索引，需要在 P5-B/C 将稳定锚点映射到任务与实际消息。锚点失败继续明确提示。 [锚点扫描](../public/reading-position.js#L34) |
+| P3 的工具等待、组耗时、Plan-only usage 和读屏语义 | 用量现随 block，P5 改归属到任务内逐消息账本，保留 Plan-only 明细和折叠可达性。旧 renderer 保留原路径至 P5-C 验收。 [用量组件](../public/message-meta.js) |
+| P4-A/B 的子代理和错误恢复 | 子项身份/限额、安全回退和重试授权沿原实现。P4-B 判终态时机也适用于 P5。 |
+| P4-C/D/E 的密度、性能与后台提示 | 保留已收窄的布置、Classic 分块和 Runtime 裁剪反馈。后台提示只订阅现有合法终态与 scope/revision 去重；恢复和折叠不产生提示。 |
 
 Runtime 当前从文本投影生成任务卡和回答，图片/附件数据未进入既有历史 blocks。P5 需在授权的消息读取路径保留富内容引用，Classic 复用 `userBody` 单一渲染。Runtime 现按 assistant 批次建组并在工具签名变化时替换组 DOM。P5 使用任务级稳定容器和按行更新。冻结 `public/thinking-dots.js`、`public/thinking-dots.css`，同时冻结 `messages.js` 的 working、Runtime 的状态行、`scroll-button.js` 的动画调用、参数与触发顺序。合成视图只包装执行正文，动画宿主和流尾锚点沿用原路径。若 wrapper 改变节点存活或 CSS 选择器命中，调整 wrapper 或留用原挂载结构，记为 P5-B 回归项。
 
