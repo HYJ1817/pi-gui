@@ -1,5 +1,5 @@
 import { $, S } from './state.js';
-import { onRuntimeChange, runtimeStore } from './runtime-state.js';
+import { onRuntimeChange, ownerIdentity, runtimeStore } from './runtime-state.js';
 import { classicExecutionBranchEpoch } from './execution-timeline-state.js';
 import { agentPlatformRequest } from './api.js';
 import { captureTaskScope } from './project-task-query.js';
@@ -24,7 +24,20 @@ function context() {
   // send or a host restart may replace either one while the user's Codex
   // draft is still the same draft.
   const key = JSON.stringify([conversationId, workspace]);
-  return { scope, owner, branchEpoch, key, branch: JSON.stringify([key, branchEpoch]) };
+  const backend = runtimeStore.backendEpoch(), identity = ownerIdentity(owner), kind = record?.item?.kind;
+  const branch = JSON.stringify([key, branchEpoch, identity, backend]);
+  // Navigation alone does not revoke an in-flight response. Validate its
+  // original record even while a different conversation is on screen.
+  function stillBound() {
+    if (backend !== runtimeStore.backendEpoch()) return false;
+    if (!conversationId) return S.hasProject && !S.switching && S.cwd === workspace.cwd && ownerIdentity(S.legacyOwner) === identity &&
+      classicExecutionBranchEpoch(S.legacyOwner) === branchEpoch;
+    const next = runtimeStore.get(conversationId);
+    return next?.item && !next.item.archived && !next.item.deleted && next.item.kind === kind &&
+      Object.keys(workspace).every(k => next.item.workspace?.[k] === workspace[k]) &&
+      ownerIdentity(next.owner) === identity && next.branchEpoch === branchEpoch;
+  }
+  return { scope, owner, branchEpoch, key, branch, stillBound };
 }
 
 function progress(area, result) {
@@ -126,17 +139,25 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch }) {
     const key = editorKey(ctx, mode);
     const existing = editors.get(key);
     if (existing) {
-      if (mode === 'side' && existing.branch !== ctx.branch) {
+      if (existing.branch !== ctx.branch) {
         existing.branch = ctx.branch;
-        existing.contextKey = ctx.key;
+        existing.generation++;
         existing.status.clear();
+        existing.writes.clear();
+        existing.deferredReads.clear();
         existing.versions.clear();
         existing.panel.rebind?.();
+      } else {
+        // A background action may have finished while its follow-up read
+        // could not be issued. Refresh only that editor, never repeat an act.
+        for (const area of existing.deferredReads) existing.panel.refresh(area);
+        existing.deferredReads.clear();
       }
       return existing;
     }
-    const entry = { key, mode, contextKey: ctx.key, branch: ctx.branch,
-      host: el('div', 'agent-editor'), status: new Map(), pending: 0, versions: new Map() };
+    const entry = { key, mode, contextKey: ctx.key, branch: ctx.branch, generation: 0,
+      host: el('div', 'agent-editor'), status: new Map(), writes: new Map(), pending: 0,
+      deferredReads: new Set(), versions: new Map() };
     editors.set(key, entry);
     entry.panel = mountAgentPlatform(entry.host, {
       mode, initialArea,
@@ -156,39 +177,60 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch }) {
       async invoke(area, method, params) {
         const bound = current(entry);
         const read = ['read', 'activeStops', 'pendingPermit', 'capabilities'].includes(method);
-        if (!bound) throw Error('unavailable');
+        if (!bound || bound.branch !== entry.branch) {
+          if (read) entry.deferredReads.add(area);
+          throw Error('unavailable');
+        }
         if (!read && (!chatView() || S.openingRuntimeChat ||
             (mode === 'chat' ? chat !== entry : side !== entry || !surface?.isVisible()))) throw Error('unavailable');
         const { scope, owner, branchEpoch } = bound;
         const tracked = ['teams', 'delegations'].includes(area) && ['act', 'read'].includes(method);
         const writing = tracked && ['delegate', 'followup', 'startReview', 'deliver'].includes(params.type);
+        // Stop is a state-changing acknowledgement too. It must advance the
+        // same area version as dispatch so an older history read cannot erase
+        // the confirmed stop status from the project summary.
+        const statusWrite = writing || (area === 'delegations' && method === 'act' && params.type === 'stop');
         const version = (entry.versions.get(area) || 0) + 1;
-        if (tracked) entry.versions.set(area, version);
-        if (writing) {
-          entry.status.set(area, params.type === 'deliver' ? t('带回中', 'Returning') : t('正在等待成员回复', 'Waiting for replies'));
+        // A ledger snapshot taken while dispatch is being admitted can
+        // contain only previous batches. It cannot report this write's state.
+        const trackRead = tracked && !writing && !entry.writes.has(area);
+        if (trackRead || statusWrite) entry.versions.set(area, version);
+        if (statusWrite) {
+          entry.writes.set(area, version);
+          if (writing) entry.status.set(area, params.type === 'deliver' ? t('带回中', 'Returning') : t('正在等待成员回复', 'Waiting for replies'));
           render();
         }
+        const generation = entry.generation;
+        const ownsResponse = () => editors.get(key) === entry && entry.generation === generation && bound.stillBound();
         entry.pending++;
         try {
-          const binding = bound.branch;
           const response = await agentPlatformRequest(scope.conversationId, {
             owner, workspace: scope.workspace, branchEpoch, area, method, params,
           });
           // An already-issued request can finish in a detached editor. The
           // result belongs to that editor only. Rendering reselects by key.
-          if (editors.get(key) !== entry || entry.branch !== binding || !current(entry)) throw Error('stale_workspace');
+          // An obsolete response is not a server revocation. Never let it
+          // revoke the new editor or clear its unsubmitted drafts.
+          if (!ownsResponse()) throw Error('superseded');
           if (response?.ok !== true) throw Error(response?.code || (method === 'submit' ? 'unknown' : 'unavailable'));
-          if (tracked && (writing || entry.versions.get(area) === version)) {
-            const text = progress(area, response.result);
+          if ((trackRead || statusWrite) && entry.versions.get(area) === version) {
+            const text = params.type === 'stop'
+              ? t('已请求停止', 'Stop requested')
+              : progress(area, response.result);
             if (text) entry.status.set(area, text);
             render();
           }
           return response.result;
         } catch (error) {
-          if (writing && entry.branch === binding) entry.status.set(area, t('结果待核对', 'Check outcome'));
+          if (statusWrite && ownsResponse() && entry.writes.get(area) === version) {
+            const changed = ['material_changed', 'material_incomplete'].includes(error.message);
+            if (changed) entry.writes.set(area, 'material_changed');
+            entry.status.set(area, changed ? t('请重新核对材料', 'Review material again') : t('结果待核对', 'Check outcome'));
+          }
           render();
           throw error;
         } finally {
+          if (statusWrite && entry.generation === generation && entry.writes.get(area) === version) entry.writes.delete(area);
           entry.pending--;
         }
       },
@@ -266,12 +308,16 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch }) {
   function reconcile(event) {
     if (!editors.size) return;
     if (side && event?.type === 'pi-gui:workspace-view' && !chatView()) surface?.close();
-    if (chat && (event?.type === 'pi-gui:workspace-view' || !current(chat))) returnToPi();
+    if (chat) {
+      const ctx = current(chat);
+      if (event?.type === 'pi-gui:workspace-view' || !ctx) returnToPi();
+      else if (chat.branch !== ctx.branch) editor(ctx, 'chat');
+    }
     if (side && !current(side)) {
       const stale = side;
       surface?.close();
       if (stale.panel.hasDraft() && context()?.key === stale.contextKey) {
-        toast(t('分支已变更，草稿保留在原分支。', 'Branch changed. Drafts stayed on the original branch.'), 'warn');
+        toast(t('会话已更新，草稿已保留。请重新核对材料。', 'Session changed. Drafts kept. Review the material again.'), 'warn');
       }
     }
     render();

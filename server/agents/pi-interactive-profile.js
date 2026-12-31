@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { isSea } from '../../lib/assets.js';
 import { version, hash, fault, check, stamp } from './pi-interactive-scope.js';
 import { consumeReviewProfile } from './pi-review-profile.js';
 import { resolveEntry } from './cli.js';
@@ -11,7 +12,9 @@ const capabilities = new WeakMap(), occupied = new Set();
 const pkgName = '@earendil-works/pi-coding-agent';
 
 export function installation() {
-  check(process.platform === 'win32' && process.arch === 'x64', 'unsupported_platform');
+  // Both the supervisor and Pi run JS through this host's executable.
+  // A standalone SEA starts its embedded application instead of a JS file.
+  check(!isSea() && process.platform === 'win32' && process.arch === 'x64', 'unsupported_platform');
   const { APPDATA } = process.env;
   check(APPDATA && path.isAbsolute(APPDATA), 'not_installed');
   const entry = resolveEntry({ pkgName, binName: 'pi', env: { APPDATA } });
@@ -104,6 +107,7 @@ export function claimProfile(capability, cwd, instanceId) {
   }
   const env = { HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home, APPDATA: home,
     LOCALAPPDATA: home, PI_CODING_AGENT_DIR: home, PI_OFFLINE: '1', NODE_DISABLE_COMPILE_CACHE: '1',
+    ELECTRON_RUN_AS_NODE: '1',
     ...(process.platform === 'win32' && { SystemRoot: process.env.SystemRoot }) };
   return {
     cwd, home, env, scope, guard, provider, canAct: !!(offlineLaunch || accountId || review),

@@ -16,6 +16,15 @@ const delayed = () => {
   return { resolve, done };
 };
 
+async function pickModel() {
+  const picker = document.querySelector('[data-field=codex-model]');
+  // JSDOM supplies no layout. Give the shared picker a visible anchor.
+  picker.getBoundingClientRect = () => ({ top: 100, left: 10, right: 190, bottom: 128, width: 180, height: 28 });
+  picker.click();
+  await tick();
+  document.querySelector('[role=option]').click();
+}
+
 async function setup(t, adapters = {}) {
   const { window } = new JSDOM('<main></main>', { url: 'http://127.0.0.1/', pretendToBeVisual: true });
   const globals = ['window', 'document', 'HTMLElement', 'Node', 'getComputedStyle', 'CustomEvent', 'requestAnimationFrame',
@@ -72,6 +81,307 @@ async function setup(t, adapters = {}) {
   };
   return { calls, host, owner, get, click, tab, fill, mount, returns: () => pi, backs: () => back };
 }
+
+test('chat shell keeps detached drafts, rejects obsolete responses and rebinds Codex on the next branch', async t => {
+  const { window } = new JSDOM(fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8'),
+    { url: 'http://127.0.0.1/', pretendToBeVisual: true });
+  const globals = ['window', 'document', 'HTMLElement', 'Node', 'getComputedStyle', 'CustomEvent', 'MutationObserver',
+    'requestAnimationFrame', 'cancelAnimationFrame', 'localStorage', 'sessionStorage', 'Event', 'fetch'];
+  const saved = globals.map(key => Object.getOwnPropertyDescriptor(globalThis, key));
+  t.after(() => {
+    window.close();
+    globals.forEach((key, i) => {
+      if (saved[i]) Object.defineProperty(globalThis, key, saved[i]);
+      else delete globalThis[key];
+    });
+  });
+  window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+  window.HTMLElement.prototype.scrollIntoView = () => {};
+  let pause, writes = 0, savedChat;
+  const batches = [];
+  const batch = (id, commandId) => ({ id, commandId, revision: 1, status: 'completed', materialDigest: preview.digest,
+    members: [{ id: id + '-member', target: 'codex', model: 'codex-1', status: 'completed', text: id + ' review' }],
+    receipt: { state: 'pending' } });
+  const calls = [];
+  window.fetch = async (url, options) => {
+    assert.equal(url, '/api/agent-platform');
+    const { area, method, owner, branchEpoch, params } = JSON.parse(options.body);
+    const name = area + '.' + method;
+    calls.push({ name, branchEpoch, id: owner.conversationId });
+    if (pause?.name === name) {
+      const gate = pause;
+      pause = null;
+      await gate.done;
+      if (gate.error) return Response.json({ ok: false, code: gate.error });
+    }
+    let result;
+    if (name === 'delegations.pendingPermit') result = { permit: null };
+    else if (name === 'delegations.profiles') result = { profiles: profiles.slice(1) };
+    else if (name === 'material.preview') result = preview;
+    else if (name === 'teams.read') result = teams;
+    else if (name === 'delegations.read') result = { items: batches };
+    else if (name === 'delegations.act') {
+      if (params.type === 'stop') {
+        const item = batches.find(batch => batch.id === params.id);
+        assert.ok(item, 'stop must target a visible batch');
+        item.stopRequested = true;
+        item.status = 'stop_requested';
+        return Response.json({ ok: true, result: { ok: true, item: structuredClone(item) } });
+      }
+      writes++;
+      if (writes === 1) return Response.json({ ok: false, code: 'material_changed' });
+      const item = batch('new-batch', params.commandId);
+      batches.push(item);
+      result = { ok: true, item };
+    } else if (name === 'conversations.probe') {
+      result = { available: true, evidence: { scope: 'simulation', production: false }, models: profiles[1].models };
+    } else if (name === 'conversations.submit') {
+      savedChat = { commandId: params.commandId, id: 'chat-12345', model: params.model, title: 'Returned', status: 'idle',
+        revision: 1, cleanupPending: false, turns: [{ turnId: 'turn-12345', status: 'completed', prompt: params.prompt, text: 'saved answer A' }] };
+      return Response.json({ ok: false, code: 'unknown' });
+    } else if (name === 'conversations.read') result = params.id ? savedChat : { items: savedChat ? [savedChat] : [] };
+    else throw Error('Unexpected request ' + name);
+    return Response.json({ ok: true, result });
+  };
+  globals.forEach(key => Object.defineProperty(globalThis, key, { configurable: true, value: window[key] }));
+  const { createChatAgents } = await import('../public/chat-agents.js');
+  const { initRightPane } = await import('../public/right-pane.js');
+  const { configureSecondaryPane } = await import('../public/ui/secondary-surface.js');
+  const { showRuntimeConversation } = await import('../public/ui/workspace-surface.js');
+  const { setGitConversationScope, gitConversationScope } = await import('../public/api.js');
+  const { runtimeStore, refreshRuntimeViews } = await import('../public/runtime-state.js');
+  const workspace = { cwd: 'C:/fixture', projectId: 'p', workspaceId: 'project-p', workspaceEpoch: 'one' };
+  const ids = ['A', 'B'];
+  const items = ids.map(conversationId => ({ conversationId, kind: 'project', workspace,
+    owner: { conversationId, sessionId: 'native-' + conversationId, runtimeGeneration: '1',
+      runtimeId: 'rt-' + conversationId, backendInstance: 'test', ...workspace },
+    execution: { branchEpoch: 2 }, nativeSessionId: 'native-' + conversationId, revision: 1 }));
+  assert.ok(runtimeStore.seed({ backendInstance: 'test', items }));
+  const pane = initRightPane();
+  configureSecondaryPane(pane, { getScope: gitConversationScope });
+  const shell = createChatAgents({ pane, toast() {}, onSwitch() {}, cancelPending() {} });
+  const find = selector => document.querySelector(selector);
+  find('#runtimeView').innerHTML = '<div class="runtime-conversation"><div class="rtc-composer"><textarea></textarea></div></div>';
+  const click = async selector => { find(selector).click(); await tick(); };
+  const fill = (selector, value) => {
+    const input = find(selector);
+    input.value = value;
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  };
+  const focus = async id => { setGitConversationScope(id); showRuntimeConversation(); await tick(); };
+  const open = async index => {
+    shell.menu(find('#btnAgentWorkspace'));
+    await click('#actionMenu [role=menuitem]:nth-of-type(' + index + ')');
+  };
+  await focus('A');
+  await open(2);
+  fill('.ac-prompt', 'private A');
+  await click('#codexChat [data-platform=back]');
+  await open(3);
+  await click('[data-platform=profiles]');
+  fill('[data-ad=codex]', 'unsent A');
+  for (const early of [true, false]) {
+    const gate = pause = { ...delayed(), name: 'delegations.read' };
+    await click('[data-ad=refresh]');
+    assert.equal(pause, null);
+    await focus('B');
+    if (early) { gate.resolve(); await tick(); }
+    assert.equal(find('[data-ad=codex]'), null);
+    assert.equal(find('#codexThreads').hidden, true);
+    await focus('A');
+    await open(3);
+    if (!early) { gate.resolve(); await tick(); }
+    assert.equal(find('[data-ad=codex]').value, 'unsent A');
+    assert.equal(find('[data-ad=refresh]').disabled, false);
+  }
+  fill('[data-platform=files]', 'one.md');
+  await click('[data-platform=preview]');
+  await click('[data-platform=attach]');
+  batches.push(batch('older', 'previous-command'));
+  await click('[data-ad=delegate]');
+  assert.equal(writes, 1);
+  assert.match(find('.ad-message').textContent, /材料已变更|Material changed/);
+  assert.match(find('.agent-progress').textContent, /重新核对材料|Review material/);
+  const dispatch = pause = { ...delayed(), name: 'delegations.act' };
+  await click('[data-ad=delegate]');
+  assert.equal(pause, null);
+  assert.match(find('.agent-progress').textContent, /正在等待成员回复|Waiting for replies/);
+  await focus('B');
+  dispatch.resolve();
+  await tick();
+  assert.equal(find('.agent-progress'), null);
+  assert.equal(document.body.textContent.includes('new-batch review'), false);
+  await focus('A');
+  assert.match(find('.agent-progress').textContent, /1\/1/);
+  await click('.agent-progress button');
+  assert.match(find('[data-batch="new-batch"]').textContent, /new-batch review/);
+  assert.equal(find('[data-ad=codex]').value, '');
+  const running = batch('running-batch', 'running-command');
+  running.status = 'dispatching';
+  running.members[0].status = 'dispatching';
+  batches.push(running);
+  await click('[data-ad=refresh]');
+  const stop = find('[data-batch="running-batch"] [data-ad="stop"]');
+  assert.ok(stop);
+  const oldRead = pause = { ...delayed(), name: 'delegations.read' };
+  stop.click();
+  await tick();
+  await click('[data-platform=back]');
+  await tick();
+  assert.match(find('.agent-progress').textContent, /已请求停止|Stop requested/);
+  oldRead.resolve();
+  await tick();
+  assert.match(find('.agent-progress').textContent, /已请求停止|Stop requested/);
+  fill('[data-ad=codex]', 'unsent A');
+  const gate = pause = { ...delayed(), name: 'delegations.read', error: 'stale_workspace' };
+  await click('[data-ad=refresh]');
+  assert.equal(pause, null);
+  batches.length = 0;
+  runtimeStore.get('A').branchEpoch++;
+  refreshRuntimeViews();
+  await open(3);
+  gate.resolve();
+  await tick();
+  assert.equal(find('[data-ad=codex]').value, 'unsent A');
+  assert.equal(find('[data-ad=refresh]').disabled, false);
+  assert.equal(find('[data-ad=delegate]').disabled, true);
+  await click('[data-platform=back]');
+  await open(2);
+  await click('[data-conversation=refresh]');
+  assert.equal(find('.ac-prompt').value, 'private A');
+  assert.equal(find('.ac-error').hidden, true);
+  assert.deepEqual(calls.at(-1), { name: 'conversations.read', branchEpoch: 3, id: 'A' });
+  assert.equal(writes, 2);
+  await click('[data-conversation=probe]');
+  await click('[data-conversation=review]');
+  const submission = pause = { ...delayed(), name: 'conversations.submit' };
+  await click('[data-conversation=confirm]');
+  assert.equal(pause, null);
+  await focus('B');
+  submission.resolve();
+  await tick();
+  assert.equal(document.body.textContent.includes('saved answer A'), false);
+  await focus('A');
+  await open(2);
+  assert.match(find('#codexChat').textContent, /saved answer A/);
+  assert.equal(find('.ac-prompt').value, '');
+  assert.equal(calls.filter(c => c.name === 'conversations.submit').length, 1);
+  shell.returnToPi();
+  configureSecondaryPane(null);
+  setGitConversationScope(null);
+});
+
+test('new team scope owns loading and retains an unsaved preset while an older read settles', async t => {
+  const old = delayed(), next = delayed();
+  let reads = 0;
+  const ui = await setup(t, { 'teams.read': () => [{ ...teams, scopeKey: 'old' }, old.done, next.done][reads++] });
+  await ui.tab('teams');
+  ui.fill('name', 'unsaved team', 'team');
+  await ui.click('refresh', 'team');
+  ui.owner.rebind();
+  await tick();
+  assert.equal(reads, 3);
+  assert.equal(ui.owner.hasDraft(), true);
+  assert.equal(ui.get('name', 'team'), null);
+  old.resolve({ ...teams, scopeKey: 'obsolete' });
+  await tick();
+  assert.equal(ui.get('refresh', 'team').disabled, true);
+  next.resolve({ ...teams, scopeKey: 'new' });
+  await tick();
+  assert.equal(ui.get('name', 'team').value, 'unsaved team');
+  assert.equal(ui.get('refresh', 'team').disabled, false);
+  assert.equal(ui.calls.some(c => c.method === 'act'), false);
+});
+
+test('rebind discards old history and permission before the new reads finish, including on a hidden tab', async t => {
+  const history = delayed(), lookup = delayed();
+  let hold = false;
+  const ui = await setup(t, {
+    'delegations.read': () => hold ? history.done : { items: [{ id: 'old-batch', status: 'completed',
+      commandId: 'old-command', revision: 1, members: [{ id: 'm2', target: 'codex', model: 'codex-1',
+        status: 'completed', text: 'old review' }], materialDigest: preview.digest, receipt: { state: 'pending' } }] },
+    'delegations.pendingPermit': () => hold ? lookup.done :
+      { permit: { requestId: crypto.randomUUID(), model: 'pi-1', target: 'pi', expiresAt: Date.now() + 30000 } },
+  });
+  await ui.tab('delegations');
+  await ui.click('profiles');
+  ui.fill('pi', 'unsent', 'ad');
+  assert.ok(ui.get('revoke', 'ad'));
+  assert.match(ui.host.textContent, /old review/);
+  await ui.tab('teams');
+  hold = true;
+  ui.owner.rebind();
+  await ui.tab('delegations');
+  assert.doesNotMatch(ui.host.textContent, /old review/);
+  assert.equal(ui.get('revoke', 'ad'), null);
+  assert.equal(ui.get('pi', 'ad').value, 'unsent');
+  assert.equal(ui.get('delegate', 'ad').disabled, true);
+  history.resolve({ items: [] });
+  lookup.resolve({ permit: null });
+  await tick();
+  assert.equal(ui.get('refresh', 'ad').disabled, false);
+  assert.equal(ui.get('pi', 'ad').value, 'unsent');
+});
+
+test('a detached submit is reconciled by exact command receipt on return, without another send', async t => {
+  let receipt, detached = false;
+  const ui = await setup(t, {
+    'conversations.submit': ({ commandId, model, prompt }) => {
+      receipt = { commandId, id: 'chat-12345', model, title: 'Returned', status: 'idle', revision: 1,
+        cleanupPending: false, turns: [{ turnId: 'turn-12345', status: 'completed', prompt, text: 'checked' }] };
+      detached = true;
+      throw Error('superseded');
+    },
+    'conversations.read': ({ id }) => {
+      if (detached) throw Error('unavailable');
+      return id ? receipt : { items: receipt ? [receipt] : [] };
+    },
+  });
+  await ui.click('new', 'conversation');
+  await ui.click('probe', 'conversation');
+  await pickModel();
+  ui.fill('prompt', 'check once', 'conversation');
+  await ui.click('review', 'conversation');
+  await ui.click('confirm', 'conversation');
+  assert.ok(receipt);
+  assert.equal(ui.get('prompt', 'conversation').value, 'check once');
+  detached = false;
+  const id = receipt.commandId;
+  receipt.commandId = crypto.randomUUID();
+  ui.owner.rebind();
+  await tick();
+  assert.equal(ui.get('prompt', 'conversation').value, 'check once');
+  receipt.commandId = id;
+  await ui.click('refresh', 'conversation');
+  assert.equal(ui.get('prompt', 'conversation').value, '');
+  assert.match(ui.host.textContent, /checked/);
+  assert.equal(ui.calls.filter(c => c.method === 'submit').length, 1);
+});
+
+test('rebinding a branch releases a pending reviewer probe without installing its old models', async t => {
+  const first = delayed(), second = delayed();
+  let calls = 0;
+  const ui = await setup(t, { 'delegations.profiles': () => (++calls === 1 ? first : second).done });
+  await ui.tab('delegations');
+  await ui.click('profiles');
+  const check = ui.get('profiles'), editor = ui.host.querySelector('[data-area=delegations] .ap-component');
+  assert.ok(check.disabled && editor.inert);
+  ui.owner.rebind();
+  await tick();
+  assert.equal(check.disabled, false);
+  assert.equal(check.hasAttribute('aria-busy'), false);
+  assert.equal(editor.inert, false);
+  await ui.click('profiles');
+  first.resolve({ profiles });
+  await tick();
+  assert.ok(check.disabled && editor.inert);
+  assert.equal(ui.get('codex', 'ad'), null);
+  second.resolve({ profiles: profiles.slice(0, 1) });
+  await tick();
+  assert.ok(ui.get('pi', 'ad'));
+  assert.equal(ui.get('codex', 'ad'), null);
+  assert.ok(!check.disabled && !editor.inert);
+});
 
 test('only independent chats mount, reading and returning never detect or submit', async t => {
   const ui = await setup(t);
@@ -293,12 +603,7 @@ test('chat rechecks confirmation, passes only selection and digest, then explici
   const { click, fill, get, calls } = await setup(t);
   await click('new', 'conversation');
   await click('probe', 'conversation');
-  const picker = document.querySelector('[data-field=codex-model]');
-  // JSDOM supplies no layout. Give the shared picker a visible anchor.
-  picker.getBoundingClientRect = () => ({ top: 100, left: 10, right: 190, bottom: 128, width: 180, height: 28 });
-  picker.click();
-  await tick();
-  document.querySelector('[role=option]').click();
+  await pickModel();
   fill('prompt', 'a local question', 'conversation');
   fill('files', 'one.md');
   await click('preview');

@@ -51,12 +51,21 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
     try { return same(resolve(scope.conversationId), scope); }
     catch { return false; }
   }
+  // An accepted Codex turn and its final journal write may outlive a Pi
+  // owner. Require the original registered conversation and physical project.
+  // Neither dispatch nor the HTTP response inherits the replacement owner.
+  function settlementScope(scope) {
+    if (!scope.conversationId) return scope;
+    const next = resolve(scope.conversationId);
+    check(same(next, { ...scope, owner: next.owner }), 'stale_workspace');
+    return next;
+  }
   const journal = privateJournal({ dataDir, protectedRoots, current, createStoreDisk });
   // Keep the directory witnesses for the lifetime of this host. Request-local
   // dispatch and authorization still capture the exact branch and owner.
   const ledger = createLedger(dataDir, opts => createStoreDisk({ ...opts, protectedRoots }));
   const teamStorage = { revisions: new Map() };
-  const chats = createConversations({ journal, registry, current, createDriver: drivers.codex,
+  const chats = createConversations({ journal, registry, current, settlementScope, createDriver: drivers.codex,
     enabled: scope => qualification?.enabled(scope, 'codex') === true,
     profileFor: (scope, chat) => qualification?.chat(scope, chat) });
 

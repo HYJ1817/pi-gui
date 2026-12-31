@@ -24,6 +24,11 @@ body:has(> .ui3-inline-menu:not([hidden])) > .toasts.ui4-feedback-toasts {
   z-index: 63;
 }
 
+/* Keep the anchored action menu above notices, below modal surfaces. */
+body:has(> #actionMenu:not([hidden], [aria-hidden="true"])) > .toasts.ui4-feedback-toasts {
+  z-index: 29;
+}
+
 .ui4-feedback-toast {
   pointer-events: auto;
   position: relative;

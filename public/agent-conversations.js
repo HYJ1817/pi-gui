@@ -446,6 +446,28 @@ export function mountConversations(container, { invoke, material = null, onProfi
       if (!active(ref)) return;
       if (row && view?.id === row.id) check(row.revision >= view.revision);
       if (key && sending && row?.live) check(row.live.commandId === sending.commandId);
+      // While detached we cannot read with another conversation's owner.
+      // On return, reconcile only an unchanged draft and its exact receipt.
+      const saved = returned.get(key);
+      if (!sending && saved?.unknown && saved.commandId && drafts.get(key) === saved.prompt) {
+        const id = key || items.find(item => item.commandId === saved.commandId)?.id;
+        const found = row || (id && detail(await invoke('read', { id }), id));
+        if (!active(ref)) return;
+        if (returned.get(key) === saved && drafts.get(key) === saved.prompt &&
+          found?.commandId === saved.commandId && found.model === saved.model && found.status === 'idle' &&
+          found.revision === saved.revision + 1 && found.turns.at(-1)?.prompt === saved.prompt &&
+          found.turns.at(-1).status === 'completed') {
+          returned.delete(key);
+          drafts.delete(key);
+          selected = found.id;
+          input.value = drafts.get(selected) || '';
+          dataError = issue = '';
+          loading = false;
+          update(found);
+          paint();
+          return;
+        }
+      }
       dataError = '';
       update(row);
     } catch (err) {
@@ -574,7 +596,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
       failure = err?.message || 'unknown';
       // A failed POST may have committed. Never resubmit automatically. Only
       // an exact server command receipt can associate the new history entry.
-      if (alive() && ['cleanup_pending', 'unknown', 'unavailable'].includes(failure)) {
+      if (alive() && ['cleanup_pending', 'unknown', 'unavailable', 'stale_workspace', 'superseded'].includes(failure)) {
         try {
           let id = work.id;
           if (!id) {
@@ -611,7 +633,8 @@ export function mountConversations(container, { invoke, material = null, onProfi
       const message = row?.sendError || (row?.status === 'unknown' || row?.cleanupPending ? '' :
         ['cleanup_pending', 'capacity', 'storage', 'privacy_unavailable', 'stale_workspace'].includes(failure) ? failure :
         uncertain ? 'unknown' : failure || (row.turns.at(-1)?.status === 'failed' ? 'failed' : ''));
-      returned.set(dest, { issue: message, sendError: row?.sendError, unknown: uncertain, editable: failure === 'unavailable', prompt });
+      returned.set(dest, { issue: message, sendError: row?.sendError, unknown: uncertain, editable: failure === 'unavailable',
+        prompt, commandId, model: chosenModel, revision });
     }
     if (selected === work.key) {
       readVersion++;
@@ -691,7 +714,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
     if (owners.get(container) === api) owners.delete(container);
   }
   const api = {
-    dispose, ready: null, selectChat: id => select(id, true),
+    dispose, ready: null, selectChat: id => select(id, true), refresh: () => load(selected),
     hasDraft: () => [...drafts.values()].some(Boolean),
     materialChanged() {
       if (!reviewState) return;

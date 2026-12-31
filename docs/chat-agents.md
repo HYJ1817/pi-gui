@@ -22,3 +22,10 @@
 4. 验收覆盖临时项目、两种返回顺序、跨分支拒绝、外发内容、窄窗与桌面、键盘、主题、缩放和真实模型。记录失败和未验证项。独立功能审查和故障边界审查后按回滚边界提交，通过 PR 的完整 CI 核对最终版本。
 
 权限以用户主动选择的宿主、项目、材料和动作确定。真实验证只发合成问题和临时文件。模型可用、实际派发、完成、带回和人工接受分别取证。
+
+## 切换与恢复验收
+
+- [聊天恢复约定](agent-platform-chat.md#数据和恢复)覆盖草稿、首次启动 Pi 和迟到回执。`node tests/agent-platform-ui.cjs` 检查切到 B 前后两种回包顺序、材料变更、旧检测、团队重读、隐藏标签的许可和独立对话回执。`node tests/agent-platform-http.cjs` 检查派发前及完成后的身份变化和项目失效。
+- `node tests/agent-platform-chat-shell.cjs` 使用真实 Chromium 和回环服务。在 700 × 600 窄窗模拟原生分叉，通知仍可见时用 `elementFromPoint` 核对委派菜单项，再实际点击。草稿应可恢复，材料须重新确认，新分支不能出现旧批次。
+- 单独授权后可用 `node tests/agent-platform-chat-live.cjs --live --draft --promote` 验证首次启动 Pi 时的真实 Codex 回执。该用例模拟 Pi 身份变化，保留真实模型应答、清理与重启续聊。`node tests/agent-platform-pi.cjs --grok --live-pair --live-teams` 分别验证双人委派与追问、三人独立盲审。两条命令都可能消耗额度。
+- Windows 桌面端通过 Electron 的 Node 模式运行 Pi 只读审阅。单文件 SEA 无法把自身当作通用 JavaScript 解释器，该入口停用 Pi 只读审阅。普通 Pi 聊天与 Codex 有各自的启动检查。

@@ -24,7 +24,7 @@ export const runtimeStore = createRuntimeStore({
 // One pending composer submission for the same session and authority cut.
 // This survives opening/closing a dialog, but is not a server acknowledgement.
 const submissions = new Map(), submissionListeners = new Set();
-const ownerIdentity = (owner, { withoutSession = false } = {}) => owner ? JSON.stringify(Object.keys(owner).sort()
+export const ownerIdentity = (owner, { withoutSession = false } = {}) => owner ? JSON.stringify(Object.keys(owner).sort()
   .filter(key => !withoutSession || key !== 'sessionId').map(key => [key, owner[key]])) : null;
 const submissionWorkspace = record => JSON.stringify(['projectId', 'workspaceId', 'workspaceEpoch']
   .map(key => record.item.workspace?.[key] ?? record.owner?.[key]));

@@ -43,7 +43,7 @@ async function fixture({ world = testTemp('pi-platform-http-'), assets, qualific
   });
   function branch(record, capture) {
     const cut = { leafId: 'fixture', branchEpoch: record.branchEpoch };
-    capture([], cut, () => null);
+    capture([], cut, () => record.branchBoundary ?? null);
     return cut;
   }
   const { createRuntimeRegistry } = await import('../../server/runtime-registry.js');

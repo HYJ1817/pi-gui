@@ -330,7 +330,10 @@ async function main() {
     assert.deepEqual(fs.readdirSync(f.dataDir), []);
     enabled = true;
     const prompt = '[data-conversation=prompt]';
+    await wait('!document.querySelector(".agent-conversations").hasAttribute("aria-busy")', 'project history loaded');
     await click('[data-conversation=new]');
+    await wait('document.querySelector("[data-conversation=prompt]")?.offsetWidth > 0 && ' +
+      '!document.querySelector(".agent-conversations").hasAttribute("aria-busy")', 'draft editor ready');
     await click('[data-conversation=probe]');
     await wait('!document.querySelector("[data-field=codex-model]").disabled', 'simulation enabled');
     await click('[data-field=codex-model]');
@@ -430,16 +433,29 @@ async function main() {
     await wait(show('.agent-progress'), 'return to A with receipt');
     await click('.agent-progress button');
     await wait(show('[data-batch] .ad-text'), 'A restored with review');
+    // A new epoch alone can represent the same native path. Simulate the
+    // previous sibling returned by branchBoundary on a real fork as well.
+    f.a.branchBoundary = 'prior-sibling';
+    f.a.branchEpoch++;
     await js('(async()=>{const {runtimeStore,refreshRuntimeViews}=await import("/runtime-state.js");runtimeStore.get(pt.ids.A).branchEpoch++;refreshRuntimeViews();return true})()');
     await wait('!document.querySelector(".agent-workspace-surface")', 'old branch cleared');
     assert.equal(await js(show('.agent-progress')), false);
     await click('.rtc-agent-workspace');
     await wait(show('#actionMenu [role=menuitem]'), 'branch agent menu');
     await wait('document.querySelector("#actionMenu")?.getAnimations().every(a=>a.playState!=="running")', 'branch menu settled');
+    assert.equal(await js(`(() => {
+      const action = document.querySelector('#actionMenu [role=menuitem]:nth-of-type(3)');
+      const { x, y, width, height } = action.getBoundingClientRect();
+      return action.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    })()`), true, 'branch warning must not intercept the menu click');
+    await screenshot(path.join(out, 'A-light-branch-menu.png'));
     await click('#actionMenu [role=menuitem]:nth-of-type(3)');
     await wait(show('[data-platform=files]'), 'branch draft restored');
     assert.equal(await js('document.querySelector("[data-platform=note]").value'), 'draft-A');
     assert.match(await js('document.querySelector(".ap-material summary").textContent'), /选择材料|Choose material/);
+    await wait('document.querySelector("[data-ad=refresh]")?.getAttribute("aria-busy")==="false"', 'new branch read');
+    assert.equal(await js(show('[data-batch]')), false);
+    await shot('A-light-branch-restored');
     await click('[data-platform=back]');
     assert.equal(reviews.length, 1);
     assert.deepEqual(f.actions, []);

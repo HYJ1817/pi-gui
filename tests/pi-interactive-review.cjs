@@ -45,6 +45,7 @@ test('review capability binds one model and material, never serializes the sourc
   assert.throws(() => profile.claim({ authorize: valid }), { code: 'invalid_profile' });
   assert.throws(() => claimProfile({ ...capability }, profile.cwd, 'fake'));
   const owner = claimProfile(capability, profile.cwd, 'instance');
+  assert.equal(owner.env.ELECTRON_RUN_AS_NODE, '1');
   assert.throws(() => claimProfile(capability, profile.cwd, 'replay'));
   assert.throws(() => profile.dispose(), { code: 'profile_busy' });
   owner.guard('launch');

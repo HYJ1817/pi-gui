@@ -143,7 +143,9 @@ if (process.argv.includes('--live-teams')) test('real blind review, Pi and two C
 if (process.argv.includes('--live-pair')) test('real Pi and Codex review the same material with one separate Codex follow-up', async t => {
     const { material, invoke, file, sample, owner, launches, f, model } = await pair(t);
     const { digest } = material;
-    const prompt = 'Remember the word JASMINE for a later question. Now output only the six uppercase letters of the test label in the attached file. No punctuation or formatting.';
+    const prompt = 'Read the last sentence of notice.txt. Extract the value after "The test label is " and before the period. ' +
+      'For a later turn only, remember a separate password JASMINE. Do not output that password now. ' +
+      'This turn: return exactly the six-letter file value, in uppercase, with no punctuation or formatting.';
     const batch = { type: 'delegate', commandId: randomUUID(), material, members: [
       { target: 'pi', prompt, model: reviewModel.model }, { target: 'codex', prompt, model },
     ] };
@@ -152,13 +154,15 @@ if (process.argv.includes('--live-pair')) test('real Pi and Codex review the sam
     assert.ok((await invoke('act', batch)).replayed);
     const [row] = (await invoke('read')).items;
     t.diagnostic(JSON.stringify({ receipt: row.receipt.state, sameDigest: row.materialDigest === digest,
-      exact: row.members.map(m => m.text.trim() === 'INDIGO') }));
+      exact: row.members.map(m => m.text.trim() === 'INDIGO'),
+      containsLabel: row.members.map(m => m.text.includes('INDIGO')),
+      usedMemoryWord: row.members.map(m => m.text.includes('JASMINE')) }));
     assert.ok(row.materialDigest === digest && row.members.length === 2 &&
       row.members.every(m => m.text.trim() === 'INDIGO') && row.receipt.state === 'pending');
     assert.equal(launches(), 2);
     const child = row.members.find(m => m.target === 'codex');
     const follow = { type: 'followup', id: child.id, material, commandId: randomUUID(),
-      prompt: 'Reply only with the word I asked you to remember earlier.' };
+      prompt: 'Reply only with the uppercase word I asked you to remember for later. Do not repeat the file value.' };
     const next = await invoke('act', follow);
     assert.equal(next.item.status, 'completed', next.item.members[0].reason);
     assert.ok((await invoke('act', follow)).replayed);

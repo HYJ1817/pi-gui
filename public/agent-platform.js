@@ -293,10 +293,14 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'ta
         }
       },
       rebind() {
-        generation++;
+        view.leave();
         picker?.rebind();
-        view.owner?.materialChanged?.();
-        view.owner?.refresh?.();
+        if (area === 'delegations') view.owner = view.owner.rebind();
+        else if (area === 'teams') view.owner.rebind();
+        else {
+          view.owner?.materialChanged?.();
+          view.owner?.refresh?.();
+        }
       },
       localize() {
         node.setAttribute('aria-label', t(...labels[area]));
@@ -309,7 +313,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'ta
     }
     function childInvoke(bound) {
       return async (method, params = {}) => {
-        const read = method === 'read' || method === 'capabilities' || method === 'activeStops';
+        const read = ['read', 'capabilities', 'activeStops', 'pendingPermit'].includes(method);
         if (!alive() || bound !== instance || (!active() && !read)) throw Error('stale_workspace');
         const stamp = generation;
         const command = { ...params };
@@ -443,6 +447,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'ta
     if (!alive()) return;
     for (const view of views.values()) view.rebind();
   }, ready: null,
+    refresh: area => views.get(area)?.owner?.refresh?.(),
     selectChat: id => views.get('conversations')?.owner.selectChat(id),
     hasDraft: () => [...views.values()].some(view => view.hasDraft()) };
   owners.set(container, api);
