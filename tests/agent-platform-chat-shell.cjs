@@ -28,7 +28,7 @@ function assets(req, res) {
 }
 async function main() {
   const script = await buildFixture(world);
-  let reason, enabled = false;
+  let reason, enabled = false, historyAvailable = true;
   const launches = [], turns = [], reviews = [];
   const cwd = path.join(world, 'simulation', 'work');
   fs.mkdirSync(cwd, { recursive: true });
@@ -44,6 +44,8 @@ async function main() {
       cwd, identity, model: task.model, materialDigest: task.material.digest, claim: () => ({ identity, review: true }),
     } : null,
   }, compose({ registry }) {
+    const branch = registry.executionBranch;
+    registry.executionBranch = (...args) => historyAvailable && branch(...args);
     registry.reserveExternal = async ({ cwd, cleanup }) => ({
       instanceId: 'fixture', cwd, assertCurrent() {}, release: () => cleanup({ instanceId: 'fixture' }),
     });
@@ -457,6 +459,43 @@ async function main() {
     assert.equal(await js(show('[data-batch]')), false);
     await shot('A-light-branch-restored');
     await click('[data-platform=back]');
+    // The same live parent can lose its branch read during admission. Verify
+    // the HTTP refusal reaches both the summary and the recovered editor.
+    const roles = require('./fixtures/agent-teams.cjs').roles.slice(0, 1)
+      .map(role => ({ ...role, profile: 'codex', model: 'offline' }));
+    const saved = await f.request(f.a, 'teams', 'act', { type: 'savePreset', name: '复核', roles, revision: 0 });
+    assert.ok(saved.ok, saved.code);
+    await click('.rtc-agent-workspace');
+    await wait(show('#actionMenu [role=menuitem]'), 'team menu');
+    await wait('document.querySelector("#actionMenu").getAnimations().every(a=>a.playState!=="running")', 'team menu settled');
+    await click('#actionMenu [role=menuitem]:nth-of-type(4)');
+    const team = '[data-area=teams] ';
+    await receipt(show(team + '[data-team=automatic]'), 'team ready');
+    await click(team + '.ap-material > summary');
+    await fill(team + '[data-platform=files]', 'notice.txt');
+    await click(team + '[data-platform=preview]');
+    await wait(show(team + '[data-platform=attach]'), 'team material');
+    await click(team + '[data-platform=attach]');
+    await click(team + '[data-team=automatic]');
+    await wait(show(team + '[data-team=review-issue]'), 'review open');
+    await wait('document.querySelector("[data-area=teams]").getAnimations({subtree:true})' +
+      '.every(a=>a.playState!=="running" || !Number.isFinite(a.effect.getComputedTiming().endTime))', 'review form settled');
+    await fill(team + '[data-team=review-issue]', '核对材料');
+    assert.ok(await js('document.activeElement.matches("[data-team=review-issue]") && document.activeElement.value==="核对材料"'));
+    await click(team + '[data-team=preview-review]');
+    await wait(show(team + '[data-team=approve-review]'), 'explicit review confirmation');
+    await click(team + '[data-team=approve-review]');
+    historyAvailable = false;
+    await click(team + '[data-team=send-review]');
+    await receipt('document.querySelector(".agent-progress")?.innerText.includes("团队审阅未受理")', 'proven refusal');
+    historyAvailable = true;
+    await click(team + '[data-team=refresh]');
+    await receipt('document.querySelector("[data-team=review-issue]")?.value==="核对材料"', 'review draft recovered');
+    assert.equal(await js('!!document.querySelector("[data-team=send-review]")'), false);
+    await click('[data-platform=back]');
+    await wait(show('.agent-progress button'), 'refusal in composer');
+    assert.match(await js('document.querySelector(".agent-progress").innerText'), /团队审阅未受理/);
+    await shot('A-light-review-refused');
     assert.equal(reviews.length, 1);
     assert.deepEqual(f.actions, []);
     assert.deepEqual(driver.blocked, []);

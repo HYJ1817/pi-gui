@@ -243,9 +243,16 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
           return response.result;
         } catch (error) {
           if (statusWrite && ownsResponse() && entry.writes.get(area) === version) {
-            const changed = ['material_changed', 'material_incomplete'].includes(error.message);
-            if (changed) entry.writes.set(area, 'material_changed');
-            entry.status.set(area, changed ? t('请重新核对材料', 'Review material again') : t('结果待核对', 'Check outcome'));
+            if (area === 'teams') {
+              // Only admission can certify that no review started. A material
+              // error alone may also be reported after another request won.
+              entry.status.set(area, error.accepted === false
+                ? t('团队审阅未受理', 'Team review not accepted') : t('结果待核对', 'Check outcome'));
+            } else {
+              const changed = ['material_changed', 'material_incomplete'].includes(error.message);
+              if (changed) entry.writes.set(area, 'material_changed');
+              entry.status.set(area, changed ? t('请重新核对材料', 'Review material again') : t('结果待核对', 'Check outcome'));
+            }
           }
           render();
           throw error;

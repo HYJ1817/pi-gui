@@ -98,6 +98,8 @@ test('chat shell keeps detached drafts, rejects obsolete responses and rebinds C
   window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
   window.HTMLElement.prototype.scrollIntoView = () => {};
   let pause, writes = 0, savedChat;
+  const review = await require('./fixtures/agent-teams.cjs').reviewFixture();
+  let reviewRequests = 0;
   const batches = [];
   const batch = (id, commandId) => ({ id, commandId, revision: 1, status: 'completed', materialDigest: preview.digest,
     members: [{ id: id + '-member', target: 'codex', model: 'codex-1', status: 'completed', text: id + ' review' }],
@@ -118,7 +120,12 @@ test('chat shell keeps detached drafts, rejects obsolete responses and rebinds C
     if (name === 'delegations.pendingPermit') result = { permit: null };
     else if (name === 'delegations.profiles') result = { profiles: profiles.slice(1) };
     else if (name === 'material.preview') result = preview;
-    else if (name === 'teams.read') result = teams;
+    else if (name === 'teams.read') result = review.view;
+    else if (name === 'teams.act' && params.type === 'startReview') {
+      reviewRequests++;
+      return Response.json(reviewRequests === 1 ? { ok: false, code: 'stale_parent', accepted: false }
+        : { ok: false, code: 'material_changed' });
+    }
     else if (name === 'delegations.read') result = { items: batches };
     else if (name === 'delegations.act') {
       if (params.type === 'stop') {
@@ -267,6 +274,24 @@ test('chat shell keeps detached drafts, rejects obsolete responses and rebinds C
   assert.equal(find('.ac-prompt').value, '');
   assert.equal(calls.filter(c => c.name === 'conversations.submit').length, 1);
   shell.returnToPi();
+  await open(4);
+  const team = selector => '[data-area=teams] ' + selector;
+  fill(team('[data-platform=files]'), 'one.md');
+  await click(team('[data-platform=preview]'));
+  await click(team('[data-platform=attach]'));
+  fill(team('[data-team=review-issue]'), 'first review');
+  const confirmReview = async () => {
+    for (const step of ['preview-review', 'approve-review', 'send-review']) await click(team(`[data-team=${step}]`));
+  };
+  await confirmReview();
+  assert.equal(reviewRequests, 1);
+  await click(team('[data-team=refresh]'));
+  assert.equal(find(team('[data-team=review-issue]')).value, 'first review');
+  assert.match(find('.agent-progress').textContent, /团队审阅未受理|Team review not accepted/);
+  await confirmReview();
+  assert.equal(reviewRequests, 2);
+  assert.match(find('.agent-progress').textContent, /结果待核对|Check outcome/);
+  assert.equal(find(team('[data-team=preview-review]')), null);
   configureSecondaryPane(null);
   setGitConversationScope(null);
 });
