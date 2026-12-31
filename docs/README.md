@@ -42,7 +42,7 @@
 | Git Changes 与 Diff | [Git Changes](git-changes.md)、[工作区](work-surfaces.md) | [受限候选执行](T4-B-design.md)、[确认采纳与恢复](T4-C-design.md)、[安全](security.md) |
 | 协同流程图编辑 | [协同契约](Z4-2-contract.md)、[建议来源](Z4-3-agent-source-contract.md) | [大事务设计](Z4-5-large-transaction-design.md) |
 | 并行输入、思考等级与历史工具摘要 | [会话界面](conversation-ui.md)、[输入区](composer-ui.md) | [模型能力](model-capabilities.md)、[架构](architecture.md) |
-| [聊天里的多 Agent 协作](chat-agents.md) | [独立 Agent 对话](agent-platform-chat.md)、[工作台验收与截图](agent-workbench-acceptance.md)、[工作台规划](plans/multi-agent-provider-workbench-plan.md)、[T3 Code 调研](research/t3-code-agent-architecture.md) | [委派和验收范围](agent-platform.md)、[重试与审阅](agent-platform-planner.md)、[隔离预览](agent-platform-integration.md)、[团队](agent-platform-teams.md)、[进程管理](p31-managed-process.md) |
+| [聊天里的多 Agent 协作](chat-agents.md) | [统一聊天与协作路线图](plans/chat-agents-roadmap.md)、[独立 Agent 对话](agent-platform-chat.md)、[工作台验收与截图](agent-workbench-acceptance.md)、[工作台规划](plans/multi-agent-provider-workbench-plan.md)、[T3 Code 调研](research/t3-code-agent-architecture.md) | [委派和验收范围](agent-platform.md)、[重试与审阅](agent-platform-planner.md)、[隔离预览](agent-platform-integration.md)、[团队](agent-platform-teams.md)、[进程管理](p31-managed-process.md) |
 | Planner、Review、Verification | [Planner](planner.md)、[工作流与数据契约](workflows.md)、[人工审阅](reviews.md) | [审批](approvals.md)、[测试政策](testing.md#测试执行政策) |
 | 项目任务、交付与工作流 | [项目任务](project-tasks.md)、[任务回顾与交付](task-workbench.md) | [子代理](subagents.md)、[计划](planner.md) |
 | Runtime、Worktree 与多会话 | [会话](sessions.md)、[Worktree](worktrees.md)、[架构](architecture.md) | [运行恢复](runtime-recovery.md)、[进程管理](p31-managed-process.md)、[统一运行时对照](unified-session-runtime-reference.md) |
