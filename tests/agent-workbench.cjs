@@ -716,7 +716,7 @@ for (const small of [true, false]) test('legacy material needs actual restored r
     delete data().chats[0].turns.at(-1).wireBytes;
     delete data().chats[0].turns.at(-1).restoredBytes;
   }
-  const { relayBody, relayHistory, relayLimit } = require('../server/agents/codex-magpie.js');
+  const { relayBody, relayHistory, relayLimit } = require('../lib/agent-magpie-wire.js');
   const room = relayLimit - Buffer.byteLength(relayBody(grok, relayHistory(turns.get(starts[0].threadId)), ''));
   const command = ask(grok, row, small ? 'restore' : 'x'.repeat(room + 1));
   const preview = open().prepareHandoff(scope, { ...command, policy: 'auto' });

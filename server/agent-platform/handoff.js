@@ -1,6 +1,6 @@
 import { passesMaterialScreen } from '../../lib/agent-material-screen.js';
 import { check, digest } from './journal.js';
-import { relayBody, relayHistory, relayLimit } from '../agents/codex-magpie.js';
+import { relayBody, relayHistory, relayLimit } from '../../lib/agent-magpie-wire.js';
 import { MAGPIE_MODELS } from '../../lib/agent-versions.js';
 
 // The transport bounds UTF-8 bytes, not tokens. Keep room for the current
