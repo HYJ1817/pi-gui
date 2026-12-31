@@ -456,6 +456,7 @@ export function mountAgentIntegration(container, { invoke, proposals }) {
   mounts.set(container, mounted);
   mounted.hasDraft = () => dirty() || !!panel?.hasDraft() || Boolean(!run && paths);
   mounted.ready = refresh();
+  mounted.refresh = refresh;
   render();
   return mounted;
 }

@@ -66,6 +66,10 @@ function showCitation(body, member) {
     return;
   }
   const { kind, path, line, startLine, endLine, version, base } = location;
+  if (kind === 'note') {
+    body.append(el('code', evidenceRef), hint(t('文本摘录 · 第 ', 'Text excerpt · Line ') + line + t(' 行', '')));
+    return;
+  }
   const kindLabel = kind === 'section' ? t('规范选区', 'Spec excerpt')
     : kind === 'patch' ? t('补丁', 'Patch')
       : kind === 'commit' ? t('提交说明', 'Commit message') : t('文件', 'File');

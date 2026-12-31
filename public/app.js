@@ -133,6 +133,7 @@ import { showChat, showRuntimeConversation, runtimeViewElement, runtimeComposerI
 import { captureTaskScope } from './project-task-query.js';
 import { openProjectTasks } from './project-tasks.js';
 import { createRuntimeConversation } from './runtime-conversation.js';
+import { createChatAgents } from './chat-agents.js';
 import { createSubagentTasks } from './subagent-tasks.js';
 import { openSubagentConversation, observeSubagentConversation } from './subagent-conversation.js';
 import { nativeSubagentStore } from './subagent-model.js';
@@ -266,7 +267,7 @@ const runtimeConversation = createRuntimeConversation({ host: runtimeViewElement
   onChooseProject: chooseChatProject,
   hydrate: (id, owner) => recoverRuntimes.one(id, owner), subagentOpener: openSubagentConversation, fallback: runtimeFallback,
   onBrowserExpand: target => runtimeSecondary?.openBrowserPreview(target) || Promise.resolve({ ok: false, code: 'desktop_required' }),
-  onModelSettings: () => $('navProviders').click() });
+  onModelSettings: () => $('navProviders').click(), onAgentWorkspace: openAgentWorkspace });
 const classicSubagentTasks = createSubagentTasks({ getHost: () => S.thread || ensureThread(), openHistory: openSubagentConversation });
 let replacedClassicSubagentSession = null;
 function syncClassicSubagentTasks() {
@@ -297,9 +298,10 @@ const syncRuntimeFocus = createSessionFocus({
   focus: owner => runtimeSessionAction({ action: 'focus', owner }),
   blur: owner => runtimeSessionAction({ action: 'blur', owner }),
 });
+let chatAgents;
 let navigatedDuringRecovery = false;
 function syncSelectedFocus(frame, navigation = false) {
-  const showingRuntime = workspaceView() === 'runtime';
+  const showingRuntime = workspaceView() === 'runtime' && !chatAgents?.inChat();
   const covered = !showingRuntime && gitConversationScope() && ['settings', 'planner', 'tasks'].includes(workspaceView());
   const record = showingRuntime || covered ? runtimeStore.get(sessionSelection.selected) : null;
   const owner = record?.owner;
@@ -398,6 +400,7 @@ const sessionSelection = createSessionSelection({
     toast(notice || result?.error || '会话未能打开，请重试。', 'warn');
   },
   present(target) {
+    chatAgents?.returnToPi();
     compactionDialogs.reconcile();
     if (!target) {
       setSelectedSession(null);
@@ -618,6 +621,15 @@ configureSecondaryPane(rightPane, {
   },
 });
 const runtimeSecondary = rightPane ? createRuntimeSecondary({ pane: rightPane }) : null;
+
+function openAgentWorkspace(anchor) { chatAgents.menu(anchor); }
+chatAgents = createChatAgents({ pane: rightPane, toast,
+  cancelPending: () => { if (!sessionSelection.selectionIsLatest()) sessionSelection.cancelPending(); },
+  onSwitch: () => syncSelectedFocus(null, true),
+});
+const agentWorkspaceTrigger = $('btnAgentWorkspace');
+if (agentWorkspaceTrigger) agentWorkspaceTrigger.onclick = () => openAgentWorkspace(agentWorkspaceTrigger);
+
 // Only the Classic process panel brings chat to the foreground.
 const openProcessPanel = () => conversationScopeActive() ? runtimeSecondary?.openProcesses() : switchFromTasks(openClassicProcessPanel);
 configureRuntimeSessions({ pane: rightPane, focusView: selectRuntime, openBrowser: () => runtimeSecondary?.openBrowser() });
@@ -2536,7 +2548,12 @@ defineCommands([
   { id: 'app.logs', title: '日志与诊断', group: '全局', keywords: 'logs diagnostics 日志 诊断 错误 崩溃 故障报告 bug report', run: () => openLogSettings() },
   { id: 'app.copy-diagnostics', title: '复制诊断摘要', group: '全局', keywords: 'copy diagnostics 复制 摘要 issue', run: () => copyDiagnosticsSummary() },
   { id: 'app.shortcuts', title: '键盘快捷键', group: '全局', keywords: 'keyboard shortcut 快捷键 帮助', shortcutId: 'shortcut-help', run: () => $('navShortcutHelp').click() },
-].map(command => ({ ...command, title: () => uiText(command.title, commandTitles[command.id] || command.title),
+].map(command => ({ ...command,
+  ...((command.group === '执行' || command.group === '会话' &&
+    !['session.new', 'session.search', 'session.nextAttention'].includes(command.id)) && {
+    when: (...args) => !chatAgents.inChat() && (!command.when || command.when(...args)),
+  }),
+  title: () => uiText(command.title, commandTitles[command.id] || command.title),
   group: () => uiText(command.group, commandGroups[command.group] || command.group) })));
 
 /* 动态条目：已加载的会话列表（复用侧栏那一份数据，不重新拉）。

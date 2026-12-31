@@ -65,12 +65,13 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
   header.append(heading, refreshButton);
   root.append(header, status, content);
   container.append(root);
-  const drafts = new Map(), notes = new Map();
+  const drafts = new Map(), notesByScope = new Map();
+  let notes = new Map();
   const unconfirmed = new Set();
   const manualTopic = { issue: '', excerpt: '' };
   const reviewTopic = { issue: '' };
   const topic = { issue: '', maxTokens: 12000, minutes: 10 };
-  let selected, view, disposed = false, busy = false, cleanup = [];
+  let selected, view, disposed = false, busy = false, cleanup = [], generation = 0;
   const clear = () => { cleanup.splice(0).forEach(fn => fn()); };
 
   function notice(message, error = false) {
@@ -97,6 +98,25 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
     else body.append(hint(t('没有可用的预设。', 'No presets available.')));
     if (!drafts.has(selected)) drafts.set(selected, preset ? structuredClone(preset) : { name: '', roles: [newRole()] });
     const draft = drafts.get(selected);
+    const profiles = view.review?.profiles || [];
+    const pi = profiles.find(p => p.id === 'pi');
+    const codex = profiles.find(p => p.id === 'codex' && pi?.model === 'magpie/' + p.model)
+      || profiles.find(p => p.id === 'codex');
+    if (!preset && view.canEdit && pi && codex) {
+      const empty = () => !draft.name && draft.roles.length === 1 && JSON.stringify(draft.roles[0]) === JSON.stringify(newRole());
+      const starter = button('pair', t('填入 Pi + Codex 分工', 'Set up Pi + Codex'), () => {
+        if (!empty()) return;
+        draft.name = 'Pi + Codex';
+        draft.roles = [pi, codex].map(({ id, model }, i) => ({
+          ...newRole(), profile: id, model, name: i ? 'Codex' : 'Pi',
+          duty: i ? t('独立检查反例和遗漏。', 'Check for counterexamples and omissions.')
+            : t('核对主张与原始材料。', 'Check the claim against the source.'),
+        }));
+        redraw('name');
+      }, 'tiny', !empty());
+      body.append(actions(starter));
+      body.addEventListener('input', () => { starter.disabled = !empty(); });
+    }
     if (options.length) body.append(editor(view, ui, draft, send, redraw));
     if (!view.canEdit && options.length) body.append(hint(t('预设只读。', 'Presets are read-only.')));
     if (!preset) return pane.details;
@@ -211,6 +231,7 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
 
   async function request(node, command) {
     if (disposed || busy) return;
+    const stamp = generation;
     busy = true;
     const focused = root.contains(document.activeElement);
     const mayRestore = () => focused && (document.activeElement === document.body || root.contains(document.activeElement));
@@ -226,7 +247,7 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
       }
       const next = command ? await act(structuredClone({ ...command, revision: view.revision,
         ...(view.scopeKey ? { scopeKey: view.scopeKey } : {}) })) : await read();
-      if (disposed) return;
+      if (disposed || stamp !== generation) return;
       if (!Number.isSafeInteger(next?.revision) || !Array.isArray(next.presets)
         || !Array.isArray(next.runs) || !Array.isArray(next.records)) throw Error();
       if (view?.scopeKey && view.scopeKey !== next.scopeKey) throw Object.assign(Error(), { code: 'stale_parent' });
@@ -238,6 +259,10 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
       }
       view = typeof act === 'function' ? next : { ...next, canEdit: false, canRecord: false, canManual: false,
         capability: null, review: null, reason: 'read_only', runs: next.runs.map(run => ({ ...run, blocked: 'closed' })) };
+      // A different branch has no authority to reconcile another task's
+      // private answers. Only its own fresh roles can retire those drafts.
+      notes = notesByScope.get(view.scopeKey) ?? new Map();
+      notesByScope.set(view.scopeKey, notes);
       // Never carry a submitted or stale draft into another role, including
       // after a lost response and a later refresh from another window.
       for (const [id, draft] of notes) {
@@ -268,15 +293,18 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
         compareManual: t('对照已保存。', 'Comparison saved.') };
       notice(saved[command?.type] || '');
     } catch (error) {
-      if (disposed) return;
+      if (disposed || stamp !== generation) return;
       if (['denied', 'permission_denied', 'stale_workspace', 'stale_parent', 'stale_runtime', 'scope_changed'].includes(error?.code)) {
         view = null;
-        selected = undefined;
-        reviewTopic.issue = topic.issue = manualTopic.issue = manualTopic.excerpt = '';
         clear();
         content.replaceChildren();
-        drafts.clear();
-        notes.clear();
+        if (error.code !== 'stale_parent') {
+          selected = undefined;
+          reviewTopic.issue = topic.issue = manualTopic.issue = manualTopic.excerpt = '';
+          drafts.clear();
+          notesByScope.clear();
+        }
+        notes = new Map();
         unconfirmed.clear();
       } else if (command?.type === 'startReview') {
         redraw();
@@ -298,14 +326,28 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
         status.scrollIntoView?.({ block: 'nearest' });
       }
     } finally {
-      busy = false;
-      content.inert = false;
-      node.removeAttribute('aria-busy');
-      refreshButton.disabled = false;
+      if (stamp === generation) {
+        busy = false;
+        content.inert = false;
+        node.removeAttribute('aria-busy');
+        refreshButton.disabled = false;
+      }
     }
   }
   function send(node, command) { return request(node, command); }
   function refresh() { return request(refreshButton); }
+  function rebind() {
+    if (disposed) return;
+    generation++;
+    busy = false;
+    for (const old of view?.presets ?? []) {
+      if (JSON.stringify(drafts.get(old.id)) === JSON.stringify(old)) drafts.delete(old.id);
+    }
+    view = null;
+    clear();
+    content.replaceChildren();
+    return refresh();
+  }
   const unsubscribe = onUiLanguageChange(() => redraw());
   function dispose() {
     if (disposed) return;
@@ -313,23 +355,23 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
     unsubscribe();
     clear();
     drafts.clear();
-    notes.clear();
+    notesByScope.clear();
     root.remove();
     mounted.delete(container);
   }
   function hasDraft() {
     if (manualTopic.issue || manualTopic.excerpt || topic.issue || reviewTopic.issue) return true;
     for (const [id, draft] of drafts) {
-      const saved = id ? view.presets.find(p => p.id === id) : { name: '', roles: [newRole()] };
+      const saved = id ? view?.presets.find(p => p.id === id) : { name: '', roles: [newRole()] };
       if (JSON.stringify(draft) !== JSON.stringify(saved)) return true;
     }
     const edited = value => value && typeof value === 'object'
       ? Object.entries(value).some(([key, child]) => !['index', 'pair'].includes(key) &&
         !(['verdict', 'outcome'].includes(key) && child === 'unknown') && edited(child))
       : value === 0 || Boolean(value);
-    return [...notes.values()].some(edited);
+    return [...notesByScope.values()].some(group => [...group.values()].some(edited));
   }
-  const owner = { refresh, dispose, hasDraft };
+  const owner = { refresh, rebind, dispose, hasDraft };
   mounted.set(container, owner);
   redraw();
   const ready = refresh();

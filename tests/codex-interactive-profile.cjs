@@ -73,6 +73,43 @@ test('controlled public factory: model, two turns, re-open, history, resume and 
   assert.equal((await reopened.instance.close()).cleanup, 'confirmed');
 });
 
+test('Magpie rechecks a disappearing home entry once and still requires a verified full tree', async t => {
+  const { createCodexProfile } = await driver;
+  const locations = dirs();
+  const profile = { ...locations, magpie: true, accountId: 'magpie-local', authorize: () => false };
+  profile.identity = createCodexProfile(profile).identity;
+  const refresh = () => createCodexProfile(profile);
+  const { home } = locations;
+  const read = fs.readdirSync;
+  let scans = 0, change;
+  t.mock.method(fs, 'readdirSync', (dir, ...args) => {
+    const entries = read(dir, ...args);
+    if (dir === home) change(++scans);
+    return entries;
+  });
+  const temporary = path.join(home, 'temporary');
+  fs.writeFileSync(temporary, '');
+  change = n => { if (n === 1) fs.unlinkSync(temporary); };
+  assert.equal(refresh().identity, profile.identity);
+  assert.equal(scans, 2);
+  scans = 0;
+  fs.writeFileSync(temporary, '');
+  change = n => {
+    if (n === 1) {
+      fs.unlinkSync(temporary);
+      fs.writeFileSync(path.join(home, 'config.toml'), '');
+    }
+  };
+  assert.throws(refresh, { code: 'invalid_profile' });
+  assert.equal(scans, 2);
+  fs.unlinkSync(path.join(home, 'config.toml'));
+  scans = 0;
+  fs.writeFileSync(temporary, '');
+  change = n => fs.renameSync(n === 1 ? temporary : temporary + '-new', n === 1 ? temporary + '-new' : temporary);
+  assert.throws(refresh, { code: 'invalid_profile' });
+  assert.equal(scans, 2);
+});
+
 test('renderer flags, fake capabilities and stale ownership cannot launch a process', async t => {
   const { createCodexInteractive, createCodexProfile } = await driver;
   const locations = dirs();

@@ -14,12 +14,12 @@ const cases = [
     'The final value equals 1.', true],
 ];
 
-async function runPilot(t, { invoke, file, owner, launches, f, model }) {
+async function runPilot(t, { invoke, file, owner, launches, f, model, piModel }) {
   const act = cmd => invoke('act', cmd, 'teams');
   let view = await invoke('read', {}, 'teams');
   const threads = new Set();
   const role = (name, profile, duty) => ({ name, profile, duty, output: 'Quote supporting text exactly.',
-    model: profile === 'pi' ? 'magpie/workbuddy/deepseek-v4.1-flash' : model, thinking: 'default', toolLimit: 0 });
+    model: profile === 'pi' ? piModel : model, thinking: 'default', toolLimit: 0 });
   const reader = role('Reader', 'pi', 'Check the claim against the rules and values.');
   const second = role('Reviewer', 'codex', 'Look for a counterexample and decide based on the evidence.');
   const single = role('Reviewer', 'pi', 'Work through the full example and check the opposite answer before deciding.');

@@ -355,7 +355,7 @@ export function scrollRowIntoView(output, row, block = 'center') {
   output.scrollTop = Math.max(0, Math.min(maxScroll, targetScrollTop));
 }
 
-export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, models = null, display = null, channel = null, subagentOpener = null, hydrate = null, onResume = null, onRestart = null, fallback = null, onChooseProject = null, onModelSettings = null, onBrowserExpand = null, onCompactionSummaries = null, batchToolUpdates = false, navigationPending = () => false }) {
+export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, models = null, display = null, channel = null, subagentOpener = null, hydrate = null, onResume = null, onRestart = null, fallback = null, onChooseProject = null, onModelSettings = null, onAgentWorkspace = null, onBrowserExpand = null, onCompactionSummaries = null, batchToolUpdates = false, navigationPending = () => false }) {
   // An embedded restricted child shares rendering, never the ordinary runtime
   // action transport. Its channel owns explicit send/stop authorization.
   // Restricted children never arm model failover: their execution profile owns
@@ -1324,6 +1324,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const delivery = channel ? null : createDeliveryPicker();
   enqueue.type = 'button'; enqueue.hidden = true;
   const stop = el('button', 'btn ghost', '停止'); stop.type = 'button';
+  const agent = onAgentWorkspace && !channel ? el('button', 'btn ghost rtc-agent-workspace', 'Agent') : null;
+  if (agent) {
+    agent.type = 'button';
+    agent.innerHTML = iconMarkup('layers') + '<span>Pi</span>';
+    agent.setAttribute('aria-haspopup', 'menu');
+    agent.onclick = () => onAgentWorkspace(agent);
+    agent.setAttribute('aria-label', '切换 Agent 或协作');
+    agent.title = '切换 Agent 或协作';
+  }
   send.classList.add('rtc-send'); send.setAttribute('aria-label', '发送消息'); send.title = '发送消息';
   stop.classList.add('rtc-stop'); stop.setAttribute('aria-label', '停止当前会话'); stop.title = '停止当前会话';
   send.innerHTML = iconMarkup('paperPlane') + '<span>发送</span>';
@@ -1357,6 +1366,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     send.setAttribute('aria-label', send.title);
     stop.title = uiText('停止当前会话', 'Stop current session');
     stop.setAttribute('aria-label', stop.title);
+    if (agent) {
+      const label = 'Pi';
+      const span = agent.querySelector('span');
+      if (span) span.textContent = label;
+      agent.title = uiText('切换 Agent 或协作', 'Switch agent or collaborate');
+      agent.setAttribute('aria-label', agent.title);
+    }
     historyBtn && (historyBtn.textContent = uiText('刷新记录', 'Refresh history'));
     liveBtn && (liveBtn.textContent = uiText('返回实时会话', 'Back to live session'));
     refreshButton && (refreshButton.textContent = uiText('刷新状态', 'Refresh status'));
@@ -1649,7 +1665,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     window.addEventListener('pagehide', attachmentPageHide);
     window.addEventListener('pageshow', attachmentPageShow);
   }
-  if (!channel) composerActions.append(delivery.button, enqueue);
+  if (!channel) composerActions.append(delivery.button, enqueue, ...(agent ? [agent] : []));
   composerActions.append(stop, send); composerBar.append(modelRow, composerActions);
   /* P1 自动备用的按会话状态：与 Classic 的 fallbackStatus 同一个交互形状
    * （details/summary + 转移明细），但数据源是逐会话协调器的快照。 */

@@ -246,6 +246,40 @@ test('lost manual receipt and refresh clear the previous role draft, read-only r
   assert.equal(ui.get('claim'), null);
 });
 
+test('branch rebind keeps private answers in the original task and clears them on actual denial', async t => {
+  const ui = await page(t);
+  const f = await fixture({ authorize: () => localAccess, delegateReadOnly: null });
+  const preset = (await f.save(2)).presets[0];
+  await f.act({ type: 'startManual', presetId: preset.id, issue: 'Approval', excerpt: 'Line A\nLine B' });
+  let read = f.read;
+  const owner = ui.mount({ read: () => read(), act: () => assert.fail('no submission') });
+  await owner.ready;
+  ui.fill('claim', 'Private answer A');
+  ui.fill('quote', 'Line B');
+  read = () => f.service.read({ ...scope, taskId: 'branch-b' });
+  await owner.rebind();
+  assert.equal(owner.hasDraft(), true);
+  assert.equal(ui.get('claim'), null);
+  assert.doesNotMatch(ui.host.textContent, /Private answer A|Line B|Approval/);
+  ui.fill('name', 'edited preset');
+  read = () => { throw Object.assign(Error(), { code: 'stale_parent' }); };
+  await owner.rebind();
+  assert.equal(ui.get('name'), null);
+  assert.equal(owner.hasDraft(), true);
+  read = f.read;
+  await owner.refresh();
+  assert.equal(ui.get('name').value, 'edited preset');
+  assert.equal(ui.get('claim').value, 'Private answer A');
+  assert.equal(ui.get('quote').value, 'Line B');
+  read = () => { throw Object.assign(Error(), { code: 'permission_denied' }); };
+  await owner.refresh();
+  assert.equal(owner.hasDraft(), false);
+  read = f.read;
+  await owner.refresh();
+  assert.equal(ui.get('claim').value, '');
+  assert.equal(ui.get('name').value, preset.name);
+});
+
 test('manual write failure hides the answer until refresh, restores it only to the same pending role and task', async t => {
   const ui = await page(t);
   const f = await fixture({ authorize: () => localAccess, delegateReadOnly: null });
@@ -431,4 +465,21 @@ test('unsaved recipient instructions prevent sending an earlier confirmed previe
   assert.match(ui.host.textContent, /未保存的改动/);
   ui.get('preview-review').click();
   assert.equal(ui.get('approve-review'), null);
+});
+
+test('Pi and Codex starter uses verified models, never overwrites edits or submits', async t => {
+  const ui = await page(t);
+  const profiles = [{ id: 'pi', model: 'magpie/grok/grok-4.7' }, { id: 'codex', model: 'another' },
+    { id: 'codex', model: 'grok/grok-4.7' }];
+  let calls = 0;
+  const view = { revision: 0, canEdit: true, canManual: true, presets: [], runs: [], records: [], review: { profiles } };
+  const panel = ui.mount({ read: () => view, act: () => { calls++; } });
+  await panel.ready;
+  ui.fill('name', 'custom');
+  assert.equal(ui.get('pair').disabled, true);
+  ui.fill('name', '');
+  ui.get('pair').click();
+  assert.deepEqual([...ui.host.querySelectorAll('[data-team=name]')].map(n => n.value), ['Pi + Codex', 'Pi', 'Codex']);
+  assert.equal(panel.hasDraft(), true);
+  assert.equal(calls, 0);
 });

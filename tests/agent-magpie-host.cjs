@@ -53,8 +53,33 @@ function fixture() {
       return createCodexProfile(args);
     } };
   const open = overrides => createMagpieHost({ ...options, ...overrides });
-  return { world, a, b, dataDir, codexConfig, roots, scope, acl, profiles, open };
+  return { world, a, b, dataDir, codexConfig, roots, scope, acl, profiles, open, options };
 }
+
+test('chat host lazily binds distinct registered projects and respects an explicit restriction', () => {
+  const { createChatAgentHost } = require('../server/agent-platform/chat-host.js');
+  const { reviewModels } = require('../server/agents/pi-review-profile.js');
+  const f = fixture(), { createStorePermissions, createCodexProfile, ...base } = f.options;
+  const adapters = { createStorePermissions, createCodexProfile, pi: { reviewModels } };
+  const all = { ...base, reviewProject: undefined };
+  const host = createChatAgentHost(all, adapters);
+  const a = f.scope(), b = f.scope(f.b);
+  denied(createChatAgentHost({ ...all, disabled: true }, adapters), a);
+  denied(createChatAgentHost({ ...all, reviewProject: '' }, adapters), b);
+  denied(host, { ...a, cwd: f.b });
+  assert.deepEqual(fs.readdirSync(f.dataDir), []);
+  const chat = { ...row, model: 'grok/grok-4.7' };
+  const first = host.chat(a, chat), second = host.chat(b, chat);
+  assert.ok(first.identity && second.identity && first.identity !== second.identity);
+  assert.equal(host.chat(a, chat).identity, first.identity);
+  denied(createChatAgentHost(base, adapters), b);
+  denied(host, { ...a, workspaceEpoch: b.workspaceEpoch });
+  f.roots.splice(0, 1);
+  denied(host, a);
+  assert.ok(host.enabled(b, 'codex'));
+  fs.appendFileSync(f.codexConfig, '\n');
+  denied(host, b);
+});
 
 function denied(host, scope) {
   assert.equal(host.enabled(scope, 'codex'), false);

@@ -7,6 +7,7 @@ const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { testTemp } = require('./fixtures/test-temp.cjs');
 const { fixture } = require('./fixtures/agent-platform.cjs');
+const { until } = require('./fixtures/provider-auth-rebuild-world.cjs');
 const { launchChromium } = require('./fixtures/provider-auth-rebuild-cdp.cjs');
 const { buildFixture } = require('./project-tasks-fixture.cjs');
 const root = path.resolve(__dirname, '../public');
@@ -28,7 +29,7 @@ function assets(req, res) {
 async function main() {
   const script = await buildFixture(world);
   let reason, enabled = false;
-  const launches = [], turns = [];
+  const launches = [], turns = [], reviews = [];
   const cwd = path.join(world, 'simulation', 'work');
   fs.mkdirSync(cwd, { recursive: true });
   const identity = 'a'.repeat(64);
@@ -37,13 +38,18 @@ async function main() {
   const f = await fixture({ world, assets, qualification: {
     enabled: () => enabled, chatProfile: () => ({ reason }),
     chat: () => ({ cwd, identity, claim: () => ({ identity }) }),
+    delegation: () => enabled,
+    profiles: () => enabled ? [{ id: 'codex', name: 'Codex', available: true, models: [{ id: 'offline', name: 'Offline' }] }] : [],
+    review: (_, target, task) => enabled && target === 'codex' ? {
+      cwd, identity, model: task.model, materialDigest: task.material.digest, claim: () => ({ identity, review: true }),
+    } : null,
   }, compose({ registry }) {
     registry.reserveExternal = async ({ cwd, cleanup }) => ({
       instanceId: 'fixture', cwd, assertCurrent() {}, release: () => cleanup({ instanceId: 'fixture' }),
     });
     return { drivers: { codex({ instanceId, onEvent, profile }) {
       launches.push(profile ? 'simulation' : 'driver');
-      const threadId = 'local-thread';
+      const threadId = profile?.review ? 'review-thread' : 'local-thread';
       return {
         probe: () => profile ? { available: true, models: [{ id: 'offline', name: 'Offline' }],
           evidence: { scope: 'simulation', source: 'codex', transport: 'stdio', production: false,
@@ -55,6 +61,10 @@ async function main() {
           if (text === 'reject') throw Object.assign(Error('rejected'), { acceptance: 'rejected' });
           const answer = turns.length ? '第二轮已核对。' : '第一轮已核对。';
           onEvent({ type: 'accepted', source: 'codex', scope: 'simulation', instanceId, threadId, turnId, seq: 1 });
+          if (profile?.review) {
+            reviews.push(text);
+            return { turnId, status: 'completed', text: '独立意见已就绪' };
+          }
           turns.push({ turnId, status: 'completed', messages: [{ role: 'user', text }, { role: 'assistant', text: answer }] });
           return { turnId, status: 'completed', text: answer };
         },
@@ -67,6 +77,8 @@ async function main() {
   try {
     driver = await launchChromium({ world, profile: path.join(world, 'profile'), env: { ...process.env, TEMP: world, TMP: world }, baseUrl: f.baseUrl });
     const { cdp, evaluate: js, wait, key, click, fill, screenshot } = driver;
+    // These writes include synchronous native ACL checks and a durable journal.
+    const receipt = (expr, label) => until(() => js(expr), label, 90_000);
     report.browser = (await cdp.send('Browser.getVersion')).product;
     cdp.on('Runtime.exceptionThrown', event => report.errors.push(event.exceptionDetails.exception?.description || 'exception'));
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: '(() => { const native = window.fetch.bind(window);' +
@@ -79,7 +91,8 @@ async function main() {
       await js('document.fonts.ready.then(()=>true)');
       await sleep(180);
       const data = await js('(' + function () {
-        const root = document.querySelector('.agent-platform') || document.querySelector('.pt-page');
+        const root = [...document.querySelectorAll('.agent-platform')].find(n => n.offsetWidth)
+          || document.querySelector('.pt-page') || document.querySelector('.agent-progress');
         const visible = [...root.querySelectorAll('button, textarea, input, summary')].filter(n => n.offsetWidth);
         return { width: innerWidth, height: innerHeight, language: document.documentElement.lang,
           dpr: devicePixelRatio, scale: getComputedStyle(document.documentElement).getPropertyValue('--font-scale'),
@@ -103,7 +116,7 @@ async function main() {
       await cdp.send('Page.navigate', { url: f.baseUrl + '/' });
       await wait('document.readyState==="complete" && window.pt && document.querySelector("#stream")?.textContent.includes("检查消息列表")', 'loaded');
       await sleep(420);
-      await js('extensionTest.emit({type:"execution_branch",bridgeRun:1,legacyOwner:extensionTest.legacyOwner,_seq:0,executionClassic:{branchEpoch:2,sessionId:"classic",observedAt:Date.now()}})');
+      await js('extensionTest.emit({type:"execution_branch",bridgeRun:1,legacyOwner:extensionTest.legacyOwner,_seq:1,executionClassic:{branchEpoch:2,sessionId:"classic",observedAt:Date.now()}})');
       await js('(async()=>{(await import("/ui-language.js")).setUiLanguage("' + lang + '");document.documentElement.dataset.theme="' + theme +
         '";document.documentElement.style.setProperty("--font-scale","' + (lang === 'en' ? 1.2 : 1) + '");return true})()');
       if (project === 'A') {
@@ -112,7 +125,56 @@ async function main() {
       }
       const input = project === 'A' ? '#runtimeView .rtc-composer textarea' : '#input';
       await wait(show(input), 'visible composer');
+      const agentTrigger = project === 'A' ? '.rtc-agent-workspace' : '#btnAgentWorkspace';
       await fill(input, 'draft-' + project);
+      const choose = async index => {
+        await click(agentTrigger);
+        await wait(show('#actionMenu [role=menuitem]'), 'agent menu');
+        await wait('document.querySelector("#actionMenu")?.getAnimations().every(a=>a.playState!=="running")', 'agent menu settled');
+        const item = '#actionMenu [role=menuitem]:nth-of-type(' + index + ')';
+        assert.match(await js('document.querySelector(' + JSON.stringify(item) + ').textContent'), index === 2 ? /Codex/ : /委派|Delegate/);
+        await click(item);
+      };
+      const direct = '#codexChat .ac-prompt';
+      await click(agentTrigger);
+      await wait(show('#actionMenu'), 'agent choices');
+      await key('Escape');
+      assert.equal(await js('document.activeElement.matches("' + agentTrigger + '")'), true);
+      await choose(2);
+      await wait(show(direct), 'central Codex chat');
+      await wait('!document.querySelector(".agent-conversations").hasAttribute("aria-busy")', 'independent history');
+      assert.equal(await js(show(input)), false);
+      assert.equal(await js('pt.view()'), project === 'A' ? 'runtime' : 'chat');
+      await fill(direct, 'separate-' + project);
+      await shot(prefix + '-direct');
+      await click('#codexChat [data-platform=back]');
+      await wait(show(input), 'back to original Pi');
+      assert.equal(await js('document.querySelector("' + input + '").value'), 'draft-' + project);
+      await choose(2);
+      assert.equal(await js('document.querySelector("' + direct + '").value'), 'separate-' + project);
+      await click('#codexChat [data-platform=back]');
+      await choose(3);
+      await wait(show('.agent-workspace-surface .ap-material summary'), 'inline delegation');
+      await wait(show('[data-ad=refresh]'), 'delegation ready');
+      assert.equal(await js('document.querySelector("#rightPane")?.hidden === false'), true);
+      assert.equal(await js('document.querySelector(".agent-workspace-surface .ac-prompt")'), null);
+      await click('.ap-material summary');
+      await click('[data-platform=use-draft]');
+      assert.equal(await js('document.querySelector("[data-platform=note]").value'), 'draft-' + project);
+      await click('[data-platform=preview]');
+      await wait(show('[data-platform=attach]'), 'draft preview');
+      await click('[data-platform=attach]');
+      await shot(prefix + '-side');
+      await click('.ap-material summary');
+      await click('[data-platform=clear]');
+      await fill('[data-platform=files]', 'notice.txt');
+      await click('[data-platform=back]');
+      await wait('document.querySelector("#rightPane").hidden', 'hide inline workspace');
+      await choose(3);
+      await wait(show('[data-platform=files]'), 'restore same panel');
+      assert.equal(await js('document.querySelector("[data-platform=files]").value'), 'notice.txt');
+      await click('[data-platform=back]');
+      await sleep(250);
       const before = f.calls.length;
       await click('#projectTasks');
       await wait(show('.pt-collaborate'), 'tasks');
@@ -268,7 +330,10 @@ async function main() {
     assert.deepEqual(fs.readdirSync(f.dataDir), []);
     enabled = true;
     const prompt = '[data-conversation=prompt]';
+    await wait('!document.querySelector(".agent-conversations").hasAttribute("aria-busy")', 'project history loaded');
     await click('[data-conversation=new]');
+    await wait('document.querySelector("[data-conversation=prompt]")?.offsetWidth > 0 && ' +
+      '!document.querySelector(".agent-conversations").hasAttribute("aria-busy")', 'draft editor ready');
     await click('[data-conversation=probe]');
     await wait('!document.querySelector("[data-field=codex-model]").disabled', 'simulation enabled');
     await click('[data-field=codex-model]');
@@ -284,7 +349,7 @@ async function main() {
       await click('[data-conversation=review]');
       assert.match(await js('pt.body()'), /确认模拟发送/);
       await click('[data-conversation=confirm]');
-      await wait('pt.body().includes(' + JSON.stringify(expected) + ') && !document.querySelector("textarea.ac-prompt").readOnly', expected);
+      await receipt('pt.body().includes(' + JSON.stringify(expected) + ') && !document.querySelector("textarea.ac-prompt").readOnly', expected);
     }
     await send('请核对材料。', '第一轮已核对');
     assert.match(turns[0].messages[0].text, /Example 0/);
@@ -311,6 +376,89 @@ async function main() {
     assert.deepEqual(f.actions, []);
     assert.equal(await js('document.querySelector("[data-conversation=review]").disabled'), true);
     await shot('A-light-history');
+    await click('[data-platform=pi]');
+    await wait(show('.rtc-agent-workspace'), 'return to A');
+    await click('#codexThreads button');
+    await wait(show('#codexChat .ac-prompt'), 'sidebar restores independent chat');
+    assert.equal(await js('document.querySelector(".ac-prompt").value'), 'separate-A');
+    await click('[data-conversation=refresh]');
+    await receipt('document.querySelectorAll("#codexThreads button").length === 2', 'history joined sidebar');
+    await click('#codexThreads button:last-of-type');
+    await receipt('pt.body().includes("第二轮已核对")', 'sidebar opens history');
+    assert.equal(launches.length, count);
+    enabled = true;
+    await click('[data-conversation=probe]');
+    await wait('!document.querySelector("[data-conversation=probe]").disabled', 'recheck');
+    await send('独立续聊。', '独立续聊。');
+    assert.equal(turns.length, 3);
+    assert.equal(turns[2].messages[0].text, '独立续聊。');
+    await shot('A-light-resumed');
+    await click('#codexChat [data-platform=back]');
+    await click('.rtc-agent-workspace');
+    await wait(show('#actionMenu'), 'open agents');
+    await key('Home');
+    await key('ArrowDown');
+    await key('ArrowDown');
+    await key('Enter');
+    await wait(show('[data-platform=profiles]'), 'open delegation from keyboard');
+    await wait('!document.querySelector("[data-ad=refresh]").disabled', 'loaded records');
+    assert.equal(await js('document.querySelector("[data-platform=files]").value'), 'notice.txt');
+    await click('[data-platform=clear]');
+    await click('[data-platform=use-draft]');
+    await click('[data-platform=preview]');
+    await wait(show('[data-platform=attach]'), 'review excerpt');
+    await click('[data-platform=attach]');
+    await click('[data-platform=profiles]');
+    await wait(show('[data-ad=codex]'), 'offline reviewer');
+    await fill('[data-ad=codex]', '检查这段摘录');
+    await wait('!document.querySelector("[data-ad=delegate]").disabled', 'ready for delegation');
+    await click('[data-ad=delegate]');
+    await click('[data-platform=back]');
+    await receipt('document.querySelector(".agent-progress")?.innerText.includes("待带回")', 'receipt in parent');
+    assert.equal(reviews.length, 1);
+    assert.match(reviews[0], /draft-A/);
+    assert.doesNotMatch(reviews[0], /独立续聊|separate-A|notice.txt/);
+    assert.deepEqual(f.actions, []);
+    await shot('A-light-progress');
+    await click('.agent-progress button');
+    await receipt('!!document.querySelector("[data-batch] .ad-text")?.offsetWidth && pt.body().includes("独立意见已就绪")', 'inspect returned review');
+    await shot('A-light-returned');
+    await click('[data-platform=back]');
+    await js('pt.focus("B").then(()=>true)');
+    await wait('document.querySelector(".pj-sess.on")?.dataset.conversationId===pt.ids.B', 'B');
+    assert.equal(await js(show('.agent-progress')), false);
+    assert.equal(await js(show('#codexThreads')), false);
+    await js('pt.focus("A").then(()=>true)');
+    await wait('document.querySelector(".pj-sess.on")?.dataset.conversationId===pt.ids.A', 'A restored');
+    await wait(show('.agent-progress'), 'return to A with receipt');
+    await click('.agent-progress button');
+    await wait(show('[data-batch] .ad-text'), 'A restored with review');
+    // A new epoch alone can represent the same native path. Simulate the
+    // previous sibling returned by branchBoundary on a real fork as well.
+    f.a.branchBoundary = 'prior-sibling';
+    f.a.branchEpoch++;
+    await js('(async()=>{const {runtimeStore,refreshRuntimeViews}=await import("/runtime-state.js");runtimeStore.get(pt.ids.A).branchEpoch++;refreshRuntimeViews();return true})()');
+    await wait('!document.querySelector(".agent-workspace-surface")', 'old branch cleared');
+    assert.equal(await js(show('.agent-progress')), false);
+    await click('.rtc-agent-workspace');
+    await wait(show('#actionMenu [role=menuitem]'), 'branch agent menu');
+    await wait('document.querySelector("#actionMenu")?.getAnimations().every(a=>a.playState!=="running")', 'branch menu settled');
+    assert.equal(await js(`(() => {
+      const action = document.querySelector('#actionMenu [role=menuitem]:nth-of-type(3)');
+      const { x, y, width, height } = action.getBoundingClientRect();
+      return action.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    })()`), true, 'branch warning must not intercept the menu click');
+    await screenshot(path.join(out, 'A-light-branch-menu.png'));
+    await click('#actionMenu [role=menuitem]:nth-of-type(3)');
+    await wait(show('[data-platform=files]'), 'branch draft restored');
+    assert.equal(await js('document.querySelector("[data-platform=note]").value'), 'draft-A');
+    assert.match(await js('document.querySelector(".ap-material summary").textContent'), /选择材料|Choose material/);
+    await wait('document.querySelector("[data-ad=refresh]")?.getAttribute("aria-busy")==="false"', 'new branch read');
+    assert.equal(await js(show('[data-batch]')), false);
+    await shot('A-light-branch-restored');
+    await click('[data-platform=back]');
+    assert.equal(reviews.length, 1);
+    assert.deepEqual(f.actions, []);
     assert.deepEqual(driver.blocked, []);
     assert.deepEqual(report.errors, []);
     report.completedTurns = turns.length;

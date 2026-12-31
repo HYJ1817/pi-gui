@@ -38,6 +38,11 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
     const workspace = projectDirectory(target.scope.cwd);
     check(workspace.cwd === target.scope.cwd && (!conversationId || same(workspace, target.scope)), 'stale_workspace');
     const owner = conversationId ? registry.getOwner(conversationId) : classicOwner();
+    // A new registered project draft has a verified workspace but no Pi
+    // process. Its independent Codex thread needs no fabricated Pi owner.
+    if (conversationId && owner === null && registry.historyTarget(conversationId)?.sessionId === null) {
+      return { ...workspace, owner, conversationId, workspace: target.scope };
+    }
     check(owner && owner.conversationId === (conversationId || 'classic-chat')
       && owner.workspaceEpoch === target.scope.workspaceEpoch, 'stale_workspace');
     return { ...workspace, owner, conversationId, workspace: target.scope };
@@ -46,12 +51,21 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
     try { return same(resolve(scope.conversationId), scope); }
     catch { return false; }
   }
+  // An accepted Codex turn and its final journal write may outlive a Pi
+  // owner. Require the original registered conversation and physical project.
+  // Neither dispatch nor the HTTP response inherits the replacement owner.
+  function settlementScope(scope) {
+    if (!scope.conversationId) return scope;
+    const next = resolve(scope.conversationId);
+    check(same(next, { ...scope, owner: next.owner }), 'stale_workspace');
+    return next;
+  }
   const journal = privateJournal({ dataDir, protectedRoots, current, createStoreDisk });
   // Keep the directory witnesses for the lifetime of this host. Request-local
   // dispatch and authorization still capture the exact branch and owner.
   const ledger = createLedger(dataDir, opts => createStoreDisk({ ...opts, protectedRoots }));
   const teamStorage = { revisions: new Map() };
-  const chats = createConversations({ journal, registry, current, createDriver: drivers.codex,
+  const chats = createConversations({ journal, registry, current, settlementScope, createDriver: drivers.codex,
     enabled: scope => qualification?.enabled(scope, 'codex') === true,
     profileFor: (scope, chat) => qualification?.chat(scope, chat) });
 
@@ -70,7 +84,8 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
       catch { return false; }
     }
     const { projectId, workspaceId, workspaceEpoch, cwd, owner } = scope;
-    const parent = { projectId, workspaceId, workspaceEpoch, conversationId: owner.conversationId,
+    check(owner || area === 'conversations' || area === 'material', 'stale_parent');
+    const parent = owner && { projectId, workspaceId, workspaceEpoch, conversationId: owner.conversationId,
       nativeSessionId: owner.sessionId };
     const live = expected => same(expected, parent) && current(scope) && Boolean(owner.sessionId)
       && Number.isSafeInteger(branchEpoch) && (conversationId

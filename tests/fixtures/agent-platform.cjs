@@ -43,7 +43,7 @@ async function fixture({ world = testTemp('pi-platform-http-'), assets, qualific
   });
   function branch(record, capture) {
     const cut = { leafId: 'fixture', branchEpoch: record.branchEpoch };
-    capture([], cut, () => null);
+    capture([], cut, () => record.branchBoundary ?? null);
     return cut;
   }
   const { createRuntimeRegistry } = await import('../../server/runtime-registry.js');
@@ -54,7 +54,7 @@ async function fixture({ world = testTemp('pi-platform-http-'), assets, qualific
     getOwner: id => records.get(id)?.owner,
     historyTarget: id => {
       const record = records.get(id);
-      return record && { cwd: record.workspace.cwd, locator: { ...record.workspace, conversationId: id }, restricted: record.restricted };
+      return record && { cwd: record.workspace.cwd, sessionId: record.owner?.sessionId ?? record.sessionId ?? null, locator: { ...record.workspace, conversationId: id }, restricted: record.restricted };
     },
     workspaceIdentityOf: id => {
       const w = records.get(id)?.workspace;

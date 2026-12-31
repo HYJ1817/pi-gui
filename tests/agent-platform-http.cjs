@@ -127,6 +127,141 @@ test('real local HTTP admission binds Classic and Runtime and fails closed on a 
   assert.deepEqual(fs.readdirSync(dataDir), []);
 });
 
+test('a registered draft can start independent chat before Pi, never act as a parent', async t => {
+  const { request, a, actions } = await open(t);
+  const owner = a.owner;
+  a.owner = null;
+  const read = () => request(a, 'conversations', 'read');
+  assert.deepEqual((await read()).result, { items: [] });
+  assert.equal((await request(a, 'material', 'preview', { selection: { files: ['notice.txt'] } })).ok, true);
+  for (const area of ['delegations', 'teams']) assert.equal((await request(a, area, 'read')).code, 'stale_parent');
+  assert.equal((await request(a, 'conversations', 'read', {}, { body: { owner } })).code, 'stale_workspace');
+  a.sessionId = owner.sessionId;
+  assert.equal((await read()).code, 'stale_workspace');
+  a.owner = owner;
+  assert.equal((await request(a, 'conversations', 'read', {}, { body: { owner: null } })).code, 'stale_workspace');
+  assert.deepEqual(actions, []);
+});
+
+for (const interrupt of [false, true]) test(`first Pi launch after native acceptance preserves ${
+  interrupt ? 'an interrupt' : 'a completed turn'} through the real Codex protocol`, async t => {
+  const { createRuntimeRegistry } = await import('../server/runtime-registry.js');
+  const { createCodexInteractive, createCodexProfile } = await import('../server/agents/codex-interactive.js');
+  const accepted = Promise.withResolvers();
+  let registry, launches = 0, terminal = 0;
+  const f = await fixture({ compose({ registry: parent, dataDir }) {
+    registry = createRuntimeRegistry({ dataDir });
+    parent.reserveExternal = registry.reserveExternal;
+    const root = path.join(dataDir, 'dedicated'), cwd = path.join(root, 'work'), home = path.join(root, 'home');
+    for (const dir of [cwd, home]) fs.mkdirSync(dir, { recursive: true });
+    const options = { root, cwd, home, accountId: 'user-test', offlineLaunch() {
+      launches++;
+      return { executable: process.execPath, args: [path.join(__dirname, 'fixtures/codex-interactive-server.cjs'),
+        interrupt ? 'wait' : 'normal'] };
+    } };
+    const { identity } = createCodexProfile({ ...options, authorize: () => false });
+    return {
+      qualification: { enabled: () => true, chat: () => ({ cwd, identity,
+        claim: input => createCodexProfile({ ...options, identity, ...input }) }) },
+      drivers: { codex: args => createCodexInteractive({ ...args, onEvent(event) {
+        args.onEvent(event);
+        if (event.type === 'accepted') { f.a.owner = owner; accepted.resolve(); }
+        if (event.type === 'terminal') terminal++;
+      } }) },
+    };
+  } });
+  t.after(async () => { await f.close(); await registry.dispose(); });
+  const owner = f.a.owner;
+  f.a.owner = null;
+  const command = { commandId: 'accepted-before-pi', revision: 0, model: 'demo-small', prompt: 'first', confirm: true };
+  const request = (method, params) => f.request(f.a, 'conversations', method, params);
+  const turn = request('submit', command);
+  await Promise.race([accepted.promise, turn]);
+  assert.equal(f.a.owner, owner);
+  if (interrupt) {
+    const [row] = (await request('read')).result.items;
+    assert.equal(row.status, 'running');
+    assert.equal((await request('interrupt', { id: row.id, commandId: 'wrong-command' })).code, 'missing');
+    assert.equal((await request('interrupt', { id: row.id, commandId: command.commandId })).result?.requested, true);
+  }
+  assert.equal((await turn).code, 'stale_workspace');
+  const [saved] = (await request('read')).result.items;
+  assert.equal(saved.status, 'idle');
+  assert.equal(saved.revision, 1);
+  assert.equal((await request('submit', command)).result.turns[0].status, interrupt ? 'interrupted' : 'completed');
+  assert.equal(terminal, 1);
+  assert.equal(launches, 1);
+  assert.equal(registry.liveCount(), 0);
+});
+
+test('first Pi launch fences dispatch but does not strand an independent chat receipt', async t => {
+  const identity = 'a'.repeat(64);
+  let cwd, promote, stage, sends = 0, releases = 0;
+  const f = await fixture({ qualification: {
+    enabled: () => true,
+    chat: () => ({ cwd, identity, claim: () => ({ identity }) }),
+  }, compose({ dataDir, registry }) {
+    cwd = path.join(dataDir, 'profile', 'work');
+    fs.mkdirSync(cwd, { recursive: true });
+    registry.reserveExternal = async ({ cleanup }) => ({
+      instanceId: 'offline', cwd, assertCurrent() {},
+      async release() {
+        await cleanup({ instanceId: 'offline' });
+        releases++;
+        if (stage !== 'probe') promote();
+      },
+    });
+    return { drivers: { codex({ onEvent, instanceId }) {
+      const threadId = 'thread', turnId = 'turn';
+      return {
+        probe() {
+          if (stage === 'probe') promote();
+          return { available: true, models: [{ id: 'offline', name: 'Offline' }],
+            evidence: { scope: 'simulation', source: 'codex', transport: 'stdio', production: false,
+              handshake: 'yes', account: 'yes', catalog: 'yes' } };
+        },
+        start: ({ model }) => ({ model, threadId }),
+        turn() {
+          sends++;
+          onEvent({ type: 'accepted', scope: 'simulation', source: 'codex', instanceId, threadId, turnId, seq: 1 });
+          return { turnId, status: 'completed', text: 'done' };
+        },
+        close: () => ({ instanceId, cleanup: 'confirmed', exited: true }),
+      };
+    } } };
+  } });
+  t.after(f.close);
+  const { a, b, request } = f;
+  const owner = a.owner;
+  const send = (record, id) => request(record, 'conversations', 'submit',
+    { commandId: id, model: 'offline', prompt: 'check', revision: 0, confirm: true });
+  const list = async entry => (await request(entry, 'conversations', 'read')).result.items;
+  promote = () => { a.owner = owner; };
+  stage = 'probe';
+  a.owner = null;
+  assert.equal((await send(a, 'before-pi')).code, 'stale_workspace');
+  assert.equal(sends, 0);
+  assert.deepEqual(await list(a), []);
+  assert.equal((await send(a, 'before-pi')).code, 'stale_workspace');
+  stage = 'release';
+  a.owner = null;
+  assert.equal((await send(a, 'after-pi')).code, 'stale_workspace');
+  const [item] = await list(a);
+  assert.equal(item.status, 'idle');
+  assert.equal(item.revision, 1);
+  assert.equal((await send(a, 'after-pi')).result.turns[0].text, 'done');
+  assert.deepEqual(await list(b), []);
+  assert.equal(sends, 1);
+  assert.equal(releases, 2);
+  // A revoked project must never gain the same settlement exception.
+  promote = () => { b.restricted = true; };
+  assert.equal((await send(b, 'other-project')).code, 'stale_workspace');
+  b.restricted = false;
+  assert.equal((await list(b))[0].status, 'unknown');
+  assert.equal(sends, 2);
+  assert.equal(releases, 3);
+});
+
 test('preview proof belongs to this physical project and the actual file at send time', async t => {
   const { a, b, request, actions, dataDir } = await open(t);
   const selection = { files: ['notice.txt'] };

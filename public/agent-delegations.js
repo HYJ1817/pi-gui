@@ -141,13 +141,17 @@ function stopIds(value) {
 // One host instance per captured parent. Never read a composer, cache content
 // in browser storage, or include preview text in a renderer command.
 export function mountDelegations(container, { invoke, material, profiles } = {}) {
+  return mount(container, { invoke, material, profiles });
+}
+
+function mount(container, { invoke, material, profiles }, previous) {
   mounted.get(container)?.dispose();
   const root = el('section', 'agent-delegations');
   container.append(root);
   const choices = profilesOf(profiles);
   const first = choices.find(p => p.enabled);
-  const selected = new Map(choices.map(p => [p.id, { checked: first === p, model: p.models[0]?.id }]));
-  const drafts = new Map(), expanded = new Set(), flights = new Set(), keys = new Map();
+  const selected = previous?.selected ?? new Map(choices.map(p => [p.id, { checked: first === p, model: p.models[0]?.id }]));
+  const drafts = new Map(previous?.drafts), expanded = new Set(), flights = new Set(), keys = new Map();
   const awaitingBatch = new Set(), recordedCommands = new Set(), confirmedStops = new Set();
   let lookupTimer, reloadAfterExplicit = false;
   let permit, permitTimer, permitOutcome = '', permitReadFailed = false, branchUnavailable = false;
@@ -933,6 +937,11 @@ export function mountDelegations(container, { invoke, material, profiles } = {})
   const owner = { dispose };
   mounted.set(container, owner);
   render();
-  return { dispose, ready: reload(true), hasDraft: () => !!permit || [...drafts.values()].some(Boolean),
+  return { dispose, ready: reload(true), refresh: () => reload(true), hasDraft: () => !!permit || [...drafts.values()].some(Boolean),
+    // Retain local input only. Rebuild the controls with no history, live
+    // stops, permit, command IDs or pending callbacks from the old branch.
+    rebind: () => mount(container, { invoke, material, profiles }, {
+      selected: structuredClone(selected), drafts: [...drafts],
+    }),
     materialChanged() { if (alive() && !revoked) rereadMaterial(false); } };
 }

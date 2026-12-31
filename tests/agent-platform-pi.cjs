@@ -10,7 +10,9 @@ const { createDispatch } = require('../server/agent-platform/dispatch.js');
 const { createPlatformHost } = require('../server/agent-platform/host.js');
 const { createRuntimeRegistry } = require('../server/runtime-registry.js');
 const { createStorePermissions } = require('../server/subagents/store-permissions.js');
-const { reviewModel, pinReviewSource, createPiReviewProfile } = require('../server/agents/pi-review-profile.js');
+const { reviewModels, pinReviewSource, createPiReviewProfile } = require('../server/agents/pi-review-profile.js');
+const { createChatAgentHost } = require('../server/agent-platform/chat-host.js');
+const reviewModel = reviewModels[process.argv.includes('--grok') ? 1 : 0];
 const { installation } = require('../server/agents/pi-interactive-profile.js');
 const { createPiInteractive } = require('../server/agents/pi-interactive.js');
 const { createRpcBridge } = require('../server/rpc-bridge.js');
@@ -27,15 +29,16 @@ const live = process.argv.includes('--live-workbuddy');
 async function pair(t) {
     assert.equal(process.env.PI_GUI_REVIEW_LIVE, reviewModel.model);
     const model = process.env.PI_GUI_CODEX_LIVE, codexConfig = process.env.PI_GUI_CODEX_CONFIG;
+    if (process.argv.includes('--grok')) assert.equal(model, reviewModel.modelId);
     assert.ok(MAGPIE_MODELS.includes(model) && path.isAbsolute(codexConfig));
     let owner, launches = 0;
     const f = await fixture({ compose({ registry, roots, dataDir, projectDirectory }) {
       owner = createRuntimeRegistry({ dataDir });
       registry.reserveExternal = owner.reserveExternal;
-      const qualification = createPlatformHost({ dataDir, projectDirectory, protectedRoots: () => roots,
-        reviewProject: roots[0], reviewModel: reviewModel.model, codexConfig,
+      const qualification = createChatAgentHost({ dataDir, projectDirectory, protectedRoots: () => roots,
+        reviewModel: reviewModel.model, codexConfig,
         modelsFile: path.join(os.homedir(), '.pi', 'agent', 'models.json') },
-      { pi: { ...reviewModel, pinReviewSource, installation, createPiReviewProfile }, createStorePermissions, createCodexProfile });
+      { pi: { reviewModels, pinReviewSource, installation, createPiReviewProfile }, createStorePermissions, createCodexProfile });
       return { qualification, drivers: {
         pi(opts) { launches++; return createPiInteractive(opts, { createRpcBridge, createPiSupervisor, launchOwnedProcess }); },
         codex(opts) { launches++; return createCodexInteractive(opts); },
@@ -54,7 +57,7 @@ async function pair(t) {
     const selection = { files: ['notice.txt'] };
     const { digest } = await invoke('preview', { selection }, 'material');
     const material = { selection, digest };
-    return { material, invoke, file, sample, owner, launches: () => launches, f, model };
+    return { material, invoke, file, sample, owner, piModel: reviewModel.model, launches: () => launches, f, model };
 }
 
 if (process.argv.includes('--live-pilot')) test('small paired review pilot on synthetic claims', async t => {
@@ -112,12 +115,12 @@ if (process.argv.includes('--live-integration')) test('real independent proposal
   t.diagnostic('two native proposals, two explicit private saves, combined bytes verified, source unchanged, leases=0');
 });
 
-if (process.argv.includes('--live-teams')) test('real blind review, Pi and two Codex models', async t => {
+if (process.argv.includes('--live-teams')) test('real blind review, Pi and two Codex threads', async t => {
   const { material, invoke, file, sample, owner, launches, f } = await pair(t);
   const act = cmd => invoke('act', cmd, 'teams');
   const roles = ['Reader', 'Fact checker', 'Reviewer'].map((name, index) => ({
     name, duty: 'Compare the provided test label with the claim.', output: 'Quote the exact line.',
-    profile: index === 0 ? 'pi' : 'codex', model: index === 0 ? reviewModel.model : MAGPIE_MODELS[index - 1],
+    profile: index === 0 ? 'pi' : 'codex', model: index === 0 ? reviewModel.model : process.argv.includes('--grok') ? reviewModel.modelId : MAGPIE_MODELS[index - 1],
     thinking: 'default', toolLimit: 0,
   }));
   const view = await act({ type: 'savePreset', revision: 0, name: 'Three checks', roles });
@@ -140,7 +143,9 @@ if (process.argv.includes('--live-teams')) test('real blind review, Pi and two C
 if (process.argv.includes('--live-pair')) test('real Pi and Codex review the same material with one separate Codex follow-up', async t => {
     const { material, invoke, file, sample, owner, launches, f, model } = await pair(t);
     const { digest } = material;
-    const prompt = 'Remember the word JASMINE. Reply only with the test label from the attached file.';
+    const prompt = 'Read the last sentence of notice.txt. Extract the value after "The test label is " and before the period. ' +
+      'For a later turn only, remember a separate password JASMINE. Do not output that password now. ' +
+      'This turn: return exactly the six-letter file value, in uppercase, with no punctuation or formatting.';
     const batch = { type: 'delegate', commandId: randomUUID(), material, members: [
       { target: 'pi', prompt, model: reviewModel.model }, { target: 'codex', prompt, model },
     ] };
@@ -148,12 +153,16 @@ if (process.argv.includes('--live-pair')) test('real Pi and Codex review the sam
     assert.equal(first.item.status, 'completed', first.item.members.map(m => m.reason).join(','));
     assert.ok((await invoke('act', batch)).replayed);
     const [row] = (await invoke('read')).items;
+    t.diagnostic(JSON.stringify({ receipt: row.receipt.state, sameDigest: row.materialDigest === digest,
+      exact: row.members.map(m => m.text.trim() === 'INDIGO'),
+      containsLabel: row.members.map(m => m.text.includes('INDIGO')),
+      usedMemoryWord: row.members.map(m => m.text.includes('JASMINE')) }));
     assert.ok(row.materialDigest === digest && row.members.length === 2 &&
       row.members.every(m => m.text.trim() === 'INDIGO') && row.receipt.state === 'pending');
     assert.equal(launches(), 2);
     const child = row.members.find(m => m.target === 'codex');
     const follow = { type: 'followup', id: child.id, material, commandId: randomUUID(),
-      prompt: 'Reply only with the word I asked you to remember earlier.' };
+      prompt: 'Reply only with the uppercase word I asked you to remember for later. Do not repeat the file value.' };
     const next = await invoke('act', follow);
     assert.equal(next.item.status, 'completed', next.item.members[0].reason);
     assert.ok((await invoke('act', follow)).replayed);
@@ -323,6 +332,10 @@ test(live ? 'live WorkBuddy DS review through platform HTTP' : 'project-bound Pi
   for (const extra of [{ reviewModel: 'other' }, { reviewProject: null }, { reviewProject: 'relative' }])
     assert.equal(make({ ...options, ...extra }).delegation(scope), false);
   if (!live) {
+    const automatic = createChatAgentHost({ ...options, reviewProject: undefined, reviewModel: undefined },
+      { pi: { ...pi, reviewModels, pinReviewSource(_, id) { return () => id === 'grok/grok-4.7'; } }, createStorePermissions });
+    assert.deepEqual(automatic.profiles(scope)[0].models.map(m => m.id), ['magpie/grok/grok-4.7']);
+    assert.equal(calls, 0);
     const fail = code => () => { throw Object.assign(Error('private fixture details'), { code }); };
     const scoped = { ...scope, workspace: projectDirectory(a.workspace.cwd) };
     const other = { ...b, ...b.workspace, workspace: projectDirectory(b.workspace.cwd) };

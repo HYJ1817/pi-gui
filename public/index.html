@@ -82,6 +82,7 @@
       </div>
       <div class="group-body" id="groupBody">
         <button type="button" class="nav-item" id="projectTasks"><svg class="ni-ic" data-icon="task" aria-hidden="true" focusable="false"></svg><span class="ni-label" data-ui-zh="项目任务" data-ui-en="Project tasks">项目任务</span></button>
+        <div id="codexThreads" hidden></div>
         <div class="projects" id="projects"><div class="hint-empty">加载中…</div></div>
       </div>
     </div>
@@ -253,6 +254,13 @@
               <span class="model-chip-badge" id="thinkBadge" hidden></span>
               <svg class="model-chip-chevron" data-icon="chevronDown" aria-hidden="true" focusable="false"></svg>
             </button>
+            <button type="button" class="chip agent-workspace-trigger" id="btnAgentWorkspace" aria-haspopup="menu"
+              title="切换 Agent 或协作" aria-label="切换 Agent 或协作"
+              data-ui-title-zh="切换 Agent 或协作" data-ui-title-en="Switch agent or collaborate"
+              data-ui-aria-zh="切换 Agent 或协作" data-ui-aria-en="Switch agent or collaborate">
+              <svg data-icon="layers" aria-hidden="true" focusable="false"></svg>
+              <span>Pi</span>
+            </button>
             <!-- 兼容/诊断镜像：真实的思考入口已合并进 #btnModel。
                  保留隐藏节点是为了让既有状态读取（disabled / thinkText）与
                  读屏之外的诊断路径继续看到 Pi 的权威值；它不可聚焦、不可见。 -->
@@ -272,6 +280,7 @@
     </div>
 
     <section class="work-surface" id="workSurface" aria-label="工作区" hidden></section>
+    <div id="codexChat" hidden></div>
     <section class="runtime-conversation-view" id="runtimeView" aria-label="当前会话" hidden></section>
   </main>
 

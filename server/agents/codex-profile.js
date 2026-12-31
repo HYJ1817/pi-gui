@@ -37,7 +37,21 @@ function checkLocation(root, cwd, home) {
   // above that boundary (e.g. the user's real home above Windows TEMP).
 }
 
-function checkContents({ root, home, cwd, accountId }) {
+function checkContents(profile) {
+  try { inspectContents(profile); }
+  catch (error) {
+    // A running Magpie session can retire a temporary home file between
+    // readdir and lstat. Never skip an entry or retry a model request.
+    // Revalidate the pinned directories and require one complete new scan.
+    if (!profile.magpie || error?.code !== 'ENOENT' ||
+        !error.path?.startsWith(profile.home + path.sep)) throw error;
+    requireSafe(fingerprint(profile) === profile.identity, 'scope_changed');
+    inspectContents(profile);
+    requireSafe(fingerprint(profile) === profile.identity, 'scope_changed');
+  }
+}
+
+function inspectContents({ root, home, cwd, accountId }) {
   // The controlled work area is material-only. Reject project configuration,
   // hooks, links to other trees, multi-linked files and unknown root siblings.
   requireSafe(fs.readdirSync(root).every(name => [home, cwd].includes(path.join(root, name))));

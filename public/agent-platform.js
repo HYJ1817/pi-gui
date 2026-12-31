@@ -16,11 +16,12 @@ const areas = Object.keys(labels);
 const row = () => el('div', 'ap-row');
 const message = code => {
   switch (code) {
+    case 'mixed_note': return t('文本摘录和项目文件请分开附加。', 'Attach either a text excerpt or project files.');
     case 'invalid_commit': return t('请填写 HEAD 或完整提交哈希。', 'Enter HEAD or a full commit hash.');
     case 'invalid_section': return t('请按 SPEC.md:2-8 的格式填写行号范围。', 'Use line ranges such as SPEC.md:2-8.');
     case 'invalid_selection': return t('请选择材料，文件和片段合计不超过 24 项。', 'Select up to 24 files and excerpts.');
     case 'patch_files': return t('附加差异前请先填写文件路径。', 'Specify files before adding changes.');
-    case 'sensitive_input': case 'sensitive': return t('可能含敏感信息，已排除。', 'Potential sensitive data excluded.');
+    case 'secret': case 'sensitive_input': case 'sensitive': return t('可能含敏感信息，已排除。', 'Potential sensitive data excluded.');
     case 'limit': return t('超出材料上限', 'Material limit exceeded');
     case 'missing': return t('文件不存在', 'File missing');
     case 'git_scope': case 'git_unavailable': return t('无法核实 Git 版本。', 'Git version unavailable.');
@@ -38,6 +39,10 @@ function button(key, text, run, style = 'tiny') {
 
 const lines = value => value.split('\n').map(item => item.trim()).filter(Boolean);
 function selectionOf(draft) {
+  if (draft.note?.trim()) {
+    if (draft.files.trim() || draft.sections.trim() || draft.commit.trim() || draft.patch) throw Error('mixed_note');
+    return { note: draft.note };
+  }
   const files = lines(draft.files);
   const sections = lines(draft.sections).map(line => {
     const match = /^(.+):(\d+)-(\d+)$/.exec(line);
@@ -53,10 +58,9 @@ function selectionOf(draft) {
   return { files, sections, commit, patch: draft.patch };
 }
 
-// Local preview and dispatch reference have different contracts. Only the
-// former contains text. Each destination has its own independent confirmation.
-function materialPicker(host, invoke, active, changed) {
-  const draft = { files: '', sections: '', commit: '', patch: false };
+// A file reference never carries file bytes. Pasted notes carry only the explicit excerpt.
+function materialPicker(host, invoke, active, changed, readDraft) {
+  const draft = { note: '', files: '', sections: '', commit: '', patch: false };
   const box = el('details', 'ap-material');
   const title = el('summary');
   const form = el('div', 'ap-stack');
@@ -65,7 +69,7 @@ function materialPicker(host, invoke, active, changed) {
   const actions = row();
   const preview = button('preview', '', request);
   const clear = button('clear', '', () => {
-    for (const key of ['files', 'sections', 'commit']) fields[key].input.value = draft[key] = '';
+    for (const key of Object.keys(fields)) fields[key].input.value = draft[key] = '';
     patch.setChecked(false);
     draft.patch = false;
     invalidate();
@@ -86,6 +90,22 @@ function materialPicker(host, invoke, active, changed) {
     return { label, caption, input };
   }
   const fields = { files: field('files', 2), sections: field('sections', 2), commit: field('commit') };
+  let copy;
+  if (readDraft) {
+    fields.note = field('note', 3);
+    fields.note.input.maxLength = 32000;
+    copy = button('use-draft', '', () => {
+      const text = readDraft();
+      if (!text || text.length > 32000 || draft.note) {
+        notice(t('需要一段不超过 32000 字符的 Pi 草稿和空白摘录。', 'Use a Pi draft of up to 32,000 characters and an empty excerpt.'), true);
+        return;
+      }
+      fields.note.input.value = draft.note = text;
+      invalidate();
+      fields.note.input.focus();
+    }, 'tiny ghost');
+    form.append(fields.note.label, copy);
+  }
   const advanced = el('details', 'ap-stack');
   const more = el('summary');
   const patch = createSettingsToggle({ onChange(value) { draft.patch = value; invalidate(); } });
@@ -108,7 +128,7 @@ function materialPicker(host, invoke, active, changed) {
       ? t('已附加材料', 'Attached material') + ' · ' + confirmed.view.included.length
       : t('选择材料', 'Choose material');
   }
-  function invalidate() {
+  function invalidate(notify = true) {
     version++;
     const wasConfirmed = !!confirmed;
     current = confirmed = null;
@@ -117,7 +137,7 @@ function materialPicker(host, invoke, active, changed) {
     notice('');
     result.replaceChildren();
     summary();
-    if (wasConfirmed) changed();
+    if (wasConfirmed && notify) changed();
   }
   function show() {
     result.replaceChildren();
@@ -181,6 +201,10 @@ function materialPicker(host, invoke, active, changed) {
   }
   function localize() {
     summary();
+    if (copy) {
+      fields.note.caption.textContent = t('粘贴文本摘录，或在下方选择文件', 'Paste an excerpt or select files below');
+      copy.textContent = t('复制 Pi 草稿', 'Copy Pi draft');
+    }
     fields.files.caption.textContent = t('项目相对路径，每行一个文件', 'Project-relative files, one per line');
     fields.files.input.placeholder = 'src/main.js';
     fields.sections.caption.textContent = t('规范片段，每行一个范围', 'Spec excerpts, one range per line');
@@ -198,8 +222,9 @@ function materialPicker(host, invoke, active, changed) {
   notice('');
   return {
     localize,
-    hasDraft: () => Boolean(draft.files || draft.sections || draft.commit || draft.patch),
+    hasDraft: () => Boolean(draft.note || draft.files || draft.sections || draft.commit || draft.patch),
     leave() { if (preview.disabled) invalidate(); },
+    rebind() { invalidate(false); },
     snapshot: () => confirmed ? structuredClone(confirmed.view) : null,
     reference: () => confirmed ? { selection: structuredClone(confirmed.selection), digest: confirmed.view.digest } : null,
   };
@@ -209,7 +234,9 @@ function materialPicker(host, invoke, active, changed) {
 // The host binds one project/workspace generation and disposes on departure.
 // Switching tools keeps their independent editors alive, never moving a draft
 // or a profile response between tools. No probe is performed during mounting.
-export function mountAgentPlatform(container, { invoke, onBack, onPi }) {
+export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'tasks', initialArea, onHistory, readDraft }) {
+  const chat = mode === 'chat', side = mode === 'side';
+  const tools = chat ? ['conversations'] : side ? areas.slice(1) : areas;
   owners.get(container)?.dispose();
   const root = el('section', 'agent-platform');
   const toolbar = el('div', 'ap-header');
@@ -220,14 +247,17 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi }) {
   const navigation = el('div', 'ap-nav');
   const body = el('div', 'ap-body');
   const views = new Map();
-  let disposed = false, selected = 'conversations', nav;
+  let disposed = false, selected = tools.includes(initialArea) ? initialArea : tools[0], nav;
   const alive = () => !disposed && owners.get(container) === api && root.parentNode === container;
   toolbar.append(heading, back, pi);
+  navigation.hidden = chat;
+  if (chat) root.classList.add('ap-chat');
   root.append(toolbar, navigation, body);
   container.append(root);
 
   function open(area) {
-    if (!alive()) return;
+    if (!alive() || !tools.includes(area)) return;
+    nav?.setValue(area);
     const previous = views.get(selected);
     if (previous && area !== selected) {
       previous.leave();
@@ -262,6 +292,16 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi }) {
           profileNote.textContent = t('检测已过期，请重新检测。', 'Check expired. Check again.');
         }
       },
+      rebind() {
+        view.leave();
+        picker?.rebind();
+        if (area === 'delegations') view.owner = view.owner.rebind();
+        else if (area === 'teams') view.owner.rebind();
+        else {
+          view.owner?.materialChanged?.();
+          view.owner?.refresh?.();
+        }
+      },
       localize() {
         node.setAttribute('aria-label', t(...labels[area]));
         picker?.localize();
@@ -273,7 +313,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi }) {
     }
     function childInvoke(bound) {
       return async (method, params = {}) => {
-        const read = method === 'read' || method === 'capabilities' || method === 'activeStops';
+        const read = ['read', 'capabilities', 'activeStops', 'pendingPermit'].includes(method);
         if (!alive() || bound !== instance || (!active() && !read)) throw Error('stale_workspace');
         const stamp = generation;
         const command = { ...params };
@@ -301,7 +341,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi }) {
       view.owner?.dispose();
       const call = childInvoke(++instance);
       const material = () => picker.snapshot();
-      if (area === 'conversations') view.owner = mountConversations(host, { invoke: call, material });
+      if (area === 'conversations') view.owner = mountConversations(host, { invoke: call, material, chat, onHistory });
       if (area === 'delegations') view.owner = mountDelegations(host, { invoke: call, material, profiles });
       if (area === 'teams') view.owner = mountAgentTeams(host, { material, read: () => call('read'), act: cmd => call('act', cmd) });
       if (area === 'integration') {
@@ -328,7 +368,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi }) {
       }
     }
     if (area === 'conversations' || area === 'delegations' || area === 'teams') {
-      picker = materialPicker(node, invoke, active, syncMaterial);
+      picker = materialPicker(node, invoke, active, syncMaterial, side ? readDraft : null);
     }
     if (area === 'delegations') {
       const controls = el('div', 'ap-profiles');
@@ -378,16 +418,16 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi }) {
   }
 
   function localize() {
-    back.textContent = t('返回项目任务', 'Back to project tasks');
+    back.textContent = chat ? t('返回 Pi', 'Back to Pi') : side ? t('收起', 'Hide') : t('返回项目任务', 'Back to project tasks');
     back.prepend(createIcon('chevronLeft', { size: 16 }));
     pi.textContent = t('返回 Pi', 'Back to Pi');
-    heading.textContent = t('Agent 协作', 'Agent workspace');
+    heading.textContent = chat ? 'Codex' : t('Agent 协作', 'Agent workspace');
     nav?.dispose();
-    nav = createSegmentedControl({
-      ariaLabel: heading.textContent, value: selected, options: areas.map(value => ({ value, label: t(...labels[value]) })),
+    if (!chat) nav = createSegmentedControl({
+      ariaLabel: heading.textContent, value: selected, options: tools.map(value => ({ value, label: t(...labels[value]) })),
       onChange: open,
     });
-    navigation.replaceChildren(nav.element);
+    if (nav) navigation.replaceChildren(nav.element);
     for (const view of views.values()) view.localize();
   }
   function dispose() {
@@ -403,7 +443,13 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi }) {
     root.remove();
     if (owners.get(container) === api) owners.delete(container);
   }
-  const api = { dispose, ready: null, hasDraft: () => [...views.values()].some(view => view.hasDraft()) };
+  const api = { dispose, open, rebind() {
+    if (!alive()) return;
+    for (const view of views.values()) view.rebind();
+  }, ready: null,
+    refresh: area => views.get(area)?.owner?.refresh?.(),
+    selectChat: id => views.get('conversations')?.owner.selectChat(id),
+    hasDraft: () => [...views.values()].some(view => view.hasDraft()) };
   owners.set(container, api);
   const unsubscribe = onUiLanguageChange(localize);
   localize();

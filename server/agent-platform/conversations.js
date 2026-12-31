@@ -85,9 +85,14 @@ function catalog(result, discovery = false) {
       catalog: discovery ? 'unknown' : fact(e.catalog), production: !!ready && scope === 'dedicated' } }) };
 }
 
-export function createConversations({ journal, registry, createDriver, profileFor, enabled, current }) {
+export function createConversations({ journal, registry, createDriver, profileFor, enabled, current, settlementScope }) {
   const active = new Map(), blocked = new Map(), probing = new Set();
   const assertScope = scope => check(current(scope) === true, 'stale_workspace');
+  function receiptScope(scope) {
+    const target = settlementScope ? settlementScope(scope) : scope;
+    assertScope(target);
+    return target;
+  }
   function qualified(scope) {
     try {
       const allowed = enabled?.(scope);
@@ -154,8 +159,15 @@ export function createConversations({ journal, registry, createDriver, profileFo
       check(lease.cwd === profile.cwd, 'profile_changed');
       const authorize = request => {
         if (request.action !== 'current') journal.verify(scope, root);
-        // An interrupt still needs current-scope checks for its terminal frame.
-        if (request.action === 'current' && job.stopped && job.sent) {
+        // Only a matching native acceptance can move the existing turn's
+        // status checks to a replacement Pi owner. Launch, history, resume
+        // and each new turn still require the original request authority.
+        if (request.action === 'current' && job.sent && job.turnId) {
+          check(active.get(chat.id) === job, 'stale_workspace');
+          const target = receiptScope(scope);
+          lease.assertCurrent();
+          check(qualified(target), 'qualification_required');
+        } else if (request.action === 'current' && job.stopped && job.sent) {
           assertScope(scope);
           lease.assertCurrent();
         } else guard();
@@ -267,7 +279,7 @@ export function createConversations({ journal, registry, createDriver, profileFo
     check(!chat.cleanupPending && !blocked.has(chat.id), 'cleanup_pending');
     check(chat.turns.length < 2000, 'capacity');
     const job = { key: keyOf(scope), commandId, text: '', denied: 0 };
-    const change = update => journal.change(scope, data => {
+    const change = (target, update) => journal.change(target, data => {
       const row = lookup(validate(data), chat.id);
       check(row?.pending === commandId && receipt(data, commandId)?.key === key, 'conflict');
       update(row, data, receipt(data, commandId));
@@ -302,7 +314,7 @@ export function createConversations({ journal, registry, createDriver, profileFo
             (!id || binding.threadId === chat.threadId), 'history_mismatch');
           // A resume has its own native read. Verify the bound snapshot too.
           if (id) await verifyHistory();
-          change((row, data) => {
+          change(scope, (row, data) => {
             check(!data.chats.some(other => other !== row && other.identity === identity &&
               other.threadId === binding.threadId), 'conflict');
             row.identity = identity;
@@ -324,11 +336,11 @@ export function createConversations({ journal, registry, createDriver, profileFo
         failure = uncertain ? 'unknown' : job.stopped ? 'stopped' :
           job.sent && error?.acceptance === 'rejected' ? 'native_rejected' : reason(error?.code);
       }
-      assertScope(scope);
+      const target = receiptScope(scope);
       const cleanupPending = blocked.has(chat.id);
-      // Pending stays durable until both the native outcome and release are
-      // known. On crash, stale scope or a failed write, never retry the turn.
-      change((row, data, command) => {
+      // Settle only this pending command. A changed project, a failed write
+      // or an unconfirmed native outcome must never cause a second send.
+      change(target, (row, data, command) => {
         row.pending = null;
         command.updatedAt = Date.now();
         row.cleanupPending = cleanupPending;
@@ -341,6 +353,7 @@ export function createConversations({ journal, registry, createDriver, profileFo
           if (!row.threadId && !cleanupPending) data.chats.splice(data.chats.indexOf(row), 1);
         }
       });
+      assertScope(scope);
       check(!cleanupPending, 'cleanup_pending');
       if (failure) check(false, failure);
       return read(scope, chat.id);

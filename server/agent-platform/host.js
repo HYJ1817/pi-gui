@@ -41,7 +41,7 @@ export function createPlatformHost({ dataDir, protectedRoots, projectDirectory, 
   try { installation = pi.installation().identity; }
   catch (error) { startupReason = installationReason(error); }
   if (!startupReason) {
-    try { sourceCurrent = pi.pinReviewSource(modelsFile); }
+    try { sourceCurrent = pi.pinReviewSource(modelsFile, pi.modelId); }
     catch { startupReason = 'pi_gateway_unverified'; }
   }
   function readiness() {
