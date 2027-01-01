@@ -832,6 +832,173 @@ async function main() {
     assert.equal(pop().hidden, true); assert.equal(doc.activeElement, anchor);
     assert.equal(anchor.getAttribute('aria-expanded'), 'false');
   });
+  const { workbenchCatalog, selectionFor } = require('../server/agent-platform/catalog.js');
+  const grok = 'grok/grok-4.7', isolated = 'magpie/' + grok;
+  function discovery() {
+    const result = { available: true, models: [{ id: grok, name: 'Grok 4.7' }],
+      evidence: { source: 'codex', transport: 'stdio', scope: 'dedicated', production: true,
+        handshake: 'yes', catalog: 'yes', account: 'local' } };
+    return { ...result, catalog: workbenchCatalog(result, { available: true, model: isolated }) };
+  }
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  const independent = () => pop().querySelector('[data-section=independent]');
+  const checkAgents = () => pop().querySelector('[data-agent-probe]');
+  const routes = () => [...pop().querySelectorAll('.ui3-model-item[data-agent]')];
+  await check('项目 Pi 触发器的图标、完整执行者名称和原生预览回读', async () => {
+    const { createRuntimeModelPicker } = await import('../public/runtime-picker.js');
+    const picker = createRuntimeModelPicker({ scope: () => 'A', getState: () => ({
+      current: currentModel, available: true, preview: true, levels: ['off', 'high'], currentLevel: 'high',
+    }) });
+    picker.sync();
+    assert.ok(picker.button.querySelector('svg[data-icon=pi] + .model-chip-text'));
+    assert.match(picker.button.title, /项目 Pi.*DeepSeek Reasoner.*deepseek.*high.*确认/);
+    assert.equal(picker.button.title, picker.button.getAttribute('aria-label'));
+    picker.dispose();
+  });
+  for (const agent of ['codex', 'pi']) await check('双区只在显式检测后选择独立路线 ' + agent, async () => {
+    const result = discovery(), selected = [];
+    let probes = 0;
+    const agentRoutes = () => ({ current: () => true, probe: async () => { probes++; return result; },
+      select: (route, proof) => selected.push([route, proof]) });
+    picked = [];
+    openModels(currentModel, MODELS, { agentRoutes });
+    assert.ok(independent(), '独立对话入口');
+    independent().dispatchEvent(new w.MouseEvent('mouseover', { bubbles: true }));
+    assert.equal(checkAgents(), null);
+    independent().click();
+    assert.equal(probes, 0);
+    assert.equal(pop().querySelector('.model-menu-body').children.length, 2);
+    assert.equal(routes().length, 0);
+    checkAgents().click();
+    await turn();
+    assert.equal(probes, 1);
+    assert.equal(routes().length, 2);
+    selectSection('provider:deepseek');
+    assert.equal(pop().querySelector('.model-thinking').hidden, false);
+    assert.equal(pop().querySelector('.model-thinking-range').disabled, false);
+    independent().click();
+    assert.equal(probes, 1);
+    const row = routes().find(item => item.dataset.agent === agent);
+    assert.ok(row);
+    assert.deepEqual(selected, []);
+    row.click(); row.click();
+    assert.equal(selected.length, 1);
+    assert.deepEqual(selected[0][0], selectionFor(agent, agent === 'pi' ? isolated : grok));
+    assert.equal(selected[0][1], result);
+    assert.deepEqual(picked, []);
+  });
+  await check('原生目录缺失仍能检测，失效账户、重检失败和旧菜单不可选', async () => {
+    const prior = discovery(), invalid = discovery(), gate = Promise.withResolvers();
+    invalid.evidence.account = 'unknown';
+    const probes = [prior, invalid, Promise.resolve(null), gate.promise];
+    let picks = 0;
+    const opts = { catalogValid: false, agentRoutes: () => ({ current: () => true,
+      probe: () => probes.shift(), select: () => { picks++; } }) };
+    openModels(null, [], opts);
+    assert.ok(independent());
+    independent().click(); checkAgents().click(); await turn();
+    const old = routes()[0];
+    assert.equal(routes().length, 2);
+    checkAgents().click();
+    assert.equal(routes().length, 0);
+    await turn();
+    assert.deepEqual(routes().map(r => r.dataset.agent), ['pi']);
+    checkAgents().click(); await turn();
+    assert.equal(routes().length, 0);
+    old.click();
+    assert.equal(picks, 0);
+    checkAgents().click();
+    const { closePop } = await import('../public/ui/popover.js');
+    closePop();
+    openModels(null, [], opts);
+    independent().click();
+    gate.resolve(prior); await turn();
+    assert.equal(routes().length, 0);
+    assert.equal(checkAgents().disabled, false);
+  });
+  async function discoverRoutes(result, current = currentModel, models = MODELS, extra = {}) {
+    const selected = [];
+    openModels(current, models, { ...extra, agentRoutes: () => ({
+      current: () => true, probe: async () => result, select: route => selected.push(route),
+    }) });
+    independent().click();
+    checkAgents().click();
+    await turn();
+    return selected;
+  }
+  function searchRoutes(query) {
+    const input = pop().querySelector('.ui3-model-search');
+    input.value = query;
+    input.dispatchEvent(new w.Event('input', { bubbles: true }));
+  }
+  for (const query of ['grok', 'codex', 'no-such-model']) {
+    await check('P2 独立、混合或无命中的搜索不操作项目推理，纯原生搜索恢复 ' + query, async () => {
+      const changes = [];
+      await discoverRoutes(discovery(), currentModel, [...MODELS, { provider: 'project', id: 'codex-native' }],
+        { preview: true, onSelectThinking: level => changes.push(level) });
+      selectSection('provider:deepseek');
+      const range = pop().querySelector('.model-thinking-range');
+      assert.equal(range.disabled, false);
+      searchRoutes(query);
+      assert.equal(routes().length, query === 'grok' ? 2 : query === 'codex' ? 1 : 0);
+      assert.equal(rows().length - routes().length, query === 'codex' ? 1 : 0);
+      assert.ok(pop().querySelector('.model-thinking').hidden);
+      assert.ok(range.disabled);
+      assert.ok([...pop().querySelectorAll('.model-thinking-tick')].every(tick => tick.disabled));
+      range.value = '3';
+      range.dispatchEvent(new w.Event('change', { bubbles: true }));
+      assert.deepEqual(changes, []);
+      searchRoutes('deepseek');
+      assert.equal(routes().length, 0);
+      assert.ok(rows().length > 0);
+      assert.equal(pop().querySelector('.model-thinking').hidden, false);
+      assert.equal(range.disabled, false);
+      pop().querySelector('[data-level="high"]').click();
+      assert.deepEqual(changes, ['high']);
+    });
+  }
+  await check('P2 同服务同名独立模型在列表、搜索与读屏名称中区分 ID，按原路线选择', async () => {
+    const result = discovery();
+    result.evidence.account = 'yes';
+    const ids = ['demo-a', 'demo-b', 'Codex'];
+    result.models = ids.map(id => ({ id, name: 'Twin' }));
+    result.catalog = workbenchCatalog(result);
+    const selected = await discoverRoutes(result);
+    for (const query of ['', 'twin']) {
+      if (query) searchRoutes(query);
+      assert.equal(routes().length, ids.length);
+      for (const [i, row] of routes().entries()) {
+        const source = `Codex · ${ids[i]}`;
+        assert.ok(row.querySelector('.pi-sub').textContent.includes(source), row.textContent);
+        const name = row.getAttribute('aria-label');
+        assert.ok(name.includes('Twin') && name.includes(source));
+      }
+    }
+    routes()[1].click();
+    assert.deepEqual(selected, [selectionFor('codex', ids[1])]);
+  });
+  for (const catalogValid of [true, false]) {
+    await check('P2 空原生目录仍呈现独立搜索分组、计数与选择 catalogValid=' + catalogValid, async () => {
+      const selected = await discoverRoutes(discovery(), null, [], { catalogValid });
+      searchRoutes('magpie');
+      assert.equal(routes().length, 1);
+      assert.equal(railItems().find(n => n.getAttribute('aria-selected') === 'true')?.dataset.section, 'search');
+      assert.equal(pop().querySelector('.model-pane-count').textContent, '1');
+      assert.equal(pop().querySelector('.model-menu-empty'), null);
+      assert.ok(pop().querySelector('.model-thinking').hidden);
+      searchRoutes('no-such-model');
+      assert.equal(routes().length, 0);
+      if (catalogValid) {
+        assert.equal(pop().querySelector('.model-menu-empty').textContent, '没有匹配的模型');
+      } else {
+        assert.match(pop().querySelector('.model-menu-empty').textContent, /模型列表未确认/);
+        assert.equal(pop().querySelector('.model-pane-count').textContent, '');
+      }
+      searchRoutes('magpie');
+      routes()[0].click();
+      assert.deepEqual(selected, [selectionFor('pi', isolated)]);
+    });
+  }
   console.log(`\nUI-3B 模型选择器: ${pass}/${pass + fail} 通过`);
 
   /* ---------- 真实渲染（可选） ---------- */

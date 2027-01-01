@@ -4,7 +4,7 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const assert = require('node:assert/strict');
 const ROOT = path.resolve(__dirname, '..');
 const { TINY_PNG_BASE64 } = require('./fixtures/attachment-files.cjs');
-const OUT = path.join(ROOT, 'docs/claude-ui-redesign/ui3a-evidence');
+const OUT = path.join(require('./fixtures/test-temp.cjs').testTemp('pi-ui3-composer-', { evidence: true }), 'evidence');
 const checks = [];
 function check(name, fn) {
   try { fn(); checks.push({ name, pass: true }); console.log('PASS ' + name); }
@@ -12,6 +12,7 @@ function check(name, fn) {
 }
 function finish(extra = {}) {
   const failed = checks.filter(c => !c.pass).length;
+  console.log(OUT);
   fs.mkdirSync(OUT, { recursive: true });
   fs.writeFileSync(path.join(OUT, process.versions.electron ? 'electron.json' : 'unit.json'), JSON.stringify({ passed: checks.length - failed, failed, skipped: 0, checks, ...extra }, null, 2));
   console.log(`UI3 Composer: ${checks.length - failed}/${checks.length}, failed=${failed}, skipped=0`);
@@ -24,6 +25,18 @@ async function unit() {
   w.eval(bundle(path.join(ROOT, 'public/attachments.js')).code);
   Object.assign(w.S, { hasProject: true, bridgeState: 'ready', switching: false, modelSwitchPending: false, submitting: false, stopping: false, fallbackActive: false, attachments: [], state: { model: { input: ['text', 'image'] } } });
   const input = d.getElementById('input'), tray = d.getElementById('attachTray'), send = d.getElementById('btnSend');
+  check('Classic shows Pi beside the model, with an icon-only collaboration menu', () => {
+    const agent = d.getElementById('btnAgentWorkspace'), chip = d.getElementById('btnModel');
+    assert.ok(chip.querySelector('svg[data-icon=pi] + #modelText'));
+    assert.equal(agent.textContent.trim(), '');
+    assert.ok(agent.querySelector('svg[data-icon=layers]'));
+    assert.match(agent.title, /协作/);
+    assert.equal(agent.title, agent.getAttribute('aria-label'));
+    w.S.state.model = { provider: 'local', id: 'native', name: 'Example', reasoning: true };
+    w.renderModelControls();
+    assert.match(chip.title, /项目 Pi.*Example.*local/);
+    assert.equal(chip.title, chip.getAttribute('aria-label'));
+  });
   input.value = '草稿';
   for (const flag of ['switching', 'modelSwitchPending', 'submitting', 'stopping', 'fallbackActive']) {
     w.S[flag] = true; w.updateSendState();

@@ -1,11 +1,17 @@
 import { createPicker } from './ui/picker.js';
-import { agentDirectory, codexModel, createAgentSelector, executionLabel, legacyCatalog, localModel,
+import { modelName } from './agent-model-list.js';
+import { agentGlyph } from './agent-model-menu.js';
+import { validHandoff, validPreview, handoffSummary, handoffDetails } from './agent-handoff.js';
+import { createIcon } from './ui/icons.js';
+import { agentDirectory, chatProfile, codexModel, createAgentSelector, executionLabel, legacyCatalog, localModel,
   outgoingSummary, piModel, sameSelection, validCatalog } from './agent-selector.js';
 import { uiText as t, onUiLanguageChange } from './ui-language.js';
 
 const owners = new WeakMap();
 const validId = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(id);
 const statuses = ['completed', 'failed', 'interrupted'];
+const modelOrigin = execution => [execution.agent === 'pi' ? 'Pi' : 'Codex',
+  modelName({ id: execution.model, agent: execution.agent })].join(' · ');
 
 function validExecution(value) {
   return value && (value.agent === 'codex' ? codexModel(value.model) : value.agent === 'pi' && piModel(value.model)) &&
@@ -42,6 +48,8 @@ function explain(code) {
     stale_workspace: ['项目已切换，请重新打开对话。', 'Workspace changed. Reopen conversations.'],
     cleanup_pending: ['进程清理尚未确认。', 'Process cleanup is unconfirmed.'],
     input_limit: ['消息和材料过长，请缩短后再试。', 'Shorten the message or attachments.'],
+    handoff_limit: ['交接内容过长，请缩短本轮消息或减少材料。', 'History is too long. Shorten your request or remove material.'],
+    handoff_invalid: ['无法核对交接内容，请重新检测并核对。', 'Unable to verify history. Check capabilities and review again.'],
     material_changed: ['材料已变化，请重新核对。', 'Material changed. Review it again.'],
     invalid_material: ['无法核对材料，请重新选择。', 'Cannot verify the material. Select it again.'],
     unknown: ['发送结果未知，请先核对历史，避免重复计费。', 'Delivery is uncertain. Check history before sending again.'],
@@ -75,8 +83,9 @@ function rowValid(row) {
 
 function detail(value, id) {
   check(rowValid(value) && (!id || value.id === id) && Array.isArray(value.turns) &&
-    value.turns.every(turn => typeof turn?.prompt === 'string' && typeof turn.text === 'string' &&
+    value.turns.every((turn, index) => typeof turn?.prompt === 'string' && typeof turn.text === 'string' &&
       statuses.includes(turn.status) && typeof turn.turnId === 'string' &&
+      (turn.handoff === undefined || turn.execution && validHandoff(turn.handoff, index, turn.execution.agent)) &&
       (turn.execution === undefined || validExecution(turn.execution))));
   check(value.status === 'running' ? validId(value.live?.commandId) && typeof value.live.text === 'string' &&
     (value.live.execution === undefined || validExecution(value.live.execution)) : !value.live);
@@ -142,6 +151,8 @@ export function mountConversations(container, { invoke, material = null, onProfi
   const input = el('textarea', 'ds-input ac-prompt');
   const actions = el('div', 'ac-row');
   const review = button('review', preview, 'primary');
+  const reset = button('reset-context', () => preview('empty'));
+  const rebuild = button('rebuild-context', () => preview('rebuild'));
   const stop = button('interrupt', interrupt);
   const cleanup = button('cleanup', release, 'tiny');
   const confirmation = el('div', 'ac-stack');
@@ -168,6 +179,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
   let simulated = false, navKey = '', modelKey = '';
   let directory, selector, switching = false, projectError = false, legacy = true;
   let reviewState = null, issue = '', dataError = '', historyPicker, modelPicker, painted, shownTurns = 20;
+  let preparing = null, handoffVersion;
   const target = () => selected !== null && (selected === '' || view?.id === selected);
   const currentJob = () => job && selected === job.key;
   const choiceKey = () => job && selected && job.id === selected ? job.key : selected;
@@ -185,7 +197,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
   const blocked = () => !target() || detecting || switching || loading || !permitted() || !!job ||
     !!pendingAction || !!dataError || !!returned.get(selected)?.unknown ||
     (selected !== '' && (view.status !== 'idle' || view.cleanupPending));
-  const invalidate = () => { reviewState = null; contents.replaceChildren(); summary.textContent = ''; };
+  const invalidate = () => { preparing = reviewState = null; contents.replaceChildren(); summary.textContent = ''; };
   const report = code => { issue = code; paint(); };
   const stamp = () => ({ epoch, selected, version: ++readVersion });
   const active = ref => alive() && ref.epoch === epoch && ref.selected === selected && ref.version === readVersion;
@@ -213,7 +225,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
   title.hidden = chat;
   header.append(title, refresh, create, cancel);
   profileRow.append(probe, extraSlot, modelSlot);
-  actions.append(stop, cleanup, acknowledge, review);
+  actions.append(stop, cleanup, acknowledge, rebuild, reset, review);
   editor.append(input, actions);
   contents.tabIndex = 0;
   confirmActions.append(edit, send);
@@ -230,8 +242,8 @@ export function mountConversations(container, { invoke, material = null, onProfi
       const origin = row.driverScope === 'simulation' && t('离线模拟', 'Offline simulation');
       const current = row.status === 'running' ? row.execution : row.turns?.at(-1)?.execution ||
         (row.execution?.model === row.model && row.execution);
-      const source = current && [current.agent, current.provider].join(' / ');
-      return { value: row.id, label: [state, origin, row.title, source, current?.model || row.model].filter(Boolean).join(' · ') };
+      const source = current ? modelOrigin(current) : row.model;
+      return { value: row.id, label: [state, origin, row.title, source].filter(Boolean).join(' · ') };
     });
     if (selected === '' || drafts.get('') || job?.key === '') {
       options.unshift({ value: '', label: job?.key === '' ? t('正在发送新对话', 'Sending new chat') : t('新草稿', 'New draft') });
@@ -267,6 +279,8 @@ export function mountConversations(container, { invoke, material = null, onProfi
     cleanup.textContent = t('重试清理', 'Retry cleanup');
     acknowledge.textContent = t('已核对历史，继续编辑', 'History checked, keep editing');
     review.textContent = t('核对发送', 'Review request');
+    reset.textContent = t('核对仅发本轮', 'Review without history');
+    rebuild.textContent = t('核对新线程交接', 'Review in a new thread');
     edit.textContent = t('返回编辑', 'Back to edit');
     send.textContent = t('确认外发并使用额度', 'Send and use quota');
     input.placeholder = t('独立对话消息', 'Message in this independent chat');
@@ -279,6 +293,12 @@ export function mountConversations(container, { invoke, material = null, onProfi
     paint();
   }
 
+  function refreshProject() {
+    if (!alive() || !projectPi?.eligibility || !directory?.refreshProject(projectPi.eligibility())) return;
+    selector?.close();
+    paint();
+  }
+
   function mountModels() {
     modelPicker?.destroy();
     selector?.destroy();
@@ -286,8 +306,12 @@ export function mountConversations(container, { invoke, material = null, onProfi
     modelKey = '';
     extraSlot.hidden = !directory;
     if (directory) {
-      selector = createAgentSelector({ directory, doc, el, onSelect(next) {
+      selector = createAgentSelector({ directory, doc, el, refreshProject, onSelect(next) {
         if (!alive() || detecting || switching || !target()) return;
+        if (next.agent === 'pi-runtime') {
+          refreshProject();
+          if (!directory.resolve(next)?.available) return;
+        }
         choices.set(choiceKey(), next);
         invalidate();
         issue = '';
@@ -348,8 +372,20 @@ export function mountConversations(container, { invoke, material = null, onProfi
         const info = [source, (turn.driverScope || view.driverScope) === 'simulation' && t('离线模拟', 'Offline simulation'),
           label, turn.materialDigest && t('含材料', 'With material'),
           turn.denied > 0 && t('已拒绝 ', 'Denied ') + turn.denied].filter(Boolean).join(' · ');
-        history.append(el('div', 'ac-message ac-user', turn.prompt), el('div', 'ac-hint ac-execution', info),
-          el('div', 'ac-message', turn.text));
+        let attribution;
+        if (turn.execution) {
+          attribution = el('details', 'ac-hint ac-execution');
+          const header = el('summary');
+          const compact = [modelOrigin(turn.execution), (turn.driverScope || view.driverScope) === 'simulation' &&
+            t('离线模拟', 'Offline simulation'), turn.status !== 'completed' && label,
+          turn.materialDigest && t('含材料', 'With material'),
+          turn.denied > 0 && t('已拒绝 ', 'Denied ') + turn.denied].filter(Boolean).join(' · ');
+          header.append(createIcon(agentGlyph(turn.execution.agent), { size: 15, ownerDocument: doc }),
+            el('span', '', compact), createIcon('chevronDown', { size: 13, ownerDocument: doc }));
+          attribution.append(header, el('div', 'ac-execution-info', info));
+          if (turn.handoff) attribution.append(el('div', 'ac-execution-info', handoffSummary(turn.handoff, turn.status)));
+        } else attribution = el('div', 'ac-hint ac-execution', info);
+        history.append(el('div', 'ac-message ac-user', turn.prompt), attribution, el('div', 'ac-message', turn.text));
       }
       if (!turns.length && !view?.live) {
         const empty = loading ? t('读取中…', 'Loading…') : dataError ? '' :
@@ -392,29 +428,37 @@ export function mountConversations(container, { invoke, material = null, onProfi
       if (view?.live?.denied > 0) statusText.push(t('已拒绝越权请求 ', 'Requests denied ') + view.live.denied);
     } else if (job) statusText.push(t('另一段对话正在发送。', 'Another message is in flight.'));
     if (loading) statusText.push(t('正在读取历史…', 'Reading history…'));
+    if (preparing) statusText.push(t('正在核对交接内容…', 'Checking conversation history…'));
     setText(status, statusText.join(' · '));
     const refusal = view?.sendError === 'native_rejected' && !saved && !drafts.has(selected)
       ? t('Agent 拒绝了上次请求，未接收消息。', 'The agent rejected the last request and did not accept the message.') : '';
-    const messages = [dataError, issue, saved?.issue === 'unknown' ? '' : saved?.issue].filter(Boolean).map(explain);
+    const previousIssue = saved?.issue;
+    const replacing = ['history_mismatch', 'handoff_limit'].includes(previousIssue) &&
+      ['rebuild', 'empty'].includes(reviewState?.handoff?.policy);
+    const messages = [dataError, issue, previousIssue === 'unknown' || replacing ? '' : previousIssue].filter(Boolean).map(explain);
     setText(error, [...new Set([...messages, refusal].filter(Boolean))].join(' '));
     error.hidden = !error.textContent;
     status.hidden = !status.textContent;
-    if (loading || detecting) root.setAttribute('aria-busy', 'true');
+    if (loading || detecting || preparing) root.setAttribute('aria-busy', 'true');
     else root.removeAttribute('aria-busy');
     refresh.disabled = loading;
     create.hidden = selected === '';
     setText(create, drafts.get('') ? t('返回草稿', 'Resume draft') : t('新对话', 'New chat'));
     cancel.hidden = chat || selected !== '' || pending;
-    paintModels(running || pending, projectMode);
+    const projectReady = paintModels(running || pending, projectMode);
     editor.hidden = !editing || !!cleanupLost && !input.value;
-    input.readOnly = !!pending || !!cleanupLost || !!view?.unbound || projectMode;
+    input.readOnly = !!pending || !!cleanupLost || !!view?.unbound || (projectMode && projectReady);
     stop.hidden = !running || !!cleanupLost;
     stop.disabled = locked || !jobId() || saved?.stopping === jobId();
     cleanup.hidden = !view?.cleanupPending || cleanupLost;
     cleanup.disabled = cleanup.hidden || locked || pending || loading || !!dataError;
     acknowledge.hidden = !!cleanupLost || !saved?.unknown || !!dataError || loading || running || view?.status === 'unknown';
     review.hidden = running || !!view?.cleanupPending || !!unknown || projectMode;
-    review.disabled = blocked() || !input.value.trim();
+    review.disabled = !!preparing || blocked() || !input.value.trim();
+    reset.hidden = review.hidden || !!reviewState || ![issue, previousIssue].includes('handoff_limit') || !view?.revision;
+    reset.disabled = review.disabled;
+    rebuild.hidden = reset.hidden || selection()?.agent !== 'codex';
+    rebuild.disabled = review.disabled;
     confirmation.hidden = !reviewState;
     send.disabled = !reviewState || blocked();
     timeline();
@@ -427,6 +471,11 @@ export function mountConversations(container, { invoke, material = null, onProfi
     modelSlot.hidden = !target();
     extraSlot.hidden = !selector || !target();
     profileRow.classList.toggle('ac-workbench', !!selector);
+    editor.classList.toggle('ac-composer', !!selector);
+    actions.classList.toggle('ac-composer-actions', !!selector);
+    if (selector && !reviewState && target() && !(view?.cleanupPending && !view.cleanupRetryable)) {
+      if (modelSlot.parentNode !== actions) actions.prepend(modelSlot);
+    } else if (modelSlot.parentNode !== profileRow) profileRow.append(modelSlot);
     selector?.update(choice(), detecting || switching || !target(), selected);
     modelPicker?.setDisabled(selected !== '' || !available || detecting || running || !!reviewState);
     const current = entry();
@@ -440,6 +489,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
     let note = '';
     if (detecting) note = t('正在检查专用配置和模型…', 'Checking profile and models…');
     else if (projectMode) note = runtimeReady ? '' : explain('model_unavailable');
+    else if (directory && target() && permitted() && !running) note = '';
     else if (directory && target() && permitted()) {
       const scope = choice().agent === 'pi' ? t('独立 Pi · 每轮新上下文', 'Isolated Pi · Fresh context each turn') :
         t('独立 Codex', 'Independent Codex');
@@ -455,9 +505,11 @@ export function mountConversations(container, { invoke, material = null, onProfi
     capability.hidden = !capability.textContent;
     setup.hidden = detecting || !['dedicated_profile_missing', 'invalid_configuration'].includes(reason);
     if (setup.hidden) setup.open = false;
+    return !!runtimeReady;
   }
 
   async function switchProject() {
+    refreshProject();
     const current = entry();
     const next = choice();
     if (!projectPi || !target() || !current?.runtime || !current.available || !current.levels.includes(next.reasoning) ||
@@ -474,6 +526,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
     finally {
       switching = false;
       if (alive()) {
+        refreshProject();
         if (!applied && generation === epoch && entry() === current) issue = 'project_changed';
         paint();
       }
@@ -579,12 +632,32 @@ export function mountConversations(container, { invoke, material = null, onProfi
     choices.delete(key);
   }
 
+  // Leaving a cached editor ends discovery without invalidating its history
+  // read or the receipt of a running turn.
+  let detectionVisit = 0;
+  function endDetectionVisit() {
+    detectionVisit++;
+    detecting = false;
+  }
+
+  // Allocation moves the previous choice to its history row. Freeze the
+  // next draft's displayed default before a later probe can replace it.
+  function rememberDefault() {
+    if (choices.has('')) return;
+    const initial = directory?.initial(null);
+    if (initial) choices.set('', initial);
+  }
+
   function select(id, focus = false) {
     if (!alive() || id === selected) return;
     if (id && !items?.some(item => item.id === id)) return false;
     epoch++;
+    endDetectionVisit();
     clearTimeout(timer);
-    if (id === '') back = selected;
+    if (id === '') {
+      back = selected;
+      rememberDefault();
+    }
     selected = id;
     dataError = issue = '';
     loading = false;
@@ -599,33 +672,47 @@ export function mountConversations(container, { invoke, material = null, onProfi
     if (focus) input.focus();
   }
 
-  async function detect() {
-    if (detecting || switching || job || reviewState) return;
+  async function selectRoute(requested, probeResult, currentVisit) {
+    if (!chat || typeof currentVisit !== 'function' || !currentVisit() || !requested ||
+        !['codex', 'pi'].includes(requested.agent) || requested.permission !== 'isolated' ||
+        requested.reasoning !== 'default' || !Array.isArray(requested.tools) || requested.tools.length) return false;
+    const visit = detectionVisit;
+    const current = () => alive() && visit === detectionVisit && currentVisit() === true;
+    await api.ready;
+    if (!current() || !target() || detecting || switching || loading || dataError) return false;
+    invalidate();
+    return detect({ requested: structuredClone(requested), probeResult, current });
+  }
+
+  async function detect(route) {
+    // An explicit route carries the primary picker's proof and only changes
+    // the next draft. Ordinary probes stay locked while job.selection runs.
+    if (detecting || switching || (job && !route) || reviewState) return false;
+    const visit = detectionVisit;
+    invalidate();
     detecting = true;
     issue = '';
     paint();
     const [host, runtime] = await Promise.allSettled([
-      Promise.resolve().then(() => invoke('probe', {})),
+      Promise.resolve().then(() => route ? route.probeResult : invoke('probe', {})),
       Promise.resolve().then(() => projectPi?.catalog()),
     ]);
-    if (!alive()) return;
+    if (!alive() || visit !== detectionVisit) return false;
+    if (route && !route.current()) {
+      detecting = false;
+      paint();
+      return false;
+    }
     const projectData = validCatalog(runtime.value) && typeof projectPi?.select === 'function' ? runtime.value : null;
     projectError = !!projectPi && !projectData;
     let catalog;
     try {
       if (host.status === 'rejected') throw host.reason;
       const result = host.value;
-      check(typeof result?.available === 'boolean' && Array.isArray(result.models) &&
-        result.models.every(m => codexModel(m?.id) && typeof m.name === 'string') &&
-        (result.catalog === undefined || validCatalog(result.catalog)), 'failed');
-      const evidence = result.evidence;
-      simulated = evidence?.scope === 'simulation' && evidence.production === false;
-      const qualified = evidence?.source === 'codex' && evidence.transport === 'stdio' &&
-        evidence.scope === 'dedicated' && evidence.production === true && evidence.handshake === 'yes' &&
-        evidence.catalog === 'yes' && ['yes', 'local'].includes(evidence.account) &&
-        result.models.every(m => localModel(m.id) === (evidence.account === 'local'));
-      available = result.available && result.models.length > 0 && (simulated || qualified);
-      models = available ? result.models.map(({ id, name }) => ({ id, name })) : [];
+      handoffVersion = result?.handoffVersion;
+      const profile = chatProfile(result);
+      ({ simulated, available } = profile);
+      models = profile.models.map(({ id, name }) => ({ id, name }));
       if (chat && available && !draftModel && models.length === 1) draftModel = models[0].id;
       reason = available ? '' : result.reason || (result.models.length ? 'qualification_required' : 'model_unavailable');
       catalog = result.catalog;
@@ -635,19 +722,36 @@ export function mountConversations(container, { invoke, material = null, onProfi
       models = [];
       available = simulated = false;
     }
-    if (!alive()) return;
+    if (!alive() || visit !== detectionVisit) return false;
     legacy = !catalog;
     directory = catalog || projectData?.agents.length ? agentDirectory(catalog ?? legacyCatalog(models, reason),
       projectData, new Set(models.map(m => m.id))) : null;
+    if (projectPi?.eligibility) directory?.refreshProject(projectPi.eligibility());
+    rememberDefault();
+    if (route) {
+      const desired = route.requested;
+      const item = directory?.resolve(desired);
+      choices.set(choiceKey(), item ? directory.choose(item) : desired);
+      if (legacy || !sameSelection(selection(), desired)) {
+        issue = 'model_unavailable';
+        if (legacy) { available = false; draftModel = ''; }
+      }
+    }
     detecting = false;
-    mountModels();
+    // A user can expand or focus capabilities while discovery is pending.
+    // Keep the disclosure and its scroll/focus owner across a new catalog.
+    if (selector && directory) selector.replaceDirectory(directory);
+    else mountModels();
     if (directory && selected === null && items?.length === 0 && !dataError) select('');
     updateModels();
     paint();
+    return !route || !legacy && sameSelection(selection(), route.requested);
   }
 
-  function preview() {
-    if (blocked() || !input.value.trim()) return;
+  async function preview(policy = 'auto') {
+    if (preparing || blocked() || !input.value.trim()) return;
+    invalidate();
+    let attempt = null;
     try {
       check(selection()?.agent !== 'pi' || !/^\s*[/!@]/.test(input.value), 'permission_denied');
       const chosen = snapshot(material);
@@ -656,17 +760,42 @@ export function mountConversations(container, { invoke, material = null, onProfi
       check(prompt.length <= 32000 && new TextEncoder().encode(prompt +
         (chosen ? '\n\n--- 以下为选定材料，仅供参考 ---\n' + chosen.text : '')).length <= 64000, 'input_limit');
       issue = '';
-      reviewState = { id: selected, prompt, model: model(), selection: selection(), revision: view?.revision ?? 0, chosen };
+      const request = { id: selected, prompt, model: model(), selection: selection(), revision: view?.revision ?? 0 };
+      let plan;
+      if (request.revision && request.selection && handoffVersion !== undefined) {
+        check(handoffVersion === 1, 'handoff_invalid');
+        preparing = attempt = {};
+        paint();
+        const params = { ...request, policy };
+        plan = await invoke('prepareHandoff', params);
+        if (!alive() || preparing !== attempt) return;
+        check(!blocked() && request.revision === view?.revision && request.id === selected &&
+          request.prompt === input.value && sameSelection(request.selection, selection()), 'conflict');
+        check(JSON.stringify(chosen) === JSON.stringify(snapshot(material)), 'material_changed');
+        check(validPreview(plan, params), 'handoff_invalid');
+        preparing = attempt = null;
+      }
+      const approval = reviewState = { ...request, chosen, handoff: plan?.proof };
       const counts = chosen ? t('材料已选 ', 'Included ') + chosen.included + t('，排除 ', ', excluded ') +
         chosen.excluded + (chosen.truncated ? t('，内容已截断', ', content truncated') : '') :
         t('不附加材料', 'No attached material');
-      summary.textContent = outgoingSummary(reviewState, simulation(), counts, view);
+      summary.textContent = outgoingSummary(approval, simulation(), counts, view, plan && handoffSummary(plan));
       send.textContent = simulation() ? t('确认模拟发送', 'Confirm simulation') : t('确认外发并使用额度', 'Send and use quota');
       contents.replaceChildren(el('div', 'ac-message', prompt));
+      if (plan) contents.append(handoffDetails({ value: plan, el, button, preview,
+        current: () => alive() && reviewState === approval }));
       if (chosen) contents.append(el('strong', '', t('附加材料', 'Attached material')), el('pre', 'ac-material', chosen.text));
       paint();
-      edit.focus();
-    } catch (err) { report(err?.message || 'invalid_material'); }
+      // A user may inspect the model menu while the handoff preview is in
+      // flight. Keep its search and focus when the late preview completes.
+      // Focusing the editor here would trigger the shared popover's outside
+      // focus handler and discard that in-progress inspection.
+      if (!doc.activeElement?.closest?.('.ac-model-menu')) edit.focus();
+    } catch (err) {
+      if (!alive() || preparing !== attempt) return;
+      invalidate();
+      report(err?.message || 'invalid_material');
+    }
   }
 
   async function submit() {
@@ -697,7 +826,8 @@ export function mountConversations(container, { invoke, material = null, onProfi
     let row, failure;
     try {
       const result = await invoke('submit', { commandId, ...(work.id ? { id: work.id } : {}),
-        revision, model: chosenModel, prompt, confirm: true, ...(work.selection && { selection: work.selection }) });
+        revision, model: chosenModel, prompt, confirm: true, ...(work.selection && { selection: work.selection }),
+        ...(approval.handoff && { handoff: approval.handoff }) });
       if (!alive()) return;
       row = detail(result, work.id);
       check((!work.selection && !row.commandId || row.commandId === commandId) &&
@@ -738,7 +868,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
         drafts.set(dest, prompt);
         drafts.delete(work.key);
       }
-      const uncertain = !row && !['native_rejected', 'workspace_in_use', 'permission_denied', 'invalid_request', 'input_limit', 'conflict', 'model_unavailable', 'qualification_required',
+      const uncertain = !row && !['native_rejected', 'workspace_in_use', 'permission_denied', 'invalid_request', 'input_limit', 'handoff_limit', 'conflict', 'model_unavailable', 'qualification_required',
         'history_mismatch', 'invalid_material', 'profile_changed', 'stopped', 'material_incomplete',
         'material_changed', 'sensitive_input', 'login_required', 'not_installed', 'unsupported_platform', 'version_mismatch'].includes(failure);
       const message = row?.sendError || (row?.status === 'unknown' || row?.cleanupPending ? '' :
@@ -827,10 +957,16 @@ export function mountConversations(container, { invoke, material = null, onProfi
     if (owners.get(container) === api) owners.delete(container);
   }
   const api = {
-    dispose, ready: null, selectChat: id => select(id, true), refresh: () => load(selected),
+    dispose, ready: null, selectRoute, refreshProject, selectChat: id => select(id, true), refresh: () => load(selected),
     hasDraft: () => [...drafts.values()].some(Boolean),
+    leave() {
+      selector?.close();
+      const repaint = detecting || reviewState || preparing;
+      endDetectionVisit();
+      if (repaint) { invalidate(); paint(); }
+    },
     materialChanged() {
-      if (!reviewState) return;
+      if (!reviewState && !preparing) return;
       invalidate();
       report('material_changed');
     },

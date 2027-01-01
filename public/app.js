@@ -222,6 +222,7 @@ const runtimeModels = createRuntimeModels({
     if (runtimeConversation.conversationId !== id) return;
     observeRuntimeQuotaModel(id, runtimeModels.get(id));
     runtimeConversation.draw();
+    chatAgents?.refreshProject();
   },
 });
 setRuntimeModelCatalog(runtimeModels);
@@ -268,7 +269,8 @@ const runtimeConversation = createRuntimeConversation({ host: runtimeViewElement
   onChooseProject: chooseChatProject,
   hydrate: (id, owner) => recoverRuntimes.one(id, owner), subagentOpener: openSubagentConversation, fallback: runtimeFallback,
   onBrowserExpand: target => runtimeSecondary?.openBrowserPreview(target) || Promise.resolve({ ok: false, code: 'desktop_required' }),
-  onModelSettings: () => $('navProviders').click(), onAgentWorkspace: openAgentWorkspace });
+  onModelSettings: () => $('navProviders').click(), onAgentWorkspace: openAgentWorkspace,
+  agentRoutes: () => chatAgents?.agentRoutes() });
 const classicSubagentTasks = createSubagentTasks({ getHost: () => S.thread || ensureThread(), openHistory: openSubagentConversation });
 let replacedClassicSubagentSession = null;
 function syncClassicSubagentTasks() {
@@ -1464,8 +1466,12 @@ const classicExtensionUi = mountClassicExtensionUi({ input: el.input, session: S
 let inlineCommandMenu = null;
 
 function modelPickerOptions(overrides = {}) {
+  const catalog = currentClassicModelCatalog();
   return {
-    models: S.models,
+    agentRoutes: () => chatAgents?.agentRoutes(),
+    models: catalog ?? [],
+    catalogValid: Array.isArray(catalog),
+    onRetryCatalog: refreshModelCatalog,
     current: S.state?.model || null,
     pending: S.modelSwitchPending,
     levels: S.thinkingLevels,
@@ -1475,6 +1481,7 @@ function modelPickerOptions(overrides = {}) {
      * （setModel 的 completion 才 resolve true）后才写入最近使用。失败、超时、
      * 被后一次选择顶掉时 completion 为 false，不写。 */
     onSelect: (provider, modelId) => {
+      if (currentClassicModelCatalog() !== catalog || !catalog) return;
       const switched = setModel(provider, modelId);
       Promise.resolve(switched).then((ok) => {
         if (ok === true) rememberRecentModel(provider, modelId);
@@ -1497,6 +1504,7 @@ function refreshOpenModelMenu(overrides = {}) {
  * 微任务里重绘，避免同一个状态连续画两遍。 */
 let modelMenuRefreshTimer = null;
 function scheduleModelMenuRefresh() {
+  if (workspaceView() === 'chat') chatAgents?.refreshProject();
   if (!popVisible() || currentAnchor() !== el.btnModel) return;
   clearTimeout(modelMenuRefreshTimer);
   modelMenuRefreshTimer = setTimeout(() => {

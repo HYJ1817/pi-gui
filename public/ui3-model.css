@@ -193,6 +193,8 @@
   outline: none;
 }
 #composerPopover .ui3-model-search:focus-visible { outline: none; }
+/* The shared menu already provides a labelled, keyboard-accessible clear button. */
+#composerPopover .ui3-model-search::-webkit-search-cancel-button { display: none; }
 .model-search-clear,
 .model-menu-settings {
   flex: 0 0 auto;
@@ -296,6 +298,37 @@
   white-space: nowrap;
 }
 .model-menu-empty { padding: 18px 10px; color: var(--ds-text-muted); font-size: 12.5px; text-align: center; }
+
+/* The independent route selector is mounted in the shared popover. */
+#composerPopover.model-mode:has(.ac-model-menu),
+.ac-model-menu { display: flex; flex-direction: column; min-height: 0; }
+.ac-model-menu .model-menu-search { flex: 0 0 auto; color: var(--ds-text-secondary); }
+.ac-model-menu .model-menu-body { min-height: 0; }
+.ac-model-menu.ac-compact-menu .model-menu-body { height: min(31vh, 184px); }
+.ac-model-menu .model-pane-list { padding-top: var(--ui-space-1); }
+.ac-model-menu .model-rail { flex-basis: min(40%, 10em); }
+.ac-model-menu .model-rail svg { flex: none; }
+.ac-model-menu .model-rail-name { white-space: normal; overflow-wrap: anywhere; }
+.ac-model-menu :is(.model-menu-empty, .ac-results, .ac-model-row) { color: var(--ds-text-secondary); }
+.ac-model-menu .ac-results {
+  padding: var(--ui-space-2) var(--ui-space-3) var(--ui-space-1);
+  max-height: 44%;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
+}
+.ac-model-menu .ac-model-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--ui-space-1);
+}
+.ac-model-menu .ac-model-row > svg { flex: none; margin-inline-start: var(--ui-space-1); }
+.ac-model-menu .ac-model-row > .ac-model-option { flex: 1; width: auto; min-width: 0; text-align: start; }
+.ac-model-menu .ac-model-row > .ac-favorite { flex: none; color: var(--ds-text-secondary); }
+.ac-model-menu .ac-favorite[aria-pressed="true"] svg { fill: currentColor; }
+.ac-model-menu .ac-remove-stale { white-space: normal; overflow-wrap: anywhere; }
+.pop .ac-model-menu button:focus-visible { outline: 2px solid var(--ds-focus); outline-offset: -2px; }
 
 /* 行：名称一行，能力/供应商一行；长名截断，完整身份在 title。 */
 .pop.model-mode .ui3-model-item {

@@ -4,7 +4,11 @@
 
 ## 多 Provider 工作台
 
-后续开发从 `ffa2073d` 开始。当前行为见[独立 Agent 对话](agent-platform-chat.md)，依据见[新版调研](research/t3-code-agent-architecture.md)和[实施规划](plans/multi-agent-provider-workbench-plan.md)。下面保留早期调研的版本与背景。
+当前行为见[独立 Agent 对话](agent-platform-chat.md)，依据见[新版调研](research/t3-code-agent-architecture.md)和[首批实施规划](plans/multi-agent-provider-workbench-plan.md)。后续按[统一聊天与协作路线图](plans/chat-agents-roadmap.md)推进。下文保留早期调研的版本和背景。
+
+Classic 和 Runtime 的模型菜单都可以进入独立聊天。项目 Pi 保留原生工具、扩展和审批，切换时不会自动转移项目会话或材料。独立聊天内可以在 Codex 和隔离 Pi 之间切换，核对历史后继续同一条对话。普通委派的答案与清理状态分开，清理重试不再发起模型请求。
+
+`prototype/chat-agents/` 是离线交互原型。运行 `node prototype/chat-agents/verify.cjs` 在临时目录生成页面和 Chrome 证据。原型中的自定义角色、邀请和讨论用于评阅设计，未接入真实调度或模型。
 
 ## 早期 T3 Code 源码核对
 

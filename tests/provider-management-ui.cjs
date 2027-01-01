@@ -3263,12 +3263,16 @@ async function bootPicker(t, { disabled = false } = {}) {
   data.services[0].enabled = !disabled;
   // Catalog availability is not a service's enabled flag.
   data.catalog.push({ providerId: 'example-ai-other', enabled: false });
-  const env = boot({ fullApp: true, snapshot: data, fetchImpl: (url, options) => {
-    if (url === '/api/command') commands.push(JSON.parse(options.body));
+  const env = boot({ fullApp: true, snapshot: data, fetchImpl: () => {
     return { ok: true, projects: [], providers: [], models: [], items: [], files: [], sessions: [],
       hasProject: false, piRunning: false, isRepo: false };
   } });
   const { window: w, dom, calls } = env;
+  const originalFetch = w.fetch;
+  w.fetch = (url, options) => {
+    if (url === '/api/command') commands.push(JSON.parse(options.body));
+    return originalFetch(url, options);
+  };
   t.after(() => dom.window.close());
   assert.ok(await uiWaitFor(() => calls.legacy.length > 0));
   await tick();
@@ -3286,10 +3290,18 @@ async function bootPicker(t, { disabled = false } = {}) {
   const pop = doc.getElementById('composerPopover');
   const has = id => !!pop.querySelector('.model-rail-item[data-provider="' + id + '"]');
   const rows = () => [...pop.querySelectorAll('.ui3-model-item')].map(node => node.dataset.provider + '/' + node.dataset.modelId);
+  let lastCatalog = models;
   const classic = () => {
+    // Service receipts must not mutate Pi's list. A new correlated read may
+    // still return the disabled service, which the picker must filter.
+    assert.equal(w.S.models, lastCatalog);
+    if (!w.currentClassicModelCatalog()) {
+      lastCatalog = require('./fixtures/classic-model-catalog.cjs').confirmClassicCatalog(w, commands, models);
+    }
     doc.getElementById('btnModel').click();
     assert.equal(pop.hidden, false);
     assert.equal(w.currentAnchor(), doc.getElementById('btnModel'));
+    return lastCatalog;
   };
   return { ...env, doc, pop, has, rows, classic, models, current, commands };
 }
@@ -3322,7 +3334,7 @@ test('row disable/enable updates Classic candidates and recents even if the next
     }
     assert.ok(await uiWaitFor(() => managementReply.network && card.querySelector('.pm-management-error')));
     card.querySelector('.modal-actions button').click();
-    classic();
+    const confirmed = classic();
     const enabled = label === '启用';
     assert.equal(has('example-ai'), enabled);
     assert.equal(has('example-ai-other'), true);
@@ -3333,7 +3345,9 @@ test('row disable/enable updates Classic candidates and recents even if the next
     search.dispatchEvent(new w.Event('input', { bubbles: true }));
     assert.deepEqual(rows(), enabled ? ['example-ai/fast', 'example-ai-other/fast'] : ['example-ai-other/fast']);
     assert.equal(w.S.state.model, current);
-    assert.equal(w.S.models, models);
+    assert.equal(w.S.models, confirmed);
+    assert.deepEqual(Array.from(confirmed, row => [row.providerId, row.modelId]),
+      models.map(row => [row.providerId || row.provider, row.modelId || row.id]));
     w.closePop();
   }
   assert.deepEqual(calls.commits.map(c => c.action), ['disable', 'enable']);

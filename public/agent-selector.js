@@ -1,5 +1,7 @@
 import { createPicker } from './ui/picker.js';
 import { createSettingsRow } from './ui/primitives.js';
+import { agentGlyph, openAgentModels, closeAgentModels } from './agent-model-menu.js';
+import { modelName } from './agent-model-list.js';
 import { createIcon } from './ui/icons.js';
 import { uiText as t } from './ui-language.js';
 
@@ -34,7 +36,7 @@ export function executionLabel(execution) {
     context === 'resume' && t('续接上下文', 'Resumed context')].filter(Boolean).join(' · ');
 }
 
-export function outgoingSummary({ model, selection }, simulated, counts, view) {
+export function outgoingSummary({ model, selection }, simulated, counts, view, handoff) {
   const service = route(model);
   const provider = service ? t(service[1], service[2]) : 'OpenAI';
   const agent = driverName(selection?.agent ?? 'codex');
@@ -55,7 +57,7 @@ export function outgoingSummary({ model, selection }, simulated, counts, view) {
       'After verification, resume with completed exchanges from this segment, the question and attached material.') :
       t('使用新上下文，只发送当前问题和附加材料，不传递历史消息。',
         'Fresh context. Only this question and attached material are sent. No chat history is shared.');
-  return [billing, context, t('仅允许所选文本，不发送项目其他文件，不能写入文件或调用工具。',
+  return [billing, handoff ?? context, t('仅允许所选文本，不发送项目其他文件，不能写入文件或调用工具。',
     'Only selected text is allowed. No other project files are sent. The agent cannot write files or call tools.'),
   (selection ? executionLabel(selection) : model) + ' · ' + counts].join('\n');
 }
@@ -95,7 +97,6 @@ function capabilities(row) {
 }
 
 const enabled = row => row?.enabled === true && row.available === true;
-const inGroup = (provider, model) => provider.kind === 'runtime' ? provider.id === model.agent : provider.id === model.provider;
 const validRow = row => typeof row?.id === 'string' && row.id && typeof row.name === 'string';
 export const validCatalog = data => Array.isArray(data?.providers) && Array.isArray(data.agents) &&
   Array.isArray(data.models) && data.providers.every(validRow) && data.agents.every(validRow) &&
@@ -111,6 +112,22 @@ export function legacyCatalog(models, reason) {
 }
 
 export const localModel = id => routes.has(id);
+
+// Both entry points must agree on the models a host has actually qualified.
+// A failed Codex check does not revoke a separately verified Pi route.
+export function chatProfile(result) {
+  if (typeof result?.available !== 'boolean' || !Array.isArray(result.models) ||
+      !result.models.every(m => codexModel(m?.id) && typeof m.name === 'string') ||
+      (result.catalog !== undefined && !validCatalog(result.catalog))) throw Error('failed');
+  const evidence = result.evidence;
+  const simulated = evidence?.scope === 'simulation' && evidence.production === false;
+  const qualified = evidence?.source === 'codex' && evidence.transport === 'stdio' &&
+    evidence.scope === 'dedicated' && evidence.production === true && evidence.handshake === 'yes' &&
+    evidence.catalog === 'yes' && ['yes', 'local'].includes(evidence.account) &&
+    result.models.every(m => localModel(m.id) === (evidence.account === 'local'));
+  const available = result.available && result.models.length > 0 && (simulated || qualified);
+  return { simulated, available, models: available ? result.models : [] };
+}
 
 export function agentDirectory(catalog, project, codex) {
   const groups = [], agents = [], entries = [], values = new Set();
@@ -170,7 +187,19 @@ export function agentDirectory(catalog, project, codex) {
     const { provider, agent, id } = entry.row;
     return { provider, agent, model: id, reasoning: choice.reasoning, tools: [], permission: 'isolated' };
   }
-  return { groups, agents, entries, resolve, choose, initial, selection };
+  // Only originally eligible rows can come back. A visibility change must
+  // never make a duplicate route, disabled driver or malformed row usable.
+  const projectRows = entries.filter(entry => entry.runtime && entry.available);
+  function refreshProject(eligible) {
+    let changed = false;
+    for (const entry of projectRows) {
+      const available = eligible(entry.row);
+      if (entry.available !== available) changed = true;
+      entry.available = available;
+    }
+    return changed;
+  }
+  return { groups, agents, entries, resolve, choose, initial, selection, refreshProject };
 }
 
 function metric(value) {
@@ -204,78 +233,58 @@ function parameterInfo({ row, runtime, levels }) {
 const registryLabel = p => p.kind === 'runtime' ? p.name + t(' · 运行器', ' · Runtime') :
   p.runtime ? p.name : p.name + t(' · 模型服务', ' · Service');
 const searchWords = row => row && [row.id, row.name, ...list(row.capabilities), registryInfo(row)].join(' ');
-const inProvider = (group, entry) => group.runtime === entry.runtime && inGroup(group, entry.row);
 
-export function createAgentSelector({ directory, doc, el, onSelect }) {
-  const { entries, agents, groups, resolve, choose } = directory;
+export function createAgentSelector({ directory, doc, el, onSelect, refreshProject }) {
   const controls = el('div', 'ac-selectors');
   const extras = el('div', 'ac-selector-extra');
-  const search = el('div', 'ds-search-field ds-search-control ac-search');
-  const input = el('input');
-  input.type = 'text';
-  input.setAttribute('role', 'searchbox');
-  input.dataset.conversation = 'search';
-  input.placeholder = t('搜索服务、Agent、模型或能力', 'Search providers, agents, models or capabilities');
-  input.setAttribute('aria-label', input.placeholder);
-  const clear = el('button', 'icon-btn');
-  clear.type = 'button';
-  clear.setAttribute('aria-label', t('清空搜索', 'Clear search'));
-  clear.append(createIcon('close', { size: 14, ownerDocument: doc }));
-  search.append(createIcon('search', { size: 14, ownerDocument: doc }), input, clear);
-  const result = el('div', 'ac-hint ac-results');
-  result.setAttribute('role', 'status');
+  const model = el('button', 'btn ghost tiny ac-model-trigger');
+  model.type = 'button';
+  model.dataset.field = 'codex-model';
+  model.setAttribute('aria-haspopup', 'dialog');
+  model.setAttribute('aria-expanded', 'false');
+  model.setAttribute('aria-controls', 'composerPopover');
   const details = el('details', 'ac-details ac-hint');
   const summary = el('summary', '', t('参数与能力', 'Parameters and capabilities'));
   const rows = el('div', 'ac-facts');
   rows.tabIndex = 0;
   details.append(summary, rows);
-  extras.append(search, details, result);
-  let choice, locked, composing = false, disposed = false, query = '', lastKey;
-  const words = new Map(entries.map(entry => {
-    const { row, driver, provider, group } = entry;
-    return [entry, [row.id, row.name, row.permission, parameterInfo(entry), ...list(row.reasoning), ...list(row.tools),
-      searchWords(driver), searchWords(provider), searchWords(group)].join(' ').toLowerCase()];
-  }));
-
-  function picker(field, label, select) {
-    const node = el('div', 'ac-field');
-    const component = createPicker({ document: doc, className: 'ac-picker', label, field,
-      fallbackLabel: t('请选择', 'Choose'), align: 'start', tabBehavior: 'advance',
-      onSelect(value) {
-        if (disposed || locked) return false;
-        const next = select(value);
-        if (!next) return false;
-        input.value = query = '';
-        onSelect(next);
+  extras.append(details);
+  let choice, locked, disposed = false, lastKey;
+  const reasoning = createPicker({ document: doc, className: 'ac-picker', field: 'agent-reasoning',
+    label: t('推理强度', 'Reasoning'), fallbackLabel: reasoningName('default'), align: 'start', tabBehavior: 'advance',
+    onSelect(value) {
+      const entry = directory.resolve(choice);
+      if (disposed || locked || !entry?.available || !entry.levels.includes(value)) return false;
+      onSelect({ ...choice, reasoning: value });
+    },
+  });
+  controls.append(model, reasoning.element);
+  const searchText = entry => [
+    entry.row.permission, parameterInfo(entry), ...list(entry.row.reasoning), ...list(entry.row.tools),
+    searchWords(entry.driver), searchWords(entry.provider), searchWords(entry.group),
+  ].join(' ');
+  model.addEventListener('click', () => {
+    if (disposed || locked) return;
+    refreshProject?.();
+    reasoning.close();
+    const { resolve, choose, groups } = directory;
+    const words = new Map(directory.entries.map(entry => [entry, searchText(entry)]));
+    openAgentModels({ anchor: model, el, directory, selected: resolve(choice), searchText: entry => words.get(entry),
+      unavailable(query) {
+        const terms = query.toLowerCase().split(/\s+/);
+        return groups.filter(row => !enabled(row) && terms.every(term => searchWords(row).toLowerCase().includes(term)))
+          .map(row => row.name + ' · ' + reasonText(row.reason)).join(' · ');
+      },
+      onChoose(entry) {
+        if (!disposed && !locked && entry.available) onSelect(choose(entry, entry.group,
+          entry === resolve(choice) ? choice.reasoning : undefined));
       },
     });
-    node.append(el('span', 'ac-hint', label), component.element);
-    controls.append(node);
-    return component;
-  }
-
-  let matched = [], visible = [];
-  const currentGroup = () => groups.find(p => p.value === choice?.group);
-  const provider = picker('agent-provider', t('提供方', 'Provider'), value => {
-    const group = groups.find(p => p.value === value);
-    const options = matched.filter(e => e.available && inProvider(group, e));
-    const entry = options.find(e => e === resolve(choice)) || options.find(e => e.driver.id === choice?.agent) || options[0];
-    return entry && choose(entry, group, entry === resolve(choice) ? choice.reasoning : undefined);
   });
-  const agent = picker('agent', 'Agent', id => {
-    const group = currentGroup();
-    const options = matched.filter(e => e.available && e.driver.id === id);
-    const compatible = group && options.find(e => inProvider(group, e));
-    return compatible ? choose(compatible, group) : options.length && choose(options[0]);
-  });
-  const model = picker('codex-model', t('模型', 'Model'), value => {
-    const entry = visible.find(e => e.value === value && e.available);
-    const group = currentGroup();
-    return entry && choose(entry, group && inProvider(group, entry) ? group : entry.group);
-  });
-  const reasoning = picker('agent-reasoning', t('推理强度', 'Reasoning'), value => {
-    const entry = resolve(choice);
-    return entry?.available && entry.levels.includes(value) && { ...choice, reasoning: value };
+  model.addEventListener('keydown', event => {
+    if (event.isComposing || event.keyCode === 229 || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    event.preventDefault();
+    model.click();
   });
 
   function facts(entry, group) {
@@ -287,93 +296,53 @@ export function createAgentSelector({ directory, doc, el, onSelect }) {
       add('Agent · ' + entry.driver.name, registryInfo(entry.driver));
     }
     if (group) add(registryLabel(group), registryInfo(group));
-    for (const row of groups) {
+    for (const row of directory.groups) {
       if (row !== group && !enabled(row)) add(registryLabel(row), registryInfo(row));
     }
     rows.replaceChildren(...fields);
   }
 
-  function render() {
-    const terms = query.trim().toLowerCase().split(/\s+/);
-    const matches = text => terms.every(term => text.toLowerCase().includes(term));
-    const entry = resolve(choice);
-    const group = currentGroup();
-    matched = query ? entries.filter(e => matches(words.get(e))) : entries;
-    const unavailable = [];
-    function options(items, current, belongs, label) {
-      return items.flatMap(row => {
-        const value = row.value ?? row.id;
-        const included = matched.some(e => belongs(row, e));
-        const found = included || matches(searchWords(row));
-        if (!found && value !== current) return [];
-        const disabled = !enabled(row) || !matched.some(e => e.available && belongs(row, e));
-        const reason = !enabled(row) ? reasonText(row.reason) : !included && query ?
-          t('不在搜索结果中', 'Outside search') : reasonText('model_unavailable');
-        if (query && found && disabled && !enabled(row)) unavailable.push(row.name + ' · ' + reason);
-        return [{ value, disabled, label: label(row) + (disabled ? ' · ' + reason : ''), title: registryInfo(row) }];
-      });
-    }
-    provider.setOptions(options(groups, choice?.group, inProvider, registryLabel), { value: choice?.group, disabled: locked });
-    agent.setOptions(options(agents, choice?.agent, (a, e) => a.id === e.driver.id, a => a.name),
-      { value: choice?.agent, disabled: locked });
-    visible = query ? matched : matched.filter(e => (!group || inProvider(group, e)) && (!choice || e.driver.id === choice.agent));
-    const models = visible.map(e => {
-      const { row } = e;
-      const name = row.name && row.name !== row.id ? row.name + ' · ' + row.id : row.id;
-      const label = (query || !group ? e.driver.name + ' · ' + row.provider + ' · ' : '') + name;
-      return { value: e.value, label: label + (e.available ? '' : ' · ' + reasonText(row.reason)), title: label, disabled: !e.available };
-    });
-    const value = entry?.value ?? choice?.model;
-    if (choice && !visible.includes(entry)) {
-      models.unshift({ value, label: choice.model + ' · ' + (entry ? t('当前', 'Current') : reasonText('model_unavailable')), disabled: true });
-    }
-    model.setOptions(models, { value, disabled: locked });
-    reasoning.setOptions((entry?.levels ?? []).map(value => ({ value, label: reasoningName(value) })),
-      { value: choice?.reasoning, disabled: locked || !entry?.available || entry.levels.length <= 1 });
-    input.disabled = locked;
-    clear.hidden = !input.value;
-    clear.disabled = locked;
-    result.hidden = !query;
-    result.textContent = !query ? '' : [matched.length ? t('匹配模型 ', 'Matching models ') + matched.length :
-      t('没有匹配模型', 'No matching models'), ...new Set(unavailable)].join(' · ');
-    facts(entry, group);
+  function close() {
+    closeAgentModels(model);
+    reasoning.close();
   }
-
-  function filter() {
-    clear.hidden = !input.value;
-    if (query === input.value.trim()) return;
-    query = input.value.trim();
-    render();
-  }
-  input.addEventListener('compositionstart', () => { composing = true; });
-  input.addEventListener('compositionend', () => { composing = false; filter(); });
-  input.addEventListener('input', event => { if (!composing && !event.isComposing) filter(); });
-  input.addEventListener('keydown', event => {
-    if (composing || event.isComposing || event.keyCode === 229) return;
-    if (event.key === 'Escape' && input.value) {
-      event.preventDefault();
-      event.stopPropagation();
-      clear.click();
-    } else if (event.key === 'ArrowDown' && matched.length) {
-      event.preventDefault();
-      model.trigger.click();
-    }
-  });
-  clear.addEventListener('click', () => { input.value = ''; filter(); input.focus(); });
-
   return {
-    controls, extras,
+    controls, extras, close,
+    replaceDirectory(next) {
+      close();
+      directory = next;
+      lastKey = null;
+    },
     update(next, disabled, chatId) {
-      const key = JSON.stringify([next, disabled, chatId]);
-      if (key === lastKey) return;
-      lastKey = key;
+      const entry = directory.resolve(next);
+      const stamp = JSON.stringify([next, disabled, chatId, entry?.available]);
+      if (stamp === lastKey) return;
+      close();
+      lastKey = stamp;
       choice = next;
       locked = disabled;
-      render();
+      const label = entry ? modelName(entry.row) : next
+        ? modelName({ id: next.model, agent: next.agent }) : t('选择模型', 'Choose model');
+      const name = next ? driverName(next.agent) : '';
+      model.dataset.value = entry?.value ?? next?.model ?? '';
+      model.dataset.agent = next?.agent ?? '';
+      model.dataset.provider = next?.provider ?? '';
+      model.title = [name, label, entry?.provider?.name, next?.model !== label && next?.model,
+        next && !entry?.available && reasonText('model_unavailable')].filter(Boolean).join(' · ');
+      model.setAttribute('aria-label', model.title);
+      model.disabled = locked;
+      model.replaceChildren(createIcon(agentGlyph(next?.agent), { size: 16, ownerDocument: doc }),
+        el('span', 'ac-model-name', label), createIcon('chevronDown', { size: 13, ownerDocument: doc }));
+      const levels = entry?.levels || [];
+      reasoning.element.hidden = !entry?.available || levels.length <= 1;
+      reasoning.setOptions(levels.map(value => ({ value, label: reasoningName(value) })),
+        { value: next?.reasoning, disabled: locked || reasoning.element.hidden });
+      facts(entry, entry?.group);
     },
     destroy() {
       disposed = true;
-      for (const component of [provider, agent, model, reasoning]) component.destroy();
+      closeAgentModels(model);
+      reasoning.destroy();
       controls.remove();
       extras.remove();
     },

@@ -6,6 +6,7 @@ import { getClassicExecutionTimeline, getRuntimeExecutionTimeline } from './exec
 import { modelIdentity, modelCapability } from './model-capabilities.js';
 import { modelRates } from './runtime-models.js';
 import { thinkingAvailability } from './thinking-availability.js';
+import { pickerProviderEnabled } from './provider-management/picker-visibility.js';
 import { uiText as t } from './ui-language.js';
 
 const agent = 'pi-runtime';
@@ -86,6 +87,7 @@ function projectCatalog(bound, data, registry, remember) {
     if (!identity || seen.has(identity)) continue;
     seen.add(identity);
     const { providerId, modelId } = modelIdentity(model);
+    if (!pickerProviderEnabled(providerId)) continue;
     const provider = 'project-' + providerId;
     let source = providers.get(provider);
     if (!source) {
@@ -165,17 +167,35 @@ export function createProjectPi({ capture, runtime, canSelectRuntime, classic, r
     });
   }
 
+  // One read of the native catalog per menu refresh. Never keep this
+  // snapshot through an await or use a menu check to authorize a write.
+  function eligibility(bound = capture()) {
+    const data = bound && session(bound);
+    if (!selectable(data)) return () => false;
+    const models = new Set(data.models);
+    const original = key(data.model);
+    const epoch = getRuntimeTransport().epoch;
+    return row => {
+      const proof = issued.get(row);
+      if (!proof || revision !== proof.version || epoch !== proof.epoch || original !== proof.original ||
+          bound.branch !== proof.branch || bound.generation !== proof.generation ||
+          data.model !== proof.model && !models.has(proof.model)) return false;
+      const { providerId, modelId } = modelIdentity(proof.model);
+      return row.agent === agent && row.permission === permission && row.available === true &&
+        row.provider === 'project-' + providerId && row.id === modelId && pickerProviderEnabled(providerId);
+    };
+  }
+
   async function select(row, reasoning = 'default', currentVisit = () => true) {
-    const proof = issued.get(row), bound = capture();
-    if (!proof || !bound || selecting || bound.branch !== proof.branch || bound.generation !== proof.generation) return false;
+    const bound = capture();
+    if (selecting || !currentVisit() || !eligibility(bound)(row)) return false;
+    const proof = issued.get(row);
     const { providerId, modelId } = modelIdentity(proof.model);
-    if (row.agent !== agent || row.permission !== permission || row.available !== true
-      || row.provider !== 'project-' + providerId || row.id !== modelId) return false;
     const id = bound.scope.conversationId;
-    const read = () => currentVisit() && revision === proof.version && getRuntimeTransport().epoch === proof.epoch ? session(bound) : null;
+    const read = () => currentVisit() && revision === proof.version && getRuntimeTransport().epoch === proof.epoch
+      && pickerProviderEnabled(providerId) ? session(bound) : null;
     const before = read();
-    if (!selectable(before) || key(before.model) !== proof.original
-      || before.model !== proof.model && !before.models.includes(proof.model)) return false;
+    if (!selectable(before)) return false;
     const explicit = reasoning !== 'default';
     if (explicit && !levelsFor(proof.model, before).includes(reasoning)) return false;
     selecting = true;
@@ -206,5 +226,5 @@ export function createProjectPi({ capture, runtime, canSelectRuntime, classic, r
     }
   }
 
-  return { catalog, select };
+  return { catalog, select, eligibility };
 }

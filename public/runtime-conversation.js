@@ -355,7 +355,7 @@ export function scrollRowIntoView(output, row, block = 'center') {
   output.scrollTop = Math.max(0, Math.min(maxScroll, targetScrollTop));
 }
 
-export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, models = null, display = null, channel = null, subagentOpener = null, hydrate = null, onResume = null, onRestart = null, fallback = null, onChooseProject = null, onModelSettings = null, onAgentWorkspace = null, onBrowserExpand = null, onCompactionSummaries = null, batchToolUpdates = false, navigationPending = () => false }) {
+export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, models = null, display = null, channel = null, subagentOpener = null, hydrate = null, onResume = null, onRestart = null, fallback = null, onChooseProject = null, onModelSettings = null, onAgentWorkspace = null, agentRoutes, onBrowserExpand = null, onCompactionSummaries = null, batchToolUpdates = false, navigationPending = () => false }) {
   // An embedded restricted child shares rendering, never the ordinary runtime
   // action transport. Its channel owns explicit send/stop authorization.
   // Restricted children never arm model failover: their execution profile owns
@@ -950,13 +950,17 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!active || thinkingSelect.disabled || !level) return;
     draw(); void models?.setThinking(target, level);
   };
-  const pickerScope = () => JSON.stringify([active, id, focusEpoch, store.get(id)?.owner]);
+  const pickerScope = () => {
+    const record = store.get(id);
+    return JSON.stringify([active, id, focusEpoch, record?.owner, record?.branchEpoch]);
+  };
   function canConfigureModels(record, view) {
     return Boolean(alive && active && models && !view?.pending && !isBlockingHistory(view)
       && (record?.owner && record.item.lifecycle === 'ready' || !record?.owner && record?.item.provisional === true && record.item.lifecycle === 'dormant'));
   }
   const modelPicker = createRuntimeModelPicker({
     scope: pickerScope,
+    agentRoutes: channel ? undefined : agentRoutes,
     getState: () => {
       const record = store.get(id), data = models?.get(id), view = views.get(id);
       const options = [...(data?.models || [])];
@@ -1330,11 +1334,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const agent = onAgentWorkspace && !channel ? el('button', 'btn ghost rtc-agent-workspace', 'Agent') : null;
   if (agent) {
     agent.type = 'button';
-    agent.innerHTML = iconMarkup('layers') + '<span>Pi</span>';
+    agent.innerHTML = iconMarkup('layers');
     agent.setAttribute('aria-haspopup', 'menu');
     agent.onclick = () => onAgentWorkspace(agent);
-    agent.setAttribute('aria-label', '切换 Agent 或协作');
-    agent.title = '切换 Agent 或协作';
   }
   send.classList.add('rtc-send'); send.setAttribute('aria-label', '发送消息'); send.title = '发送消息';
   stop.classList.add('rtc-stop'); stop.setAttribute('aria-label', '停止当前会话'); stop.title = '停止当前会话';
@@ -1370,10 +1372,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     stop.title = uiText('停止当前会话', 'Stop current session');
     stop.setAttribute('aria-label', stop.title);
     if (agent) {
-      const label = 'Pi';
-      const span = agent.querySelector('span');
-      if (span) span.textContent = label;
-      agent.title = uiText('切换 Agent 或协作', 'Switch agent or collaborate');
+      agent.title = uiText('项目 Pi · 切换 Agent 或协作', 'Project Pi · Switch agent or collaborate');
       agent.setAttribute('aria-label', agent.title);
     }
     historyBtn && (historyBtn.textContent = uiText('刷新记录', 'Refresh history'));

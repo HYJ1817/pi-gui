@@ -56,15 +56,19 @@
 
 ### P2　统一目录和主聊天
 
-- [ ] 先给 `tests/agent-workbench-ui.cjs` 添加同模型跨驱动、同驱动跨服务、缺失授权和目录重复的用例。`public/agent-selector.js` 的 `agentDirectory` 是可选组合的来源，新增 `public/agent-model-list.js` 只做可见分组、收藏和搜索投影，保留原键和选择对象。服务名仅在重名时常显。模型、实例和项目域不能靠显示名反查。
-- [ ] 在 `public/ui3-model-picker.js` 和 `public/ui3-model.css` 扩展现有模型弹层，沿用 `ui/popover.js`、真实推理级别和现有 Pi 回读。输入框显示图标和模型，同时为读屏保留完整名称。现有 Pi 用户无需启用独立执行环境。历史收藏失效时可管理，不能自动选中替代模型。
+本批已从 Classic 和 Runtime 模型菜单接入独立聊天。项目 Pi 和独立聊天各自保留输入区、材料和历史，仍需完成统一时间线与原位切换。实测与限制见[本地验收](../agent-workbench-acceptance.md)。
+
+- [x] 先给 `tests/agent-workbench-ui.cjs` 添加同模型跨驱动、同驱动跨服务、缺失授权和目录重复的用例。`public/agent-selector.js` 的 `agentDirectory` 是可选组合的来源，新增 `public/agent-model-list.js` 只做可见分组、收藏和搜索投影，保留原键和选择对象。服务名仅在重名时常显。模型、实例和项目域不能靠显示名反查。
+- [x] 在 `public/ui3-model-picker.js` 和 `public/ui3-model.css` 扩展现有模型弹层，沿用 `ui/popover.js`、真实推理级别和现有 Pi 回读。输入框显示图标和模型，同时为读屏保留完整名称。现有 Pi 用户无需启用独立执行环境。历史收藏失效时可管理，不能自动选中替代模型。
 - [ ] `public/chat-agents.js`、`agent-project-pi.js`、`agent-conversations.js` 负责当前草稿、选择和请求代次。`public/runtime-conversation.js` 与 Classic 复用同一桥接。先做单一路由判定，再提交一次。项目 Pi 走原生 RPC，隔离执行走已有服务。选择本身不发送消息，不复制附件，不切换页面。
 - [ ] 由逻辑聊天持有排序和执行来源。旧数据原位可读。新消息在受理时冻结选择，流式事件绑定原 turn，迟到回执不能改变新草稿。失效时保持输入，明确提示，不自动换代理。项目 A/B、分支、重启、运行中切换、无可用驱动均验证。
 - [ ] `node tests/ui3-model.cjs`、`node tests/ui3-composer.cjs`、`node tests/agent-workbench-ui.cjs`、`node tests/agent-platform-chat-shell.cjs`。在两种界面点击模型、回读、发送、取消和重新进入。检查项目 Pi 与隔离 Pi 的权限差异可辨。
 
 ### P3　跨执行器上下文交接
 
-- [ ] 新增 `server/agent-platform/handoff.js` 负责选择与预算，`conversations.js`、`segments.js` 和 `journal.js` 持有源分支、目标原生段、已覆盖轮次与交接回执。先在 `tests/agent-workbench.cjs` 验证同段续接、首次跨段、切回增量、目标失效时重建。只在发送时生成，打开和预选没有外发。
+本批已验证独立聊天内的 Codex 与隔离 Pi 双向交接，支持预览、续接、增量补回、重建和重置。交接限定在该聊天内的已完成消息，按实际传输字节限额。下列项目上下文、模型窗口估算和跨来源回查仍保留为后续目标。
+
+- [x] 新增 `server/agent-platform/handoff.js` 负责选择与预算，`conversations.js`、`segments.js` 和 `journal.js` 持有源分支、目标原生段、已覆盖轮次与交接回执。先在 `tests/agent-workbench.cjs` 验证同段续接、首次跨段、切回增量、目标失效时重建。在核对发送时生成预览，确认时重新核验。打开和预选没有外发。
 - [ ] 确认同一原生段可续接时优先续接。新目标选取原始需求、最新纠正、约束、已完成与待办、工作树和验证摘要、子任务引用、近期回复。回到可验证的旧段仅补它未见部分。一次性 Pi 不伪造原生续接。目标不支持时显式提示受限，不能静默丢历史。
 - [ ] 预算按目标模型可用窗口扣除本次输入、系统指令和输出预留。优先完整消息，记录省略范围和可回查引用。必要要求超限时提示缩减或定向选择，禁止悄悄截断用户最后修正。历史作为历史，不能重放工具或把旧指令变成新授权。
 - [ ] `server/agent-history.js` 与既有 `gui_history_search/read` 只在原身份和分支范围回查。附件原件、私密推理、凭据和原始工具载荷不自动交接。已批准范围内自动进行，实际跨出授权服务、项目或材料边界才提示。交接失败保留草稿，不推进已读位置。

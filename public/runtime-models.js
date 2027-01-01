@@ -194,6 +194,13 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
     // An external write or a transport cut can invalidate a pair in flight.
     if (signal?.aborted || !current(id, entry, token) || entry.value.readStatus === 'stale') return false;
     if (!state?.ok || !state.data || !Object.hasOwn(state.data, 'model')) return false;
+    // Older peers can omit the native session ID. An explicit conflict
+    // invalidates the whole read, including any cached selectable models.
+    if (owner.sessionId && state.data.sessionId != null && state.data.sessionId !== owner.sessionId) {
+      entry.catalogValid = false;
+      entry.confirmedIntent = null;
+      return false;
+    }
     const model = safeModel(state.data.model);
     if (state.data.model && !model) return false;
     if (catalogEpoch === entry.catalogEpoch && available?.ok && Array.isArray(available.data?.models)) {
@@ -289,7 +296,12 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
     return flight;
   }
   function invalidate() {
-    for (const entry of entries.values()) { entry.catalogValid = false; entry.catalogEpoch++; entry.confirmedIntent = null; }
+    for (const [id, entry] of entries) {
+      entry.catalogValid = false;
+      entry.catalogEpoch++;
+      entry.confirmedIntent = null;
+      notify(id);
+    }
     for (const [id, draft] of drafts) {
       draft.valid = false; draft.token++; draft.flight = null;
       Object.assign(draft.value, { preparing: false, levels: null, thinkingLevel: null, readStatus: 'unconfirmed' });

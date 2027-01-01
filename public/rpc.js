@@ -33,6 +33,7 @@ import { runtimePromptId } from './runtime-draft.js';
 import { closePop, currentAnchor } from './ui/popover.js';
 import { thinkingAvailability } from './thinking-availability.js';
 import { modelIdentity } from './model-capabilities.js';
+import { pickerProviderEnabled } from './provider-management/picker-visibility.js';
 import { startFallbackRequest, cancelFallback, setFallbackModelSwitcher } from './fallback.js';
 import { classicExecutionBranchEpoch } from './execution-timeline-state.js';
 import { activeMessageEditor } from './ui/message-edit.js';
@@ -616,6 +617,31 @@ export function refreshModelState({ pending = true, completion = null, afterStat
   return refresh.stateId;
 }
 
+function queuedModelAvailable({ catalog, owner, branch, provider, modelId }) {
+  if (!catalog || catalog !== currentClassicModelCatalog() || !pickerProviderEnabled(provider)) return false;
+  if (owner ? !sameOwner(owner, S.legacyOwner) : S.legacyOwner) return false;
+  if (branch !== classicExecutionBranchEpoch(S.legacyOwner)) return false;
+  return catalog.some(row => {
+    const identity = modelIdentity(row);
+    return identity.providerId === provider && identity.modelId === modelId;
+  });
+}
+
+// A queued choice can outlive its menu. All three paths (model, thinking,
+// fallback timeout) must check it immediately before the actual write.
+function dispatchQueuedModel() {
+  const request = queuedModelSwitch;
+  queuedModelSwitch = null;
+  if (!queuedModelAvailable(request)) {
+    request.resolve(false);
+    // The preceding write may have succeeded. Read it back before unlocking.
+    refreshModelState();
+    toast('模型列表或会话已变化，请重新选择模型。', 'info');
+    return;
+  }
+  sendModelSwitch(request);
+}
+
 function sendModelSwitch(request) {
   activeModelSwitch = request;
   sendCommand({ type: 'set_model', id: request.id, provider: request.provider, modelId: request.modelId, ...(request.fallbackOwner ? { __fallbackOwner: request.fallbackOwner } : {}) }).then((result) => {
@@ -641,7 +667,7 @@ function acceptModelResponse(evt) {
     if (request.workspace !== S.workspaceGeneration || request.bridgeRun !== S.bridgeRun || request.bridgeInstance !== S.bridgeInstance) { request.resolve(false); return true; }
     if (queuedModelSwitch) {
       request.resolve(false);
-      const next = queuedModelSwitch; queuedModelSwitch = null; sendModelSwitch(next);
+      dispatchQueuedModel();
       return true;
     }
     refreshModelState({ completion: { ...request, success: evt.success === true } });
@@ -662,9 +688,7 @@ function acceptModelResponse(evt) {
     }
     if (queuedModelSwitch) {
       request.resolve?.(false);
-      const next = queuedModelSwitch;
-      queuedModelSwitch = null;
-      sendModelSwitch(next);
+      dispatchQueuedModel();
       return true;
     }
     if (evt.success) toast('已切换到 ' + (evt.data?.name || evt.data?.id || request.modelId), 'info');
@@ -1247,12 +1271,16 @@ export function setModel(provider, modelId, options = null) {
     resolve(false);
     if (activeModelSwitch === request) {
       activeModelSwitch = null;
-      if (queuedModelSwitch) { const next = queuedModelSwitch; queuedModelSwitch = null; sendModelSwitch(next); }
+      if (queuedModelSwitch) dispatchQueuedModel();
       else refreshModelState();
     } else if (modelRefresh?.completion?.resolve === resolve) refreshModelState();
   }, 30000);
-  if (activeModelSwitch && activeModelSwitch.workspace === S.workspaceGeneration || activeThinkingSwitch && activeThinkingSwitch.workspace === S.workspaceGeneration) queuedModelSwitch = request;
-  else {
+  if (activeModelSwitch?.workspace === S.workspaceGeneration || activeThinkingSwitch?.workspace === S.workspaceGeneration) {
+    request.catalog = currentClassicModelCatalog();
+    request.owner = S.legacyOwner && { ...S.legacyOwner };
+    request.branch = classicExecutionBranchEpoch(S.legacyOwner);
+    queuedModelSwitch = request;
+  } else {
     queuedModelSwitch = null;
     sendModelSwitch(request);
   }

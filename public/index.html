@@ -248,18 +248,17 @@
               </svg>
               <span id="ctxPct">—</span>
             </button>
-            <button type="button" class="chip model-chip" id="btnModel" title="切换模型与思考等级" aria-label="切换模型与思考等级" aria-controls="composerPopover" aria-expanded="false">
-              <span class="chip-dot"></span>
+            <button type="button" class="chip model-chip" id="btnModel" title="项目 Pi · 模型与思考等级" aria-label="项目 Pi · 模型与思考等级" aria-haspopup="dialog" aria-controls="composerPopover" aria-expanded="false">
+              <svg class="model-chip-agent" data-icon="pi" aria-hidden="true" focusable="false"></svg>
               <span id="modelText">模型</span>
               <span class="model-chip-badge" id="thinkBadge" hidden></span>
               <svg class="model-chip-chevron" data-icon="chevronDown" aria-hidden="true" focusable="false"></svg>
             </button>
             <button type="button" class="chip agent-workspace-trigger" id="btnAgentWorkspace" aria-haspopup="menu"
-              title="切换 Agent 或协作" aria-label="切换 Agent 或协作"
-              data-ui-title-zh="切换 Agent 或协作" data-ui-title-en="Switch agent or collaborate"
-              data-ui-aria-zh="切换 Agent 或协作" data-ui-aria-en="Switch agent or collaborate">
+              title="项目 Pi · 切换 Agent 或协作" aria-label="项目 Pi · 切换 Agent 或协作"
+              data-ui-title-zh="项目 Pi · 切换 Agent 或协作" data-ui-title-en="Project Pi · Switch agent or collaborate"
+              data-ui-aria-zh="项目 Pi · 切换 Agent 或协作" data-ui-aria-en="Project Pi · Switch agent or collaborate">
               <svg data-icon="layers" aria-hidden="true" focusable="false"></svg>
-              <span>Pi</span>
             </button>
             <!-- 兼容/诊断镜像：真实的思考入口已合并进 #btnModel。
                  保留隐藏节点是为了让既有状态读取（disabled / thinkText）与

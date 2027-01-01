@@ -284,6 +284,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'ta
       hasDraft: () => picker?.hasDraft() || view.owner?.hasDraft?.(),
       leave() {
         generation++;
+        if (area === 'conversations') view.owner?.leave();
         picker?.leave();
         if (profileCheck?.disabled) {
           host.inert = false;
@@ -318,7 +319,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'ta
         const stamp = generation;
         const command = { ...params };
         delete command.material;
-        if ((area === 'conversations' && method === 'submit') ||
+        if ((area === 'conversations' && ['submit', 'prepareHandoff'].includes(method)) ||
           (area === 'teams' && method === 'act' && command.type === 'startReview') ||
           (area === 'delegations' && method === 'act' && ['delegate', 'followup', 'permit'].includes(command.type))) {
           command.material = picker.reference();
@@ -447,7 +448,11 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'ta
     if (!alive()) return;
     for (const view of views.values()) view.rebind();
   }, ready: null,
+    leaveChat: () => views.get('conversations')?.leave(),
+    refreshProject: () => views.get('conversations')?.owner.refreshProject(),
     refresh: area => views.get(area)?.owner?.refresh?.(),
+    selectRoute: (route, result, currentVisit) => chat && alive() &&
+      views.get('conversations')?.owner.selectRoute(route, result, currentVisit),
     selectChat: id => views.get('conversations')?.owner.selectChat(id),
     hasDraft: () => [...views.values()].some(view => view.hasDraft()) };
   owners.set(container, api);

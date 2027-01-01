@@ -8,7 +8,7 @@
 import { el, S } from './state.js';
 import { modelCapability } from './model-capabilities.js';
 import { thinkingAvailability } from './thinking-availability.js';
-import { applyChipState } from './ui3-model-picker.js';
+import { applyChipState, projectModelTitle } from './ui3-model-picker.js';
 import { attachmentSendBlocked } from './attachment-types.js';
 import { onUiLanguageChange, uiText } from './ui-language.js';
 import { createDeliveryPicker } from './composer-delivery.js';
@@ -69,9 +69,8 @@ export function renderModelControls() {
     el.thinkBadge.hidden = !badge;
   }
   if (el.btnModel) {
-    const modelName = S.state?.model?.name || S.state?.model?.id || uiText('模型', 'Model');
     const thinking = availability.state === 'ready' ? (knownLevel ? level : '—') : availability.label;
-    const chipLabel = `${uiText('模型与思考等级：', 'Model and thinking level: ')}${modelName}${thinking ? ' · ' + thinking : ''}`;
+    const chipLabel = projectModelTitle(S.state?.model, thinking);
     el.btnModel.title = chipLabel;
     el.btnModel.setAttribute('aria-label', chipLabel);
     el.btnModel.setAttribute('aria-busy', String(availability.state === 'pending'));

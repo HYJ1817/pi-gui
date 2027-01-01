@@ -6,6 +6,7 @@ import { captureTaskScope } from './project-task-query.js';
 import { mountAgentPlatform } from './agent-platform.js';
 import { createProjectPi } from './agent-project-pi.js';
 import { openActionMenu } from './ui/action-menu.js';
+import { closePop, currentAnchor, pop } from './ui/popover.js';
 import { openSecondarySurface } from './ui/secondary-surface.js';
 import { workspaceView, runtimeComposerInput } from './ui/workspace-surface.js';
 import { uiText as t, onUiLanguageChange } from './ui-language.js';
@@ -89,6 +90,7 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
     if (!chat) return;
     const previous = chat;
     previous.visit++;
+    previous.panel.leaveChat();
     chat = null;
     center.hidden = true;
     delete $('workspace').dataset.codex;
@@ -280,6 +282,7 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
     chat = editor(ctx, 'chat');
     center.replaceChildren(chat.host);
     center.hidden = false;
+    chat.panel.refreshProject();
     $('workspace').dataset.codex = 'true';
     for (const id of ['chatView', 'chatComposer', 'runtimeView']) $(id).inert = true;
     if (id !== undefined) chat.panel.selectChat(id);
@@ -287,6 +290,47 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
     render();
     const input = center.querySelector('.ac-prompt');
     (input?.offsetWidth ? input : center.querySelector('[data-platform=back]'))?.focus({ preventScroll: true });
+    return chat;
+  }
+
+  // Capture a visit when the primary model picker opens. Detection has no
+  // draft, file or history payload. Selection never invokes either sender.
+  let classicMenuCurrent;
+  function agentRoutes() {
+    const ctx = !chat && chatView() && !S.openingRuntimeChat && context();
+    if (!ctx) return null;
+    const { scope, owner, branchEpoch } = ctx;
+    const bound = () => chatView() && !S.openingRuntimeChat && scope.current() && ctx.stillBound();
+    const current = () => !chat && bound();
+    if (!scope.conversationId) {
+      classicMenuCurrent = current;
+      pop.addEventListener('pi-gui:popover-close', () => { classicMenuCurrent = null; }, { once: true });
+    }
+    let latest;
+    return { current, async probe() {
+      if (!current()) throw Error('stale_workspace');
+      const attempt = latest = {};
+      const response = await agentPlatformRequest(scope.conversationId, {
+        owner, workspace: scope.workspace, branchEpoch, area: 'conversations', method: 'probe', params: {},
+      });
+      if (!current() || latest !== attempt || response?.ok !== true) throw Error('unavailable');
+      return attempt.result = response.result;
+    }, async select(route, result) {
+      if (!current() || !result || result !== latest?.result) return false;
+      latest = null;
+      const opened = showChat();
+      if (!opened) return false;
+      const initialFocus = document.activeElement;
+      const visit = ++opened.visit;
+      const active = () => chat === opened && visit === opened.visit && bound();
+      let applied = false;
+      try { applied = await opened.panel.selectRoute(route, result, active); }
+      catch { /* Preserve both editors and report the unavailable route. */ }
+      if (!active()) return false;
+      if (!applied) toast(t('未能选择该模型，请重新检测。', 'Could not select this model. Check again.'), 'warn');
+      else if (document.activeElement === initialFocus) center.querySelector('.ac-prompt')?.focus({ preventScroll: true });
+      return applied;
+    } };
   }
   function showSide(area, detail = false) {
     const ctx = ready();
@@ -333,12 +377,19 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
     ]);
   }
   function reconcile(event) {
+    // Classic can change branch with the same owner before any editor opens.
+    if (classicMenuCurrent && currentAnchor() === $('btnModel') && !classicMenuCurrent()) {
+      closePop({ immediate: true });
+    }
     if (!editors.size) return;
     if (side && event?.type === 'pi-gui:workspace-view' && !chatView()) surface?.close();
     if (chat) {
       const ctx = current(chat);
       if (event?.type === 'pi-gui:workspace-view' || !ctx) returnToPi();
-      else if (chat.branch !== ctx.branch) editor(ctx, 'chat');
+      else if (chat.branch !== ctx.branch) {
+        editor(ctx, 'chat');
+        chat.panel.refreshProject();
+      }
     }
     if (side && !current(side)) {
       const stale = side;
@@ -353,9 +404,15 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
     document.addEventListener('pi-gui:' + name, name === 'session-evidence-context'
       ? () => queueMicrotask(reconcile) : reconcile);
   }
-  onRuntimeChange(() => {
+  const refreshProject = () => chat?.panel.refreshProject();
+  for (const name of ['provider-visibility-change', 'model-catalog-change', 'classic-transport']) {
+    document.addEventListener('pi-gui:' + name, refreshProject);
+  }
+  window.addEventListener('focus', refreshProject);
+  onRuntimeChange(frame => {
     if (editors.size && chatView() && renderedBranch !== context()?.branch) reconcile();
+    if (frame?.type === 'runtime_transport') refreshProject();
   });
   onUiLanguageChange(render);
-  return { menu, inChat, returnToPi };
+  return { menu, inChat, returnToPi, agentRoutes, refreshProject };
 }

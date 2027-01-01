@@ -384,10 +384,11 @@ test('chat shell and shared picker hand back to the original Pi editor without t
   assert.deepEqual(calls.map(c => c.method), ['read']);
   await click('[data-conversation=probe]');
   assert.equal(calls.find(c => c.method === 'extensions')?.scope, f.id);
-  const picker = find('[data-field=agent-provider]');
+  const picker = find('[data-field=codex-model]');
   picker.getBoundingClientRect = () => ({ top: 100, left: 10, right: 190, bottom: 128, width: 180, height: 28 });
-  await click('[data-field=agent-provider]');
-  await click('[role=option][data-value=project-project-2]');
+  await click('[data-field=codex-model]');
+  await click('.model-rail-item[data-agent=pi-runtime]');
+  await click('.ac-model-option[data-provider=project-project-2]');
   assert.equal(find('[data-conversation=project-pi]').disabled, false);
   assert.ok(find('.ac-facts').textContent.includes(cwd));
   assert.equal(f.writes.length, 0);
@@ -417,3 +418,386 @@ test('a different independent history selection fences navigation after a projec
   assert.equal(f.writes.length, 1);
   assert.equal(f.returns, 0);
 });
+
+test('P2 disabled project providers disappear even for the current model and revoke issued rows', async t => {
+  const { replacePickerProviders } = await import('../public/provider-management/picker-visibility.js');
+  t.after(() => replacePickerProviders([]));
+  const f = fixture(t);
+  const issued = await f.pi.catalog();
+  assert.equal(issued.models.length, 2);
+  replacePickerProviders([first, second].map(m => ({ providerId: m.provider, enabled: false })));
+  assert.equal(await f.pi.select(issued.models[1]), false);
+  assert.equal(await f.pi.select(issued.models[0], 'low'), false);
+  assert.deepEqual(f.writes, []);
+  assert.equal(f.returns, 0);
+  const hidden = await f.pi.catalog();
+  assert.deepEqual(hidden.models, []);
+  assert.equal(hidden.agents[0].available, false);
+  replacePickerProviders([{ providerId: second.provider, enabled: false }]);
+  const filtered = await f.pi.catalog();
+  assert.deepEqual(filtered.models.map(m => m.provider), ['project-codex']);
+  assert.equal(filtered.agents[0].modelCount, 1);
+  assert.equal(await f.pi.select(filtered.models[0]), true);
+});
+
+test('P2 disabling a project provider during a model write prevents handback', async t => {
+  const { replacePickerProviders } = await import('../public/provider-management/picker-visibility.js');
+  t.after(() => replacePickerProviders([]));
+  const f = fixture(t);
+  const row = (await f.pi.catalog()).models[1];
+  f.hold = Promise.withResolvers();
+  const pending = f.pi.select(row);
+  assert.equal(f.writes.length, 1);
+  replacePickerProviders([{ providerId: second.provider, enabled: false }]);
+  f.hold.resolve();
+  assert.equal(await pending, false);
+  assert.equal(f.returns, 0);
+  assert.equal(f.writes.length, 1);
+});
+
+async function primaryPicker(t, classic = false) {
+  const f = fixture(t);
+  const { createChatAgents } = await import('../public/chat-agents.js');
+  const { createRuntimeConversation } = await import('../public/runtime-conversation.js');
+  const { showRuntimeConversation, showChat } = await import('../public/ui/workspace-surface.js');
+  const { setGitConversationScope } = await import('../public/api.js');
+  const { renderModelPicker } = await import('../public/ui3-model-picker.js');
+  const { closePop, pop } = await import('../public/ui/popover.js');
+  const { observeClassicExecution, retireClassicExecution } = await import('../public/execution-timeline-state.js');
+  const { workbenchCatalog } = require('../server/agent-platform/catalog.js');
+  const model = 'magpie/grok/grok-4.7';
+  const profile = { available: false, models: [], reason: 'not_installed' };
+  profile.catalog = workbenchCatalog(profile, { available: true, model });
+  const calls = [], previous = global.fetch;
+  global.fetch = async (url, init) => {
+    assert.equal(url, '/api/agent-platform');
+    const request = JSON.parse(init.body);
+    calls.push(request);
+    if (request.method === 'probe' && f.probeGate) await f.probeGate.promise;
+    return Response.json({ ok: true, result: request.method === 'read' ? { items: [] } : profile });
+  };
+  const owner = ownerOf('classic-chat');
+  function branch(branchEpoch) {
+    if (classic) {
+      document.dispatchEvent(new CustomEvent('pi-gui:session-evidence-context'));
+      observeClassicExecution({ type: 'execution_branch', legacyOwner: owner, _seq: branchEpoch,
+        executionClassic: { branchEpoch, sessionId: owner.sessionId } });
+    } else {
+      const eventSequence = f.record.cursor + 1;
+      assert.equal(runtimeState.observeRuntimeFrame({ type: 'runtime_event', owner: f.owner, eventSequence,
+        execution: { branchEpoch, startSequence: eventSequence }, event: { type: 'execution_branch', bridgeRun: 1 } }), true);
+      assert.equal(f.record.branchEpoch, branchEpoch);
+    }
+  }
+  setGitConversationScope(classic ? null : f.id);
+  if (classic) {
+    Object.assign(S, { cwd, hasProject: true, legacyOwner: owner, bridgeInstance: owner.runtimeId,
+      bridgeRun: 1, bridgeState: 'ready', switching: false, state: { model: first, sessionId: owner.sessionId } });
+    showChat();
+    branch(2);
+  } else showRuntimeConversation();
+  const shell = createChatAgents({ toast: assert.fail, cancelPending() {}, onSwitch() {},
+    projectModels: { ...f.inputs, classic: { catalog: () => [first, second] } } });
+  const agentRoutes = () => shell.agentRoutes();
+  const view = classic ? null : createRuntimeConversation({
+    host: document.querySelector('#runtimeView'), models: f.runtime, agentRoutes,
+    onAgentWorkspace: anchor => shell.menu(anchor),
+  });
+  t.after(() => {
+    f.probeGate?.resolve();
+    f.discoveryGate?.resolve();
+    closePop({ immediate: true });
+    shell.returnToPi();
+    view?.dispose();
+    if (classic) { retireClassicExecution(); S.legacyOwner = null; }
+    global.fetch = previous;
+  });
+  view?.show(f.id, { automaticHistory: false });
+  await f.runtime.refresh(f.id);
+  await tick();
+  const row = () => pop.querySelector('.ui3-model-item[data-agent=pi]');
+  async function open() {
+    view?.draw();
+    if (classic) renderModelPicker({ anchor: document.querySelector('#btnModel'), models: [first], current: first, agentRoutes });
+    else document.querySelector('#runtimeView .rtc-model-trigger').click();
+    pop.querySelector('[data-section=independent]').click();
+    pop.querySelector('[data-agent-probe]').click();
+    await tick();
+  }
+  return { f, shell, open, row, pop, calls, branch };
+}
+
+for (const classic of [false, true]) for (const pending of [true, false]) {
+  test(`P2 ${classic ? 'Classic' : 'Runtime'} branch 2 → 3 closes the ${pending ? 'pending' : 'ready'} primary menu`, async t => {
+    const { f, shell, open, row, pop, calls, branch } = await primaryPicker(t, classic);
+    if (pending) f.probeGate = Promise.withResolvers();
+    await open();
+    const stale = row();
+    assert.equal(Boolean(stale), !pending);
+    assert.equal(pop.hidden, false);
+    branch(3);
+    await tick();
+    assert.equal(pop.hidden, true);
+    stale?.click();
+    const old = f.probeGate;
+    f.probeGate = null;
+    await open();
+    old?.resolve();
+    await tick();
+    assert.ok(row());
+    assert.deepEqual(calls.map(c => [c.method, c.branchEpoch]), [['probe', 2], ['probe', 3]]);
+    assert.equal(shell.inChat(), false);
+  });
+}
+
+test('P2 late independent selection preserves subsequent material editing and selection', async t => {
+  const { f, shell, open, row, calls } = await primaryPicker(t);
+  f.discoveryGate = Promise.withResolvers();
+  await open();
+  row().click();
+  await tick();
+  assert.ok(shell.inChat());
+  assert.equal(f.discovery, 1);
+  const files = document.querySelector('#codexChat [data-platform=files]');
+  files.closest('details').open = true;
+  files.focus();
+  files.value = 'src/';
+  files.dispatchEvent(new window.Event('input', { bubbles: true }));
+  files.setSelectionRange(1, 3);
+  assert.equal(document.activeElement, files);
+  f.discoveryGate.resolve();
+  await tick();
+  assert.equal(document.querySelector('#codexChat [data-field=codex-model]').dataset.agent, 'pi');
+  assert.equal(document.activeElement === files, true, 'a late route must not steal focus from files');
+  assert.deepEqual([files.value, files.selectionStart, files.selectionEnd], ['src/', 1, 3]);
+  assert.deepEqual(calls.map(c => c.method), ['probe', 'read']);
+});
+
+for (const pending of [true, false]) {
+  test('P2 invalidating Runtime models revokes native rows during ' + (pending ? 'detection' : 'search'), async t => {
+    const { f, open, pop, row, calls } = await primaryPicker(t);
+    if (pending) f.probeGate = Promise.withResolvers();
+    await open();
+    const search = pop.querySelector('.ui3-model-search');
+    const query = value => {
+      search.value = value;
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const native = () => pop.querySelector('.ui3-model-item[data-provider=project-2]');
+    if (!pending) query('project-2');
+    const stale = native();
+    if (!pending) assert.ok(stale);
+    document.dispatchEvent(new CustomEvent('pi-gui:model-catalog-change'));
+    assert.equal(f.runtime.get(f.id).catalogValid, false);
+    stale?.click();
+    f.probeGate?.resolve();
+    await tick();
+    query('project-2');
+    await tick();
+    native()?.click();
+    assert.deepEqual(f.writes, []);
+    assert.equal(native(), null);
+    query('Grok');
+    await tick();
+    assert.ok(row(), 'independent discovery survives a native catalog refresh');
+    assert.deepEqual(calls.map(c => c.method), ['probe']);
+  });
+}
+
+for (const phase of ['catalog', 'model', 'thinking']) {
+  test('project Pi rejects a conflicting get_state sessionId during ' + phase, async t => {
+    const f = fixture(t);
+    if (phase === 'catalog') f.state.sessionId = 'different-session';
+    const data = await f.pi.catalog();
+    assert.equal(f.record.item.nativeSessionId, f.owner.sessionId);
+    f.state.sessionId = 'different-session';
+    const row = data.models.find(item => item.provider === (phase === 'thinking' ? 'project-codex' : 'project-project-2'));
+    if (phase !== 'catalog') assert.ok(row?.available);
+    if (row) assert.equal(await f.pi.select(row, phase === 'thinking' ? 'low' : 'default'), false);
+    assert.equal(f.writes.length, phase === 'catalog' ? 0 : 1);
+    assert.equal(f.returns, 0);
+    assert.equal(f.runtime.get(f.id).catalogValid, false);
+    assert.equal(f.runtime.get(f.id).readStatus, 'error');
+    f.state.sessionId = f.owner.sessionId;
+    assert.ok((await f.pi.catalog()).models.some(m => m.available));
+  });
+}
+
+for (const change of ['catalog', 'transport', 'read error', 'ack timeout']) {
+  test('P2 invalid project model unlocks the independent draft after ' + change, async t => {
+    const { f, shell, open, row, pop, calls } = await primaryPicker(t);
+    await open();
+    row().click();
+    await tick();
+    const chat = document.querySelector('#codexChat');
+    const apply = chat.querySelector('[data-conversation=project-pi]');
+    const input = chat.querySelector('.ac-prompt');
+    input.value = 'unsent';
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    chat.querySelector('.ac-model-trigger').click();
+    pop.querySelector('[data-agent=pi-runtime]').click();
+    pop.querySelector('[data-provider=project-project-2]').click();
+    assert.ok(input.readOnly && !apply.disabled);
+    if (change === 'catalog') document.dispatchEvent(new CustomEvent('pi-gui:model-catalog-change'));
+    else if (change === 'transport') {
+      runtimeState.setRuntimeTransport({ online: false });
+      runtimeState.setRuntimeTransport({ online: true });
+    } else {
+      if (change === 'read error') f.failRead = 'get_state';
+      else f.onlyAck = true;
+      apply.click();
+      const deadline = Date.now() + 3000;
+      while (apply.hasAttribute('aria-busy') && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+      assert.equal(apply.hasAttribute('aria-busy'), false);
+    }
+    await tick();
+    assert.equal(apply.disabled, true);
+    assert.equal(input.readOnly, false);
+    apply.click();
+    assert.equal(input.value, 'unsent');
+    assert.equal(f.writes.length, ['catalog', 'transport'].includes(change) ? 0 : 1);
+    assert.ok(shell.inChat());
+    assert.equal(calls.some(c => c.method === 'submit'), false);
+  });
+}
+
+for (const path of ['probe', 'route']) for (const target of ['summary', '.ac-facts']) {
+  test(`P2 ${path} refresh preserves expanded capabilities and ${target} focus`, async t => {
+    const { f, shell, open, row, calls } = await primaryPicker(t);
+    await open();
+    row().click();
+    await tick();
+    const chat = document.querySelector('#codexChat');
+    const input = chat.querySelector('.ac-prompt');
+    input.value = 'unsent';
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    f.discoveryGate = Promise.withResolvers();
+    if (path === 'route') {
+      shell.returnToPi();
+      await open();
+      row().click();
+    } else chat.querySelector('[data-conversation=probe]').click();
+    await tick();
+    assert.equal(f.discovery, 2);
+    const details = chat.querySelector('.ac-selector-extra details');
+    details.open = true;
+    const node = details.querySelector(target);
+    node.focus();
+    assert.equal(document.activeElement === node, true);
+    f.discoveryGate.resolve();
+    await tick();
+    assert.equal(document.activeElement === node && node.isConnected && details.open, true);
+    assert.equal(input.value, 'unsent');
+    assert.equal(calls.some(c => c.method === 'submit'), false);
+  });
+}
+
+for (const change of ['branch', 'provider', 'detached', 'selected']) {
+  test('P2 cached project options are revoked on ' + change, async t => {
+    const { replacePickerProviders } = await import('../public/provider-management/picker-visibility.js');
+    t.after(() => replacePickerProviders([]));
+    const { f, shell, open, row, pop, calls, branch } = await primaryPicker(t);
+    await open();
+    row().click();
+    await tick();
+    const button = () => document.querySelector('#codexChat [data-field=codex-model]');
+    const input = document.querySelector('#codexChat .ac-prompt');
+    input.value = 'private';
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    const project = () => pop.querySelector('.model-rail-item[data-agent=pi-runtime]');
+    const target = () => pop.querySelector('.ac-model-option[data-provider=project-project-2]');
+    button().click();
+    project().click();
+    const old = target();
+    assert.ok(old);
+    if (change === 'selected') old.click();
+    if (change === 'detached') shell.returnToPi();
+    if (change === 'branch') branch(3);
+    else replacePickerProviders([{ providerId: second.provider, enabled: false }]);
+    await tick();
+    assert.ok(pop.hidden);
+    old.click();
+    if (change === 'detached') {
+      const anchor = document.querySelector('#runtimeView .rtc-agent-workspace');
+      assert.ok(anchor);
+      anchor.click();
+      document.querySelector('#actionMenu [role=menuitem]:nth-of-type(2)').click();
+      await tick();
+      assert.equal(shell.inChat(), true);
+    }
+    if (change !== 'selected') assert.equal(button().dataset.agent, 'pi');
+    else assert.equal(document.querySelector('#codexChat [data-conversation=project-pi]').disabled, true);
+    assert.equal(input.value, 'private');
+    assert.equal(input.readOnly, false);
+    button().click();
+    project()?.click();
+    assert.equal(target(), null);
+    if (change !== 'branch') assert.ok(pop.querySelector('.ac-model-option[data-provider=project-codex]'));
+    button().click();
+    replacePickerProviders([]);
+    document.querySelector('#codexChat [data-conversation=probe]').click();
+    await tick();
+    button().click();
+    project().click();
+    assert.ok(target(), 'a new check restores the currently eligible model');
+    old.click();
+    assert.equal(button().dataset.agent, change === 'selected' ? 'pi-runtime' : 'pi');
+    assert.equal(input.value, 'private');
+    assert.equal(calls.some(r => r.method === 'submit'), false);
+    assert.equal(f.writes.length, 0);
+  });
+}
+
+for (const prior of ['model', 'thinking']) for (const change of ['none', 'missing', 'invalidate', 'disable', 'replace', 'branch', 'owner']) {
+  test(`Classic queued model after ${prior} rechecks ${change} before writing`, async t => {
+    const { branch } = await primaryPicker(t, true);
+    const rpc = await import('../public/rpc.js');
+    const { replacePickerProviders } = await import('../public/provider-management/picker-visibility.js');
+    const third = nativeModel('project-3'), commands = [];
+    const invalidate = () => document.dispatchEvent(new CustomEvent('pi-gui:model-catalog-change'));
+    invalidate();
+    replacePickerProviders([]);
+    t.after(() => { invalidate(); replacePickerProviders([]); });
+    Object.assign(S, { thinkingLevels: levels, thinkingReadStatus: 'success', modelSwitchPending: false });
+    S.state.thinkingLevel = 'high';
+    global.fetch = async (url, init) => {
+      assert.equal(url, '/api/command');
+      commands.push(JSON.parse(init.body));
+      return Response.json({ ok: true });
+    };
+    const reply = (type, data) => {
+      const command = commands.findLast(c => c.type === type);
+      assert.ok(command, type);
+      rpc.onResponse({ ...response(type, data), id: command.id });
+    };
+    rpc.refreshModelCatalog();
+    reply('get_available_models', { models: [first, second, third] });
+    const thinking = prior === 'thinking';
+    const initial = thinking ? rpc.setThinkingLevel('low') : rpc.setModel(second.provider, second.id);
+    if (change === 'missing') invalidate();
+    const queued = rpc.setModel(third.provider, third.id);
+    const writes = () => commands.filter(c => c.type.startsWith('set_')).map(c => c.provider || c.level);
+    const original = thinking ? 'low' : second.provider;
+    assert.deepEqual(writes(), [original]);
+    if (change === 'disable') replacePickerProviders([{ providerId: third.provider, enabled: false }]);
+    if (change === 'branch') branch(3);
+    if (change === 'owner') S.legacyOwner = { ...S.legacyOwner, sessionId: 'other-session' };
+    if (change === 'invalidate' || change === 'replace') invalidate();
+    if (change === 'replace') {
+      rpc.refreshModelCatalog();
+      reply('get_available_models', { models: [first, second] });
+    }
+    if (thinking) reply('set_thinking_level', { level: 'low' });
+    else reply('set_model', second);
+    const observed = writes();
+    if (observed.length === 2) reply('set_model', third);
+    const model = observed.length === 2 ? third : thinking ? first : second;
+    reply('get_state', { ...S.state, model, thinkingLevel: thinking ? 'low' : 'high' });
+    reply('get_available_thinking_levels', { levels });
+    assert.equal(S.modelSwitchPending, false);
+    assert.equal(await initial, false);
+    assert.deepEqual(observed, change === 'none' ? [original, third.provider] : [original]);
+    assert.equal(await queued, change === 'none');
+    assert.equal(S.state.model.provider, change === 'none' ? third.provider : thinking ? first.provider : second.provider);
+  });
+}
