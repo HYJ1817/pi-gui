@@ -31,12 +31,17 @@ function rootId(scope) {
     'a' + key.slice(17, 20), key.slice(20, 32)].join('-');
 }
 
+// v2 readers would return stopped members' late answers and resume roles
+// without checking for revocation. Only advance ledgers that need these fences.
+const needsV3 = data => data.items.some(item => item.members.some(m => m.role || m.stopRequested));
 function decode(snapshot, scope) {
   if (!snapshot) return { version: 2, scope, revision: 0, items: [], commands: [] };
   const { data, checksum } = JSON.parse(snapshot.bytes.toString('utf8'));
-  check([1, 2].includes(data?.version) && checksum === digest(data) && digest(data.scope) === digest(scope)
+  check([1, 2, 3].includes(data?.version) && checksum === digest(data) && digest(data.scope) === digest(scope)
     && Number.isSafeInteger(data.revision) && data.revision > 0
     && Array.isArray(data.items) && Array.isArray(data.commands), 'ledger_corrupt');
+  check(data.version === 3 ? data.memberControls === 1 && needsV3(data)
+    : data.memberControls === undefined && !needsV3(data), 'ledger_corrupt');
   return data;
 }
 
@@ -105,7 +110,8 @@ export function createLedger(dataDir, createStoreDisk) {
           if (!changed) return data;
           // Upgrade only on a real write. A v1 writer must never resume a
           // completed thread while its original lease is still outstanding.
-          data.version = 2;
+          data.version = needsV3(data) ? 3 : 2;
+          if (data.version === 3) data.memberControls = 1;
           data.revision++;
           check(data.commands.length <= 4096 && data.items.length <= 512, 'ledger_full');
           checksum = digest(data);

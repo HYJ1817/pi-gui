@@ -611,3 +611,53 @@ test('read is inert, permissions and material fail closed, revisions protect exp
   await assert.rejects(act(back(item.id, 'auto')), { code: 'auto_not_authorized' });
   assert.equal(list()[0].receipt.state, 'pending');
 });
+
+test('stop one reviewer, retain late local evidence and return only its sibling', async () => {
+  const wait = Promise.withResolvers(), signals = [];
+  const { list, act, deliveries } = await fixture({ dispatch: async (_, msg, { signal }) => {
+    signals.push(signal);
+    await wait.promise;
+    return completed(msg, msg.target + ' response');
+  } });
+  const task = act({ type: 'delegate', commandId: 'pair', members: [member, { ...member, target: 'pi' }],
+    material, autoReturn: true });
+  const [{ id, members }] = list();
+  const stop = { type: 'stop', id, commandId: 'one', memberId: members[0].id };
+  await assert.rejects(act({ ...stop, memberId: 'absent' }), { code: 'conflict' });
+  assert.equal((await act(stop)).item.members[0].stopRequested, true);
+  assert.equal((await act(stop)).replayed, true);
+  assert.deepEqual(signals.map(s => s.aborted), [true, false]);
+  wait.resolve();
+  const { item } = await task;
+  assert.equal(item.status, 'partial');
+  assert.equal(list()[0].members[0].text, 'codex response');
+  assert.equal(deliveries.length, 0);
+  await assert.rejects(act(follow(members[0].id)), { code: 'followup_unavailable' });
+  await act(back(id));
+  assert.doesNotMatch(deliveries[0].text, /codex response/);
+  assert.match(deliveries[0].text, /pi response/);
+});
+
+test('role invitations serialize the shared Codex lease, recheck revocation and honour a queued stop', async () => {
+  for (const mode of ['complete', 'revoke', 'stop']) {
+    const gate = Promise.withResolvers(), calls = [];
+    let revoked = false;
+    const { service, list, act } = await fixture({ roleCurrent: () => !revoked, dispatch: async (_, msg) => {
+      calls.push(msg.id);
+      if (calls.length === 1) await gate.promise;
+      return completed(msg, 'done');
+    } });
+    const members = ['first', 'second'].map(id => ({ ...member, role: { name: id, version: 1, id } }));
+    const command = { type: 'delegate', commandId: 'roles', members, material };
+    await assert.rejects(act(command), { code: 'invalid_command' });
+    const result = service.act(parent, command, { resolvedRoles: true });
+    const [item] = list();
+    assert.equal(item.members[1].status, 'dispatching');
+    assert.equal(calls.length, 1);
+    if (mode === 'revoke') revoked = true;
+    if (mode === 'stop') await act({ type: 'stop', id: item.id, memberId: item.members[1].id, commandId: 'stop' });
+    gate.resolve();
+    assert.equal((await result).item.status, mode === 'complete' ? 'completed' : 'partial');
+    assert.equal(calls.length, mode === 'complete' ? 2 : 1);
+  }
+});

@@ -4,6 +4,7 @@ import { check, digest, privateJournal } from './journal.js';
 import { piModel, workbenchCatalog } from './catalog.js';
 import { createConversations } from './conversations.js';
 import { createDispatch } from './dispatch.js';
+import { createAgentProfileService, qualificationMatrix } from './profiles.js';
 
 const allowed = new Set(('invalid_request stale_workspace stale_parent native_rejected unavailable qualification_required model_unavailable '
   + 'profile_changed history_mismatch material_changed material_incomplete invalid_material invalid_digest sensitive_input '
@@ -12,7 +13,8 @@ const allowed = new Set(('invalid_request stale_workspace stale_parent native_re
   + 'ledger_busy ledger_corrupt ledger_full privacy_unavailable not_installed unsupported_platform login_required '
   + 'version_mismatch workspace_in_use scope_changed denied budget unqualified unknown challenge_disabled no_conflict unmatched followup_unavailable '
   + 'budget_unknown isolation_unknown material_unverified no_delegate no_evidence invalid ledger_unavailable '
-  + 'target_unavailable isolation_unverified invalid_selection sensitive_path git_unavailable workspace_changed').split(' '));
+  + 'target_unavailable isolation_unverified invalid_selection sensitive_path git_unavailable workspace_changed '
+  + 'driver_unavailable reference_unavailable profile_cycle').split(' '));
 const object = v => v && Object.getPrototypeOf(v) === Object.prototype;
 function fields(value, keys) {
   check(object(value) && Object.keys(value).every(k => keys.includes(k)));
@@ -21,8 +23,9 @@ const methods = {
   conversations: ['read', 'probe', 'prepareHandoff', 'submit', 'interrupt', 'cleanup'],
   material: ['preview'],
   integration: ['capabilities', 'inspect', 'prepare', 'recover', 'compare', 'save', 'preview', 'retest', 'archive'],
-  delegations: ['profiles', 'pendingPermit', 'activeStops', 'stopActive', 'read', 'act'],
+  delegations: ['profiles', 'invitees', 'pendingPermit', 'activeStops', 'stopActive', 'read', 'act'],
   teams: ['read', 'act'],
+  profiles: ['read', 'save', 'remove', 'preference'],
 };
 const disabled = () => ['pi', 'codex'].map(id => ({ id, name: id === 'pi' ? 'Pi' : 'Codex',
   available: false, models: [], reason: 'qualification_required' }));
@@ -68,6 +71,14 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
   const ledger = createLedger(dataDir, opts => createStoreDisk({ ...opts, protectedRoots }));
   const teamStorage = { revisions: new Map() };
   const reviewRequests = new Map();
+  const profileService = createAgentProfileService({ dataDir, protectedRoots, createStoreDisk, current,
+    resolveReference: ({ kind, id }) => kind === 'environment' && id === 'isolated' ? true : null,
+    matrix(scope) {
+      if (!scope.conversationId || !scope.owner?.sessionId || !chatEnabled ||
+          qualification?.delegation?.(scope) !== true) return qualificationMatrix({ available: disabled() });
+      return qualificationMatrix({ available: qualification.profiles(scope),
+        evidence: { pi: !!drivers.pi && !!qualification.review, codex: !!drivers.codex && !!qualification.review } });
+    } });
   function piStatus(scope) {
     const info = chatEnabled && qualification?.piChat?.(scope);
     if (!info?.available || !piModel(info.model) || !drivers.pi || !qualification?.piProfile) {
@@ -112,7 +123,7 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
       catch { return false; }
     }
     const { projectId, workspaceId, workspaceEpoch, cwd, owner } = scope;
-    check(owner || area === 'conversations' || area === 'material', 'stale_parent');
+    check(owner || ['conversations', 'material', 'profiles'].includes(area), 'stale_parent');
     const parent = owner && { projectId, workspaceId, workspaceEpoch, conversationId: owner.conversationId,
       nativeSessionId: owner.sessionId };
     const live = expected => same(expected, parent) && current(scope) && Boolean(owner.sessionId)
@@ -236,6 +247,10 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
           authorize: storageCurrent, protectedRoots: protectedRoots().filter(p => p !== cwd) });
         return service[method](params);
       }
+      if (area === 'profiles') {
+        if (method === 'read') fields(params, []);
+        return profileService[method](scope, params);
+      }
       const canSend = () => Boolean(conversationId && live(parent) && storageCurrent() && qualification?.delegation(scope) === true);
       const dispatch = createDispatch({ registry, drivers, current: live, verifyRoot: root => journal.verify(scope, root),
         profileFor: (_, target, task) => canSend() ? qualification.review(scope, target, task) : null });
@@ -259,6 +274,11 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
       check(live(parent), 'stale_parent');
       const service = createDelegations({ ledger, isCurrent: live, stopBinding,
         dispatch,
+        roleCurrent({ role, target, model }) {
+          const { profiles, issues } = profileService.read(scope);
+          return !issues.some(row => row.id === role.id) && profiles.some(p => p.id === role.id &&
+            p.version === role.version && p.executor.agent === target && p.executor.model === model);
+        },
         deliver: async (_, { text, deliveryId }) => {
           check(canSend(), 'stale_parent');
           screen(text);
@@ -270,6 +290,16 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
           return { accepted: canSend() && result?.ok === true && result.disposition === 'started' };
         } });
       if (method === 'read') { fields(params, []); return service.read(parent); }
+      if (method === 'invitees') {
+        fields(params, []);
+        const { profiles, issues } = profileService.read(scope);
+        const roles = profiles.filter(p => !issues.some(row => row.id === p.id))
+          .map(({ id, name, version, executor, duty }) => ({ id, name, version, executor, duty }));
+        const members = service.read(parent).items.flatMap(row => row.members.filter(m => m.canFollowUp &&
+          (!m.role || roles.some(p => p.id === m.role.id && p.version === m.role.version)))
+          .map(({ id, target, model, role }) => ({ id, target, model, role })));
+        return { branch: digest(parent), roles, members };
+      }
       check(params.autoReturn == null || params.autoReturn === false);
       // Cleanup needs the verified parent and original lease, never a fresh
       // profile, model qualification or selection of material.
@@ -288,9 +318,20 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
         check(params.mode === 'manual');
         return service.act(parent, params);
       }
-      check(['delegate', 'followup'].includes(params.type));
+      check(['delegate', 'followup', 'invite'].includes(params.type));
       const material = await verified(params.material);
       check(canSend(), 'stale_parent');
+      if (params.type === 'invite') {
+        fields(params, ['type', 'commandId', 'material', 'task', 'roles', 'branch', 'memberId']);
+        check(params.branch === digest(parent), 'stale_parent');
+        const { commandId, task, roles, memberId } = params;
+        if (memberId !== undefined) {
+          check(roles === undefined);
+          return service.act(parent, { type: 'followup', commandId, id: memberId, prompt: task, material });
+        }
+        const members = profileService.members(scope, roles, task);
+        return service.act(parent, { type: 'delegate', commandId, members, material }, { resolvedRoles: true });
+      }
       return service.act(parent, { ...params, material });
     }
     return finish(await execute());

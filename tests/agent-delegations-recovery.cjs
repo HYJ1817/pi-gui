@@ -452,10 +452,13 @@ if (process.argv[2] === '--interrupt') {
     assert.deepEqual(fs.readFileSync(file), legacy);
     await reopened.act(scope, send(item.id));
     assert.equal(JSON.parse(fs.readFileSync(file)).data.version, 2);
-    const future = writeVersion(3);
-    const other = await create(dir);
-    await assert.rejects(other.act(scope, stop(item)), { code: 'ledger_corrupt' });
-    assert.deepEqual(fs.readFileSync(file), future);
+    for (const version of [3, 4]) {
+      // v3 requires the member controls schema. v4 is not known.
+      const future = writeVersion(version);
+      const other = await create(dir);
+      await assert.rejects(other.act(scope, stop(item)), { code: 'ledger_corrupt' });
+      assert.deepEqual(fs.readFileSync(file), future);
+    }
   });
 
   test('Windows TEMP: a long-lived delegation ledger rechecks privacy before a new branch writes',

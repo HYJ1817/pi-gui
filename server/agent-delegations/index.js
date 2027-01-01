@@ -52,7 +52,7 @@ function view(batch, includeText, local, scope, cleanup, { consumed, blocked, da
     delete member.inputDigest;
     if (!includeText) delete member.text;
     cleanup.describe(scope, item, member, local?.has(member.id));
-    member.canFollowUp = !item.stopRequested && complete(member) && member.target === 'codex' &&
+    member.canFollowUp = !item.stopRequested && !member.stopRequested && complete(member) && member.target === 'codex' &&
       !consumed.has(member.id) && !blocked.has(member.target);
     if (pending(member) && !local?.has(member.id)) {
       member.status = 'unknown';
@@ -61,7 +61,7 @@ function view(batch, includeText, local, scope, cleanup, { consumed, blocked, da
   }
   if (item.receipt.state === 'sending' && !activeDeliveries.has(item.receipt.deliveryId)) item.receipt.state = 'unknown';
   if (item.receipt.state === 'unknown') item.receipt.reason = 'delivery_unconfirmed';
-  const count = item.members.filter(complete).length;
+  const count = item.members.filter(m => complete(m) && !m.stopRequested).length;
   item.status = item.stopRequested ? 'stop_requested'
     : item.members.some(pending) ? 'dispatching'
     : count === item.members.length ? 'completed' : count ? 'partial' : 'unknown';
@@ -84,7 +84,7 @@ function reserve(data, cmd, requestDigest) {
   let requests = cmd.members, parent = null;
   if (follow) {
     const { batch, member } = priorMember(data, cmd.id);
-    check(!batch.stopRequested && complete(member), 'followup_unavailable');
+    check(!batch.stopRequested && !member.stopRequested && complete(member), 'followup_unavailable');
     // Pi reviewers run with --no-session. A new process cannot resume them.
     check(member.target === 'codex', 'followup_unavailable');
     check(materialProof === batch.materialProof, 'material_changed');
@@ -98,12 +98,13 @@ function reserve(data, cmd, requestDigest) {
       && m.threadId === member.threadId && m.target === member.target)
       .map(({ turnId, resultDigest, inputDigest, profileIdentity }) =>
         ({ turnId, resultDigest, inputDigest, profileIdentity })));
-    requests = [{ target: member.target, model: member.model, prompt: cmd.prompt, history }];
+    requests = [{ target: member.target, model: member.model, prompt: cmd.prompt, history, role: member.role }];
   }
   // A new command key must not bypass a pending release on this branch.
   check(requests.every(request => !blocked.has(request.target)), 'cleanup_pending');
   const id = randomUUID();
-  const members = requests.map(({ target, model, prompt }) => ({
+  const members = requests.map(({ target, model, prompt, role }) => ({
+    ...(role && { role }),
     id: randomUUID(), commandId: randomUUID(), target, model, promptDigest: hash(prompt),
     status: 'dispatching', threadId: parent?.threadId ?? null, resultReserved: true,
   }));
@@ -138,7 +139,7 @@ function settle(data, batch, id, result, current, reason, cleanupPending) {
   else if (result || reason === 'stopped') confirmCleanup(member);
   if (!current) batch.autoReturn = false;
   if (!batch.members.some(pending)) {
-    const results = batch.members.filter(complete);
+    const results = batch.members.filter(m => complete(m) && !m.stopRequested);
     batch.receipt.state = results.length && !batch.stopRequested ? 'pending' : 'withheld';
     batch.receipt.memberRefs = results.map(m => ({ id: m.id, resultDigest: m.resultDigest }));
   }
@@ -149,8 +150,8 @@ function settle(data, batch, id, result, current, reason, cleanupPending) {
 // replacement body, alternate subset, or truncation can create a second claim.
 function deliveryText(item) {
   return JSON.stringify({ batchId: item.id, materialDigest: item.materialDigest,
-    members: item.members.map(({ id, target, model, status, resultDigest, text }) =>
-      ({ id, target, model, status, resultDigest, text })) });
+    members: item.members.map(({ id, target, model, status, resultDigest, text, stopRequested }) =>
+      stopRequested ? { id, target, model, status: 'stop_requested' } : { id, target, model, status, resultDigest, text }) });
 }
 
 /**
@@ -160,7 +161,7 @@ function deliveryText(item) {
  * All callbacks must check the captured binding again at their effect boundary.
  */
 export function createDelegations({ dataDir, createStoreDisk, ledger = createLedger(dataDir, createStoreDisk),
-  dispatch, deliver, isCurrent, stopBinding } = {}) {
+  dispatch, deliver, isCurrent, stopBinding, roleCurrent } = {}) {
   const cleanup = cleanupControls(ledger, structuredClone(stopBinding), current);
   function current(scope) {
     try {
@@ -196,8 +197,7 @@ export function createDelegations({ dataDir, createStoreDisk, ledger = createLed
   }
 
   async function runMember(scope, batch, member, request, material, controllers) {
-    const controller = new AbortController();
-    controllers.set(member.id, controller);
+    const controller = controllers.get(member.id);
     let result = null, reason = 'dispatch_unconfirmed', retry, retryable, failureCode;
     let checkpointed = false, cleanupPending = false;
     function publish(cleanupPending) {
@@ -228,8 +228,13 @@ export function createDelegations({ dataDir, createStoreDisk, ledger = createLed
       checkpointed = true;
     }
     try {
-      const reserved = batchOf(ledger.read(scope), batch.id);
-      if (reserved && !reserved.stopRequested && reserved.members.some(m => m.id === member.id && pending(m))
+      const before = ledger.read(scope);
+      const reserved = batchOf(before, batch.id);
+      if (controller.signal.aborted || reserved?.members.find(m => m.id === member.id)?.stopRequested) {
+        reason = 'stopped';
+      } else if (member.role && (!roleCurrent?.(member) || availability(before).blocked.has(member.target))) {
+        reason = 'permission_denied';
+      } else if (reserved && !reserved.stopRequested && reserved.members.some(m => m.id === member.id && pending(m))
         && current(scope)) {
         const output = await dispatch(scope, {
           id: member.id, target: member.target, model: member.model, prompt: request.prompt,
@@ -277,11 +282,18 @@ export function createDelegations({ dataDir, createStoreDisk, ledger = createLed
   }
 
   async function dispatchBatch(scope, batch, requests, material) {
-    const controllers = new Map();
+    const controllers = new Map(batch.members.map(member => [member.id, new AbortController()]));
     activeBatches.set(batch.id, { scope, ledger, binding: structuredClone(stopBinding), controllers, releasing: new Set() });
     try {
-      const outcomes = await Promise.allSettled(batch.members.map((member, i) =>
-        runMember(scope, batch, member, requests[i], material, controllers)));
+      // A qualified Codex profile owns one cwd. Register queued cancellation
+      // handles up front, then wait for that lease to settle before reuse.
+      let codex;
+      const outcomes = await Promise.allSettled(batch.members.map((member, i) => {
+        const start = () => runMember(scope, batch, member, requests[i], material, controllers);
+        if (!member.role || member.target !== 'codex') return start();
+        codex = codex ? codex.then(start, start) : start();
+        return codex;
+      }));
       const failure = outcomes.find(outcome => outcome.status === 'rejected');
       if (failure) throw failure.reason;
     } finally { activeBatches.delete(batch.id); }
@@ -317,10 +329,10 @@ export function createDelegations({ dataDir, createStoreDisk, ledger = createLed
     } finally { activeDeliveries.delete(deliveryId); }
   }
 
-  async function act(input, raw) {
+  async function act(input, raw, { resolvedRoles = false } = {}) {
     const scope = parentScope(input);
     requireCurrent(scope);
-    return apply(scope, commandOf(raw), () => requireCurrent(scope));
+    return apply(scope, commandOf(raw, resolvedRoles), () => requireCurrent(scope));
   }
 
   // Do not publish ledger rows when the native branch history cannot be read.
@@ -402,6 +414,10 @@ export function createDelegations({ dataDir, createStoreDisk, ledger = createLed
 
       if (type === 'delegate' || type === 'followup') {
         check(typeof dispatch === 'function', 'dispatch_unavailable');
+        if (type === 'followup') {
+          const { member } = priorMember(data, cmd.id);
+          if (member.role) check(roleCurrent?.(member) === true, 'profile_changed');
+        }
         ({ item, requests } = reserve(data, cmd, requestDigest));
       } else if (type === 'cleanup') {
         const { batch, member } = priorMember(data, cmd.id);
@@ -440,9 +456,17 @@ export function createDelegations({ dataDir, createStoreDisk, ledger = createLed
             cmd.revision < item.revision && !item.stopRequested && item.members.some(pending), 'conflict');
           check(!['sending', 'accepted', 'unknown'].includes(receipt.state), 'already_claimed');
           check(item.members.some(pending) || !item.members.some(complete), 'conflict');
-          item.stopRequested = true;
-          delete receipt.reason;
-          receipt.state = 'withheld';
+          if (cmd.memberId) {
+            const member = item.members.find(m => m.id === cmd.memberId);
+            check(member && pending(member) && !member.stopRequested && !item.stopRequested &&
+              flight?.controllers.has(member.id) && !flight.releasing.has(member.id), 'conflict');
+            member.stopRequested = true;
+            item.autoReturn = false;
+          } else {
+            item.stopRequested = true;
+            delete receipt.reason;
+            receipt.state = 'withheld';
+          }
           item.revision++;
           stopFlight = flight;
         }
@@ -456,7 +480,9 @@ export function createDelegations({ dataDir, createStoreDisk, ledger = createLed
       // publication fails or its acknowledgement is lost. Still report the
       // storage error to the caller. No other command may abort this batch.
       if (stopFlight && activeBatches.get(item.id) === stopFlight && ownsFlight(stopFlight) && same(stopFlight.scope, scope)) {
-        for (const [id, controller] of stopFlight.controllers) if (!stopFlight.releasing.has(id)) controller.abort();
+        for (const [id, controller] of stopFlight.controllers) {
+          if ((!cmd.memberId || id === cmd.memberId) && !stopFlight.releasing.has(id)) controller.abort();
+        }
       }
     }
 
