@@ -26,7 +26,7 @@ function assets(req, res) {
   }
   res.writeHead(404); res.end();
 }
-async function main() {
+async function main(extraScenario) {
   const script = await buildFixture(world);
   let reason, enabled = false, historyAvailable = true;
   const launches = [], turns = [], reviews = [];
@@ -51,7 +51,7 @@ async function main() {
     });
     return { drivers: { codex({ instanceId, onEvent, profile }) {
       launches.push(profile ? 'simulation' : 'driver');
-      const threadId = profile?.review ? 'review-thread' : 'local-thread';
+      const threadId = profile?.review ? 'review-thread-' + reviews.length : 'local-thread';
       return {
         probe: () => profile ? { available: true, models: [{ id: 'offline', name: 'Offline' }],
           evidence: { scope: 'simulation', source: 'codex', transport: 'stdio', production: false,
@@ -65,6 +65,8 @@ async function main() {
           onEvent({ type: 'accepted', source: 'codex', scope: 'simulation', instanceId, threadId, turnId, seq: 1 });
           if (profile?.review) {
             reviews.push(text);
+            if (text.startsWith('独立核对一条主张。')) return { turnId, status: 'completed',
+              text: JSON.stringify({ verdict: 'supports', claim: '样例编号符合材料。', quote: 'Example 0' }) };
             return { turnId, status: 'completed', text: '独立意见已就绪' };
           }
           turns.push({ turnId, status: 'completed', messages: [{ role: 'user', text }, { role: 'assistant', text: answer }] });
@@ -80,7 +82,18 @@ async function main() {
     driver = await launchChromium({ world, profile: path.join(world, 'profile'), env: { ...process.env, TEMP: world, TMP: world }, baseUrl: f.baseUrl });
     const { cdp, evaluate: js, wait, key, click, fill, screenshot } = driver;
     // These writes include synchronous native ACL checks and a durable journal.
-    const receipt = (expr, label) => until(() => js(expr), label, 90_000);
+    // The loopback server shares the CDP client's event loop. If a synchronous
+    // write delayed a DOM read, repeat only that observation within the same
+    // deadline. Never replay a click, a network operation or a keypress.
+    report.readTimeouts = [];
+    const receipt = (expr, label) => until(async () => {
+      try { return await js(expr); }
+      catch (error) {
+        if (error.code !== 'cdp_timeout') throw error;
+        report.readTimeouts.push(label);
+        return false;
+      }
+    }, label, 90_000);
     report.browser = (await cdp.send('Browser.getVersion')).product;
     cdp.on('Runtime.exceptionThrown', event => report.errors.push(event.exceptionDetails.exception?.description || 'exception'));
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: '(() => { const native = window.fetch.bind(window);' +
@@ -107,6 +120,41 @@ async function main() {
       report.checks.push({ name, ...data });
       assert.ok(data.controls && !data.outside && data.overflow <= 1, JSON.stringify(data));
     };
+    async function settingsWorkflow(checkDraft) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1320, height: 820, deviceScaleFactor: 1, mobile: false });
+      await click('#navGlobalMore');
+      await wait(show('#navAgentProfiles'), 'settings destination');
+      await click('#navAgentProfiles');
+      await receipt(show('.settings-detail-card [data-profile-action=remove]'), 'settings loads project role');
+      await shot('A-settings-role');
+      if (checkDraft) {
+        await click('.settings-detail-card [data-profile-action=from-input]');
+        assert.equal(await js('document.querySelector(".settings-detail-card [data-field=duty]").value'), checkDraft);
+      }
+      await click('.settings-detail-card [data-value=teams]');
+      const settings = '.settings-detail-card [data-area=teams] ';
+      const settled = key => wait(show(settings + '[data-team=' + key + ']') +
+        ' && !document.querySelector(".settings-detail-card .agent-teams [data-disclosure-moving]")', key + ' visible and settled');
+      await receipt(show(settings + '[data-team=edit]'), 'settings team');
+      await click(settings + '[data-team=edit]');
+      await settled('workflow');
+      await click(settings + '[data-team=workflow]');
+      await settled('enable-workflow');
+      await click(settings + '[data-team=enable-workflow]');
+      await wait(show(settings + '[data-team=acceptance]'), 'acceptance form');
+      await fill(settings + '[data-team=acceptance]', '每项结论附原文引文');
+      await shot('A-settings-workflow');
+      await click(settings + '[data-team=save-preset]');
+      await receipt('document.querySelector(".settings-detail-card .agent-teams")?.textContent.includes("预设已保存")', 'save workflow');
+    }
+    if (extraScenario) {
+      enabled = true;
+      await extraScenario({ f, driver, reviews, show, shot, receipt, settingsWorkflow, js });
+      assert.deepEqual(driver.blocked, []);
+      assert.deepEqual(report.errors, []);
+      report.passed = true;
+      return;
+    }
     for (const [width, theme, lang, project] of [[1320, 'light', 'zh-CN', 'classic'], [700, 'dark', 'en', 'A'],
       [1320, 'dark', 'en', 'classic'], [700, 'light', 'zh-CN', 'A']]) {
       const prefix = project + '-' + theme;
@@ -212,7 +260,7 @@ async function main() {
         await wait(show('#actionMenu [role=menuitem]'), 'agent menu');
         await wait('document.querySelector("#actionMenu")?.getAnimations().every(a=>a.playState!=="running")', 'agent menu settled');
         const item = '#actionMenu [role=menuitem]:nth-of-type(' + index + ')';
-        assert.match(await js('document.querySelector(' + JSON.stringify(item) + ').textContent'), index === 2 ? /Codex/ : /委派|Delegate/);
+        assert.match(await js('document.querySelector(' + JSON.stringify(item) + ').textContent'), index === 2 ? /Codex/ : index === 5 ? /角色|profiles/i : /委派|Delegate/);
         await click(item);
       };
       const direct = '#codexChat .ac-prompt';
@@ -233,6 +281,12 @@ async function main() {
       await choose(2);
       assert.equal(await js('document.querySelector("' + direct + '").value'), 'separate-' + project);
       await click('#codexChat [data-platform=back]');
+      await choose(5);
+      await receipt(show('[data-profile-action=from-input]'), 'profiles loaded');
+      await click('[data-profile-action=from-input]');
+      await wait('document.querySelector("[data-area=profiles] [data-field=duty]")?.value === "draft-' + project + '"', 'local editable draft');
+      await shot(prefix + '-role');
+      await click('[data-platform=back]');
       await choose(3);
       await wait(show('.agent-workspace-surface .ap-material summary'), 'inline delegation');
       await wait(show('[data-ad=refresh]'), 'delegation ready');
@@ -582,6 +636,40 @@ async function main() {
     await shot('A-light-review-refused');
     assert.equal(reviews.length, 1);
     assert.deepEqual(f.actions, []);
+    enabled = true;
+    await click('.rtc-agent-workspace');
+    await wait(show('#actionMenu [role=menuitem]'), 'profile menu');
+    await wait('document.querySelector("#actionMenu").getAnimations().every(a=>a.playState!=="running")', 'profile menu settled');
+    await click('#actionMenu [role=menuitem]:nth-of-type(5)');
+    const profile = '[data-area=profiles] ';
+    await receipt(show(profile + '[data-profile-action=detect]'), 'return to role');
+    await click(profile + '[data-profile-action=detect]');
+    await receipt('!document.querySelector("[data-area=profiles] [data-field=model]").disabled', 'authorized catalog');
+    await fill(profile + '[data-field=name]', '引用审阅');
+    await fill(profile + '[data-field=duty]', '核实引用');
+    await click(profile + '[data-field=model]');
+    await wait(show('[role=option][data-value=offline]'), 'verified model option');
+    await click('[role=option][data-value=offline]');
+    await click(profile + '[data-profile-action=save]');
+    await receipt(show(profile + '[data-profile-action=remove]'), 'profile persisted');
+    await shot('A-light-role-saved');
+    await click('[data-platform=back]');
+    const composer = '#runtimeView .rtc-composer textarea';
+    await fill(composer, '核对这段材料 @引用');
+    await receipt(show('.ui3-inline-item[data-command-id^="role:"]'), 'role mention');
+    await screenshot(path.join(out, 'A-light-mention.png'));
+    await click('.ui3-inline-item[data-command-id^="role:"]');
+    await key('Enter');
+    await receipt(show('[data-ad=invite]'), 'stage invitation');
+    assert.equal(reviews.length, 1);
+    await shot('A-light-invitation');
+    await click('[data-ad=cancel-invite]');
+    await click('[data-platform=back]');
+    assert.equal(reviews.length, 1);
+    assert.deepEqual(f.actions, []);
+    await settingsWorkflow();
+    assert.equal(reviews.length, 1);
+    assert.deepEqual(f.actions, []);
     assert.deepEqual(driver.blocked, []);
     assert.deepEqual(report.errors, []);
     report.completedTurns = turns.length;
@@ -599,4 +687,5 @@ async function main() {
     fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify(report, null, 2));
   }
 }
-main().catch(error => { console.error(error); process.exitCode = 1; });
+module.exports = { main };
+if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });

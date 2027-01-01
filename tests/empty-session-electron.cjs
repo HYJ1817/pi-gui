@@ -78,6 +78,8 @@ async function main() {
       'agent-handoff.js', 'ui3-model-picker.js', 'runtime-picker.js', 'runtime-conversation.js',
       'composer.js', 'ui3-composer.css', 'index.html',
       'agent-project-pi.js', 'agent-conversations.js', 'agent-conversations.css', 'agent-teams.js',
+      'agent-profiles.js', 'agent-platform.css', 'agent-team-workflow.js', 'agent-teams-review.js',
+      'agent-teams-view.js', 'ui/agent-mentions.js', 'ui/inline-command-menu.js',
       'agent-task-receipt.js', 'agent-delegations.js'].map(name => 'public/' + name));
     report.package = { mainMatches: sha(env.EMPTY_SESSION_APP_MAIN) === sha(path.join(ROOT, 'electron/main.cjs')), rendererMatches: names.every(name => sha(path.join(appDir, name)) === sha(path.join(ROOT, name))), backendSha256: sha(path.join(appDir, 'server.cjs')), executableSha256: sha(exe) };
     if (!report.package.mainMatches || !report.package.rendererMatches) throw Error('package_not_rebuilt');
