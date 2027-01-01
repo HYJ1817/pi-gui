@@ -10,10 +10,10 @@ export function taskReceipt(kind, task, { stopConfirmed = false } = {}) {
   const members = task.members.map((member, index) => {
     const role = team ? task.preset.roles[index] : null;
     const driver = team ? role.profile : member.target;
-    const returned = !hidden && member.status === (team ? 'returned' : 'completed');
+    const returned = !hidden && !member.stopRequested && member.status === (team ? 'returned' : 'completed');
     const exited = !team && !member.cleanupPending && (member.reason === 'stopped' ||
       member.reason === 'cancel_unconfirmed' && member.cleanupConfirmed === true);
-    const state = hidden ? 'unsealed' : returned ? 'returned' : exited ? 'stopped' : member.status;
+    const state = hidden ? 'unsealed' : returned ? 'returned' : exited ? 'stopped' : member.stopRequested ? 'stop_requested' : member.status;
     return {
       driver, model: team ? role.model : member.model, role: role?.name, state,
       canFollowUp: !team && !stopped && returned && driver === 'codex' &&

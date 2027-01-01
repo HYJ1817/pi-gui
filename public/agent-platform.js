@@ -2,6 +2,7 @@ import { mountConversations } from './agent-conversations.js';
 import { mountDelegations } from './agent-delegations.js';
 import { mountAgentTeams } from './agent-teams.js';
 import { mountAgentIntegration } from './agent-integration.js';
+import { mountAgentProfiles } from './agent-profiles.js';
 import { createSegmentedControl, createSettingsToggle } from './ui/primitives.js';
 import { createIcon } from './ui/icons.js';
 import { resourceEl as el } from './ui/resource-dom.js';
@@ -10,7 +11,7 @@ import { uiText as t, onUiLanguageChange } from './ui-language.js';
 const owners = new WeakMap();
 const labels = {
   conversations: ['对话', 'Chat'], delegations: ['委派', 'Delegate'],
-  teams: ['团队', 'Teams'], integration: ['隔离预览', 'Preview'],
+  teams: ['团队', 'Teams'], profiles: ['Agent 角色', 'Agent profiles'], integration: ['隔离预览', 'Preview'],
 };
 const areas = Object.keys(labels);
 const row = () => el('div', 'ap-row');
@@ -236,7 +237,7 @@ function materialPicker(host, invoke, active, changed, readDraft) {
 // or a profile response between tools. No probe is performed during mounting.
 export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'tasks', initialArea, onHistory, readDraft, projectPi }) {
   const chat = mode === 'chat', side = mode === 'side';
-  const tools = chat ? ['conversations'] : side ? areas.slice(1) : areas;
+  const tools = chat ? ['conversations'] : mode === 'settings' ? ['profiles', 'teams'] : side ? areas.slice(1) : areas;
   owners.get(container)?.dispose();
   const root = el('section', 'agent-platform');
   const toolbar = el('div', 'ap-header');
@@ -284,7 +285,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'ta
       hasDraft: () => picker?.hasDraft() || view.owner?.hasDraft?.(),
       leave() {
         generation++;
-        if (area === 'conversations') view.owner?.leave();
+        if (area === 'conversations' || area === 'profiles') view.owner?.leave?.();
         picker?.leave();
         if (profileCheck?.disabled) {
           host.inert = false;
@@ -297,7 +298,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'ta
         view.leave();
         picker?.rebind();
         if (area === 'delegations') view.owner = view.owner.rebind();
-        else if (area === 'teams') view.owner.rebind();
+        else if (area === 'teams' || area === 'profiles') view.owner.rebind();
         else {
           view.owner?.materialChanged?.();
           view.owner?.refresh?.();
@@ -306,6 +307,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'ta
       localize() {
         node.setAttribute('aria-label', t(...labels[area]));
         picker?.localize();
+        if (area === 'profiles') view.owner?.localize();
         if (profileCheck) profileCheck.textContent = t('检测委派能力', 'Check reviewers');
       },
     };
@@ -321,7 +323,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'ta
         delete command.material;
         if ((area === 'conversations' && ['submit', 'prepareHandoff'].includes(method)) ||
           (area === 'teams' && method === 'act' && command.type === 'startReview') ||
-          (area === 'delegations' && method === 'act' && ['delegate', 'followup', 'permit'].includes(command.type))) {
+          (area === 'delegations' && method === 'act' && ['delegate', 'followup', 'invite', 'permit'].includes(command.type))) {
           command.material = picker.reference();
         }
         pending++;
@@ -345,6 +347,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'ta
       if (area === 'conversations') view.owner = mountConversations(host, { invoke: call, material, chat, onHistory, projectPi });
       if (area === 'delegations') view.owner = mountDelegations(host, { invoke: call, material, profiles });
       if (area === 'teams') view.owner = mountAgentTeams(host, { material, read: () => call('read'), act: cmd => call('act', cmd) });
+      if (area === 'profiles') view.owner = mountAgentProfiles(host, { invoke: call, readDraft });
       if (area === 'integration') {
         const current = () => alive() && views.get(area) === view && active();
         async function request(section, method, params) {
@@ -378,7 +381,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'ta
       const hasDraft = () => [...host.querySelectorAll('textarea')].some(input => input.value);
       profileCheck = button('profiles', '', async () => {
         if (!active()) return;
-        if (pending || hasDraft()) {
+        if (pending || hasDraft() || view.owner?.hasInvitation?.()) {
           profileNote.textContent = t('请先处理未完成的请求或草稿，再重新检测。', 'Finish requests or drafts before checking again.');
           return;
         }
@@ -392,13 +395,13 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'ta
           if (!active() || stamp !== generation) return;
           if (!Array.isArray(result?.profiles) || result.ok === false) throw Error('unavailable');
           const profiles = result.profiles;
-          if (hasDraft() || pending) throw Error('busy');
+          if (hasDraft() || pending || view.owner?.hasInvitation?.()) throw Error('busy');
           mount(profiles);
           profileNote.textContent = profiles.some(p => p.available && p.models?.length) ? t('仅可选择已核实的模型。', 'Only verified models can be selected.') :
             t('没有可用配置。', 'No profiles available.');
         } catch {
           if (active() && stamp === generation) {
-            if (!hasDraft() && !pending) mount();
+            if (!hasDraft() && !pending && !view.owner?.hasInvitation?.()) mount();
             profileNote.textContent = t('检测未完成，无法确认委派能力。', 'Reviewer availability unconfirmed. Try again.');
           }
         } finally {
@@ -419,7 +422,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'ta
   }
 
   function localize() {
-    back.textContent = chat ? t('返回 Pi', 'Back to Pi') : side ? t('收起', 'Hide') : t('返回项目任务', 'Back to project tasks');
+    back.textContent = chat ? t('返回 Pi', 'Back to Pi') : side ? t('收起', 'Hide') : mode === 'settings' ? t('返回设置', 'Back to settings') : t('返回项目任务', 'Back to project tasks');
     back.prepend(createIcon('chevronLeft', { size: 16 }));
     pi.textContent = t('返回 Pi', 'Back to Pi');
     heading.textContent = chat ? t('独立对话', 'Independent chat') : t('Agent 协作', 'Agent workspace');
@@ -448,6 +451,7 @@ export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'ta
     if (!alive()) return;
     for (const view of views.values()) view.rebind();
   }, ready: null,
+    invite: draft => views.get('delegations')?.owner?.invite(draft),
     leaveChat: () => views.get('conversations')?.leave(),
     refreshProject: () => views.get('conversations')?.owner.refreshProject(),
     refresh: area => views.get(area)?.owner?.refresh?.(),

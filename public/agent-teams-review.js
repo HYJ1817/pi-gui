@@ -23,8 +23,8 @@ export function reviewPicker(ui, profiles, role, index, readOnly) {
 
 // A confirmation belongs only to this render and this attached preview.
 // Never rebase an old confirmation onto a different request or saved roster.
-export function reviewForm({ ui, preset, draft, review, material, topic, send }) {
-  const pane = ui.fold('automatic', t('自动盲审 · 单轮', 'Automatic review · One round'));
+export function reviewForm({ ui, preset, draft, review, material, topic, continuation, send }) {
+  const pane = ui.fold(continuation?.operation || 'automatic', t('自动盲审 · 单轮', 'Automatic review · One round'));
   const { body } = pane;
   const missing = preset.roles.filter(role => !review.profiles.some(p => matches(role, p)));
   if (missing.length) {
@@ -36,6 +36,7 @@ export function reviewForm({ ui, preset, draft, review, material, topic, send })
   const issue = field(topic, 'issue', t('要核对的主张', 'Claim to check'), 360);
   const input = issue.querySelector('input');
   input.dataset.team = 'review-issue';
+  input.readOnly = !!continuation;
   input.addEventListener('input', () => result.replaceChildren());
   const error = message => {
     const alert = el('div', message, 'at-error');
@@ -74,16 +75,19 @@ export function reviewForm({ ui, preset, draft, review, material, topic, send })
       if (latest?.digest !== snapshot.digest || latest.text !== snapshot.text || claim !== topic.issue.trim()) return changed();
       node.disabled = true;
       checkbox.disabled = true;
-      send(node, { type: 'startReview', commandId: crypto.randomUUID(), confirm: true,
+      send(node, { type: 'startReview', commandId: crypto.randomUUID(), confirm: true, ...(continuation && { continuation }),
         presetId: preset.id, presetVersion: preset.version, issue: claim, materialDigest: snapshot.digest });
     }, '', true);
     checkbox.addEventListener('change', () => { confirm.disabled = !checkbox.checked; });
     const heading = el('strong', preset.name + ' v' + preset.version + ' · ' + claim);
     heading.tabIndex = -1;
     result.replaceChildren(heading);
-    for (const role of preset.roles) {
+    for (const [i, role] of preset.roles.entries()) {
+      const task = preset.workflow?.tasks[i];
       result.append(el('div', role.name + ' · ' + recipient(role)),
         hint(t('职责 · ', 'Duty · ') + role.duty), hint(t('输出 · ', 'Output · ') + role.output));
+      if (task) result.append(hint(task.key + ' · ' + task.acceptance +
+        (task.directories.length ? ' · ' + task.directories.join(', ') : '')));
     }
     result.append(hint(t('每位只收到自己的角色说明、共同主张、引文格式要求和以下材料。独立新会话，无工具。',
       'Each fresh session gets only its role, the claim, citation instructions and the material below. No tools.')),
@@ -94,7 +98,11 @@ export function reviewForm({ ui, preset, draft, review, material, topic, send })
     heading.focus();
     heading.scrollIntoView?.({ block: 'nearest' });
   }
-  body.append(hint(t('使用已保存的预设，每个角色独立调用一次。', 'One independent call per saved role.')
+  if (preset.workflow) body.append(hint(t('按依赖顺序执行，最多调用 ', 'Dependency order. Up to ') + preset.roles.length +
+    t(' 次，本轮并发上限 ', ' calls, concurrency ') + preset.workflow.maxConcurrency +
+    t('。未确认的请求不会重发。', '. Unconfirmed tasks will not be resent.')), issue,
+    actions(button('preview-review', t('核对发送内容', 'Check what will be sent'), preview)), result);
+  else body.append(hint(t('使用已保存的预设，每个角色独立调用一次。', 'One independent call per saved role.')
     + ' · ' + preset.roles.length + t(' 次调用', ' calls') + ' · ' + review.limitMs / 60000 + t(' 分钟', ' min')),
   issue, actions(button('preview-review', t('核对发送内容', 'Check what will be sent'), preview)), result);
   return pane.details;

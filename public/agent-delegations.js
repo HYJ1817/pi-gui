@@ -66,6 +66,8 @@ function reason(code) {
       return t('已请求停止，等待核对。', 'Stop requested. Confirmation pending.');
     case 'dispatch_unconfirmed': case 'result_unverified':
       return t('没有可核对的完整回执，请勿重发。', 'No verified receipt. Do not resend.');
+    case 'profile_changed': case 'reference_unavailable': case 'model_unavailable':
+      return t('角色或模型已变化，请重新选择。', 'Role or model changed. Select again.');
     case 'conflict': case 'command_conflict': case 'turn_consumed': case 'already_claimed':
       return t('记录已变化，草稿已保留。请刷新后核对。', 'Record changed. Draft kept. Refresh and check.');
     case 'not_found':
@@ -158,6 +160,7 @@ function mount(container, { invoke, material, profiles }, previous) {
   let permitVersion = 0, permitChecking = false, explicitRead = 0, confirmedExplicitRead = 0;
   let disposed = false, version = 0, known = false, loading = false, items = [], revoked = false;
   let stoppable = new Set(), stopCheck;
+  let invitation;
   let preview = snapshot(material), readError = '', notice = '', cleanups = [], gates = [];
   let refresh, message, historyError, composer, log, updatePermit;
   let historyCleanup = [], historyGates = [];
@@ -395,6 +398,9 @@ function mount(container, { invoke, material, profiles }, previous) {
       }
       const id = permit?.commandId || (permitOutcome === 'missing' && priorId);
       if (recordedCommands.has(id)) clearPermit('recorded');
+      if (invitation?.requestId && recordedCommands.has(invitation.requestId)) {
+        acceptInvitation(invitation.requestId);
+      }
       known = true;
       readError = '';
       if (branchUnavailable) {
@@ -430,6 +436,7 @@ function mount(container, { invoke, material, profiles }, previous) {
   function rereadMaterial(warn = true) {
     const next = snapshot(material);
     if (JSON.stringify(preview) === JSON.stringify(next)) return true;
+    if (invitation) delete invitation.requestId;
     preview = next;
     if (warn) notice = reason('material_changed');
     renderComposer();
@@ -630,12 +637,13 @@ function mount(container, { invoke, material, profiles }, previous) {
 
   async function act(key, command, batchId, retryId) {
     const stopping = command.type === 'stop', cleaning = command.type === 'cleanup';
-    const fallbackStop = stopping && !known && stoppable.has(command.id);
+    const one = stopping && command.memberId;
+    const fallbackStop = stopping && !one && !known && stoppable.has(command.id);
     // An unrelated history refresh must not strand the last verified Stop.
     // The service checks the live owner, batch identity and revision again.
     if (!alive() || revoked || (!known && !fallbackStop) || (loading && !stopping) || flights.has(key)
       || stopping && confirmedStops.has(command.id)) return;
-    const writing = command.type === 'delegate' || command.type === 'followup';
+    const writing = ['delegate', 'followup', 'invite'].includes(command.type);
     if (writing && (!rereadMaterial() || alreadyRecorded(command))) return;
     const startedAt = version;
     const stamp = commandStamp(command, writing ? preview.digest : null);
@@ -643,6 +651,7 @@ function mount(container, { invoke, material, profiles }, previous) {
     // the server's original key and revision after rereading that member.
     if (retryId || !keys.has(stamp)) keys.set(stamp, retryId ?? crypto.randomUUID());
     const commandId = keys.get(stamp);
+    if (command.type === 'invite') invitation.requestId = commandId;
     const sent = command.members?.map(m => [m.target, drafts.get(m.target)])
       || (writing ? [[key, drafts.get(key)]] : []);
     const restoreStopFocus = stopping && document.activeElement?.matches('[data-ad="stop"]:focus-visible');
@@ -671,8 +680,10 @@ function mount(container, { invoke, material, profiles }, previous) {
       const cleaned = cleaning && item.members?.find(m => m.id === command.id);
       const savedOnly = cleaned?.cleanupPending && !cleaned.settlementPending && cleaned.cleanupReason === 'cleanup_unconfirmed';
       if (cleaning && !savedOnly && (cleaned?.cleanupConfirmed !== true || cleaned.cleanupPending)) throw Error('unconfirmed');
-      if (stopping && item.stopRequested !== true) throw Error('unconfirmed');
+      if (one && !item.members.some(m => m.id === one && m.stopRequested)) throw Error('unconfirmed');
+      if (stopping && !one && item.stopRequested !== true) throw Error('unconfirmed');
       if (writing) recordedCommands.add(commandId);
+      if (command.type === 'invite') acceptInvitation(commandId);
       if (writing && item.status === 'completed') {
         for (const [name, value] of sent) {
           if (drafts.get(name) !== value) continue;
@@ -681,7 +692,7 @@ function mount(container, { invoke, material, profiles }, previous) {
         }
         keys.delete(stamp);
       }
-      if (stopping) acknowledgeStop(command.id);
+      if (stopping && !one) acknowledgeStop(command.id);
       const receipt = taskReceipt('delegation', item, { stopConfirmed: confirmedStops.has(item.id) });
       notice = savedOnly ? t('结果已保存，清理状态仍待核对。', 'Result saved. Cleanup remains unconfirmed.')
         : cleaning ? t('已确认清理。', 'Cleanup confirmed.')
@@ -691,7 +702,7 @@ function mount(container, { invoke, material, profiles }, previous) {
       if (!alive() || revoked) return;
       const code = codeOf(error);
       if (accessLost(code)) return revokeAccess(code);
-      if (stopping && !confirmedStops.has(command.id)) failedStops.add(command.id);
+      if (stopping && !one && !confirmedStops.has(command.id)) failedStops.add(command.id);
       notice = reason(code);
       if (code === 'stale_parent' && !fallbackStop) {
         // A branch read can fail while the exact owner can still stop an
@@ -780,9 +791,17 @@ function mount(container, { invoke, material, profiles }, previous) {
   function historyMember(item, member, projection, hasNext) {
     const section = stack(), row = el('div', 'ad-row');
     const profile = choices.find(p => p.id === projection.driver);
-    const name = (profile?.name || projection.driver) + ' · ' + projection.model;
+    const name = (member.role ? member.role.name + ' · v' + member.role.version + ' · ' : '') + (profile?.name || projection.driver) + ' · ' + projection.model;
     row.append(el('strong', 'ad-name', name), hint(label(statuses, member.status)));
     section.append(row);
+    if (member.stopRequested) section.append(hint(t('已请求停止，迟到的结果不会带回。', 'Stop requested. Late results will stay here.')));
+    else if (member.status === 'dispatching' && item.members.length > 1 && !item.stopRequested && !member.cleanupPending) {
+      const key = 'stop-member-' + member.id;
+      const stop = button('stop-member', t('停止此成员', 'Stop member'), () => void act(key,
+        { type: 'stop', id: item.id, revision: item.revision, memberId: member.id }), 'tiny danger ghost');
+      row.append(stop);
+      historyGates.push(() => { stop.disabled = !known || flights.has(key) || confirmedStops.has(item.id); });
+    }
     if (member.cleanupPending) {
       const retryable = member.cleanupRetryable === true;
       const saveOnly = member.settlementPending && !retryable && member.cleanupReason === 'cleanup_unconfirmed';
@@ -848,6 +867,7 @@ function mount(container, { invoke, material, profiles }, previous) {
     }
     if (hasNext || locked && projection.canFollowUp) {
       section.append(hint(hasNext ? t('已有后续追问，请查看最新回复。', 'See the latest follow-up.')
+        : !profile ? t('请先检测委派能力，核对是否可以追问。', 'Check reviewer availability before following up.')
         : !permitted ? t('原驱动或模型不可用。', 'Original driver or model unavailable.')
           : t('追问需重新选择同一份材料。', 'Select the same material to follow up.')));
     }
@@ -946,13 +966,63 @@ function mount(container, { invoke, material, profiles }, previous) {
     }
   }
 
+  function acceptInvitation(commandId) {
+    if (invitation?.requestId !== commandId) return;
+    const sent = invitation;
+    invitation = null;
+    sent.accepted();
+    renderComposer();
+  }
+  function invite(draft) {
+    if (!alive() || revoked || flights.size || branchUnavailable) return false;
+    const current = invitation?.valid();
+    if (current && JSON.stringify(invitation.command) !== JSON.stringify(draft.command)) return false;
+    // Enter can reopen this draft before the first ledger read sees the
+    // accepted request. Keep its identity even if the response was lost.
+    invitation = { ...draft, requestId: current ? invitation.requestId : undefined };
+    if (recordedCommands.has(invitation.requestId)) acceptInvitation(invitation.requestId);
+    renderComposer();
+    sync();
+    return true;
+  }
+  function renderInvitation(draft) {
+    const { command, targets } = draft;
+    const summary = hint(t('确认后将向下列成员外发任务和已核对的材料，可能产生费用。', 'Confirmation sends the task and verified material to these members. Charges may apply.'));
+    const cancel = button('cancel-invite', t('取消邀请', 'Cancel invitation'), () => {
+      invitation = null;
+      renderComposer();
+      sync();
+    }, 'tiny ghost');
+    const confirm = button('invite', t('确认邀请', 'Confirm invitation'), () => {
+      if (invitation !== draft || !draft.valid()) return alert(t('草稿、附件或会话已变化，请重新提交。', 'Draft, attachments or conversation changed. Submit again.'));
+      if (complete(preview)) void act('invite', command);
+    }, 'primary');
+    const actions = el('div', 'ad-actions');
+    actions.append(cancel, confirm);
+    composer.append(summary, hint(reviewLimits(targets.map(item => item.target))));
+    for (const item of targets) {
+      composer.append(el('strong', 'ad-name', item.title + ' · ' + item.hint));
+      if (item.duty) composer.append(hint(item.duty));
+    }
+    composer.append(el('pre', 'ad-text', command.task), previewBlock(), actions);
+    gates.push(() => {
+      cancel.disabled = flights.has('invite');
+      confirm.disabled = cancel.disabled || !known || loading || !complete(preview) || alreadyRecorded(command);
+      confirm.setAttribute('aria-busy', String(cancel.disabled));
+      if (complete(preview) && alreadyRecorded(command)) {
+        summary.textContent = t('此次邀请已有回执，请查看分支记录。', 'Invitation recorded. Check branch history.');
+      }
+    });
+  }
+
   function renderComposer() {
     const focused = composer.contains(document.activeElement);
     cleanups.splice(0).forEach(fn => fn());
     gates = [];
     composer.replaceChildren();
     composer.hidden = revoked || branchUnavailable;
-    if (!composer.hidden) {
+    if (!composer.hidden && invitation) renderInvitation(invitation);
+    else if (!composer.hidden) {
       if (!first) {
         const unavailable = warning(t('没有已核实的只读驱动，当前只能查看记录。',
           'No verified read-only driver. Records only.'));
@@ -1039,7 +1109,7 @@ function mount(container, { invoke, material, profiles }, previous) {
   const owner = { dispose };
   mounted.set(container, owner);
   render();
-  return { dispose, ready: reload(true), refresh: () => reload(true), hasDraft: () => !!permit || [...drafts.values()].some(Boolean),
+  return { dispose, invite, hasInvitation: () => !!invitation, ready: reload(true), refresh: () => reload(true), hasDraft: () => !!invitation || !!permit || [...drafts.values()].some(Boolean),
     // Retain local input only. Rebuild the controls with no history, live
     // stops, permit, command IDs or pending callbacks from the old branch.
     rebind: () => mount(container, { invoke, material, profiles }, {

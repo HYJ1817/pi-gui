@@ -99,7 +99,7 @@ test('chat shell keeps detached drafts, rejects obsolete responses and rebinds C
   window.HTMLElement.prototype.scrollIntoView = () => {};
   let pause, writes = 0, savedChat;
   const review = await require('./fixtures/agent-teams.cjs').reviewFixture();
-  let reviewRequests = 0;
+  let reviewRequests = 0, missed, lastReview, dropDecision = false;
   const batches = [];
   const batch = (id, commandId) => ({ id, commandId, revision: 1, status: 'completed', materialDigest: preview.digest,
     members: [{ id: id + '-member', target: 'codex', model: 'codex-1', status: 'completed', text: id + ' review' }],
@@ -119,10 +119,19 @@ test('chat shell keeps detached drafts, rejects obsolete responses and rebinds C
     let result;
     if (name === 'delegations.pendingPermit') result = { permit: null };
     else if (name === 'delegations.profiles') result = { profiles: profiles.slice(1) };
-    else if (name === 'material.preview') result = preview;
+    else if (name === 'material.preview') result = params.selection.files.includes('checks.txt') ? review.snapshot : preview;
     else if (name === 'teams.read') result = review.view;
+    else if (name === 'teams.act' && params.type === 'decideTask') {
+      result = review.view = await review.act(params);
+      if (dropDecision) throw Error('lost decision');
+    }
     else if (name === 'teams.act' && params.type === 'startReview') {
       reviewRequests++;
+      if (reviewRequests > 1) missed = params;
+      if (reviewRequests === 3) {
+        lastReview = review.act({ ...missed, material: review.command.material });
+        review.view = await lastReview;
+      }
       return Response.json(reviewRequests === 1 ? { ok: false, code: 'stale_parent', accepted: false }
         : { ok: false, code: 'material_changed' });
     }
@@ -276,7 +285,7 @@ test('chat shell keeps detached drafts, rejects obsolete responses and rebinds C
   shell.returnToPi();
   await open(4);
   const team = selector => '[data-area=teams] ' + selector;
-  fill(team('[data-platform=files]'), 'one.md');
+  fill(team('[data-platform=files]'), 'checks.txt');
   await click(team('[data-platform=preview]'));
   await click(team('[data-platform=attach]'));
   fill(team('[data-team=review-issue]'), 'first review');
@@ -292,6 +301,59 @@ test('chat shell keeps detached drafts, rejects obsolete responses and rebinds C
   assert.equal(reviewRequests, 2);
   assert.match(find('.agent-progress').textContent, /结果待核对|Check outcome/);
   assert.equal(find(team('[data-team=preview-review]')), null);
+  // Only the exact receipt releases the second, unconfirmed submission.
+  review.view = await review.act({ ...missed, material: review.command.material });
+  await click(team('[data-team=refresh]'));
+  assert.equal(find(team('[data-team=review-issue]')).value, '');
+  const workflow = { leader: 'task-1', maxConcurrency: 2, maxAttempts: 1,
+    tasks: [1, 2, 3].map(i => ({ key: 'task-' + i, dependsOn: [], directories: [], acceptance: '检查依据' })) };
+  const [preset] = review.view.presets;
+  const changed = await review.act({ type: 'savePreset', presetId: preset.id, name: preset.name, roles: preset.roles, workflow });
+  const first = await review.act({ ...review.command, revision: changed.revision, presetVersion: 2 });
+  const older = first.runs.at(-1).id;
+  review.view = await review.act({ ...review.command, commandId: crypto.randomUUID(), issue: '第二次审阅',
+    revision: first.revision, presetVersion: 2 });
+  await click(team('[data-team=refresh]'));
+  await click(team('[data-team=older]'));
+  const oldSummary = find(team('[data-team=run-' + older + ']'));
+  const expanded = new Promise(resolve => oldSummary.parentElement.addEventListener('toggle', resolve, { once: true }));
+  oldSummary.click();
+  await expanded;
+  await click(team('[data-run-id="' + older + '"] [data-team=decideTask]'));
+  assert.equal(review.view.runs[1].coordination.summary.completed.length, 1);
+  assert.equal(review.view.runs[2].coordination.summary.completed.length, 0);
+  await click(team('[data-team=refresh]'));
+  assert.match(find('.agent-progress').textContent, /(?:需要你|Needs you) 2.*(?:已完成|Completed) 1/);
+  await click('[data-platform=back]');
+  const detail = [...document.querySelectorAll('.agent-progress button')].find(n => /(?:已完成|Completed) 1/.test(n.textContent));
+  detail.click();
+  await tick();
+  assert.equal(document.activeElement.dataset.team, 'run-' + older);
+  await click(team('[data-platform=clear]'));
+  fill(team('[data-platform=files]'), 'checks.txt');
+  await click(team('[data-platform=preview]'));
+  await click(team('[data-platform=attach]'));
+  fill(team('[data-team=review-issue]'), '第三次审阅');
+  await confirmReview();
+  assert.equal(reviewRequests, 3);
+  await lastReview;
+  await tick();
+  assert.equal(review.view.runs.at(-1).issue, '第三次审阅');
+  assert.match(find('.agent-progress').textContent, /(?:需要你|Needs you) 3.*(?:已完成|Completed) 0/);
+  assert.equal(find(team('[data-team=review-issue]')).value, '');
+  dropDecision = true;
+  const again = find(team('[data-team=run-' + older + ']'));
+  if (!again.parentElement.open) {
+    const shown = new Promise(resolve => again.parentElement.addEventListener('toggle', resolve, { once: true }));
+    again.click();
+    await shown;
+  }
+  const decisions = document.querySelectorAll(team('[data-run-id="' + older + '"] [data-team=decideTask]'));
+  decisions[1].click();
+  await tick();
+  assert.equal(review.view.runs[1].coordination.summary.completed.length, 2);
+  await click(team('[data-team=refresh]'));
+  assert.match(find('.agent-progress').textContent, /(?:需要你|Needs you) 1.*(?:已完成|Completed) 2/);
   configureSecondaryPane(null);
   setGitConversationScope(null);
 });
@@ -655,4 +717,194 @@ test('chat rechecks confirmation, passes only selection and digest, then explici
   assert.equal(calls.filter(c => c.method === 'submit').length, 2);
   assert.equal(calls.filter(c => c.method === 'submit').at(-1).params.material, null);
   assert(!JSON.stringify(calls).includes(preview.text));
+});
+
+test('role invitations keep typed @ text inert, bind by position, deduplicate and require explicit material confirmation', async t => {
+  const ui = await setup(t);
+  const { createInlineCommandMenu } = await import('../public/ui/inline-command-menu.js');
+  const input = document.createElement('textarea');
+  document.body.append(input);
+  let contextKey = 'A', valid = true, attachments = false, staged;
+  const item = { id: 'role:1', branch: 'native', role: { id: '1', version: 1 },
+    current: () => valid, title: '检查', group: '角色', hint: 'Pi' };
+  const host = { list: async () => [item], stage: draft => { staged = draft; } };
+  const menu = createInlineCommandMenu({ input, getContext: () => ({ contextKey, attachments }),
+    getFileCandidates: async () => [], agentMentions: () => host });
+  menu.attach();
+  t.after(() => menu.destroy());
+  async function edit(text) {
+    input.value = text;
+    input.setSelectionRange(text.length, text.length);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+  }
+  input.focus();
+  await edit('检查 @【检查】 ');
+  assert.equal(menu.acceptSendCommand(), false);
+  await edit('检查 @');
+  const choose = () => menu.handleKeydown(new window.KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
+  assert.equal(menu.items()[0].id, item.id);
+  choose();
+  await edit(input.value + '@检');
+  choose();
+  assert.equal(menu.acceptSendCommand(), true);
+  assert.equal(staged.targets.length, 1);
+  assert.equal(staged.task, '检查');
+  assert.equal(staged.valid(), true);
+  contextKey = 'B';
+  assert.equal(menu.acceptSendCommand(), false);
+  assert.equal(staged.valid(), false);
+  contextKey = 'A';
+  await edit('检查 @【改过】 ');
+  assert.equal(menu.acceptSendCommand(), false);
+  await edit('检查 @');
+  choose();
+  assert.equal(menu.acceptSendCommand(), true);
+  await ui.tab('delegations');
+  const command = { type: 'invite', branch: 'native', roles: [item.role], task: staged.task };
+  assert.equal(ui.owner.invite({ ...staged, command }), true);
+  assert.equal(ui.get('invite', 'ad').disabled, true);
+  ui.fill('files', 'one.md');
+  await ui.click('preview');
+  await ui.click('attach');
+  assert.equal(ui.get('invite', 'ad').disabled, false);
+  attachments = true;
+  await ui.click('invite', 'ad');
+  assert.equal(ui.calls.filter(row => row.method === 'act').length, 0);
+  attachments = false;
+  valid = false;
+  await ui.click('invite', 'ad');
+  assert.equal(ui.calls.filter(row => row.method === 'act').length, 0);
+  valid = true;
+  await ui.click('invite', 'ad');
+  const [req] = ui.calls.filter(row => row.method === 'act');
+  assert.equal(req.params.material.digest, preview.digest);
+  assert.deepEqual(req.params.roles, [item.role]);
+  assert.equal(input.value, '');
+  assert.equal(menu.acceptSendCommand(), false);
+});
+
+test('a copied label cannot inherit the invitation when the original is removed or overwritten', async t => {
+  await setup(t);
+  const { createAgentMentions } = await import('../public/ui/agent-mentions.js');
+  const input = document.createElement('textarea');
+  let staged, scope = 'A';
+  const mentions = createAgentMentions(input, () => ({ contextKey: scope }), () => ({ stage: draft => { staged = draft; } }));
+  const label = '@【检查】 ';
+  function bind() {
+    input.value = '@';
+    mentions.bind({ current: () => true, title: '检查', id: 'role', branch: 'a' },
+      { start: 0, end: 1 }, (_, text) => { input.value = text; });
+  }
+  function edit(start, end, text) {
+    input.setSelectionRange(start, end);
+    mentions.beforeInput();
+    input.setRangeText(text);
+    mentions.reconcile(new window.Event('input'));
+  }
+  bind();
+  edit(label.length, label.length, label);
+  assert.equal(mentions.submit(), true);
+  assert.equal(staged.task, label.trim());
+  edit(0, label.length, '');
+  assert.equal(mentions.submit(), false);
+  assert.equal(staged.valid(), false);
+  bind();
+  edit(0, label.length, label);
+  assert.equal(mentions.submit(), false);
+  bind();
+  input.value = label + label;
+  assert.equal(mentions.submit(), false);
+  bind();
+  assert.equal(mentions.submit(), true);
+  scope = 'B';
+  staged.accepted();
+  scope = 'A';
+  assert.equal(mentions.submit(), true);
+  assert.equal(staged.valid(), false);
+  assert.equal(input.value, label);
+});
+
+for (const delayedRead of [false, true]) test('branch read confirms a lost invitation response exactly once, restage=' + delayedRead, async t => {
+  const items = [];
+  let accepted = 0, visible = !delayedRead;
+  const ui = await setup(t, {
+    'delegations.read': () => ({ items: visible ? structuredClone(items) : [] }),
+    'delegations.act'(command) {
+      items.push({ id: 'batch1', commandId: command.commandId, revision: 1, status: 'completed',
+        materialDigest: preview.digest, members: [{ id: 'm1', target: 'codex', model: 'codex-1', status: 'completed', text: 'ok' }],
+        receipt: { state: 'pending' } });
+      throw Error('lost');
+    },
+  });
+  await ui.tab('delegations');
+  const draft = () => ({ command: { type: 'invite', branch: 'a', roles: [{ id: 'r', version: 1 }], task: 'check' },
+    targets: [{ title: 'check', target: 'codex', hint: 'codex-1' }], valid: () => true, accepted: () => { accepted++; } });
+  assert.equal(ui.owner.invite(draft()), true);
+  ui.fill('files', 'one.md');
+  await ui.click('preview');
+  await ui.click('attach');
+  await ui.click('invite', 'ad');
+  if (delayedRead) {
+    assert.equal(accepted, 0);
+    assert.equal(ui.owner.invite(draft()), true);
+    visible = true;
+    await ui.click('refresh', 'ad');
+  }
+  assert.equal(accepted, 1);
+  assert.equal(ui.get('invite', 'ad'), null);
+  assert.match(ui.host.textContent, /核对是否可以追问/);
+  assert.doesNotMatch(ui.host.textContent, /原驱动或模型不可用/);
+  await ui.click('refresh', 'ad');
+  assert.equal(accepted, 1);
+  assert.equal(items.length, 1);
+});
+
+for (const replacement of ['material', 'binding', 'both']) test('late invitation receipt cannot clear a replaced ' + replacement, async t => {
+  const { createAgentMentions } = await import('../public/ui/agent-mentions.js');
+  const items = [];
+  let visible = false, snapshot = preview;
+  const ui = await setup(t, {
+    'material.preview': () => snapshot,
+    'delegations.read': () => ({ items: visible ? structuredClone(items) : [] }),
+    'delegations.act'(command) {
+      items.push({ id: 'old', commandId: command.commandId, revision: 1, status: 'completed',
+        materialDigest: preview.digest, members: [{ id: 'm1', target: 'codex', model: 'codex-1', status: 'completed', text: 'ok' }],
+        receipt: { state: 'pending' } });
+      throw Error('lost');
+    },
+  });
+  await ui.tab('delegations');
+  const input = document.createElement('textarea');
+  const mentions = createAgentMentions(input, () => ({ contextKey: 'A' }), () => ({
+    stage: draft => assert.equal(ui.owner.invite({ ...draft, command: { type: 'invite', branch: 'a',
+      roles: [{ id: 'r', version: 1 }], task: draft.task } }), true),
+  }));
+  const bind = text => {
+    input.value = '';
+    mentions.reconcile();
+    input.value = text;
+    mentions.bind({ current: () => true, title: '检查', id: 'role', branch: 'a', target: 'codex', hint: 'codex-1' },
+      { start: text.indexOf('@'), end: text.indexOf('@') + 1 }, (_, label) => { input.value = text.replace('@', label); });
+  };
+  bind('核对 @');
+  assert.equal(mentions.submit(), true);
+  ui.fill('files', 'one.md');
+  await ui.click('preview');
+  await ui.click('attach');
+  await ui.click('invite', 'ad');
+  if (replacement !== 'binding') {
+    snapshot = { ...preview, digest: 'b'.repeat(64), text: 'changed', included: [{ path: 'two.md' }] };
+    ui.fill('files', 'two.md');
+    await ui.click('preview');
+    await ui.click('attach');
+  }
+  if (replacement !== 'material') bind('@ 核对');
+  assert.equal(mentions.submit(), true);
+  const unsent = input.value;
+  visible = true;
+  await ui.click('refresh', 'ad');
+  assert.equal(items.length, 1);
+  assert.ok(ui.get('invite', 'ad'));
+  assert.equal(input.value, unsent);
 });

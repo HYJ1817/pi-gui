@@ -42,17 +42,42 @@ function context() {
   return { scope, owner, branchEpoch, key, branch, stillBound };
 }
 
-function progress(area, result) {
+function selectTeamRun(entry, result, params) {
+  const { runs } = result;
+  const target = params.runId || params.continuation?.runId;
+  const command = entry.unconfirmedReview;
+  const confirmed = command && command.scopeKey === result.scopeKey && runs.find(run =>
+    run.preset.id === command.presetId && run.preset.version === command.presetVersion &&
+    run.material.digest === command.materialDigest && run.issue === command.issue &&
+    (run.commandId === command.commandId || run.coordination?.batches?.some(batch => batch.commandId === command.commandId)));
+  if (confirmed) entry.unconfirmedReview = null;
+  const requested = target ? runs.find(run => run.id === target)
+    : params.commandId && runs.find(run => run.commandId === params.commandId ||
+      run.coordination?.batches?.some(batch => batch.commandId === params.commandId));
+  // A historical decision can be made while another request is unresolved.
+  // A plain read alone must never adopt an unrelated round as its receipt.
+  if (!requested && !confirmed && command && !params.type) return;
+  const prior = !['start', 'startManual'].includes(params.type) && runs.find(run => run.id === entry.teamRunId);
+  entry.teamRunId = (requested || confirmed || prior || runs.at(-1))?.id;
+  return entry.teamRunId;
+}
+
+function progress(area, result, teamRunId) {
   if (area === 'teams') {
-    const run = result?.runs?.at(-1);
+    const run = result?.runs?.find(row => row.id === teamRunId);
     if (!run) return '';
+    if (run.coordination) {
+      const { needsYou, inProgress, completed } = run.coordination.summary;
+      return t('需要你 ', 'Needs you ') + needsYou.length + t(' · 进行中 ', ' · Running ') + inProgress.length +
+        t(' · 已完成 ', ' · Completed ') + completed.length;
+    }
     return run.sealed ? t('团队意见已封存', 'Team reviews sealed') : t('团队审阅中', 'Team review in progress');
   }
   const item = result?.item || result?.items?.at(-1);
   if (!item) return '';
   if (item.stopRequested) return t('已请求停止', 'Stop requested');
   if (item.status === 'dispatching') return t('委派中', 'Delegating');
-  const count = item.members.filter(member => member.status === 'completed').length + '/' + item.members.length;
+  const count = item.members.filter(member => member.status === 'completed' && !member.stopRequested).length + '/' + item.members.length;
   const state = item.receipt?.state;
   if (state === 'accepted') return t('原会话已接收', 'Accepted by parent');
   if (state === 'sending') return t('带回中', 'Returning');
@@ -68,7 +93,7 @@ const editorKey = (ctx, mode) => JSON.stringify([mode, ctx.key]);
 export function createChatAgents({ pane, toast, cancelPending, onSwitch, projectModels }) {
   const center = $('codexChat'), threads = $('codexThreads');
   const editors = new Map();
-  let chat, side, surface, trigger, renderedBranch, sidebarKey;
+  let chat, side, surface, settingsEntry, closeSettings, trigger, renderedBranch, sidebarKey;
   const inChat = () => !!chat;
   const summary = el('div', 'agent-progress');
   function current(entry) {
@@ -157,6 +182,8 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
       if (existing.branch !== ctx.branch) {
         existing.branch = ctx.branch;
         existing.generation++;
+        existing.teamRunId = null;
+        existing.unconfirmedReview = null;
         existing.status.clear();
         existing.writes.clear();
         existing.deferredReads.clear();
@@ -179,11 +206,17 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
       projectPi: mode === 'chat' && projectModels ? createProjectPi({
         ...projectModels, capture: () => captureProject(entry), returnToPi: () => returnToPi(true),
       }) : undefined,
-      readDraft: mode === 'side' ? () => {
+      readDraft: mode === 'settings' ? () => {
+        if (!current(entry) || settingsEntry !== entry || workspaceView() !== 'settings') return '';
+        // The Runtime surface is hidden in settings. Its owner still keeps
+        // the live text draft, independently of the visible textarea.
+        return (ctx.scope.conversationId ? runtimeStore.get(ctx.scope.conversationId)?.draft : $('input')?.value) || '';
+      } : mode === 'side' ? () => {
         if (!current(entry) || !surface?.isVisible() || chat || S.openingRuntimeChat) return '';
         return (ctx.scope.conversationId ? runtimeComposerInput() : $('input'))?.value || '';
       } : null,
       onBack() {
+        if (settingsEntry === entry) closeSettings?.();
         if (chat === entry) returnToPi(true);
         if (side === entry) { pane.close(); focusPi(); }
       },
@@ -199,15 +232,18 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
           if (read) entry.deferredReads.add(area);
           throw Error('unavailable');
         }
-        if (!read && (!chatView() || S.openingRuntimeChat ||
+        if (!read && mode === 'settings' && (workspaceView() !== 'settings' || settingsEntry !== entry ||
+          !entry.host.isConnected || !['profiles', 'teams', 'material'].includes(area))) throw Error('unavailable');
+        if (!read && mode !== 'settings' && (!chatView() || S.openingRuntimeChat ||
             (mode === 'chat' ? chat !== entry : side !== entry || !surface?.isVisible()))) throw Error('unavailable');
         const { scope, owner, branchEpoch } = bound;
         const tracked = ['teams', 'delegations'].includes(area) && ['act', 'read'].includes(method);
-        const writing = tracked && ['delegate', 'followup', 'startReview', 'deliver'].includes(params.type);
+        const writing = tracked && ['delegate', 'invite', 'followup', 'startReview', 'deliver'].includes(params.type);
         // Stop is a state-changing acknowledgement too. It must advance the
         // same area version as dispatch so an older history read cannot erase
         // the confirmed stop status from the project summary.
-        const statusWrite = writing || (area === 'delegations' && method === 'act' && params.type === 'stop');
+        const statusWrite = writing || (area === 'teams' && method === 'act' &&
+          ['pauseTeam', 'transferTeam', 'recoverTeam', 'decideTask', 'stopTeam'].includes(params.type)) || (area === 'delegations' && method === 'act' && params.type === 'stop');
         const version = (entry.versions.get(area) || 0) + 1;
         // A ledger snapshot taken while dispatch is being admitted can
         // contain only previous batches. It cannot report this write's state.
@@ -236,9 +272,10 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
             throw error;
           }
           if ((trackRead || statusWrite) && entry.versions.get(area) === version) {
-            const text = params.type === 'stop'
+            const teamRunId = area === 'teams' && response.result?.runs && selectTeamRun(entry, response.result, params);
+            const text = params.type === 'stop' && !params.memberId
               ? t('已请求停止', 'Stop requested')
-              : progress(area, response.result);
+              : progress(area, response.result, teamRunId);
             if (text) entry.status.set(area, text);
             render();
           }
@@ -246,6 +283,12 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
         } catch (error) {
           if (statusWrite && ownsResponse() && entry.writes.get(area) === version) {
             if (area === 'teams') {
+              if (params.runId) entry.teamRunId = params.runId;
+              if (params.type === 'startReview' && error.accepted !== false) {
+                const { scopeKey, presetId, presetVersion, commandId, materialDigest, issue } = params;
+                entry.unconfirmedReview = { scopeKey, presetId, presetVersion, commandId, materialDigest, issue };
+                entry.teamRunId = null;
+              }
               // Only admission can certify that no review started. A material
               // error alone may also be reported after another request won.
               entry.status.set(area, error.accepted === false
@@ -335,7 +378,7 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
   function showSide(area, detail = false) {
     const ctx = ready();
     if (!ctx) return;
-    if (!pane || !ctx.owner?.sessionId || !Number.isSafeInteger(ctx.branchEpoch)) {
+    if (!pane || (area !== 'profiles' && (!ctx.owner?.sessionId || !Number.isSafeInteger(ctx.branchEpoch)))) {
       toast(t('请先打开已有 Pi 会话，或发送第一条 Pi 消息。', 'Open a Pi session or send your first Pi message.'), 'warn');
       return;
     }
@@ -355,13 +398,83 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
     }, { label: t('Agent 协作', 'Agent workspace'), temporary: true });
     if (!opened) return toast(t('请先关闭一个工作标签。', 'Close a work tab first.'), 'warn');
     if (area) side.panel.open(area);
-    const item = detail && side.host.querySelector(area === 'teams' ? '[data-run-id]' : '[data-batch]');
+    let item;
+    if (detail && area === 'teams' && side.teamRunId) {
+      const rows = [...side.host.querySelectorAll('[data-area=teams] summary')];
+      const history = rows.find(row => row.dataset.team === 'run-' + side.teamRunId);
+      if (history) for (const row of [rows.find(n => n.dataset.team === 'older'), history]) {
+        if (row && !row.parentElement.open) row.click();
+      }
+      item = history || [...side.host.querySelectorAll('[data-run-id]')].find(n => n.dataset.runId === side.teamRunId);
+    } else if (detail && area !== 'teams') item = side.host.querySelector('[data-batch]');
     if (item) {
       item.tabIndex = -1;
       item.focus({ preventScroll: true });
       item.scrollIntoView({ block: 'start', container: 'nearest' });
     } else side.host.querySelector('[aria-checked=true]')?.focus({ preventScroll: true });
+    return side;
   }
+  function settings(present) {
+    const ctx = context();
+    let entry;
+    present((card, close) => {
+      if (!ctx || !ctx.stillBound()) {
+        const back = el('button', 'btn tiny ghost', t('返回设置', 'Back to settings'));
+        back.type = 'button';
+        back.onclick = close;
+        card.append(el('p', 'settings-description', t('请先打开项目，再管理角色与团队。', 'Open a project to manage roles and teams.')), back);
+        return;
+      }
+      entry = settingsEntry = editor(ctx, 'settings', 'profiles');
+      closeSettings = close;
+      card.append(entry.host);
+    }, () => {
+      if (entry && entry === settingsEntry) {
+        settingsEntry = closeSettings = null;
+        release(entry);
+      }
+    });
+  }
+
+  const mentions = {
+    async list({ query, mode }, signal) {
+      const ctx = context();
+      if (mode !== 'runtime' || !ctx?.scope.conversationId || !ctx.owner?.sessionId || !chatView() || chat) return [];
+      const { scope, owner, branchEpoch } = ctx;
+      const current = () => !chat && !S.openingRuntimeChat && chatView() && scope.current() && ctx.stillBound();
+      const response = await agentPlatformRequest(scope.conversationId, {
+        owner, workspace: scope.workspace, branchEpoch, area: 'delegations', method: 'invitees', params: {},
+      });
+      if (signal.aborted || !current() || !response?.ok) return [];
+      const { branch, members, roles } = response.result;
+      return [
+        ...members.map(member => ({
+          id: 'member:' + member.id, memberId: member.id, target: member.target, branch, current,
+          title: (member.role?.name || member.target) + ' · ' + member.id.slice(0, 8),
+          hint: member.model, group: t('已在场成员', 'Current members'),
+        })),
+        ...roles.map(({ id, version, name, duty, executor }) => ({
+          id: 'role:' + id, role: { id, version }, target: executor.agent, branch, current, title: name, duty,
+          hint: executor.agent + ' · ' + executor.model + ' · v' + version, group: t('可邀请角色', 'Available roles'),
+        })),
+      ].filter(row => (row.title + ' ' + row.hint).toLowerCase().includes(query.toLowerCase()));
+    },
+    stage({ task, targets, valid, accepted, attachments }) {
+      if (attachments) return toast(t('请先移除附件，再在右栏核对外发材料。', 'Remove attachments and review the material in the panel.'), 'warn');
+      if (!valid()) return toast(t('邀请已过期，请重新选择成员。', 'Invitation expired. Select members again.'), 'warn');
+      if (!task) return toast(t('请填写要委派的任务。', 'Enter a task to delegate.'), 'warn');
+      const memberId = targets.find(item => item.memberId)?.memberId;
+      if (targets.length > 16 || memberId && targets.length !== 1) {
+        return toast(t('一次可邀请最多 16 个角色，或追问一位在场成员。', 'Invite up to 16 roles or follow up with one member.'), 'warn');
+      }
+      const entry = showSide('delegations');
+      const command = { type: 'invite', task, branch: targets[0].branch,
+        ...(memberId ? { memberId } : { roles: targets.map(item => item.role) }) };
+      if (entry && !entry.panel.invite({ command, targets, valid, accepted })) {
+        toast(t('请先核对右栏中的委派。', 'Check the pending delegation first.'), 'warn');
+      }
+    },
+  };
   function menu(anchor) {
     trigger = anchor;
     const ctx = ready();
@@ -373,6 +486,7 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
       { separator: true },
       { label: t('委派给 Agent', 'Delegate to agents'), onClick: choose(() => showSide('delegations')) },
       { label: t('团队审阅', 'Team review'), onClick: choose(() => showSide('teams')) },
+      { label: t('Agent 角色', 'Agent profiles'), onClick: choose(() => showSide('profiles')) },
       { label: t('隔离预览', 'Isolated preview'), onClick: choose(() => showSide('integration')) },
     ]);
   }
@@ -414,5 +528,5 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
     if (frame?.type === 'runtime_transport') refreshProject();
   });
   onUiLanguageChange(render);
-  return { menu, inChat, returnToPi, agentRoutes, refreshProject };
+  return { menu, settings, mentions, inChat, returnToPi, agentRoutes, refreshProject };
 }

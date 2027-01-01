@@ -270,6 +270,7 @@ const runtimeConversation = createRuntimeConversation({ host: runtimeViewElement
   hydrate: (id, owner) => recoverRuntimes.one(id, owner), subagentOpener: openSubagentConversation, fallback: runtimeFallback,
   onBrowserExpand: target => runtimeSecondary?.openBrowserPreview(target) || Promise.resolve({ ok: false, code: 'desktop_required' }),
   onModelSettings: () => $('navProviders').click(), onAgentWorkspace: openAgentWorkspace,
+  agentMentions: () => chatAgents?.mentions,
   agentRoutes: () => chatAgents?.agentRoutes() });
 const classicSubagentTasks = createSubagentTasks({ getHost: () => S.thread || ensureThread(), openHistory: openSubagentConversation });
 let replacedClassicSubagentSession = null;
@@ -1968,7 +1969,7 @@ async function classicFileCandidates({ query, signal, contextKey }) {
 }
 
 function classicInputContext() {
-  return { mode: 'classic', contextKey: JSON.stringify([workspaceView(), S.cwd || '', S.workspaceGeneration, S.bridgeInstance || '', S.bridgeRun || '']) };
+  return { mode: 'classic', attachments: !!S.attachments?.length, contextKey: JSON.stringify([workspaceView(), S.cwd || '', S.workspaceGeneration, S.bridgeInstance || '', S.bridgeRun || '']) };
 }
 
 /* ---------- 事件绑定 ---------- */
@@ -2240,6 +2241,7 @@ document.addEventListener('pi-gui:open-logs', event => {
   event.preventDefault();
   openLogSettings(event.detail?.initialTab);
 });
+$('navAgentProfiles').onclick = () => chatAgents.settings(presentSettingsDetail('navAgentProfiles'));
 $('navLogs').onclick = () => openLogSettings();
 for (const [id, render] of [
   ['navProviders', openProvidersPanel],
@@ -2596,6 +2598,7 @@ inlineCommandMenu = createInlineCommandMenu({
   input: el.input, injectStyles: false,
   getContext: () => classicInputContext(),
   getFileCandidates: classicFileCandidates,
+  agentMentions: () => chatAgents?.mentions,
   onError: () => toast('命令执行失败，请重试。', 'error'),
 });
 inlineCommandMenu.attach();

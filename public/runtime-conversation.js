@@ -355,7 +355,7 @@ export function scrollRowIntoView(output, row, block = 'center') {
   output.scrollTop = Math.max(0, Math.min(maxScroll, targetScrollTop));
 }
 
-export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, models = null, display = null, channel = null, subagentOpener = null, hydrate = null, onResume = null, onRestart = null, fallback = null, onChooseProject = null, onModelSettings = null, onAgentWorkspace = null, agentRoutes, onBrowserExpand = null, onCompactionSummaries = null, batchToolUpdates = false, navigationPending = () => false }) {
+export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, models = null, display = null, channel = null, subagentOpener = null, hydrate = null, onResume = null, onRestart = null, fallback = null, onChooseProject = null, onModelSettings = null, onAgentWorkspace = null, agentRoutes, agentMentions, onBrowserExpand = null, onCompactionSummaries = null, batchToolUpdates = false, navigationPending = () => false }) {
   // An embedded restricted child shares rendering, never the ordinary runtime
   // action transport. Its channel owns explicit send/stop authorization.
   // Restricted children never arm model failover: their execution profile owns
@@ -1147,11 +1147,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         && transport.online && !transport.recovering && channelState().canStop === true : null;
       const record = store.get(id);
       const stopKey = JSON.stringify([record?.compactionRevision, isRuntimeCompacting(record), runtimeCompactionId(record), record?.generationInputId]);
-      return { ...context, stopKey, ...(channel ? { contextKey: JSON.stringify([context.contextKey, canStop]), canStop } : {}), mode: 'runtime' };
+      return { ...context, stopKey, attachments: !!(id && current()?.attachments?.length),
+        mentionDraftKey: JSON.stringify([id, context.workspace?.projectId, context.workspace?.workspaceId]),
+        ...(channel ? { contextKey: JSON.stringify([context.contextKey, canStop]), canStop } : {}), mode: 'runtime' };
     },
     listCommands: channel ? channelCommands : allCommands,
     isKnownCommandToken: channel ? query => ['stop', 'compact', 'fork'].includes(query) : undefined,
     getFileCandidates,
+    agentMentions: channel ? undefined : agentMentions,
     onError: () => toast('文件搜索失败，请重试。', 'error'),
   });
   inlineCommandMenu.attach();

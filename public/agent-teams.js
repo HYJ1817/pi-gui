@@ -2,6 +2,7 @@ import { uiText as t, onUiLanguageChange } from './ui-language.js';
 import { taskReport } from './agent-teams-comparison.js';
 import { actions, button, controls, teamElement as el, field, hint, stack, warning } from './agent-teams-controls.js';
 import { origin, reason, showRun } from './agent-teams-view.js';
+import { workflowEditor, workflowRun, newTask } from './agent-team-workflow.js';
 import { reviewForm, reviewPicker } from './agent-teams-review.js';
 import { taskReceipt, receiptProgress, reviewLimits, eligibleReviewer } from './agent-task-receipt.js';
 
@@ -42,15 +43,26 @@ function editor(view, ui, draft, send, redraw) {
     part.body.append(field(role, 'duty', t('职责', 'Responsibility'), 220, false, readOnly),
       field(role, 'output', t('输出要求', 'Output format'), 180, false, readOnly));
     if (!readOnly && draft.roles.length > 1) part.body.append(actions(button('remove', t('移除角色', 'Remove role'),
-      () => { draft.roles.splice(index, 1); redraw('add'); }, 'danger ghost')));
+      () => {
+        draft.roles.splice(index, 1);
+        const flow = draft.workflow;
+        if (flow) {
+          const [removed] = flow.tasks.splice(index, 1);
+          if (flow.leader === removed.key) flow.leader = flow.tasks[0].key;
+        }
+        redraw('add');
+      }, 'danger ghost')));
     body.append(part.details);
   });
+  if (view.review || draft.workflow) body.append(workflowEditor(draft, ui, readOnly, redraw));
   if (!readOnly) body.append(actions(button('add', t('添加角色', 'Add role'), () => {
     draft.roles.push(newRole());
+    if (draft.workflow) draft.workflow.tasks.push(newTask(draft.workflow.tasks));
     redraw('role-' + (draft.roles.length - 1));
   }, 'ghost', draft.roles.length >= 16),
   button('save-preset', conflict ? t('另存预设', 'Save a copy') : t('保存预设', 'Save preset'), node => send(node,
-    { type: 'savePreset', presetId: conflict ? undefined : draft.id, name: draft.name, roles: draft.roles }))));
+    { type: 'savePreset', presetId: conflict ? undefined : draft.id, name: draft.name, roles: draft.roles,
+      ...(draft.workflow !== undefined && { workflow: draft.workflow }) }))));
   return pane.details;
 }
 
@@ -134,7 +146,7 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
     const codex = profiles.find(p => p.id === 'codex' && pi?.model === 'magpie/' + p.model)
       || profiles.find(p => p.id === 'codex');
     if (!preset && view.canEdit && pi && codex) {
-      const empty = () => !draft.name && draft.roles.length === 1 && JSON.stringify(draft.roles[0]) === JSON.stringify(newRole());
+      const empty = () => !draft.workflow && !draft.name && draft.roles.length === 1 && JSON.stringify(draft.roles[0]) === JSON.stringify(newRole());
       const starter = button('pair', t('填入 Pi + Codex 分工', 'Set up Pi + Codex'), () => {
         if (!empty()) return;
         draft.name = 'Pi + Codex';
@@ -148,12 +160,32 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
       body.append(actions(starter));
       body.addEventListener('input', () => { starter.disabled = !empty(); });
     }
+    const selection = view.teamSelection;
+    const forPreset = (type, label, target) => button(type, label, node => send(node, {
+      type, presetId: target.id, presetVersion: target.version,
+    }), 'tiny ghost');
+    if (selection?.bound) {
+      const { preset: bound, available } = selection.bound;
+      body.append(hint(t('本会话已绑定 ', 'Bound to ') + bound.name + ' · v' + bound.version),
+        hint(bound.roles.map(role => role.name).join(' · ')));
+      if (!available) body.append(warning(t('绑定已失效，请解绑后重新核对。', 'Binding expired. Unbind and review again.')));
+      if (view.canEdit) body.append(actions(forPreset('unbindTeam', t('解除绑定', 'Unbind'), bound)));
+    } else if (selection?.enabled && preset && view.canEdit && selection.choices.some(p => p.id === preset.id && p.version === preset.version)) {
+      body.append(actions(forPreset('bindTeam', t('绑定到本会话', 'Bind to this chat'), preset)));
+    }
     if (options.length) body.append(editor(view, ui, draft, send, redraw));
     if (!view.canEdit && options.length) body.append(hint(t('预设只读。', 'Presets are read-only.')));
     if (!preset) return pane.details;
+    if (view.canEdit && same(draft, preset)) {
+      const deletion = ui.fold('remove-options', t('删除预设', 'Delete preset'));
+      deletion.body.append(warning(t('已保存的审阅历史将保留。使用该版本的绑定将失效。', 'Saved reviews remain. This version will become unavailable to bound chats.')),
+        actions(forPreset('removePreset', t('确认删除预设', 'Confirm deletion'), preset)));
+      body.append(deletion.details);
+    }
     if (view.review?.profiles.length && typeof material === 'function' && typeof act === 'function' && view.scopeKey) {
       body.append(automatic(ui, preset, draft));
     }
+    if (preset.workflow) return pane.details;
     if (view.canManual) {
       body.append(hint(t('按已保存的角色顺序录入 · ', 'Enter in saved role order · ')
         + preset.roles.map(r => r.name).join(' · ')),
@@ -256,6 +288,28 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
     return { controlsOnly: true, scopeKey: view.scopeKey, revision: view.revision, runs, presets: [] };
   }
 
+  function pauseButton(command, scopeKey, stamp) {
+    const current = () => !disposed && generation === stamp && reviewTopic?.pending === command && view?.scopeKey === scopeKey;
+    return button('pause-active', t('暂停新派发', 'Pause dispatch'), async node => {
+      if (!current()) return;
+      node.disabled = true;
+      try {
+        const snapshot = await read();
+        if (!current()) return;
+        const run = snapshot.scopeKey === scopeKey && matchReview(snapshot, command);
+        if (!run?.coordination || run.coordination.state !== 'running') throw Error('conflict');
+        await act({ type: 'pauseTeam', runId: run.id, generation: run.coordination.generation,
+          commandId: crypto.randomUUID(), revision: snapshot.revision, scopeKey });
+        if (current()) notice(t('已暂停新派发，等待在途任务结束。', 'Paused new dispatches. Waiting for active tasks.'));
+      } catch {
+        if (current()) {
+          node.disabled = false;
+          notice(t('暂停未确认，请核对最新进度。', 'Pause unconfirmed. Check progress.'), true);
+        }
+      }
+    }, 'ghost tiny');
+  }
+
   function renderRun(run, ui) {
     if (unconfirmed.has(run.id)) return warning(t('封存结果待核对，刷新后再继续。', 'Seal unconfirmed. Refresh before continuing.'));
     if (!notes.has(run.id)) notes.set(run.id, {});
@@ -269,6 +323,10 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
         const title = run.preset.roles[i].name;
         body.append(actions(cleanupButton(run.commandId, member.commandId, title)));
       }
+    }
+    if (run.coordination) {
+      body.prepend(workflowRun({ run, view, ui, send, material, pending: !!reviewTopic.pending }));
+      return body;
     }
     const receipt = taskReceipt('team', run);
     body.dataset.taskState = receipt.state;
@@ -362,17 +420,23 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
     }
   }
 
-  function matchReview(next, command) {
-    return next.runs.find(run => run.mode === 'review' && run.commandId === command.commandId
+  function matchReview(next, command, includePrior = false) {
+    return next.runs.find(run => run.mode === 'review' && (run.commandId === command.commandId ||
+      includePrior && run.coordination?.batches?.some(batch => batch.commandId === command.commandId))
       && run.preset.id === command.presetId && run.preset.version === command.presetVersion
       && run.material.digest === command.materialDigest && run.issue === command.issue);
   }
 
   async function request(node, command) {
     if (disposed || busy) return;
+    if (['removePreset', 'bindTeam'].includes(command?.type) &&
+        !same(drafts.get(selected), view.presets.find(p => p.id === command.presetId))) {
+      notice(t('请先处理未保存的编辑。', 'Resolve unsaved changes first.'), true);
+      return;
+    }
     const stamp = generation;
     const reviewing = command?.type === 'startReview';
-    let stop;
+    let stop, pause;
     if (reviewing && (reviewTopic.pending || !view.scopeKey)) return;
     busy = true;
     const focused = root.contains(document.activeElement);
@@ -387,6 +451,10 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
         reviewTopic.pending = command;
         stop = stopButton(command.commandId, view.scopeKey);
         header.append(stop);
+        if (view.presets.find(p => p.id === command.presetId)?.workflow) {
+          pause = pauseButton(command, view.scopeKey, stamp);
+          header.append(pause);
+        }
         node.parentElement.querySelector('[data-team=cancel-review]')?.remove();
         notice(t('正在独立核对，全部结束后显示首答。关闭面板不会停止审阅。',
           'Reviewing independently. Results appear together. Closing the panel does not stop the review.'));
@@ -434,7 +502,9 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
       reviewTopic = reviewTopics.get(view.scopeKey) ?? { issue: '' };
       reviewTopics.set(view.scopeKey, reviewTopic);
       const pending = reviewTopic.pending;
-      if (pending && matchReview(view, pending)?.sealed === true) {
+      const matching = pending && matchReview(view, pending, true);
+      if (matching && (matching.commandId !== pending.commandId || matching.sealed ||
+          matching.coordination?.canResume || matching.coordination?.canRework)) {
         if (reviewTopic.issue.trim() === pending.issue) reviewTopic.issue = '';
         delete reviewTopic.pending;
       }
@@ -451,6 +521,10 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
         if (!view.canManual || run?.comparison) delete draft.comparison;
         if (run?.recordId) for (const key of ['summary', 'dissent', 'revisit', 'priorId']) delete draft[key];
       }
+      if (command?.type === 'removePreset') {
+        drafts.delete(command.presetId);
+        selected = undefined;
+      }
       if (command?.type === 'savePreset') {
         drafts.delete(selected);
         selected = view.presets.find(p => p.name === command.name.trim())?.id;
@@ -464,7 +538,7 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
       const focus = manualId ? 'verdict-' + manualId : command?.type === 'savePreset' ? 'preset' : 'refresh';
       redraw(mayRestore() ? focus : null, started || ['start', 'startReview'].includes(command?.type));
       if (command?.type === 'startReview' && mayRestore()) header.scrollIntoView?.({ block: 'nearest' });
-      const saved = { savePreset: t('预设已保存。', 'Preset saved.'), record: t('研究结论已收录。', 'Decision recorded.'),
+      const saved = { removePreset: t('预设已删除。', 'Preset deleted.'), savePreset: t('预设已保存。', 'Preset saved.'), record: t('研究结论已收录。', 'Decision recorded.'),
         challengeManual: t('已记录回应，本轮质疑结束。', 'Reply recorded. Challenge closed.'),
         compareManual: t('对照已保存。', 'Comparison saved.') };
       if (reviewTopic.pending) notice(t('审阅回执待核对。请刷新记录，勿重复发送。',
@@ -509,6 +583,7 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
       }
     } finally {
       stop?.remove();
+      pause?.remove();
       if (stamp === generation) {
         busy = false;
         content.inert = false;
@@ -523,6 +598,7 @@ export function mountAgentTeams(container, { read, act, material } = {}) {
     if (disposed) return;
     generation++;
     header.querySelector('[data-team=stop-review]')?.remove();
+    header.querySelector('[data-team=pause-active]')?.remove();
     busy = false;
     for (const old of view?.presets ?? []) {
       if (same(drafts.get(old.id), old)) drafts.delete(old.id);

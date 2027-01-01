@@ -318,7 +318,7 @@ export function showRun(run, view, ui, send, draft) {
   if (manual && usage.returned && members.length > 1) comparison(body, run, view, ui, send, draft);
   if (!view.canRecord && !run.recordId) body.append(hint(t('没有收录权限。', 'You cannot record decisions.')));
   if (run.recordId) body.append(hint(t('已收录至项目研究记录', 'Saved in project research')));
-  else if (view.canRecord && usage.returned && !run.followup?.pending) {
+  else if (view.canRecord && usage.returned && !run.followup?.pending && (!run.coordination || run.coordination.state === 'completed')) {
     const form = ui.fold('record', t('收录研究结论', 'Record a conclusion'));
     form.body.append(hint(t('收录后，本项目各任务可查看结论、异议与重审条件。本轮不再接受质疑。',
       'The decision, dissent and revisit criteria will be visible across this project. Recording closes challenges.')),
