@@ -30,7 +30,9 @@ const pause=()=>new Promise(r=>setTimeout(r,30));
  input.dispatchEvent(new w.CompositionEvent('compositionend',{bubbles:true}));
  set('/uniquefixture');key('Escape');key('k',{ctrlKey:true});check('Ctrl+K no longer opens any palette and leaves the slash menu closed',()=>{assert.equal(d.getElementById('paletteLayer'),null);assert.equal(opened(),false);assert.equal(input.value,'/uniquefixture');});
  for(const event of [new w.CustomEvent('pi-gui:session-switch'),new w.CustomEvent('pi-gui:workspace-view',{detail:{view:'planner'}}),new w.CustomEvent('pi-gui:workspace-view',{detail:{view:'runtime'}})]){set('/uniquefixture');d.dispatchEvent(event);check('lifecycle '+event.type+' preserves draft and closes menu',()=>{assert.equal(opened(),false);assert.equal(input.value,'/uniquefixture');});}
- w.S.models=[{provider:'a',id:'same',name:'Same'},{provider:'b',id:'same',name:'Same'}];d.getElementById('btnModel').click();
+ require('./fixtures/classic-model-catalog.cjs').confirmClassicCatalog(w,calls,
+   [{provider:'a',id:'same',name:'Same'},{provider:'b',id:'same',name:'Same'}]);
+ d.getElementById('btnModel').click();
  const search=d.querySelector('.ui3-model-search');search.value='same';search.dispatchEvent(new w.Event('input',{bubbles:true}));
  check('production model view selects only matching Provider identity',()=>{const selected=d.querySelectorAll('.ui3-model-item.on');assert.equal(selected.length,1);assert.equal(selected[0].dataset.provider,'a');assert.equal(selected[0].dataset.modelId,'same');assert.ok(selected[0].title.includes('a / same'));assert.ok(d.querySelector('.ui3-model-item[data-provider="b"][data-model-id="same"]'));});w.closePop();
  for(const [reasoning,expected] of [[false,'unsupported'],[null,'unknown'],[true,'unavailable']]){

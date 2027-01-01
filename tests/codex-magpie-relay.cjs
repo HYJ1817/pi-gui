@@ -3,6 +3,24 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { openMagpie } = require('../server/agents/codex-magpie.js');
 const { MAGPIE_MODELS } = require('../lib/agent-versions.js');
+const { relayBody, relayHistory } = require('../lib/agent-magpie-wire.js');
+
+test('budget and relay use complete native exchanges and the same rejection classification', () => {
+  const user = { role: 'user', text: 'a\n"问"' };
+  const answer = { role: 'assistant', text: '答' };
+  const messages = [user, answer, answer];
+  const model = MAGPIE_MODELS[0];
+  const history = relayHistory([{ status: 'completed', messages },
+    { status: 'failed', messages: [user] }, { status: 'interrupted', messages }]);
+  assert.equal(relayBody(model, history, 'next'), JSON.stringify({ model, input: [
+    { role: 'user', content: user.text }, { role: 'assistant', content: '答' },
+    { role: 'assistant', content: '答' }, { role: 'user', content: 'next' },
+  ], stream: true, store: false }));
+  for (const turn of [{ status: 'completed', messages: [user] }, { status: 'running', messages },
+    { status: 'interrupted', messages: [answer] }, { status: 'failed', messages: [user, user] }]) {
+    assert.throws(() => relayHistory([turn]), { code: 'history_mismatch', acceptance: 'not_sent' });
+  }
+});
 
 test('local relay forwards only completed history and the admitted input once', async t => {
   const model = MAGPIE_MODELS[0];

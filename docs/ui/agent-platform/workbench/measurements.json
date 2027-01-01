@@ -1,0 +1,105 @@
+{
+  "platform": "win32",
+  "browser": "Chrome/159.0.8154.113",
+  "productionCode": "fed97c863f063db7535e3a88f6065ca8f923e759",
+  "testSources": "ae11beae9bef8485d7b0062c062344fe717e750e",
+  "chat": {
+    "checks": 123,
+    "workbenchChecks": 36,
+    "matrix": {
+      "1320-zh-CN-light": 20,
+      "1320-zh-CN-dark": 21,
+      "700-zh-CN-light": 20,
+      "700-zh-CN-dark": 21,
+      "700-en-light": 20,
+      "700-en-dark": 21
+    },
+    "maxOverflow": 0,
+    "clipped": 0,
+    "minTextContrast": 4.646773
+  },
+  "team": {
+    "checks": 192,
+    "matrix": {
+      "[1320, 820] light zh-CN scale 1 DPR 1 reduced False": 32,
+      "[1320, 820] dark zh-CN scale 1 DPR 1 reduced False": 32,
+      "[700, 600] light zh-CN scale 1 DPR 1 reduced False": 32,
+      "[700, 600] dark zh-CN scale 1 DPR 1 reduced False": 32,
+      "[700, 600] light en scale 1.2 DPR 1 reduced True": 32,
+      "[700, 600] dark en scale 1.2 DPR 1 reduced True": 32
+    },
+    "maxOverflow": 0,
+    "cleanupChecks": 12
+  },
+  "shell": {
+    "checks": 36,
+    "matrix": {
+      "[1320, 820] light zh-CN scale 1 DPR 1 reduced False": 7,
+      "[700, 600] dark en scale 1.2 DPR 1 reduced False": 8,
+      "[1320, 820] dark en scale 1.2 DPR 1 reduced False": 7,
+      "[700, 600] light zh-CN scale 1 DPR 1 reduced False": 14
+    },
+    "outside": 0,
+    "errors": 0
+  },
+  "delegation": {
+    "checks": 36,
+    "matrix": {
+      "[1320, 820] light zh-CN scale 1 DPR 1 reduced False": 6,
+      "[700, 600] light zh-CN scale 1.2 DPR 1 reduced True": 11,
+      "[700, 600] dark en scale 1.2 DPR 1 reduced True": 16,
+      "[1320, 820] dark en scale 1 DPR 1 reduced False": 1,
+      "[700, 600] dark zh-CN scale 1.2 DPR 1 reduced True": 1,
+      "[700, 600] light en scale 1.2 DPR 1 reduced True": 1
+    },
+    "errors": 0
+  },
+  "electron": {
+    "mainMatches": true,
+    "rendererMatches": true,
+    "backendSha256": "220675cf1359057db74044bdeda41c7faba8a7f0cfadf848d5e04aebccad57fe",
+    "executableSha256": "3b38684392af43bcd14742a327e98de23dbba6a2846c1657196d1a506ff24a5c",
+    "version": "44.4.3",
+    "externalModel": false,
+    "normalSandbox": true,
+    "sourceUnchanged": true,
+    "priorHistoryUnchanged": true,
+    "phases": {
+      "prepare": [
+        "normal sandbox and isolated production renderer",
+        "existing native history is selectable",
+        "new empty conversation has no subagent loading or truncated output banner",
+        "opening without sending does not persist native history",
+        "unsent draft survives A to history to A navigation",
+        "repeated New Chat creates a distinct blank draft without a native owner",
+        "reopening the first draft retains its independent input",
+        "first valid send persists exactly one conversation",
+        "packaged workbench has no horizontal overflow",
+        "unavailable providers remain visible and disabled",
+        "project provider resolves to Pi Runtime",
+        "project model returns to the original runtime conversation",
+        "a new draft after the first send remains quiet",
+        "another unsent draft remains free of native history after the first send",
+        "existing history remains readable after first send",
+        "the original runtime still has its native session identity and history",
+        "owned runtime closes through production API",
+        "owned runtime closes through production API"
+      ],
+      "restart": [
+        "normal sandbox and isolated production renderer",
+        "restart keeps unsent draft separate from native history",
+        "restart restores the sent conversation",
+        "sent user and assistant history remains readable after restart",
+        "original native history survives the full restart",
+        "the draft after restart remains quiet",
+        "post-restart opening still does not persist native history",
+        "project draft text restores after restart without a native session",
+        "opening the model preview does not launch Pi or create a native session",
+        "owned runtime closes through production API",
+        "owned runtime closes through production API"
+      ]
+    },
+    "passed": 29,
+    "failed": 0
+  }
+}

@@ -132,6 +132,31 @@ const { JSDOM } = require('jsdom');
     sendInput().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     sendButton().click(); await tick();
     ok('Runtime Escape 后点击发送原样提交第二次正文', promptCalls().length === 2 && promptCalls()[1].command.message === message);
+    const { configurePrimaryAgentRouting } = await import('../public/primary-agent-routing.js');
+    const wait = Promise.withResolvers();
+    let attempts = 0;
+    configurePrimaryAgentRouting({ snapshot: target => target === 'C' ? { key: 'C', selectionRevision: 1 } : null,
+      project() {}, async preparePi(text) { attempts++; await wait.promise; return { message: text }; } });
+    try {
+      sendInput().value = 'keep C';
+      sendInput().dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      sendButton().click();
+      await tick();
+      sendView.show('A');
+      wait.resolve();
+      await tick();
+      sendView.show('C');
+      ok('切换会话时取消尚在核对历史的发送，并保留原草稿',
+        attempts === 1 && promptCalls().length === 2 && sendInput().value === 'keep C');
+      const item = runtimeStore.get('C').item;
+      const kind = item.kind;
+      item.kind = 'worktree';
+      configurePrimaryAgentRouting({ snapshot: () => null, project() {}, preparePi() { throw Error('not a project'); } });
+      sendButton().click();
+      await tick();
+      ok('受管工作树继续使用原生 Pi 发送', promptCalls().length === 3 && promptCalls()[2].command.message === 'keep C');
+      item.kind = kind;
+    } finally { configurePrimaryAgentRouting(null); }
     sendView.dispose(); sendHost.remove(); requests.length = 0;
   }
 
@@ -3661,8 +3686,51 @@ const { JSDOM } = require('jsdom');
     } finally { view.dispose(); global.fetch = prior; }
   }
 
+  // Saved search ordinals are only eligible for mixed history after the
+  // active runtime independently verifies the same retained messages.
+  {
+    const { configurePrimaryAgentRouting } = await import('../public/primary-agent-routing.js');
+    const { projectPrimaryAgentTimeline } = await import('../public/primary-agent-timeline.js');
+    const target = 'mixed-search', who = owner(target), prior = global.fetch;
+    const item = { conversationId: target, kind: 'project', workspace: workspace(target), owner: who,
+      nativeSessionId: who.sessionId, lifecycle: 'ready', activity: 'idle', hasHistory: true, revision: 1,
+      execution: { branchEpoch: 3, startSequence: 0 } };
+    const messages = [{ messageId: 'first', userIndex: 0, role: 'user', text: 'before' },
+      { messageId: 'last', userIndex: 0, role: 'assistant', text: 'reply' }];
+    const local = document.createElement('div'); document.body.append(local);
+    let active = messages, reads = 0, mixed;
+    const state = { key: 'mixed-search', turns: [{ turnId: 'external', prompt: 'follow up', text: 'verified answer',
+      status: 'completed', execution: { agent: 'claude', model: 'model' },
+      anchor: { nativeSessionId: who.sessionId, nativeUserCount: 1, afterEntryId: 'last' } }] };
+    try {
+      seedRuntimeSnapshot({ backendInstance: 'backend', items: [item] });
+      configurePrimaryAgentRouting({ snapshot: () => ({ restored: true }), project(container, id, mode, history) {
+        if (id === target) projectPrimaryAgentTimeline(container, state, { mode, history });
+      } });
+      global.fetch = async (_, options = {}) => ({ json: async () => {
+        const packet = { ok: true, locator: locator(target), sessionId: who.sessionId, messages, truncated: false };
+        if (!options.body) return packet;
+        assert.equal(JSON.parse(options.body).action, 'branch-history');
+        reads++;
+        return { ...packet, owner: who, cursor: 0, branchEpoch: 3, execution: { timeline: [] }, messages: active };
+      } });
+      mixed = createRuntimeConversation({ host: local });
+      await mixed.openHistory(locator(target), { userIndex: 0 });
+      await tick();
+      ok('具体搜索命中核实分支后同页保留外部问答', reads === 1 &&
+        local.querySelector('[data-primary-turn]')?.textContent.includes('verified answer'));
+      active = [messages[0], { ...messages[1], text: 'different branch' }];
+      await mixed.openHistory(locator(target), { messageId: 'first' });
+      await tick();
+      ok('搜索命中相同但分支不同的快照不显示当前外部问答', reads === 2 &&
+        !local.querySelector('[data-primary-turn]') && local.querySelector('.rtc-output').textContent.includes('reply'));
+    } finally { mixed?.dispose(); local.remove(); global.fetch = prior; configurePrimaryAgentRouting(null); }
+  }
+
   // A project draft may already be starting when its composer receives Enter.
   for (const phase of ['starting', 'ready-unbound', 'reading', 'dormant', 'replaced']) {
+    const { configurePrimaryAgentRouting } = await import('../public/primary-agent-routing.js');
+    const { primaryAgentBindingKey } = await import('../public/primary-agent-chat.js');
     const { createRuntimeModels } = await import('../public/runtime-models.js');
     const target = global.crypto.randomUUID(), bound = owner(target);
     const reserved = { ...bound, sessionId: null };
@@ -3690,6 +3758,16 @@ const { JSDOM } = require('jsdom');
     } });
     try {
       seedRuntimeSnapshot({ backendInstance: 'backend', items: [item] });
+      configurePrimaryAgentRouting({
+        snapshot(id) {
+          const record = runtimeStore.get(id);
+          return record && { restored: true, selectionRevision: 0, key: primaryAgentBindingKey({
+            conversationId: id, owner: record.owner, branchEpoch: record.branchEpoch,
+            workspace: record.item.workspace, current: () => true,
+          }) };
+        },
+        preparePi: async message => ({ message }), project() {},
+      });
       view = createRuntimeConversation({ host, models }); view.show(target);
       const editor = host.querySelector('textarea'), send = host.querySelector('.rtc-send');
       const enter = () => editor.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
@@ -3717,6 +3795,7 @@ const { JSDOM } = require('jsdom');
       ok('首发只在接纳后清稿，结果未知不自动重放 ' + phase, requests.length === 1 && !send.disabled
         && editor.value === (phase === 'reading' ? '只发送一次' : ''));
     } finally {
+      configurePrimaryAgentRouting(null);
       read.resolve(); reply.resolve({ ok: false, network: true });
       view?.dispose(); models.dispose(); host.remove(); global.fetch = prior;
     }

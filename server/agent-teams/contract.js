@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { sanitizeLine } from '../../lib/redact.js';
+import { safeName } from '../../lib/agent-material-path.js';
 
 export class TeamError extends Error {
   constructor(code) { super(code); this.code = code; }
@@ -45,11 +46,41 @@ export function validateRole(role) {
   };
 }
 
+function workflowOf(input, count) {
+  fields(input, ['leader', 'maxConcurrency', 'maxAttempts', 'tasks']);
+  const { leader, maxConcurrency, maxAttempts } = input;
+  check(Number.isInteger(maxConcurrency) && maxConcurrency >= 1 && maxConcurrency <= 8);
+  check(Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 3);
+  check(Array.isArray(input.tasks) && input.tasks.length === count);
+  const tasks = Array.from(input.tasks, item => {
+    fields(item, ['key', 'dependsOn', 'directories', 'acceptance']);
+    const { key, dependsOn, directories } = item;
+    check(typeof key === 'string' && /^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/.test(key));
+    check(Array.isArray(dependsOn) && dependsOn.length < count && new Set(dependsOn).size === dependsOn.length);
+    check(Array.isArray(directories) && directories.length <= 16 && new Set(directories).size === directories.length);
+    try { for (const dir of directories) safeName(dir); }
+    catch { throw new TeamError('invalid'); }
+    return { key, dependsOn, directories, acceptance: line(item.acceptance, 180) };
+  });
+  const remaining = new Map(tasks.map(task => [task.key, task.dependsOn]));
+  check(remaining.size === count && remaining.has(leader));
+  const done = new Set();
+  while (remaining.size) {
+    const ready = [...remaining].find(([, deps]) => deps.every(key => done.has(key)));
+    check(ready); // cycle or a reference outside this exact preset version
+    done.add(ready[0]);
+    remaining.delete(ready[0]);
+  }
+  return { leader, maxConcurrency, maxAttempts, tasks };
+}
+
 export function presetContent(input) {
   check(Array.isArray(input.roles) && input.roles.length >= 1 && input.roles.length <= 16);
   const roles = input.roles.map(validateRole);
   check(new Set(roles.map(role => role.name)).size === roles.length);
-  return { name: line(input.name, 64), roles };
+  const content = { name: line(input.name, 64), roles };
+  if (input.workflow != null) content.workflow = workflowOf(input.workflow, roles.length);
+  return content;
 }
 
 export function materialOf(grant) {

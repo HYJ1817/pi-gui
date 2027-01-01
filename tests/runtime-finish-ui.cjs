@@ -23,7 +23,7 @@ const { JSDOM } = require('jsdom');
     ['B', { model: catalogue[1], models: catalogue, reasoning: false, thinkingLevel: 'off', levels: null, pending: false, notice: '' }],
   ]);
   const modelCalls = [], requests = [];
-  const models = { get: id => { const data = values.get(id); if (!data) return null; return { ...data, availability: thinkingAvailability({ ...data,
+  const models = { get: id => { const data = values.get(id); if (!data) return null; return { catalogValid: true, ...data, availability: thinkingAvailability({ ...data,
     model: data.model && { ...data.model, reasoning: data.reasoning }, levels: data.levels || [] }) }; }, refresh: async id => { modelCalls.push({ refresh: id }); return true; },
     setModel: async (id, selected) => { modelCalls.push({ id, selected }); values.get(id).pending = true; return true; },
     setThinking: async (id, level) => { modelCalls.push({ id, level }); values.get(id).pending = true; return true; } };

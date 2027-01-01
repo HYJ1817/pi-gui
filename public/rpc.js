@@ -1,3 +1,4 @@
+import { primaryAgentRouting } from './primary-agent-routing.js';
 import { recoveryRead } from './recovery-read.js';
 /* pi 的 RPC 命令层：发命令、处理应答、以及由会话生命周期触发的动作。
  *
@@ -23,7 +24,7 @@ import { applyTree } from './tree.js';
 import { applyState, applyStats, onModels, onThinkingLevels, renderUsageState, invalidateClassicQuota } from './usage.js';
 import { invalidateSessionStats, requestSessionStats, takeSessionStatsRequest } from './session-stats.js';
 import { autoGrow, updateSendState, renderModelControls, imageInputBlocked, playSendFlight, classicDelivery } from './composer.js';
-import { attachmentImages, buildMessage, renderAttachments, retainSubmittedUploads } from './attachments.js';
+import { attachmentImages, buildMessage, buildNativeAgentMessage, renderAttachments, retainSubmittedUploads, acceptSubmittedUploads } from './attachments.js';
 import { attachmentSendBlocked } from './attachment-types.js';
 import { clearChanges } from './changes.js';
 import { showChat, workspaceView } from './ui/workspace-surface.js';
@@ -33,6 +34,7 @@ import { runtimePromptId } from './runtime-draft.js';
 import { closePop, currentAnchor } from './ui/popover.js';
 import { thinkingAvailability } from './thinking-availability.js';
 import { modelIdentity } from './model-capabilities.js';
+import { pickerProviderEnabled } from './provider-management/picker-visibility.js';
 import { startFallbackRequest, cancelFallback, setFallbackModelSwitcher } from './fallback.js';
 import { classicExecutionBranchEpoch } from './execution-timeline-state.js';
 import { activeMessageEditor } from './ui/message-edit.js';
@@ -137,15 +139,31 @@ const HISTORY_READ_TIMEOUT = 5000;
 const HISTORY_FRAME_LIMIT = 800;
 const HISTORY_LENGTH_LIMIT = 8 * 1024 * 1024;
 
-export function refreshModelCatalog() {
-  const owner = JSON.stringify([S.workspaceGeneration, S.bridgeInstance, S.bridgeRun]);
-  if (modelCatalog?.owner === owner && (modelCatalog.pending || modelCatalog.valid)) return;
-  const catalog = modelCatalog = { owner, id: `composer-catalog-${pageId}-${++modelCatalogRevision}`, pending: true, valid: false };
-  sendCommand({ type: 'get_available_models', id: catalog.id }).then(result => {
-    if (!result?.ok && modelCatalog === catalog) catalog.pending = false;
-  });
+const catalogOwner = () => JSON.stringify([S.workspaceGeneration, S.bridgeInstance, S.bridgeRun]);
+
+// S.models can still contain the last display list after an invalidation.
+export function currentClassicModelCatalog() {
+  return modelCatalog?.valid && modelCatalog.owner === catalogOwner() ? S.models : null;
 }
-document.addEventListener('pi-gui:model-catalog-change', () => { modelCatalog = null; });
+
+export function refreshModelCatalog() {
+  const owner = catalogOwner();
+  if (modelCatalog?.owner === owner && (modelCatalog.pending || modelCatalog.valid)) return modelCatalog.done.promise;
+  modelCatalog?.done.resolve();
+  const catalog = modelCatalog = { owner, id: `composer-catalog-${pageId}-${++modelCatalogRevision}`,
+    pending: true, valid: false, done: Promise.withResolvers() };
+  sendCommand({ type: 'get_available_models', id: catalog.id }).then(result => {
+    if (!result?.ok && modelCatalog === catalog) {
+      catalog.pending = false;
+      catalog.done.resolve();
+    }
+  });
+  return catalog.done.promise;
+}
+document.addEventListener('pi-gui:model-catalog-change', () => {
+  modelCatalog?.done.resolve();
+  modelCatalog = null;
+});
 
 function clearRecoveryHint(load) {
   const hint = load?.hint;
@@ -600,6 +618,31 @@ export function refreshModelState({ pending = true, completion = null, afterStat
   return refresh.stateId;
 }
 
+function queuedModelAvailable({ catalog, owner, branch, provider, modelId }) {
+  if (!catalog || catalog !== currentClassicModelCatalog() || !pickerProviderEnabled(provider)) return false;
+  if (owner ? !sameOwner(owner, S.legacyOwner) : S.legacyOwner) return false;
+  if (branch !== classicExecutionBranchEpoch(S.legacyOwner)) return false;
+  return catalog.some(row => {
+    const identity = modelIdentity(row);
+    return identity.providerId === provider && identity.modelId === modelId;
+  });
+}
+
+// A queued choice can outlive its menu. All three paths (model, thinking,
+// fallback timeout) must check it immediately before the actual write.
+function dispatchQueuedModel() {
+  const request = queuedModelSwitch;
+  queuedModelSwitch = null;
+  if (!queuedModelAvailable(request)) {
+    request.resolve(false);
+    // The preceding write may have succeeded. Read it back before unlocking.
+    refreshModelState();
+    toast('模型列表或会话已变化，请重新选择模型。', 'info');
+    return;
+  }
+  sendModelSwitch(request);
+}
+
 function sendModelSwitch(request) {
   activeModelSwitch = request;
   sendCommand({ type: 'set_model', id: request.id, provider: request.provider, modelId: request.modelId, ...(request.fallbackOwner ? { __fallbackOwner: request.fallbackOwner } : {}) }).then((result) => {
@@ -610,8 +653,9 @@ function sendModelSwitch(request) {
 function acceptModelResponse(evt) {
   if (typeof evt.id === 'string' && evt.id.startsWith('composer-catalog-')) {
     if (evt.command !== 'get_available_models' || !modelCatalog || evt.id !== modelCatalog.id
-      || modelCatalog.owner !== JSON.stringify([S.workspaceGeneration, S.bridgeInstance, S.bridgeRun])) return true;
+      || modelCatalog.owner !== catalogOwner()) return true;
     modelCatalog.pending = false;
+    modelCatalog.done.resolve();
     if (evt.success && Array.isArray(evt.data?.models)) { modelCatalog.valid = true; onModels(evt.data); renderModelControls(); }
     return true;
   }
@@ -624,7 +668,7 @@ function acceptModelResponse(evt) {
     if (request.workspace !== S.workspaceGeneration || request.bridgeRun !== S.bridgeRun || request.bridgeInstance !== S.bridgeInstance) { request.resolve(false); return true; }
     if (queuedModelSwitch) {
       request.resolve(false);
-      const next = queuedModelSwitch; queuedModelSwitch = null; sendModelSwitch(next);
+      dispatchQueuedModel();
       return true;
     }
     refreshModelState({ completion: { ...request, success: evt.success === true } });
@@ -645,9 +689,7 @@ function acceptModelResponse(evt) {
     }
     if (queuedModelSwitch) {
       request.resolve?.(false);
-      const next = queuedModelSwitch;
-      queuedModelSwitch = null;
-      sendModelSwitch(next);
+      dispatchQueuedModel();
       return true;
     }
     if (evt.success) toast('已切换到 ' + (evt.data?.name || evt.data?.id || request.modelId), 'info');
@@ -808,6 +850,30 @@ export async function submit() {
     && S.transportOnline !== false && !S.transportRecovering;
   const revision = draftEditRevision();
   if (!text && !atts.length) return;
+  const primary = primaryAgentRouting();
+  const primaryState = primary?.snapshot();
+  if (primaryState?.selection || primaryState?.busy || primaryState?.cleanupPending) {
+    S.submitting = true;
+    updateSendState();
+    try {
+      const message = primaryState.selection?.permission === 'full' ? buildNativeAgentMessage(text, atts) : undefined;
+      retainSubmittedUploads(atts);
+      const result = await primary.submit({ text, attachments: atts, message, draftRevision: revision });
+      if (result?.accepted === true) acceptSubmittedUploads(atts);
+      if (result?.accepted === true && current()) {
+        S.attachments = S.attachments.filter(item => !atts.includes(item));
+        renderAttachments();
+        if (revision === draftEditRevision() && el.input.value === original) {
+          el.input.value = '';
+          clearDraft(original);
+        }
+        autoGrow();
+      }
+    } catch {
+      toast(uiText('发送未获确认，草稿已保留。', 'Sending was not confirmed. Draft kept.'), 'warn');
+    } finally { S.submitting = false; updateSendState(); }
+    return;
+  }
   if (atts.some(a => a.loading)) return toast('附件正在上传或解析，请稍后发送。', 'info');
   if (atts.some(attachmentSendBlocked)) return toast('有附件未能上传，请移除后重新添加。', 'error');
   if (S.modelSwitchPending) return toast('正在确认当前模型，请稍后发送。', 'info');
@@ -847,6 +913,12 @@ export async function submit() {
   retainSubmittedUploads(atts);
   try {
     playSendFlight();
+    if (primaryState && !steer) {
+      const prepared = await primary.preparePi(message);
+      if (!current()) return;
+      if (typeof prepared?.message !== 'string') return;
+      cmd.message = prepared.message;
+    }
     if (!S.streaming && await startFallbackRequest({ type: 'prompt', ...cmd }, cleanup, retain, notifyPrompt)) return;
     if (!current()) return;
     if (steer !== S.streaming || turn !== S.classicTurnId) return;
@@ -934,6 +1006,7 @@ export function onStopState(evt) {
 }
 
 export async function stop() {
+  if (primaryAgentRouting()?.interrupt()) return;
   if (S.transportOnline === false || S.transportRecovering) return;
   /* 停止中再点 Stop：**不重发**。后端会用同一个屏障去重（不会写出第二条
    * clear_queue / abort），这里只是不做无意义的第二次往返。 */
@@ -1230,12 +1303,16 @@ export function setModel(provider, modelId, options = null) {
     resolve(false);
     if (activeModelSwitch === request) {
       activeModelSwitch = null;
-      if (queuedModelSwitch) { const next = queuedModelSwitch; queuedModelSwitch = null; sendModelSwitch(next); }
+      if (queuedModelSwitch) dispatchQueuedModel();
       else refreshModelState();
     } else if (modelRefresh?.completion?.resolve === resolve) refreshModelState();
   }, 30000);
-  if (activeModelSwitch && activeModelSwitch.workspace === S.workspaceGeneration || activeThinkingSwitch && activeThinkingSwitch.workspace === S.workspaceGeneration) queuedModelSwitch = request;
-  else {
+  if (activeModelSwitch?.workspace === S.workspaceGeneration || activeThinkingSwitch?.workspace === S.workspaceGeneration) {
+    request.catalog = currentClassicModelCatalog();
+    request.owner = S.legacyOwner && { ...S.legacyOwner };
+    request.branch = classicExecutionBranchEpoch(S.legacyOwner);
+    queuedModelSwitch = request;
+  } else {
     queuedModelSwitch = null;
     sendModelSwitch(request);
   }

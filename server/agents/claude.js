@@ -33,6 +33,7 @@
  * 的可用版本，都需要在 claude 修好后**真跑一次确认**（见 notes）。
  */
 import { DEFAULT_MAX_STDOUT, DEFAULT_TIMEOUT_MS, resolveEntry, runCli } from './cli.js';
+import { createAdapterInteractive } from './interactive-adapter.js';
 
 const PKG = '@anthropic-ai/claude-code';
 const BIN = 'claude';
@@ -43,7 +44,7 @@ function brief(value, max = 400) {
   return s.length > max ? s.slice(0, max) + '…' : s;
 }
 
-export function createClaudeAdapter({ env = process.env } = {}) {
+export function createClaudeAdapter({ env = process.env, externalRuntime } = {}) {
   let cache = null;
 
   function detect() {
@@ -207,6 +208,7 @@ export function createClaudeAdapter({ env = process.env } = {}) {
     description: 'Anthropic Claude Code CLI（-p --output-format stream-json）',
     detect,
     start,
+    createInteractive: options => createAdapterInteractive('claude', options, externalRuntime),
     _buildArgs: buildArgs,
   };
 }

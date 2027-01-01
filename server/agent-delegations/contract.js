@@ -77,18 +77,26 @@ function preview(input) {
   return { digest, text: text(input.text, 256 * 1024), included: metadata, excluded: [], truncated: false };
 }
 
-function member(value) {
-  fields(value, ['target', 'model', 'prompt']);
-  return { target: token(value.target), model: token(value.model), prompt: text(value.prompt, 16384) };
+function member(value, resolvedRoles) {
+  fields(value, ['target', 'model', 'prompt', ...(resolvedRoles ? ['role'] : [])]);
+  const result = { target: token(value.target), model: token(value.model), prompt: text(value.prompt, 16384) };
+  if (resolvedRoles) {
+    fields(value.role, ['id', 'version', 'name']);
+    const { id, version, name } = value.role;
+    check(Number.isSafeInteger(version) && version > 0);
+    result.role = { id: token(id), version, name: text(name, 256) };
+  }
+  return result;
 }
 
-export function commandOf(input) {
+export function commandOf(input, resolvedRoles = false) {
   const { type, commandId } = input ?? {};
   const base = { type, commandId: token(commandId) };
   const names = ['type', 'commandId'];
-  if (type === 'stop' || type === 'deliver') {
-    fields(input, [...names, 'id', 'revision', ...(type === 'deliver' ? ['mode'] : [])]);
+  if (type === 'stop' || type === 'deliver' || type === 'cleanup') {
+    fields(input, [...names, 'id', 'revision', ...(type === 'deliver' ? ['mode'] : type === 'stop' ? ['memberId'] : [])]);
     const command = { ...base, id: token(input.id) };
+    if (input.memberId !== undefined) command.memberId = token(input.memberId);
     if (input.revision !== undefined) {
       check(Number.isSafeInteger(input.revision) && input.revision > 0);
       command.revision = input.revision;
@@ -112,7 +120,7 @@ export function commandOf(input) {
   if (Object.hasOwn(input, 'members')) {
     fields(input, [...common, 'members']);
     check(Array.isArray(input.members) && input.members.length > 0 && input.members.length <= 16);
-    members = Array.from(input.members, member);
+    members = Array.from(input.members, value => member(value, resolvedRoles));
   } else {
     fields(input, [...common, 'target', 'model', 'prompt']);
     members = [member({ target: input.target, model: input.model, prompt: input.prompt })];

@@ -483,3 +483,482 @@ test('Pi and Codex starter uses verified models, never overwrites edits or submi
   assert.equal(panel.hasDraft(), true);
   assert.equal(calls, 0);
 });
+
+test('automatic dispatch can be cancelled before sending and attachment changes retire prior approval', async t => {
+  const { reviewFixture } = require('./fixtures/agent-teams.cjs');
+  const f = await reviewFixture();
+  const ui = await page(t);
+  let attached = f.snapshot;
+  const owner = ui.mount({ read: f.read, material: () => attached, act: () => assert.fail('unexpected command') });
+  await owner.ready;
+  ui.get('automatic').click();
+  ui.fill('review-issue', 'check again');
+  ui.get('preview-review').click();
+  assert.match(ui.host.textContent, /无工具.*不可写入/);
+  ui.get('approve-review').click();
+  const first = ui.get('send-review');
+  ui.get('cancel-review').click();
+  assert.equal(ui.get('approve-review'), null);
+  assert.equal(ui.get('review-issue').value, 'check again');
+  assert.equal(document.activeElement, ui.get('preview-review'));
+  first.click();
+  ui.get('preview-review').click();
+  ui.get('approve-review').click();
+  const second = ui.get('send-review');
+  attached = null;
+  owner.materialChanged();
+  attached = f.snapshot;
+  owner.materialChanged();
+  second.click();
+  assert.equal(ui.get('send-review'), null);
+  assert.equal(ui.get('review-issue').value, 'check again');
+  assert.equal(f.tasks.length, 0);
+});
+
+test('a lost team receipt requires a read, resolves only the matching sealed command and does not run again', async t => {
+  const { reviewFixture } = require('./fixtures/agent-teams.cjs');
+  const f = await reviewFixture();
+  const ui = await page(t);
+  const reached = Promise.withResolvers(), wait = Promise.withResolvers();
+  let response = f.view, writes = 0;
+  const owner = ui.mount({ read: () => response, material: () => f.snapshot, act: async command => {
+    writes++;
+    const result = await f.act({ ...command, material: f.command.material });
+    reached.resolve(result);
+    await wait.promise;
+    throw Error('private transport error');
+  } });
+  await owner.ready;
+  ui.fill('review-issue', 'check approval');
+  ui.get('preview-review').click();
+  ui.get('approve-review').click();
+  ui.get('send-review').click();
+  const saved = await reached.promise;
+  assert.match(ui.host.textContent, /关闭.*不会.*停止/);
+  wait.resolve();
+  await tick();
+  assert.match(ui.host.textContent, /回执.*核对/);
+  assert.doesNotMatch(ui.host.textContent, /private transport error/);
+  assert.equal(ui.get('preview-review'), null);
+  await owner.refresh();
+  assert.equal(ui.get('preview-review'), null);
+  response = structuredClone(saved);
+  response.runs[0].commandId = crypto.randomUUID();
+  await owner.refresh();
+  assert.equal(owner.hasDraft(), true);
+  assert.equal(ui.get('preview-review'), null);
+  response = saved;
+  await owner.refresh();
+  assert.match(ui.host.textContent, /已返回 3\/3/);
+  assert.equal(ui.get('review-issue').value, '');
+  assert.equal(owner.hasDraft(), false);
+  assert.equal(f.tasks.length, 3);
+  assert.equal(writes, 1);
+});
+
+test('sealed partial review prepares only unsent roles and requires a saved roster and a fresh confirmation', async t => {
+  const { reviewFixture, receipt, roster } = require('./fixtures/agent-teams.cjs');
+  const targets = [];
+  const f = await reviewFixture({ dispatch(task) {
+    targets.push(task.target);
+    if (task.target === 'codex' && targets.length <= 3) throw Object.assign(Error(), { code: 'workspace_in_use' });
+    return receipt(task);
+  } });
+  const { runs: [first] } = await f.act(f.command);
+  assert.deepEqual(first.members.map(m => m.status), ['returned', 'not_sent', 'returned']);
+  const ui = await page(t);
+  const writes = [];
+  let submitted;
+  const owner = ui.mount({ read: f.read, material: () => f.snapshot, act: command => {
+    writes.push(command);
+    return submitted = f.act(command.type === 'startReview' ? { ...command, material: f.command.material } : command);
+  } });
+  await owner.ready;
+  assert.equal(ui.host.querySelector('[data-run-id]').dataset.taskState, 'partial');
+  assert.match(ui.host.textContent, /已返回 2\/3.*缺口 1/);
+  assert.ok(ui.get('record'));
+  ui.get('retry-unsent').click();
+  assert.equal(writes.length, 0);
+  assert.equal(ui.get('send-review'), null);
+  assert.deepEqual([...ui.host.querySelectorAll('[data-team=name]')].slice(1).map(n => n.value), [roster[1].name]);
+  ui.get('save-preset').click();
+  await submitted;
+  await tick();
+  assert.equal(ui.get('review-issue').value, first.issue);
+  assert.equal(ui.get('approve-review'), null);
+  ui.get('preview-review').click();
+  assert.equal(ui.get('send-review').disabled, true);
+  ui.get('approve-review').click();
+  ui.get('send-review').click();
+  await submitted;
+  await tick();
+  assert.deepEqual(writes.map(c => c.type), ['savePreset', 'startReview']);
+  assert.notEqual(writes[1].commandId, f.command.commandId);
+  assert.notEqual(writes[1].presetId, first.preset.id);
+  assert.deepEqual(targets, ['pi', 'codex', 'pi', 'codex']);
+  const { runs } = await f.read();
+  assert.deepEqual(runs[0], first);
+  assert.deepEqual(runs[1].preset.roles, [roster[1]]);
+  assert.equal(runs[1].usage.returned, 1);
+  assert.equal(runs[1].usage.tokens, null);
+  assert.ok(ui.get('run-' + first.id));
+});
+
+test('unconfirmed cleanup blocks queued-role retry and an unsealed review never shows a partial answer', async t => {
+  const { reviewFixture, roster, receipt } = require('./fixtures/agent-teams.cjs');
+  const f = await reviewFixture({ dispatch(task) {
+    if (task.target === 'codex') throw Object.assign(Error(), { code: 'cleanup_pending' });
+    return receipt(task);
+  } });
+  const preset = (await f.act({ type: 'savePreset', name: '串行审阅',
+    roles: [roster[0], roster[1], { ...roster[1], name: '第二位 Codex' }] })).presets.at(-1);
+  const sealed = await f.act({ ...f.command, revision: (await f.read()).revision, presetId: preset.id });
+  const ui = await page(t);
+  await ui.mount({ read: f.read, material: () => f.snapshot, act: () => assert.fail('unexpected dispatch') }).ready;
+  assert.match(ui.host.textContent, /清理未确认/);
+  assert.match(ui.host.textContent, /未派发/);
+  assert.match(ui.host.textContent, /已返回 1\/3/);
+  assert.ok(ui.get('record'));
+  assert.equal(ui.get('retry-unsent'), null);
+  // The reservation has no first answers, usage or sources before seal.
+  const run = sealed.runs[0];
+  run.sealed = false;
+  run.usage = null;
+  run.members = run.members.map(({ commandId }) => ({ commandId, status: 'unknown' }));
+  await ui.mount({ read: () => sealed, act: () => assert.fail('unexpected dispatch') }).ready;
+  assert.equal(ui.host.querySelector('[data-run-id]').dataset.taskState, 'unsealed');
+  assert.equal(ui.get('retry-unsent'), null);
+  assert.equal(ui.get('record'), null);
+  assert.doesNotMatch(ui.host.textContent, /A 已通过|已返回 0|缺口 3/);
+});
+
+test('only an eligible roster and the same material can seed an unsent retry, with no draft replacement', async t => {
+  const { reviewFixture, receipt } = require('./fixtures/agent-teams.cjs');
+  const f = await reviewFixture({ dispatch(task) {
+    if (task.target === 'codex') throw Object.assign(Error(), { code: 'workspace_in_use' });
+    return receipt(task);
+  } });
+  const result = await f.act(f.command);
+  const ui = await page(t);
+  let view = result;
+  let snapshot = null;
+  const owner = ui.mount({ read: () => view, material: () => snapshot, act: () => assert.fail('unexpected write') });
+  await owner.ready;
+  for (const disabled of [{ canEdit: false }, { review: { ...result.review, profiles: result.review.profiles.slice(0, 1) } }]) {
+    view = { ...result, ...disabled };
+    await owner.refresh();
+    assert.equal(ui.get('retry-unsent'), null);
+    assert.match(ui.host.textContent, /A 已通过/);
+  }
+  view = result;
+  await owner.refresh();
+  ui.get('retry-unsent').click();
+  assert.match(ui.host.textContent, /附加原轮次/);
+  assert.equal(ui.get('name').value, result.presets[0].name);
+  snapshot = f.snapshot;
+  ui.fill('review-issue', 'a separate draft');
+  ui.get('retry-unsent').click();
+  assert.equal(ui.get('review-issue').value, 'a separate draft');
+  assert.match(ui.host.textContent, /未保存/);
+});
+
+test('an exact lost receipt is recovered by read alone and cannot cross a task rebind', async t => {
+  const { reviewFixture } = require('./fixtures/agent-teams.cjs');
+  const f = await reviewFixture();
+  const ui = await page(t);
+  const started = Promise.withResolvers(), hold = Promise.withResolvers();
+  let scopeNow = scope, reads = 0;
+  const owner = ui.mount({ read() { reads++; return f.service.read(scopeNow); }, material: () => f.snapshot,
+    async act(command) {
+      const view = await f.act({ ...command, material: f.command.material });
+      started.resolve(view);
+      await hold.promise;
+      throw Error('lost');
+    } });
+  await owner.ready;
+  ui.fill('review-issue', 'private topic A');
+  ui.get('preview-review').click();
+  ui.get('approve-review').click();
+  ui.get('send-review').click();
+  await started.promise;
+  scopeNow = { ...scope, taskId: 'branch-B' };
+  await owner.rebind();
+  assert.equal(ui.get('review-issue').value, '');
+  ui.fill('review-issue', 'private topic B');
+  hold.resolve();
+  await tick();
+  assert.equal(reads, 2);
+  assert.equal(ui.get('review-issue').value, 'private topic B');
+  assert.doesNotMatch(ui.host.textContent, /private topic A|A 已通过/);
+  scopeNow = scope;
+  await owner.rebind();
+  assert.equal(ui.get('review-issue').value, '');
+  assert.match(ui.host.textContent, /已返回 3\/3/);
+  assert.equal(f.tasks.length, 3);
+  scopeNow = { ...scope, taskId: 'branch-B' };
+  await owner.rebind();
+  assert.equal(ui.get('review-issue').value, 'private topic B');
+});
+
+test('an explicit preflight refusal releases pending confirmation and requires a new review', async t => {
+  const { reviewFixture } = require('./fixtures/agent-teams.cjs');
+  const f = await reviewFixture();
+  const ui = await page(t);
+  let calls = 0;
+  const owner = ui.mount({ read: () => f.view, material: () => f.snapshot, act: async () => {
+    calls++;
+    throw Object.assign(Error(), { code: 'unavailable', accepted: false });
+  } });
+  await owner.ready;
+  ui.fill('review-issue', 'preflight');
+  ui.get('preview-review').click();
+  ui.get('approve-review').click();
+  ui.get('send-review').click();
+  await tick();
+  assert.match(ui.host.textContent, /模型不可用/);
+  assert.equal(ui.get('review-issue').value, 'preflight');
+  assert.ok(ui.get('preview-review'));
+  assert.equal(ui.get('send-review'), null);
+  assert.equal(calls, 1);
+});
+
+test('in-flight team stop, cleanup retry and member results stay separate', async t => {
+  const { reviewFixture, receipt } = require('./fixtures/agent-teams.cjs');
+  const ready = Promise.withResolvers(), ui = await page(t);
+  let started = 0, releases = 0;
+  const f = await reviewFixture({ async dispatch(task, { signal, onCleanup }) {
+    if (task.target === 'pi') return receipt(task);
+    started++;
+    await new Promise(resolve => {
+      signal.addEventListener('abort', resolve, { once: true });
+      ready.resolve();
+    });
+    onCleanup(async () => { releases++; });
+    throw Object.assign(Error(), { code: 'cleanup_pending' });
+  } });
+  const owner = ui.mount({ read: f.read, material: () => f.snapshot,
+    act: command => f.act(command.type === 'startReview' ? { ...command, material: f.command.material } : command) });
+  await owner.ready;
+  ui.fill('review-issue', 'stop review');
+  ui.get('preview-review').click();
+  ui.get('approve-review').click();
+  ui.get('send-review').click();
+  await ready.promise;
+  assert.equal(ui.get('stop-review').closest('[inert]'), null);
+  ui.get('stop-review').click();
+  await tick();
+  assert.equal(ui.get('stop-review'), null);
+  assert.match(ui.host.textContent, /已返回 2\/3/);
+  ui.get('retry-cleanup').click();
+  await tick();
+  assert.equal(ui.get('retry-cleanup'), null);
+  assert.equal(started, 1);
+  assert.equal(releases, 1);
+});
+
+for (const code of ['conflict', 'capacity']) test('post-dispatch ' + code + ' keeps the command pending until its seal', async t => {
+  const { reviewFixture } = require('./fixtures/agent-teams.cjs');
+  const f = await reviewFixture();
+  const ui = await page(t);
+  let calls = 0, reads = 0;
+  const owner = ui.mount({ read() { reads++; return f.view; }, material: () => f.snapshot, act: async () => {
+    calls++;
+    throw Object.assign(Error(), { code });
+  } });
+  await owner.ready;
+  ui.fill('review-issue', 'seal failure');
+  ui.get('preview-review').click();
+  ui.get('approve-review').click();
+  ui.get('send-review').click();
+  await tick();
+  assert.equal(reads, 2);
+  await owner.refresh();
+  assert.equal(ui.get('preview-review'), null);
+  assert.match(ui.host.textContent, /审阅回执待核对/);
+  assert.equal(calls, 1);
+});
+
+test('two independent cleanup receipts remain usable without history or access to the prior answers', async t => {
+  const { reviewFixture } = require('./fixtures/agent-teams.cjs');
+  const f = await reviewFixture(), ui = await page(t);
+  const view = await f.act(f.command);
+  const [run] = view.runs;
+  const cleanup = run.members.slice(0, 2).map(m => m.commandId);
+  run.cleanup = [...cleanup];
+  let reads = 0;
+  const actions = [];
+  const owner = ui.mount({ read() {
+    if (reads++) throw Object.assign(Error(), { code: 'stale_parent' });
+    return view;
+  }, act(command) {
+    actions.push(command);
+    return { scopeKey: view.scopeKey, commandId: run.commandId, cleaned: command.memberId };
+  } });
+  await owner.ready;
+  assert.equal(ui.host.querySelectorAll('[data-team=retry-cleanup]').length, 2);
+  ui.get('retry-cleanup').click();
+  await tick();
+  assert.doesNotMatch(ui.host.textContent, /A 已通过|B 尚未通过|所有检查/);
+  assert.equal(reads, 1);
+  await owner.refresh();
+  assert.equal(ui.host.querySelectorAll('[data-team=retry-cleanup]').length, 1);
+  ui.get('retry-cleanup').click();
+  await tick();
+  assert.equal(ui.get('retry-cleanup'), null);
+  assert.deepEqual(actions.map(c => c.memberId), cleanup);
+  assert.ok(actions.every(c => c.type === 'cleanupReview' && c.scopeKey === view.scopeKey && c.commandId === run.commandId));
+});
+
+for (const code of ['git_unavailable', 'stale_parent']) test('proven preflight ' + code + ' allows fresh confirmation after recovery', async t => {
+  const { reviewFixture } = require('./fixtures/agent-teams.cjs');
+  const f = await reviewFixture(), ui = await page(t);
+  let writes = 0;
+  const owner = ui.mount({ read: f.read, material: () => f.snapshot, act() {
+    writes++;
+    throw Object.assign(Error(), { code, accepted: false });
+  } });
+  await owner.ready;
+  ui.fill('review-issue', 'temporary refusal');
+  ui.get('preview-review').click();
+  ui.get('approve-review').click();
+  ui.get('send-review').click();
+  await tick();
+  await owner.refresh();
+  assert.equal(ui.get('review-issue').value, 'temporary refusal');
+  assert.ok(ui.get('preview-review'));
+  assert.equal(ui.get('send-review'), null);
+  assert.equal(writes, 1);
+});
+
+test('workflow editor persists numbered dependencies, sealed acceptance requires predecessors and explicit adoption', async t => {
+  const { reviewFixture } = require('./fixtures/agent-teams.cjs');
+  const f = await reviewFixture();
+  const ui = await page(t);
+  const owner = ui.mount({ read: f.read, act: f.act, material: () => f.snapshot });
+  await owner.ready;
+  ui.get('enable-workflow').click();
+  ui.fill('maxConcurrency', '2');
+  ui.fill('maxAttempts', '2');
+  for (const [index, node] of [...ui.host.querySelectorAll('[data-team=acceptance]')].entries()) {
+    node.value = '核对引文 ' + index;
+    node.dispatchEvent(new window.Event('input'));
+  }
+  const dep = ui.host.querySelectorAll('[data-team=dependsOn]')[2];
+  dep.value = 'task-1, task-2';
+  dep.dispatchEvent(new window.Event('input'));
+  ui.get('save-preset').click();
+  await tick();
+  const view = await f.read();
+  const [preset] = view.presets;
+  assert.equal(preset.version, 2);
+  assert.equal(preset.workflow.maxConcurrency, 2);
+  assert.deepEqual(preset.workflow.tasks[2].dependsOn, ['task-1', 'task-2']);
+  await f.act({ ...f.command, revision: view.revision, presetVersion: 2 });
+  await owner.refresh();
+  const actions = () => [...ui.host.querySelectorAll('[data-team=decideTask]')];
+  assert.equal(actions().length, 6);
+  assert.equal(actions()[4].disabled, true);
+  actions()[0].click();
+  await tick();
+  assert.equal((await f.read()).runs[0].coordination.tasks[0].acceptance, 'accepted');
+  actions()[0].click();
+  await tick();
+  assert.equal((await f.read()).runs[0].coordination.tasks[0].adopted, true);
+  assert.equal(ui.get('save-record'), null);
+  assert.equal(f.tasks.length, 3);
+});
+
+test('long-term selection is host gated and branch scoped, survives restart and cannot silently follow a renamed or deleted preset', async t => {
+  const { reviewFixture, roster } = require('./fixtures/agent-teams.cjs');
+  let enabled = false;
+  const f = await reviewFixture({}, { authorize: () => ({ allowed: true, canEdit: true, canBindTeams: enabled }) });
+  const workflow = { leader: 'lead', maxConcurrency: 1, maxAttempts: 1, tasks: [
+    { key: 'lead', dependsOn: [], directories: [], acceptance: 'check references' },
+  ] };
+  const save = { type: 'savePreset', presetId: f.view.presets[0].id, roles: roster.slice(0, 1), name: 'Review', workflow };
+  const initial = await f.act(save);
+  const bind = { type: 'bindTeam', scopeKey: initial.scopeKey, presetId: save.presetId, presetVersion: 2 };
+  assert.equal(initial.teamSelection, undefined);
+  await assert.rejects(f.act(bind), { code: 'denied' });
+  enabled = true;
+  await assert.rejects(f.act({ ...bind, scopeKey: 'other' }), { code: 'stale_parent' });
+  await assert.rejects(f.act({ ...bind, nested: true }), { code: 'invalid' });
+  const ui = await page(t);
+  const owner = ui.mount({ read: f.read, act: f.act, material: () => f.snapshot });
+  await owner.ready;
+  ui.get('bindTeam').click();
+  await tick();
+  const reopened = await fixture(f.config);
+  const frozen = (await reopened.read()).teamSelection.bound;
+  assert.equal(frozen.available, true);
+  assert.equal(frozen.preset.name, 'Review');
+  const sibling = await reopened.service.read({ ...scope, taskId: 'other-branch' });
+  assert.equal(sibling.teamSelection.bound, null);
+  await reopened.act({ ...save, name: 'Updated' });
+  const changed = (await reopened.read()).teamSelection.bound;
+  assert.equal(changed.preset.version, 2);
+  assert.equal(changed.available, false);
+  await owner.refresh();
+  ui.get('removePreset').click();
+  await tick();
+  const removed = await reopened.read();
+  assert.equal(removed.presets.length, 0);
+  assert.deepEqual(removed.teamSelection.bound, changed);
+  enabled = false;
+  await owner.refresh();
+  ui.get('unbindTeam').click();
+  await tick();
+  assert.equal((await reopened.read()).teamSelection, undefined);
+  assert.equal(f.tasks.length, 0);
+});
+
+test('removing a role does not redirect an existing dependency to its replacement', async t => {
+  const { reviewFixture } = require('./fixtures/agent-teams.cjs');
+  const f = await reviewFixture(), ui = await page(t);
+  await ui.mount({ read: f.read, act: f.act, material: () => f.snapshot }).ready;
+  ui.get('enable-workflow').click();
+  const dependent = ui.host.querySelectorAll('[data-team=dependsOn]')[1];
+  dependent.value = 'task-1';
+  dependent.dispatchEvent(new window.Event('input'));
+  ui.get('remove').click();
+  ui.get('add').click();
+  assert.equal(ui.get('dependsOn').value, 'task-1');
+  assert.match(ui.get('task-2').textContent, /^task-4 /);
+  assert.equal(f.tasks.length, 0);
+});
+
+test('a lost first receipt can be matched after rework in a separate window without repeating the submission', async t => {
+  const { reviewFixture, receipt, roster } = require('./fixtures/agent-teams.cjs');
+  let attempts = 0;
+  const f = await reviewFixture({ dispatch(task) {
+    return receipt(task, ++attempts === 1 ? { text: '{}' } : {});
+  } });
+  const workflow = { leader: 'lead', maxConcurrency: 1, maxAttempts: 2, tasks: [
+    { key: 'lead', dependsOn: [], directories: [], acceptance: '核对引文' },
+  ] };
+  const initial = await f.act({ type: 'savePreset', name: '复核', presetId: f.view.presets[0].id, roles: roster.slice(0, 1), workflow });
+  const ui = await page(t), started = Promise.withResolvers();
+  let response = initial, submissions = 0;
+  const owner = ui.mount({ read: () => response, material: () => f.snapshot, act: async command => {
+    submissions++;
+    started.resolve({ command, first: await f.act({ ...command, material: f.command.material }) });
+    throw Error('lost');
+  } });
+  await owner.ready;
+  ui.fill('review-issue', '检查出处');
+  ui.get('preview-review').click();
+  ui.get('approve-review').click();
+  ui.get('send-review').click();
+  const { first, command } = await started.promise;
+  await tick();
+  assert.equal(ui.get('preview-review'), null);
+  const [run] = first.runs;
+  response = await f.act({ ...command, revision: first.revision, commandId: crypto.randomUUID(), material: f.command.material,
+    continuation: { runId: run.id, generation: run.coordination.generation, operation: 'rework' } });
+  assert.notEqual(response.runs[0].commandId, command.commandId);
+  await owner.refresh();
+  assert.equal(ui.get('review-issue').value, '');
+  assert.equal(owner.hasDraft(), false);
+  assert.equal(attempts, 2);
+  assert.equal(submissions, 1);
+});

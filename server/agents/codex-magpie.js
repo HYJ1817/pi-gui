@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { MAGPIE_MODELS } from '../../lib/agent-versions.js';
+import { relayBody, relayHistory, relayLimit } from '../../lib/agent-magpie-wire.js';
 import { fault } from './codex-stdio.js';
 
 const gateway = 'http://127.0.0.1:3425/v1';
@@ -16,6 +17,18 @@ async function bounded(stream, limit) {
   return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
 }
 
+// Allow the same bounded, public loopback catalog to qualify an isolated Pi
+// route even when a Codex profile is unavailable.
+export async function readMagpieCatalog(signal = AbortSignal.timeout(5000)) {
+  const result = await fetch(gateway + '/models', { redirect: 'error', signal });
+  check(result.ok, 'models_unavailable');
+  const { data } = JSON.parse(await bounded(result.body, 1024 * 1024));
+  check(Array.isArray(data), 'catalog_incomplete');
+  const models = MAGPIE_MODELS.filter(id => data.filter(m => m?.id === id).length === 1);
+  check(models.length, 'models_unavailable');
+  return models.map(id => ({ id, name: id }));
+}
+
 // Codex includes session metadata, project instructions and built-in tools in
 // native requests. Only the approved conversation crosses this local boundary.
 // No copy or import of a signed-in home, provider headers or upstream secrets.
@@ -25,31 +38,13 @@ export async function openMagpie(guard) {
   const supports = model => MAGPIE_MODELS.includes(model);
   async function catalog() {
     guard('models');
-    const result = await fetch(gateway + '/models', { redirect: 'error',
-      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]) });
-    check(result.ok, 'models_unavailable');
-    const { data } = JSON.parse(await bounded(result.body, 1024 * 1024));
-    check(Array.isArray(data), 'catalog_incomplete');
-    const models = MAGPIE_MODELS.filter(id => data.filter(m => m?.id === id).length === 1);
-    check(models.length, 'models_unavailable');
-    return models.map(id => ({ id, name: id }));
+    return readMagpieCatalog(AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]));
   }
-  function restore(turns) {
-    history = turns.flatMap(turn => {
-      check(turn.messages[0]?.role === 'user' &&
-        turn.messages.slice(1).every(m => m.role === 'assistant'), 'history_mismatch');
-      // Keep native IDs and interrupted turns in the verified local timeline.
-      // Only completed exchanges may be resent as model context.
-      if (turn.status === 'interrupted' || turn.status === 'failed') return [];
-      check(turn.status === 'completed' && turn.messages.length > 1, 'history_mismatch');
-      return turn.messages.map(({ role, text }) => ({ role, content: text }));
-    });
-  }
+  function restore(turns) { history = relayHistory(turns); }
   function admit(model, text) {
     check(!pending && supports(model) && !lifetime.signal.aborted);
-    const input = [...history, { role: 'user', content: text }];
-    const body = JSON.stringify({ model, input, stream: true, store: false });
-    check(Buffer.byteLength(body) <= 512 * 1024, 'input_limit');
+    const body = relayBody(model, history, text);
+    check(Buffer.byteLength(body) <= relayLimit, 'input_limit');
     pending = { model, text, body };
   }
   async function handle(req, res) {

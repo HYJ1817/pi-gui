@@ -118,9 +118,6 @@
   .agent-platform .ap-material :is(summary, .ap-text):focus-visible { outline-color: Highlight; }
 }
 
-/* Agent selection keeps the original Pi transcript and composer mounted. */
-#workspace[data-codex] :is(#chatView, #chatComposer, #runtimeView, #btnMore, #sessionPlans, #title) { display: none; }
-#codexChat { flex: 1; min-height: 0; min-width: 0; }
 .agent-editor { width: 100%; height: 100%; min-height: 0; min-width: 0; }
 .ap-chat .ap-pane:not([hidden]) { display: flex; flex-direction: column; padding-bottom: var(--ui-space-1); }
 .ap-chat .ap-material { flex: none; }
@@ -135,10 +132,108 @@
 .ap-chat .agent-conversations .ac-log { flex: 1 0 100px; max-height: none; background: transparent; border: none; }
 .ap-chat .agent-conversations .ac-prompt { min-height: 64px; }
 .ap-chat .ac-row:has([data-conversation=review]) { justify-content: flex-end; }
-#codexThreads { padding: var(--ui-space-1) 0; }
-#codexThreads .nav-item[aria-current=true] { background: var(--ds-bg-active); }
-#codexThreads .ni-label,
-.agent-history-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-history-label { padding: var(--ui-space-1) var(--ui-space-3); font-size: var(--text-sm); color: var(--ds-text-secondary); }
 .agent-progress { display: flex; flex-wrap: wrap; gap: var(--ui-space-1); margin-inline: auto; padding-block: var(--ui-space-1); }
 .agent-progress button { max-width: 100%; white-space: normal; }
+
+/* Shared between project settings and the collaboration pane. */
+.ap-profiles-page {
+  container-type: inline-size;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--ui-space-1) var(--ui-space-2) var(--ui-space-3);
+  color: var(--ds-text-primary);
+  font: var(--font-weight-normal) var(--text-md)/var(--leading-ui) var(--font-sans);
+  overflow-wrap: anywhere;
+}
+.ap-profiles-page .ap-profile-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ui-space-2);
+  padding-block: var(--ui-space-1);
+}
+.ap-profiles-page h3 {
+  margin: 0 auto 0 0;
+  font-size: var(--text-lg);
+  font-weight: var(--font-weight-semibold);
+}
+.ap-profiles-page .ap-profile-actions > .ds-picker { flex: 1 1 160px; }
+.ap-profiles-page .ds-settings-row-tail { flex: 0 1 54%; max-width: none; }
+.ap-profiles-page .ds-settings-row-tail > :is(.ds-picker, .ds-input, .ap-profile-delegates) { width: 100%; }
+.ap-profiles-page textarea.ds-input {
+  height: auto;
+  min-height: 4em;
+  padding-block: var(--ui-space-2);
+  line-height: var(--leading-ui);
+  resize: vertical;
+}
+.ap-profiles-page .ap-profile-note {
+  margin: 0;
+  padding-block: var(--ui-space-1);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-caption);
+  line-height: var(--leading-caption);
+  color: var(--ds-text-secondary);
+}
+.ap-profiles-page .ap-profile-error { color: var(--ds-text-danger); }
+.ap-profiles-page .ds-input[aria-invalid=true] { border-color: var(--ds-text-danger); }
+.ap-profiles-page summary {
+  cursor: pointer;
+  min-height: var(--ds-control-size);
+  box-sizing: border-box;
+  padding-block: var(--ui-space-2);
+  border-radius: var(--radius-xs);
+}
+.ap-profiles-page summary:hover { background: var(--ds-bg-hover); }
+.ap-profiles-page summary:active { background: var(--ds-bg-active); }
+.ap-profiles-page :is(summary, input[type=checkbox]):focus-visible {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: 1px;
+}
+.ap-profiles-page code { font-family: var(--font-mono); user-select: text; }
+.ap-profiles-page .ap-profile-delegates { max-height: 12em; overflow: auto; }
+.ap-profiles-page .ap-profile-delegates label {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  min-height: var(--ds-control-size);
+  cursor: pointer;
+}
+.ap-profiles-page input[type=checkbox] { accent-color: var(--ds-accent); }
+@container (max-width: 420px) {
+  .ap-profiles-page .ds-settings-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--ui-space-1);
+    padding-block: var(--ui-space-2);
+  }
+  .ap-profiles-page .ds-settings-row-tail { flex: auto; justify-content: flex-start; }
+  .ap-profiles-page .ap-profile-actions > .ds-picker { flex-basis: 100%; }
+}
+@media (forced-colors: active) {
+  .ap-profiles-page :is(summary, input[type=checkbox]):focus-visible { outline-color: Highlight; }
+}
+
+.agent-providers { container-type: inline-size; overflow: auto; }
+.agent-provider-layout { display: grid; grid-template-columns: minmax(10rem, 1fr) minmax(0, 2fr); gap: var(--ui-space-4); }
+.agent-provider-list { display: flex; flex-direction: column; gap: var(--ui-space-1); }
+.agent-provider-list .btn {
+  width: 100%; height: auto; padding: var(--ui-space-2) var(--ui-space-3);
+  justify-content: flex-start; text-align: start; gap: var(--ui-space-3);
+}
+.agent-provider-list .btn svg { flex: none; }
+.agent-provider-name { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.agent-provider-name .settings-description {
+  display: block; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: var(--text-sm); color: var(--ds-text-secondary);
+}
+.agent-provider-details { padding-inline-start: var(--ui-space-4); border-inline-start: 1px solid var(--ds-border-default); }
+.agent-provider-list .btn[aria-pressed=true] { background: var(--ds-bg-active); color: var(--ds-text-primary); }
+.agent-provider-details { min-width: 0; overflow-wrap: anywhere; }
+@container (max-width: 520px) {
+  .agent-provider-layout { grid-template-columns: minmax(0, 1fr); }
+  .agent-provider-list { flex-direction: row; flex-wrap: wrap; }
+  .agent-provider-list .btn { width: auto; max-width: 100%; }
+  .agent-provider-details { border-inline-start: 0; padding-inline-start: 0; }
+}

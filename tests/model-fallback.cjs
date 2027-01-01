@@ -299,7 +299,22 @@ async function uiChecks(){
   await check('visible output forbids replay',async()=>{const cmd=await begin();await failed(cmd.id,'rate_limited',true);assert.equal(calls.filter(c=>c.type==='set_model').length,0);});
   await check('history replay cannot trigger fallback',async()=>{const cmd=await begin();emit({type:'agent_settled',_replay:true,bridgeRun:1,generationResult:{requestId:cmd.id,outcome:'failed',hasVisibleOutput:false,failure:{class:'rate_limited',retryable:true}}});await tick();assert.equal(calls.filter(c=>c.type==='set_model').length,0);});
   await check('stop cancels while Pi not streaming',async()=>{const cmd=await begin();await failed(cmd.id);await w.stop();assert.equal(w.S.fallbackActive,false);await confirm(B);assert.equal(calls.filter(c=>c.type==='prompt').length,1);});
-  await check('manual choice overrides in-flight fallback and stale set reply',async()=>{const cmd=await begin();await failed(cmd.id);const auto=calls.filter(c=>c.type==='set_model').at(-1);w.setModel('manual','chosen');assert.equal(w.S.fallbackActive,false);w.onResponse({command:'set_model',id:auto.id,success:true});await tick();const manual=calls.filter(c=>c.type==='set_model').at(-1);assert.equal(manual.provider,'manual');assert.equal(calls.filter(c=>c.type==='prompt').length,1);w.onResponse({command:'set_model',id:manual.id,success:false});});
+  await check('manual choice overrides in-flight fallback and stale set reply', async () => {
+    const cmd = await begin();
+    await failed(cmd.id);
+    const auto = calls.findLast(c => c.type === 'set_model');
+    require('./fixtures/classic-model-catalog.cjs').confirmClassicCatalog(w, calls,
+      [...w.S.models, { provider: 'manual', id: 'chosen' }]);
+    w.setModel('manual', 'chosen');
+    assert.equal(w.S.fallbackActive, false);
+    w.onResponse({ command: 'set_model', id: auto.id, success: true });
+    await tick();
+    const manual = calls.findLast(c => c.type === 'set_model');
+    assert.equal(manual.provider, 'manual');
+    assert.equal(manual.modelId, 'chosen');
+    assert.equal(calls.filter(c => c.type === 'prompt').length, 1);
+    w.onResponse({ command: 'set_model', id: manual.id, success: false });
+  });
   await check('workspace switch invalidates pending fallback',async()=>{const cmd=await begin();await failed(cmd.id);w.beginWorkspaceSwitch('next');assert.equal(w.S.fallbackActive,false);await tick();assert.equal(calls.filter(c=>c.type==='prompt').length,1);});
   await check('session request immediately invalidates fallback',async()=>{await begin();await w.switchSession('another');assert.equal(w.S.fallbackActive,false);});
   await check('restart immediately invalidates fallback',async()=>{await begin();await w.restartBackend();assert.equal(w.S.fallbackActive,false);});

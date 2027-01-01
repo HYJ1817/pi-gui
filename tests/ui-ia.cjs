@@ -89,14 +89,15 @@ const tick = () => new Promise(r => setTimeout(r, 40));
       if (!$('globalMoreMenu').hidden) $('settingsReturn').click();
     }
   });
-  await check('Settings has all seven logical groups, none empty, and bound actions', () => {
+  await check('Settings has all eight logical groups, none empty, and bound actions', () => {
     $('navGlobalMore').click();
     const labels = [...d.querySelectorAll('#globalMoreMenu h3')].map(n => n.textContent);
-    assert.deepEqual(labels, ['常规与界面', '工作区', '模型与账户', 'Agent 能力', '扩展与 MCP', '系统与应用', '诊断']);
+    assert.deepEqual(labels, ['常规与界面', '工作区', '模型与账户', 'Agent', 'Agent 能力', '扩展与 MCP', '系统与应用', '诊断']);
     assert.equal($('navSystem').nextElementSibling, $('navInfo'));
     /* 「Agent 能力」重新出现时只承载「技能」；29d4054f 移除的能力状态页不回来。
      * 「扩展与 MCP」只剩 MCP 配置 —— 扩展本身是应用主导航目的地。 */
     const group = id => $(id).closest('section');
+    assert.equal(group('navAgentProfiles').querySelector('h3').textContent, 'Agent');
     assert.deepEqual([...group('navSkills').querySelectorAll('button')].map(b => b.id), ['navSkills']);
     assert.equal(group('navSkills').querySelector('h3').textContent, 'Agent 能力');
     assert.deepEqual([...group('navMcp').querySelectorAll('button')].map(b => b.id), ['navMcp']);

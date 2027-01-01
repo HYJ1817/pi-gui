@@ -1,3 +1,4 @@
+import { createAgentMentions } from './agent-mentions.js';
 /* UI-3C：Composer 内联 Slash 命令菜单。
  *
  * ---------- 这个模块存在的理由 ----------
@@ -157,6 +158,7 @@ export function createInlineCommandMenu(options = {}) {
   const maxItems = Number.isFinite(options.maxItems) ? options.maxItems : 50;
   const injectStyles = options.injectStyles !== false;
   const menuLabel = options.label || null;
+  const mentions = options.agentMentions && createAgentMentions(input, getContext, options.agentMentions);
   const getFileCandidates = typeof options.getFileCandidates === 'function' ? options.getFileCandidates : null;
   const onFileSelect = typeof options.onFileSelect === 'function' ? options.onFileSelect : null;
   const isKnownCommandToken = typeof options.isKnownCommandToken === 'function' ? options.isKnownCommandToken : null;
@@ -404,44 +406,57 @@ export function createInlineCommandMenu(options = {}) {
         : uiText('输入文件名以搜索当前项目', 'Type a filename to search this project');
       if (!open) openMenu();
       else { paint(); position(); }
-      if (!next.query) return;
       const controller = fileSearch;
+      const invite = mentions && !/[.\\/]/u.test(next.query) && options.agentMentions();
+      let agents = [], files = [];
+      function combined() {
+        const previous = items[index]?.id;
+        items = [...files, ...agents];
+        index = Math.max(0, items.findIndex(item => item.id === previous));
+        paint(); position();
+      }
+      if (invite) void invite.list(ctx, controller.signal).then(rows => {
+        if (sequence !== requestSequence || controller.signal.aborted || !open ||
+            getContext()?.contextKey !== trigger?.contextKey) return;
+        agents = rows.slice(0, maxItems).map(item => ({ ...item, kind: 'file', agent: true }));
+        combined();
+      }).catch(() => { /* An unavailable roster must not block file completion. */ });
+      if (!next.query) return;
       void Promise.resolve(getFileCandidates({ ...ctx, signal: controller.signal })).then((candidates) => {
         if (sequence !== requestSequence || controller.signal.aborted || !open) return;
         if (getContext()?.contextKey !== trigger?.contextKey) { close(); return; }
         const response = Array.isArray(candidates) ? { ok: true, matches: candidates } : candidates;
         if (!response || response.ok !== true) {
-          items = [];
+          files = [];
           emptyText = uiText('项目文件搜索失败，请稍后重试', 'Project file search failed. Try again.');
           showStatusWithItems = false;
-          paint(); position();
+          combined();
           return;
         }
         const found = Array.isArray(response.matches) ? response.matches : [];
-        items = found.slice(0, Math.max(0, maxItems)).map(item => ({
+        files = found.slice(0, Math.max(0, maxItems)).map(item => ({
           ...item, kind: 'file', id: item.id || `file:${item.path}`, title: item.title || item.path,
           group: item.group || FILE_GROUP_TEXT(), hint: item.hint || item.path,
           run: typeof item.run === 'function' ? item.run : () => {},
         }));
         const truncated = response.truncated === true;
-        showStatusWithItems = truncated && items.length > 0;
+        showStatusWithItems = truncated && files.length > 0;
         emptyText = truncated
           ? uiText('搜索结果不完整，以下为部分结果', 'Search results are partial.')
           : FILE_EMPTY_TEXT();
-        if (truncated && items.length === 0) {
+        if (truncated && files.length === 0) {
           emptyText = uiText('搜索结果已截断，当前部分没有匹配项', 'No matches in the truncated search results.');
         }
-        index = sameQuery ? Math.min(index, Math.max(0, items.length - 1)) : 0;
-        paint(); position();
+        combined();
       }).catch((error) => {
         if (sequence !== requestSequence || controller.signal.aborted || !open) return;
         onError(error);
-        items = [];
+        files = [];
         emptyText = uiText('项目文件搜索失败，请稍后重试', 'Project file search failed. Try again.');
         showStatusWithItems = false;
-        paint(); position();
+        combined();
       }).finally(() => {
-        if (fileSearch === controller) fileSearch = null;
+        if (!invite && fileSearch === controller) fileSearch = null;
       });
       return;
     }
@@ -580,6 +595,11 @@ export function createInlineCommandMenu(options = {}) {
         close();
         return false;
       }
+      if (picked.agent) {
+        mentions.bind(picked, current, replaceToken);
+        close({ restoreFocus: true });
+        return true;
+      }
       const pickedPath = String(picked.path || '');
       const value = /\s/u.test(pickedPath) ? `\`${pickedPath}\` ` : `${pickedPath} `;
       replaceToken(current, value);
@@ -652,6 +672,7 @@ export function createInlineCommandMenu(options = {}) {
   }
 
   function acceptSendCommand() {
+    if (mentions?.submit()) { close(); return true; }
     const query = exactCommandToken(input.value);
     if (!query) {
       close();
@@ -691,7 +712,7 @@ export function createInlineCommandMenu(options = {}) {
 
   /* ---------- 事件绑定 ---------- */
 
-  function onInput() { refresh(); }
+  function onInput(event) { mentions?.reconcile(event); refresh(); }
   function onCompositionStart() { composing = true; close(); }
   function onCompositionEnd() { composing = false; refresh(); }
   function onDocMouseDown(event) {
@@ -734,6 +755,7 @@ export function createInlineCommandMenu(options = {}) {
       /* 允许集成方指定挂载点；换了就把菜单搬过去。 */
       if (targetHost !== host) { targetHost.appendChild(menuEl); host = targetHost; }
     }
+    if (mentions) input.addEventListener('beforeinput', mentions.beforeInput);
     input.addEventListener('input', onInput);
     input.addEventListener('compositionstart', onCompositionStart);
     input.addEventListener('compositionend', onCompositionEnd);
@@ -769,7 +791,9 @@ export function createInlineCommandMenu(options = {}) {
 
   /** 拆掉所有监听、DOM 与缓存状态。之后可以重新 attach。 */
   function destroy() {
+    mentions?.clear();
     close({ restoreFocus: false });
+    if (mentions) input.removeEventListener('beforeinput', mentions.beforeInput);
     input.removeEventListener('input', onInput);
     input.removeEventListener('compositionstart', onCompositionStart);
     input.removeEventListener('compositionend', onCompositionEnd);

@@ -868,6 +868,7 @@ test('two targets, separate follow-up and manual return through real ledger, no 
   assert.equal(ui.sent[2].target, 'codex');
   assert.equal(ui.sent[2].threadId, 'codex');
   assert.equal(ui.sent[2].prompt, 'only B');
+  assert.match(ui.host.textContent, /已有后续追问，请查看最新回复/);
   assert.equal(ui.delivered.length, 0);
   ui.get('refresh').click();
   await tick();
@@ -1035,4 +1036,354 @@ test('dispatch polling cannot confirm a branch after the dispatch reports stale 
   await tick();
   assert.equal(ui.get('delegate'), null);
   assert.match(ui.host.textContent, /分支记录读取失败/);
+});
+
+test('partial delegation keeps original replies, labels the frozen subset and never retries an unknown child', async t => {
+  const attempts = [];
+  const ui = await setup(t, { dispatch: async (_, task) => {
+    attempts.push(task.target);
+    if (task.target === 'codex') throw Object.assign(Error('private failure'), { code: 'cleanup_pending' });
+    return { status: 'completed', threadId: 'pi-child', turnId: 'pi-answer', text: 'kept reply' };
+  } });
+  await ui.mount().ready;
+  ui.fill('pi', 'check A');
+  ui.get('target-codex').click();
+  ui.fill('codex', 'check B');
+  assert.match(ui.host.textContent, /并行.*无工具.*不可写入/);
+  ui.get('delegate').click();
+  await tick();
+  const batch = ui.host.querySelector('[data-batch]');
+  assert.equal(batch.dataset.taskState, 'partial');
+  assert.match(batch.textContent, /已返回 1\/2.*缺口 1/);
+  assert.match(batch.textContent, /kept reply/);
+  assert.match(batch.textContent, /清理.*未确认|尚未确认.*清理/);
+  assert.doesNotMatch(batch.textContent, /private failure/);
+  assert.equal(ui.get('stop'), null);
+  assert.equal(ui.get('followup'), null);
+  assert.equal(ui.get('delegate').disabled, true);
+  assert.equal(ui.get('deliver').textContent, '带回部分结果');
+  assert.match(batch.textContent, /只带回.*1.*其余.*状态/);
+  ui.get('deliver').click();
+  await tick();
+  const [delivered] = ui.delivered;
+  assert.deepEqual(JSON.parse(delivered.text).members.map(m => [m.status, m.text]),
+    [['completed', 'kept reply'], ['unknown', undefined]]);
+  assert.equal(ui.get('deliver'), null);
+  assert.deepEqual(attempts, ['pi', 'codex']);
+});
+
+test('a known running batch can stop during a slow refresh, retry a lost stop and retain a completed sibling', async t => {
+  const release = Promise.withResolvers(), history = Promise.withResolvers();
+  let hold = false, signal;
+  const ui = await setup(t, { dispatch: async (_, task, options) => {
+    if (task.target === 'codex') return { status: 'completed', text: 'keep this result', threadId: 'child', turnId: 'ok' };
+    signal = options.signal;
+    await release.promise;
+    throw Object.assign(Error(), { code: 'stopped' });
+  } });
+  const attempts = [];
+  const owner = ui.mount({ invoke(method, cmd) {
+    if (method === 'read' && hold) return history.promise;
+    if (cmd.type === 'stop') {
+      attempts.push(cmd);
+      if (attempts.length === 1) throw Error('lost');
+    }
+    return ui.invoke(method, cmd);
+  } });
+  await owner.ready;
+  ui.fill('pi', 'wait');
+  ui.get('target-codex').click();
+  ui.fill('codex', 'answer');
+  ui.get('delegate').click();
+  await tick();
+  await owner.refresh();
+  const stale = ui.service.read(scope);
+  assert.match(ui.host.textContent, /keep this result/);
+  hold = true;
+  const slow = owner.refresh();
+  try {
+    assert.equal(ui.get('stop').disabled, false);
+    ui.get('stop').click();
+    await tick();
+    assert.equal(ui.get('stop').textContent, '重试停止');
+    ui.get('stop').click();
+    await tick();
+    assert.equal(signal.aborted, true);
+    assert.deepEqual(attempts[0], attempts[1]);
+    assert.equal(ui.get('stop'), null);
+    assert.equal(ui.get('followup'), null);
+    assert.match(ui.host.querySelector('article').textContent, /已请求停止/);
+    assert.doesNotMatch(ui.host.textContent, /本机已停止/);
+  } finally {
+    hold = false;
+    history.resolve(stale);
+    await slow;
+    release.resolve();
+    await tick();
+  }
+  assert.equal(ui.get('stop'), null);
+  assert.equal(ui.get('deliver'), null);
+  assert.equal(ui.get('followup'), null);
+  assert.match(ui.host.textContent, /本机已停止/);
+  assert.match(ui.host.textContent, /keep this result/);
+  assert.equal(ui.delivered.length, 0);
+});
+
+test('an explicit refresh retries the owner-only Stop inventory after two different history failures', async t => {
+  const ui = await setup(t);
+  const id = crypto.randomUUID();
+  let reads = 0, lookups = 0;
+  const owner = ui.mount({ invoke(method) {
+    if (method === 'read') throw Error(++reads === 1 ? 'stale_parent' : 'ledger_busy');
+    assert.equal(method, 'activeStops');
+    if (++lookups === 1) throw Error('unavailable');
+    return { items: [{ id }] };
+  } });
+  await owner.ready;
+  assert.equal(ui.get('stop'), null);
+  await owner.refresh();
+  assert.equal(lookups, 2);
+  assert.equal(ui.get('stop').disabled, false);
+  assert.equal(ui.get('delegate'), null);
+  assert.equal(ui.get('deliver'), null);
+});
+
+test('an open parallel batch reveals the first reply before its sibling settles, with no hidden reads or early return', async t => {
+  const a = Promise.withResolvers(), b = Promise.withResolvers();
+  const ui = await setup(t, { dispatch: async (_, task) => {
+    await (task.target === 'codex' ? a : b).promise;
+    return { status: 'completed', threadId: task.target, turnId: task.id, text: 'reply: ' + task.target };
+  } });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let reads = 0;
+  const owner = ui.mount({ invoke(method, params) {
+    if (method === 'read') reads++;
+    return ui.invoke(method, params);
+  } });
+  await owner.ready;
+  ui.fill('pi', 'wait');
+  ui.get('target-codex').click();
+  ui.fill('codex', 'respond');
+  ui.get('delegate').click();
+  await tick();
+  try {
+    assert.ok(ui.get('stop'));
+    const before = reads;
+    ui.host.hidden = true;
+    a.resolve();
+    await tick();
+    t.mock.timers.tick(4000);
+    await tick();
+    assert.equal(reads, before);
+    ui.host.hidden = false;
+    t.mock.timers.tick(4000);
+    await tick();
+    const batch = ui.host.querySelector('article');
+    assert.equal(batch.dataset.taskState, 'dispatching');
+    assert.match(batch.textContent, /已返回 1\/2.*执行中 1/);
+    assert.match(batch.textContent, /reply: codex/);
+    assert.equal(ui.get('deliver'), null);
+    assert.equal(ui.get('stop').disabled, false);
+    assert.equal(ui.commands.length, 1);
+    const stop = ui.get('stop');
+    stop.focus();
+    t.mock.timers.tick(4000);
+    await tick();
+    assert.equal(document.activeElement, stop);
+    assert.equal(ui.get('stop'), stop);
+  } finally {
+    b.resolve();
+    await tick();
+  }
+  const last = reads;
+  t.mock.timers.tick(8000);
+  await tick();
+  assert.equal(reads, last);
+  assert.equal(ui.get('stop'), null);
+  assert.equal(ui.get('deliver').disabled, false);
+  assert.equal(ui.delivered.length, 0);
+});
+
+test('a confirmed local release after cancellation preserves the unknown remote outcome', async t => {
+  let releases = 0;
+  const ui = await setup(t, { dispatch: async (_, msg, { onCleanup }) => {
+    onCleanup(() => { releases++; });
+    throw Object.assign(Error(), { code: 'cancel_unconfirmed' });
+  } });
+  const { item } = await ui.service.act(scope, { type: 'delegate', commandId: 'old', material,
+    members: [{ target: 'codex', model: 'codex-1', prompt: 'old' }] });
+  await ui.service.act(scope, { type: 'stop', commandId: 'stop', id: item.id });
+  const control = ui.mount();
+  await control.ready;
+  assert.match(ui.host.textContent, /尚未确认退出/);
+  ui.get('cleanup-' + item.members[0].id).click();
+  await tick();
+  await control.refresh();
+  assert.equal(releases, 1);
+  assert.equal(ui.host.querySelector('[data-batch]').dataset.taskState, 'stopped');
+  assert.match(ui.host.textContent, /本机已停止/);
+  assert.match(ui.host.textContent, /远端结果未确认/);
+  assert.doesNotMatch(ui.host.textContent, /尚未确认退出|已请求停止，等待核对/);
+  assert.equal(ui.service.read(scope).items[0].members[0].reason, 'cancel_unconfirmed');
+  assert.equal(ui.get('deliver'), null);
+});
+
+test('an answer survives failed release, cleanup targets only the member and does not send again', async t => {
+  let releases = 0, turns = 0;
+  const ui = await setup(t, { dispatch: async (_, msg, { onCleanup }) => {
+    turns++;
+    onCleanup(async () => { if (++releases === 1) throw Error('private cleanup error'); });
+    return { status: 'completed', text: 'verified answer', threadId: 'child', turnId: msg.id };
+  } });
+  const command = { type: 'delegate', commandId: 'old', material,
+    members: [{ target: 'codex', model: 'codex-1', prompt: 'old' }] };
+  const { item } = await ui.service.act(scope, command);
+  await ui.mount().ready;
+  const cleanup = () => ui.get('cleanup-' + item.members[0].id);
+  assert.match(ui.host.textContent, /verified answer/);
+  assert.equal(ui.get('followup'), null);
+  assert.ok(ui.get('deliver'));
+  assert.ok(cleanup());
+  cleanup().click();
+  assert.equal(cleanup().disabled, true);
+  await tick();
+  assert.doesNotMatch(ui.host.textContent, /private cleanup error/);
+  assert.ok(cleanup());
+  cleanup().click();
+  await tick();
+  assert.equal(releases, 2);
+  assert.equal(turns, 1);
+  assert.equal(ui.delivered.length, 0);
+  assert.equal(cleanup(), null);
+  assert.ok(ui.get('followup'));
+  assert.match(ui.host.textContent, /verified answer/);
+  assert.equal(ui.commands[0].commandId, ui.commands[1].commandId);
+  assert.deepEqual(ui.commands[0], { type: 'cleanup', id: item.members[0].id, revision: item.revision,
+    commandId: ui.commands[0].commandId });
+});
+
+test('a second window and a reopened panel use the original cleanup claim after a sibling advances', async t => {
+  let turns = 0, releases = 0;
+  const ui = await setup(t, { dispatch: (_, msg, { onCleanup }) => {
+    turns++;
+    onCleanup(() => { if (msg.target === 'codex' && ++releases < 3) throw Error('offline'); });
+    return { status: 'completed', text: 'answered', threadId: msg.target, turnId: msg.id };
+  } });
+  const { item } = await ui.service.act(scope, { type: 'delegate', commandId: 'batch', material,
+    members: profiles.map(p => ({ target: p.id, model: p.models[0].id, prompt: 'one' })) });
+  const [pi, codex] = item.members;
+  const key = 'cleanup-' + codex.id;
+  const control = ui.mount();
+  await control.ready;
+  const first = { type: 'cleanup', commandId: 'original', id: codex.id, revision: item.revision };
+  await assert.rejects(ui.service.act(scope, first), { code: 'cleanup_pending' });
+  ui.get(key).click();
+  await tick();
+  assert.notEqual(ui.commands[0].commandId, first.commandId);
+  assert.equal(releases, 1);
+  ui.get(key).click();
+  await tick();
+  assert.deepEqual(ui.commands[1], first);
+  assert.equal(releases, 2);
+  control.dispose();
+  await ui.service.act(scope, { ...first, commandId: 'pi', id: pi.id });
+  assert.ok(ui.service.read(scope).items[0].revision > first.revision);
+  await ui.mount().ready;
+  ui.get(key).click();
+  await tick();
+  assert.deepEqual(ui.commands[2], first);
+  assert.equal(ui.get(key), null);
+  assert.equal(releases, 3);
+  assert.equal(turns, 2);
+});
+
+test('an unwritten answer offers save only when cleanup cannot be retried', async t => {
+  const ui = await setup(t);
+  await ui.service.act(scope, { type: 'delegate', commandId: 'old', material,
+    members: [{ target: 'codex', model: 'codex-1', prompt: 'old' }] });
+  const read = ui.service.read(scope);
+  const item = read.items[0], member = item.members[0];
+  delete member.cleanupConfirmed;
+  Object.assign(member, { cleanupPending: true, cleanupRetryable: false, cleanupReason: 'cleanup_unconfirmed',
+    settlementPending: true, canFollowUp: false });
+  item.receipt.state = 'withheld';
+  let saves = 0;
+  await ui.mount({ invoke: async (method, command) => {
+    if (method === 'read') return structuredClone(read);
+    assert.equal(command.type, 'cleanup');
+    assert.equal(command.id, member.id);
+    saves++;
+    delete member.settlementPending;
+    item.revision++;
+    item.receipt.state = 'pending';
+    return { ok: true, item };
+  } }).ready;
+  const key = 'cleanup-' + member.id;
+  assert.equal(ui.get(key)?.textContent, '保存结果');
+  assert.equal(ui.get('deliver'), null);
+  ui.get(key).click();
+  await tick();
+  assert.equal(saves, 1);
+  assert.equal(ui.get(key), null);
+  assert.match(ui.host.textContent, /结果已保存/);
+  assert.doesNotMatch(ui.host.textContent, /已确认清理/);
+  assert.ok(ui.get('deliver'));
+  assert.equal(ui.get('followup'), null);
+});
+
+test('a screened answer does not claim the already dispatched prompt was blocked', async t => {
+  let turns = 0;
+  const ui = await setup(t, { dispatch: () => {
+    turns++;
+    return { threadId: 'review', turnId: 'turn', status: 'completed', text: 'password=hidden' };
+  } });
+  await ui.service.act(scope, { type: 'delegate', commandId: 'sent', material,
+    members: [{ target: 'codex', model: 'codex-1', prompt: 'review' }] });
+  await ui.mount().ready;
+  assert.equal(turns, 1);
+  assert.equal(ui.service.read(scope).items[0].members[0].reason, 'sensitive_input');
+  assert.match(ui.host.textContent, /回复可能含敏感内容/);
+  assert.doesNotMatch(ui.host.textContent, /已阻止发送|password=hidden/);
+  assert.doesNotMatch(JSON.stringify(ui.service.read(scope)), /password=hidden/);
+});
+
+test('Stop is offered only for a live sibling outside release', async () => {
+  const { taskReceipt } = await import('../public/agent-task-receipt.js');
+  const task = { status: 'dispatching', receipt: { state: 'waiting' }, members: [
+    { target: 'codex', status: 'dispatching', cleanupPending: true, cleanupReason: 'cleanup_in_progress' },
+  ] };
+  const receipt = taskReceipt('delegation', task);
+  assert.equal(receipt.running, 0);
+  assert.equal(receipt.canStop, false);
+  task.members.push({ target: 'pi', status: 'dispatching' });
+  const mixed = taskReceipt('delegation', task);
+  assert.equal(mixed.running, 1);
+  assert.equal(mixed.canStop, true);
+});
+
+test('a stopped sibling cannot confirm a batch with another pending release', async () => {
+  const { taskReceipt } = await import('../public/agent-task-receipt.js');
+  const task = { stopRequested: true, receipt: { state: 'withheld' }, members: [
+    { target: 'codex', status: 'completed', cleanupPending: true },
+    { target: 'pi', status: 'unknown', reason: 'stopped' },
+  ] };
+  const receipt = taskReceipt('delegation', task);
+  assert.equal(receipt.returned, 1);
+  assert.equal(receipt.state, 'stop_requested');
+  delete task.members[0].cleanupPending;
+  assert.equal(taskReceipt('delegation', task).state, 'stopped');
+});
+
+test('unowned pending release keeps the result readable and cannot be retried in another host', async t => {
+  const ui = await setup(t);
+  await ui.service.act(scope, { type: 'delegate', commandId: 'old', material,
+    members: [{ target: 'codex', model: 'codex-1', prompt: 'old' }] });
+  const read = ui.service.read(scope);
+  const member = read.items[0].members[0];
+  Object.assign(member, { cleanupPending: true, cleanupRetryable: false, cleanupReason: 'cleanup_unconfirmed', canFollowUp: false });
+  await ui.mount({ invoke: async () => read }).ready;
+  assert.ok(ui.host.querySelector('.ad-text'));
+  assert.match(ui.host.textContent, /原执行实例/);
+  assert.equal(ui.get('cleanup-' + member.id), null);
+  assert.equal(ui.get('followup'), null);
 });

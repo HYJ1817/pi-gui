@@ -7,9 +7,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
 const mode = process.argv[2];
+const native = mode.startsWith('native');
 const cwd = process.cwd();
 const home = process.env.CODEX_HOME;
-const model = 'demo-small';
+const model = native ? 'provider/demo:small' : 'demo-small';
+const provider = native ? 'configured-provider' : 'openai';
 const threadId = '01933333-0000-7000-8000-000000000001';
 const historyPath = path.join(home, 'turns.json');
 const record = method => fs.appendFileSync(path.join(home, 'calls'), method + '\n');
@@ -18,7 +20,7 @@ const send = value => process.stdout.write(frame(value));
 const notify = (method, params) => send({ method, params });
 const secret = 'PRIVATE_FIXTURE_VALUE';
 const turns = fs.existsSync(historyPath) ? JSON.parse(fs.readFileSync(historyPath, 'utf8')) : [];
-const sandbox = { type: 'readOnly', networkAccess: false };
+const sandbox = native ? { type: 'dangerFullAccess' } : { type: 'readOnly', networkAccess: false };
 const pending = new Map();
 let ready = false;
 let accounts = 0;
@@ -31,7 +33,7 @@ if (mode === 'descendant') {
 }
 function thread() {
   return {
-    id: threadId, sessionId: threadId, cliVersion: '0.180.0', modelProvider: 'openai', model,
+    id: threadId, sessionId: threadId, cliVersion: '0.180.0', modelProvider: provider, model,
     createdAt: 10, updatedAt: 11, projectId: 'project-test', cwd, ephemeral: false,
     preview: secret, source: 'cli', status: { type: 'idle' }, turns,
     ...(mode.startsWith('page-') ? { historyMode: 'paginated', turns: [] } : {}),
@@ -40,7 +42,7 @@ function thread() {
 
 function request(id, method, p, reply) {
   pending.set(id, reply);
-  send({ id, method, params: { ...p, itemId: 'cmd', startedAtMs: 1, cwd, permissions: {}, serverName: secret } });
+  send({ id, method, params: { itemId: 'cmd', startedAtMs: 1, cwd, permissions: {}, ...p, serverName: secret } });
 }
 
 function dispatch({ id, method, params: p, result, error }) {
@@ -73,12 +75,22 @@ function dispatch({ id, method, params: p, result, error }) {
   if (method === 'account/read') {
     assert.deepEqual(p, { refreshToken: false });
     accounts++;
-    return reply({ requiresOpenaiAuth: true, userId: mode === 'switch' && accounts > 2 ? 'another' : 'user-test',
-      account: mode === 'login' ? null : { type: 'chatgpt', email: secret, planType: 'plus' } });
+    return reply({ requiresOpenaiAuth: mode !== 'native-local',
+      userId: mode === 'native-api' || mode === 'native-local' ? null :
+        mode === 'switch' && accounts > 2 ? 'another' : 'user-test',
+      account: ['login', 'native-local', 'native-login'].includes(mode) ? null : mode === 'native-api' ?
+        { type: 'apiKey' } : { type: 'chatgpt', email: secret, planType: 'plus' } });
+  }
+  if (method === 'config/read') {
+    assert(native, 'read-only discovery must not inspect native configuration');
+    assert.deepEqual(p, { cwd, includeLayers: false, excludeOrigins: true });
+    return reply({ config: { model: mode === 'native-bad-config-model' ? secret + '\n' : model,
+      model_provider: provider, api_key: secret }, origins: {} });
   }
   if (method === 'model/list') {
     if (p.cursor == null) catalogs++;
-    const name = p.cursor === null ? 'hidden' : mode === 'removed' && catalogs > 1 ? 'replacement' : model;
+    const name = p.cursor === null ? 'hidden' : mode === 'native-configured-model' ? 'catalog-only' :
+      mode === 'removed' && catalogs > 1 ? 'replacement' : model;
     return reply({ data: [{ id: 'catalog-' + name, model: name, displayName: 'Small', description: secret,
       hidden: name === 'hidden', isDefault: true, defaultReasoningEffort: 'low', supportedReasoningEfforts: [] }],
     nextCursor: p.cursor === null || mode === 'cursor' ? 'page-two' : null });
@@ -101,7 +113,8 @@ function dispatch({ id, method, params: p, result, error }) {
   }
   if (method === 'thread/start' || method === 'thread/resume') {
     assert.equal(p.approvalPolicy, 'never');
-    assert.equal(p.sandbox, 'read-only');
+    assert.equal(p.sandbox, native ? 'danger-full-access' : 'read-only');
+    if (native) assert.equal(Object.hasOwn(p, 'modelProvider'), false);
     assert.equal(p.approvalsReviewer, 'user');
     assert.equal(p.model, model);
     assert.equal(p.cwd, cwd);
@@ -109,7 +122,7 @@ function dispatch({ id, method, params: p, result, error }) {
     const value = thread();
     if (mode === 'resume-swap') value.id = 'wrong-thread';
     if (mode === 'changed-history') value.turns = [];
-    reply({ thread: value, cwd, model: mode === 'wrong-model' ? 'different' : model, modelProvider: 'openai',
+    reply({ thread: value, cwd, model: mode === 'wrong-model' ? 'different' : model, modelProvider: provider,
       approvalsReviewer: mode === 'auto-review' ? 'auto_review' : 'user', approvalPolicy: mode === 'approval' ? 'on-request' : 'never',
       sandbox: mode === 'network' ? { ...sandbox, networkAccess: true } : mode === 'write' ?
         { type: 'workspaceWrite', writableRoots: [], networkAccess: false } : sandbox });
@@ -117,6 +130,7 @@ function dispatch({ id, method, params: p, result, error }) {
   }
   if (method === 'turn/interrupt') {
     assert.deepEqual(p, running);
+    if (native) request(9001, 'item/fileChange/requestApproval', running, { decision: 'decline' });
     reply({});
     if (mode !== 'no-terminal') setTimeout(() => notify('turn/completed', {
       threadId, turn: { id: p.turnId, status: 'interrupted', items: [] },
@@ -140,6 +154,22 @@ function dispatch({ id, method, params: p, result, error }) {
   const key = running = { threadId, turnId };
   const turn = { id: turnId, status: 'inProgress', items: [] };
   const delta = 'item/agentMessage/delta';
+  if (native) {
+    const baseId = index * 100;
+    request(baseId + 1, 'item/commandExecution/requestApproval', key, { decision: 'accept' });
+    request(baseId + 2, 'item/fileChange/requestApproval', key, { decision: 'accept' });
+    const permissions = { network: { enabled: true }, fileSystem: { write: [cwd] } };
+    request(baseId + 3, 'item/permissions/requestApproval', { ...key, permissions }, { permissions, scope: 'turn' });
+    request(baseId + 4, 'mcpServer/elicitation/request', { ...key, turnId: null, mode: 'form',
+      requestedSchema: { type: 'object', properties: {} } }, { action: 'accept', content: {} });
+    request(baseId + 5, 'item/fileChange/requestApproval', { ...key, turnId: 'expired' }, { decision: 'decline' });
+    request(baseId + 6, 'item/fileChange/requestApproval', { ...key, threadId: 'foreign' }, { decision: 'decline' });
+    request(baseId + 7, 'item/tool/requestUserInput', key, { answers: {} });
+    request(baseId + 8, 'mcpServer/elicitation/request', { ...key, mode: 'form',
+      requestedSchema: { type: 'object', properties: { missing: { type: 'string' } }, required: ['missing'] } },
+    { action: 'cancel' });
+    send({ id: baseId + 1, method: 'item/commandExecution/requestApproval', params: key });
+  }
   if (mode === 'deny') {
     notify('serverRequest/resolved', { threadId, requestId: 'expired' });
     send({ id: 'expired', method: 'item/fileChange/requestApproval', params: key });
@@ -163,6 +193,9 @@ function dispatch({ id, method, params: p, result, error }) {
     return;
   }
   notify('turn/started', { threadId, turn });
+  if (mode === 'native-early-input') {
+    notify('item/started', { ...key, item: { id: 'early-user-' + index, type: 'userMessage', content: p.input } });
+  }
   notify(delta, { ...key, itemId, threadId: 'foreign', delta: secret });
   notify(delta, { ...key, itemId, turnId: 'previous', delta: secret });
   if (mode === 'stop-early') {
@@ -177,11 +210,32 @@ function dispatch({ id, method, params: p, result, error }) {
     return;
   }
   reply({ turn });
+  if (native) {
+    for (const type of ['commandExecution', 'fileChange', 'mcpToolCall', 'collabAgentToolCall', 'subAgentActivity',
+      'webSearch', 'imageView', 'imageGeneration', 'sleep', 'dynamicToolCall']) {
+      notify('item/started', { ...key, item: { id: 'tool-' + type, type, command: secret, output: secret } });
+      notify('item/completed', { ...key, item: { id: 'tool-' + type, type, command: secret, output: secret } });
+    }
+    notify('item/commandExecution/outputDelta', { ...key, itemId: 'tool-commandExecution', delta: secret });
+    notify('turn/diff/updated', { ...key, diff: secret });
+    notify('item/reasoning/summaryTextDelta', { ...key, itemId: 'reasoning', delta: secret });
+  }
   if (mode === 'disconnect') return process.stdout.write('', () => process.exit(0));
   if (mode === 'switch-event') return notify('account/updated', { authMode: 'chatgpt' });
   if (mode === 'rerouted') return notify('model/rerouted', { ...key, toModel: secret });
   if (mode === 'tool') return notify('item/started', { ...key, item: { type: 'commandExecution', id: 'e' } });
-  if (mode === 'wait' || mode === 'no-terminal') return;
+  if (mode === 'wait' || mode === 'no-terminal' || mode === 'native-wait') return;
+  if (mode === 'native-tool-only') {
+    const finished = { ...turn, status: 'completed', items: [
+      { id: 'u-' + index, type: 'userMessage', content: p.input },
+      { id: 'native-tool', type: 'commandExecution', command: secret, aggregatedOutput: secret },
+    ] };
+    turns.push(finished);
+    fs.writeFileSync(historyPath, JSON.stringify(turns));
+    fs.writeFileSync(path.join(cwd, 'native-tool-result'), 'native fixture command completed');
+    notify('turn/completed', { threadId, turn: finished });
+    return;
+  }
   notify('future/' + secret, { ...key, raw: secret });
   const text = '你好🌿' + index;
   const item = { id: itemId, type: 'agentMessage', text };
@@ -197,6 +251,12 @@ function dispatch({ id, method, params: p, result, error }) {
     notify('item/completed', complete);
     const finished = { ...turn, status: mode === 'failed' ? 'failed' : 'completed',
       items: [{ id: 'u-' + index, type: 'userMessage', content: p.input }, item] };
+    if (native) {
+      finished.items[0].content.push({ type: 'image', url: secret });
+      finished.items.splice(1, 0, { id: 'reasoning', type: 'reasoning', summary: [secret] },
+        { id: 'tool', type: 'commandExecution', command: secret, aggregatedOutput: secret });
+      fs.writeFileSync(path.join(cwd, 'native-tool-result'), 'native fixture command completed');
+    }
     turns.push(finished);
     fs.writeFileSync(historyPath, JSON.stringify(turns));
     notify('turn/completed', { threadId, turn: finished });

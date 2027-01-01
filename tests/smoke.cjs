@@ -3154,14 +3154,17 @@ staticCheck();
   });
 
   // --- 模型 / 思考选择器（Codex 风格浮层） ---
+  window.document.dispatchEvent(new window.CustomEvent('pi-gui:model-catalog-change'));
+  window.refreshModelCatalog();
   es.emit({
     type: 'response', command: 'get_available_models', success: true,
-    data: [
+    id: commands.findLast(c => c.type === 'get_available_models').id,
+    data: { models: [
       { id: 'deepseek-chat', name: 'DeepSeek Chat', provider: 'deepseek', reasoning: false },
       { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner', provider: 'deepseek', reasoning: true },
       { id: 'glm-4.6', name: 'GLM-4.6', provider: 'zhipu', reasoning: true },
       ...Array.from({ length: 100 }, (_, i) => ({ id: i ? `model-${i}` : 'deepseek-reasoner', name: `Router ${i}`, provider: 'openrouter' })),
-    ],
+    ] },
   });
   es.emit({ type: 'response', command: 'get_available_thinking_levels', success: true, data: ['off', 'low', 'high'] });
 
@@ -3195,8 +3198,10 @@ staticCheck();
   $('btnModel').click();
   check('模型浮层已打开', () => menuOpen());
   check('统一入口仍只有一个共享弹层', () => window.document.querySelectorAll('.pop').length === 1);
-  check('左栏是最近使用 + 已配置供应商', () => railNames().join(',') === '最近使用,deepseek,zhipu,openrouter');
-  check('每个来源的模型数量准确', () => railCounts().join(',') === '1,2,1,100');
+  check('左栏是最近使用、已配置供应商和其他 Agent，主聊天没有独立入口', () =>
+    railNames().join(',') === '最近使用,deepseek,zhipu,openrouter,其他 Agent' && !rail('independent') && !$('codexChat') || JSON.stringify(railNames()));
+  check('每个来源的模型数量准确，未检测的 Agent 不猜数量', () =>
+    railCounts().join(',') === '1,2,1,100,' || JSON.stringify(railCounts()));
   check('默认落在最近使用且只画当前模型', () => pop().querySelector('.model-pane-title').textContent === '最近使用' && modelRows().length === 1);
   check('当前模型带对勾且唯一', () => pop().querySelectorAll('[aria-current="true"]').length === 1 && modelRows()[0].classList.contains('on'));
 
@@ -8964,7 +8969,8 @@ staticCheck();
     const savedComposerModels = window.S.models;
     const savedComposerState = window.S.state;
     window.boot();
-    window.S.models = [{ provider: 'fixture', id: 'composer-model', name: 'Composer Model' }];
+    require('./fixtures/classic-model-catalog.cjs').confirmClassicCatalog(window, commands,
+      [{ provider: 'fixture', id: 'composer-model', name: 'Composer Model' }]);
     // Establish the current model and its native levels in the same boot read.
     // A bare levels injection before replacing S.state is not current evidence.
     window.onResponse({ command: 'get_state', id: commands.filter(c => c.type === 'get_state').at(-1).id, success: true,

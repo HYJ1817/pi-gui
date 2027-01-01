@@ -62,7 +62,8 @@ export function createHistoryPages({ store, getTransport, selected, visit, redra
     if (view.returnToLiveIntent) page = { from: Math.max(0, packet.messages.length - HISTORY_PAGE_SIZE) };
     const next = { origin: observe(record), transport: getTransport().epoch, source: record.owner ? 'verified' : 'saved',
       page, returnToLive: Boolean(record.owner), messages: packet.messages, sessionId: packet.sessionId,
-      execution: packet.execution, truncated: packet.truncated, toolSummary: packet.toolSummary };
+      execution: packet.execution, truncated: packet.truncated, messagesTruncated: packet.messagesTruncated,
+      toolSummary: packet.toolSummary };
     if (!record.owner) next.completeSnapshot = savedSnapshot(packet, scope);
     view.history = next;
     view.nativeHistory = record.owner ? null : { record, payload: next, locator: view.historyLocator };

@@ -451,7 +451,7 @@ function sessionMenuItems(s, row, titleEl, project, preview = false, refresh = n
   const currentReason = '当前会话正在使用，请先切换到其它会话再归档或删除。';
   const previewReason = '请先打开这个项目的会话，再执行该操作。';
   const draft = runtimeStore.get(s.conversationId);
-  const discardableDraft = draft?.item.independentDraft === true && draft.item.provisional === true;
+  const discardableDraft = draft?.item.independentDraft === true && !draft.item.primaryHistory && draft.item.provisional === true;
   const discardDisabled = discardableDraft && (Boolean(draft.owner) || runtimeSubmissionPending(s.conversationId));
   const unlisted = s.conversationId && !s.nativeListed;
   const reason = unlisted ? uiText('没有可安全操作的原生历史文件，无法归档或删除。', 'No verified history file is available to archive or delete.')
@@ -976,7 +976,7 @@ export function belongsToWithoutHistory(record) {
 // its server identity or hide a draft with input or an unresolved upload.
 function blankProjectSlot(record) {
   const { item, owner, draft } = record;
-  if (!item.projectDraft || !item.provisional || owner || item.hasHistory || item.draftUnavailable
+  if (!item.projectDraft || !item.provisional || owner || item.primaryHistory || item.hasHistory || item.draftUnavailable
     || draft || runtimeSubmissionPending(item.conversationId) || pendingProjectDraftSend(item)
     || restoreRuntimeDraft(projectRuntimeDraftKey(item)) || savedRuntimeInputs(record, runtimeStore.backendInstance())) return false;
   const uploads = readAttachmentSnapshot(provisionalAttachmentKey(record, runtimeStore.backendInstance()));

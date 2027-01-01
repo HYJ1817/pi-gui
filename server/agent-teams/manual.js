@@ -15,6 +15,7 @@ export function startManual(state, scope, command, now) {
   fields(command, ['type', 'revision', 'presetId', 'issue', 'excerpt']);
   const preset = state.presets.find(p => p.id === command.presetId);
   check(preset, 'conflict');
+  check(!preset.workflow, 'denied');
   check(state.runs.length < 128, 'capacity');
   const excerpt = excerptText(command.excerpt, 1200);
   const hash = digest(excerpt);

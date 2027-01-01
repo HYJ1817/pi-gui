@@ -13,13 +13,22 @@ const same = (a, b) => Boolean(a && b && OWNER_KEYS.every(k => Object.hasOwn(a, 
 const text = value => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 300) : null;
 let commandSequence = 0;
 const commandId = () => globalThis.crypto?.randomUUID?.() || `runtime-model-${Date.now()}-${++commandSequence}`;
+// Match the public Pi model projection. Rates are catalog metadata, not
+// actual charges. Never propagate the raw Model or arbitrary cost keys.
+export function modelRates(cost) {
+  const rates = {};
+  for (const key of ['input', 'output', 'cacheRead', 'cacheWrite']) {
+    if (Number.isFinite(cost?.[key]) && cost[key] >= 0) rates[key] = cost[key];
+  }
+  return Object.keys(rates).length ? rates : null;
+}
 function safeModel(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const identity = modelIdentity(raw);
   if (!identity.providerId || !identity.modelId) return null;
   const capability = modelCapability(raw);
   return { ...identity, provider: identity.providerId, id: identity.modelId,
-    name: text(raw.name) || identity.modelId, reasoning: capability.reasoning.supported, capability };
+    name: text(raw.name) || identity.modelId, reasoning: capability.reasoning.supported, capability, cost: modelRates(raw.cost) };
 }
 const empty = () => ({ model: null, models: [], thinkingLevel: null, levels: null, readStatus: 'unconfirmed', reasoning: null, capability: null, sessionName: null, pending: false, notice: '' });
 const matchesModel = (left, right) => left?.providerId === right?.providerId && left?.modelId === right?.modelId;
@@ -185,6 +194,13 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
     // An external write or a transport cut can invalidate a pair in flight.
     if (signal?.aborted || !current(id, entry, token) || entry.value.readStatus === 'stale') return false;
     if (!state?.ok || !state.data || !Object.hasOwn(state.data, 'model')) return false;
+    // Older peers can omit the native session ID. An explicit conflict
+    // invalidates the whole read, including any cached selectable models.
+    if (owner.sessionId && state.data.sessionId != null && state.data.sessionId !== owner.sessionId) {
+      entry.catalogValid = false;
+      entry.confirmedIntent = null;
+      return false;
+    }
     const model = safeModel(state.data.model);
     if (state.data.model && !model) return false;
     if (catalogEpoch === entry.catalogEpoch && available?.ok && Array.isArray(available.data?.models)) {
@@ -280,7 +296,12 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
     return flight;
   }
   function invalidate() {
-    for (const entry of entries.values()) { entry.catalogValid = false; entry.catalogEpoch++; entry.confirmedIntent = null; }
+    for (const [id, entry] of entries) {
+      entry.catalogValid = false;
+      entry.catalogEpoch++;
+      entry.confirmedIntent = null;
+      notify(id);
+    }
     for (const [id, draft] of drafts) {
       draft.valid = false; draft.token++; draft.flight = null;
       Object.assign(draft.value, { preparing: false, levels: null, thinkingLevel: null, readStatus: 'unconfirmed' });

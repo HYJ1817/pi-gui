@@ -36,6 +36,10 @@ import { modelIdentity, modelCapability, modelCapabilitySummary } from './model-
 import { thinkingAvailability as sharedThinkingAvailability } from './thinking-availability.js';
 import { pickerProviderEnabled, pickerProvidersNotice, retryPickerProviders } from './provider-management/picker-visibility.js';
 import { uiText } from './ui-language.js';
+import { agentDirectory, chatProfile } from './agent-selector.js';
+import { agentGlyph } from './agent-model-menu.js';
+import { agentVisible } from './agent-visibility.js';
+import { modelList } from './agent-model-list.js';
 
 /* Thinking 档位的说明文案。这是**展示文案**不是档位清单 —— 档位一律来自 Pi 的
  * get_available_thinking_levels；这里只是给已知的名字配一句人话，配不上就不配。 */
@@ -69,6 +73,14 @@ pop.ownerDocument.addEventListener('pi-gui:provider-visibility-change', () => {
   if (!options || !popVisible() || pop.hidden || !pop.classList.contains('model-menu')
       || currentAnchor() !== options.anchor || !options.isCurrent()) return;
   renderModelPicker({ ...options, preserve: true, keepBusy: true });
+});
+// A pending independent probe can outlive the project model catalog.
+// Drop the native rows before any later search or probe redraw reuses them.
+pop.ownerDocument.addEventListener('pi-gui:model-catalog-change', () => {
+  const options = activeMenuOptions;
+  if (!options || !popVisible() || pop.hidden || !pop.classList.contains('model-menu')
+      || currentAnchor() !== options.anchor || !options.isCurrent()) return;
+  renderModelPicker({ ...options, models: [], catalogValid: false, preserve: true, keepBusy: true });
 });
 /* 滑动提交后紧接着会重绘（滑杆短暂禁用）。如果用户是用
  * 键盘/拖动操作的，回读完成后的那次重绘要把焦点还给滑杆，否则下一次方向键
@@ -404,23 +416,23 @@ function createModelSearch() {
   const search = document.createElement('input');
   search.type = 'search';
   search.className = 'ui3-model-search ds-readable-placeholder';
-  search.placeholder = '搜索模型';
-  search.setAttribute('aria-label', '搜索模型');
+  search.placeholder = uiText('搜索模型', 'Search models');
+  search.setAttribute('aria-label', search.placeholder);
   markFocusable(search, 'search');
 
   const clear = document.createElement('button');
   clear.type = 'button';
   clear.className = 'model-search-clear';
-  clear.setAttribute('aria-label', '清除搜索');
-  clear.title = '清除搜索';
+  clear.title = uiText('清除搜索', 'Clear search');
+  clear.setAttribute('aria-label', clear.title);
   clear.appendChild(createIcon('close', { size: 12, className: 'model-search-clear-ic' }));
   markFocusable(clear, 'clear');
 
   const gear = document.createElement('button');
   gear.type = 'button';
   gear.className = 'model-menu-settings';
-  gear.setAttribute('aria-label', '模型与供应商设置');
-  gear.title = '模型与供应商设置';
+  gear.title = uiText('模型与供应商设置', 'Model and provider settings');
+  gear.setAttribute('aria-label', gear.title);
   gear.appendChild(createIcon('settings', { size: 14, className: 'model-menu-settings-ic' }));
   markFocusable(gear, 'settings');
 
@@ -429,9 +441,9 @@ function createModelSearch() {
   clear.onclick = () => { if (current()) clearModelSearch(search); };
   gear.onclick = () => {
     if (!current()) return;
-    const { onOpenSettings } = activeMenuOptions;
+    const { onOpenSettings, agentSettings } = activeMenuOptions;
     closePop();
-    onOpenSettings?.();
+    (agentSettings || onOpenSettings)?.();
   };
   const updateResults = event => {
     if (!current() || isPopoverComposing(event) || search.value === menuState?.query) return;
@@ -453,6 +465,14 @@ function createModelSearch() {
 }
 
 /* ---------- Chip 状态 ---------- */
+
+export function projectModelTitle(model, thinking, preview = false) {
+  const { providerId, modelId } = modelIdentity(model);
+  const label = model?.name || modelId || uiText('模型', 'Model');
+  return [uiText('项目 Pi', 'Project Pi'), label, providerId, modelId !== label && modelId,
+    thinking, preview ? uiText('模型与思考偏好，发送时由 Pi 确认', 'Model and thinking preferences, confirmed by Pi on send')
+      : uiText('模型与思考等级', 'Model and thinking level')].filter(Boolean).join(' · ');
+}
 
 /* 给 Chip 挂一个可供 CSS 选择的状态值。Chip 的文案与 disabled 仍由 composer.js 的
  * renderModelControls 决定（那是它的职责）；这里只补一个它表达不了的东西：
@@ -491,6 +511,7 @@ function sectionExists(section, recentCount, groups) {
   if (typeof section === 'string' && section.startsWith('provider:')) {
     return groups.has(section.slice('provider:'.length));
   }
+  if (typeof section === 'string' && section.startsWith('agent:')) return true;
   return false;
 }
 
@@ -556,6 +577,7 @@ export function renderModelPicker({
   preparing = false,
   catalogValid = true,
   onRetryCatalog = null,
+  agentRoutes, primary = null,
   readStatus = 'success',
   onSelect = () => {},
   onSelectThinking = () => {},
@@ -590,6 +612,9 @@ export function renderModelPicker({
     ? (isPopoverComposing() ? menuState.query : previousSearch.value) : '';
   const keepSearchFocus = previousSearch && document.activeElement === previousSearch;
   const previousSection = wasOpen ? menuState?.section : null;
+  const visit = wasOpen ? menuState?.visit : agentRoutes?.();
+  const routes = visit?.current() ? visit : null;
+  const detection = wasOpen && routes ? menuState.detection : {};
   const paneFrame = wasOpen && providerMotion ? paneMotion?.sample({ activeOnly: true }) : null;
   if (!wasOpen || providerMotion) cancelPaneMotion();
 
@@ -601,14 +626,14 @@ export function renderModelPicker({
 
   activeMenuOptions = {
     models, current, pending, levels, currentLevel, readStatus, preview, preparing, catalogValid, onRetryCatalog,
-    onSelect, onSelectThinking, onClose, onOpenSettings, onRefresh,
+    onSelect, onSelectThinking, onClose, onOpenSettings, onRefresh, agentRoutes, primary,
     capabilitySummary, title, anchor: targetAnchor, isCurrent,
   };
   const renderOptions = activeMenuOptions;
 
   // 必须在共享视图末端过滤：Runtime 可能为当前选中项补行，Pi 刷新也会再次
   // 返回停用服务的模型。分组、最近使用和搜索都只能从同一个可见集合派生。
-  const list = Array.isArray(models) ? models.filter(model => {
+  const list = catalogValid && Array.isArray(models) ? models.filter(model => {
     const { providerId, modelId } = modelIdentity(model);
     return modelId && pickerProviderEnabled(providerId);
   }) : [];
@@ -621,9 +646,18 @@ export function renderModelPicker({
   /* 输入框保留用户原样大小写与光标；匹配时才折叠大小写。
    * menuState.query 也存原样，重绘回来才不会把「GLM」改写成「glm」。 */
   const query = previousQuery.trim().toLocaleLowerCase();
-  let section = previousSection;
+  const agentEntries = detection.directory ? detection.directory.agents
+    .filter(agent => agentVisible(agent.id))
+    .map(agent => ({
+      ...agent, name: agent.id === 'pi' ? uiText('隔离 Pi', 'Isolated Pi') : agent.name,
+      count: detection.directory.entries.filter(entry => entry.driver.id === agent.id && entry.available).length,
+    })).filter(agent => agent.count > 0) : [];
+  let section = previousSection || (routes && primary && 'agent:' + primary.agent);
+  if (section === 'agents' && agentEntries.length) section = 'agent:' + agentEntries[0].id;
+  if (!routes && section?.startsWith('agent:')) section = null;
+  if (routes && !list.length && agentEntries.length && section !== 'project' && !section?.startsWith('agent:')) section = 'agent:' + agentEntries[0].id;
   if (!query) {
-    if (!sectionExists(section, recent.length, groups)) {
+    if (!(routes && (section === 'agents' || section === 'project' && primary && !list.length)) && !sectionExists(section, recent.length, groups)) {
       section = recent.length
         ? 'recent'
         : currentProvider && groups.has(currentProvider)
@@ -631,17 +665,45 @@ export function renderModelPicker({
           : providerIds[0] ? 'provider:' + providerIds[0] : 'recent';
     }
   }
-  menuState = { section, query: previousQuery };
+  menuState = { section, query: previousQuery, visit: routes, detection };
+  const agentPane = routes && !query && (section === 'agents' || section.startsWith('agent:'));
 
+  if (agentPane && routes.openSettings) renderOptions.agentSettings = routes.openSettings;
   if (!wasOpen) pop.replaceChildren();
   pop.classList.add('model-menu');
   // Keep the input connected and the three animated parts mounted on refresh.
   const searchRow = previousSearch?.parentElement || createModelSearch();
+  const gear = searchRow.querySelector('.model-menu-settings');
+  gear.title = agentPane && routes.openSettings ? uiText('智能体提供方', 'Agent providers') :
+    uiText('模型与供应商设置', 'Model and provider settings');
+  gear.setAttribute('aria-label', gear.title);
   const search = searchRow.querySelector('.ui3-model-search');
   searchRow.querySelector('.model-search-clear').hidden = !query;
   if (!searchRow.parentElement) pop.appendChild(searchRow);
   const menuCurrent = () => activeMenuOptions === renderOptions && isCurrent() && popVisible()
     && currentAnchor() === targetAnchor && pop.contains(searchRow);
+  const probeAgents = async () => {
+    if (!routes || !routes.current() || menuState?.detection !== detection || !popVisible() ||
+        currentAnchor() !== targetAnchor || detection.pending || detection.result || detection.failed) return;
+    detection.pending = true;
+    detection.failed = false;
+    const valid = () => menuState?.detection === detection && routes.current() && popVisible() &&
+      currentAnchor() === targetAnchor && activeMenuOptions?.isCurrent() && pop.contains(searchRow);
+    try {
+      const result = await routes.probe();
+      if (!valid()) return;
+      const { models } = chatProfile(result);
+      if (!result.catalog) throw Error('catalog');
+      detection.directory = agentDirectory(result.catalog, null, new Set(models.map(model => model.id)));
+      detection.result = result;
+    } catch {
+      if (valid()) detection.failed = true;
+    } finally {
+      detection.pending = false;
+      if (valid()) renderModelPicker({ ...activeMenuOptions, preserve: true });
+    }
+  };
+  if (routes && !wasOpen && !detection.result && !detection.failed) queueMicrotask(() => void probeAgents());
 
   /* ---------- 主体：左栏 + 右列表 ---------- */
   const body = pop.querySelector(':scope > .model-menu-body') || document.createElement('div');
@@ -650,7 +712,7 @@ export function renderModelPicker({
   const rail = document.createElement('div');
   rail.className = 'model-rail';
   rail.setAttribute('role', 'tablist');
-  rail.setAttribute('aria-label', '模型来源');
+  rail.setAttribute('aria-label', uiText('模型来源', 'Model sources'));
   rail.setAttribute('aria-orientation', 'vertical');
 
   const matches = query ? list.filter((model) => matchesQuery(model, query)) : [];
@@ -662,15 +724,25 @@ export function renderModelPicker({
   }
 
   const railEntries = [];
-  if (query && (list.length || catalogValid)) {
-    railEntries.push({ section: 'search', label: '搜索结果', count: matches.length, active: true });
+  if (!list.length && routes?.useProject && !query && (primary || agentEntries.length)) railEntries.push({
+    section: 'project', label: uiText('项目 Pi', 'Project Pi'), count: '', agent: 'pi-runtime', active: section === 'project' || !primary && !agentPane,
+  });
+  const alternatives = detection.directory ? modelList(detection.directory.entries, { query })
+    .filter(item => agentVisible(item.entry.driver.id)) : [];
+  const searchResults = query && (list.length || catalogValid || alternatives.length);
+  if (searchResults) {
+    railEntries.push({ section: 'search', label: uiText('搜索结果', 'Results'), count: matches.length + alternatives.length, active: true });
     for (const provider of providerIds) {
       const count = matchGroups.get(provider)?.length || 0;
       if (count) railEntries.push({ section: 'provider:' + provider, label: provider, count, provider });
     }
+    for (const agent of agentEntries) {
+      const count = alternatives.filter(item => item.entry.driver.id === agent.id).length;
+      if (count) railEntries.push({ section: 'agent:' + agent.id, label: agent.name, count, agent: agent.id });
+    }
   } else {
     if (recent.length) {
-      railEntries.push({ section: 'recent', label: '最近使用', count: recent.length, active: section === 'recent' });
+      railEntries.push({ section: 'recent', label: uiText('最近使用', 'Recent'), count: recent.length, active: section === 'recent' });
     }
     for (const provider of providerIds) {
       railEntries.push({
@@ -681,8 +753,14 @@ export function renderModelPicker({
         provider,
       });
     }
+    for (const agent of agentEntries) {
+      railEntries.push({ section: 'agent:' + agent.id, label: agent.name, count: agent.count,
+        active: section === 'agent:' + agent.id, agent: agent.id });
+    }
   }
 
+  if (routes && !agentEntries.length) railEntries.push({ section: 'agents', label: uiText('其他 Agent', 'Other agents'),
+    count: '', active: section === 'agents' && !query });
   for (const entry of railEntries) {
     const item = document.createElement('button');
     item.type = 'button';
@@ -700,10 +778,18 @@ export function renderModelPicker({
     const count = document.createElement('span');
     count.className = 'model-rail-count pop-provider-count';
     count.textContent = String(entry.count);
+    if (entry.agent || entry.provider) item.append(createIcon(agentGlyph(entry.agent || 'pi'), {
+      size: 15, ownerDocument: document,
+    }));
     item.append(name, count);
 
     item.onclick = () => {
       if (!menuCurrent() || isPopoverComposing()) return;
+      if (entry.section === 'project') {
+        closePop({ restoreFocus: true, immediate: true });
+        routes.useProject();
+        return;
+      }
       if (entry.section !== 'search') search.value = '';
       menuState.section = entry.section;
       renderModelPicker({ ...activeMenuOptions, preserve: true, providerMotion: true });
@@ -726,7 +812,7 @@ export function renderModelPicker({
   listWrap.replaceChildren();
   listWrap.className = 'model-pane-list';
   listWrap.setAttribute('role', 'menu');
-  listWrap.setAttribute('aria-label', '模型列表');
+  listWrap.setAttribute('aria-label', uiText('模型列表', 'Models'));
   listWrap.setAttribute('aria-busy', String(modelBusy));
 
   const addGroupLabel = (provider) => {
@@ -740,7 +826,7 @@ export function renderModelPicker({
     const { providerId, modelId } = modelIdentity(model);
     const provider = providerId || PROVIDER_FALLBACK;
     const id = modelId || model?.name || '';
-    const on = Boolean(currentKey) && modelKey(provider, id) === currentKey;
+    const on = !primary && Boolean(currentKey) && modelKey(provider, id) === currentKey;
     const name = typeof model?.name === 'string' && model.name.trim() ? model.name.trim() : id;
     const summary = capabilitySummary(model);
     const facts = capabilityFacts(model);
@@ -762,6 +848,7 @@ export function renderModelPicker({
          * 最近使用不在这里写：调用方要等 Pi 回读确认身份一致后才记录。 */
         if (on || !menuCurrent() || !pickerProviderEnabled(providerId)) return;
         onSelect(provider, id);
+        if (primary && currentAnchor() === targetAnchor) closePop({ restoreFocus: true, immediate: true });
       },
     });
     item.classList.add('ui3-model-item');
@@ -784,7 +871,58 @@ export function renderModelPicker({
     return item;
   };
 
-  if (!list.length) {
+  const agentRows = () => {
+    const rows = !query && section?.startsWith('agent:')
+      ? alternatives.filter(item => item.entry.driver.id === section.slice('agent:'.length)) : alternatives;
+    for (const { entry, label, source } of rows) {
+      const route = detection.directory.selection(detection.directory.choose(entry));
+      if (!route) continue;
+      // Keep the disambiguator intact even when a model ID equals the driver name.
+      const origin = new Set([entry.driver.name, entry.provider.name]);
+      for (const name of source.split(' · ')) origin.delete(name);
+      const sub = [...origin, source, route.permission === 'full'
+        ? uiText('完整权限 · 原生工具', 'Full access · Native tools')
+        : uiText('隔离 · 无工具', 'Isolated · No tools')].filter(Boolean).join(' · ');
+      const on = primary?.agent === route.agent && primary.provider === route.provider && primary.model === route.model;
+      const item = popItem({ label, sub, on, onClick() {
+        if (!menuCurrent() || !routes.current() || !listWrap.contains(item) || isPopoverComposing()) return;
+        closePop({ restoreFocus: true, immediate: true });
+        routes.select(route, detection.result);
+      } });
+      item.classList.add('ui3-model-item');
+      item.dataset.agent = route.agent;
+      item.title = [entry.driver.name, route.provider, route.model].join(' · ');
+      item.setAttribute('aria-label', `${label} · ${sub}`);
+      item.dataset.modelId = route.model;
+      item.setAttribute('role', 'menuitemradio');
+      item.setAttribute('aria-checked', String(on));
+      markFocusable(item, 'agent:' + entry.key);
+      listWrap.append(item);
+    }
+  };
+  if (agentPane) {
+    const selectedAgent = agentEntries.find(agent => section === 'agent:' + agent.id);
+    paneTitle.textContent = selectedAgent?.name || uiText('其他 Agent', 'Other agents');
+    paneCount.textContent = selectedAgent ? String(selectedAgent.count) : '';
+    if (selectedAgent) agentRows();
+    else {
+      if (detection.failed) addGroupLabel(uiText('检测失败，请重试', 'Check failed. Try again.'));
+      else if (detection.directory) addGroupLabel(uiText('暂无可用模型', 'No models available'));
+      const button = popItem({ label: uiText('刷新 Agent 列表', 'Refresh agents'), onClick() {
+        if (!menuCurrent() || !routes.current() || detection.pending || isPopoverComposing()) return;
+        detection.result = detection.directory = null;
+        detection.failed = false;
+        void probeAgents();
+      } });
+      button.dataset.agentProbe = '';
+      button.disabled = !detection.failed && !detection.result;
+      button.setAttribute('aria-busy', String(button.disabled));
+      button.classList.add('ui3-model-item');
+      button.setAttribute('role', 'menuitem');
+      markFocusable(button, 'agent:probe');
+      listWrap.append(button);
+    }
+  } else if (!list.length && !searchResults) {
     paneTitle.textContent = '模型';
     paneCount.textContent = preparing || pending || !catalogValid ? '' : '0';
     if (!preparing && !pending) {
@@ -813,21 +951,25 @@ export function renderModelPicker({
       listWrap.appendChild(empty);
     }
   } else if (query) {
-    paneTitle.textContent = '搜索结果';
-    paneCount.textContent = String(matches.length);
-    if (!matches.length) {
+    paneTitle.textContent = uiText('搜索结果', 'Search results');
+    paneCount.textContent = String(matches.length + alternatives.length);
+    if (!matches.length && !alternatives.length) {
       const empty = document.createElement('div');
       empty.className = 'model-menu-empty';
-      empty.textContent = '没有匹配的模型';
+      empty.textContent = uiText('没有匹配的模型', 'No matching models');
       listWrap.appendChild(empty);
     } else {
       for (const [provider, providerModels] of matchGroups) {
         addGroupLabel(provider);
         for (const model of providerModels) addRow(model, { showProvider: true });
       }
+      if (alternatives.length) {
+        addGroupLabel(uiText('其他 Agent', 'Other agents'));
+        agentRows();
+      }
     }
   } else if (section === 'recent') {
-    paneTitle.textContent = '最近使用';
+    paneTitle.textContent = uiText('最近使用', 'Recent');
     paneCount.textContent = String(recent.length);
     const recentGroups = new Map();
     for (const model of recent) {
@@ -859,9 +1001,12 @@ export function renderModelPicker({
   if (!body.parentElement) pop.appendChild(body);
 
   /* ---------- 底部：思考等级档位滑块（UI Moments Notch Slider） ---------- */
-  const canSelectThinking = availability.state === 'ready' && !pending && !thinkingBusy;
+  // Only a native-only search can expose the project's reasoning controls.
+  const hideThinking = Boolean(primary || agentPane || (routes && query && (!matches.length || alternatives.length)));
+  const canSelectThinking = !hideThinking && availability.state === 'ready' && !pending && !thinkingBusy;
   const thinkSection = pop.querySelector(':scope > .model-thinking') || document.createElement('div');
   thinkSection.className = 'model-thinking';
+  thinkSection.hidden = hideThinking;
   thinkSection.setAttribute('aria-busy', String(modelBusy || Boolean(thinkingBusy)));
 
   const sliderLevels = availability.levels;
@@ -1020,7 +1165,7 @@ export function renderModelPicker({
       /* 提交瞬间再读一次调用方状态：拖动期间模型被切换、档位被回读、菜单被关闭
        * 或进入 pending，都不能拿旧闭包里的 canSelectThinking 发 RPC。 */
       const canCommitNow = (level) => {
-        if (!menuLive() || thinkingBusy) return false;
+        if (!menuLive() || !state.canSelectThinking || thinkingBusy) return false;
         const opts = activeMenuOptions;
         if (!opts || opts.pending) return false;
         const now = thinkingAvailability({

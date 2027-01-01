@@ -50,8 +50,43 @@ async function fixture(t, mode = 'normal', dirs = scope(), options = {}) {
     }
     assert.equal(child.exitCode, 0, 'fixture exited abnormally');
   });
-  return { session, calls, events };
+  return { session, calls, events, child };
 }
+
+for (const mode of ['queue-full', 'not-writable', 'write-throws', 'write-error']) {
+  test(mode + ' distinguishes local turn rejection from an attempted pipe write', async t => {
+    let child;
+    const result = await fixture(t, 'normal', scope(), {
+      expectedAccount: 'user-test',
+      guard(stage) {
+        if (stage !== 'turn') return;
+        if (mode === 'queue-full') Object.defineProperty(child.stdin, 'writableLength', { value: 512 * 1024 });
+        if (mode === 'not-writable') Object.defineProperty(child.stdin, 'writable', { value: false });
+        if (mode === 'write-throws') child.stdin.write = () => { throw Error('fixture pipe write failure'); };
+        if (mode === 'write-error') child.stdin.write = () => {
+          queueMicrotask(() => child.stdin.emit('error', Error('fixture pipe write failure')));
+          return false;
+        };
+      },
+    });
+    child = result.child;
+    await result.session.start({ model });
+    const local = mode === 'queue-full' || mode === 'not-writable';
+    await assert.rejects(result.session.turn({ text: 'must not replay this turn' }), {
+      code: local ? 'transport_blocked' : 'transport_error', acceptance: local ? 'not_sent' : 'unknown',
+    });
+    await result.session.close();
+    assert.equal(result.calls().filter(name => name === 'turn/start').length, 0);
+  });
+}
+
+test('read-only input remains capped before any turn request', async t => {
+  const { session, calls } = await fixture(t);
+  await session.start({ model });
+  await assert.rejects(session.turn({ text: 'q'.repeat(64001) }), { code: 'invalid_input', acceptance: 'not_sent' });
+  assert(!calls().includes('turn/start'));
+  assert.equal((await session.turn({ text: 'still usable' })).status, 'completed');
+});
 
 test('production actions remain closed without a qualified owner, regardless of untrusted flags', async () => {
   const { createCodexInteractive } = await import('../server/agents/codex-interactive.js');

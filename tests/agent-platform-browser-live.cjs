@@ -31,7 +31,8 @@ function assets(req, res) {
   res.writeHead(404); res.end();
 }
 async function main() {
-  const script = await buildFixture(world);
+  let entries;
+  const script = await buildFixture(world, { onBranch: rows => { entries = rows; } });
 
   const model = process.env.PI_GUI_CODEX_LIVE;
   assert.ok(MAGPIE_MODELS.includes(model));
@@ -60,6 +61,7 @@ async function main() {
       } };
     } } };
   } });
+  f.a.entries = entries;
   const report = { platform: process.platform, fixture: 'Chrome, HTTP, synthetic Pi parent, native Codex', checks: [], errors: [] };
   let driver;
   try {
@@ -75,7 +77,7 @@ async function main() {
       await js('document.fonts.ready.then(()=>true)');
       await sleep(180);
       const data = await js('(' + function () {
-        const root = document.querySelector('.agent-platform') || document.querySelector('.pt-page');
+        const root = document.querySelector('#runtimeView .runtime-conversation:not([hidden])');
         const visible = [...root.querySelectorAll('button, textarea, input, summary')].filter(n => n.offsetWidth);
         return { width: innerWidth, height: innerHeight, language: document.documentElement.lang,
           dpr: devicePixelRatio, scale: getComputedStyle(document.documentElement).getPropertyValue('--font-scale'),
@@ -94,7 +96,7 @@ async function main() {
       const until = async expression => {
         const start = Date.now();
         while (Date.now() - start < 90000) {
-          if (await js('document.querySelector(".ac-error")?.hidden === false || document.querySelector(".agent-conversations")?.innerText.includes("发送结果未知")')) throw Error('chat reported failure');
+          if (await js('!!document.querySelector("#runtimeView [data-primary-turn] [data-state=failed]")')) throw Error('chat reported failure');
           if (await js(expression)) return;
           await sleep(150);
         }
@@ -117,52 +119,38 @@ async function main() {
         await wait('pt.view()==="runtime" && document.querySelector("#runtimeView .rtc-composer textarea")', 'runtime');
       }
       const input = project === 'A' ? '#runtimeView .rtc-composer textarea' : '#input';
-      await wait(show(input), 'visible composer');
-      await fill(input, 'draft-' + project);
-      const before = f.calls.length;
-      await click('#projectTasks');
-      await wait(show('.pt-collaborate'), 'tasks');
-      assert.equal(f.calls.length, before);
-      await shot(prefix + '-entry');
-      await click('.pt-collaborate');
-      await wait(show('.ap-material summary'), 'material');
-      await wait('!document.querySelector(".agent-conversations").hasAttribute("aria-busy")', 'history loaded');
-      assert.equal(await js('document.querySelector(".ac-error").hidden'), true);
-      await shot(prefix + '-chat');
-      assert.equal(f.calls.length, before + 1);
-      await click('.ap-material summary');
-      await fill('[data-platform=files]', 'notice.txt');
-      await click('[data-platform=preview]');
-      await wait(show('[data-platform=attach]'), 'attach');
-      assert.equal(await js('pt.body().includes("Example ' + (project === 'A' ? 0 : 2) + '")'), true);
-      await shot(prefix + '-material');
-      await click('[data-platform=attach]');
-      await click('[data-conversation=new]');
-
+      await wait(show(input) + ' && !document.querySelector(' + JSON.stringify(input) + ').disabled', 'visible composer');
+      const menu = '#composerPopover ';
+      const sendButton = '#runtimeView .rtc-composer .rtc-send';
       assert.equal(launched, 0);
-      await click('[data-conversation=probe]');
-      await until('!document.querySelector("[data-conversation=probe]").disabled');
-      await click('[data-field=codex-model]');
-      await wait(show('.ds-picker-option'), 'model menu');
-      await click('.ds-picker-option[data-value="' + model + '"]');
+      await click('.rtc-model-trigger');
+      await until(show(menu + '[data-section="agent:codex"]'));
+      await click(menu + '[data-section="agent:codex"]');
+      await click(menu + '[data-agent=codex][data-model-id="' + model + '"]');
+      await until('document.querySelector("#composerPopover").hidden');
+      assert.equal(await js('!!document.querySelector("#codexChat,.ac-prompt")'), false);
+      await shot(prefix + '-selected');
       const send = async (prompt, count) => {
-        await fill('[data-conversation=prompt]', prompt);
-        await click('[data-conversation=review]');
-        await wait(show('[data-conversation=confirm]'), 'confirmation');
+        await fill(input, prompt);
+        await click(sendButton);
+        await until(show('#confirmLayer .btn.primary'));
         assert.equal(launched, count);
-        await click('[data-conversation=confirm]');
-        await until('document.querySelectorAll(".ac-user").length >= ' + count +
-          ' && !document.querySelector("[data-conversation=probe]").disabled');
+        assert.ok(await js('document.querySelector("#confirmCard").textContent.includes(' + JSON.stringify(prompt) + ')'));
+        await click('#confirmLayer .btn.primary');
+        await until('document.querySelectorAll("#runtimeView [data-primary-turn] [data-state=complete]").length === ' + count +
+          ' && !document.querySelector("' + input + '").value');
         assert.equal(launched, count + 1);
         assert.equal(owner.liveCount(), 0);
       };
-      await send('Remember the word AZURE. Reply only with the digit after Example in the file.', 1);
+      const material = await f.request(f.a, 'material', 'preview', { selection: { files: ['notice.txt'] } });
+      assert.ok(material.ok && material.result.text.includes('Example 0'));
+      await send('Remember the word AZURE. Reply only with the digit after Example in the following excerpt.\n' + material.result.text, 1);
       await send('Reply only with the word I asked you to remember.', 2);
-      const messages = await js('[...document.querySelectorAll(".ac-message:not(.ac-user)")].map(n=>n.innerText.trim()).filter(Boolean)');
+      const messages = await js('[...document.querySelectorAll("#runtimeView [data-primary-turn] .rtc-assistant-text")].map(n=>n.innerText.trim()).filter(Boolean)');
       assert.ok(messages.includes('0') && messages.includes('AZURE'), 'answer not visible');
       await shot('real-conversation');
-      const list = await f.request(f.a, 'conversations', 'read');
-      assert.ok(list.ok && list.result.items.length === 1 && list.result.items[0].revision === 2);
+      const list = await f.request(f.a, 'primary', 'read');
+      assert.ok(list.ok && list.result.turns.length === 2 && list.result.revision === 2);
       assert.deepEqual(f.actions, []);
       assert.equal(fs.readFileSync(path.join(f.a.workspace.cwd, 'notice.txt'), 'utf8'), 'Example 0');
     }

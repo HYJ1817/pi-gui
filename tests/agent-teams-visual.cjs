@@ -261,6 +261,31 @@ async function automaticReview(driver, capture, target, name) {
   await evaluate('fixture.querySelector("[data-team=opinions]").scrollIntoView({block:"start"});true');
   await capture('review-source', true);
   assert.equal(count, 3);
+  await evaluate('owner.dispose();true');
+  let dispatched = 0, cleaned = 0;
+  const retry = await reviewFixture({ dispatch(task, { onCleanup }) {
+    if (++dispatched === 3) return receipt(task);
+    onCleanup(async () => { cleaned++; });
+    throw Object.assign(Error(), { code: 'cleanup_pending' });
+  } });
+  const sealed = await retry.act(retry.command);
+  await evaluate('(async()=>{window.owner=api.mountAgentTeams(fixture,{read:async()=>('
+    + JSON.stringify(sealed) + '),act:cmd=>new Promise(resolve=>{window.pending={cmd,resolve}})});'
+    + 'await owner.ready;fixture.scrollTop=0;return true})()');
+  for (const remaining of [1, 0]) {
+    await evaluate('fixture.querySelector("[data-team=retry-cleanup]").scrollIntoView({block:"center"});true');
+    await click(target('retry-cleanup'));
+    await wait('!!window.pending', 'cleanup command');
+    const action = await evaluate('pending.cmd');
+    assert.equal(action.type, 'cleanupReview');
+    const confirmed = await retry.service.controlBound(action);
+    await evaluate('pending.resolve(' + JSON.stringify(confirmed) + ');window.pending=null;true');
+    await wait('fixture.querySelectorAll("[data-team=retry-cleanup]").length===' + remaining, 'remaining cleanups');
+    assert.equal(await evaluate('fixture.innerText.includes("A 已通过")'), false);
+    await capture('review-cleanup-' + remaining, true);
+  }
+  assert.equal(dispatched, 3);
+  assert.equal(cleaned, 2);
 }
 
 async function platformReview(driver, platform, capture) {

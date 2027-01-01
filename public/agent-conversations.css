@@ -33,6 +33,24 @@
 }
 .agent-conversations .ac-nav { align-self: stretch; }
 .agent-conversations .ac-model { flex: 1 1 240px; }
+.agent-conversations .ac-model-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ui-space-1);
+  min-width: 0;
+  max-width: 100%;
+  min-height: 34px;
+  padding-inline: var(--ui-space-2);
+  text-align: left;
+}
+.agent-conversations .ac-model-trigger svg:first-child { flex: 0 0 auto; color: var(--ds-text-secondary); }
+.agent-conversations .ac-model-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-conversations .ac-model-trigger svg:last-child { flex: 0 0 auto; color: var(--ds-text-muted); }
 .agent-conversations .ac-stack:not([hidden]) {
   display: flex;
   flex-direction: column;
@@ -84,16 +102,25 @@
   line-height: var(--leading-caption);
   overflow-wrap: anywhere;
 }
-.agent-conversations .ac-setup summary {
+.agent-conversations :is(.ac-setup, .ac-details) summary {
   cursor: pointer;
   width: fit-content;
   min-height: var(--ds-control-size);
   padding-block: var(--ui-space-1);
   border-radius: var(--radius-xs);
 }
-.agent-conversations .ac-setup summary:hover { background: var(--ds-bg-hover); }
-.agent-conversations .ac-setup summary:active { background: var(--ds-bg-active); }
+.agent-conversations :is(.ac-setup, .ac-details) summary:hover { background: var(--ds-bg-hover); }
+.agent-conversations :is(.ac-setup, .ac-details) summary:active { background: var(--ds-bg-active); }
 .agent-conversations .ac-summary { white-space: pre-line; }
+.agent-conversations .ac-transfer-turn {
+  padding-block: var(--ui-space-1);
+  font-size: var(--text-md);
+  line-height: var(--leading-message);
+  user-select: text;
+}
+.agent-conversations .ac-transfer-turn .ac-hint { margin-top: var(--ui-space-2); }
+.agent-conversations .ac-handoff .ac-row { margin-top: var(--ui-space-2); }
+.agent-conversations .ac-handoff .btn { white-space: normal; height: auto; min-height: var(--ds-control-size); }
 .agent-conversations .ac-error {
   color: var(--ds-text-danger);
   font-size: var(--text-sm);
@@ -120,7 +147,7 @@
   font-size: var(--text-sm);
   line-height: var(--leading-ui);
 }
-.agent-conversations .ac-setup summary:focus-visible,
+.agent-conversations :is(.ac-setup, .ac-details) summary:focus-visible,
 .agent-conversations .ac-log:focus-visible,
 .agent-conversations .ac-preview:focus-visible {
   outline: 2px solid var(--ds-focus);
@@ -136,3 +163,76 @@
 .agent-conversations .ac-prompt::placeholder { color: var(--ds-text-secondary); }
 .agent-conversations .ac-row > * { max-width: 100%; }
 .agent-conversations .ac-log:empty { display: none; }
+
+/* The route lives in the composer. Capabilities stay in the disclosure. */
+.agent-conversations .ac-workbench .ac-model,
+.agent-conversations .ac-composer-actions .ac-model {
+  flex: 1 1 140px;
+  min-width: min(100%, 124px);
+  margin-inline-end: auto;
+}
+.agent-conversations .ac-workbench .ac-extra { flex: 1 1 160px; }
+.agent-conversations .ac-selectors {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ui-space-1);
+}
+.agent-conversations .ac-selectors .ac-picker { width: auto; max-width: 100%; }
+.agent-conversations :is(.ac-extra, .ac-selector-extra, .ac-details) { min-width: 0; }
+.agent-conversations .ac-workbench { align-items: flex-start; }
+.agent-conversations .ac-composer {
+  border: 1px solid var(--ds-border-input);
+  border-radius: var(--ds-composer-radius);
+  background: var(--ds-surface-input);
+  padding: var(--ui-space-2);
+}
+.agent-conversations .ac-composer:has(.ac-prompt:focus-visible) {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: 1px;
+}
+.agent-conversations .ac-composer .ac-prompt {
+  border: 0;
+  box-shadow: none;
+  outline: none;
+  resize: vertical;
+  background: transparent;
+}
+.agent-conversations .ac-composer-actions { justify-content: flex-end; }
+.agent-conversations .ac-composer .ac-prompt:focus-visible { outline: none; }
+
+.agent-conversations .ac-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 228px), 1fr));
+  column-gap: var(--ui-space-4);
+  overflow: auto;
+  max-height: min(30vh, 260px);
+  overscroll-behavior: contain;
+  padding-inline: var(--ui-space-1);
+}
+.agent-conversations .ac-facts:focus-visible {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: -2px;
+}
+.agent-conversations .ac-project > .ac-hint { flex: 1 1 240px; }
+.agent-conversations .ac-project { justify-content: flex-end; }
+.agent-conversations .ac-execution { padding-inline: var(--ui-space-3); }
+.agent-conversations .ac-execution summary {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-1);
+  width: fit-content;
+  max-width: 100%;
+  min-height: var(--ds-control-size);
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  list-style: none;
+}
+.agent-conversations .ac-execution summary:hover { color: var(--ds-text-primary); }
+.agent-conversations .ac-execution summary:focus-visible { outline: 2px solid var(--ds-focus); }
+.agent-conversations .ac-execution summary svg { flex: none; }
+.agent-conversations .ac-execution[open] summary svg:last-child { transform: rotate(180deg); }
+.agent-conversations .ac-execution-info { padding-block: var(--ui-space-1); }
+.agent-conversations .ac-execution,
+.agent-conversations .ac-facts,
+.agent-conversations .ac-summary { user-select: text; }

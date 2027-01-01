@@ -99,6 +99,9 @@ async function open({ world = testTemp('pi-delegations-route-'), assets, permits
       return { ...instance, turn(input) {
         inputs.push({ target, text: input.text });
         return instance.turn(input);
+      }, async close() {
+        const receipt = await instance.close();
+        return config.afterClose ? config.afterClose(receipt) : receipt;
       } };
     };
   }
@@ -107,7 +110,8 @@ async function open({ world = testTemp('pi-delegations-route-'), assets, permits
     drivers: { codex: driver('codex', codex.createInteractive),
       pi: driver('pi', opts => createPiInteractive(opts, { createRpcBridge, createPiSupervisor, launchOwnedProcess })) },
     qualification, createMaterial: createAgentMaterial, screen, createDelegations, createLedger, permits,
-    createStoreDisk: options => createStoreDisk({ ...options, privacyCheck: () => true }) });
+    createStoreDisk: options => createStoreDisk({ ...options, privacyCheck: () => true,
+      checkpoint: stage => config.checkpoint?.(stage) }) });
   const server = http.createServer();
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
   const { port } = server.address();

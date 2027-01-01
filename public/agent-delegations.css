@@ -68,6 +68,12 @@
   border-radius: var(--radius-xs);
 }
 .agent-delegations article + article { margin-top: var(--ui-space-4); }
+.agent-delegations .ad-progress {
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--font-weight-medium);
+}
+.agent-delegations [data-task-state="partial"] .ad-progress,
+.agent-delegations [data-task-state="unknown"] .ad-progress { color: var(--ds-text-warning); }
 .agent-delegations summary {
   padding: var(--ui-space-1);
   cursor: pointer;

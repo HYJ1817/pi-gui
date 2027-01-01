@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sameStatIdentity } from '../../lib/file-identity.js';
 import { TeamError, check, digest, presetContent } from './contract.js';
+import { validateBindings } from './bindings.js';
+import { validateWorkflows } from './workflow.js';
 
 const LIMIT = 4 * 1024 * 1024;
 const stat = file => fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
@@ -31,15 +33,23 @@ function pendingCheck(state) {
 
 const empty = projectId => ({ version: 1, projectId, revision: 0, presets: [], runs: [], records: [] });
 
+// v1 readers ignore unknown fields on save. Once a project contains any
+// coordinated state, keep it at v2 even after deleting the last preset.
+const needsV2 = state => state.bindings !== undefined || state.presets.some(p => p.workflow != null) ||
+  state.runs.some(r => r.coordination != null || r.preset?.workflow != null);
+
 function decode(snapshot, projectId) {
   if (!snapshot) return empty(projectId);
   try {
     const { state, checksum } = JSON.parse(snapshot.bytes.toString('utf8'));
-    check(state?.version === 1 && state.projectId === projectId && checksum === digest(state)
+    check([1, 2].includes(state?.version) && state.projectId === projectId && checksum === digest(state)
       && Number.isSafeInteger(state.revision) && state.revision > 0
       && Array.isArray(state.presets) && Array.isArray(state.runs) && Array.isArray(state.records), 'storage');
+    check(state.version === 2 || !needsV2(state), 'storage');
     for (const preset of state.presets) presetContent(preset);
     pendingCheck(state);
+    validateWorkflows(state);
+    validateBindings(state);
     return state;
   } catch (error) {
     if (error instanceof TeamError) throw error;
@@ -105,11 +115,24 @@ export function projectStore(dataDir, { current, createStoreDisk }, pins = { rev
         const { previous, state } = snapshot();
         let bytes, value, checksum;
         try {
+          const previousVersion = state.version;
           value = update(state);
+          if (previousVersion === 2 || needsV2(state)) state.version = 2;
           check(!value?.then && Number.isSafeInteger(++state.revision), 'capacity');
+          validateWorkflows(state);
+          validateBindings(state);
           checksum = digest(state);
           bytes = Buffer.from(JSON.stringify({ state, checksum }));
-          check(bytes.length <= LIMIT, 'capacity');
+          // Leave room for bounded receipts even if a concurrent editor saves
+          // another preset while a native call is in flight.
+          const reserved = state.runs.reduce((size, run) => {
+            const c = run.coordination;
+            if (!c?.batchOpen) return size;
+            const outstanding = c.tasks.filter(t => t.status === 'running' ||
+              t.attempts.at(-1)?.generation !== c.generation && t.acceptance !== 'accepted');
+            return size + 8192 * (1 + outstanding.length);
+          }, 0);
+          check(bytes.length + reserved <= LIMIT, 'capacity');
           guard();
         } catch (error) { failure = error; return; }
         disk.write(id, bytes, previous, verify);

@@ -82,9 +82,9 @@ import { createCollabRoutes } from './server/collab-routes.js';
 import { createCollabProposalSource } from './server/collab-proposal-source.js';
 import { createProposalQueue } from './server/collab-proposal-queue.js';
 import { createSessionExport } from './server/session-export.js';
-import { readClassicTaskRecap, readSessionMessages, readSessionText } from './server/session-history.js';
+import { historyMessageText, readClassicTaskRecap, readSessionMessages, readSessionText } from './server/session-history.js';
 import { createRuntimeMessageImageReader } from './server/runtime-message-images.js';
-import { parseSessionTitleContext } from './server/session-title-context.js';
+import { isTerminalSuccess, parseSessionTitleContext } from './server/session-title-context.js';
 import { createRpcBridge } from './server/rpc-bridge.js';
 import { createPiSupervisor } from './server/pi-supervisor.js';
 import { launchOwnedProcess } from './server/process-runner.js';
@@ -190,6 +190,10 @@ import { createPiInteractive } from './server/agents/pi-interactive.js';
 import { installation as piReviewInstallation } from './server/agents/pi-interactive-profile.js';
 import { reviewModels, pinReviewSource, createPiReviewProfile } from './server/agents/pi-review-profile.js';
 import { createStorePermissions } from './server/subagents/store-permissions.js';
+import { readMagpieCatalog } from './server/agents/codex-magpie.js';
+import { takeExternalSettings } from './server/agent-platform/external.js';
+import { createExternalProfile } from './server/agents/external-profile.js';
+import { resolveEntry } from './server/agents/cli.js';
 import { createChatAgentHost } from './server/agent-platform/chat-host.js';
 import { createAgentPlatform } from './server/agent-platform/index.js';
 import { createAgentTeamsService } from './server/agent-teams/index.js';
@@ -280,6 +284,7 @@ logging.installCrashMonitor();
 const runningInSea = isSea();
 // SEA 模式为自包含二进制，无源码树 appRoot；源码开发与 Electron 模式下 __dirname 为应用/源码根。
 const sourceRoot = runningInSea ? null : __dirname;
+const externalSettings = takeExternalSettings(process.env);
 const DATA_DIR = resolveDataDir({
   env: process.env,
   appRoot: sourceRoot,
@@ -569,6 +574,19 @@ function classicExecutionBranch(expected, onVerifiedPath = null,
     isCurrent: () => classicExecutionEpoch === branchEpoch && rpc.providerSessionEpoch() === nativeEpoch
       && primarySessionWitnessEpoch === nativeEpoch && sameClassicOwner(expected, primaryOwner()),
   });
+}
+
+function capturePrimaryHistoryGuard(scope) {
+  if (scope?.conversationId) return undefined;
+  const expected = scope?.owner, branchEpoch = classicExecutionEpoch;
+  const nativeEpoch = rpc.providerSessionEpoch(), revision = classicHistoryRevision;
+  return () => {
+    if (branchEpoch !== classicExecutionEpoch || nativeEpoch !== rpc.providerSessionEpoch() ||
+      revision !== classicHistoryRevision || !sameClassicOwner(expected, primaryOwner()) ||
+      piActivity.busy() || rpc.stopState()?.pending) {
+      throw Object.assign(Error('stale_parent'), { code: 'stale_parent' });
+    }
+  };
 }
 
 function publishClassicExecution(event) {
@@ -1540,6 +1558,7 @@ const agentHistory = createAgentHistory({
  * 差集就是「执行期间观察到的工作区变化」（不声称是 Agent 改的）。 */
 const agentRegistry = createAgentRegistry({
   env: process.env,
+  externalRuntime: { supervisorFactory: createPiSupervisor, launchOwnedProcess },
   piLaunch,
   sessionDir: PLANNER_SESSION_DIR,
 });
@@ -2420,6 +2439,7 @@ platformHost = createChatAgentHost({
   codexConfig: process.env.PI_GUI_CODEX_CONFIG ?? path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'config.toml'),
   disabled: process.env.PI_GUI_CHAT_AGENTS === '0',
 }, {
+  registry: agentRegistry, externalSettings, resolveEntry, createExternalProfile,
   createStorePermissions, createCodexProfile: agentRegistry.get('codex').createProfile,
   pi: { reviewModels, pinReviewSource, createPiReviewProfile, installation: piReviewInstallation },
 });
@@ -2429,10 +2449,12 @@ if (platformHost.reviewParent && process.env.PI_GUI_REVIEW_TOOLS === '1') {
 }
 const route = createRouter({
   agentPlatform: createAgentPlatform({
-    qualification: platformHost, permits: reviewPermits,
+    qualification: platformHost, permits: reviewPermits, readMagpieCatalog,
+    chatEnabled: process.env.PI_GUI_CHAT_AGENTS !== '0',
     dataDir: DATA_DIR, protectedRoots: resolveStoreProtectedRoots, taskScope,
     projectDirectory: cwd => ordinarySessions.projectDirectory(cwd), registry: runtimeRegistry,
     classicOwner: primaryOwner, classicBranch: () => classicExecutionEpoch, readClassicBranch: classicExecutionBranch,
+    captureGuard: capturePrimaryHistoryGuard, historyMessageText, isTerminalSuccess, historyLimits: RUNTIME_HISTORY_LIMITS,
     closing: runtime.isShuttingDown,
     drivers: { codex: agentRegistry.get('codex').createInteractive,
       pi: options => createPiInteractive(options, { createRpcBridge, createPiSupervisor, launchOwnedProcess }) },

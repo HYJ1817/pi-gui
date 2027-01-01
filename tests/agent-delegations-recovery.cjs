@@ -30,6 +30,37 @@ function allowFixtureUsers(file, inherited = false) {
 // A separate Node instance leaves without running finally blocks. The test
 // parent created and owns the entire fixture. No server, model or user profile.
 async function interrupted(dir, stage) {
+  if (['release', 'retained', 'no-ack', 'failed', 'cancel'].includes(stage)) {
+    const { createDispatch } = await import('../server/agent-platform/dispatch.js');
+    const identity = 'b'.repeat(64), instanceId = 'original', model = cmd.model;
+    const dispatch = createDispatch({
+      current: () => true, verifyRoot() {},
+      profileFor: () => ({ cwd: dir, identity, model, materialDigest: cmd.material.digest,
+        claim: () => ({ identity }) }),
+      registry: { reserveExternal: () => ({ instanceId, cwd: dir, assertCurrent() {},
+        release() {
+          if (stage !== 'retained') process.exit(44);
+          throw Error('release failed');
+        } }) },
+      drivers: { codex: ({ onEvent }) => ({
+        probe: () => ({ available: true, models: [{ id: model }] }),
+        start: () => ({ threadId: result.threadId, model }),
+        interrupt() {},
+        async turn() {
+          fs.appendFileSync(path.join(dir, 'turns'), 'sent\n');
+          if (stage === 'no-ack') return result;
+          onEvent({ instanceId, type: 'accepted', source: 'codex', threadId: result.threadId, turnId: result.turnId });
+          if (stage === 'failed') throw Error('unconfirmed');
+          if (stage === 'cancel') await service.act(scope, stop(service.read(scope).items[0]));
+          return result;
+        },
+      }) },
+    });
+    const service = await create(dir, { dispatch });
+    const { item } = await service.act(scope, { ...cmd, target: 'codex' });
+    assert.equal(item.members[0].cleanupRetryable, true);
+    process.exit(45);
+  }
   const service = await create(dir, {
     dispatch: async () => {
       if (stage === 'dispatch') process.exit(41);
@@ -48,6 +79,388 @@ async function interrupted(dir, stage) {
 if (process.argv[2] === '--interrupt') {
   interrupted(process.argv[3], process.argv[4]).catch(() => { process.exitCode = 2; });
 } else {
+  for (const stage of ['no-ack', 'failed', 'cancel']) {
+    test(`orphaned ${stage} release blocks a new command even after a process restart`, async () => {
+      const dir = testTemp('pi-delegation-orphan-');
+      const child = spawnSync(process.execPath, [__filename, '--interrupt', dir, stage], {
+        cwd: dir, windowsHide: true, timeout: 20000, env: { ...process.env, NODE_TEST_CONTEXT: '' },
+      });
+      assert.equal(child.status, 44, child.stderr?.toString());
+      const attempts = [];
+      const service = await create(dir, { dispatch(_, member) { attempts.push(member.target); return result; } });
+      const command = { ...cmd, target: 'codex' };
+      const [item] = service.read(scope).items, [member] = item.members;
+      assert.equal(member.status, 'unknown');
+      assert.equal(member.text, undefined);
+      assert.equal(member.cleanupReason, 'cleanup_unconfirmed');
+      assert.equal(member.cleanupPending, true);
+      assert.equal(member.cleanupRetryable, false);
+      assert.equal(item.stopRequested, stage === 'cancel');
+      assert.ok((await service.act(scope, command)).replayed);
+      await assert.rejects(service.act(scope, { ...command, commandId: 'new' }), { code: 'cleanup_pending' });
+      await assert.rejects(service.act(scope, { type: 'cleanup', id: member.id, commandId: 'retry' }), { code: 'not_found' });
+      await service.act(scope, { ...cmd, commandId: 'unrelated-pi' });
+      assert.deepEqual(attempts, ['pi']);
+      assert.equal(fs.readFileSync(path.join(dir, 'turns'), 'utf8'), 'sent\n');
+    });
+  }
+
+  for (const outcome of ['answer', 'no-ack', 'released']) {
+    test(`recover a lost settlement and ${outcome} without sending or releasing twice`, async () => {
+      const { createStoreDisk } = await import('../server/subagents/store-fs.js');
+      const { createLedger } = await import('../server/agent-delegations/ledger.js');
+      const dir = testTemp('pi-delegation-republish-');
+      let failing = false, calls = 0, releases = 0, writes = 0;
+      const ledger = createLedger(dir, opts => createStoreDisk({ ...opts, privacyCheck: () => true,
+        checkpoint() { writes++; if (failing) throw Error('unavailable'); } }));
+      const stopBinding = { owner: 'original' };
+      const service = await create(dir, { ledger, stopBinding, dispatch(_, __, { onCleanup, onResult }) {
+        calls++;
+        failing = true;
+        try {
+          if (outcome === 'no-ack') throw Error('unverified');
+          onResult(result);
+          return result;
+        } finally {
+          if (outcome === 'released') releases++;
+          else onCleanup(() => { releases++; });
+        }
+      } });
+      await assert.rejects(service.act(scope, cmd), { code: 'ledger_unavailable' });
+      failing = false;
+      const own = await create(dir, { ledger, stopBinding });
+      const beforeRead = writes;
+      const [item] = own.read(scope).items, [member] = item.members;
+      assert.equal(member.cleanupRetryable, true);
+      assert.equal(member.cleanupPending, true);
+      assert.equal(member.text, outcome === 'no-ack' ? undefined : result.text);
+      assert.equal(item.receipt.state, 'withheld');
+      assert.equal(writes, beforeRead, 'no writes on read');
+      const retry = { type: 'cleanup', id: member.id, revision: item.revision, commandId: 'repair' };
+      const other = await create(dir, { ledger, stopBinding: { owner: 'other' } });
+      assert.equal(other.read(scope).items[0].members[0].cleanupRetryable, false);
+      await assert.rejects(other.act(scope, retry), { code: 'not_found' });
+      assert.ok((await service.act(scope, cmd)).replayed);
+      await assert.rejects(service.act(scope, { ...cmd, commandId: 'more' }), { code: 'cleanup_pending' });
+      assert.equal((await own.act(scope, retry)).item.members[0].text, undefined);
+      assert.ok((await own.act(scope, retry)).replayed);
+      const [saved] = (await create(dir)).read(scope).items;
+      assert.equal(saved.members[0].text, outcome === 'no-ack' ? undefined : result.text);
+      assert.equal(saved.members[0].cleanupConfirmed, true);
+      assert.equal(saved.receipt.state, outcome === 'no-ack' ? 'withheld' : 'pending');
+      assert.equal(calls, 1);
+      assert.equal(releases, 1);
+      const revived = await create(dir, { dispatch: () => ({ ...result, threadId: 'fresh', turnId: 'fresh' }) });
+      assert.equal((await revived.act(scope, { ...cmd, commandId: 'new' })).item.status, 'completed');
+    });
+  }
+
+  test('save a missing settlement even when the original close result is permanently unknown', async () => {
+    const { createStoreDisk } = await import('../server/subagents/store-fs.js');
+    const dir = testTemp('pi-delegation-save-only-');
+    let failing = false, releases = 0, calls = 0;
+    const service = await create(dir, {
+      createStoreDisk: opts => createStoreDisk({ ...opts, privacyCheck: () => true,
+        checkpoint() { if (failing) throw Error('unavailable'); } }),
+      dispatch(_, __, { onCleanup, onResult }) {
+        calls++;
+        failing = true;
+        try { onResult(result); }
+        finally { onCleanup(() => { releases++; }, undefined, () => false); }
+      },
+    });
+    await assert.rejects(service.act(scope, cmd), { code: 'ledger_unavailable' });
+    failing = false;
+    const [item] = service.read(scope).items, [member] = item.members;
+    assert.equal(member.text, result.text);
+    assert.equal(member.settlementPending, true);
+    assert.equal(member.cleanupRetryable, false);
+    assert.equal(item.receipt.state, 'withheld');
+    const save = { type: 'cleanup', id: member.id, commandId: 'save', revision: item.revision };
+    assert.equal((await service.act(scope, save)).item.members[0].text, undefined);
+    assert.equal((await service.act(scope, save)).replayed, true);
+    for (const owner of [service, await create(dir)]) {
+      const [row] = owner.read(scope).items, [saved] = row.members;
+      assert.equal(saved.text, result.text);
+      assert.equal(saved.settlementPending, undefined);
+      assert.equal(saved.cleanupConfirmed, undefined);
+      assert.equal(saved.cleanupRetryable, false);
+      assert.equal(saved.cleanupReason, 'cleanup_unconfirmed');
+      assert.equal(row.receipt.state, 'pending');
+      await assert.rejects(owner.act(scope, { ...save, revision: row.revision, commandId: 'new' }), { code: 'not_found' });
+    }
+    await assert.rejects(service.act(scope, { ...cmd, commandId: 'again' }), { code: 'cleanup_pending' });
+    assert.equal(calls, 1);
+    assert.equal(releases, 0);
+  });
+
+  test('Stop reaches only the running sibling and can be replayed during release', async t => {
+    const gate = Promise.withResolvers(), started = Promise.withResolvers();
+    t.after(() => gate.resolve());
+    const signals = {};
+    const own = await create(testTemp('pi-delegation-release-stop-'), {
+      stopBinding: { owner: 'original' },
+      async dispatch(_, { target }, { signal, onResult, onReleaseStart }) {
+        signals[target] = signal;
+        if (target === 'codex') onResult(result);
+        else await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+        onReleaseStart();
+        if (target === 'pi') started.resolve();
+        await gate.promise;
+        if (signal.aborted) throw Object.assign(Error('stopped'), { code: 'stopped' });
+        return result;
+      },
+    });
+    const first = own.act(scope, { type: 'delegate', material: cmd.material, commandId: 'pair',
+      members: ['codex', 'pi'].map(target => ({ target, model: 'fake', prompt: 'test' })) });
+    const [item] = own.read(scope).items;
+    assert.deepEqual(own.activeStops().items, [{ id: item.id }]);
+    const halt = stop(item);
+    await own.act(scope, halt);
+    assert.equal(signals.codex.aborted, false);
+    assert.equal(signals.pi.aborted, true);
+    await started.promise;
+    assert.deepEqual(own.activeStops().items, []);
+    assert.equal((await own.act(scope, halt)).replayed, true);
+    gate.resolve();
+    await first;
+    assert.equal(own.read(scope).items[0].members[0].text, result.text);
+  });
+
+  test('cleanup retains its slot at the 4096 ordinary command limit', async () => {
+    const { createStoreDisk } = await import('../server/subagents/store-fs.js');
+    const { createLedger } = await import('../server/agent-delegations/ledger.js');
+    const dir = testTemp('pi-delegation-full-');
+    const ledger = createLedger(dir, opts => createStoreDisk({ ...opts, privacyCheck: () => true }));
+    let releases = 0;
+    ledger.update(scope, data => {
+      data.commands = Array.from({ length: 4095 }, (_, i) => ({ type: 'stop', commandId: 'old-' + i }));
+      return true;
+    });
+    const service = await create(dir, { ledger, dispatch(_, __, { onCleanup }) {
+      onCleanup(() => { releases++; });
+      return result;
+    } });
+    const { item } = await service.act(scope, cmd);
+    const retry = { type: 'cleanup', id: item.members[0].id, commandId: 'retry' };
+    assert.ok((await service.act(scope, retry)).item.members[0].cleanupConfirmed);
+    assert.ok((await service.act(scope, retry)).replayed);
+    assert.equal(releases, 1);
+    await assert.rejects(service.act(scope, { ...cmd, commandId: 'more' }), { code: 'ledger_full' });
+  });
+
+  test('near the byte ceiling, admission reserves space for results and cleanup before dispatch', async () => {
+    const { createStoreDisk } = await import('../server/subagents/store-fs.js');
+    const { createLedger } = await import('../server/agent-delegations/ledger.js');
+    const dir = testTemp('pi-delegation-bytes-');
+    const ledger = createLedger(dir, opts => createStoreDisk({ ...opts, privacyCheck: () => true }));
+    let sends = 0;
+    ledger.update(scope, data => {
+      data.padding = 'x'.repeat(16 * 1024 * 1024 - 8192);
+      return true;
+    });
+    const service = await create(dir, { ledger, dispatch() {
+      sends++;
+      return { ...result, text: '"'.repeat(32768) };
+    } });
+    await assert.rejects(service.act(scope, cmd), { code: 'ledger_full' });
+    assert.equal(sends, 0);
+  });
+
+  test('a second writer cannot consume the original host’s pending answer budget', async t => {
+    const { createStoreDisk } = await import('../server/subagents/store-fs.js');
+    const { createLedger } = await import('../server/agent-delegations/ledger.js');
+    const dir = testTemp('pi-delegation-reserved-');
+    const open = () => createLedger(dir, opts => createStoreDisk({ ...opts, privacyCheck: () => true }));
+    const gate = Promise.withResolvers(), entered = Promise.withResolvers();
+    t.after(() => gate.resolve());
+    const ledger = open();
+    ledger.update(scope, data => {
+      data.padding = 'x'.repeat(16 * 1024 * 1024 - 74 * 1024);
+      return true;
+    });
+    const text = '"'.repeat(32768);
+    let releases = 0;
+    const own = await create(dir, { ledger, async dispatch(_, __, { onCleanup }) {
+      entered.resolve();
+      await gate.promise;
+      onCleanup(() => { releases++; });
+      return { ...result, text };
+    } });
+    const task = own.act(scope, cmd);
+    await Promise.race([entered.promise, task.then(() => assert.fail('dispatch was not reached'))]);
+    const other = open();
+    assert.throws(() => other.update(scope, data => {
+      data.padding += 'x'.repeat(8192);
+      return true;
+    }), { code: 'ledger_full' });
+    assert.equal(own.read(scope).items[0].members[0].resultReserved, undefined);
+    gate.resolve();
+    const { item } = await task;
+    assert.equal(own.read(scope).items[0].members[0].text, text);
+    await own.act(scope, { type: 'cleanup', id: item.members[0].id, commandId: 'r'.repeat(200) });
+    const member = other.read(scope).items[0].members[0];
+    assert.equal(member.resultReserved, undefined);
+    assert.equal(member.cleanupConfirmed, true);
+    assert.equal(releases, 1);
+  });
+
+  test('a cold v1 orphan does not displace a saved reply at the byte ceiling', async () => {
+    const { digest } = await import('../server/agent-delegations/contract.js');
+    const { randomUUID } = await import('node:crypto');
+    const dir = testTemp('pi-delegation-orphan-return-');
+    const service = await create(dir, { dispatch: () => result });
+    const { item } = await service.act(scope, cmd);
+    const root = path.join(dir, 'agent-delegations', 'subagent-tasks');
+    const file = path.join(root, fs.readdirSync(root).find(name => name.endsWith('.json')));
+    const { data } = JSON.parse(fs.readFileSync(file));
+    data.version = 1;
+    delete data.items[0].members[0].cleanupConfirmed;
+    const orphan = { ...data.items[0], id: randomUUID(), revision: 1, commandId: 'lost',
+      receipt: { deliveryId: randomUUID(), state: 'waiting' },
+      members: [{ id: randomUUID(), commandId: randomUUID(), target: 'pi', model: 'fake',
+        promptDigest: 'c'.repeat(64), status: 'dispatching', threadId: null }] };
+    data.items.push(orphan);
+    data.commands.push({ type: 'delegate', commandId: orphan.commandId, batchId: orphan.id,
+      requestDigest: orphan.requestDigest });
+    data.padding = '';
+    const encode = () => Buffer.from(JSON.stringify({ data, checksum: digest(data) }));
+    data.padding = 'x'.repeat(16 * 1024 * 1024 - 32 * 1024 - encode().length);
+    const legacy = encode();
+    fs.writeFileSync(file, legacy);
+    let deliveries = 0, attempts = 0;
+    const reopened = await create(dir, {
+      dispatch: () => { attempts++; return result; },
+      deliver: () => { deliveries++; return { accepted: true }; },
+    });
+    assert.equal(reopened.read(scope).items[1].members[0].cleanupReason, 'cleanup_unconfirmed');
+    assert.equal((await reopened.act(scope, cmd)).replayed, true);
+    assert.deepEqual(fs.readFileSync(file), legacy);
+    assert.equal((await reopened.act(scope, send(item.id))).item.receipt.state, 'accepted');
+    assert.equal((await reopened.act(scope, send(item.id))).replayed, true);
+    assert.equal(deliveries, 1);
+    assert.equal(JSON.parse(fs.readFileSync(file)).data.version, 2);
+    await assert.rejects(reopened.act(scope, { ...cmd, commandId: 'more' }), { code: 'cleanup_pending' });
+    assert.equal(attempts, 0);
+  });
+
+  for (const stage of ['release', 'retained']) {
+    test(`restart during ${stage} preserves the answer without restoring a lease`, async () => {
+      const dir = testTemp('pi-delegation-cleanup-restart-');
+      const child = spawnSync(process.execPath, [__filename, '--interrupt', dir, stage], {
+        cwd: dir, windowsHide: true, timeout: 20000, env: { ...process.env, NODE_TEST_CONTEXT: '' },
+      });
+      assert.equal(child.status, stage === 'release' ? 44 : 45, child.stderr?.toString());
+      let effects = 0;
+      const service = await create(dir, { dispatch() { effects++; }, deliver() { effects++; } });
+      const [item] = service.read(scope).items, [member] = item.members;
+      assert.equal(member.text, result.text);
+      assert.equal(member.status, 'completed');
+      assert.equal(member.cleanupPending, true);
+      assert.equal(member.cleanupRetryable, false);
+      assert.equal(member.cleanupReason, 'cleanup_unconfirmed');
+      assert.equal(member.canFollowUp, false);
+      assert.equal(item.receipt.state, 'pending');
+      const command = { ...cmd, target: 'codex' };
+      assert.equal((await service.act(scope, command)).replayed, true);
+      await assert.rejects(service.act(scope, { ...command, commandId: 'new' }), { code: 'cleanup_pending' });
+      await assert.rejects(service.act(scope, { type: 'followup', commandId: 'more', id: member.id,
+        prompt: 'clarify', material: cmd.material }), { code: 'cleanup_pending' });
+      await assert.rejects(service.act(scope, { type: 'cleanup', id: member.id, commandId: 'retry' }), { code: 'not_found' });
+      assert.deepEqual(service.read(scope).items, [item]);
+      assert.equal(fs.readFileSync(path.join(dir, 'turns'), 'utf8'), 'sent\n');
+      assert.equal(effects, 0);
+    });
+  }
+
+  test('lost answer acknowledgement and failed release publication keep the original receipt recoverable', async () => {
+    const { createStoreDisk } = await import('../server/subagents/store-fs.js');
+    let turns = 0, releases = 0, writes = 0;
+    const service = await create(testTemp('pi-delegation-checkpoint-'), {
+      dispatch(_, __, { onResult }) {
+        turns++;
+        try { onResult(result); }
+        finally { releases++; }
+        return result;
+      },
+      createStoreDisk(opts) {
+        const disk = createStoreDisk({ ...opts, privacyCheck: () => true });
+        return { ...disk, write(...args) {
+          if (++writes === 3) throw Error('confirmation write failed');
+          disk.write(...args);
+          if (writes === 2) throw Error('answer acknowledgement lost');
+        } };
+      },
+    });
+    await assert.rejects(service.act(scope, cmd), { code: 'ledger_unavailable' });
+    const [item] = service.read(scope).items, [member] = item.members;
+    assert.equal(member.text, result.text);
+    assert.equal(member.cleanupRetryable, true);
+    assert.equal((await service.act(scope, cmd)).replayed, true);
+    await service.act(scope, { type: 'cleanup', id: member.id, commandId: 'confirm' });
+    const [saved] = service.read(scope).items;
+    assert.equal(saved.members[0].cleanupConfirmed, true);
+    assert.deepEqual(saved.receipt, item.receipt);
+    assert.equal(turns, 1);
+    assert.equal(releases, 1);
+  });
+
+  test('a failed cleanup publication retries only the ledger write, never the released lease', async () => {
+    const { createStoreDisk } = await import('../server/subagents/store-fs.js');
+    let turns = 0, releases = 0, fail = true;
+    const service = await create(testTemp('pi-delegation-cleanup-ledger-'), {
+      dispatch(_, __, { onCleanup }) {
+        turns++;
+        onCleanup(() => { releases++; });
+        return result;
+      },
+      createStoreDisk: opts => createStoreDisk({ ...opts, privacyCheck: () => true,
+        checkpoint() { if (fail && releases) throw Error('write failed'); } }),
+    });
+    const { item } = await service.act(scope, cmd);
+    const retry = { type: 'cleanup', id: item.members[0].id, commandId: 'retry' };
+    await assert.rejects(service.act(scope, retry), { code: 'ledger_unavailable' });
+    assert.equal(service.read(scope).items[0].members[0].cleanupPending, true);
+    fail = false;
+    await service.act(scope, retry);
+    const [saved] = service.read(scope).items[0].members;
+    assert.equal(saved.cleanupConfirmed, true);
+    assert.equal(saved.canFollowUp, false);
+    assert.equal(saved.text, result.text);
+    assert.equal(turns, 1);
+    assert.equal(releases, 1);
+  });
+
+  test('a v1 ledger upgrades only on mutation and unknown versions reject even valid checksums', async () => {
+    const { digest } = await import('../server/agent-delegations/contract.js');
+    const dir = testTemp('pi-delegation-version-');
+    const service = await create(dir, { dispatch: () => result });
+    const { item } = await service.act(scope, cmd);
+    const root = path.join(dir, 'agent-delegations', 'subagent-tasks');
+    const file = path.join(root, fs.readdirSync(root).find(name => name.endsWith('.json')));
+    const { data } = JSON.parse(fs.readFileSync(file));
+    delete data.items[0].members[0].cleanupConfirmed;
+    function writeVersion(version) {
+      data.version = version;
+      fs.writeFileSync(file, JSON.stringify({ data, checksum: digest(data) }));
+      return fs.readFileSync(file);
+    }
+    const legacy = writeVersion(1);
+    const reopened = await create(dir, { deliver: () => ({ accepted: true }) });
+    assert.equal(reopened.read(scope).items[0].members[0].text, result.text);
+    assert.equal((await reopened.act(scope, cmd)).replayed, true);
+    assert.deepEqual(fs.readFileSync(file), legacy);
+    await reopened.act(scope, send(item.id));
+    assert.equal(JSON.parse(fs.readFileSync(file)).data.version, 2);
+    for (const version of [3, 4]) {
+      // v3 requires the member controls schema. v4 is not known.
+      const future = writeVersion(version);
+      const other = await create(dir);
+      await assert.rejects(other.act(scope, stop(item)), { code: 'ledger_corrupt' });
+      assert.deepEqual(fs.readFileSync(file), future);
+    }
+  });
+
   test('Windows TEMP: a long-lived delegation ledger rechecks privacy before a new branch writes',
     { skip: process.platform !== 'win32' }, async () => {
       const { createStoreDisk } = await import('../server/subagents/store-fs.js');

@@ -159,13 +159,18 @@ export function openProjectTasks({ scope, fromSettings, resume, navigate, restor
       const active = () => platform === view && current() && view.valid();
       main.hidden = true;
       view.panel = mountAgentPlatform(host, {
+        mode: 'collaboration',
         onPi: () => { if (active()) leavePlatform(resume); },
         onBack: () => { if (view === platform) leavePlatform(closePlatform); },
         async invoke(area, method, params) {
           if (!active()) throw Error('stale_workspace');
           const response = await agentPlatformRequest(scope.conversationId, { ...expected, workspace, area, method, params });
           if (!active()) throw Error('stale_workspace');
-          if (response?.ok !== true) throw Error(response?.code || (method === 'submit' ? 'unknown' : 'unavailable'));
+          if (response?.ok !== true) {
+            const error = Error(response?.code || (method === 'submit' ? 'unknown' : 'unavailable'));
+            if (response?.accepted === false) error.accepted = false;
+            throw error;
+          }
           return response.result;
         },
       });

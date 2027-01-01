@@ -422,8 +422,10 @@ Classic 的 start/end 接线，Runtime 则把计划放进 `runtime-store` 的每
   创建 HTTP server、启动 pi 桥接、listen、管生命周期。具体业务在 `server/` 下。
 - `server/` — 各职责模块。全部由 `server.js` 装配，**业务模块之间不互相 import**
   （依赖方向永远是 `server.js → 模块`）。可以被 import 的只有**叶子原语**：
-  `http-utils.js`、`lib/`，以及同目录的 `pi-launch.js`；`tests/modules.cjs` 把这条
+  `http-utils.js`、`child-env.js`、`lib/`，以及同目录的 `pi-launch.js`；`tests/modules.cjs` 把这条
   边界钉死（含 `rpc-bridge.js` 的白名单）：
+  - `child-env.js` — 子进程共用的私有控制面能力清单与环境投影。Pi、终端与原生 Agent
+    复用同一处删除私有令牌和内部代理；保留 CLI 原生账号、配置及普通代理，不持有业务状态或执行 I/O。
   - `auth.js` — 访问控制（令牌 + Origin）与身份探测端点。令牌定长比较，
     错误信息不回显收到的值
   - `pi-launch.js` — **launch identity**：`PI_BIN` / PATH 解析出入口、向上绑包、

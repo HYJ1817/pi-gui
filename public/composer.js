@@ -5,13 +5,16 @@
  * 这里只依赖 state.js，是叶子节点，谁都可以引。
  * 真正的发送动作（submit / stop）在 rpc.js —— 那是「和 pi 打交道」的事。 */
 
+import { primaryAgentRouting } from './primary-agent-routing.js';
 import { el, S } from './state.js';
 import { modelCapability } from './model-capabilities.js';
 import { thinkingAvailability } from './thinking-availability.js';
-import { applyChipState } from './ui3-model-picker.js';
+import { applyChipState, projectModelTitle } from './ui3-model-picker.js';
 import { attachmentSendBlocked } from './attachment-types.js';
 import { onUiLanguageChange, uiText } from './ui-language.js';
 import { createDeliveryPicker } from './composer-delivery.js';
+import { createIcon } from './ui/icons.js';
+import { agentGlyph } from './agent-model-menu.js';
 
 let modelControlsHook = null;
 let delivery;
@@ -34,6 +37,7 @@ export function setModelControlsHook(fn) {
 }
 
 export function imageInputBlocked() {
+  if (primaryAgentRouting()?.snapshot(undefined, true)?.selection?.permission === 'full') return false;
   return !S.modelSwitchPending && !S.switching && S.bridgeState === 'ready'
     && modelCapability(S.state?.model).capabilities.imageInput === false;
 }
@@ -69,9 +73,8 @@ export function renderModelControls() {
     el.thinkBadge.hidden = !badge;
   }
   if (el.btnModel) {
-    const modelName = S.state?.model?.name || S.state?.model?.id || uiText('模型', 'Model');
     const thinking = availability.state === 'ready' ? (knownLevel ? level : '—') : availability.label;
-    const chipLabel = `${uiText('模型与思考等级：', 'Model and thinking level: ')}${modelName}${thinking ? ' · ' + thinking : ''}`;
+    const chipLabel = projectModelTitle(S.state?.model, thinking);
     el.btnModel.title = chipLabel;
     el.btnModel.setAttribute('aria-label', chipLabel);
     el.btnModel.setAttribute('aria-busy', String(availability.state === 'pending'));
@@ -92,6 +95,28 @@ export function renderModelControls() {
   el.fileInput.accept = '';
   updateSendState();
   modelControlsHook?.();
+  const primary = primaryAgentRouting()?.snapshot(undefined, true);
+  if (el.btnModel) {
+    const icon = primary?.selection ? agentGlyph(primary.selection.agent) : 'pi';
+    const previous = el.btnModel.querySelector('.model-chip-agent');
+    if (previous && previous.dataset.primaryGlyph !== icon) {
+      const glyph = createIcon(icon, { className: 'model-chip-agent' });
+      glyph.dataset.primaryGlyph = icon;
+      previous.replaceWith(glyph);
+    }
+    if (!primary?.selection && el.modelText && S.state) el.modelText.textContent = S.state.model?.name || S.state.model?.id ||
+      uiText('模型不可用', 'Model unavailable');
+  }
+  if (primary?.selection && el.btnModel) {
+    const { agent, model } = primary.selection;
+    const label = model === 'native/default' ? uiText('原生默认', 'Native default') : model;
+    const name = agent + ' · ' + label;
+    const text = el.modelText;
+    if (text) text.textContent = label;
+    el.btnModel.title = name;
+    el.btnModel.setAttribute('aria-label', name);
+    if (el.thinkBadge) el.thinkBadge.hidden = true;
+  }
 }
 
 export function bindComposerPointerFocus(input) {
@@ -181,6 +206,20 @@ export function playSendFlight(button = el.btnSend) {
 }
 
 export function updateSendState() {
+  const primary = primaryAgentRouting()?.snapshot(undefined, true);
+  if (primary?.selection || primary?.busy || primary?.running || primary?.cleanupPending) {
+    const fullAccess = primary.selection?.permission === 'full';
+    const attachmentsBlocked = fullAccess && S.attachments.some(a => a.loading || attachmentSendBlocked(a) || !a.path);
+    const blocked = S.transportOnline === false || S.transportRecovering || S.openingRuntimeChat ||
+      !S.hasProject || S.switching || S.submitting || S.stopping || S.streaming ||
+      primary.busy || primary.running || primary.cleanupPending;
+    el.btnSend.disabled = Boolean(blocked || attachmentsBlocked || !el.input.value.trim() && !(fullAccess && S.attachments.length));
+    el.btnStop.hidden = !primary.running && !S.streaming && !S.manualCompaction && !S.fallbackActive;
+    el.btnStop.disabled = Boolean(primary.stopping || S.transportOnline === false || S.transportRecovering);
+    el.composerBox.dataset.sendDisabled = String(el.btnSend.disabled);
+    return;
+  }
+  el.btnStop.hidden = !S.streaming && !S.manualCompaction && !S.fallbackActive;
   el.btnStop.title = stopControlTitle();
   el.btnStop.setAttribute('aria-label', el.btnStop.title);
   const stopLabel = el.btnStop.querySelector('span');

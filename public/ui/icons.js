@@ -1,5 +1,8 @@
 /* Trusted, repository-local UI artwork. Pass semantic names, never SVG from data. */
 const glyphs = Object.freeze({
+  codex: '<path d="M7 4h10l5 8-5 8H7l-5-8z M8.5 9l3 3-3 3 M13 15h3"/>',
+  pi: '<path d="M4 19V6h16v13h-4v-9H8v9z M10 12h4v7h-4z"/>',
+  star: '<path d="M12 2.5l3 6 6.5 1-4.7 4.7L18 21l-6-3-6 3 1.2-6.8-4.7-4.7L9 8.5z"/>',
   activity: '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
   archive: '<path d="M3.5 5h17v4h-17z"/><path d="M5.5 9v9.5A1.5 1.5 0 0 0 7 20h10a1.5 1.5 0 0 0 1.5-1.5V9"/><path d="M12 11.5v4.5"/><path d="M9.8 14l2.2 2.2L14.2 14"/>',
   arrowDown: '<path d="M12 5v14M6 13l6 6 6-6"/>',

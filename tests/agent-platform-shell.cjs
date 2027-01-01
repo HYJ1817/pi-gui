@@ -10,6 +10,7 @@ const { fixture } = require('./fixtures/agent-platform.cjs');
 const { permitFixture } = require('./agent-delegations-fixture.cjs');
 const { launchChromium } = require('./fixtures/provider-auth-rebuild-cdp.cjs');
 const { buildFixture } = require('./project-tasks-fixture.cjs');
+const { until } = require('./fixtures/provider-auth-rebuild-world.cjs');
 const root = path.resolve(__dirname, '../public');
 const world = testTemp('pi-platform-shell-', { evidence: true });
 const out = path.join(world, 'evidence');
@@ -48,8 +49,9 @@ async function main() {
     report.browser = (await cdp.send('Browser.getVersion')).product;
     cdp.on('Runtime.exceptionThrown', event => report.errors.push(event.exceptionDetails.exception?.description || 'exception'));
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: '(() => { const native = window.fetch.bind(window);' +
-      script + '; const mock = window.fetch; window.fetch=(url,opt)=>url==="/api/agent-platform"?' +
-      'native(url,{...opt,headers:{...opt.headers,"x-pi-gui-token":"fixture"}}):mock(url,opt); })()' });
+      script + '; const mock = window.fetch; window.platformReads=[]; window.fetch=(url,opt)=>{' +
+      'if(url!=="/api/agent-platform") return mock(url,opt); const {area,method}=JSON.parse(opt.body);' +
+      'window.platformReads.push(area+"."+method);return native(url,{...opt,headers:{...opt.headers,"x-pi-gui-token":"fixture"}});}; })()' });
     const show = selector => '!!document.querySelector(' + JSON.stringify(selector) + ')?.offsetWidth';
     const shot = async name => {
       await js('document.fonts.ready.then(()=>true)');
@@ -80,9 +82,10 @@ async function main() {
       if (report.checks.length) await js('sessionStorage.clear()');
       await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: width === 700 ? 600 : 820, deviceScaleFactor: 1, mobile: false });
       await cdp.send('Page.navigate', { url: f.baseUrl + '/' });
-      await wait('document.readyState==="complete" && window.pt && document.querySelector("#stream")?.textContent.includes("检查消息列表")', 'loaded');
+      await until(() => js('document.readyState==="complete" && window.pt && document.querySelector("#stream")?.textContent.includes("检查消息列表")')
+        .catch(error => { if (error.code !== 'cdp_timeout') throw error; return false; }), 'loaded ' + project, 90_000);
       await sleep(420);
-      await js('extensionTest.emit({type:"execution_branch",bridgeRun:1,legacyOwner:extensionTest.legacyOwner,_seq:0,executionClassic:{branchEpoch:2,sessionId:"classic",observedAt:Date.now()}})');
+      await js('extensionTest.emit({type:"execution_branch",bridgeRun:1,legacyOwner:extensionTest.legacyOwner,_seq:1,executionClassic:{branchEpoch:2,sessionId:"classic",observedAt:Date.now()}})');
       await js('(async()=>{(await import("/ui-language.js")).setUiLanguage("' + lang + '");document.documentElement.dataset.theme="' + theme +
         '";document.documentElement.style.setProperty("--font-scale","' + (lang === 'en' ? 1.2 : 1) + '");return true})()');
       if (project === 'A') {
@@ -92,14 +95,17 @@ async function main() {
       const input = project === 'A' ? '#runtimeView .rtc-composer textarea' : '#input';
       await wait(show(input), 'visible composer');
       await fill(input, 'draft-' + project);
-      const before = f.calls.length;
+      const visits = () => js('platformReads.filter(name=>name!=="primary.read")');
+      const before = (await visits()).length;
       await click('#projectTasks');
       await wait(show('.pt-collaborate'), 'tasks');
-      assert.equal(f.calls.length, before);
+      assert.equal((await visits()).length, before);
       await click('.pt-collaborate');
       await wait(show('.ap-material summary'), 'material');
       await shot(prefix + '-chat');
-      assert.equal(f.calls.length, before + 1);
+      const reads = ['delegations.pendingPermit', 'delegations.read'];
+      assert.deepEqual((await visits()).slice(before).sort(), reads);
+      assert.equal(await js('!!document.querySelector(".ap-nav [data-value=conversations]")'), false);
       await click('.ap-material summary');
       await fill('[data-platform=files]', 'notice.txt');
       await click('[data-platform=preview]');
@@ -107,23 +113,20 @@ async function main() {
       assert.equal(await js('pt.body().includes("Example ' + (project === 'A' ? 0 : 2) + '")'), true);
       await shot(prefix + '-material');
       await click('[data-platform=attach]');
-      await js('document.querySelector(".ap-nav [aria-checked=true]").focus()');
-      for (const [i, area] of ['delegations', 'teams', 'integration'].entries()) {
-        if (i === 0) await key('ArrowRight');
-        else await click('.ap-nav button:nth-of-type(' + (i + 2) + ')');
+      for (const [i, area] of ['delegations', 'teams', 'profiles', 'integration'].entries()) {
+        if (i === 1) {
+          await js('document.querySelector(".ap-nav [aria-checked=true]").focus()');
+          await key('ArrowRight');
+        }
+        else if (i > 1) await click('.ap-nav [data-value=' + area + ']');
         await wait(show('[data-area=' + area + '] .ap-component button'), area);
         assert.equal(await js('document.querySelector(".ap-nav [aria-checked=true]").dataset.value'), area);
         await shot(prefix + '-' + area);
         if (area === 'delegations' && project === 'A') {
-          const pane = '[data-area=delegations] ';
           await wait(idle, 'delegation read');
           await click('[data-platform=profiles]');
           await wait(show('[data-ad=pi]') + ' && ' + idle, 'reviewer available');
-          await click(pane + '.ap-material summary');
-          await fill(pane + '[data-platform=files]', 'notice.txt');
-          await click(pane + '[data-platform=preview]');
-          await wait(show(pane + '[data-platform=attach]'), 'review material');
-          await click(pane + '[data-platform=attach]');
+          assert.equal(await js('document.querySelector("[data-area=delegations] [data-platform=files]").value'), 'notice.txt');
           await fill('[data-ad=pi]', 'check fixture only');
           await wait(show('[data-ad=permit]:enabled'), 'permission ready');
           await click('[data-ad=permit]');
@@ -154,8 +157,8 @@ async function main() {
       await wait(show('#confirmCard button'), 'discard confirmation');
       await key('Escape');
       await wait('document.querySelector("#confirmLayer").hidden', 'kept');
-      await click('.ap-nav [data-value=conversations]');
-      await click('.ap-material summary');
+      await click('.ap-nav [data-value=delegations]');
+      if (!await js('document.querySelector(".ap-material").open')) await click('.ap-material summary');
       assert.equal(await js('document.querySelector("[data-platform=files]").value'), 'notice.txt');
       await key('Escape');
       await wait(show('#confirmCard button'), 'discard confirmation again');
@@ -164,7 +167,15 @@ async function main() {
       assert.equal(await js('document.activeElement.matches(".pt-collaborate")'), true);
       await click('.pt-collaborate');
       await wait(show('.ap-material summary'), 'reopen');
+      if (project === 'A') {
+        await wait(show('[data-ad=instruction]') + ' && ' + idle, 'recover permit before close');
+        assert.equal(await js(instructionText), instruction);
+      }
       await key('Escape');
+      if (project === 'A') {
+        await wait(show('#confirmCard button'), 'confirm closing a recovered permit');
+        await js('[...document.querySelectorAll("#confirmCard button")].find(b=>/舍弃|Discard/.test(b.textContent)).click()');
+      }
       await wait(show('.pt-collaborate'), 'back');
       await click('.project-tasks-back');
       await wait(show(input), 'chat');
@@ -181,7 +192,9 @@ async function main() {
         assert.equal(await js(instructionText), instruction);
         assert.equal(await js('!!document.querySelector("[data-ad=pi]")'), false);
         assert.equal(await js(show('[data-ad=delegate]')), false);
-        assert.equal(await js('document.querySelector(".ad-message").textContent.includes("Could not read branch history")'), config.unreadable);
+        const errors = await js('[...document.querySelectorAll(".agent-delegations .ad-message")]' +
+          '.filter(n=>n.offsetWidth && n.innerText.includes("Could not read branch history")).length');
+        assert.equal(errors, config.unreadable ? 1 : 0);
         assert.equal(config.probes, probes);
         await click('[data-ad=instruction]');
         await key('Tab');

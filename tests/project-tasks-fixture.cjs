@@ -7,7 +7,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const shell = require('./extension-ui-fixture.cjs');
 
-async function buildFixture(world, { verification = false } = {}) {
+async function buildFixture(world, { verification = false, onBranch } = {}) {
   const model = await import('../server/planner/model.js');
   const { projectTask } = await import('../server/subagents/protocol.js');
   const { projectBranchMessages } = await import('../server/session-history.js');
@@ -72,6 +72,7 @@ async function buildFixture(world, { verification = false } = {}) {
       message: { role: i % 2 ? 'assistant' : 'user', content: [{ type: 'text', text }], timestamp: stamp,
         ...(i % 2 ? { stopReason: 'stop' } : {}) } };
   });
+  onBranch?.(entries);
   if (verification) {
     const { attemptVersion } = await import('../server/planner/review.js');
     for (const [index, { plan }] of plans.classic.entries()) {

@@ -995,7 +995,9 @@ test('platform HTTP applies project, branch and server qualification to the real
   assert.equal((await request(b, 'teams', 'act', cmd)).code, 'stale_parent');
   assert.equal((await send({ ...cmd, confirm: false })).ok, false);
   qualification.delegation = () => false;
-  assert.equal((await send()).code, 'unavailable');
+  const refusal = await send();
+  assert.equal(refusal.code, 'unavailable');
+  assert.equal(refusal.accepted, false);
   assert.equal(accepted.length, 0);
   qualification.delegation = () => true;
   const response = await send();
@@ -1047,4 +1049,245 @@ test('two concurrent identical confirmations share a single reservation and old 
   const closed = await fixture({ ...f.config, authorize: (_, action) => ({ allowed: action === 'read' }) });
   await assert.rejects(closed.act(f.command), { code: 'denied' });
   assert.equal(f.tasks.length, 3);
+});
+
+test('a driver error after accepting a turn cannot produce a retryable not_sent receipt', async t => {
+  for (const code of ['workspace_in_use', 'material_changed', 'material_incomplete']) {
+    const d = dispatchFixture({ defer(target) {
+      if (target === 'codex') throw Object.assign(Error('private driver detail'), { code });
+    } });
+    t.after(() => d.registry.dispose());
+    const f = await reviewFixture({ dispatch: d.dispatch });
+    const { runs: [run] } = await f.act(f.command);
+    assert.equal(d.accepted.length, 3);
+    assert.deepEqual(run.members.map(m => m.status), ['returned', 'unknown', 'returned']);
+    assert.equal(run.usage.returned, 2);
+    assert.equal(run.usage.tokens, null);
+    assert.doesNotMatch(JSON.stringify(run), /private driver detail/);
+    assert.equal((await f.act(f.command)).runs.length, 1);
+    assert.equal(d.accepted.length, 3);
+  }
+});
+
+test('stopping a live review is owner-bound, preserves completed replies and prevents queued dispatch', async () => {
+  const { reviewFixture, roster, receipt, scope } = require('./fixtures/agent-teams.cjs');
+  const { createAgentTeamsService } = require('../server/agent-teams/index.js');
+  const binding = { owner: 'original', branchEpoch: 1 }, teamStorage = { revisions: new Map() };
+  const ready = Promise.withResolvers(), targets = [];
+  const f = await reviewFixture({ binding, async dispatch(task, { signal }) {
+    targets.push(task.target);
+    if (task.target === 'pi') return receipt(task);
+    await new Promise(resolve => {
+      signal.addEventListener('abort', resolve, { once: true });
+      ready.resolve();
+    });
+    throw Object.assign(Error(), { code: 'stopped' });
+  } }, { teamStorage });
+  const preset = await f.act({ type: 'savePreset', name: 'Sequential',
+    roles: [roster[0], roster[1], { ...roster[1], name: 'Queued' }] });
+  const command = { ...f.command, presetId: preset.presets.at(-1).id, revision: preset.revision };
+  const pending = f.act(command);
+  await ready.promise;
+  const { scopeKey, commandId } = command;
+  const stop = { type: 'stopReview', scopeKey, commandId };
+  const live = (await f.read()).runs[0];
+  assert.equal(live.canStop, true);
+  assert.ok(live.members.every(m => m.status === 'unknown'));
+  const other = createAgentTeamsService({ ...f.config, review: { ...f.review, binding: { ...binding, branchEpoch: 2 } } });
+  assert.equal((await other.read(scope)).runs[0].canStop, undefined);
+  await assert.rejects(other.act(scope, stop), { code: 'not_found' });
+  await assert.rejects(f.act({ ...stop, commandId: crypto.randomUUID() }), { code: 'not_found' });
+  await assert.rejects(f.act({ ...stop, scopeKey: 'wrong' }), { code: 'stale_parent' });
+  await f.act(stop);
+  const row = (await pending).runs[0];
+  assert.deepEqual(targets, ['pi', 'codex']);
+  assert.deepEqual(row.members.map(m => m.status), ['returned', 'stopped', 'not_sent']);
+  await assert.rejects(f.act(stop), { code: 'not_found' });
+  assert.equal((await f.act(command)).runs[0].sealed, true);
+  assert.equal(targets.length, 2);
+});
+
+test('sealed member cleanup retries the exact retained release only and survives a second cleanup failure', async () => {
+  const { reviewFixture, receipt, scope } = require('./fixtures/agent-teams.cjs');
+  const { createAgentTeamsService } = require('../server/agent-teams/index.js');
+  const teamStorage = { revisions: new Map() };
+  let attempts = 0, sends = 0;
+  const failure = () => Object.assign(Error(), { code: 'cleanup_pending' });
+  const f = await reviewFixture({ binding: { instance: 'one' }, dispatch(task, { onCleanup }) {
+    sends++;
+    if (task.target === 'pi') return receipt(task);
+    onCleanup(async () => { if (++attempts === 1) throw failure(); });
+    throw failure();
+  } }, { teamStorage });
+  const run = (await f.act(f.command)).runs[0];
+  const memberId = run.members[1].commandId;
+  assert.deepEqual(run.cleanup, [memberId]);
+  const retry = { type: 'cleanupReview', commandId: run.commandId, scopeKey: f.view.scopeKey, memberId };
+  const foreign = createAgentTeamsService({ ...f.config, review: { ...f.review, binding: { instance: 'two' } } });
+  await assert.rejects(foreign.act(scope, retry), { code: 'not_found' });
+  await assert.rejects(f.act({ ...retry, memberId: 'foreign' }), { code: 'not_found' });
+  await assert.rejects(f.act(retry), { code: 'cleanup_pending' });
+  assert.deepEqual((await f.read()).runs[0].cleanup, [memberId]);
+  const clean = (await f.act(retry)).runs[0];
+  assert.equal(clean.cleanup, undefined);
+  assert.equal(clean.members[1].cleanupConfirmed, true);
+  assert.equal(clean.members[1].status, 'cleanup_pending');
+  assert.equal(clean.usage.returned, 2);
+  await assert.rejects(f.act(retry), { code: 'not_found' });
+  assert.equal(attempts, 2);
+  assert.equal(sends, 3);
+});
+
+test('a failed seal keeps exact Registry cleanup retryable without disclosing a first answer', async t => {
+  const { dispatchFixture } = require('./fixtures/agent-teams.cjs');
+  const attempts = [];
+  let lock;
+  const d = dispatchFixture({ afterClose(target, instanceId) {
+    if (target !== 'codex') return;
+    attempts.push(instanceId);
+    if (attempts.length === 1) {
+      fs.writeFileSync(lock, '', { flag: 'wx' });
+      throw Error('unconfirmed');
+    }
+  } });
+  t.after(() => d.registry.dispose());
+  const f = await reviewFixture({ dispatch: d.dispatch });
+  lock = writerLock(stateFile(f.config.dataDir));
+  await assert.rejects(f.act(f.command), error => error.code === 'conflict' && error.accepted !== false);
+  fs.unlinkSync(lock);
+  const [run] = (await f.read()).runs;
+  const memberId = run.members[1].commandId;
+  assert.equal(run.sealed, false);
+  assert.deepEqual(run.cleanup, [memberId]);
+  const cmd = { type: 'cleanupReview', commandId: run.commandId, memberId, scopeKey: f.view.scopeKey };
+  const before = d.accepted.length;
+  const view = await f.act(cmd);
+  assert.equal(view.runs[0].members[1].cleanupConfirmed, true);
+  assert.equal(view.runs[0].sealed, false);
+  assert.equal(view.runs[0].usage, null);
+  assert.doesNotMatch(JSON.stringify(view), /A 已通过|B 尚未通过/);
+  await assert.rejects(f.act(cmd), { code: 'not_found' });
+  assert.equal((await f.act(f.command)).runs[0].sealed, false);
+  assert.equal(d.accepted.length, before);
+  assert.deepEqual(attempts, [d.accepted.find(r => r.target === 'codex').instanceId, attempts[0]]);
+});
+
+test('HTTP bound stop survives an unreadable parent history without replacing completed work', async t => {
+  const { teamPlatform } = require('./fixtures/agent-teams.cjs');
+  const started = later(), complete = later(), releasing = later(), finish = later();
+  let stable = true, failed = false;
+  const f = await teamPlatform(undefined, {
+    historyAvailable: () => stable,
+    async defer(target) {
+      if (target !== 'codex') return;
+      started.resolve();
+      await complete.promise;
+    },
+    async afterClose(_, target) {
+      if (target === 'pi' && !failed) {
+        failed = true;
+        throw Error('unconfirmed');
+      }
+      if (target !== 'codex') return;
+      releasing.resolve();
+      await finish.promise;
+    },
+  });
+  t.after(f.close);
+  const { a, request, view } = f;
+  const selection = { files: ['checks.txt'] };
+  const { digest } = (await request(a, 'material', 'preview', { selection })).result;
+  const cmd = { type: 'startReview', revision: view.revision, scopeKey: view.scopeKey, presetId: view.presets[0].id,
+    presetVersion: 1, commandId: crypto.randomUUID(), confirm: true, issue: 'All checks passed?',
+    material: { selection, digest }, materialDigest: digest };
+  stable = false;
+  const refused = await request(a, 'teams', 'act', cmd);
+  assert.equal(refused.code, 'stale_parent');
+  assert.equal(refused.accepted, false);
+  assert.equal(f.accepted.length, 0);
+  stable = true;
+  const pending = request(a, 'teams', 'act', cmd);
+  await started.promise;
+  stable = false;
+  const stop = { type: 'stopReview', scopeKey: view.scopeKey, commandId: cmd.commandId };
+  try {
+    assert.equal((await request(a, 'teams', 'read', {})).code, 'stale_parent');
+    assert.equal((await request(f.b, 'teams', 'act', stop)).ok, false);
+    assert.equal((await request(a, 'teams', 'act', { ...stop, scopeKey: 'wrong' })).ok, false);
+    assert.equal((await request(a, 'teams', 'act', stop, { body: { branchEpoch: 9 } })).ok, false);
+    complete.resolve();
+    await releasing.promise;
+    const stopped = await request(a, 'teams', 'act', stop);
+    assert.deepEqual(stopped.result, { scopeKey: view.scopeKey, commandId: cmd.commandId, stopRequested: true });
+  } finally {
+    complete.resolve();
+    finish.resolve();
+    await pending;
+  }
+  const { result } = await pending;
+  const [run] = result.runs;
+  const repeat = await request(a, 'teams', 'act', cmd);
+  assert.notEqual(repeat.accepted, false);
+  assert.equal(run.members[1].status, 'returned');
+  assert.equal(f.accepted.filter(r => r.target === 'codex').length, 1);
+  assert.equal(run.cleanup.length, 1);
+  const cleanup = { ...stop, type: 'cleanupReview', memberId: run.cleanup[0] };
+  assert.equal((await request(f.b, 'teams', 'act', cleanup)).ok, false);
+  const cleaned = await request(a, 'teams', 'act', cleanup);
+  assert.deepEqual(cleaned.result, { scopeKey: view.scopeKey, commandId: cmd.commandId, cleaned: cleanup.memberId });
+  assert.equal((await request(a, 'teams', 'act', cleanup)).ok, false);
+  stable = true;
+  const final = (await request(a, 'teams', 'read')).result.runs[0];
+  assert.equal(final.cleanup, undefined);
+  assert.ok(final.members.find(m => m.commandId === cleanup.memberId).cleanupConfirmed);
+  assert.equal(f.accepted.length, 3);
+});
+
+test('review admission rechecks the exact command after a racing material failure and treats unreadable Git as preflight', async () => {
+  const f = await reviewFixture();
+  const verify = f.review.verify;
+  f.review.verify = async () => { throw Object.assign(Error(), { code: 'git_unavailable' }); };
+  await assert.rejects(f.act(f.command), { code: 'git_unavailable', accepted: false });
+  assert.equal(f.tasks.length, 0);
+  f.review.verify = async () => { throw Object.assign(Error(), { code: 'material_unavailable' }); };
+  await assert.rejects(f.act(f.command), { code: 'material_unverified', accepted: false });
+  const start = later(), finish = later();
+  let calls = 0;
+  f.review.verify = async ref => {
+    if (calls++) return verify(ref);
+    start.resolve();
+    await finish.promise;
+    throw Object.assign(Error(), { code: 'material_changed' });
+  };
+  const delayed = f.act(f.command);
+  await start.promise;
+  const accepted = await f.act(f.command);
+  finish.resolve();
+  assert.equal((await delayed).runs[0].id, accepted.runs[0].id);
+  assert.equal(f.tasks.length, 3);
+});
+
+test('a retained team cleanup never erases a completed receipt or allows the next shared Codex launch', async t => {
+  const { dispatchFixture, roster } = require('./fixtures/agent-teams.cjs');
+  let failed = false;
+  const d = dispatchFixture({ afterClose(target) {
+    if (target === 'codex' && !failed) { failed = true; throw Error('unconfirmed'); }
+  } });
+  t.after(() => d.registry.dispose());
+  const f = await reviewFixture({ dispatch: d.dispatch });
+  const updated = await f.act({ type: 'savePreset', name: 'Sequential retry',
+    roles: [roster[0], roster[1], { ...roster[1], name: 'Queued' }] });
+  const command = { ...f.command, presetId: updated.presets.at(-1).id, revision: updated.revision };
+  const run = (await f.act(command)).runs[0];
+  assert.deepEqual(run.members.map(m => m.status), ['returned', 'returned', 'not_sent']);
+  assert.equal(run.usage.returned, 2);
+  const memberId = run.members[1].commandId;
+  assert.deepEqual(run.cleanup, [memberId]);
+  const { taskReceipt } = await import('../public/agent-task-receipt.js');
+  assert.deepEqual(taskReceipt('team', run).retryRoles, []);
+  const result = await f.act({ type: 'cleanupReview', scopeKey: f.view.scopeKey, commandId: run.commandId, memberId });
+  assert.equal(taskReceipt('team', result.runs[0]).retryRoles[0].name, 'Queued');
+  assert.equal(result.runs[0].members[1].cleanupConfirmed, true);
+  assert.equal(result.runs[0].members[1].claim, run.members[1].claim);
+  assert.equal(d.accepted.length, 2);
 });

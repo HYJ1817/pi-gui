@@ -7,6 +7,229 @@ const { fixture } = require('./fixtures/agent-platform.cjs');
 const { roles } = require('./fixtures/agent-teams.cjs');
 const { permitFixture } = require('./agent-delegations-fixture.cjs');
 
+test('delegation keeps the native answer when release fails and retries only the original lease',
+  { skip: process.platform !== 'win32' }, async t => {
+    const { open } = require('./agent-delegations-fixture.cjs');
+    const { a, b, config, inputs, request, close, slots, reviews, disposals, parent } = await open();
+    t.after(close);
+    const closes = [];
+    config.afterClose = receipt => {
+      closes.push(receipt.instanceId);
+      if (closes.length === 1) throw Error('lost release');
+      return receipt;
+    };
+    const selection = { files: ['notice.txt'] };
+    const { digest } = (await request(a, 'preview', { selection }, 'material')).result;
+    const material = { selection, digest };
+    const command = { type: 'delegate', commandId: 'original', material,
+      target: 'codex', model: 'demo-small', prompt: 'review' };
+    const act = params => request(a, 'act', params);
+    const read = async () => (await request(a, 'read')).result.items[0];
+    const first = await act(command);
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.equal(inputs.length, 1);
+    assert.equal(slots.size, 1);
+    assert.equal(disposals.length, 0);
+    assert.equal(first.result.item.members[0].text, undefined);
+    const row = await read(), [member] = row.members;
+    assert.equal(member.status, 'completed', JSON.stringify(member));
+    assert.equal(member.text, '你好🌿1');
+    assert.equal(member.cleanupPending, true);
+    assert.equal(member.cleanupRetryable, true);
+    assert.equal(member.canFollowUp, false);
+    assert.equal(row.receipt.state, 'pending');
+    assert.equal((await act(command)).result.replayed, true);
+    const follow = { type: 'followup', id: member.id, commandId: 'next', prompt: 'clarify', material };
+    assert.equal((await act(follow)).code, 'cleanup_pending');
+    assert.equal((await act({ ...command, commandId: 'another' })).code, 'cleanup_pending');
+    const retry = { type: 'cleanup', id: member.id, commandId: 'retry', revision: row.revision };
+    assert.equal((await request(b, 'act', retry)).code, 'not_found');
+    assert.equal((await act({ ...retry, revision: 1 })).code, 'conflict');
+    assert.equal((await act({ ...retry, instanceId: closes[0] })).code, 'invalid_command');
+    config.historyUnavailable = true;
+    assert.equal((await act(retry)).code, 'stale_parent');
+    config.historyUnavailable = false;
+    config.boundary = 'other-branch';
+    assert.equal((await act(retry)).code, 'not_found');
+    assert.equal(await read(), undefined);
+    config.boundary = null;
+    const original = a.owner;
+    a.owner = { ...original, runtimeGeneration: 'replacement' };
+    const [reopened] = (await read()).members;
+    assert.equal(reopened.text, member.text);
+    assert.equal(reopened.cleanupRetryable, false);
+    assert.equal(reopened.cleanupReason, 'cleanup_unconfirmed');
+    assert.equal((await act(retry)).code, 'not_found');
+    a.owner = original;
+    a.branchEpoch++;
+    assert.equal((await act(retry)).code, 'not_found');
+    a.branchEpoch--;
+    assert.equal(closes.length, 1);
+    const cleaned = await act(retry);
+    assert.equal(cleaned.ok, true, JSON.stringify(cleaned));
+    assert.equal(cleaned.result.item.members[0].text, undefined);
+    assert.equal((await act(retry)).result.replayed, true);
+    assert.equal((await act(command)).result.replayed, true);
+    const final = await read(), [saved] = final.members;
+    assert.equal(saved.text, member.text);
+    assert.equal(saved.resultDigest, member.resultDigest);
+    assert.equal(saved.cleanupConfirmed, true);
+    assert.equal(saved.canFollowUp, true);
+    assert.deepEqual(final.receipt, row.receipt);
+    assert.deepEqual(closes, [closes[0], closes[0]]);
+    assert.equal(slots.size, 0);
+    assert.equal(reviews.length, 1);
+    assert.deepEqual(disposals, [reviews[0].root]);
+    assert.equal(inputs.length, 1);
+    assert.equal(parent.length, 0);
+  });
+
+test('a disconnect still fences the target during release before a result can be published',
+  { skip: process.platform !== 'win32' }, async t => {
+    const { open } = require('./agent-delegations-fixture.cjs');
+    const { a, config, inputs, request, close, slots, reviews } = await open();
+    const entered = Promise.withResolvers(), gate = Promise.withResolvers();
+    t.after(async () => { gate.resolve(); await close(); });
+    config.codex = 'disconnect';
+    let closes = 0;
+    config.afterClose = async receipt => {
+      if (++closes === 1) {
+        entered.resolve();
+        await gate.promise;
+      }
+      return receipt;
+    };
+    const selection = { files: ['notice.txt'] };
+    const { digest } = (await request(a, 'preview', { selection }, 'material')).result;
+    const command = { type: 'delegate', commandId: 'lost', material: { selection, digest },
+      target: 'codex', model: 'demo-small', prompt: 'review' };
+    const act = params => request(a, 'act', params);
+    const task = act(command);
+    await Promise.race([entered.promise, task.then(() => assert.fail('release was not reached'))]);
+    const [row] = (await request(a, 'read')).result.items;
+    assert.equal(row.members[0].text, undefined);
+    assert.equal(row.members[0].cleanupReason, 'cleanup_in_progress');
+    assert.equal(row.members[0].resultReserved, undefined);
+    assert.deepEqual((await request(a, 'activeStops')).result.items, []);
+    assert.equal((await act({ ...command, commandId: 'second' })).code, 'cleanup_pending');
+    assert.equal(reviews.length, 1);
+    assert.equal(inputs.length, 1);
+    assert.equal(slots.size, 1);
+    gate.resolve();
+    assert.equal((await task).result.item.members[0].status, 'unknown');
+    assert.equal(closes, 1);
+    assert.equal(slots.size, 0);
+  });
+
+test('branch invalidation during release suppresses the caller without publishing to a different branch',
+  { skip: process.platform !== 'win32' }, async t => {
+    const { open } = require('./agent-delegations-fixture.cjs');
+    const { a, config, inputs, request, close, slots, parent } = await open();
+    const entered = Promise.withResolvers(), gate = Promise.withResolvers();
+    t.after(async () => { gate.resolve(); await close(); });
+    config.afterClose = async receipt => {
+      entered.resolve();
+      await gate.promise;
+      return { ...receipt, exited: false };
+    };
+    const selection = { files: ['notice.txt'] };
+    const { digest } = (await request(a, 'preview', { selection }, 'material')).result;
+    const command = { type: 'delegate', commandId: 'branch', material: { selection, digest },
+      target: 'codex', model: 'demo-small', prompt: 'review' };
+    const act = params => request(a, 'act', params);
+    const read = async () => (await request(a, 'read')).result.items;
+    const task = act(command);
+    await Promise.race([entered.promise, task.then(() => assert.fail('release was not reached'))]);
+    const [row] = await read(), [member] = row.members;
+    assert.equal(member.text, '你好🌿1');
+    assert.equal(member.cleanupReason, 'cleanup_in_progress');
+    assert.equal(member.canFollowUp, false);
+    assert.equal((await act(command)).result.replayed, true);
+    config.historyUnavailable = true;
+    assert.equal((await request(a, 'read')).code, 'stale_parent');
+    assert.deepEqual((await request(a, 'activeStops')).result.items, []);
+    assert.equal((await request(a, 'stopActive', { id: row.id, commandId: 'late' })).code, 'cleanup_pending');
+    config.historyUnavailable = false;
+    assert.equal((await act({ type: 'stop', id: row.id, commandId: 'late-2' })).code, 'cleanup_pending');
+    assert.equal((await read())[0].receipt.state, 'pending');
+    assert.equal((await read())[0].stopRequested, false);
+    const retry = { type: 'cleanup', commandId: 'retry', id: member.id };
+    assert.equal((await act(retry)).code, 'not_found');
+    config.boundary = 'new';
+    a.branchEpoch++;
+    gate.resolve();
+    assert.equal((await task).code, 'stale_parent');
+    assert.deepEqual(await read(), []);
+    assert.equal((await act(retry)).code, 'not_found');
+    config.boundary = null;
+    const [saved] = await read();
+    assert.equal(saved.members[0].text, member.text);
+    assert.equal(saved.members[0].cleanupReason, 'cleanup_unconfirmed');
+    assert.equal((await act(retry)).code, 'not_found');
+    assert.equal(inputs.length, 1);
+    assert.equal(slots.size, 1);
+    assert.equal(parent.length, 0);
+    // Only the registry's original shutdown path remains after rebinding.
+    delete config.afterClose;
+  });
+
+for (const releaseFails of [false, true]) {
+  test('a stale Stop cannot withdraw a verified reply awaiting recovery, release fails=' + releaseFails,
+    { skip: process.platform !== 'win32' }, async t => {
+      const { open } = require('./agent-delegations-fixture.cjs');
+      const { a, config, inputs, request, close, slots, parent } = await open();
+      const gate = Promise.withResolvers(), entered = Promise.withResolvers();
+      t.after(async () => { gate.resolve(); await close(); });
+      let writes = 0, releases = 0;
+      config.checkpoint = () => { if (++writes > 1) throw Error('temporary write outage'); };
+      config.afterClose = async receipt => {
+        if (++releases === 1) {
+          entered.resolve();
+          await gate.promise;
+          if (releaseFails) throw Error('temporary release failure');
+        }
+        return receipt;
+      };
+      const selection = { files: ['notice.txt'] };
+      const { digest } = (await request(a, 'preview', { selection }, 'material')).result;
+      const command = { type: 'delegate', commandId: 'original', material: { selection, digest },
+        target: 'codex', model: 'demo-small', prompt: 'review' };
+      const act = params => request(a, 'act', params);
+      const read = async () => (await request(a, 'read')).result.items[0];
+      const task = act(command);
+      await Promise.race([entered.promise, task.then(() => assert.fail('release was not reached'))]);
+      const { id, revision } = await read();
+      const late = { type: 'stop', id, revision, commandId: 'late' };
+      assert.equal(revision, 1);
+      gate.resolve();
+      assert.equal((await task).code, 'ledger_unavailable');
+      assert.equal(writes, 3);
+      delete config.checkpoint;
+      const [pending] = (await read()).members;
+      assert.equal(pending.settlementPending, true);
+      assert.equal(pending.text, '你好🌿1');
+      assert.deepEqual((await request(a, 'activeStops')).result.items, []);
+      assert.equal((await act(late)).code, 'conflict');
+      const original = a.owner;
+      a.owner = { ...original, runtimeGeneration: 'replacement' };
+      assert.equal((await act({ ...late, commandId: 'late-again' })).code, 'conflict');
+      a.owner = original;
+      assert.equal((await read()).stopRequested, false);
+      const retry = { type: 'cleanup', id: pending.id, commandId: 'repair', revision };
+      assert.equal((await act(retry)).result.item.receipt.state, 'pending');
+      assert.equal((await act(retry)).result.replayed, true);
+      assert.equal((await read()).members[0].canFollowUp, true);
+      assert.equal((await act(late)).code, 'conflict');
+      const deliver = { type: 'deliver', mode: 'manual', id, commandId: 'return' };
+      assert.equal((await act(deliver)).result.item.receipt.state, 'accepted');
+      assert.equal((await act(deliver)).result.replayed, true);
+      assert.equal(inputs.length, 1);
+      assert.equal(parent.length, 1);
+      assert.equal(releases, releaseFails ? 2 : 1);
+      assert.equal(slots.size, 0);
+    });
+}
+
 test('the platform pins delegation storage across HTTP requests and never repeats a lost batch',
   { skip: process.platform !== 'win32' }, async t => {
     const { open, profiles } = require('./agent-delegations-fixture.cjs');
@@ -120,6 +343,13 @@ test('real local HTTP admission binds Classic and Runtime and fails closed on a 
   a.restricted = false;
   settings.managed = true;
   assert.equal((await read()).code, 'stale_workspace');
+  for (const entry of [a, classic]) {
+    const discovery = await request(entry, 'primary', 'read');
+    assert.equal(discovery.result.nativeOnly, true);
+    assert.deepEqual(discovery.result.turns, []);
+    assert.equal((await request(entry, 'primary', 'select', { selection: null })).code, 'stale_workspace');
+    assert.equal((await request(entry, 'primary', 'read', { commandId: crypto.randomUUID() })).code, 'stale_workspace');
+  }
   settings.managed = false;
   settings.closed = true;
   assert.equal((await read()).code, 'stale_workspace');
@@ -260,6 +490,52 @@ test('first Pi launch fences dispatch but does not strand an independent chat re
   assert.equal((await list(b))[0].status, 'unknown');
   assert.equal(sends, 2);
   assert.equal(releases, 3);
+});
+
+test('primary HTTP recovers only the original native command while its Pi owner is dormant', async t => {
+  const identity = 'a'.repeat(64);
+  let cwd, sends = 0;
+  const f = await fixture({ qualification: {
+    enabled: () => true, chat: () => ({ cwd, identity, claim: () => ({ identity }) }),
+  }, compose({ dataDir, registry }) {
+    cwd = path.join(dataDir, 'profile', 'work');
+    fs.mkdirSync(cwd, { recursive: true });
+    registry.reserveExternal = async ({ cleanup }) => ({
+      instanceId: 'offline', cwd, assertCurrent() {}, release: () => cleanup({ instanceId: 'offline' }),
+    });
+    return { drivers: { codex({ onEvent, instanceId }) {
+      const threadId = 'thread', turnId = 'turn';
+      return {
+        probe: () => ({ available: true, models: [{ id: 'offline', name: 'Offline' }],
+          evidence: { scope: 'simulation', source: 'codex', transport: 'stdio', production: false,
+            handshake: 'yes', account: 'yes', catalog: 'yes' } }),
+        start: ({ model }) => ({ model, threadId }),
+        turn() {
+          sends++;
+          onEvent({ type: 'accepted', scope: 'simulation', source: 'codex', instanceId, threadId, turnId, seq: 1 });
+          return { turnId, status: 'completed', text: 'recovered' };
+        },
+        close: () => ({ instanceId, cleanup: 'confirmed', exited: true }),
+      };
+    } } };
+  } });
+  t.after(f.close);
+  const { a, request } = f;
+  const selection = require('../server/agent-platform/catalog.js').selectionFor('codex', 'offline');
+  const prompt = 'check', commandId = crypto.randomUUID();
+  const plan = await request(a, 'primary', 'prepare', { selection, prompt });
+  assert.equal(plan.ok, true, JSON.stringify(plan));
+  const submitted = await request(a, 'primary', 'submit', { selection, prompt, commandId, proof: plan.result.proof, confirm: true });
+  assert.equal(submitted.ok, true, JSON.stringify(submitted));
+  a.sessionId = a.owner.sessionId;
+  a.owner = null;
+  const restored = await request(a, 'primary', 'read', { commandId });
+  assert.equal(restored.result?.turns[0].text, 'recovered', JSON.stringify(restored));
+  assert.equal((await request(a, 'primary', 'read')).ok, false);
+  assert.equal((await request(a, 'primary', 'prepare', { selection, prompt })).ok, false);
+  a.sessionId = 'different';
+  assert.equal((await request(a, 'primary', 'read', { commandId })).ok, false);
+  assert.equal(sends, 1);
 });
 
 test('preview proof belongs to this physical project and the actual file at send time', async t => {

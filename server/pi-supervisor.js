@@ -42,7 +42,12 @@ export function createPiSupervisor({ launch = launchOwnedProcess, assets = proce
             const decoded=record.decoders[frame.type].write(Buffer.from(frame.data,'base64'));
             if(decoded)record.child[frame.type].write(decoded);
           }else if(frame.type==='exit'){
-            if(!record.spawned||!Number.isInteger(frame.code))return reject();record.code=frame.code;void stop(record).catch(()=>{});
+            if(!record.spawned||record.code!==null||!Number.isInteger(frame.code))return reject();
+            record.code=frame.code;
+            // Only this frame proves the inner CLI exited. The guardian's close
+            // receipt separately confirms process tree cleanup.
+            if(record.opts.inputEOF===true)record.child.emit('commandExit',frame.code);
+            void stop(record).catch(()=>{});
           }else if(frame.type==='failure'){
             record.child.emit('error',safeError('pi_spawn_failed'));void stop(record).catch(()=>{});
           }else return reject();
@@ -108,7 +113,11 @@ export function createPiSupervisor({ launch = launchOwnedProcess, assets = proce
           await writeFrame(r,{type:'stdin',data:chunk.subarray(offset,offset+INPUT_CHUNK).toString('base64')});
         }
       })().then(()=>callback(),callback);
-    },final(callback){void stop(r).then(()=>callback(),callback);}});
+    },final(callback){
+      // Headless CLI prompts use stdin until EOF. RPC still stops on end.
+      if(opts.inputEOF === true) void writeFrame(r,{type:'eof'}).then(()=>callback(),callback);
+      else void stop(r).then(()=>callback(),callback);
+    }});
     const nativeWrite=child.stdin.write.bind(child.stdin);
     child.stdin.write=(chunk,encoding,callback)=>{
       if(typeof encoding==='function'){callback=encoding;encoding=undefined;}
