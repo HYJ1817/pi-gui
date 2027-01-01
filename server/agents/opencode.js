@@ -1,16 +1,7 @@
-/* OpenCode adapter。
- *
- * ⚠️ **本机未安装**，所以这里**只做探测，不实现调用方式**。
- *
- * 为什么不照印象写一份：规格 §1 明确要求「不要根据印象写 adapter」，§12 要求
- * 「必须以真实 CLI 能力为准」。本机没有 opencode，`--help` 拿不到，官方文档也没有
- * 对着某个已安装版本核对过 —— 这时写出来的参数大概率是错的，而错的参数会以
- * 「跑起来但结果不对」的形式出现，比直接报「不可用」难查得多。
- *
- * 所以第一版的行为是：`detect()` 如实报 not-installed，`start()` 直接拒绝。
- * 用户装了之后，补上 args 构造即可（registry 里已经注册，不需要改别处）。
- */
+// OpenCode batch jobs remain detection-only. Isolated chat has a separate
+// one-shot JSON driver, with its own pinned installation and startup grant.
 import { resolveEntry } from './cli.js';
+import { createAdapterInteractive } from './interactive-adapter.js';
 
 /** opencode 的 npm 包名有几个候选，逐个试。 */
 const CANDIDATES = [
@@ -18,7 +9,7 @@ const CANDIDATES = [
   { pkgName: 'opencode', binName: 'opencode' },
 ];
 
-export function createOpencodeAdapter({ env = process.env } = {}) {
+export function createOpencodeAdapter({ env = process.env, externalRuntime } = {}) {
   let cache = null;
 
   function detect() {
@@ -45,7 +36,7 @@ export function createOpencodeAdapter({ env = process.env } = {}) {
         detail: entry.detail,
         entry: null,
         capabilities: { streaming: false, cancellation: true, resume: false, toolEvents: false, sessionLinking: false },
-        notes: ['未适配调用方式：本机没有可核对的 CLI，照印象写参数比报「不可用」更危险'],
+        notes: ['批处理暂不可用'],
       };
       return cache;
     }
@@ -59,7 +50,7 @@ export function createOpencodeAdapter({ env = process.env } = {}) {
       detail: `检测到 opencode@${entry.version}，但本适配器尚未适配它的非交互调用方式`,
       entry: null,
       capabilities: { streaming: false, cancellation: true, resume: false, toolEvents: false, sessionLinking: false },
-      notes: ['包已安装；补上 args 构造后即可启用'],
+      notes: ['批处理暂不可用，独立对话请在聊天内检测'],
     };
     return cache;
   }
@@ -79,5 +70,7 @@ export function createOpencodeAdapter({ env = process.env } = {}) {
     };
   }
 
-  return { id: 'opencode', name: 'OpenCode', description: 'OpenCode CLI（本机未安装，仅探测）', detect, start };
+  return { id: 'opencode', name: 'OpenCode',
+    createInteractive: options => createAdapterInteractive('opencode', options, externalRuntime),
+    description: 'OpenCode CLI（批处理仅探测）', detect, start };
 }

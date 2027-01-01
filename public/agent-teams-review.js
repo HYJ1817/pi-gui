@@ -1,8 +1,8 @@
 import { uiText as t } from './ui-language.js';
+import { reviewerName } from './agent-model-list.js';
 import { actions, button, teamElement as el, field, hint, stack, warning } from './agent-teams-controls.js';
 
-const recipient = role => (role.profile === 'pi' ? 'Pi' : role.profile === 'codex' ? 'Codex' : role.profile)
-  + ' / ' + role.model;
+const recipient = role => reviewerName(role.profile) + ' / ' + role.model;
 const matches = (role, p) => role.profile === p.id && role.model === p.model && role.thinking === 'default';
 
 export function reviewPicker(ui, profiles, role, index, readOnly) {

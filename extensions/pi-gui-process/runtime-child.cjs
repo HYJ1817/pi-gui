@@ -50,6 +50,8 @@ async function drain(){
       };
       child.once('exit',code=>{drainTimer=setTimeout(()=>report(code),250);});
       child.once('close',code=>{void Promise.all([...pendingOutput]).then(()=>report(code),()=>socket.destroy());});
+    }else if(frame.type==='eof'){
+      child.stdin.end();
     }else if(frame.type==='stdin'&&typeof frame.data==='string'&&frame.data.length<=LIMIT){
       const data=Buffer.from(frame.data,'base64');if(data.length>64*1024)return socket.destroy();
       await new Promise((resolve,reject)=>child.stdin.write(data,error=>error?reject(error):resolve()));

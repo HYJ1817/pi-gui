@@ -190,7 +190,7 @@ async function main() {
       for (const theme of ['light', 'dark']) {
         const name = [width, language, theme].join('-');
         const shot = async state => {
-          const picker = state === 'picker' ? '.ds-picker-menu' : /^workbench-(picker|no-match|search|favorites)$/.test(state)
+          const picker = state === 'picker' ? '.ds-picker-menu' : /^workbench-(picker|no-match|search|favorites|providers)$/.test(state)
             ? '#composerPopover:not([hidden])' : '';
           if (!picker) await wait('!document.querySelector(".ds-picker-menu,.ac-model-menu")', 'picker exit');
           else await wait('document.querySelector("' + picker + '")?.getAnimations({subtree:true}).every(a=>a.playState!=="running")', 'picker settled');

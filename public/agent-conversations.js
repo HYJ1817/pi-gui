@@ -1,20 +1,21 @@
 import { createPicker } from './ui/picker.js';
-import { modelName } from './agent-model-list.js';
+import { externalAgent, modelName, reviewerIds, reviewerName } from './agent-model-list.js';
 import { agentGlyph } from './agent-model-menu.js';
 import { validHandoff, validPreview, handoffSummary, handoffDetails } from './agent-handoff.js';
 import { createIcon } from './ui/icons.js';
-import { agentDirectory, chatProfile, codexModel, createAgentSelector, executionLabel, legacyCatalog, localModel,
+import { agentDirectory, chatProfile, codexModel, createAgentSelector, executionLabel, externalModel, legacyCatalog, localModel,
   outgoingSummary, piModel, sameSelection, validCatalog } from './agent-selector.js';
 import { uiText as t, onUiLanguageChange } from './ui-language.js';
 
 const owners = new WeakMap();
 const validId = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(id);
 const statuses = ['completed', 'failed', 'interrupted'];
-const modelOrigin = execution => [execution.agent === 'pi' ? 'Pi' : 'Codex',
+const modelOrigin = execution => [reviewerName(execution.agent),
   modelName({ id: execution.model, agent: execution.agent })].join(' · ');
 
 function validExecution(value) {
-  return value && (value.agent === 'codex' ? codexModel(value.model) : value.agent === 'pi' && piModel(value.model)) &&
+  return value && (value.agent === 'codex' ? codexModel(value.model) : value.agent === 'pi' ? piModel(value.model) :
+    externalAgent(value.agent) && value.provider === value.agent && externalModel(value.model)) &&
     typeof value.provider === 'string' && typeof value.reasoning === 'string' && Array.isArray(value.tools) &&
     value.tools.every(tool => typeof tool === 'string') && value.permission === 'isolated' &&
     (value.context === 'fresh' || value.agent === 'codex' && value.context === 'resume');
@@ -38,7 +39,8 @@ function explain(code) {
     invalid_configuration: ['Magpie 配置无效，请核对项目目录和 Codex 配置文件。', 'Invalid Magpie configuration. Check the project directory and Codex configuration file.'],
     storage_unverified: ['无法核实 Magpie 存储目录的安全性，已停用发送。', 'Magpie storage could not be verified. Sending is disabled.'],
     version_mismatch: ['Codex 版本不兼容。', 'Incompatible Codex version.'],
-    permission_denied: ['独立 Pi 只接受普通文本，请移除开头的 /、! 或 @。', 'Isolated Pi only accepts text. Remove the leading /, ! or @.'],
+    permission_denied: ['独立对话只接受普通文本，请移除开头的 /、! 或 @。Gemini 的消息、材料和交接内容中不能含 @。', 'Remove the leading /, ! or @. Gemini also disallows @ in messages, material and history.'],
+    cli_not_sent: ['本机执行器启动失败，消息未发送。请检查配置后重试。', 'Local CLI startup failed. Nothing was sent. Check the configuration and retry.'],
     invalid_request: ['所选参数不可用，请重新检测。', 'Invalid selection. Check again.'],
     project_changed: ['未能切回项目 Pi，请重新检测并核对项目配置。', 'Could not switch to project Pi. Check the project configuration again.'],
     model_unavailable: ['此模型已不可用，请重新检测。', 'Model unavailable. Check again.'],
@@ -75,7 +77,8 @@ function check(value, code = 'read') {
 }
 
 function rowValid(row) {
-  return validId(row?.id) && (codexModel(row.model) || piModel(row.model)) &&
+  return validId(row?.id) && (codexModel(row.model) || piModel(row.model) || externalModel(row.model)) &&
+    (row.lastExecution === undefined || validExecution(row.lastExecution) && row.lastExecution.model === row.model) &&
     (row.execution === undefined || validExecution(row.execution)) && typeof row.title === 'string' &&
     Number.isSafeInteger(row.revision) && row.revision >= 0 && typeof row.cleanupPending === 'boolean' &&
     ['running', 'idle', 'unknown'].includes(row.status);
@@ -240,7 +243,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
         row.cleanupPending ? t('待清理', 'Cleanup pending') :
         row.status === 'running' ? t('进行中', 'Running') : row.status === 'unknown' ? t('结果未知', 'Unknown') : '';
       const origin = row.driverScope === 'simulation' && t('离线模拟', 'Offline simulation');
-      const current = row.status === 'running' ? row.execution : row.turns?.at(-1)?.execution ||
+      const current = row.status === 'running' ? row.execution : row.turns?.at(-1)?.execution || row.lastExecution ||
         (row.execution?.model === row.model && row.execution);
       const source = current ? modelOrigin(current) : row.model;
       return { value: row.id, label: [state, origin, row.title, source].filter(Boolean).join(' · ') };
@@ -492,7 +495,8 @@ export function mountConversations(container, { invoke, material = null, onProfi
     else if (directory && target() && permitted() && !running) note = '';
     else if (directory && target() && permitted()) {
       const scope = choice().agent === 'pi' ? t('独立 Pi · 每轮新上下文', 'Isolated Pi · Fresh context each turn') :
-        t('独立 Codex', 'Independent Codex');
+        externalAgent(choice().agent) ? reviewerName(choice().agent) + t(' · 每轮新上下文', ' · Fresh context each turn') :
+          t('独立 Codex', 'Independent Codex');
       note = (running ? t('下次使用 ', 'Next turn ') : '') + scope + ' · ' + choice().provider + ' · ' + model();
     } else if (reason) note = explain(reason);
     else if (directory && !target()) note = t('选择对话后可配置模型。', 'Choose a conversation to configure models.');
@@ -674,7 +678,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
 
   async function selectRoute(requested, probeResult, currentVisit) {
     if (!chat || typeof currentVisit !== 'function' || !currentVisit() || !requested ||
-        !['codex', 'pi'].includes(requested.agent) || requested.permission !== 'isolated' ||
+        !reviewerIds.includes(requested.agent) || requested.permission !== 'isolated' ||
         requested.reasoning !== 'default' || !Array.isArray(requested.tools) || requested.tools.length) return false;
     const visit = detectionVisit;
     const current = () => alive() && visit === detectionVisit && currentVisit() === true;
@@ -753,7 +757,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
     invalidate();
     let attempt = null;
     try {
-      check(selection()?.agent !== 'pi' || !/^\s*[/!@]/.test(input.value), 'permission_denied');
+      check(!selection() || selection().agent === 'codex' || !/^\s*[/!@]/.test(input.value), 'permission_denied');
       const chosen = snapshot(material);
       const prompt = input.value;
       check(!chosen || chosen.included > 0 && !chosen.excluded && !chosen.truncated, 'material_incomplete');
@@ -775,11 +779,18 @@ export function mountConversations(container, { invoke, material = null, onProfi
         check(validPreview(plan, params), 'handoff_invalid');
         preparing = attempt = null;
       }
+      if (request.selection?.agent === 'gemini') {
+        check(![prompt, chosen?.text, plan?.text].some(text => text?.includes('@')), 'permission_denied');
+      }
       const approval = reviewState = { ...request, chosen, handoff: plan?.proof };
       const counts = chosen ? t('材料已选 ', 'Included ') + chosen.included + t('，排除 ', ', excluded ') +
         chosen.excluded + (chosen.truncated ? t('，内容已截断', ', content truncated') : '') :
         t('不附加材料', 'No attached material');
       summary.textContent = outgoingSummary(approval, simulation(), counts, view, plan && handoffSummary(plan));
+      if (externalAgent(request.selection?.agent) && !directory.resolve(choice())?.row.verified) {
+        summary.textContent += t('\n模型已配置，连接待验证。本项目首次成功回复后可用于委派。',
+          '\nConfigured, connection unverified. Delegation becomes available after a successful reply in this project.');
+      }
       send.textContent = simulation() ? t('确认模拟发送', 'Confirm simulation') : t('确认外发并使用额度', 'Send and use quota');
       contents.replaceChildren(el('div', 'ac-message', prompt));
       if (plan) contents.append(handoffDetails({ value: plan, el, button, preview,
@@ -868,7 +879,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
         drafts.set(dest, prompt);
         drafts.delete(work.key);
       }
-      const uncertain = !row && !['native_rejected', 'workspace_in_use', 'permission_denied', 'invalid_request', 'input_limit', 'handoff_limit', 'conflict', 'model_unavailable', 'qualification_required',
+      const uncertain = !row && !['native_rejected', 'cli_not_sent', 'workspace_in_use', 'permission_denied', 'invalid_request', 'input_limit', 'handoff_limit', 'conflict', 'model_unavailable', 'qualification_required',
         'history_mismatch', 'invalid_material', 'profile_changed', 'stopped', 'material_incomplete',
         'material_changed', 'sensitive_input', 'login_required', 'not_installed', 'unsupported_platform', 'version_mismatch'].includes(failure);
       const message = row?.sendError || (row?.status === 'unknown' || row?.cleanupPending ? '' :

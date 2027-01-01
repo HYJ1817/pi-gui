@@ -6,18 +6,19 @@ const nativeId = id => typeof id === 'string' && /^[\w-]{1,128}$/.test(id);
 const terminal = status => ['completed', 'interrupted', 'failed'].includes(status);
 const actions = new Set(['launch', 'handshake', 'catalog', 'current', 'interactive', 'start', 'turn']);
 
-function verifyCatalog(catalog, model) {
+function verifyCatalog(catalog, model, agent) {
   const e = catalog?.evidence;
-  check(catalog?.available === true && e?.source === 'pi' && e.transport === 'rpc' &&
-    e.handshake === 'yes' && e.scope === 'dedicated' && e.production === true, 'qualification_required');
+  check(catalog?.available === true && e?.source === agent &&
+    (agent === 'pi' ? e.transport === 'rpc' && e.handshake === 'yes' : e.transport === 'cli' && e.configured === true) &&
+    e.scope === 'dedicated' && e.production === true, 'qualification_required');
   check(Array.isArray(catalog.models) && catalog.models.some(item => item?.id === model), 'model_unavailable');
 }
 
-// One fresh Pi RPC instance per command. The driver's inputDigest covers the
+// One fresh, isolated RPC or CLI instance per command. The driver's inputDigest covers the
 // exact UTF-8 prompt (including any confirmed material), not journal JSON.
-export async function runPiChat({ scope, job, model, text, registry, createDriver, profileFor,
+export async function runFreshChat({ agent = 'pi', scope, job, model, text, registry, createDriver, profileFor,
   guard, settleGuard, release, releaseTemporary = dispose => dispose(), verifyRoot }) {
-  check(!job.driver && !job.sent && !job.turnId && !job.piAnswer && !job.failure, 'conflict');
+  check(!job.driver && !job.sent && !job.turnId && !job.freshAnswer && !job.failure, 'conflict');
   let profile, lease, driver, disposed = false;
   try {
     check(guard() === true, 'stale_workspace');
@@ -66,7 +67,7 @@ export async function runPiChat({ scope, job, model, text, registry, createDrive
       return true;
     }
     function onEvent(event) {
-      if (!job.driver || !job.sent || ended || event?.source !== 'pi' || event.scope !== 'dedicated' ||
+      if (!job.driver || !job.sent || ended || event?.source !== agent || event.scope !== 'dedicated' ||
           event.instanceId !== instanceId || event.threadId !== job.threadId ||
           !Number.isSafeInteger(event.seq) || event.seq <= last || !nativeId(event.turnId) ||
           pendingTurn && pendingTurn !== event.turnId) return;
@@ -84,7 +85,7 @@ export async function runPiChat({ scope, job, model, text, registry, createDrive
     job.driver = driver;
     const catalog = await driver.probe();
     live();
-    verifyCatalog(catalog, model);
+    verifyCatalog(catalog, model, agent);
     job.driverScope = 'dedicated';
     const binding = await driver.start({ model });
     live();
@@ -98,8 +99,8 @@ export async function runPiChat({ scope, job, model, text, registry, createDrive
       !answer.text.includes('\0') && Buffer.byteLength(answer.text) <= 32768 &&
       (answer.status !== 'completed' || answer.text.trim()), 'unknown');
     live(true);
-    job.piAnswer = { threadId: job.threadId, turnId: answer.turnId, status: answer.status, text: answer.text, identity };
-    return job.piAnswer;
+    job.freshAnswer = { threadId: job.threadId, turnId: answer.turnId, status: answer.status, text: answer.text, identity };
+    return job.freshAnswer;
   } catch (error) {
     // Preserve the native acceptance classification even if release also fails.
     job.failure = error;

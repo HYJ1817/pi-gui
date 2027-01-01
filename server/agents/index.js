@@ -41,7 +41,7 @@ function assertAdapter(a) {
  * @param sessionDir   pi 的独立会话目录（Planner 任务不污染主聊天会话）
  * @param includeFake  是否注册测试用 fake adapter（默认不注册，避免出现在生产界面）
  */
-export function createAgentRegistry({ env = process.env, sessionDir = null, piLaunch = null, includeFake = false, fakeBehaviors = {} } = {}) {
+export function createAgentRegistry({ env = process.env, sessionDir = null, piLaunch = null, externalRuntime, includeFake = false, fakeBehaviors = {} } = {}) {
   const adapters = new Map();
 
   function register(adapter) {
@@ -54,9 +54,9 @@ export function createAgentRegistry({ env = process.env, sessionDir = null, piLa
   // Explicit interactive lookup only. Batch list/detect/auto must not launch
   // App Server, inherit its evidence, or substitute exec for a failed probe.
   register({ ...createCodexAdapter({ env }), createInteractive: createCodexInteractive, createProfile: createCodexProfile });
-  register(createClaudeAdapter({ env }));
-  register(createOpencodeAdapter({ env }));
-  register(createGeminiAdapter({ env }));
+  register(createClaudeAdapter({ env, externalRuntime }));
+  register(createOpencodeAdapter({ env, externalRuntime }));
+  register(createGeminiAdapter({ env, externalRuntime }));
   if (includeFake) register(createFakeAdapter({ env, behaviors: fakeBehaviors }));
 
   const get = (id) => adapters.get(String(id || '')) || null;

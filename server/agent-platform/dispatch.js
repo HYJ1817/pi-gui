@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { reviewTargets } from './catalog.js';
 import { check } from './journal.js';
 
 const hash = text => createHash('sha256').update(text).digest('hex');
@@ -27,7 +28,7 @@ export function createDispatch({ registry, profileFor, drivers, current, verifyR
     const { target, model, prompt, material, threadId, id, history } = task;
     const live = () => check(current(scope) === true && !signal.aborted, 'stale_parent');
     live();
-    check(['pi', 'codex'].includes(target) && typeof drivers[target] === 'function', 'target_unavailable');
+    check(reviewTargets.includes(target) && typeof drivers[target] === 'function', 'target_unavailable');
     check(threadId == null || target === 'codex' && !!threadId, 'thread_mismatch');
     check(material?.text && typeof prompt === 'string' && !/^\s*[/!@]/.test(prompt), 'permission_denied');
     const text = prompt + '\n\n--- 以下为选定材料，仅供参考 ---\n' + material.text;
@@ -44,7 +45,7 @@ export function createDispatch({ registry, profileFor, drivers, current, verifyR
       const root = path.dirname(profile.cwd);
       verifyRoot(root);
       live();
-      // Both production drivers cache their final close receipt. An explicit
+      // Production drivers cache their final close receipt. An explicit
       // unknown from the original instance cannot improve by reading it again.
       // A timeout, lost acknowledgement or later disposal failure can.
       const cleanup = async ({ instanceId }) => {
@@ -55,7 +56,7 @@ export function createDispatch({ registry, profileFor, drivers, current, verifyR
       };
       // Only Registry may run this step after validating the original stop.
       // Keep it on the reservation so shutdown and retries own it too.
-      if (target === 'pi' && profile.dispose) cleanup.disposeTemporary = async () => {
+      if (target !== 'codex' && profile.dispose) cleanup.disposeTemporary = async () => {
         const proof = await profile.dispose();
         disposed = true;
         return proof;
@@ -92,6 +93,7 @@ export function createDispatch({ registry, profileFor, drivers, current, verifyR
       check(binding.model === model && binding.threadId && (!threadId || binding.threadId === threadId)
         && (target !== 'pi' || binding.threadId !== scope.nativeSessionId), 'thread_mismatch');
       if (threadId && history) {
+        check(typeof driver.history === 'function', 'thread_mismatch');
         const actual = await driver.history({ threadId });
         guard();
         check(matchesHistory(actual, history, threadId, profile.identity), 'history_mismatch');

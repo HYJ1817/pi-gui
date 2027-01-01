@@ -1,7 +1,7 @@
 import { createPicker } from './ui/picker.js';
 import { createSettingsRow } from './ui/primitives.js';
 import { agentGlyph, openAgentModels, closeAgentModels } from './agent-model-menu.js';
-import { modelName } from './agent-model-list.js';
+import { externalAgent, modelName, reviewerName } from './agent-model-list.js';
 import { createIcon } from './ui/icons.js';
 import { uiText as t } from './ui-language.js';
 
@@ -15,8 +15,10 @@ const routes = new Map([
 export const codexModel = id => typeof id === 'string' &&
   (/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(id) || routes.has(id));
 export const piModel = id => typeof id === 'string' && id.startsWith('magpie/') && routes.has(id.slice(7));
+export const externalModel = id => typeof id === 'string' && !routes.has(id) && !piModel(id) && !id.includes('..') &&
+  /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,58})?$/.test(id);
 const route = id => routes.get(piModel(id) ? id.slice(7) : id);
-const driverName = id => id === 'codex' ? 'Codex' : id === 'pi' ? 'Pi' : t('项目 Pi', 'Project Pi');
+const driverName = id => id === 'pi-runtime' ? t('项目 Pi', 'Project Pi') : reviewerName(id);
 const unknown = () => t('未知', 'Unknown');
 const list = values => Array.isArray(values) ? values.filter(v => typeof v === 'string' && v) : [];
 const reasoningName = value => value === 'default' ? t('默认', 'Default') : value || unknown();
@@ -44,8 +46,12 @@ export function outgoingSummary({ model, selection }, simulated, counts, view, h
     'Offline simulation only. No real quota used. Model ') + model : service ?
     t(agent + ' 经本地 Magpie 将请求发送给 ' + provider + '，消耗 ' + provider + ' 额度，可能产生费用。',
       agent + ' sends this request via local Magpie to ' + provider + '. It uses that provider’s quota and may incur charges.') :
-    t('将以下内容发给 OpenAI 的 Codex，使用模型 ', 'Send the content below to OpenAI Codex using ') +
-      model + t('。会消耗账号额度，可能产生费用。', '. Uses account quota and may incur charges.');
+    externalAgent(selection?.agent)
+      ? t('通过本机 ' + agent + ' 向外部模型服务发送以下内容，使用模型 ',
+        'Send this content via ' + agent + ' to the external model service using ') + model +
+        t('。使用专用账号额度，可能产生费用。', '. Uses the configured account’s quota and may incur charges.')
+      : t('将以下内容发给 OpenAI 的 Codex，使用模型 ', 'Send the content below to OpenAI Codex using ') +
+        model + t('。会消耗账号额度，可能产生费用。', '. Uses account quota and may incur charges.');
   if (!selection && (!service || simulated)) return billing + ' · ' + counts;
 
   const last = view?.turns.at(-1)?.execution;
@@ -67,6 +73,7 @@ function reasonText(code) {
     unsupported: ['暂不支持交互对话', 'Interactive chat unsupported'],
     disabled: ['已停用', 'Disabled'],
     model_unavailable: ['模型不可用', 'Model unavailable'],
+    profile_changed: ['执行器已变化，请重启后重新检测', 'Executor changed. Restart and check again.'],
     qualification_required: ['尚未获得授权', 'Not authorized'],
     workspace_in_use: ['工作目录正在使用', 'Workspace in use'],
     conflict: ['检测进行中', 'Check in progress'],
@@ -147,8 +154,9 @@ export function agentDirectory(catalog, project, codex) {
       if (!driver || !group) continue;
       const levels = runtime ? [...new Set(['default', ...list(row.reasoning)])] : ['default'];
       const allowed = runtime ? row.permission === 'project' : (row.permission === 'isolated' && list(row.reasoning).includes('default') &&
-        Array.isArray(row.tools) && !row.tools.length && row.provider === (route(row.id)?.[0] ?? 'codex') &&
-        (row.agent === 'pi' ? piModel(row.id) : row.agent === 'codex' && codex.has(row.id)));
+        Array.isArray(row.tools) && !row.tools.length &&
+        (row.agent === 'pi' ? piModel(row.id) : row.agent === 'codex' ? row.provider === (route(row.id)?.[0] ?? 'codex') && codex.has(row.id) :
+          externalAgent(row.agent) && row.provider === row.agent && externalModel(row.id)));
       const available = allowed && row.available === true && enabled(driver) && enabled(group) && enabled(provider);
       const key = keyOf({ ...row, model: row.id });
       const entry = { key, row, driver, provider, group, levels, available, runtime, value: row.id };
@@ -208,7 +216,7 @@ function metric(value) {
 }
 
 function registryInfo(row) {
-  const status = enabled(row) ? t('可用', 'Available') : reasonText(row.reason);
+  const status = enabled(row) ? externalAgent(row.id) ? t('已配置', 'Configured') : t('可用', 'Available') : reasonText(row.reason);
   return [status, t('账号 ', 'Account ') + accountName(row.account), t('版本 ', 'Version ') + metric(row.version),
     t('模型 ', 'Models ') + metric(row.modelCount), capabilities(row)].filter(Boolean).join(' · ');
 }
@@ -224,7 +232,8 @@ function costs(value) {
 
 function parameterInfo({ row, runtime, levels }) {
   const tools = list(row.tools).join(', ') || (runtime ? unknown() : t('无', 'None'));
-  return [t('权限 ', 'Permissions ') + (runtime ? t('项目 Pi', 'Project Pi') : t('隔离', 'Isolated')),
+  return [...(externalAgent(row.agent) ? [row.verified ? t('已收到回复', 'Reply verified') :
+    t('待首次回复验证', 'Awaiting first reply')] : []), t('权限 ', 'Permissions ') + (runtime ? t('项目 Pi', 'Project Pi') : t('隔离', 'Isolated')),
     t('推理 ', 'Reasoning ') + levels.map(reasoningName).join(', '), t('工具 ', 'Tools ') + tools,
     t('上下文窗口 ', 'Context window ') + metric(row.contextWindow),
     t('费用 ', 'Cost ') + costs(row.cost), t('预算 ', 'Budget ') + metric(row.budget)].join(' · ');

@@ -6,10 +6,10 @@ import { rememberRevision } from '../../lib/agent-revisions.js';
 import { passesMaterialScreen } from '../../lib/agent-material-screen.js';
 import { sanitizeLine } from '../../lib/redact.js';
 import { digest, privateJournal } from './journal.js';
+import { reviewTargets } from './catalog.js';
 
 const LIMIT = 2 * 1024 * 1024;
-const drivers = ['pi', 'codex', 'pi-runtime', 'claude-code', 'grok-build', 'antigravity', 'opencode', 'gemini'];
-const reviewTargets = ['pi', 'codex'];
+const drivers = [...reviewTargets, 'pi-runtime', 'claude-code', 'grok-build', 'antigravity'];
 const references = ['skills', 'extensions', 'mcp', 'tools'];
 const stat = file => fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
 const idPattern = /^profile-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -45,6 +45,8 @@ function integer(value, min, max) {
 // Only the host's *review* qualification can make a saved role invitable.
 // Installation, login and chat availability alone prove no review capability.
 export function qualificationMatrix({ available = [], evidence = {} } = {}) {
+  const names = { pi: 'Isolated Pi', codex: 'Codex', claude: 'Claude Code', gemini: 'Gemini CLI', opencode: 'OpenCode',
+    'pi-runtime': 'Project Pi', 'claude-code': 'Claude Code (legacy)', 'grok-build': 'Grok Build', antigravity: 'Antigravity' };
   return drivers.map(id => {
     const rows = available.filter(item => item.id === id);
     const current = rows.length === 1 && rows[0];
@@ -53,8 +55,8 @@ export function qualificationMatrix({ available = [], evidence = {} } = {}) {
       current.models.every(m => m && typeof m.id === 'string' && typeof m.name === 'string') &&
       new Set(current.models.map(m => m.id)).size === current.models.length;
     return {
-      id, name: id === 'pi-runtime' ? 'Project Pi' : id === 'pi' ? 'Isolated Pi' : id === 'codex' ? 'Codex' : id,
-      status: qualified ? 'qualified' : current?.available === false ? 'unavailable' : 'unknown',
+      id, name: names[id] || id,
+      status: qualified ? 'qualified' : current?.status === 'unknown' ? 'unknown' : current?.available === false ? 'unavailable' : 'unknown',
       reason: qualified ? '' : current?.available === false ? 'qualification_required' : 'unknown',
       models: qualified ? current.models.map(({ id, name }) => ({ id, name })) : [], observed,
     };

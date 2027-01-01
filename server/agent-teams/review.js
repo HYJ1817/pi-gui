@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { REVIEW_AGENTS as reviewTargets } from '../../lib/agent-versions.js';
 import { safeName } from '../../lib/agent-material-path.js';
 import { passesMaterialScreen } from '../../lib/agent-material-screen.js';
 import { check, digest, fields, line, ref, TeamError } from './contract.js';
@@ -17,7 +18,7 @@ export function reviewCapability(host) {
   const profiles = [];
   try {
     for (const item of host.profiles()) {
-      if (item?.available !== true || !['pi', 'codex'].includes(item.id) || !Array.isArray(item.models)) continue;
+      if (item?.available !== true || !reviewTargets.includes(item.id) || !Array.isArray(item.models)) continue;
       for (const model of item.models) {
         if (profiles.length >= 256) break;
         const id = ref(model.id);
@@ -297,10 +298,10 @@ export async function startReview(options) {
     } finally { job.finish(); }
     return;
   }
-  // Pi review profiles mint a fresh disposable cwd per claim. Codex profiles
+  // Non-Codex review profiles mint a fresh disposable cwd per claim. Codex profiles
   // share a dedicated cwd even across models. Wait for release, never retry a
   // busy lease or advance after an unconfirmed cleanup or a timeout.
-  let codex;
+  let serialCodex;
   async function dispatch(task, index, previous) {
     const { commandId } = task;
     if (previous) {
@@ -315,9 +316,9 @@ export async function startReview(options) {
   }
   try {
     const results = await Promise.all(tasks.map((task, index) => {
-      if (task.target === 'pi') return dispatch(task, index);
-      codex = dispatch(task, index, codex);
-      return codex;
+      if (task.target !== 'codex') return dispatch(task, index);
+      serialCodex = dispatch(task, index, serialCodex);
+      return serialCodex;
     }));
     seal(scope, run, results);
   } finally { job.finish(); }

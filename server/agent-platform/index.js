@@ -1,12 +1,12 @@
 import { isDeepStrictEqual as same } from 'node:util';
 import { json, readJsonObject } from '../http-utils.js';
 import { check, digest, privateJournal } from './journal.js';
-import { piModel, workbenchCatalog } from './catalog.js';
+import { externalAgents, piModel, workbenchCatalog } from './catalog.js';
 import { createConversations } from './conversations.js';
 import { createDispatch } from './dispatch.js';
 import { createAgentProfileService, qualificationMatrix } from './profiles.js';
 
-const allowed = new Set(('invalid_request stale_workspace stale_parent native_rejected unavailable qualification_required model_unavailable '
+const allowed = new Set(('invalid_request cli_not_sent stale_workspace stale_parent native_rejected unavailable qualification_required model_unavailable '
   + 'profile_changed history_mismatch material_changed material_incomplete invalid_material invalid_digest sensitive_input '
   + 'invalid_command invalid_scope input_limit secret unsafe_path stopped cleanup_pending conflict missing capacity storage '
   + 'not_found permission_denied command_conflict dispatch_unavailable delivery_unavailable already_claimed turn_consumed handoff_limit '
@@ -71,13 +71,18 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
   const ledger = createLedger(dataDir, opts => createStoreDisk({ ...opts, protectedRoots }));
   const teamStorage = { revisions: new Map() };
   const reviewRequests = new Map();
+  const chatDrivers = { ...drivers, ...qualification?.externalDrivers };
   const profileService = createAgentProfileService({ dataDir, protectedRoots, createStoreDisk, current,
     resolveReference: ({ kind, id }) => kind === 'environment' && id === 'isolated' ? true : null,
     matrix(scope) {
       if (!scope.conversationId || !scope.owner?.sessionId || !chatEnabled ||
           qualification?.delegation?.(scope) !== true) return qualificationMatrix({ available: disabled() });
       return qualificationMatrix({ available: qualification.profiles(scope),
-        evidence: { pi: !!drivers.pi && !!qualification.review, codex: !!drivers.codex && !!qualification.review } });
+        evidence: {
+          pi: !!drivers.pi && !!qualification.review,
+          codex: !!drivers.codex && !!qualification.review,
+          ...Object.fromEntries(externalAgents.map(id => [id, !!chatDrivers[id] && qualification.externalEnabled?.(scope, id) === true])),
+        } });
     } });
   function piStatus(scope) {
     const info = chatEnabled && qualification?.piChat?.(scope);
@@ -102,7 +107,13 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
     check(refreshed.available && refreshed.model === info.model, 'profile_changed');
     return refreshed;
   }
-  const chats = createConversations({ journal, registry, current, settlementScope, createDriver: drivers.codex,
+  const chats = createConversations({ journal, registry, current, settlementScope, createDriver: chatDrivers.codex,
+    external: {
+      drivers: chatDrivers,
+      confirm: (scope, selection) => qualification.confirmExternal(scope, selection),
+      available: (scope, selection) => chatEnabled && qualification?.externalEnabled?.(scope, selection.agent, selection.model) === true,
+      profileFor: (scope, selection, digest) => qualification?.externalProfile?.(scope, selection, digest),
+    },
     enabled: scope => chatEnabled && qualification?.enabled(scope, 'codex') === true,
     pi: { status: piStatus, catalog: piCatalog, createDriver: drivers.pi,
       profileFor: (scope, inputDigest) => qualification.piProfile(scope, inputDigest) },
@@ -240,7 +251,8 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
           if (['dedicated_profile_missing', 'stale_workspace', 'profile_changed', 'invalid_configuration',
             'storage_unverified'].includes(reason)) result = { ...result, reason };
         }
-        return { ...result, handoffVersion: 1, catalog: workbenchCatalog(result, await piCatalog(scope, result), chatEnabled) };
+        return { ...result, handoffVersion: 1, catalog: workbenchCatalog(result, await piCatalog(scope, result), chatEnabled,
+          qualification?.externalCatalog?.(scope) || []) };
       }
       if (area === 'integration') {
         const service = createIntegration({ cwd, createStorePermissions, storageRoot: dataDir, ownerId: digest([projectId, workspaceId, workspaceEpoch]),
@@ -252,7 +264,7 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
         return profileService[method](scope, params);
       }
       const canSend = () => Boolean(conversationId && live(parent) && storageCurrent() && qualification?.delegation(scope) === true);
-      const dispatch = createDispatch({ registry, drivers, current: live, verifyRoot: root => journal.verify(scope, root),
+      const dispatch = createDispatch({ registry, drivers: chatDrivers, current: live, verifyRoot: root => journal.verify(scope, root),
         profileFor: (_, target, task) => canSend() ? qualification.review(scope, target, task) : null });
       if (area === 'teams') {
         check(live(parent), 'stale_parent');

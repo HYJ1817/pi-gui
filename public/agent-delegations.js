@@ -3,6 +3,7 @@ import { uiText as t, onUiLanguageChange } from './ui-language.js';
 import { createPicker } from './ui/picker.js';
 import { createSettingsToggle } from './ui/primitives.js';
 import { createDisclosureMotion } from './ui/disclosure-motion.js';
+import { reviewerIds, reviewerName } from './agent-model-list.js';
 import { taskReceipt, receiptProgress, reviewLimits } from './agent-task-receipt.js';
 
 const mounted = new WeakMap();
@@ -91,7 +92,7 @@ function reason(code) {
 
 function profilesOf(list) {
   if (!Array.isArray(list)) return [];
-  return list.filter(p => ['pi', 'codex'].includes(p?.id) && list.filter(x => x?.id === p.id).length === 1)
+  return list.filter(p => reviewerIds.includes(p?.id) && list.filter(x => x?.id === p.id).length === 1)
     .map(p => {
       const models = Array.isArray(p.models) ? p.models.filter(m => valid(m?.id) && valid(m.name)
         && p.models.filter(other => other?.id === m.id).length === 1) : [];
@@ -259,12 +260,12 @@ function mount(container, { invoke, material, profiles }, previous) {
         if (permit) clearPermit('missing');
       } else {
         if (typeof saved.requestId !== 'string' || !uuid.test(saved.requestId)
-          || !['pi', 'codex'].includes(saved.target) || !valid(saved.model)
+          || !reviewerIds.includes(saved.target) || !valid(saved.model)
           || !Number.isSafeInteger(saved.expiresAt) || saved.expiresAt > Date.now() + permitWindow) throw Error('invalid');
         if (recordedCommands.has(saved.requestId)) {
           if (!prior || prior.commandId === saved.requestId) clearPermit('recorded');
         } else {
-          permit = { commandId: saved.requestId, name: saved.target === 'pi' ? 'Pi' : 'Codex',
+          permit = { commandId: saved.requestId, name: reviewerName(saved.target),
             model: saved.model, expiresAt: saved.expiresAt, confirmed: true, branchChanged: saved.branchChanged === true };
           permitOutcome = '';
           scheduleExpiry();
@@ -758,8 +759,8 @@ function mount(container, { invoke, material, profiles }, previous) {
       t('请说明要检查的问题', 'What should this reviewer check?'));
     const modelId = el('code', 'ad-id');
     block.append(modelId, question);
-    if (profile.id === 'pi') block.append(hint(t('Pi 仅审阅一次，结束后无法续聊。',
-      'Pi reviews once. This session cannot be resumed.')));
+    if (profile.id !== 'codex') block.append(hint(reviewerName(profile.id) + t(' 仅审阅一次，结束后无法续聊。',
+      ' reviews once. This session cannot be resumed.')));
     gates.push(() => {
       question.hidden = !state.checked;
       // The shared picker truncates long model IDs on narrow panels.
@@ -838,9 +839,10 @@ function mount(container, { invoke, material, profiles }, previous) {
       return section;
     }
     section.append(el('pre', 'ad-text', member.text));
-    if (member.target === 'pi') {
-      section.append(hint(t('Pi 为一次性审阅。如需再查，请新建委派。',
-        'One-time Pi review. Start a new delegation to check again.')));
+    if (member.target !== 'codex') {
+      const label = reviewerName(member.target);
+      section.append(hint(t(label + ' 为一次性审阅。如需再查，请新建委派。',
+        'One-time ' + label + ' review. Start a new delegation to check again.')));
       return section;
     }
     const permitted = profile?.enabled && profile.models.some(model => model.id === member.model);

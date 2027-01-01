@@ -20,11 +20,12 @@
  *   - `-r/--resume` 与 `--session-id` 都在，所以 retry 可以续同一个会话。
  */
 import { DEFAULT_MAX_STDOUT, DEFAULT_TIMEOUT_MS, resolveEntry, runCli } from './cli.js';
+import { createAdapterInteractive } from './interactive-adapter.js';
 
 const PKG = '@google/gemini-cli';
 const BIN = 'gemini';
 
-export function createGeminiAdapter({ env = process.env } = {}) {
+export function createGeminiAdapter({ env = process.env, externalRuntime } = {}) {
   let cache = null;
 
   function detect() {
@@ -139,6 +140,7 @@ export function createGeminiAdapter({ env = process.env } = {}) {
     description: 'Google Gemini CLI（无 JSON 事件流，仅文本摘要）',
     detect,
     start,
+    createInteractive: options => createAdapterInteractive('gemini', options, externalRuntime),
     _buildArgs: buildArgs,
   };
 }

@@ -1,3 +1,8 @@
+const labels = new Map([['codex', 'Codex'], ['pi', 'Pi'], ['claude', 'Claude Code'], ['gemini', 'Gemini CLI'], ['opencode', 'OpenCode']]);
+export const reviewerIds = Object.freeze([...labels.keys()]);
+export const reviewerName = id => labels.get(id) ?? id;
+export const externalAgent = id => labels.has(id) && !['codex', 'pi'].includes(id);
+
 const serviceId = ({ entry }) => entry.row.provider;
 const serviceName = item => item.entry.provider?.name || serviceId(item);
 

@@ -17,9 +17,10 @@ async function mount(probe) {
       if (method === 'read') return params.id ? row : { items: row ? [row] : [] };
       if (method === 'prepareHandoff') {
         const empty = params.policy === 'empty';
-        const text = empty ? '' : JSON.stringify({ turn: 1, user: row.turns[0].prompt, assistant: row.turns[0].text });
-        preview = { version: 1, mode: empty ? 'empty' : 'full', through: row.revision, from: Number(empty),
-          included: Number(!empty), withheld: 0, omitted: 0, answers: Number(!empty), bytes: new TextEncoder().encode(text).length };
+        const text = empty ? '' : row.turns.map((turn, index) => JSON.stringify({
+          turn: index + 1, user: turn.prompt, assistant: turn.text })).join('\n');
+        preview = { version: 1, mode: empty ? 'empty' : 'full', through: row.revision, from: empty ? row.revision : 0,
+          included: empty ? 0 : row.revision, withheld: 0, omitted: 0, answers: empty ? 0 : row.revision, bytes: new TextEncoder().encode(text).length };
         return { ...preview, text, proof: { version: 1, policy: params.policy, digest: 'a'.repeat(64) } };
       }
       if (method !== 'submit') throw Error('unexpected call');
@@ -138,4 +139,49 @@ module.exports = async function checkWorkbench(driver, shot) {
   await click('.ac-execution summary');
   assert.match(await evaluate('panel.querySelector(".ac-execution-info").innerText'), /grok\/grok-4.7/);
   await shot('execution');
+
+  // Drive the same picker with no Codex or Pi login. The two equal IDs
+  // must remain separately selectable and attributable in saved history.
+  const external = ['claude', 'gemini', 'opencode'].map(id => {
+    const model = id === 'opencode' ? 'anthropic/shared' : 'shared';
+    return { id, enabled: true, available: true, models: [{ id: model, name: model }] };
+  });
+  const probe = { available: false, models: [], reason: 'qualification_required', handoffVersion: 1,
+    catalog: workbenchCatalog({}, null, true, external) };
+  await evaluate('(' + mount.toString() + ')(' + JSON.stringify(probe) + ')');
+  await click(action('new'));
+  await click(action('probe'));
+  await wait('!!document.querySelector(".ac-model-trigger:enabled")', 'external catalog');
+  const names = { claude: 'Claude Code', gemini: 'Gemini CLI', opencode: 'OpenCode' };
+  for (const [index, { id }] of external.entries()) {
+    await click(model);
+    await opened();
+    await fill(search, 'shared');
+    assert.equal(await evaluate('document.querySelectorAll("#composerPopover .ac-model-option").length'), 3);
+    if (!index) await shot('providers');
+    await click('#composerPopover .ac-model-option[data-agent="' + id + '"]');
+    await wait('!' + menu, 'external model selected');
+    if (id === 'gemini') {
+      await fill(action('prompt'), 'check @file');
+      await ready();
+      await click(action('review'));
+      assert.equal(await evaluate('sent.length'), index);
+      assert.match(await evaluate('panel.innerText'), /Gemini.*@/);
+    }
+    await fill(action('prompt'), 'Review ' + (index + 1));
+    await ready();
+    await click(action('review'));
+    await wait('!!panel.querySelector(".ac-summary").innerText', 'external confirmation');
+    const summary = await evaluate('panel.querySelector(".ac-summary").innerText');
+    assert(summary.includes(names[id]));
+    assert.match(summary, /待验证|unverified/);
+    assert.equal(await evaluate('sent.length'), index);
+    if (id === 'gemini') await shot('external-review');
+    await click(action('confirm'));
+    await wait('sent.length === ' + (index + 1) + ' && !document.querySelector(".ac-prompt").readOnly', 'external receipt');
+  }
+  assert.deepEqual(await evaluate('sent.map(s => s.agent)'), external.map(row => row.id));
+  const transcript = await evaluate('panel.querySelector(".ac-log").innerText');
+  for (const name of Object.values(names)) assert(transcript.includes(name));
+  await shot('external-history');
 };

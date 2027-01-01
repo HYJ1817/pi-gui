@@ -1,3 +1,4 @@
+import { externalAgent, reviewerIds } from './agent-model-list.js';
 import { uiText as t } from './ui-language.js';
 
 // Project only the captured task, never a live model selection, a raw driver
@@ -58,12 +59,13 @@ export function reviewLimits(targets) {
   const codex = targets.filter(id => id === 'codex').length;
   const schedule = codex > 1 ? (codex === targets.length
     ? t('Codex 依次执行', 'Codex runs sequentially')
-    : t('Pi 可并行，Codex 依次执行', 'Pi can run in parallel. Codex runs sequentially'))
+    : targets.some(externalAgent) ? t('Codex 依次执行，其他成员可并行', 'Codex runs sequentially. Other reviewers can run in parallel.')
+      : t('Pi 可并行，Codex 依次执行', 'Pi can run in parallel. Codex runs sequentially'))
     : targets.length > 1 ? t('并行审阅', 'Parallel review') : t('独立审阅', 'Independent review');
   return schedule + t(' · 只读、无工具、不可写入项目或转委派', ' · Read-only, no tools, project writes or further delegation');
 }
 
 export function eligibleReviewer(role, review) {
-  return role.toolLimit === 0 && role.thinking === 'default' && ['pi', 'codex'].includes(role.profile)
+  return role.toolLimit === 0 && role.thinking === 'default' && reviewerIds.includes(role.profile)
     && review?.profiles.some(p => p.id === role.profile && p.model === role.model) === true;
 }

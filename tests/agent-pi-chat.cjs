@@ -9,7 +9,7 @@ const { createOrdinarySessions } = require('../server/ordinary-sessions.js');
 const { createRuntimeRegistry } = require('../server/runtime-registry.js');
 const { createStorePermissions } = require('../server/subagents/store-permissions.js');
 const { createChatAgentHost } = require('../server/agent-platform/chat-host.js');
-const { runPiChat } = require('../server/agent-platform/pi-chat.js');
+const { runFreshChat } = require('../server/agent-platform/pi-chat.js');
 const { privateJournal } = require('../server/agent-platform/journal.js');
 const { claimProfile, installation, version } = require('../server/agents/pi-interactive-profile.js');
 const { reviewModels, pinReviewSource, createPiReviewProfile } = require('../server/agents/pi-review-profile.js');
@@ -220,7 +220,7 @@ function execution(t, adapters) {
       },
     };
   }
-  const run = overrides => runPiChat({ scope, job, model, text, registry, createDriver,
+  const run = overrides => runFreshChat({ scope, job, model, text, registry, createDriver,
     profileFor: host.piProfile, verifyRoot: root => journal.verify(scope, root),
     guard() {
       if (!state.current) throw failure('stale_workspace');
@@ -234,7 +234,7 @@ function execution(t, adapters) {
     },
     async release(lease) {
       state.lease = lease;
-      state.beforeRelease = { driver: job.driver, answer: job.piAnswer, failure: job.failure };
+      state.beforeRelease = { driver: job.driver, answer: job.freshAnswer, failure: job.failure };
       await lease.release();
     }, ...overrides });
   return { ...f, host, state, job, run, threadId, turnId };
@@ -263,7 +263,7 @@ test('one accepted turn binds the UTF-8 input, ignores foreign events and allows
   };
   const answer = await run();
   assert.deepEqual(answer, { threadId, turnId, status: 'completed', text: '完成', identity: profiles[0].identity });
-  assert.equal(job.piAnswer, answer);
+  assert.equal(job.freshAnswer, answer);
   assert.equal(state.beforeRelease.answer, answer);
   assert.equal(state.beforeRelease.driver, null);
   assert.equal(profiles[0].materialDigest, hash(text));
@@ -286,7 +286,7 @@ test('stop waits for the native interrupted result, including when temporary cle
   await accepted.promise;
   const cwd = profiles[0].cwd, file = path.join(cwd, 'residual');
   job.stopped = true;
-  assert.equal(job.piAnswer, undefined);
+  assert.equal(job.freshAnswer, undefined);
   // Create the obstruction during close, after final profile verification.
   const close = job.driver.close;
   job.driver.close = async () => {
@@ -296,7 +296,7 @@ test('stop waits for the native interrupted result, including when temporary cle
   };
   await job.driver.interrupt();
   await assert.rejects(pending, { code: 'cleanup_pending' });
-  assert.equal(job.piAnswer.status, 'interrupted');
+  assert.equal(job.freshAnswer.status, 'interrupted');
   assert.equal(job.driver, null);
   assert.equal(registry.liveCount(), 1);
   assert.equal(fs.readFileSync(file, 'utf8'), 'preserve');
@@ -313,8 +313,8 @@ test('completed and failed native replies survive a rejected release without a s
     state.clean = false;
     if (status === 'failed') state.status = status;
     await assert.rejects(run(), { code: 'cleanup_pending' });
-    assert.equal(job.piAnswer.status, status);
-    assert.equal(state.beforeRelease.answer, job.piAnswer);
+    assert.equal(job.freshAnswer.status, status);
+    assert.equal(state.beforeRelease.answer, job.freshAnswer);
     assert.equal(job.failure, undefined);
     assert.equal(registry.liveCount(), 1);
     assert.ok(fs.existsSync(profiles[0].cwd));
@@ -337,7 +337,7 @@ test('native acceptance errors retain their original classification across a sep
     assert.equal(job.failure, error);
     assert.equal(state.beforeRelease.failure, error);
     assert.equal(!!job.turnId, acceptance === 'accepted');
-    assert.equal(job.piAnswer, undefined);
+    assert.equal(job.freshAnswer, undefined);
     assert.equal(job.driver, null);
     await assert.rejects(run(), { code: 'conflict' });
     state.clean = true;
@@ -401,7 +401,7 @@ test('foreign acceptance, inconsistent terminal evidence and lost qualification 
     Object.assign(state, patch);
     await assert.rejects(run(), { code: patch.eligible === false ? 'qualification_required' : 'unknown' });
     if (patch.ack) assert.equal(job.turnId, undefined);
-    assert.equal(job.piAnswer, undefined);
+    assert.equal(job.freshAnswer, undefined);
     assert.ok(job.sent);
     await assert.rejects(run(), { code: 'conflict' });
     assert.equal(registry.liveCount(), 0);

@@ -3,7 +3,7 @@ import { createSettingsRow } from './ui/primitives.js';
 import { resourceEl as el } from './ui/resource-dom.js';
 import { uiText as t } from './ui-language.js';
 
-const targets = ['codex', 'pi'];
+import { externalAgent, reviewerIds as targets, reviewerName } from './agent-model-list.js';
 const references = ['skills', 'extensions', 'mcp', 'tools'];
 const referenceList = text => text.split(/[,，\n]/u).map(item => item.trim()).filter(Boolean);
 const isRef = id => /^[a-z0-9][a-z0-9._:@/+~-]{0,159}$/i.test(id) && !id.includes('..') && !id.includes('://');
@@ -74,7 +74,7 @@ function explanation(code) {
     case 'invalid': case 'invalid_profile': return t('请检查必填项、长度和引用格式。', 'Check required fields, lengths and reference IDs.');
     case 'sensitive_input': case 'secret': return t('请移除可能的凭据或敏感内容。', 'Remove possible credentials or sensitive content.');
     case 'reference_unavailable': return t('引用不存在或暂不可用，请检查高级设置。', 'A reference is missing or unavailable. Check advanced settings.');
-    case 'driver_unavailable': return t('委派仅支持 Pi 和 Codex。', 'Delegation only supports Pi and Codex.');
+    case 'driver_unavailable': return t('当前执行器未接入委派。', 'This executor is not connected for delegation.');
     case 'model_unavailable': return t('当前模型不可用，请重新选择。', 'The model is unavailable. Choose another.');
     case 'qualification_required': return t('尚未取得委派资格。', 'Delegation is not qualified.');
     case 'login_required': return t('需要登录后重新检测。', 'Sign in and check again.');
@@ -239,7 +239,8 @@ export function mountAgentProfiles(container, { invoke, readDraft } = {}) {
       current?.status === 'qualified' && current.models?.length > 0;
     const models = qualified ? current.models : [];
     const agentLabel = t('执行器', 'Executor');
-    const agents = targets.map(id => option(id, driver(id)?.name || (id === 'pi' ? 'Pi' : 'Codex')));
+    const agents = targets.filter(id => !externalAgent(id) || driver(id)?.status === 'qualified' || id === draft.agent)
+      .map(id => option(id, driver(id)?.name || reviewerName(id)));
     const executor = picker('agent', agentLabel, draft.agent, agents, agent => {
       draft.agent = agent;
       draft.model = '';
@@ -357,7 +358,8 @@ export function mountAgentProfiles(container, { invoke, readDraft } = {}) {
     ], preference => write('preference', { preference }), failed);
     root.append(row(label, pref.element, t('单独保存偏好，不授予权限。执行仍需通过项目授权和委派限制检查。',
       'Saved separately. Grants no access. Project permissions and delegation limits still apply.')));
-    const other = state.drivers.filter(driver => !targets.includes(driver.id));
+    const other = state.drivers.filter(driver => driver.id !== 'claude-code' &&
+      (!targets.includes(driver.id) || externalAgent(driver.id) && driver.status !== 'qualified'));
     if (other.length) {
       root.append(el('p', 'ap-profile-note', other.map(driver => driver.name || driver.id).join(t('、', ', ')) +
         t(' 仅供管理，不能用于委派。', ' are listed for management only and cannot receive delegations.')));
