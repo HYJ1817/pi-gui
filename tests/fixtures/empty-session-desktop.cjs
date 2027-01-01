@@ -143,19 +143,20 @@ async function desktop() {
         await click('#actionMenu [role=menuitem]:nth-of-type(2)');
         const panel = '#codexChat ';
         await click(panel + '[data-conversation=probe]:enabled');
-        await until(() => visible(panel + '[data-conversation=search]:enabled'), 'workbench_catalog');
+        await until(() => visible(panel + '.ac-model-trigger:enabled'), 'workbench_catalog');
         check(await read(`document.querySelector('#codexChat').scrollWidth<=document.querySelector('#codexChat').clientWidth+1`),
           'packaged workbench has no horizontal overflow');
-        await click(panel + '[data-field=agent-provider]');
-        await until(() => visible('.ds-picker-option[data-value="project-fixture"]'), 'project_provider');
+        await click(panel + '[data-field=codex-model]');
+        await until(() => visible('.model-rail-item[data-agent="pi-runtime"]'), 'project_provider');
+        await click('.model-rail-item[data-agent="pi-runtime"]');
         check(await read(`['claude','antigravity','codex','grok','pi'].every(id=>{
-          const row=document.querySelector('.ds-picker-option[data-value="'+id+'"]');
-          return row && (row.disabled || row.getAttribute('aria-disabled')==='true');
-        })`), 'unavailable providers remain visible and disabled');
+          const facts=document.querySelector('#codexChat .ac-facts').textContent.toLowerCase();
+          return !document.querySelector('.model-rail-item[data-agent="'+id+'"]') && facts.includes(id);
+        })`), 'unavailable providers remain discoverable and cannot be selected');
         await shot('agent-catalog', 1320, 'light');
-        await click('.ds-picker-option[data-value="project-fixture"]');
+        await click('.ac-model-option[data-provider="project-fixture"]');
         await until(() => visible(panel + '[data-conversation=project-pi]:enabled'), 'project_apply');
-        check(await read(`document.querySelector('#codexChat [data-field=agent]').dataset.value==='pi-runtime'`),
+        check(await read(`document.querySelector('#codexChat .ac-model-trigger').dataset.agent==='pi-runtime'`),
           'project provider resolves to Pi Runtime');
         await click(panel + '.ac-details summary');
         await shot('project-agent', 1320, 'dark');
@@ -185,9 +186,22 @@ async function desktop() {
       check(await read(`document.querySelector('#runtimeView .rtc-composer textarea').value==='UNSENT_DRAFT_RESTART'`), 'project draft text restores after restart without a native session');
       await shot('restored-empty-narrow-light', 760, 'light');
       stage = 'draft-model';
+      if (workbench) await read(`(() => {
+        const button = document.querySelector('#runtimeView .rtc-model-trigger');
+        const events = window.draftPickerEvents = [];
+        const record = name => { if (events.length < 32) events.push({ name, expanded: button.ariaExpanded === 'true',
+          anchor: document.activeElement === button, inside: !!document.activeElement.closest('#composerPopover') }); };
+        button.addEventListener('click', () => record('click'), true);
+        new MutationObserver(() => record('expanded')).observe(button,{attributes:true,attributeFilter:['aria-expanded']});
+        document.addEventListener('pi-gui:popover-close', () => record('close'), true);
+        for (const name of ['focusin','resize','scroll','blur']) window.addEventListener(name, () => record(name), true);
+        return true;
+      })()`);
       await click('#runtimeView .rtc-models button:not([hidden]):enabled');
       if (workbench) {
-        await until(() => visible('#runtimeView .rtc-model-trigger[aria-expanded="true"]'), 'draft_model_picker_open');
+        try {
+          await until(() => visible('#runtimeView .rtc-model-trigger[aria-expanded="true"]'), 'draft_model_picker_open');
+        } finally { report.picker = await read('window.draftPickerEvents'); }
         const current = (await api()).items.find(item => item.conversationId === empty);
         check(await selected() === empty && current?.projectDraft && current.provisional &&
           !current.owner && current.lifecycle === 'dormant' && !current.hasHistory && draftOnly(empty),

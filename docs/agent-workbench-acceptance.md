@@ -1,90 +1,100 @@
-# Chat Agents 多 Provider 工作台本地验收
+# Chat Agents 多执行器工作台本地验收
 
-2026-12-31，Windows x64，Node 24.22.1。首批切换链路和协作回执已实现，定向验证通过。涉及执行、清理和历史隔离，风险高。用户限定本地提交和报告，未运行全量测试、推送、创建 PR、合并或发布。最后两处修复只有作者回归，未取得最终独立复审通过结论。
+本报告记录当前本地交付批次。验收日期为 2026-12-31，环境为 Windows x64、Node 24.22.1、Chrome 159.0.8154.113、Electron 44.4.3，应用版本 1.3.0。
 
-## 如何使用
+## 结论
 
-在 Classic 或普通 Runtime 输入区点「Pi → Codex / Pi · 独立对话 → 检测能力」。搜索 Grok，选择 Codex 或 Pi，输入问题并核对外发内容。回执出现后换执行器再发一条，历史保留每条消息的模型、执行器、推理、工具权限和上下文方式。运行中改选只影响下一条。右栏从「委派给 Agent」或「团队审阅」进入。
+当前实际工作树是 [C:\pi-GUI-chat-agents](C:/pi-GUI-chat-agents)，分支为 \`feat/chat-agents\`。主树 [C:\pi-GUI](C:/pi-GUI) 未修改。当前最新本地代码提交是 \`13ca7438\`，完整 SHA 可用 \`git rev-parse HEAD\` 核对。该分支相对远端 \`origin/feat/chat-agents\` 的 \`503317d1f18a4475ea43ad34abcb5e5c583563d4\` 多 5 个本地提交。
 
-[T3 Code 调研](research/t3-code-agent-architecture.md)核对了实例、模型选择、线程和 Run、子任务、事件与命令回执。T3 支持有条件的上下文交接，未确认其有任意模型组合或统一团队盲审。本项目按[实施计划](plans/multi-agent-provider-workbench-plan.md)复用 Runtime Registry、Pi RPC 和原有私有账本。服务端按实际探测裁决组合，界面同时列出执行程序与模型服务。Grok 经本机 Magpie 提供，未验证独立 Grok CLI。
+本批完成了 P0 离线原型、P1 委派结果与清理、P2 正式目录入口与草稿隔离、P3 独立聊天内 Codex 与 Pi 交接。路线图中更远的统一时间线与 P4 至 P8 仍未完成，本报告不把它们标记为已验收。
 
-| 能力 | 本次边界 |
+本批没有引入依赖，没有修改上游 Pi，没有修改 Pi 会话 schema。写盘测试使用临时 fixture。没有推送、创建 PR、合并、打 Tag 或发布。按用户要求没有运行全量 \`npm test\`，也没有用全量分组回归替代它。
+
+## 已处理的关键问题
+
+- Classic 模型与思考等级排队在真正出队前重新核对目录对象、供应商启用状态、owner、分支代次、provider 和 modelId。目录失效、目录替换、供应商停用、分支变化和 owner 变化都不会产生第二次写入。
+- Runtime 原生 \`sessionId\` 冲突会被拒绝，目录失效和身份冲突不会继续写入。
+- 交接预览迟到返回时，如果用户已经打开模型菜单并输入搜索词，返回结果不会再把焦点移到编辑器。模型菜单、搜索文本和搜索框焦点都会保留，新增回归确认没有提交副作用。
+- Codex 与 Pi 之间的交接区分 fresh、full、delta、empty 和 rebuild。输入上限按 UTF-8 字节核对，交接历史、Magpie relay JSON 和原生历史分别使用各自预算。
+- 委派结果与清理状态分离。已完成答案不会因清理失败消失，未确认的结果不会被伪装成可重试成功。
+
+本次新增焦点问题经独立复审确认已收敛，结论为 Blocker 0、Important 0。复审未修改文件。
+
+## 主要入口和隔离
+
+- 独立聊天入口由正式目录提供，模型菜单显示执行器、服务和模型身份。
+- 项目 Pi 仍使用原有 Runtime Registry、Classic RPC 和原项目输入框。独立聊天草稿不会代发到项目 Pi。
+- 每个聊天、项目分支和执行器选择拥有独立状态。A → B → A 生命周期不会串用草稿、回执或旧目录。
+- 草稿和对话材料与生产项目数据分离。真实模型专项使用合成输入，没有写入真实项目或真实会话。
+
+## 定向验证
+
+下列批次都退出 0。批次之间存在重叠，不把它们相加当作全量通过数。
+
+| 范围 | 实测结果 |
 | --- | --- |
-| 独立聊天 | 同一逻辑聊天可切换。连续相同 Codex 配置可续接，换配置后开启新段，切回来也不复用旧段。独立 Pi 每次新建隔离环境。历史不跨段外发。旧版单段记录可读，多段拒绝旧格式续写。 |
-| 项目 Pi | 统一选择器展示原模型目录、可确认的推理档位、费率、上下文、工作目录、已加载扩展和分支已用工具。应用后回到原项目输入框再发送，独立草稿不代发。保留原生会话、审批和写权限边界。 |
-| 其他执行器 | Claude、Antigravity、Gemini 和 OpenCode 缺少合格交互驱动，显示不可用。WorkBuddy、Raccoon 取决于本机目录。账号、版本、费用和工具没有证据时显示未知。 |
-| 委派与团队 | 共用已有派发器和回执投影。独立 Pi 审阅可并行，共用目录的 Codex 顺序运行。支持停止、查账、部分结果、明确未发送角色的重试准备，以及带回忙碌时的重试。未封存不公开首答。停止请求不能证明远端停止计费。 |
-| 未开放 | 独立聊天固定隔离、无工具、默认推理。团队按角色限定模型和工具上限。没有自定义任意工具授权、任意执行器与模型组合、跨执行器自动传历史或未证实的费用硬上限。 |
+| 受影响前端 11 文件 | 189/189 通过，命令为 \`node --test --test-concurrency=3 tests/agent-project-pi.cjs tests/agent-workbench-ui.cjs tests/agent-platform-ui.cjs tests/agent-conversations.cjs tests/agent-delegations-ui.cjs tests/ui3-composer.cjs tests/ui3-model.cjs tests/agent-teams-ui.cjs tests/runtime-models.cjs tests/runtime-conversation.cjs tests/modules.cjs\` |
+| 相邻回归 7 文件 | 141/141 通过，其中 smoke 1385/1385、模型能力 39/39、fallback 100/100、Runtime fallback 80/80、思考能力 41/41、UI3 integration 23/23 |
+| 新增焦点回归 | \`tests/agent-workbench-ui.cjs\` 28/28，通过模型菜单保留、搜索值保留、搜索框焦点保留和无发送副作用 |
+| \`npm run test:agent-platform\` | 后端组 46/46，团队组 29/29，0 失败、0 跳过 |
+| Chrome 工作台视觉验收 | 159 个状态，溢出 0，裁切 0，最低抽样对比度 4.64677，页面哈希和源码清单已写入临时报告 |
+| Chrome 平台壳验收 | 38 个状态、20 个 probe、3 个完整 turn，溢出 0，外部控件命中 0 |
+| Electron 空会话验收 | 29/29 通过，启动阶段 18 项，重启阶段 11 项，临时数据和旧历史均保持不变 |
+| JavaScript 语法和差异检查 | 受影响文件 \`node --check\` 通过，\`git diff --check\` 通过 |
 
-## 基线与改动
+Chrome 视觉报告位于 [C:\Users\21022\AppData\Local\Temp\pi-conversations-browser-vdkg9l\report.json](C:/Users/21022/AppData/Local/Temp/pi-conversations-browser-vdkg9l/report.json)。平台壳报告位于 [C:\Users\21022\AppData\Local\Temp\pi-platform-shell-w6v2ab\evidence\result.json](C:/Users/21022/AppData/Local/Temp/pi-platform-shell-w6v2ab/evidence/result.json)。
 
-分支 `feat/chat-agents` 从 `ffa2073d5dbbaaab56d7f7e3ebe2482d1f5dec25` 开始，与核对时远端 main `c311ce25a7518b5cfd800ce9096a3bfce3e713be` 文件树相同。原线程核对过[基线 PR CI](https://github.com/HYJ1817/pi-gui/actions/runs/52920024321)，事件 `pull_request`，attempt 1，CI gate 成功，仅覆盖原分支基线。
+## 真实模型专项
 
-| 本地提交 | 回滚范围 |
-| --- | --- |
-| `5011d714` | T3 Code 调研和计划 |
-| `cfff1897` | 工作台、项目 Pi、团队受理与清理、委派及定向测试接线 |
-| `8a1f5104` | 临时 Pi 清理的原会话和运行实例校验、HTTP 和故障测试 |
-| `fed97c863f063db7535e3a88f6065ca8f923e759` | 聊天摘要与团队受理回执同步，最终产品代码 |
-| `ae11beae9bef8485d7b0062c062344fe717e750e` | 真实模型、视觉与 Electron 验收驱动，未改产品代码 |
+本批使用本机 Grok 进行合成输入专项，覆盖 Codex → Pi → Codex 和 Pi → Codex → Pi 两个方向。两次成功流程都完成三轮，full 和 delta 交接长度均通过预算校验，重放后实际调用仍为每条 3 次，租约归零。首次 Pi → Codex → Pi 流程出现 \`both_missing\`，按原样重跑后通过。该专项没有发送真实项目内容。
 
-主要入口为 `server/agent-platform/{catalog,conversations,segments,pi-chat,host,index,dispatch}.js`、`server/agent-teams/{review,review-controls,index}.js`、`public/{chat-agents,agent-selector,agent-project-pi,agent-conversations,agent-task-receipt,agent-delegations,agent-teams}.js` 和 Classic、Runtime、项目任务接线。未新增依赖、修改上游或更改 Pi 会话 schema。完整清单可用 `git diff --name-status ffa2073d HEAD`，本报告首次提交可用 `git log --diff-filter=A --format=%H -- docs/agent-workbench-acceptance.md` 定位。
+该专项在本批服务端开发期间完成，最终提交没有再次发起付费真实模型调用。它证明的是当次合成输入和当时服务状态，不能替代最终提交上的真实外部模型复验。
 
-## 定向实测
+## 桌面产物
 
-下表均退出 0，Node 各批无失败、取消或跳过。批次有重叠，不累计为全量通过数。长套件以 Node 测试运行器汇总为准。
+最终桌面包目录是 [C:\Users\21022\AppData\Local\Temp\pi-chat-final-0101-e41692\v9\dist-app\Pi GUI-win32-x64](C:/Users/21022/AppData/Local/Temp/pi-chat-final-0101-e41692/v9/dist-app/Pi%20GUI-win32-x64)。
 
-| 执行范围 | 实测 |
-| --- | --- |
-| 原线程开发前定向基线 | 104 通过。另有早期驱动与安全 74 通过 |
-| `cfff1897` 后端，`node --test --test-concurrency=1` | 12 文件，169 通过。包括分支重启、HTTP、私有存储、进程、委派、团队和 Registry |
-| 两处修复后的前端、驱动及故障测试，`node --test --test-concurrency=2` | 22 文件，244 通过。含同项目不同会话、运行代次替换、原会话恢复、清理重试和重放 |
-| 最终行为 `node --test --test-concurrency=1 tests/agent-platform-conversations.cjs` | 14 通过。包含真实离线 stdio、中断、清理、恢复和记录替换 |
-| Electron 驱动 `node tests/empty-session-electron.cjs --check-safety` | 语法 2/2，隔离设置 15/15 |
+可执行文件是 [Pi GUI.exe](C:/Users/21022/AppData/Local/Temp/pi-chat-final-0101-e41692/v9/dist-app/Pi%20GUI-win32-x64/Pi%20GUI.exe)。
 
-在仓库根目录可用 PowerShell 重现上述两批。全部使用临时数据。
+v9 包内 22 个变动 public 文件已与本地源码逐字节核对，Electron 空会话验收使用的就是该包。包体约 378.1 MB，程序约 234.9 MB。
 
-```powershell
-$backend = 'agent-platform-http agent-platform-conversations agent-platform-branch agent-platform-pi agent-pi-chat agent-workbench agent-teams agent-delegations agent-delegations-http agent-delegations-recovery agent-platform-qualification runtime-external'
-$drivers = 'agent-pi-chat agent-workbench agent-workbench-ui agent-project-pi agent-conversations agent-platform-ui agent-teams-ui agent-delegations-ui modules server-security runtime-models runtime-conversation ui3-model agent-magpie-host codex-magpie-relay project-task-model project-task-query ci-test-plan pi-interactive pi-interactive-review codex-interactive codex-interactive-profile'
-node --test --test-concurrency=1 @($backend.Split(' ') | ForEach-Object { "tests/$_.cjs" })
-node --test --test-concurrency=2 @($drivers.Split(' ') | ForEach-Object { "tests/$_.cjs" })
-```
+构建仍报告 SEA 签名似乎损坏，PDF.js Liberation 字体来源与字节对应关系也未确认。没有验证安装、升级、签名、单文件 SEA 独立运行或打包版真实模型。因此该 EXE 是本地验收产物，不能宣称正式分发包。
 
-## 真实模型
+## 代表性截图
 
-原线程在 `5011d714` 加当时开发中改动上运行 `node tests/agent-workbench-live.cjs --live-grok`，1 项通过。源码 HTTP 服务、临时项目和合成数字问题，真实本机 Codex 与 Pi，未外发真实项目或会话。仅此专项使用已授权 Grok，复用当次记录，最终提交未重复付费调用。计时包括本地校验与清理。
+以下截图已复制到仓库并随本地报告提交。
 
-| 请求 | 路由及结果 | 毫秒 |
-| --- | --- | ---: |
-| 能力检测 | 两个执行器均有合格 Grok 路由 | 9356 |
-| Codex 首发 | `grok/grok-4.7`，完成，核对数字 1 | 24085 |
-| 独立 Pi RPC | `magpie/grok/grok-4.7`，完成，核对数字 2 | 13542 |
-| 切回 Codex | `grok/grok-4.7`，完成，核对数字 3 | 21315 |
-| 读取 | 同一 ID，归属顺序 Codex → Pi → Codex，三个新段 | 747 |
-| 重放首条命令 | 只返回第一条回执，实际 `turn` 总数仍为 3 | 1522 |
+![Runtime independent](ui/agent-platform/workbench/runtime-independent.png)
 
-每轮结束 Registry 活跃数为零。无失败原因。未验证其他真实模型、真实多人盲审、真实工具授权、供应商账单或远端实际算力路由。
+![Agent model picker](ui/agent-platform/workbench/agent-model-picker.png)
 
-## 浏览器与 Electron
+![Handoff review](ui/agent-platform/workbench/handoff-review.png)
 
-[实测摘要与产物哈希](ui/agent-platform/workbench/measurements.json)保留尺寸、主题、语言、字体缩放、计数和包内检查项。Chrome 159.0.8154.113，合成数据，DPR 1。独立聊天与团队均覆盖 1320×820 中文和 700×600 中英文，明暗主题，英文窄窗 120% 字号、减少动效。复用公共 Picker、Flat Row 和 Token，没有新增全局设计规则。
+![Delegation cleanup](ui/agent-platform/workbench/delegation-cleanup.png)
 
-| 命令 | 结果与代表图 |
-| --- | --- |
-| `node tests/agent-conversations-visual.cjs` | 123 个状态，含工作台 36 个。最大横向溢出 0，裁切 0，抽样文字最低对比度 4.65。核对指针、键盘、回焦、禁用、搜索、空结果、外部点击和弹层边界。[选择器](ui/agent-platform/workbench/1320-zh-CN-dark-workbench-picker.png) · [能力](ui/agent-platform/workbench/1320-zh-CN-light-workbench-capabilities.png) · [外发确认](ui/agent-platform/workbench/700-en-dark-workbench-preview-1.png) · [历史](ui/agent-platform/workbench/700-zh-CN-light-workbench-history.png) |
-| `node tests/agent-teams-visual.cjs` | `cfff1897` 的团队组件与本机 HTTP，192 个状态，含连续清理 12 个，最大横向溢出 0。[部分结果](ui/agent-platform/workbench/1320-zh-CN-light-review-result.png) · [首个清理后仍保留第二入口](ui/agent-platform/workbench/700-zh-CN-dark-review-cleanup-1.png) |
-| `node tests/agent-delegations-visual.cjs` | 36 个状态，错误 0。[双人委派](ui/agent-platform/workbench/dual.png) |
-| `node tests/agent-platform-chat-shell.cjs` | 36 个状态，越界控件 0。真实页面和回环 HTTP，模拟驱动。核对 Classic、Runtime、右栏、A→B→A、菜单命中、分支变动、父历史暂不可读及恢复。[明确未受理](ui/agent-platform/workbench/A-light-review-refused.png) |
+![Desktop project model](ui/agent-platform/workbench/desktop-project-model.png)
 
-离线缓存构建 `node scripts/build-app.mjs --rebuild --output-root <独立临时目录>`，使用本机 Electron 44.4.3 ZIP。产物 `dist-app/Pi GUI-win32-x64/Pi GUI.exe`，应用版本 1.3.0。核对 manifest 指定的 `main.cjs` 和 17 个变动的 `public` 文件与源码字节相同。设置 `EMPTY_SESSION_ELECTRON_DIST` 指向打包目录后执行 `node tests/empty-session-electron.cjs --packaged --workbench`。临时副本通过观察器加载生产主入口，正常沙箱，隔离模拟 Pi，关闭独立外发。[包内目录](ui/agent-platform/workbench/prepare-agent-catalog.png)为 1320×820、截图 1980×1230。启动 18 项、重启 11 项通过，旧历史未变化。包含项目 Pi 回到原编辑器、未发送草稿恢复和模型预览不启动 Pi。未验证安装、签名、升级、单文件 SEA 执行或打包版真实模型。构建仍提示 SEA 注入签名及 PDF 字体许可复核，不能据此分发。
+完整截图仍保留在上述 TEMP 报告目录。它们没有进入 Git，以免把大量运行证据和临时环境文件带入仓库。
 
-## 故障、复核和回退
+## 独立复审与既有风险
 
-- 首轮功能 4 项 Important，故障复核 1 项 Important。第二轮功能 4 项 Important，故障复核 1 项 Blocker、3 项 Important。存在交叉发现。第三轮确认前两轮原场景已修复，包括旧请求越段写入、Codex 忙阻塞 Pi、迟到导航、空线程首次有效消息破坏账本、停止时序与封存失败丢失清理入口。
-- 第三轮功能 3 项 Important、1 项 Nit，故障复核 2 项 Important、2 项 Nit 和 1 个既有行为。按用户选择做一次定向复核。两位独立审查者针对 `cfff1897` 确认并发受理、Git 和历史拒绝、连续清理及空段文案的修复。团队停止说明也已更新。功能复核无新增阻断，指出外层摘要仍显示未知。故障复核保留 1 个 Important，未取得租约的 Pi 临时清理可由同工作区其他会话触发。
-- 作者在 `8a1f5104` 绑定原会话与运行实例。`tests/agent-pi-chat.cjs` 的草稿和运行中身份用例先失败后通过，`tests/agent-workbench.cjs` 通过 HTTP 确认其他身份仅能查看状态、不能重试，恢复原身份后只清理、不重发。`fed97c86` 修正聊天摘要，`tests/agent-platform-ui.cjs` 先复现误报再通过，未知回复仍禁止重发。两处已修复，未追加独立审查轮次。
-- 既有风险在 `server/agent-delegations/index.js` 的普通委派。原生答复已完成、随后释放失败时仍可能只返回清理失败。团队已用 `onCleanup` 同时保留已完成成员与清理入口，普通委派仍沿用旧路径。原始身份永久失效或重启后也可能需要人工核对残留，不能自动接管。
-- 开发期并行后端两批分别为 162 通过 1 失败、164 通过 2 失败，涉及 `privacy_unavailable`、分支响应缺少 `scopeKey`、`cleanup_pending`。单独重跑 12 项和 2 项、随后串行 169 项均通过，未确认并行失败根因。早期浏览器出现目标不可点击、文案断言失败、CDP 超时及一次退出超时。新增拒绝场景曾在动画中误填相邻栏，改为等待动画并断言焦点和实际值后复跑通过。打包前两次失败分别因旧夹具假定草稿不落盘、重复新建复用同一草稿。工作台专项改为核对不同 GUI 草稿身份、原生引用为空及重开保稿，使用实际夹具 Node 入口，保留原入口断言。
+本批前置复审已经覆盖 P0、P1、P2、P3、共享 wire 库以及最终 Classic 排队修复。最后一次聚焦复审针对迟到预览焦点修复，结论为 Blocker 0、Important 0。
 
-如需回退，先停止派发并核对未知请求、未释放实例及临时目录。保留私有账本和专用配置备份，设 `PI_GUI_CHAT_AGENTS=0` 后重启，按提交逆序回退。旧版不得继续写多段账本。后续进入合并流程前需覆盖最终行为的独立复核和完整 CI，另行取得操作授权。
+仍有两个已确认的既有问题，当前没有扩大范围修复。
+
+- Runtime 断线或恢复期间，模型行仍可能发出一次 \`set_model\`。当前版本与 \`41371705\` 基线均可复现，属于 Runtime 旧流程问题。
+- Classic 收到冲突 session 的回读时会安全丢弃冲突身份，当前等待状态可能继续保持 pending，直到后续权威回读或重新刷新。它没有产生跨身份写入，属于既有状态清理问题。
+
+这两个问题在本批报告中保留为风险，不能用本批通过数掩盖。
+
+## 回退
+
+如需回退，先停止新的派发，核对未知请求、未释放实例、私有账本和原生历史。保留 \`agent-conversations\`、\`agent-delegations\`、专用临时目录和原生历史备份。重启前设置 \`PI_GUI_CHAT_AGENTS=0\`，再按提交逆序回退本批。旧版不能继续写入 v2 账本。
+
+本批业务和验证代码提交为 \`13ca7438\`。本报告所在提交可用以下命令定位。
+
+\`\`\`powershell
+git log -1 --format=%H -- docs/agent-workbench-acceptance.md
+\`\`\`
+
+完整历史报告仍保留在 Git 提交 \`8e5d8b9d7d9c0d65a9b334512fdc16245dada316\`，其中的早期失败记录不被本报告覆盖。

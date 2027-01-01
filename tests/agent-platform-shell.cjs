@@ -181,7 +181,9 @@ async function main() {
         assert.equal(await js(instructionText), instruction);
         assert.equal(await js('!!document.querySelector("[data-ad=pi]")'), false);
         assert.equal(await js(show('[data-ad=delegate]')), false);
-        assert.equal(await js('document.querySelector(".ad-message").textContent.includes("Could not read branch history")'), config.unreadable);
+        const errors = await js('[...document.querySelectorAll(".agent-delegations .ad-message")]' +
+          '.filter(n=>n.offsetWidth && n.innerText.includes("Could not read branch history")).length');
+        assert.equal(errors, config.unreadable ? 1 : 0);
         assert.equal(config.probes, probes);
         await click('[data-ad=instruction]');
         await key('Tab');

@@ -10,15 +10,25 @@ async function mount(probe) {
   const { mountConversations } = await import('/agent-conversations.js');
   let row;
   window.sent = [];
+  let preview;
   window.owner = mountConversations(panel, {
     async invoke(method, params) {
       if (method === 'probe') return probe;
       if (method === 'read') return params.id ? row : { items: row ? [row] : [] };
+      if (method === 'prepareHandoff') {
+        const empty = params.policy === 'empty';
+        const text = empty ? '' : JSON.stringify({ turn: 1, user: row.turns[0].prompt, assistant: row.turns[0].text });
+        preview = { version: 1, mode: empty ? 'empty' : 'full', through: row.revision, from: Number(empty),
+          included: Number(!empty), withheld: 0, omitted: 0, answers: Number(!empty), bytes: new TextEncoder().encode(text).length };
+        return { ...preview, text, proof: { version: 1, policy: params.policy, digest: 'a'.repeat(64) } };
+      }
       if (method !== 'submit') throw Error('unexpected call');
+      if (row && (params.handoff?.policy !== 'auto' || params.handoff.digest !== 'a'.repeat(64) ||
+          JSON.stringify(params).includes(row.turns[0].text))) throw Error('conflict');
       const { prompt, selection, commandId, model } = params;
       sent.push(selection);
       const execution = { ...selection, context: 'fresh' };
-      const turn = { turnId: 'turn-' + sent.length, prompt, execution,
+      const turn = { turnId: 'turn-' + sent.length, prompt, execution, ...(preview && { handoff: preview }),
         status: 'completed', text: sent.length === 1 ? '第一份摘要已保存。' : '第二份摘要已保存。', denied: 0 };
       row = { id: 'test-chat-1', commandId, model, execution, title: 'Planning', revision: sent.length,
         driverScope: 'dedicated', status: 'idle', turns: [...(row?.turns || []), turn], live: null, cleanupPending: false };
@@ -37,52 +47,85 @@ module.exports = async function checkWorkbench(driver, shot) {
       account: 'local', catalog: 'yes', production: true, version: '0.180.0' } };
   const pi = { available: true, model: 'magpie/grok/grok-4.7', version: '1.12.0' };
   const catalog = workbenchCatalog(codex, pi);
-  await evaluate('(' + mount.toString() + ')(' + JSON.stringify({ ...codex, catalog }) + ')');
+  await evaluate('(' + mount.toString() + ')(' + JSON.stringify({ ...codex, catalog, handoffVersion: 1 }) + ')');
   const search = '[data-conversation=search]';
   const action = name => '[data-conversation=' + name + ']';
-  const pick = value => '.ds-picker-option[data-value="' + value + '"]';
-  const provider = '[data-field=agent-provider]';
-  const model = '[data-field=codex-model]';
-  const menu = 'document.querySelector(".ds-picker-menu:not([inert])")';
+  const pick = value => '#composerPopover .ac-model-option[data-value="' + value + '"]';
+  const model = '.ac-model-trigger';
+  const menu = 'document.querySelector("#composerPopover:not([hidden]) .ac-model-menu")';
   const opened = async () => {
-    await wait('!!' + menu, 'workbench picker');
+    await wait('!!' + menu + ' && document.querySelector("#composerPopover").getAnimations({subtree:true}).every(a=>a.playState!=="running")', 'workbench picker');
     assert.ok(await evaluate('(()=>{const r=' + menu + '.getBoundingClientRect();' +
       'return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight})()'));
   };
   const ready = async () => wait('!document.querySelector("[data-conversation=review]").disabled', 'review active');
   await click(action('new'));
   await click(action('probe'));
-  await wait('!!document.querySelector("[data-conversation=search]")', 'catalog');
-  await click(provider);
+  await wait('!!document.querySelector(".ac-model-trigger:enabled")', 'catalog');
+  await click(model);
   await opened();
-  assert.equal(await evaluate('document.querySelector(\'' + pick('claude') + '\').getAttribute("aria-disabled") === "true" || ' +
-    'document.querySelector(\'' + pick('claude') + '\').disabled'), true);
+  assert.ok(await evaluate('document.querySelector(".ac-facts").textContent.includes("Claude")'));
   await shot('picker');
   await key('Escape');
-  assert.equal(await evaluate('document.activeElement.dataset.field'), 'agent-provider');
-  await click(provider);
+  assert.equal(await evaluate('document.activeElement.dataset.field'), 'codex-model');
+  await click(model);
   await opened();
-  await click(search);
+  // On narrow screens the menu covers the textarea. Hit the exposed
+  // background with a real pointer, checking the target before dispatch.
+  const point = { x: 8, y: 8 };
+  assert.equal(await evaluate('!!document.elementFromPoint(8,8)?.closest("#composerPopover")'), false);
+  await driver.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point });
+  await driver.release(point);
   await wait('!' + menu, 'outside click closes picker');
+  await click(model);
+  await opened();
   await fill(search, 'missing-route');
+  assert.equal(await evaluate('document.querySelectorAll("#composerPopover .ac-model-option").length'), 0);
   await shot('no-match');
   await fill(search, 'grok');
   await key('ArrowDown');
   await opened();
+  assert.equal(await evaluate('document.activeElement.dataset.value'), 'grok/grok-4.7');
+  assert.equal(await evaluate('document.querySelectorAll("#composerPopover .ac-model-option").length'), 2);
+  await shot('search');
+  await click('#composerPopover .ac-model-row:has([data-agent=codex]) .ac-favorite');
+  await click('.model-rail-item[data-agent="favorites"]');
+  assert.equal(await evaluate('document.querySelectorAll("#composerPopover .ac-model-option").length'), 1);
+  await shot('favorites');
+  await click('#composerPopover .ac-favorite');
+  await click('.model-rail-item[data-agent="codex"]');
   await click(pick('grok/grok-4.7'));
+  await wait('!' + menu, 'model selected');
   await click('.ac-details summary');
   await shot('capabilities');
   await click('.ac-details summary');
   for (const [index, text] of ['整理第一份摘要。', '整理第二份摘要。'].entries()) {
     if (index > 0) {
-      await click('[data-field=agent]');
+      await click(model);
       await opened();
-      await click(pick('pi'));
+      await click('.model-rail-item[data-agent="pi"]');
+      await click(pick(pi.model));
     }
     await fill(action('prompt'), text);
     await ready();
     await click(action('review'));
     await shot('preview-' + index);
+    if (index) {
+      assert.match(await evaluate('panel.querySelector(".ac-summary").innerText'), /交接|handoff/);
+      await click('.ac-handoff summary');
+      assert.match(await evaluate('panel.querySelector(".ac-transfer-turn").innerText'), /整理第一份摘要.*第一份摘要已保存/s);
+      await evaluate('panel.querySelector(".ac-handoff").scrollIntoView({block:"center"})');
+      await shot('handoff');
+      await click('.ac-transfer-source summary');
+      assert.match(await evaluate('panel.querySelector(".ac-handoff pre").innerText'), /第一份摘要已保存/);
+      await shot('handoff-source');
+      await click(action('without-history'));
+      assert.equal(await evaluate('panel.querySelector(".ac-handoff pre")'), null);
+      await click('.ac-handoff summary');
+      await shot('reset');
+      await click(action('restore-history'));
+      assert.equal(await evaluate('sent.length'), 1);
+    }
     await click(action('confirm'));
     await wait('sent.length === ' + (index + 1) + ' && !document.querySelector(".ac-prompt").readOnly', 'receipt');
   }
@@ -92,4 +135,7 @@ module.exports = async function checkWorkbench(driver, shot) {
   assert.match(history, /Codex/);
   assert.match(history, /Pi/);
   await shot('history');
+  await click('.ac-execution summary');
+  assert.match(await evaluate('panel.querySelector(".ac-execution-info").innerText'), /grok\/grok-4.7/);
+  await shot('execution');
 };

@@ -74,6 +74,9 @@ async function main() {
     exe = path.join(copy, 'Pi GUI.exe'); args = []; const appDir = path.join(copy, 'resources/app'), manifest = JSON.parse(fs.readFileSync(path.join(appDir, 'package.json'), 'utf8')); env.EMPTY_SESSION_APP_MAIN = path.join(appDir, manifest.main);
     const names = ['public/app.js', 'public/runtime-store.js', 'public/subagent-tasks.js', 'public/session-selection.js'];
     if (env.EMPTY_SESSION_WORKBENCH) names.push(...['chat-agents.js', 'agent-platform.js', 'agent-selector.js',
+      'agent-model-list.js', 'agent-model-menu.js', 'ui3-model.css', 'ui/icons.js', 'ui/popover.js',
+      'agent-handoff.js', 'ui3-model-picker.js', 'runtime-picker.js', 'runtime-conversation.js',
+      'composer.js', 'ui3-composer.css', 'index.html',
       'agent-project-pi.js', 'agent-conversations.js', 'agent-conversations.css', 'agent-teams.js',
       'agent-task-receipt.js', 'agent-delegations.js'].map(name => 'public/' + name));
     report.package = { mainMatches: sha(env.EMPTY_SESSION_APP_MAIN) === sha(path.join(ROOT, 'electron/main.cjs')), rendererMatches: names.every(name => sha(path.join(appDir, name)) === sha(path.join(ROOT, name))), backendSha256: sha(path.join(appDir, 'server.cjs')), executableSha256: sha(exe) };

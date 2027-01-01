@@ -143,8 +143,8 @@ async function main() {
       await click('[data-conversation=probe]');
       await until('!document.querySelector("[data-conversation=probe]").disabled');
       await click('[data-field=codex-model]');
-      await wait(show('.ds-picker-option'), 'model menu');
-      await click('.ds-picker-option[data-value="' + model + '"]');
+      await wait(show('.ac-model-option'), 'model menu');
+      await click('.ac-model-option[data-value="' + model + '"]');
       const send = async (prompt, count) => {
         await fill('[data-conversation=prompt]', prompt);
         await click('[data-conversation=review]');

@@ -32,16 +32,23 @@ function measure() {
     const [r, g, b] = color.map(n => n / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
     return r * .2126 + g * .7152 + b * .0722;
   }
-  const samples = [];
+  const samples = [], targets = [];
+  const pop = document.querySelector('#composerPopover:not([hidden]) .ac-model-menu');
   const background = rgb(getComputedStyle(container).backgroundColor);
   for (const selector of ['h3', '.ac-hint', '[role=status]:not([hidden])', '.ac-summary', '.ac-error', '.ac-user', '.ac-material', '.ac-empty', '.ac-results', '.ac-details summary', '.ac-facts .ds-settings-row-label', 'textarea',
-    '.btn.primary:not(:disabled)', '[data-conversation=confirm]', ':focus-visible']) {
-    const node = [...container.querySelectorAll(selector)].find(n => n.offsetWidth);
+    '.btn.primary:not(:disabled)', '[data-conversation=confirm]', ':focus-visible', '.ac-model-name',
+    '.ac-execution summary', '.ac-execution-info', '.ac-handoff summary', '.ac-handoff pre',
+    '.ac-handoff .btn', '#composerPopover .model-rail-name',
+    '#composerPopover .ac-results', '#composerPopover .ac-model-option .pi-text',
+    '#composerPopover .ac-model-option .pi-sub', '#composerPopover .ui3-model-search']) {
+    const scope = selector.startsWith('#composerPopover') ? document : container;
+    if (scope === document && !pop) continue;
+    const node = [...scope.querySelectorAll(selector)].find(n => n.offsetWidth);
     if (!node) continue;
     const style = getComputedStyle(node);
     let bg = background;
     const parents = [];
-    for (let el = node; el !== container; el = el.parentElement) parents.unshift(el);
+    for (let el = node; el && el !== container; el = el.parentElement) parents.unshift(el);
     for (const el of parents) bg = blend(rgb(getComputedStyle(el).backgroundColor), bg);
     const fg = blend(rgb(style.color), bg);
     const contrast = (a, b) => (Math.max(luminance(a), luminance(b)) + .05) / (Math.min(luminance(a), luminance(b)) + .05);
@@ -50,13 +57,21 @@ function measure() {
     samples.push({ selector, ratio, fg, bg, outlineRatio, outline: style.outline, width: node.offsetWidth, height: node.offsetHeight,
       font: style.fontFamily, weight: style.fontWeight, radius: style.borderRadius });
   }
+  if (pop) {
+    for (const el of pop.querySelectorAll('input, button:not([hidden])')) {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      if (!width || !height) continue;
+      const hit = el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      targets.push({ kind: el.classList[0], x, y, width, height, hit, focused: el === document.activeElement });
+    }
+  }
   const summary = container.querySelector('.ac-summary');
   const rect = summary.getBoundingClientRect();
   return { viewport: [innerWidth, innerHeight], width: container.clientWidth, dpr: devicePixelRatio,
     ...(rect.height && { summary: summary.innerText, top: rect.top, bottom: rect.bottom }),
     focus: document.activeElement.dataset.conversation || document.activeElement.dataset.field,
     reduced: matchMedia('(prefers-reduced-motion: reduce)').matches, theme: document.documentElement.dataset.theme, language: document.documentElement.lang,
-    overflow: container.scrollWidth - container.clientWidth, samples,
+    overflow: container.scrollWidth - container.clientWidth, samples, targets,
     clipped: [...container.querySelectorAll('button,textarea,summary,pre,.ac-summary')].some(n => n.scrollWidth > n.clientWidth + 1) };
 }
 
@@ -138,7 +153,8 @@ async function fixture() {
 async function main() {
   let origin, driver;
   const report = { source: 'mountConversations, local synthetic invoke, keyboard and mouse', platform: process.platform,
-    checks: [], files: Object.fromEntries(['agent-conversations.js', 'agent-selector.js', 'agent-conversations.css', 'index.html'].map(name =>
+    checks: [], files: Object.fromEntries(['agent-conversations.js', 'agent-selector.js', 'agent-conversations.css', 'index.html',
+      'agent-model-menu.js', 'agent-model-list.js', 'agent-handoff.js', 'ui3-model.css', 'ui/icons.js', 'ui/popover.js'].map(name =>
       [name, createHash('sha256').update(fs.readFileSync(path.join(pub, name))).digest('hex')])) };
   const server = http.createServer((req, res) => {
     if (req.url === '/') { res.setHeader('content-type', 'text/html'); return res.end(page); }
@@ -174,8 +190,10 @@ async function main() {
       for (const theme of ['light', 'dark']) {
         const name = [width, language, theme].join('-');
         const shot = async state => {
-          if (state !== 'picker' && state !== 'workbench-picker') await wait('!document.querySelector(".ds-picker-menu")', 'picker exit');
-          else await wait('document.querySelector(".ds-picker-menu")?.getAnimations().every(a=>a.playState!=="running")', 'picker settled');
+          const picker = state === 'picker' ? '.ds-picker-menu' : /^workbench-(picker|no-match|search|favorites)$/.test(state)
+            ? '#composerPopover:not([hidden])' : '';
+          if (!picker) await wait('!document.querySelector(".ds-picker-menu,.ac-model-menu")', 'picker exit');
+          else await wait('document.querySelector("' + picker + '")?.getAnimations({subtree:true}).every(a=>a.playState!=="running")', 'picker settled');
           await evaluate('document.fonts.ready.then(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true)))))');
           const data = await evaluate('(' + measure.toString() + ')()');
           report.checks.push({ name, state, scale, ...data });
@@ -184,6 +202,11 @@ async function main() {
           assert.equal(data.overflow, 0, name + state);
           assert.equal(data.clipped, false, name + state);
           for (const sample of data.samples) assert(sample.ratio >= 4.5, JSON.stringify({ name, state, sample }));
+          if (picker.startsWith('#composerPopover')) {
+            assert(data.targets.some(target => target.focused), name + state + ' menu focus');
+            for (const target of data.targets) assert(target.hit && target.width >= 22 && target.height >= 22,
+              JSON.stringify({ name, state, target }));
+          }
         };
         await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
         await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion',

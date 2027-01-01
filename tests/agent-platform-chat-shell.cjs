@@ -124,11 +124,89 @@ async function main() {
       if (project === 'A') {
         await js('pt.focus("A").then(()=>true)');
         await wait('pt.view()==="runtime" && document.querySelector("#runtimeView .rtc-composer textarea")', 'runtime');
+        await js(`import('/provider-management/picker-visibility.js').then(m => {
+          m.replacePickerProviders([{providerId:'demo', enabled:true}]); return true;
+        })`);
       }
       const input = project === 'A' ? '#runtimeView .rtc-composer textarea' : '#input';
       await wait(show(input), 'visible composer');
       const agentTrigger = project === 'A' ? '.rtc-agent-workspace' : '#btnAgentWorkspace';
       await fill(input, 'draft-' + project);
+      const primary = project === 'A' ? '.rtc-model-trigger' : '#btnModel';
+      const independent = '#composerPopover [data-section=independent]';
+      const isolatedOption = '#composerPopover .ui3-model-item[data-agent=codex]';
+      await click(primary);
+      await wait(show(independent), 'isolated chat in project model menu');
+      await click(independent);
+      assert.equal(launches.length, report.probes);
+      await wait(show('[data-agent-probe]'), 'check agents');
+      enabled = true;
+      await click('[data-agent-probe]');
+      await wait(show(isolatedOption), 'offline Codex offered');
+      assert.equal(launches.length, ++report.probes);
+      assert.equal(await js('document.querySelector("#composerPopover .model-thinking").offsetHeight'), 0);
+      assert.equal(await js('document.querySelector("#composerPopover .model-menu-body").children.length'), 2);
+      await screenshot(path.join(out, prefix + '-primary.png'));
+      const search = '#composerPopover .ui3-model-search';
+      await click(search);
+      await fill(search, 'Codex');
+      await wait(show(isolatedOption), 'independent search without native candidates');
+      assert.equal(await js('document.querySelector("#composerPopover .model-thinking").offsetHeight'), 0);
+      assert.match(await js(`document.querySelector('${isolatedOption}').getAttribute('aria-label')`), /Codex/i);
+      assert.equal(launches.length, report.probes);
+      await key('ArrowDown');
+      await wait(`document.activeElement.matches('${isolatedOption}')`, 'keyboard focuses isolated result');
+      await screenshot(path.join(out, prefix + '-primary-search.png'));
+      if (project === 'A') await key('Enter');
+      else await click(isolatedOption);
+      await wait(show('#codexChat .ac-model-trigger'), 'primary route opened');
+      assert.equal(await js('document.querySelector("#codexChat .ac-prompt").value'), '');
+      assert.equal(await js('document.querySelector("#codexChat .ac-model-name").textContent'), 'Offline');
+      assert.equal(launches.length, report.probes);
+      assert.equal(turns.length, 0);
+      if (project === 'A') {
+        const model = '#codexChat .ac-model-trigger';
+        const group = '#composerPopover .model-rail-item[data-agent=pi-runtime]';
+        const option = '#composerPopover .ac-model-option[data-provider=project-demo]';
+        const visibility = value => js(`import('/provider-management/picker-visibility.js').then(m => {
+          m.applyPickerServiceReceipt({saved:true,serviceId:'demo'}, {providerId:'demo',enabled:${value}}); return true;
+        })`);
+        const draft = '#codexChat .ac-prompt';
+        await fill(draft, 'keep this private');
+        await click(model);
+        await wait(show(group), 'project Pi group');
+        await click(group);
+        await wait(show(option), 'project model available');
+        await key('ArrowRight');
+        await wait(`document.activeElement.matches('${option}')`, 'keyboard focuses project option');
+        await visibility(false);
+        await wait(`document.querySelector('#composerPopover').hidden && document.activeElement.matches('${model}')`,
+          'revoked option closes and returns focus');
+        await click(model);
+        assert.equal(await js(show(group)), false);
+        await key('Escape');
+        await visibility(true);
+        await click(model);
+        await click(group);
+        await click(option);
+        await visibility(false);
+        assert.equal(await js(`document.querySelector('#codexChat [data-conversation=project-pi]').disabled`), true);
+        assert.equal(await js(`document.querySelector('${draft}').readOnly`), false);
+        assert.equal(await js(`document.querySelector('${draft}').value`), 'keep this private');
+        await shot(prefix + '-revoked');
+        await visibility(true);
+        await click(model);
+        await click('#composerPopover .model-rail-item[data-agent=codex]');
+        await click('#composerPopover .ac-model-option[data-agent=codex]');
+        await fill(draft, '');
+        assert.equal(await js(`extensionTest.commands.some(c=>['set_model','set_thinking_level','prompt'].includes(c.type))`), false);
+        assert.equal(launches.length, report.probes);
+        assert.equal(turns.length, 0);
+      }
+      await click('#codexChat [data-platform=back]');
+      await wait(show(input), 'unchanged project draft');
+      assert.equal(await js('document.querySelector("' + input + '").value'), 'draft-' + project);
+      enabled = false;
       const choose = async index => {
         await click(agentTrigger);
         await wait(show('#actionMenu [role=menuitem]'), 'agent menu');
@@ -327,7 +405,7 @@ async function main() {
       console.log(project, theme, 'pass');
     }
     assert.deepEqual(driver.blocked, []);
-    assert.deepEqual(launches, Array(16).fill('driver'));
+    assert.deepEqual(launches, Array.from({ length: 4 }, () => ['simulation', ...Array(4).fill('driver')]).flat());
     assert.deepEqual(report.errors, []);
     assert.deepEqual(fs.readdirSync(f.dataDir), []);
     enabled = true;
@@ -339,7 +417,7 @@ async function main() {
     await click('[data-conversation=probe]');
     await wait('!document.querySelector("[data-field=codex-model]").disabled', 'simulation enabled');
     await click('[data-field=codex-model]');
-    await click('.ds-picker-option[data-value=offline]');
+    await click('.ac-model-option[data-value=offline]');
     await click('.ap-material summary');
     await fill('[data-platform=files]', 'notice.txt');
     await click('[data-platform=preview]');
@@ -349,7 +427,13 @@ async function main() {
       await fill(prompt, text);
       await wait('!document.querySelector("[data-conversation=review]").disabled', 'review enabled');
       await click('[data-conversation=review]');
+      await receipt('document.querySelector("[data-conversation=confirm]")?.offsetWidth > 0 && ' +
+        '!document.querySelector("[data-conversation=confirm]").disabled', 'verified review');
       assert.match(await js('pt.body()'), /确认模拟发送/);
+      if (turns.length) {
+        assert.match(await js('document.querySelector(".ac-summary").innerText'), /续接原会话/);
+        assert.equal(await js('document.querySelector(".ac-handoff").open'), false);
+      }
       await click('[data-conversation=confirm]');
       await receipt('pt.body().includes(' + JSON.stringify(expected) + ') && !document.querySelector("textarea.ac-prompt").readOnly', expected);
     }
