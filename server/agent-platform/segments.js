@@ -6,6 +6,10 @@ const hash = id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
 const bindingKey = ({ identity, threadId }) => digest([identity, threadId]);
 const failedFresh = turn => turn?.handoff && turn.execution?.context === 'fresh' && turn.status !== 'completed';
 export const agentOf = row => row.agent ?? (piModel(row.model) ? 'pi' : 'codex');
+const resumable = execution => execution.agent === 'codex' || execution.permission === 'full';
+const route = execution => JSON.stringify([execution.agent ?? 'codex', execution.model, execution.permission ?? 'isolated']);
+const lastRoute = row => row.turns.length ? executionAt(row, row.turns.length - 1) :
+  { agent: agentOf(row), model: row.model, permission: row.permission ?? 'isolated' };
 
 // A legacy row has exactly one Codex binding. Its first successful change
 // materializes the original attribution before the row's model changes.
@@ -42,22 +46,23 @@ export function checkSegments(row, threads) {
     }
     if (execution.context === 'resume') {
       const parent = handoff?.mode === 'delta' ? handoff.from : index;
-      check(parent > boundary && tips.get(execution.model) === parent &&
-        executionAt(row, parent - 1).agent === 'codex', 'storage');
+      check(parent > boundary && tips.get(route(execution)) === parent &&
+        resumable(executionAt(row, parent - 1)), 'storage');
     }
-    if (execution.agent === 'codex' && !failedFresh(turn)) tips.set(execution.model, index + 1);
+    if (resumable(execution) && !failedFresh(turn)) tips.set(route(execution), index + 1);
   }
   check(!row.turns.length || (executionAt(row, row.turns.length - 1).model === row.model &&
     executionAt(row, row.turns.length - 1).agent === agentOf(row)), 'storage');
   check(row.suspended === undefined || Array.isArray(row.suspended) && row.suspended.length <= row.turns.length, 'storage');
-  const models = new Set(agentOf(row) !== 'codex' || failedFresh(row.turns.at(-1)) ? [] : [row.model]);
+  const models = new Set(!resumable(lastRoute(row)) || failedFresh(row.turns.at(-1)) ? [] : [route(lastRoute(row))]);
   for (const saved of row.suspended ?? []) {
-    check(saved && !models.has(saved.model) && tips.get(saved.model) === saved.at &&
+    check(saved && !models.has(route(saved)) && tips.get(route(saved)) === saved.at &&
       Number.isSafeInteger(saved.at) && saved.at > boundary && saved.at < row.turns.length &&
-      executionAt(row, saved.at - 1).agent === 'codex' && row.turns[saved.at - 1].status === 'completed' &&
+      resumable(executionAt(row, saved.at - 1)) && route(executionAt(row, saved.at - 1)) === route(saved) &&
+      row.turns[saved.at - 1].status === 'completed' &&
       typeof saved.threadId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(saved.threadId) && hash(saved.identity) &&
-      ['dedicated', 'simulation'].includes(saved.driverScope), 'storage');
-    models.add(saved.model);
+      ['dedicated', 'native', 'simulation'].includes(saved.driverScope), 'storage');
+    models.add(route(saved));
     mark(bindingKey(saved));
   }
 }
@@ -76,18 +81,18 @@ function transcript(row, at) {
 }
 
 export function segmentFor(row, selection, policy) {
-  const current = row.threadId && row.model === selection.model && agentOf(row) === selection.agent;
+  const current = row.threadId && route(lastRoute(row)) === route(selection);
   const auto = policy === 'auto';
   const same = current && (!auto || row.turns.at(-1)?.status === 'completed');
-  const binding = selection.agent === 'codex' && (!policy || auto) &&
-    (same ? row : auto && row.suspended?.find(entry => entry.model === selection.model));
+  const binding = resumable(selection) && (!policy || auto) &&
+    (same ? row : auto && row.suspended?.find(entry => route(entry) === route(selection)));
   const at = binding ? (binding === row ? row.revision : binding.at) : 0;
   // A rejected first command can leave a verified, empty native thread.
   const execution = { ...selection, context: at ? 'resume' : 'fresh' };
-  if (!binding) return { execution, at, native: { id: row.id, model: selection.model, turns: [], revision: 0 } };
+  if (!binding) return { execution, at, native: { id: row.id, agent: selection.agent, model: selection.model, turns: [], revision: 0 } };
   const { threadId, identity, driverScope } = binding;
   const turns = transcript(row, at);
-  return { execution, at, native: { id: row.id, model: selection.model, threadId, identity, driverScope,
+  return { execution, at, native: { id: row.id, agent: selection.agent, model: selection.model, threadId, identity, driverScope,
     turns, revision: turns.length } };
 }
 
@@ -116,7 +121,7 @@ export function finishBinding(row, binding, execution, succeeded, handoff, statu
   const keepPrevious = handoff && status !== 'completed' && execution.context === 'fresh';
   if (handoff) {
     row.suspended = (row.suspended ?? []).filter(saved => {
-      if ((execution.agent !== 'codex' || saved.model !== execution.model || keepPrevious) && !reset) return true;
+      if ((!resumable(execution) || route(saved) !== route(execution) || keepPrevious) && !reset) return true;
       if (bindingKey(saved) !== bindingKey(binding)) retire(bindingKey(saved));
       return false;
     });
@@ -124,13 +129,15 @@ export function finishBinding(row, binding, execution, succeeded, handoff, statu
   if (row.threadId && bindingKey(row) !== bindingKey(binding)) {
     const { model, threadId, identity, driverScope, revision } = row;
     const previous = row.turns.at(-1);
-    if (handoff && !reset && (execution.agent !== 'codex' || model !== execution.model || keepPrevious) &&
-        previous?.status === 'completed' && executionAt(row, revision - 1).agent === 'codex') {
-      row.suspended.push({ model, threadId, identity, driverScope, at: revision });
+    const prior = lastRoute(row);
+    if (handoff && !reset && (route(prior) !== route(execution) || keepPrevious) &&
+        previous?.status === 'completed' && resumable(prior)) {
+      row.suspended.push({ model, threadId, identity, driverScope, at: revision,
+        ...(prior.permission === 'full' && { agent: prior.agent, permission: 'full' }) });
     } else retire(bindingKey(row));
   }
   if (row.model !== execution.model || agentOf(row) !== execution.agent) {
     row.turns.forEach((turn, index) => { turn.execution ??= legacy(row.model, index); });
   }
-  Object.assign(row, binding, { agent: execution.agent, model: execution.model });
+  Object.assign(row, binding, { agent: execution.agent, model: execution.model, permission: execution.permission });
 }

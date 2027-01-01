@@ -18,6 +18,7 @@ const { createPiSupervisor } = require('../server/pi-supervisor.js');
 const { launchOwnedProcess } = require('../server/process-runner.js');
 const { resolveEntry } = require('../server/agents/cli.js');
 const { createExternalProfile } = require('../server/agents/external-profile.js');
+const { MAGPIE_MODELS } = require('../lib/agent-versions.js');
 
 const packages = { claude: ['@anthropic-ai/claude-code', '2.1.142'], gemini: ['@google/gemini-cli', '0.74.1'],
   opencode: ['opencode-ai', '1.15.11'] };
@@ -52,15 +53,23 @@ function setup(options = {}, change = () => {}) {
   return { host, scope, paths, registry };
 }
 
-test('configured catalog works without Pi, detection alone, wrong model, changed install and stale workspace do not qualify', () => {
+test('native catalog uses CLI defaults without dedicated credentials while isolated reviews retain their qualification', () => {
   const { host, scope, paths } = setup({}, env => {
     delete env.PI_GUI_GEMINI_API_KEY;
     env.PI_GUI_CLAUDE_MODELS = 'a,a';
   });
   const catalog = workbenchCatalog({}, null, true, host.externalCatalog(scope));
-  assert.deepEqual(catalog.models.map(m => m.agent), ['opencode']);
-  assert.equal(catalog.agents.find(a => a.id === 'gemini').reason, 'login_required');
-  assert.equal(catalog.agents.find(a => a.id === 'claude').reason, 'qualification_required');
+  assert.deepEqual(catalog.models.filter(m => m.id === 'native/default').map(m => m.agent), ids);
+  assert(catalog.models.every(m => m.permission === 'full' && m.tools.includes('*')));
+  assert(catalog.agents.every(a => !ids.includes(a.id) || a.available));
+  const isolated = workbenchCatalog({}, null, true, host.externalCatalog(scope, false));
+  assert.deepEqual(isolated.models.map(m => m.agent), ['opencode']);
+  assert.equal(isolated.agents.find(a => a.id === 'gemini').reason, 'login_required');
+  assert.equal(isolated.agents.find(a => a.id === 'claude').reason, 'qualification_required');
+  const native = host.externalProfile(scope, selectionFor('gemini', 'native/default', 'full'), hash('native'));
+  assert.equal(native.cwd, scope.cwd);
+  assert.equal(native.fullAccess, true);
+  assert(native.dispose().workspacePreserved);
   assert(!JSON.stringify(catalog).includes('offline-'));
   assert.equal(host.externalEnabled(scope, 'opencode', 'other'), false);
   assert.equal(host.externalEnabled({ ...scope, workspaceEpoch: 'other' }, 'opencode'), false);
@@ -69,6 +78,31 @@ test('configured catalog works without Pi, detection alone, wrong model, changed
   fs.appendFileSync(paths.opencode, '\n');
   assert.equal(host.externalEnabled(scope, 'opencode'), false);
   assert.equal(setup({ disabled: true }).host.externalDrivers, undefined);
+});
+
+test('native external catalogs admit configured gateway IDs without granting them to isolated reviews', () => {
+  const nativeModels = [...MAGPIE_MODELS, 'magpie/workbuddy/deepseek-v4.1-flash'];
+  const { host, scope } = setup({}, env => {
+    for (const id of ids) env['PI_GUI_' + id.toUpperCase() + '_MODELS'] = [...nativeModels, model(id)].join(',');
+  });
+  const native = workbenchCatalog({}, null, true, host.externalCatalog(scope));
+  const isolated = workbenchCatalog({}, null, true, host.externalCatalog(scope, false));
+  for (const id of ids) {
+    assert.deepEqual(native.models.filter(row => row.agent === id).map(row => row.id),
+      ['native/default', ...nativeModels, model(id)]);
+    assert.deepEqual(isolated.models.filter(row => row.agent === id).map(row => row.id), [model(id)]);
+    for (const name of nativeModels) {
+      const selected = selectionFor(id, name, 'full');
+      assert.equal(selected.provider, id);
+      assert.equal(host.externalEnabled(scope, id, name, true), true);
+      assert.equal(host.externalEnabled(scope, id, name), false);
+      assert.throws(() => selectionFor(id, name), { code: 'invalid_request' });
+      assert.equal(host.externalProfile(scope, { agent: id, model: name }, hash('review')), null);
+    }
+    const profile = host.externalProfile(scope, selectionFor(id, nativeModels[0], 'full'), hash('native'));
+    assert.equal(profile.cwd, scope.cwd);
+    assert.equal(profile.dispose().workspacePreserved, true);
+  }
 });
 
 for (const id of ids) test(id + ' runs through its registered CLI, consumes a single claim and closes its own process tree', async t => {
@@ -169,7 +203,8 @@ test('ordinary project HTTP, real Registry and CLI handle same-model handoff, re
   };
   const chat = (method, params) => request('conversations', method, params);
   const { catalog } = await chat('probe');
-  assert.deepEqual(catalog.models.map(m => m.agent), ids);
+  assert.deepEqual(catalog.models.filter(m => m.id !== 'native/default').map(m => m.agent), ids);
+  assert.deepEqual(catalog.models.filter(m => m.id === 'native/default').map(m => m.agent), ids);
   assert(catalog.models.every(m => m.verified === false));
   assert(!(await request('delegations', 'profiles')).profiles.some(p => p.available));
   const before = await request('profiles', 'read');
@@ -196,7 +231,7 @@ test('ordinary project HTTP, real Registry and CLI handle same-model handoff, re
   assert.equal(summary.execution.agent, 'gemini');
   assert.equal(summary.lastExecution.agent, 'claude');
   assert.equal(summary.status, 'idle');
-  assert((await chat('probe')).catalog.models.every(m => m.verified === true));
+  assert((await chat('probe')).catalog.models.filter(m => m.id !== 'native/default').every(m => m.verified === true));
   assert(!(await f.request(f.b, 'delegations', 'profiles')).result.profiles.some(p => p.available));
   const replay = await chat('submit', commands[0]);
   assert.equal(replay.revision, 1);

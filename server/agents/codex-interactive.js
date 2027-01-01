@@ -19,6 +19,10 @@ const args = [
   '-c', 'approval_policy="never"', '-c', 'web_search="disabled"',
   '-c', 'features.shell_tool=false', '-c', 'features.apps=false', '-c', 'features.multi_agent=false',
 ];
+const nativeArgs = [
+  'app-server', '--stdio',
+  '-c', 'sandbox_mode="danger-full-access"', '-c', 'approval_policy="never"',
+];
 
 function installation() {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw fault('unsupported_platform');
@@ -153,7 +157,7 @@ function controlled({ profile, cwd, onEvent, instanceId }) {
       // launch, stream and cleanup code. Never fall back to native on failure.
       owner.guard('launch');
       const entry = owner.offlineLaunch
-        ? owner.offlineLaunch() : { executable: installation(), args: [...args] };
+        ? owner.offlineLaunch() : { executable: installation(), args: [...(owner.fullAccess ? nativeArgs : args)] };
       if (!entry || !path.isAbsolute(entry.executable) || !Array.isArray(entry.args) ||
           !entry.args.every(a => typeof a === 'string' && !a.includes('\0'))) throw fault('invalid_installation');
       if (owner.magpie) {
@@ -166,7 +170,7 @@ function controlled({ profile, cwd, onEvent, instanceId }) {
       const child = process.platform === 'win32' ? launchCodexJob(spec) : spawnAgentStdio(spec);
       session = createCodexProtocol({ child, cwd, home: owner.home, onEvent, instanceId,
         guard: owner.guard, expectedAccount: owner.accountId, scope: owner.scope,
-        resumeThreadId: owner.resumeThreadId, relay });
+        resumeThreadId: owner.resumeThreadId, relay, fullAccess: owner.fullAccess });
       return session;
     } catch (error) {
       await relay?.close();

@@ -64,7 +64,7 @@ async function run(agent, host, scope) {
   const model = models[agent];
   const configured = host.externalCatalog(scope).find(row => row.id === agent);
   assert(configured.available, agent + ' ' + configured.reason);
-  const profile = host.externalProfile(scope, { agent, model }, hash(prompt));
+  const profile = host.externalProfile(scope, { agent, model, permission: 'isolated' }, hash(prompt));
   let count = 0, error, driver;
   const server = http.createServer((req, res) => {
     count++;

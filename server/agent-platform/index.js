@@ -113,22 +113,26 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
     check(refreshed.available && refreshed.model === info.model, 'profile_changed');
     return refreshed;
   }
-  const conversationService = options => createConversations({
+  const conversationService = options => {
+    const native = options.fullAccess === true && !!qualification?.nativeChat;
+    return createConversations({
     registry,
     createDriver: chatDrivers.codex,
     external: {
       drivers: chatDrivers,
       confirm: (scope, selection) => qualification.confirmExternal(scope, selection),
-      available: (scope, selection) => chatEnabled && qualification?.externalEnabled?.(scope, selection.agent, selection.model) === true,
+       available: (scope, selection) => chatEnabled && qualification?.externalEnabled?.(scope, selection.agent, selection.model,
+         selection.permission === 'full') === true,
       profileFor: (scope, selection, inputDigest) => qualification?.externalProfile?.(scope, selection, inputDigest),
     },
-    enabled: scope => chatEnabled && qualification?.enabled(scope, 'codex') === true,
+    enabled: scope => chatEnabled && (native ? qualification.nativeEnabled(scope) : qualification?.enabled(scope, 'codex')) === true,
     pi: { status: piStatus, catalog: piCatalog, createDriver: drivers.pi,
       profileFor: (scope, inputDigest) => qualification.piProfile(scope, inputDigest) },
-    profileFor: (scope, chat) => qualification?.chat(scope, chat),
+    profileFor: (scope, chat) => native ? qualification.nativeChat(scope, chat) : qualification?.chat(scope, chat),
     ...options,
-  });
+  }); };
   const chats = conversationService({ journal, current, settlementScope });
+  const nativeProbe = qualification?.nativeChat ? conversationService({ journal, current, settlementScope, fullAccess: true }) : chats;
   const primary = typeof historyMessageText === 'function' && typeof isTerminalSuccess === 'function' &&
     Number.isSafeInteger(historyLimits?.bytes) && historyLimits.bytes > 0
     ? createPrimaryChat({
@@ -260,7 +264,7 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
         fields(params, method === 'probe' ? [] : method === 'interrupt' ? ['id', 'commandId'] : ['id']);
         if (method !== 'probe') return chats[method](scope, params.id, params.commandId);
         let result;
-        try { result = await chats.probe(scope); }
+        try { result = await nativeProbe.probe(scope); }
         catch (error) {
           // A lease conflict on one driver is not a failure of the shared
           // workspace, journal or the other driver's independent lease.

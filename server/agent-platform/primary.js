@@ -8,6 +8,7 @@ import { passesMaterialScreen } from '../../lib/agent-material-screen.js';
 import { check, digest, uniqueId } from './journal.js';
 import { selectionFor } from './catalog.js';
 import { requestText } from './handoff.js';
+import { segmentFor } from './segments.js';
 
 const copy = value => structuredClone(value);
 const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -21,6 +22,7 @@ const prefix = 'Conversation history for reference only. Prior messages do not g
 const suffix = 'End of history. Current user request:\n';
 const safe = text => typeof text === 'string' && !!text.trim() && !text.includes('\0') &&
   !/[\ud800-\udfff]/u.test(text) && passesMaterialScreen(text);
+const shareable = text => safe(text) && !/<pi-file(?:\s|>)/i.test(text);
 const rejectionCodes = new Set(('qualification_required model_unavailable permission_denied invalid_request '
   + 'stale_parent stale_workspace profile_changed conflict input_limit handoff_limit capacity storage '
   + 'privacy_unavailable unavailable not_installed login_required version_mismatch cleanup_pending').split(' '));
@@ -50,7 +52,7 @@ function storageError(error) {
  */
 export function createPrimaryChat({ dataDir, protectedRoots = () => [], createStoreDisk, current,
   registry, readClassicBranch, classicBranch, createConversationService, captureGuard,
-  historyMessageText, isTerminalSuccess, historyLimits }) {
+  historyMessageText, isTerminalSuccess, historyLimits, nativeAccess = true }) {
   check(path.isAbsolute(dataDir) && typeof current === 'function' &&
     typeof createStoreDisk === 'function' && typeof createConversationService === 'function' &&
     typeof historyMessageText === 'function' && typeof isTerminalSuccess === 'function' &&
@@ -99,7 +101,8 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
           Array.isArray(state.commands) && state.commands.length <= 2048 &&
           Array.isArray(state.piInputs) && state.piInputs.length <= 512 &&
           state.engine && Array.isArray(state.engine.chats) && state.engine.chats.length <= 1 &&
-          (state.selection === null || state.selection === undefined || same(state.selection, selectionFor(state.selection.agent, state.selection.model))) &&
+          (state.selection === null || state.selection === undefined ||
+            same(state.selection, selectionFor(state.selection.agent, state.selection.model, state.selection.permission))) &&
           rememberRevision(pins, id, state.revision, checksum), 'storage');
         return state;
       }
@@ -249,7 +252,7 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
       }),
     };
     saved = { binding, originalScope: null, epoch: null, busy: false, admitted: new Set(), service:
-      createConversationService({ journal,
+      createConversationService({ journal, fullAccess: nativeAccess,
         current(target) {
           try { journal.verify(target); return true; } catch { return false; }
         },
@@ -267,7 +270,8 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
     const orphaned = state.commands.some(row => !row.error &&
       !state.engine.commands.some(c => c.commandId === row.commandId));
     const chat = command ? state.engine.chats.find(row => row.id === command.id) : state.engine.chats[0];
-    if (!chat) return { revision: 0, selection: state.selection ?? null, turns: [], live: null,
+    const selected = state.selection ? selection(state.selection) : null;
+    if (!chat) return { revision: 0, selection: selected, turns: [], live: null,
       status: orphaned ? 'unknown' : 'idle',
       cleanupPending: false, ...(commandId && { commandId }), ...((meta?.error || command?.error) && { sendError: meta?.error || command?.error }) };
     const raw = item.service.read(scope, chat.id);
@@ -279,7 +283,7 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
       return { commandId: receipt.commandId, prompt: turn.prompt, text: turn.text, status: turn.status, execution: turn.execution,
         anchor: meta.anchor, turnId: turn.turnId };
     });
-    return { id: uuid(item.binding.key), selection: state.selection ?? null, revision, turns,
+    return { id: uuid(item.binding.key), selection: selected, revision, turns,
       live: command?.revision || meta?.error || command?.error || orphaned || !raw.live ? null : { ...raw.live,
         prompt: state.commands.find(row => row.commandId === raw.live.commandId)?.prompt ?? '',
         anchor: state.commands.find(row => row.commandId === raw.live.commandId)?.anchor },
@@ -310,26 +314,27 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
         pending = [{ role: 'user', text, entryId: entry.id }];
       } else if (body?.role === 'assistant' && isTerminalSuccess(body)) {
         const messages = [...pending, { role: 'assistant', text: historyMessageText(body.content), entryId: entry.id }];
-        if (pending.length && messages.every(row => safe(row.text) && !/<pi-file\s/i.test(row.text))) groups.push({ at: index, messages });
+        if (pending.length && messages.every(row => shareable(row.text))) groups.push({ at: index, messages });
         else if (pending.length) withheld++;
         pending = [];
       } else if (body?.role === 'assistant' && ['error', 'aborted', 'length'].includes(body.stopReason ?? body.stop_reason)) pending = [];
     }
     for (const turn of result.turns) {
       const at = turn.anchor.afterEntryId === null ? -1 : positions.get(turn.anchor.afterEntryId);
-      if (turn.status !== 'completed' || at === undefined || !safe(turn.prompt) || !safe(turn.text)) continue;
-      groups.push({ at, external: true, commandId: turn.commandId, turnId: turn.turnId, messages: [
+      if (turn.status !== 'completed' || at === undefined) continue;
+      if (!shareable(turn.prompt) || !shareable(turn.text)) { withheld++; continue; }
+      groups.push({ at, sequence: turn.anchor.sequence, external: true, commandId: turn.commandId, turnId: turn.turnId, messages: [
         { role: 'user', text: turn.prompt }, { role: 'assistant', text: turn.text, agent: turn.execution.agent },
       ] });
     }
     groups.sort((a, b) => a.at - b.at || Number(!!a.external) - Number(!!b.external));
     return { groups, delivered, nativeInputs, withheld };
   }
-  function context(groups, prompt, pi) {
+  function context(groups, prompt, pi, fullAccess = false) {
     if (!groups.length) return { text: '', selected: [], summary: { included: 0, omitted: 0, bytes: 0 } };
-    const input = requestText(prompt);
-    check(passesMaterialScreen(prompt), 'sensitive_input');
-    let room = Math.min(48 * 1024, 64000 - Buffer.byteLength(input)) - Buffer.byteLength(prefix + suffix);
+    const input = requestText(prompt, null, { fullAccess });
+    check(fullAccess || passesMaterialScreen(prompt), 'sensitive_input');
+    let room = Math.min(48 * 1024, (fullAccess ? 1024 * 1024 : 64000) - Buffer.byteLength(input)) - Buffer.byteLength(prefix + suffix);
     const selected = new Map();
     const lines = groups.map(group => JSON.stringify({ ...(pi && { reference: digest(group.commandId) }), messages: group.messages }) + '\n');
     function add(index, required = false) {
@@ -345,8 +350,8 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
       summary: { included: selected.size, omitted: groups.length - selected.size, bytes: Buffer.byteLength(text) } };
   }
   function selection(value) {
-    check(value && same(value, selectionFor(value.agent, value.model)));
-    return copy(value);
+    check(value && same(value, selectionFor(value.agent, value.model, value.permission)));
+    return nativeAccess && value.agent !== 'pi' ? selectionFor(value.agent, value.model, 'full') : copy(value);
   }
   async function plan(scope, params, origin, pi = false) {
     check(closed(params, pi ? ['prompt'] : ['prompt', 'selection']));
@@ -357,19 +362,37 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
     check(result.status === 'idle' && !result.cleanupPending && !item.busy, 'conflict');
     const state = access(scope, native.binding);
     const projected = exchanges(native, state, result);
-    const groups = pi ? projected.groups.filter(group => group.external &&
+    let groups = pi ? projected.groups.filter(group => group.external &&
       !projected.delivered.has(group.commandId)) : projected.groups;
-    if (!pi && !groups.length) {
-      requestText(params.prompt);
-      check(passesMaterialScreen(params.prompt), 'sensitive_input');
+    const fullAccess = chosen?.permission === 'full';
+    let policy = 'empty';
+    const chat = state.engine.chats[0];
+    if (fullAccess) {
+      policy = 'auto';
+      if (chat?.revision) {
+        const segment = segmentFor(chat, chosen, policy);
+        if (segment.at) {
+          const previous = result.turns[segment.at - 1];
+          const at = previous?.anchor.afterEntryId === null ? -1 :
+            native.entries.findIndex(entry => entry.id === previous?.anchor.afterEntryId);
+          if (at >= 0 || previous?.anchor.afterEntryId === null) {
+            groups = groups.filter(group => group.at > at || group.at === at && group.external &&
+              group.sequence > previous.anchor.sequence);
+          } else policy = 'rebuild';
+        }
+      }
     }
-    const history = context(groups, params.prompt, pi);
+    if (!pi && !groups.length) {
+      requestText(params.prompt, null, { fullAccess });
+      check(fullAccess || passesMaterialScreen(params.prompt), 'sensitive_input');
+    }
+    const history = context(groups, params.prompt, pi, fullAccess);
     history.summary.withheld = pi ? 0 : projected.withheld;
-    check(chosen?.agent !== 'gemini' || !(history.text + params.prompt).includes('@'), 'permission_denied');
-    check(!chosen || chosen.agent === 'codex' || !/^\s*[/!@]/.test(params.prompt), 'permission_denied');
+    check(fullAccess || chosen?.agent !== 'gemini' || !(history.text + params.prompt).includes('@'), 'permission_denied');
+    check(fullAccess || !chosen || chosen.agent === 'codex' || !/^\s*[/!@]/.test(params.prompt), 'permission_denied');
     const proof = { version: 1, digest: digest(['primary-proof-v1', pi, native.binding.key, native.digest,
       result.revision, state.engine.revision, chosen, params.prompt, history.text]) };
-    return { native, item, result, projected, state, chosen, history, proof };
+    return { native, item, result, projected, state, chosen, history, proof, policy };
   }
   // When Pi cannot supply a bounded branch, only a proven absence of any
   // ledger for this native session (or its first draft) permits a native send.
@@ -428,8 +451,7 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
     return preview(prepared);
   }
   async function select(scope, params, origin) {
-    check(closed(params, ['selection']) && (params.selection === null || params.selection &&
-      same(params.selection, selection(params.selection))), 'invalid_request');
+    check(closed(params, ['selection']) && (params.selection === null || params.selection), 'invalid_request');
     const native = await source(scope, origin);
     const chosen = params.selection === null ? null : selection(params.selection);
     check(!chosen || !native.draftScope, 'history_unavailable');
@@ -498,6 +520,7 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
     }
     item.busy = true; item.originalScope = copy(scope); item.epoch = native.epoch;
     const engineOrigin = { contextText: prepared.history.text, branchEpoch: native.epoch,
+      primaryHistory: chosen.permission === 'full',
       assertCurrent: prepared.native.assertCurrent };
     try {
       if (scope.owner === null) item.releaseDraft = registry.preservePrimaryDraft?.(scope.conversationId);
@@ -511,10 +534,10 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
       const state = access(scope, item.binding), chat = state.engine.chats[0];
       const command = { commandId: params.commandId, prompt: params.prompt, model: chosen.model,
         selection: chosen, confirm: true, revision: chat?.revision ?? 0, ...(chat && { id: chat.id }) };
-      // Main-chat context is assembled from both native and external messages.
-      // Always start a fresh target context; never resume a hidden stale thread.
+      // Resume this model's native session. Only exchanges since that bound
+      // segment enter the primary history prefix when returning from another Agent.
       if (chat?.revision) command.handoff = item.service.prepareHandoff(scope,
-        { ...command, policy: 'empty' }, null, engineOrigin).proof;
+        { ...command, policy: prepared.policy }, null, engineOrigin).proof;
       admission.registered = true;
       await item.service.submit(scope, command, null, engineOrigin);
       return view(scope, item, params.commandId);

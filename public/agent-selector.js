@@ -15,14 +15,21 @@ const routes = new Map([
 export const codexModel = id => typeof id === 'string' &&
   (/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(id) || routes.has(id));
 export const piModel = id => typeof id === 'string' && id.startsWith('magpie/') && routes.has(id.slice(7));
-export const externalModel = id => typeof id === 'string' && !routes.has(id) && !piModel(id) && !id.includes('..') &&
-  /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,58})?$/.test(id);
+export const nativeCodexModel = id => typeof id === 'string' &&
+  /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$/.test(id) && !piModel(id);
+export const nativeExternalModel = id => typeof id === 'string' && !id.includes('..') &&
+  /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$/.test(id);
+export const externalModel = id => nativeExternalModel(id) && !routes.has(id) && !piModel(id);
 const route = id => routes.get(piModel(id) ? id.slice(7) : id);
 const driverName = id => id === 'pi-runtime' ? t('项目 Pi', 'Project Pi') : reviewerName(id);
 const unknown = () => t('未知', 'Unknown');
 const list = values => Array.isArray(values) ? values.filter(v => typeof v === 'string' && v) : [];
 const reasoningName = value => value === 'default' ? t('默认', 'Default') : value || unknown();
 const keyOf = ({ provider, agent, model }) => JSON.stringify([provider, agent, model]);
+const nativeDefault = () => t('原生默认', 'Native default');
+const modelLabel = row => row.id === 'native/default' ? nativeDefault() : modelName(row);
+const toolsName = tools => tools.includes('*') ? t('原生全部工具', 'All native tools') :
+  tools.length ? tools.join(', ') : t('无工具', 'No tools');
 
 export function sameSelection(a, b) {
   return !!a && !!b && keyOf(a) === keyOf(b) && a.reasoning === b.reasoning && a.permission === b.permission &&
@@ -31,9 +38,11 @@ export function sameSelection(a, b) {
 
 export function executionLabel(execution) {
   const { agent, provider, model, reasoning, tools, permission, context } = execution;
-  return [driverName(agent), provider, model, t('推理 ', 'Reasoning ') + reasoningName(reasoning),
+  return [driverName(agent), provider, model === 'native/default' ? nativeDefault() : model,
+    t('推理 ', 'Reasoning ') + reasoningName(reasoning),
     permission === 'isolated' && t('隔离', 'Isolated'),
-    Array.isArray(tools) && (tools.length ? tools.join(', ') : t('无工具', 'No tools')),
+    permission === 'full' && t('完整权限', 'Full access'),
+    Array.isArray(tools) && toolsName(tools),
     context === 'fresh' && t('新上下文', 'Fresh context'),
     context === 'resume' && t('续接上下文', 'Resumed context')].filter(Boolean).join(' · ');
 }
@@ -42,20 +51,23 @@ export function outgoingSummary({ model, selection }, simulated, counts, view, h
   const service = route(model);
   const provider = service ? t(service[1], service[2]) : 'OpenAI';
   const agent = driverName(selection?.agent ?? 'codex');
+  const fullAccess = selection?.permission === 'full';
   const billing = simulated ? t('仅发送至离线模拟端，不消耗真实额度。模型 ',
-    'Offline simulation only. No real quota used. Model ') + model : service ?
+    'Offline simulation only. No real quota used. Model ') + model : fullAccess ?
+    t('通过本机 ' + agent + ' 使用原生配置的模型服务和账号额度，可能产生费用。',
+      'Uses the model service and account configured in ' + agent + '. Quota and charges may apply.') : service ?
     t(agent + ' 经本地 Magpie 将请求发送给 ' + provider + '，消耗 ' + provider + ' 额度，可能产生费用。',
       agent + ' sends this request via local Magpie to ' + provider + '. It uses that provider’s quota and may incur charges.') :
     externalAgent(selection?.agent)
       ? t('通过本机 ' + agent + ' 向外部模型服务发送以下内容，使用模型 ',
         'Send this content via ' + agent + ' to the external model service using ') + model +
-        t('。使用专用账号额度，可能产生费用。', '. Uses the configured account’s quota and may incur charges.')
+        t('。使用所配置账号的额度，可能产生费用。', '. Uses the configured account’s quota and may incur charges.')
       : t('将以下内容发给 OpenAI 的 Codex，使用模型 ', 'Send the content below to OpenAI Codex using ') +
         model + t('。会消耗账号额度，可能产生费用。', '. Uses account quota and may incur charges.');
   if (!selection && (!service || simulated)) return billing + ' · ' + counts;
 
   const last = view?.turns.at(-1)?.execution;
-  const resume = selection?.agent === 'codex' && view?.model === model && view.turns.length > 0 &&
+  const resume = (selection?.agent === 'codex' || fullAccess) && view?.model === model && view.turns.length > 0 &&
     (!last || sameSelection(last, selection));
   const context = !selection ? t('外发内容包括该独立会话的上下文、当前问题和附加材料。',
     'This sends the context of this independent chat, your current question and any attached material.') :
@@ -63,8 +75,11 @@ export function outgoingSummary({ model, selection }, simulated, counts, view, h
       'After verification, resume with completed exchanges from this segment, the question and attached material.') :
       t('使用新上下文，只发送当前问题和附加材料，不传递历史消息。',
         'Fresh context. Only this question and attached material are sent. No chat history is shared.');
-  return [billing, handoff ?? context, t('仅允许所选文本，不发送项目其他文件，不能写入文件或调用工具。',
-    'Only selected text is allowed. No other project files are sent. The agent cannot write files or call tools.'),
+  return [billing, handoff ?? context, fullAccess ?
+    t('在当前项目中使用原生账号、配置、技能和 MCP，可读取、写入文件及运行命令。',
+      'Uses native accounts, configuration, skills and MCP in this project, with file reads, writes and commands.') :
+    t('仅允许所选文本，不发送项目其他文件，不能写入文件或调用工具。',
+      'Only selected text is allowed. No other project files are sent. The agent cannot write files or call tools.'),
   (selection ? executionLabel(selection) : model) + ' · ' + counts].join('\n');
 }
 
@@ -123,15 +138,16 @@ export const localModel = id => routes.has(id);
 // Both entry points must agree on the models a host has actually qualified.
 // A failed Codex check does not revoke a separately verified Pi route.
 export function chatProfile(result) {
+  const evidence = result?.evidence;
+  const native = evidence?.scope === 'native' || evidence?.scope === 'simulation' && evidence.fullAccess === true;
   if (typeof result?.available !== 'boolean' || !Array.isArray(result.models) ||
-      !result.models.every(m => codexModel(m?.id) && typeof m.name === 'string') ||
+      !result.models.every(m => (native ? nativeCodexModel(m?.id) : codexModel(m?.id)) && typeof m.name === 'string') ||
       (result.catalog !== undefined && !validCatalog(result.catalog))) throw Error('failed');
-  const evidence = result.evidence;
   const simulated = evidence?.scope === 'simulation' && evidence.production === false;
   const qualified = evidence?.source === 'codex' && evidence.transport === 'stdio' &&
-    evidence.scope === 'dedicated' && evidence.production === true && evidence.handshake === 'yes' &&
+    ['dedicated', 'native'].includes(evidence.scope) && evidence.production === true && evidence.handshake === 'yes' &&
     evidence.catalog === 'yes' && ['yes', 'local'].includes(evidence.account) &&
-    result.models.every(m => localModel(m.id) === (evidence.account === 'local'));
+    (evidence.scope === 'native' || result.models.every(m => localModel(m.id) === (evidence.account === 'local')));
   const available = result.available && result.models.length > 0 && (simulated || qualified);
   return { simulated, available, models: available ? result.models : [] };
 }
@@ -145,7 +161,8 @@ export function agentDirectory(catalog, project, codex) {
     groups.push(...providers);
     agents.push(...drivers);
     const seen = new Map();
-    for (const row of source.models) {
+    for (const original of source.models) {
+      const row = original.id === 'native/default' ? { ...original, name: nativeDefault() } : original;
       const driver = drivers.find(a => a.id === row.agent);
       const provider = providers.find(p => p.id === row.provider) ||
         (source.legacy && providers.find(p => p.id === row.agent));
@@ -153,10 +170,14 @@ export function agentDirectory(catalog, project, codex) {
       const group = aggregate || provider;
       if (!driver || !group) continue;
       const levels = runtime ? [...new Set(['default', ...list(row.reasoning)])] : ['default'];
-      const allowed = runtime ? row.permission === 'project' : (row.permission === 'isolated' && list(row.reasoning).includes('default') &&
-        Array.isArray(row.tools) && !row.tools.length &&
-        (row.agent === 'pi' ? piModel(row.id) : row.agent === 'codex' ? row.provider === (route(row.id)?.[0] ?? 'codex') && codex.has(row.id) :
-          externalAgent(row.agent) && row.provider === row.agent && externalModel(row.id)));
+      const permission = row.permission === 'isolated' && Array.isArray(row.tools) && !row.tools.length ||
+        row.permission === 'full' && Array.isArray(row.tools) && row.tools.length === 1 && row.tools[0] === '*' &&
+        (row.agent === 'codex' || externalAgent(row.agent));
+      const allowed = runtime ? row.permission === 'project' : (permission && list(row.reasoning).includes('default') &&
+        (row.agent === 'pi' ? piModel(row.id) : row.agent === 'codex' ? row.provider === (route(row.id)?.[0] ?? 'codex') &&
+          (row.permission === 'full' ? nativeCodexModel(row.id) : codexModel(row.id)) && codex.has(row.id) :
+          externalAgent(row.agent) && row.provider === row.agent &&
+            (row.permission === 'full' ? nativeExternalModel(row.id) : externalModel(row.id))));
       const available = allowed && row.available === true && enabled(driver) && enabled(group) && enabled(provider);
       const key = keyOf({ ...row, model: row.id });
       const entry = { key, row, driver, provider, group, levels, available, runtime, value: row.id };
@@ -193,7 +214,7 @@ export function agentDirectory(catalog, project, codex) {
     const entry = resolve(choice);
     if (!entry?.available || entry.runtime || !entry.levels.includes(choice.reasoning)) return null;
     const { provider, agent, id } = entry.row;
-    return { provider, agent, model: id, reasoning: choice.reasoning, tools: [], permission: 'isolated' };
+    return { provider, agent, model: id, reasoning: choice.reasoning, tools: [...entry.row.tools], permission: entry.row.permission };
   }
   // Only originally eligible rows can come back. A visibility change must
   // never make a duplicate route, disabled driver or malformed row usable.
@@ -231,9 +252,11 @@ function costs(value) {
 }
 
 function parameterInfo({ row, runtime, levels }) {
-  const tools = list(row.tools).join(', ') || (runtime ? unknown() : t('无', 'None'));
-  return [...(externalAgent(row.agent) ? [row.verified ? t('已收到回复', 'Reply verified') :
-    t('待首次回复验证', 'Awaiting first reply')] : []), t('权限 ', 'Permissions ') + (runtime ? t('项目 Pi', 'Project Pi') : t('隔离', 'Isolated')),
+  const fullAccess = row.permission === 'full';
+  const tools = runtime && !list(row.tools).length ? unknown() : toolsName(list(row.tools));
+  return [...(externalAgent(row.agent) && !fullAccess ? [row.verified ? t('已收到回复', 'Reply verified') :
+    t('待首次回复验证', 'Awaiting first reply')] : []), t('权限 ', 'Permissions ') +
+    (runtime ? t('项目 Pi', 'Project Pi') : fullAccess ? t('完整权限', 'Full access') : t('隔离', 'Isolated')),
     t('推理 ', 'Reasoning ') + levels.map(reasoningName).join(', '), t('工具 ', 'Tools ') + tools,
     t('上下文窗口 ', 'Context window ') + metric(row.contextWindow),
     t('费用 ', 'Cost ') + costs(row.cost), t('预算 ', 'Budget ') + metric(row.budget)].join(' · ');
@@ -300,7 +323,7 @@ export function createAgentSelector({ directory, doc, el, onSelect, refreshProje
     const fields = [];
     const add = (label, detail) => fields.push(createSettingsRow({ label, detail, flat: true, divider: false }));
     if (entry) {
-      add(entry.row.id, parameterInfo(entry));
+      add(entry.row.id === 'native/default' ? nativeDefault() : entry.row.id, parameterInfo(entry));
       if (entry.provider && entry.provider !== group) add(registryLabel(entry.provider), registryInfo(entry.provider));
       add('Agent · ' + entry.driver.name, registryInfo(entry.driver));
     }
@@ -330,8 +353,8 @@ export function createAgentSelector({ directory, doc, el, onSelect, refreshProje
       lastKey = stamp;
       choice = next;
       locked = disabled;
-      const label = entry ? modelName(entry.row) : next
-        ? modelName({ id: next.model, agent: next.agent }) : t('选择模型', 'Choose model');
+      const label = entry ? modelLabel(entry.row) : next
+        ? modelLabel({ id: next.model, agent: next.agent }) : t('选择模型', 'Choose model');
       const name = next ? driverName(next.agent) : '';
       model.dataset.value = entry?.value ?? next?.model ?? '';
       model.dataset.agent = next?.agent ?? '';

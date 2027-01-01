@@ -6,6 +6,7 @@ import { pop, currentAnchor, closePop } from './ui/popover.js';
 import { createIcon } from './ui/icons.js';
 import { thinkingAvailability } from './thinking-availability.js';
 import { modelIdentity } from './model-capabilities.js';
+import { uiText } from './ui-language.js';
 
 export function createRuntimeModelPicker({ getState, scope, onSelect, onSelectThinking, onOpen = () => {}, onOpenSettings = null, agentRoutes }) {
   const button = document.createElement('button');
@@ -85,12 +86,12 @@ export function createRuntimeModelPicker({ getState, scope, onSelect, onSelectTh
         glyph = next; glyphId = nextGlyph;
       }
       if (selected) {
-        label.textContent = selected.model;
+        label.textContent = selected.model === 'native/default' ? uiText('原生默认', 'Native default') : selected.model;
         badge.hidden = true;
       }
       button.disabled = !state.available || state.pending;
       const thinking = known ? state.currentLevel : availability.label;
-      button.title = selected ? selected.agent + ' · ' + selected.model : projectModelTitle(state.current, thinking, state.preview);
+      button.title = selected ? selected.agent + ' · ' + label.textContent : projectModelTitle(state.current, thinking, state.preview);
       button.setAttribute('aria-label', button.title);
       button.setAttribute('aria-busy', String(availability.state === 'pending' || Boolean(state.preparing)));
       applyChipState(button, availability.state);

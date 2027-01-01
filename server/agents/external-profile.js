@@ -2,14 +2,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { check, hash, stamp } from './pi-interactive-scope.js';
+import { scrubInternalEnv } from '../child-env.js';
 
 const claims = new WeakMap();
 
 // A single-use, backend-only capability. Registry owns disposal after admission.
-// The CLI can write its own history in home, never reuse a project or account home.
-export function createExternalProfile({ temp, agent, model, digest, entry, apiKey, permitted, createStorePermissions }) {
+// Main chat uses the selected project and native account; delegated reviews
+// retain their separate empty workspace, private home and one-turn grant.
+export function createExternalProfile({ temp, agent, model, digest, entry, apiKey, permitted,
+  createStorePermissions, cwd: projectCwd, fullAccess = false, env = process.env }) {
   const root = path.join(temp, 'pi-cli-' + randomUUID());
-  const cwd = path.join(root, 'empty'), home = path.join(root, 'home');
+  const cwd = fullAccess ? fs.realpathSync.native(projectCwd) : path.join(root, 'empty');
+  const home = fullAccess ? undefined : path.join(root, 'home');
   check(permitted(root), 'qualification_required');
   fs.mkdirSync(root, { mode: 0o700 });
   let rootId, cwdId, homeId, removedCwd, removed, revoked = false, capability;
@@ -17,52 +21,60 @@ export function createExternalProfile({ temp, agent, model, digest, entry, apiKe
     if (removed) return removed;
     revoked = true;
     claims.delete(capability);
-    check(rootId && stamp(root) === rootId && (!cwdId || stamp(cwd) === cwdId) &&
+    check(rootId && stamp(root) === rootId && (fullAccess || !cwdId || stamp(cwd) === cwdId) &&
       (!homeId || stamp(home) === homeId), 'cleanup_pending');
     if (homeId) {
       fs.rmSync(home, { recursive: true, maxRetries: 2 });
       homeId = undefined;
     }
-    if (cwdId) {
+    if (cwdId && !fullAccess) {
       check(stamp(cwd) === cwdId, 'cleanup_pending');
       fs.rmdirSync(cwd);
       removedCwd = cwdId;
       cwdId = undefined;
     }
     fs.rmdirSync(root);
-    removed = Object.freeze({ temporaryRemoved: true, cwdIdentity: removedCwd });
+    removed = Object.freeze(fullAccess
+      ? { temporaryRemoved: true, workspacePreserved: true, cwdIdentity: cwdId }
+      : { temporaryRemoved: true, cwdIdentity: removedCwd });
     return removed;
   }
   try {
     rootId = stamp(root);
     createStorePermissions().check(root, true, true);
     check(permitted(root) && stamp(root) === rootId, 'stale_workspace');
-    fs.mkdirSync(cwd, { mode: 0o700 });
+    if (!fullAccess) fs.mkdirSync(cwd, { mode: 0o700 });
     cwdId = stamp(cwd);
-    fs.mkdirSync(home, { mode: 0o700 });
-    homeId = stamp(home);
+    if (!fullAccess) {
+      fs.mkdirSync(home, { mode: 0o700 });
+      homeId = stamp(home);
+    }
   } catch {
     // No claim is possible. The caller still owns this exact disposer, so
     // a transient directory failure can be retried without starting a CLI.
     return Object.freeze({ dispose });
   }
-  const identity = hash(JSON.stringify([agent, model, digest, rootId, root, entry.identity]));
+  const identity = hash(JSON.stringify(fullAccess
+    ? [agent, model, entry.identity, cwd, cwdId]
+    : [agent, model, digest, rootId, root, entry.identity]));
   function verify() {
     check(!revoked && permitted(root) && stamp(root) === rootId && stamp(cwd) === cwdId &&
-      stamp(home) === homeId && !fs.readdirSync(cwd).length, 'profile_changed');
+      (fullAccess || stamp(home) === homeId && !fs.readdirSync(cwd).length), 'profile_changed');
   }
   function claim({ authorize, resumeThreadId } = {}) {
-    check(!capability && typeof authorize === 'function' && resumeThreadId === undefined, 'qualification_required');
+    check(!capability && typeof authorize === 'function' && (resumeThreadId === undefined ||
+      fullAccess && typeof resumeThreadId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(resumeThreadId)), 'qualification_required');
     verify();
     capability = Object.freeze({ identity });
-    claims.set(capability, { cwd, home, entry, agent, apiKey, model, authorize(action, instanceId, fields) {
-      verify();
-      check(authorize({ action, instanceId, identity, scope: 'dedicated', cwd, model, materialDigest: digest,
-        ...fields }) === true, 'qualification_required');
-    } });
+    claims.set(capability, { cwd, home, entry, agent, apiKey, model, fullAccess, env: { ...env }, resumeThreadId,
+      authorize(action, instanceId, fields) {
+        verify();
+        check(authorize({ action, instanceId, identity, scope: 'dedicated', cwd, model, materialDigest: digest,
+          ...fields }) === true, 'qualification_required');
+      } });
     return capability;
   }
-  return Object.freeze({ cwd, identity, claim, dispose, materialDigest: digest, model });
+  return Object.freeze({ cwd, root, fullAccess, identity, claim, dispose, materialDigest: digest, model });
 }
 
 export function consumeExternalProfile(agent, profile, cwd) {
@@ -72,7 +84,29 @@ export function consumeExternalProfile(agent, profile, cwd) {
   return owner;
 }
 
-export function cliLaunch({ agent, home, entry, apiKey, model }) {
+export function cliLaunch({ agent, home, entry, apiKey, model, fullAccess, env: nativeEnv, resumeThreadId }) {
+  if (fullAccess) {
+    const env = Object.fromEntries(Object.entries(scrubInternalEnv(nativeEnv ?? process.env))
+      .filter(([key]) => !/^PI_GUI_.*_API_KEY$/i.test(key)));
+    const args = [...entry.args], child = { ...env, ELECTRON_RUN_AS_NODE: '1' };
+    const selection = ['native/default', 'default'].includes(model) ? [] : ['--model', model];
+    if (agent === 'claude') {
+      args.push('-p', '--output-format', 'stream-json', '--verbose', ...selection,
+        '--dangerously-skip-permissions');
+      if (resumeThreadId) args.push('--resume', resumeThreadId);
+    } else if (agent === 'gemini') {
+      args.push('--output-format', 'stream-json', ...selection, '--approval-mode', 'yolo',
+        '--skip-trust', '--sandbox=false');
+      // The native environment takes precedence over --sandbox and settings.
+      child.GEMINI_SANDBOX = 'false';
+      if (resumeThreadId) args.push('--resume', resumeThreadId);
+    } else {
+      check(agent === 'opencode', 'invalid_profile');
+      args.push('run', '--format', 'json', ...selection, '--dangerously-skip-permissions');
+      if (resumeThreadId) args.push('--session', resumeThreadId);
+    }
+    return { command: entry.command, args, env, child };
+  }
   const env = { HOME: home, USERPROFILE: home, TEMP: home, TMP: home, TMPDIR: home, APPDATA: home,
     LOCALAPPDATA: home, XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, XDG_STATE_HOME: home, XDG_DATA_HOME: home,
     NODE_DISABLE_COMPILE_CACHE: '1', ELECTRON_RUN_AS_NODE: '1', NO_COLOR: '1',

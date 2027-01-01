@@ -844,6 +844,7 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
   const serverSet = new Set(files.map((f) => path.resolve(f)));
   const LIB_DIR = path.join(ROOT, 'lib') + path.sep;
   const HTTP_UTILS = path.resolve(path.join(SERVER_DIR, 'http-utils.js'));
+  const CHILD_ENV = path.resolve(path.join(SERVER_DIR, 'child-env.js'));
   const SERVER_JS = path.resolve(path.join(ROOT, 'server.js'));
   /* 允许 server 直接 import 的四个 public/ 纯模块（理由见下方依赖规则）。 */
   const SHARED_PROVIDER_CONTRACT = path.resolve(path.join(ROOT, 'public', 'provider-management', 'contract.js'));
@@ -867,12 +868,14 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
   }
 
   check(`server/ 递归扫到 ${files.length} 个模块（含 agents/ 与 planner/）`, () => files.length >= 15 || files.length);
-  check('server/ 下的模块只 import 同目录兄弟、http-utils 或 lib', () => {
+  check('server/ 下的模块只 import 同目录兄弟、共享叶子原语或 lib', () => {
     /* 规则：
      *   - 同一个目录里的兄弟 → 允许（agents/ 内部、planner/ 内部）
      *   - lib/（仓库根的共享库）→ 允许
      *   - server/http-utils.js → **显式放行**：它是被五条链路共用的 HTTP 工具，
      *     不是一个业务模块。和已有的「git-routes → lib/git.js」是同一类例外。
+     *   - server/child-env.js → **显式放行**：子进程共用的私有能力清单与环境投影，
+     *     不持有业务状态或执行 I/O，避免原生 Agent 复制清单后遗漏控制面令牌。
      *   - public/provider-management/contract.js → **显式放行**：供应商管理的前后端
      *     共享合同（纯校验与状态枚举，无 IO、无副作用）。浏览器静态资源只服务
      *     public/（lib/assets.js 的 readPublic），server 与 renderer 必须引用同一份
@@ -914,7 +917,8 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
             'server/subagents/workspace.js → ../ordinary-sessions.js',
             'server/subagents/workspace.js → ../worktree-task-scope.js',
           ]);
-          if (!sameDir && abs !== HTTP_UTILS && !nativeSubagentCrossImports.has(`${rel} → ${spec}`)) bad.push(`${rel} → ${spec}`);
+          if (!sameDir && abs !== HTTP_UTILS && abs !== CHILD_ENV &&
+              !nativeSubagentCrossImports.has(`${rel} → ${spec}`)) bad.push(`${rel} → ${spec}`);
           continue;
         }
         if (!abs.startsWith(LIB_DIR) && abs !== SHARED_PROVIDER_CONTRACT && abs !== SHARED_RUNTIME_TIMELINE

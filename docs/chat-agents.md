@@ -1,12 +1,14 @@
 # 在聊天里切换 Agent 和协作
 
-点击原输入框的模型名直接选择 Agent。切换保留同一草稿和时间线。邀请、团队和角色配置仍由协作面板承接。
+点击原输入框的模型名直接选择 Agent。切换保留同一草稿、项目目录和时间线。Codex、Claude Code、Gemini CLI、OpenCode 主聊天使用 CLI 支持的最大权限，可读取、修改项目文件和运行命令，沿用原生登录、配置、技能、扩展和 MCP。点击发送直接执行，不再逐轮确认费用；仍使用所选服务的账号额度。邀请、团队和角色配置继续由协作面板承接。
 
 ## 多 Provider 工作台
 
 当前行为见[主聊天切换 Agent](agent-platform-chat.md)，依据见[新版调研](research/t3-code-agent-architecture.md)和[首批实施规划](plans/multi-agent-provider-workbench-plan.md)。后续按[统一聊天与协作路线图](plans/chat-agents-roadmap.md)推进。下文保留早期调研的版本和背景。
 
-Classic 与普通 Runtime 复用同一套选择与发送逻辑。项目 Pi 保留原生工具、扩展和审批。外部执行器使用核实后的文本交接。打开「设置 → 智能体提供方」可查看可用性和菜单显示偏好。详见[验收记录](agent-primary-acceptance.md)。
+Classic 与普通 Runtime 复用同一套选择与发送逻辑。项目 Pi 保留原生工具、扩展和审批。外部主聊天支持各自的原生 session 续接；跨执行器使用核实后的文本交接，原生 session ID 不混用。选择「原生默认」沿用 CLI 自身的模型设置，不要求额外专用 Key、模型环境变量或首次成功回复。发送前保留项目、分支和内容 proof 校验，拒绝、未知送达与清理失败仍分别显示。打开「设置 → 智能体提供方」可查看可用性、权限和菜单显示偏好。
+
+当前原生接入参考固定 T3 Code `d47ddecd843bea215af1c1d540dc9c0464c559fd`：`packages/contracts/src/modelSelection.ts` 与 `orchestrationV2.ts` 分开线程选择、运行选择及原生身份；`packages/provider-core/src/server/ProviderAdapter.ts` 传递 cwd 和权限；Codex/Claude 的 `apps/server/src/orchestration-v2/Adapters/` 及 `packages/provider-opencode/src/server/adapter.ts` 维护原生续接。来源和具体路径见[原生主聊天说明](agent-platform-chat.md#t3-code-参考)。
 
 ## 角色和邀请
 
@@ -39,9 +41,11 @@ Classic 与普通 Runtime 复用同一套选择与发送逻辑。项目 Pi 保�
 3. 接入协作。复用现有委派、团队和试合组件与右栏生命周期。委派记录能从原聊天找回。隐藏或重新打开不派发、不消费结果。保留原生子代理和 Planner 的状态来源，减少项目任务和设置里的重复路径。
 4. 验收覆盖临时项目、两种返回顺序、跨分支拒绝、外发内容、窄窗与桌面、键盘、主题、缩放和真实模型。记录失败和未验证项。独立功能审查和故障边界审查后按回滚边界提交，通过 PR 的完整 CI 核对最终版本。
 
-权限以用户主动选择的宿主、项目、材料和动作确定。真实验证只发合成问题和临时文件。模型可用、实际派发、完成、带回和人工接受分别取证。
+主聊天已按用户选择在当前项目授予 CLI 原生最大权限，不额外设置工具开关或逐轮人工审批；原生管理员策略和显式拒绝保持其真实结果。角色邀请、只读委派、团队审阅和写回集成仍各按自己的动作与材料契约执行，不能把主聊天权限自动转授给历史隔离任务。开发验证只使用合成问题和临时文件。模型可用、实际派发、完成、带回和人工接受分别取证。
 
-## 切换与恢复验收
+## 历史切换与恢复验收
+
+以下记录对应早期隔离执行器和确认流程，保留作为恢复边界的历史证据，不代表当前原生最大权限接入的完整验收。
 
 - [聊天恢复约定](agent-platform-chat.md#数据和恢复)覆盖草稿、首次启动 Pi 和迟到回执。`node tests/agent-platform-ui.cjs` 检查切到 B 前后两种回包顺序、材料变更、旧检测、团队重读、隐藏标签的许可和主聊天回执。`node tests/agent-platform-http.cjs` 检查派发前及完成后的身份变化和项目失效。
 - `node tests/agent-platform-chat-shell.cjs` 使用真实 Chromium 和回环服务。在 700 × 600 窄窗模拟原生分叉，通知仍可见时用 `elementFromPoint` 核对委派菜单项，再实际点击。草稿应可恢复，材料须重新确认，新分支不能出现旧批次。

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { check, digest, uniqueId } from './journal.js';
 import { MAGPIE_MODELS } from '../../lib/agent-versions.js';
-import { codexModel, selectionFor, selectionOf, validExecution } from './catalog.js';
+import { codexModel, nativeCodexModel, selectionFor, selectionOf, validExecution } from './catalog.js';
 import { agentOf, checkSegments, executionAt, finishBinding, reserveBinding, segmentFor } from './segments.js';
 import { handoffKey, handoffPlan, requestText, verifyRelay } from './handoff.js';
 import { runFreshChat } from './pi-chat.js';
@@ -31,17 +31,17 @@ const handoffRecord = turn => digest([turn.handoff, turn.execution, turn.status,
 
 // A primary-chat service may supply a verified native-history prefix. This is
 // an intra-server hook on origin, never a renderer field or a native Pi entry.
-function conversationInput(prompt, material, origin) {
-  const input = requestText(prompt, material);
+function conversationInput(prompt, material, origin, fullAccess = false) {
+  const input = requestText(prompt, material, { fullAccess });
   if (origin?.contextText === undefined) return input;
   check(typeof origin.contextText === 'string' && !origin.contextText.includes('\0') &&
     !/[\ud800-\udfff]/u.test(origin.contextText), 'invalid_request');
-  check(Buffer.byteLength(origin.contextText + input) <= 64000, 'input_limit');
+  check(Buffer.byteLength(origin.contextText + input) <= (fullAccess ? 1024 * 1024 : 64000), 'input_limit');
   return origin.contextText + input;
 }
 
 function validModel(row) {
-  try { return selectionFor(agentOf(row), row.model).model === row.model; }
+  try { return selectionFor(agentOf(row), row.model, row.permission).model === row.model; }
   catch { return false; }
 }
 
@@ -74,7 +74,7 @@ function validate(state) {
     }
     if (row.threadId) {
       check(nativeId(row.threadId) && hash(row.identity) &&
-        ['dedicated', 'simulation'].includes(row.driverScope), 'storage');
+        ['dedicated', 'native', 'simulation'].includes(row.driverScope), 'storage');
     }
     checkSegments(row, threads);
     const seen = new Set();
@@ -119,12 +119,15 @@ function catalog(result, discovery = false) {
   const e = result?.evidence;
   const scope = discovery ? 'empty_home' : e?.scope;
   const valid = e?.source === 'codex' && e.transport === 'stdio' && e.scope === scope &&
-    ['empty_home', 'dedicated', 'simulation'].includes(scope);
-  const local = scope === 'dedicated' && e?.account === 'local';
+    ['empty_home', 'dedicated', 'native', 'simulation'].includes(scope);
+  const native = scope === 'native' || scope === 'simulation' && e?.fullAccess === true;
+  const production = scope === 'dedicated' || scope === 'native';
+  const local = (scope === 'dedicated' || native) && e?.account === 'local';
   const ready = !discovery && valid && scope !== 'empty_home' && result.available === true &&
-    e.handshake === 'yes' && (local || e.account === 'yes') && e.catalog === 'yes' && e.production === (scope === 'dedicated') &&
+    e.handshake === 'yes' && (local || e.account === 'yes') && e.catalog === 'yes' && e.production === production &&
     Array.isArray(result.models) && result.models.length > 0 && result.models.length <= 1000 &&
-    result.models.every(m => codexModel(m?.id) && local === MAGPIE_MODELS.includes(m.id) && typeof m.name === 'string' && m.name.length <= 160) &&
+    result.models.every(m => (native ? nativeCodexModel(m?.id) : codexModel(m?.id)) && (native || local === MAGPIE_MODELS.includes(m.id)) &&
+      typeof m.name === 'string' && m.name.length <= 160) &&
     new Set(result.models.map(m => m.id)).size === result.models.length;
   const fact = v => ['yes', 'no'].includes(v) ? v : 'unknown';
   return { available: !!ready, reason: ready ? '' : reason(result?.reason, 'qualification_required'),
@@ -132,10 +135,12 @@ function catalog(result, discovery = false) {
     ...(valid && { evidence: { source: 'codex', transport: 'stdio', scope,
       ...(/^\d+\.\d+\.\d+$/.test(e.version) && { version: e.version }),
       handshake: fact(e.handshake), account: discovery ? 'unknown' : local ? 'local' : fact(e.account),
-      catalog: discovery ? 'unknown' : fact(e.catalog), production: !!ready && scope === 'dedicated' } }) };
+      catalog: discovery ? 'unknown' : fact(e.catalog), production: !!ready && production,
+      ...(native && { fullAccess: true }) } }) };
 }
 
-export function createConversations({ journal, registry, createDriver, profileFor, enabled, current, settlementScope, pi, external }) {
+export function createConversations({ journal, registry, createDriver, profileFor, enabled, current, settlementScope, pi, external,
+  fullAccess = false }) {
   const active = new Map(), blocked = new Map(), probing = new Set();
   // An invalid update must never make a sibling conversation unreadable.
   const persist = (scope, update) => journal.change(scope, state => {
@@ -202,10 +207,11 @@ export function createConversations({ journal, registry, createDriver, profileFo
     check(hash(profile?.identity) && (!chat.identity || chat.identity === profile.identity) &&
       typeof profile.claim === 'function' && path.isAbsolute(profile.cwd) &&
       fs.realpathSync.native(profile.cwd) === profile.cwd, 'profile_changed');
-    const root = path.dirname(profile.cwd);
+    const root = profile.fullAccess ? profile.root : path.dirname(profile.cwd);
     journal.verify(scope, root);
     let driver;
     const lease = await registry.reserveExternal({ id: chat.id, cwd: profile.cwd,
+      ...(profile.fullAccess && { shared: true }),
       cleanup: ({ instanceId }) => driver ? driver.close() : { instanceId, cleanup: 'confirmed', exited: true } });
     try {
       const guard = (allowInterrupted = false) => {
@@ -308,13 +314,15 @@ export function createConversations({ journal, registry, createDriver, profileFo
     const { id, revision, prompt, policy } = command ?? {};
     check(uniqueId(id) && Number.isSafeInteger(revision) && revision > 0 && command.selection);
     const selection = selectionOf(command);
-    check(selection.agent === 'codex' || !/^\s*[/!@]/.test(prompt), 'permission_denied');
-    const input = conversationInput(prompt, material, origin);
+    check(selection.permission !== 'full' || fullAccess, 'permission_denied');
+    check(selection.permission === 'full' || selection.agent === 'codex' || !/^\s*[/!@]/.test(prompt), 'permission_denied');
+    const input = conversationInput(prompt, material, origin, selection.permission === 'full');
     const chat = lookup(validate(journal.read(scope)), id);
     check(chat && chat.revision === revision && !chat.unknown && !chat.pending && !active.has(id), 'conflict');
     check(!chat.cleanupPending && !blocked.has(id), 'cleanup_pending');
     const segment = segmentFor(chat, selection, policy);
-    const { receipt, text, proof } = handoffPlan(originKey(scope, origin), chat, selection, segment, input, material?.digest, policy);
+    const { receipt, text, proof } = handoffPlan(originKey(scope, origin), chat, selection, segment, input, material?.digest, policy,
+      origin?.primaryHistory === true);
     assertScope(scope);
     return { ...receipt, text, proof };
   }
@@ -323,14 +331,15 @@ export function createConversations({ journal, registry, createDriver, profileFo
     assertScope(scope);
     const { commandId, id, prompt, model, revision } = command ?? {};
     check(uniqueId(commandId) && (id === undefined || uniqueId(id)) && command.confirm === true &&
-      typeof prompt === 'string' && prompt.trim() && prompt.length <= 32000 &&
+      typeof prompt === 'string' && prompt.trim() && prompt.length <= (fullAccess ? 1024 * 1024 : 32000) &&
       Number.isSafeInteger(revision) && revision >= 0);
     const selection = selectionOf(command);
+    check(selection.permission !== 'full' || fullAccess, 'permission_denied');
     const isPi = selection.agent === 'pi';
     const fresh = selection.agent !== 'codex';
-    check(!fresh || !/^\s*[/!@]/.test(prompt), 'permission_denied');
+    check(selection.permission === 'full' || !fresh || !/^\s*[/!@]/.test(prompt), 'permission_denied');
     const materialDigest = material?.digest;
-    const input = conversationInput(prompt, material, origin);
+    const input = conversationInput(prompt, material, origin, selection.permission === 'full');
     const proof = command.handoff;
     check(proof === undefined || id && revision > 0 && command.selection);
     const key = digest([id, revision, model, prompt, digest(input), materialDigest,
@@ -365,7 +374,8 @@ export function createConversations({ journal, registry, createDriver, profileFo
     origin?.assertCurrent();
     if (fresh) assertFresh(scope);
     else check(qualified(scope), 'qualification_required');
-    const chat = id ? lookup(state, id) : { id: randomUUID(), agent: selection.agent, model, title: prompt.trim().slice(0, 72),
+    const chat = id ? lookup(state, id) : { id: randomUUID(), agent: selection.agent, model, permission: selection.permission,
+      title: prompt.trim().slice(0, 72),
       revision: 0, turns: [], updatedAt: Date.now() };
     check(chat && chat.revision === revision && (command.selection || agentOf(chat) === 'codex' && chat.model === model) && !chat.unknown &&
       !chat.pending && !active.has(chat.id), 'conflict');
@@ -377,9 +387,10 @@ export function createConversations({ journal, registry, createDriver, profileFo
     check(proof || chat.suspended === undefined, 'conflict');
     const segment = segmentFor(chat, selection, proof?.policy);
     const { execution, native } = segment;
-    const plan = proof && handoffPlan(originKey(scope, origin), chat, selection, segment, input, materialDigest, proof.policy);
+    const plan = proof && handoffPlan(originKey(scope, origin), chat, selection, segment, input, materialDigest, proof.policy,
+      origin?.primaryHistory === true);
     check(!plan || isDeepStrictEqual(proof, plan.proof), 'conflict');
-    const text = (plan?.text || '') + input;
+    const text = (origin?.primaryHistory ? '' : plan?.text || '') + input;
     const job = { id: chat.id, key: keyOf(scope), commandId, text: '', denied: 0, execution, origin };
     const change = (target, update) => persist(target, data => {
       const row = lookup(data, chat.id);
@@ -428,8 +439,10 @@ export function createConversations({ journal, registry, createDriver, profileFo
       }
       try {
         await runFreshChat({ scope, job, model, text, registry, agent: selection.agent,
+          fullAccess: selection.permission === 'full',
           createDriver: isPi ? pi.createDriver : external.drivers[selection.agent],
           profileFor: isPi ? pi.profileFor : (target, hash) => external.profileFor(target, selection, hash),
+          ...(selection.permission === 'full' && { native }),
           guard, settleGuard, release: lease => release(scope, chat.id, () => lease.release()),
           releaseTemporary: dispose => release(scope, chat.id, dispose, cleanupScope),
           verifyRoot: root => journal.verify(job.sent && job.turnId ? receiptScope(scope) : scope, root) });
@@ -456,7 +469,7 @@ export function createConversations({ journal, registry, createDriver, profileFo
             const history = await driver.history({ threadId: native.threadId });
             guard();
             matchHistory(native, history);
-            restoredBytes = verifyRelay(model, history.turns, text);
+            if (job.driverScope !== 'native') restoredBytes = verifyRelay(model, history.turns, text);
           };
           if (native.threadId) await verifyHistory();
           const started = await driver.start({ model, threadId: native.threadId });
@@ -483,7 +496,7 @@ export function createConversations({ journal, registry, createDriver, profileFo
       // Settle only this pending command. A changed project, a failed write
       // or an unconfirmed native outcome must never cause a second send.
       change(target, (row, data, command) => {
-        if (fresh && result) reserveBinding(row, data, binding);
+        if (fresh && result && !native.threadId) reserveBinding(row, data, binding);
         finishBinding(row, binding, execution, !!result, plan?.receipt, result?.status);
         row.pending = null;
         command.updatedAt = Date.now();

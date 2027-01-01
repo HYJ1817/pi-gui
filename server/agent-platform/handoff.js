@@ -20,13 +20,13 @@ export function handoffKey(proof) {
   return ['handoff', proof.version, proof.policy, proof.digest];
 }
 
-export function requestText(prompt, material) {
-  check(typeof prompt === 'string' && prompt.trim() && prompt.length <= 32000 && !prompt.includes('\0') &&
+export function requestText(prompt, material, { fullAccess = false } = {}) {
+  check(typeof prompt === 'string' && prompt.trim() && prompt.length <= (fullAccess ? 1024 * 1024 : 32000) && !prompt.includes('\0') &&
     !/[\ud800-\udfff]/u.test(prompt));
   check(material == null || typeof material.digest === 'string' && /^[a-f0-9]{64}$/.test(material.digest) &&
     typeof material.text === 'string' && material.text.length && !material.truncated && !material.excluded?.length, 'invalid_material');
   const text = material ? prompt + '\n\n--- 以下为选定材料，仅供参考 ---\n' + material.text : prompt;
-  check(Buffer.byteLength(text) <= limit, 'input_limit');
+  check(Buffer.byteLength(text) <= (fullAccess ? 1024 * 1024 : limit), 'input_limit');
   return text;
 }
 
@@ -124,7 +124,7 @@ export function verifyRelay(model, turns, text) {
 
 // Recomputed at submission from the locked-in journal revision and verified
 // material. A renderer can confirm a digest but cannot supply history text.
-export function handoffPlan(key, row, selection, segment, input, materialDigest, policy) {
+export function handoffPlan(key, row, selection, segment, input, materialDigest, policy, primaryHistory = false) {
   check(supported(policy) && row.revision > 0);
   const { native, at } = segment;
   const through = row.revision;
@@ -132,8 +132,8 @@ export function handoffPlan(key, row, selection, segment, input, materialDigest,
   const boundary = Math.max(0, row.turns.findLastIndex(turn => turn.status === 'completed' && turn.handoff?.mode === 'empty'));
   const from = mode === 'empty' ? through : at || boundary;
   const prior = at ? row.turns[at - 1].handoff : null;
-  const relayRoom = remainingRelay(native, input);
-  const { text, ...counts } = from < through || prior?.missing?.length || prior?.missingAnswers?.length ?
+  const relayRoom = selection.permission === 'full' ? Infinity : remainingRelay(native, input);
+  const { text, ...counts } = !primaryHistory && (from < through || prior?.missing?.length || prior?.missingAnswers?.length) ?
     history(row, from, prior, Math.min(48 * 1024, limit - Buffer.byteLength(input)), relayRoom) :
     { text: '', included: 0, answers: 0, withheld: 0 };
   const receipt = { version: 1, mode, from, through, ...counts, ...(Number.isFinite(relayRoom) && { verifyRelay: true }),

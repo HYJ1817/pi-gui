@@ -15,25 +15,31 @@ export const piModel = model => typeof model === 'string' && model.startsWith('m
   MAGPIE_MODELS.includes(routeId(model));
 export const codexModel = model => MAGPIE_MODELS.includes(model) ||
   typeof model === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(model);
-export const externalModel = model => typeof model === 'string' &&
-  /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,58})?$/.test(model) &&
-  !model.includes('..') && !MAGPIE_MODELS.includes(model) && !piModel(model);
-const modelFor = (agent, model) => agent === 'pi' ? piModel(model) :
-  agent === 'codex' ? codexModel(model) : externalAgents.includes(agent) && externalModel(model);
+export const nativeCodexModel = model => typeof model === 'string' &&
+  /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$/.test(model) && !piModel(model);
+export const nativeExternalModel = model => typeof model === 'string' &&
+  /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$/.test(model) &&
+  !model.includes('..');
+export const externalModel = model => nativeExternalModel(model) &&
+  !MAGPIE_MODELS.includes(model) && !piModel(model);
+const modelFor = (agent, model, permission) => agent === 'pi' ? piModel(model) :
+  agent === 'codex' ? (permission === 'full' ? nativeCodexModel(model) : codexModel(model)) :
+    externalAgents.includes(agent) && (permission === 'full' ? nativeExternalModel(model) : externalModel(model));
 
 // The local service and the executing program are separate identities.
 // No display name, client-supplied provider or model prefix grants a route.
-export function selectionFor(agent, model) {
-  check(modelFor(agent, model));
+export function selectionFor(agent, model, permission = 'isolated') {
+  check(modelFor(agent, model, permission));
+  check(permission === 'isolated' || permission === 'full' && (agent === 'codex' || externalAgents.includes(agent)));
   const id = agent === 'pi' ? routeId(model) : model;
   const provider = agent === 'pi' ? (MAGPIE_MODELS.includes(id) ? id.split('/')[0] : 'pi') :
     agent === 'codex' ? (MAGPIE_MODELS.includes(id) ? id.split('/')[0] : 'codex') : agent;
-  return { provider, agent, model, reasoning: 'default', tools: [], permission: 'isolated' };
+  return { provider, agent, model, reasoning: 'default', tools: permission === 'full' ? ['*'] : [], permission };
 }
 
 export function selectionOf(command) {
   const value = command.selection;
-  const expected = selectionFor(value === undefined ? 'codex' : value?.agent, command.model);
+  const expected = selectionFor(value === undefined ? 'codex' : value?.agent, command.model, value?.permission);
   check(value === undefined || same(value, expected));
   return expected;
 }
@@ -41,25 +47,26 @@ export function selectionOf(command) {
 export function validExecution(execution) {
   try {
     const { context, ...selection } = execution;
-    return (context === 'fresh' || context === 'resume' && selection.agent === 'codex') &&
-      same(selection, selectionFor(selection.agent, selection.model));
+    return (context === 'fresh' || context === 'resume' && (selection.agent === 'codex' || selection.permission === 'full')) &&
+      same(selection, selectionFor(selection.agent, selection.model, selection.permission));
   } catch { return false; }
 }
 
-function modelRow(agent, id, name) {
-  const { provider, permission } = selectionFor(agent, id);
+function modelRow(agent, id, name, fullAccess = false) {
+  const { provider, permission, tools } = selectionFor(agent, id, fullAccess ? 'full' : 'isolated');
   return { provider, agent, id, name, available: true, reasoning: ['default'], permission,
-    tools: [], contextWindow: null, cost: null, budget: null };
+    tools, contextWindow: null, cost: null, budget: null };
 }
 
 export function workbenchCatalog(codex, pi, enabled = true, external = []) {
-  const models = codex.available && enabled ? codex.models.map(m => modelRow('codex', m.id, m.name)) : [];
+  const models = codex.available && enabled ? codex.models.map(m => modelRow('codex', m.id, m.name,
+    codex.evidence?.scope === 'native' || codex.evidence?.fullAccess === true)) : [];
   if (enabled && pi?.available === true && piModel(pi.model)) models.push(modelRow('pi', pi.model, pi.model));
   for (const row of enabled && Array.isArray(external) ? external : []) {
     if (!externalAgents.includes(row?.id) || !row.enabled || !row.available || !Array.isArray(row.models)) continue;
     for (const model of row.models) {
-      if (modelFor(row.id, model?.id) && typeof model.name === 'string') {
-        models.push({ ...modelRow(row.id, model.id, model.name), verified: model.verified === true });
+      if (modelFor(row.id, model?.id, row.fullAccess === true ? 'full' : 'isolated') && typeof model.name === 'string') {
+        models.push({ ...modelRow(row.id, model.id, model.name, row.fullAccess === true), verified: model.verified === true });
       }
     }
   }
@@ -75,7 +82,9 @@ export function workbenchCatalog(codex, pi, enabled = true, external = []) {
     const reason = !enabled ? 'disabled' : !supported ? 'unsupported' : modelCount ? '' :
       externalRow?.reason || (id === 'codex' ? codex.reason : pi?.reason) || 'qualification_required';
     const versionValue = evidence?.version ?? externalRow?.version;
-    const capabilities = modelCount ? id === 'codex' ? ['chat', 'resume', 'interrupt'] :
+    const fullAccess = models.some(model => model.agent === id && model.permission === 'full');
+    const capabilities = modelCount ? fullAccess ? ['chat', 'resume', 'interrupt', 'tools', 'extensions'] :
+      id === 'codex' ? ['chat', 'resume', 'interrupt'] :
       ['chat', 'interrupt'] : [];
     return { id, name, enabled: supported, available: !!modelCount, reason, modelCount,
       version: version(versionValue), account, capabilities };

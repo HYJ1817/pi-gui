@@ -31,6 +31,7 @@ async function main(extraScenario) {
   const script = await buildFixture(world, { onBranch: rows => { entries = rows; } });
   let reason, enabled = false, historyAvailable = true;
   const launches = [], turns = [], reviews = [];
+  const histories = new Map(), resumedThreads = [];
   const cwd = path.join(world, 'simulation', 'work');
   fs.mkdirSync(cwd, { recursive: true });
   const identity = 'a'.repeat(64);
@@ -39,9 +40,13 @@ async function main(extraScenario) {
   const f = await fixture({ world, assets, qualification: {
     enabled: () => enabled, chatProfile: () => ({ reason }),
     chat: () => ({ cwd, identity, claim: () => ({ identity }) }),
+    nativeEnabled: () => enabled,
+    nativeChat: scope => ({ cwd: scope.cwd, identity, fullAccess: true,
+      claim: ({ resumeThreadId }) => ({ identity, fullAccess: true, resumeThreadId }) }),
     delegation: () => enabled,
     externalCatalog: () => extraScenario ? [] : ['claude', 'gemini', 'opencode'].map(id => ({
-      id, enabled: true, available: true, version: '1.0.0', models: [{ id: 'sample', name: 'Sample' }],
+      id, enabled: true, available: true, fullAccess: true, version: '1.0.0',
+      models: [{ id: 'native/default', name: 'CLI default' }],
     })),
     profiles: () => enabled ? [{ id: 'codex', name: 'Codex', available: true, models: [{ id: 'offline', name: 'Offline' }] }] : [],
     review: (_, target, task) => enabled && target === 'codex' ? {
@@ -55,17 +60,27 @@ async function main(extraScenario) {
     });
     return { drivers: { codex({ instanceId, onEvent, profile }) {
       launches.push(profile ? 'simulation' : 'driver');
-      const threadId = profile?.review ? 'review-thread-' + reviews.length : 'local-thread';
+      let threadId = profile?.review ? 'review-thread-' + reviews.length : profile?.resumeThreadId;
       return {
         probe: () => profile ? { available: true, models: [{ id: 'offline', name: 'Offline' }],
           evidence: { scope: 'simulation', source: 'codex', transport: 'stdio', production: false,
+            ...(profile.fullAccess && { fullAccess: true }),
             handshake: 'yes', account: 'yes', catalog: 'yes' } } : { available: false, reason: 'qualification_required', models: [] },
-        start: ({ model }) => ({ model, threadId }),
-        history: () => ({ threadId, turns }),
+        start: ({ model, threadId: requested }) => {
+          if (requested) {
+            assert.equal(requested, profile.resumeThreadId);
+            assert(histories.has(requested));
+            resumedThreads.push(requested);
+          }
+          threadId = requested ?? threadId ?? 'local-thread-' + histories.size;
+          if (!histories.has(threadId)) histories.set(threadId, []);
+          return { model, threadId };
+        },
+        history: ({ threadId: requested }) => ({ threadId: requested, turns: histories.get(requested) ?? [] }),
         turn({ text }) {
           const turnId = 'turn-' + (turns.length + 1);
           if (text === 'reject') throw Object.assign(Error('rejected'), { acceptance: 'rejected' });
-          const answer = turns.length ? '第二轮已核对。' : '第一轮已核对。';
+          const answer = histories.get(threadId)?.length ? '第二轮已核对。' : '第一轮已核对。';
           onEvent({ type: 'accepted', source: 'codex', scope: 'simulation', instanceId, threadId, turnId, seq: 1 });
           if (profile?.review) {
             reviews.push(text);
@@ -73,7 +88,9 @@ async function main(extraScenario) {
               text: JSON.stringify({ verdict: 'supports', claim: '样例编号符合材料。', quote: 'Example 0' }) };
             return { turnId, status: 'completed', text: '独立意见已就绪' };
           }
-          turns.push({ turnId, status: 'completed', messages: [{ role: 'user', text }, { role: 'assistant', text: answer }] });
+          const completed = { turnId, status: 'completed', messages: [{ role: 'user', text }, { role: 'assistant', text: answer }] };
+          histories.get(threadId).push(completed);
+          turns.push(completed);
           return { turnId, status: 'completed', text: answer };
         },
         close: () => ({ instanceId, cleanup: 'confirmed', exited: true, temporaryRemoved: true }),
@@ -81,11 +98,22 @@ async function main(extraScenario) {
     } } };
   } });
   if (!extraScenario) f.a.entries = f.classic.entries = entries;
-  const report = { platform: process.platform, fixture: 'Production shell, localhost platform fixture and offline Codex detector', checks: [], errors: [] };
+  const report = { platform: process.platform, fixture: 'Production shell, localhost platform fixture and offline native Codex transport',
+    sourceHead: require('node:child_process').execFileSync('git', ['rev-parse', 'HEAD'],
+      { cwd: path.resolve(__dirname, '..'), encoding: 'utf8', windowsHide: true }).trim(),
+    sourceWorktree: path.resolve(__dirname, '..'), checks: [], errors: [] };
   let driver;
   try {
     driver = await launchChromium({ world, profile: path.join(world, 'profile'), env: { ...process.env, TEMP: world, TMP: world }, baseUrl: f.baseUrl });
-    const { cdp, evaluate: js, wait, key, click, fill, screenshot } = driver;
+    const { cdp, evaluate: js, wait, key, click, fill, screenshot: saveScreenshot } = driver;
+    const screenshot = async file => {
+      const metadata = await js('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio,' +
+        'language:document.documentElement.lang,theme:document.documentElement.dataset.theme,' +
+        'fontScale:getComputedStyle(document.documentElement).getPropertyValue("--font-scale"),' +
+        'reducedMotion:matchMedia("(prefers-reduced-motion: reduce)").matches})');
+      await saveScreenshot(file);
+      report.checks.push({ screenshot: path.basename(file), ...metadata });
+    };
     // These writes include synchronous native ACL checks and a durable journal.
     // The loopback server shares the CDP client's event loop. If a synchronous
     // write delayed a DOM read, repeat only that observation within the same
@@ -187,6 +215,8 @@ async function main(extraScenario) {
       await wait(show('#composerPopover [data-section="agent:codex"]'), 'configured Codex source ' + project);
       await click('#composerPopover [data-section="agent:codex"]');
       await wait(show('#composerPopover .ui3-model-item[data-agent=codex]'), 'direct Codex model ' + project);
+      assert.match(await js('document.querySelector("#composerPopover .ui3-model-item[data-agent=codex]").textContent'),
+        /完整权限|Full access/);
       const turnsBeforeSelect = turns.length;
       const fits = 'Array.from(document.querySelectorAll(\'#composerPopover [data-section^="agent:"] .model-rail-name\')).every(n=>n.clientWidth > 0 && n.scrollWidth<=n.clientWidth+1)';
       assert.ok(await js(fits), 'full agent names fit the model menu');
@@ -204,16 +234,11 @@ async function main(extraScenario) {
       await screenshot(path.join(out, 'primary-' + project + '-selected.png'));
 
       await click(send);
-      await wait(show('#confirmLayer .btn.primary'), 'send confirmation ' + project);
-      assert.match(await js('document.querySelector("#confirmCard").textContent'), /同一对话草稿/);
-      assert.match(await js('document.querySelector("#confirmCard").textContent'), /检查消息列表第 18 页/);
-      await js('Promise.all(document.querySelector("#confirmLayer").getAnimations({subtree:true}).map(a=>a.finished.catch(()=>{}))).then(()=>true)');
-      await click('#confirmLayer .btn.primary');
-      await receipt('document.querySelector("#confirmLayer").hidden', 'confirmed ' + project);
       const host = project === 'A' ? '#runtimeView' : '#stream';
       const reply = host + ' [data-primary-turn]';
       await receipt('document.querySelector("' + reply + '")?.textContent.includes("已核对。") && !document.querySelector("' + input + '").value', 'reply ' + project);
       assert.equal(turns.length, turnsBeforeSelect + 1);
+      assert.equal(await js('document.querySelector("#confirmLayer")?.hidden !== false'), true, 'native sends without another permission dialog');
       assert.ok(turns.at(-1).messages[0].text.includes('检查消息列表第 18 页'));
       await sleep(300);
       const placement = await js('(()=>{ const row=document.querySelector("' + reply + '");const rect=row.getBoundingClientRect();return {top:rect.top,bottom:rect.bottom,editor:document.querySelector("' + input + '").getBoundingClientRect().top,afterHistory:document.querySelector("' + host + '").textContent.lastIndexOf("检查消息列表第 18 页") < document.querySelector("' + host + '").textContent.lastIndexOf("同一对话草稿")}})()');
@@ -223,6 +248,27 @@ async function main(extraScenario) {
       assert.equal(await js('!document.querySelector("#codexChat, #codexThreads, .ac-prompt")'), true);
       assert.equal(await js('document.querySelector("' + input + '").value'), '');
       assert.equal(await js('document.querySelector("#composerPopover")?.hidden !== false'), true);
+      await fill(input, '原生续接-' + project);
+      await click(send);
+      await receipt('document.querySelectorAll("' + reply + '").length === 2 && !document.querySelector("' + input + '").value',
+        'native second turn ' + project);
+      assert.equal(turns.length, turnsBeforeSelect + 2);
+      assert.equal(turns.at(-1).messages[0].text, '原生续接-' + project);
+      assert.equal(resumedThreads.length, project === 'classic' ? 1 : 2);
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 700, height: 600, deviceScaleFactor: 1, mobile: false });
+      await sleep(300);
+      await click(primary);
+      await wait(show('#composerPopover'), 'narrow native model menu ' + project);
+      assert.ok(await js(fits), 'full agent names fit the narrow menu');
+      assert.ok(await js('(()=>{const r=document.querySelector("#composerPopover").getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1&&r.top>=-1&&r.bottom<=innerHeight+1})()'));
+      await screenshot(path.join(out, 'primary-' + project + '-narrow-menu.png'));
+      await key('Escape');
+      await wait('document.querySelector("#composerPopover").hidden', 'narrow menu dismissed');
+      assert.equal(await js('document.activeElement === document.querySelector("' + primary + '")'), true,
+        'Escape restores focus to the native model trigger');
+      assert.ok(await js('document.querySelector("' + input + '").getBoundingClientRect().right <= innerWidth+1'));
+      await screenshot(path.join(out, 'primary-' + project + '-narrow-reply.png'));
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1320, height: 820, deviceScaleFactor: 1, mobile: false });
       await fill(input, '交还 Pi-' + project);
       await click(primary);
       await wait(show('#composerPopover [data-agent=codex][aria-checked=true]'), 'current Agent checked');
@@ -243,13 +289,16 @@ async function main(extraScenario) {
       assert.equal(commands.length, 1);
       assert.ok(commands[0].includes('同一对话草稿-' + project) && commands[0].endsWith('交还 Pi-' + project));
       assert.ok(commands[0].includes('已核对。') && !commands[0].includes('检查消息列表第 18 页'));
-      assert.equal(await js('document.querySelectorAll("' + reply + '").length'), 1);
-      report.checks.push({ project, sameEditor: true, turns: turns.length, backToPi: true });
+      assert.equal(await js('document.querySelectorAll("' + reply + '").length'), 2);
+      report.checks.push({ project, sameEditor: true, turns: turns.length, backToPi: true, nativeResume: true,
+        nativeDirectSend: true, narrowComposer: true });
       await click('#navGlobalMore');
       await wait(show('#navAgentProviders'), 'agent settings navigation');
       await click('#navAgentProviders');
       await receipt(show('.agent-provider-list [data-agent=claude]'), 'provider list');
       await click('.agent-provider-list [data-agent=claude]');
+      assert.match(await js('document.querySelector(".agent-provider-details").textContent'),
+        /最大权限，可读写文件和运行命令|Maximum access: file reads, writes and commands/);
       const toggle = '.agent-provider-details [role=switch]';
       await wait(show(toggle), 'visibility control');
       await click(toggle);
@@ -257,7 +306,7 @@ async function main(extraScenario) {
       await click(toggle);
       assert.equal(await js('document.querySelector("' + toggle + '").getAttribute("aria-checked")'), 'true');
       await screenshot(path.join(out, 'providers-' + project + '.png'));
-      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 760, height: 720, deviceScaleFactor: 1, mobile: false });
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 700, height: 600, deviceScaleFactor: 1, mobile: false });
       await sleep(300);
       assert.ok(await js('Array.from(document.querySelectorAll(".agent-provider-layout, .agent-provider-list button, .agent-provider-details")).every(n => n.clientWidth > 0 && n.scrollWidth <= n.clientWidth + 1)'));
       assert.ok(await js(show('.agent-provider-list [data-agent=pi-runtime]')));
@@ -269,6 +318,7 @@ async function main(extraScenario) {
     assert.deepEqual(driver.blocked, []);
     assert.deepEqual(report.errors, []);
     report.completedTurns = turns.length;
+    report.nativeResumes = resumedThreads.length;
     report.passed = true;
   } catch (error) {
     if (driver) {

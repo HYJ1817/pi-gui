@@ -24,7 +24,7 @@ import { applyTree } from './tree.js';
 import { applyState, applyStats, onModels, onThinkingLevels, renderUsageState, invalidateClassicQuota } from './usage.js';
 import { invalidateSessionStats, requestSessionStats, takeSessionStatsRequest } from './session-stats.js';
 import { autoGrow, updateSendState, renderModelControls, imageInputBlocked, playSendFlight, classicDelivery } from './composer.js';
-import { attachmentImages, buildMessage, renderAttachments, retainSubmittedUploads } from './attachments.js';
+import { attachmentImages, buildMessage, buildNativeAgentMessage, renderAttachments, retainSubmittedUploads, acceptSubmittedUploads } from './attachments.js';
 import { attachmentSendBlocked } from './attachment-types.js';
 import { clearChanges } from './changes.js';
 import { showChat, workspaceView } from './ui/workspace-surface.js';
@@ -856,10 +856,17 @@ export async function submit() {
     S.submitting = true;
     updateSendState();
     try {
-      const result = await primary.submit({ text, attachments: atts, draftRevision: revision });
-      if (result?.accepted === true && current() && revision === draftEditRevision() && el.input.value === original) {
-        el.input.value = '';
-        clearDraft(original);
+      const message = primaryState.selection?.permission === 'full' ? buildNativeAgentMessage(text, atts) : undefined;
+      retainSubmittedUploads(atts);
+      const result = await primary.submit({ text, attachments: atts, message, draftRevision: revision });
+      if (result?.accepted === true) acceptSubmittedUploads(atts);
+      if (result?.accepted === true && current()) {
+        S.attachments = S.attachments.filter(item => !atts.includes(item));
+        renderAttachments();
+        if (revision === draftEditRevision() && el.input.value === original) {
+          el.input.value = '';
+          clearDraft(original);
+        }
         autoGrow();
       }
     } catch {

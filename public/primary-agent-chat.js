@@ -1,4 +1,5 @@
 import { uiText as t } from './ui-language.js';
+import { attachmentSendBlocked } from './attachment-types.js';
 
 // Stable transcript identity is distinct from the full owner authorizing a
 // request. A restarted runtime must never inherit an old request's callbacks.
@@ -11,6 +12,7 @@ const terminal = status => ['completed', 'failed', 'interrupted'].includes(statu
 const names = { codex: 'Codex', pi: 'Pi', claude: 'Claude Code', gemini: 'Gemini CLI', opencode: 'OpenCode' };
 const messages = {
   attachments_unsupported: ['此执行器暂不支持附件，原文和附件已保留。', 'Attachments are not supported here. Your draft and attachments are kept.'],
+  attachments_unavailable: ['附件尚未就绪或原文件路径不可用，原文和附件已保留。', 'Attachments are not ready or their original files are unavailable. Your draft and attachments are kept.'],
   stale_workspace: ['会话已变化，请重新核对后发送。', 'The conversation changed. Review before sending again.'],
   unknown: ['发送结果待核对，请勿重复发送。', 'Delivery is uncertain. Do not resend.'],
   cleanup_pending: ['回复已保留，进程清理尚未确认。', 'The reply is kept. Process cleanup is not confirmed.'],
@@ -239,27 +241,29 @@ export function createPrimaryAgentChat({ invoke, confirm = defaultConfirm, notif
       if (saving && (!await saving || entry.selectionRevision !== job.selectionRevision || !bound(request))) {
         throw failure('stale_workspace');
       }
-      const plan = await call('prepare', { prompt: text, selection: job.selection }, request);
+      const plan = await call('prepare', { prompt: job.message, selection: job.selection }, request);
       if (!owns(entry, request) || !bound(request) || job.cancelled ||
           entry.selectionRevision !== job.selectionRevision) throw failure('stale_workspace');
       if (!plan?.proof || typeof plan.contextText !== 'string') throw failure('unavailable');
-      job.phase = 'confirming';
-      publish(entry);
-      const approved = await confirm({
-        title: t('确认发送', 'Confirm send'),
-        source: names[job.selection.agent] || job.selection.agent,
-        message: t('将当前问题及以下上下文发给所选模型服务，可能产生额度消耗和费用。',
-          'Send this question and the context below to the selected model service. Quota and charges may apply.'),
-        context: plan.contextText,
-        details: [{ label: t('本次问题', 'Question'), text },
-          { label: t('模型', 'Model'), text: job.selection.model }],
-        risk: typeof plan.summary === 'string' ? plan.summary : plan.summary &&
-          Number.isSafeInteger(plan.summary.included) && Number.isSafeInteger(plan.summary.omitted)
-          ? t(`包含 ${plan.summary.included} 段历史，遗漏 ${plan.summary.omitted} 段。`,
-            `${plan.summary.included} history groups included, ${plan.summary.omitted} omitted.`) : '',
-        okText: t('确认发送并使用额度', 'Send and use quota'),
-      });
-      if (approved !== true || job.cancelled) return result(job, { cancelled: true });
+      if (job.selection.permission !== 'full') {
+        job.phase = 'confirming';
+        publish(entry);
+        const approved = await confirm({
+          title: t('确认发送', 'Confirm send'),
+          source: names[job.selection.agent] || job.selection.agent,
+          message: t('将当前问题及以下上下文发给所选模型服务，可能产生额度消耗和费用。',
+            'Send this question and the context below to the selected model service. Quota and charges may apply.'),
+          context: plan.contextText,
+          details: [{ label: t('本次问题', 'Question'), text },
+            { label: t('模型', 'Model'), text: job.selection.model }],
+          risk: typeof plan.summary === 'string' ? plan.summary : plan.summary &&
+            Number.isSafeInteger(plan.summary.included) && Number.isSafeInteger(plan.summary.omitted)
+            ? t(`包含 ${plan.summary.included} 段历史，遗漏 ${plan.summary.omitted} 段。`,
+              `${plan.summary.included} history groups included, ${plan.summary.omitted} omitted.`) : '',
+          okText: t('确认发送并使用额度', 'Send and use quota'),
+        });
+        if (approved !== true || job.cancelled) return result(job, { cancelled: true });
+      }
       if (!owns(entry, request) || !bound(request) || entry.selectionRevision !== job.selectionRevision) {
         throw failure('stale_workspace');
       }
@@ -267,7 +271,7 @@ export function createPrimaryAgentChat({ invoke, confirm = defaultConfirm, notif
       job.sent = true;
       publish(entry);
       schedule(entry);
-      const read = await call('submit', { commandId: job.commandId, prompt: text,
+      const read = await call('submit', { commandId: job.commandId, prompt: job.message,
         selection: job.selection, proof: plan.proof, confirm: true }, request);
       if (!owns(entry, request)) return result(job, { unknown: true, error: 'stale_workspace' });
       // Invalidate reads begun before this authoritative submit receipt.
@@ -298,7 +302,7 @@ export function createPrimaryAgentChat({ invoke, confirm = defaultConfirm, notif
       schedule(entry);
     }
   }
-  function submit({ binding, text, attachments = [], draftRevision } = {}) {
+  function submit({ binding, text, attachments = [], message, draftRevision } = {}) {
     const entry = entryFor(binding);
     if (entry.job?.promise && entry.job.prompt === text && entry.job.draftRevision === draftRevision &&
         !entry.job.settled && !entry.job.rejected) return entry.job.promise;
@@ -307,14 +311,21 @@ export function createPrimaryAgentChat({ invoke, confirm = defaultConfirm, notif
       return Promise.resolve({ handled: true, accepted: false, error: code, draftRevision });
     };
     if (disposed || !bound(binding)) return denied('stale_workspace');
-    if (!Array.isArray(attachments) || attachments.length) return denied('attachments_unsupported');
+    if (!Array.isArray(attachments) || attachments.length && entry.selection?.permission !== 'full') {
+      return denied('attachments_unsupported');
+    }
+    if (attachments.length && (typeof message !== 'string' || !message.trim() || attachments.some(a =>
+      !a || a.loading || attachmentSendBlocked(a) || typeof a.path !== 'string' || !a.path || !message.includes(a.path)))) {
+      return denied('attachments_unavailable');
+    }
     if (entry.job || entry.read?.cleanupPending || entry.read?.status === 'running' || entry.read?.status === 'unknown') {
       return denied(entry.read?.cleanupPending ? 'cleanup_pending' : 'unknown');
     }
-    if (!entry.selection || typeof text !== 'string' || !text.trim()) return denied('invalid_request');
+    if (!entry.selection || typeof text !== 'string' || !text.trim() && !attachments.length) return denied('invalid_request');
     const job = entry.job = { binding: capture(binding), commandId: globalThis.crypto.randomUUID(),
       selection: copy(entry.selection), selectionRevision: entry.selectionRevision,
-      revision: entry.read?.revision ?? 0, draftRevision, prompt: text, phase: 'preparing', accepted: false };
+      revision: entry.read?.revision ?? 0, draftRevision, prompt: text, message: attachments.length ? message : text,
+      phase: 'preparing', accepted: false };
     entry.error = '';
     job.promise = Promise.resolve().then(() => run(entry, job, text));
     publish(entry);

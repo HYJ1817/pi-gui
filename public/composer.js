@@ -37,6 +37,7 @@ export function setModelControlsHook(fn) {
 }
 
 export function imageInputBlocked() {
+  if (primaryAgentRouting()?.snapshot(undefined, true)?.selection?.permission === 'full') return false;
   return !S.modelSwitchPending && !S.switching && S.bridgeState === 'ready'
     && modelCapability(S.state?.model).capabilities.imageInput === false;
 }
@@ -108,9 +109,10 @@ export function renderModelControls() {
   }
   if (primary?.selection && el.btnModel) {
     const { agent, model } = primary.selection;
-    const name = agent + ' · ' + model;
+    const label = model === 'native/default' ? uiText('原生默认', 'Native default') : model;
+    const name = agent + ' · ' + label;
     const text = el.modelText;
-    if (text) text.textContent = model;
+    if (text) text.textContent = label;
     el.btnModel.title = name;
     el.btnModel.setAttribute('aria-label', name);
     if (el.thinkBadge) el.thinkBadge.hidden = true;
@@ -206,10 +208,12 @@ export function playSendFlight(button = el.btnSend) {
 export function updateSendState() {
   const primary = primaryAgentRouting()?.snapshot(undefined, true);
   if (primary?.selection || primary?.busy || primary?.running || primary?.cleanupPending) {
+    const fullAccess = primary.selection?.permission === 'full';
+    const attachmentsBlocked = fullAccess && S.attachments.some(a => a.loading || attachmentSendBlocked(a) || !a.path);
     const blocked = S.transportOnline === false || S.transportRecovering || S.openingRuntimeChat ||
       !S.hasProject || S.switching || S.submitting || S.stopping || S.streaming ||
       primary.busy || primary.running || primary.cleanupPending;
-    el.btnSend.disabled = Boolean(blocked || !el.input.value.trim());
+    el.btnSend.disabled = Boolean(blocked || attachmentsBlocked || !el.input.value.trim() && !(fullAccess && S.attachments.length));
     el.btnStop.hidden = !primary.running && !S.streaming && !S.manualCompaction && !S.fallbackActive;
     el.btnStop.disabled = Boolean(primary.stopping || S.transportOnline === false || S.transportRecovering);
     el.composerBox.dataset.sendDisabled = String(el.btnSend.disabled);

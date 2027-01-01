@@ -6,6 +6,8 @@ const { createPrimaryAgentChat, primaryAgentBindingKey } = require('../public/pr
 const selection = { agent: 'claude', model: 'shared', provider: 'claude', permission: 'isolated',
   reasoning: 'default', tools: [] };
 const other = { ...selection, agent: 'gemini', provider: 'gemini' };
+const nativeSelection = agent => ({ ...selection, agent, provider: agent, model: 'native/default',
+  permission: 'full', tools: ['*'] });
 const gate = () => Promise.withResolvers();
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const plan = { proof: { digest: 'fixture' }, summary: 'Current branch, text only', contextText: 'Verified previous question and answer' };
@@ -67,6 +69,100 @@ test('selection is local, one confirmation contains the question, context and qu
   assert.equal(api.snapshot(b).turns[0].text, 'answer');
   assert.equal(api.snapshot(b).busy, false);
   assert.equal(notices.length, 0);
+});
+
+for (const agent of ['codex', 'claude', 'gemini', 'opencode']) {
+  test('native full-access send prepares and validates its receipt without a confirmation: ' + agent, async t => {
+    const b = binding(agent), current = nativeSelection(agent), calls = [], states = [];
+    const api = controller(t, { confirm: async () => assert.fail('full access was already authorized'),
+      invoke: async (method, params) => {
+        calls.push({ method, params });
+        assert.deepEqual(params.selection, current);
+        if (method === 'prepare') return plan;
+        if (method === 'submit') return read(params.commandId, { execution: current });
+        assert.fail(method);
+      } });
+    api.subscribe(state => states.push(state));
+    api.select(b, current);
+    const result = await api.submit({ binding: b, text: 'read and update this project', draftRevision: 3 });
+    assert.equal(result.accepted, true);
+    assert.equal(result.completed, true);
+    assert.equal(result.draftRevision, 3);
+    assert.deepEqual(calls.map(call => call.method), ['prepare', 'submit']);
+    assert.deepEqual(calls[1].params.proof, plan.proof);
+    assert.equal(calls[1].params.confirm, true);
+    assert.equal(states.some(state => state.confirming), false);
+    assert.deepEqual(api.snapshot(b).turns[0].execution, current);
+  });
+}
+
+test('full access cannot send without a prepare proof or after the selected route changes', async t => {
+  const current = nativeSelection('claude'), b = binding('native-prepare'), prepared = gate(), calls = [];
+  let response = {};
+  const api = controller(t, { confirm: async () => assert.fail('no native modal'),
+    invoke: async method => {
+      calls.push(method);
+      assert.equal(method, 'prepare');
+      return response;
+    } });
+  api.select(b, current);
+  const missing = await api.submit({ binding: b, text: 'retain my draft' });
+  assert.equal(missing.accepted, false);
+  assert.equal(missing.error, 'unavailable');
+  response = prepared.promise;
+  const pending = api.submit({ binding: b, text: 'retain my draft' });
+  await tick();
+  api.select(b, nativeSelection('gemini'));
+  prepared.resolve(plan);
+  const stale = await pending;
+  assert.equal(stale.accepted, false);
+  assert.equal(stale.error, 'stale_workspace');
+  assert.deepEqual(calls, ['prepare', 'prepare']);
+});
+
+test('a mismatched full-access receipt stays unknown and never proves acceptance', async t => {
+  const b = binding('native-receipt'), current = nativeSelection('opencode'), calls = [];
+  const api = controller(t, { confirm: async () => assert.fail('no native modal'),
+    invoke: async (method, params) => {
+      calls.push(method);
+      if (method === 'prepare') return plan;
+      assert(['submit', 'read'].includes(method));
+      return read('different-command', { execution: current });
+    } });
+  api.select(b, current);
+  const result = await api.submit({ binding: b, text: 'question' });
+  assert.equal(result.accepted, false);
+  assert.equal(result.unknown, true);
+  assert.equal(api.snapshot(b).unknown, true);
+  assert.deepEqual(calls, ['prepare', 'submit', 'read']);
+});
+
+test('full-access attachments use one prepared message with all original file references, including attachment-only input', async t => {
+  const b = binding('native-files'), current = nativeSelection('claude'), calls = [];
+  const attachments = [{ id: 'image', kind: 'image', path: 'C:/fixture/image.png' },
+    { id: 'document', kind: 'text', text: 'document body', path: 'C:/fixture/document.pdf' }];
+  const message = 'document body\nC:/fixture/image.png\nC:/fixture/document.pdf';
+  const api = controller(t, { confirm: async () => assert.fail('no native modal'),
+    invoke: async (method, params) => {
+      calls.push(method);
+      assert.equal(params.prompt, message);
+      return method === 'prepare' ? plan : read(params.commandId, { execution: current });
+    } });
+  api.select(b, current);
+  assert.equal((await api.submit({ binding: b, text: '', attachments, message })).accepted, true);
+  assert.deepEqual(calls, ['prepare', 'submit']);
+});
+
+test('full-access attachments cannot silently omit pending, failed, missing-path or unreferenced files', async t => {
+  const b = binding('native-files-rejected'), current = nativeSelection('opencode');
+  const api = controller(t, { invoke: () => assert.fail('invalid attachment must not dispatch') });
+  api.select(b, current);
+  for (const attachment of [{ loading: true, path: 'C:/fixture/x' }, { uploadFailed: true, path: 'C:/fixture/x' },
+    { kind: 'text', text: 'no original path' }, { path: 'C:/fixture/not-referenced' }]) {
+    const result = await api.submit({ binding: b, text: 'keep', attachments: [attachment], message: 'C:/fixture/x' });
+    assert.equal(result.accepted, false);
+    assert.equal(result.error, 'attachments_unavailable');
+  }
 });
 
 test('cancelled confirmation and unsupported attachments retain input without any submit', async t => {

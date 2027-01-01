@@ -16,6 +16,17 @@ const { selectionFor } = require('../server/agent-platform/catalog.js');
 const { digest } = require('../server/agent-platform/journal.js');
 const sha = text => createHash('sha256').update(text).digest('hex');
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('external attachment exchanges stay out of automatic cross-agent and Pi handoff', async t => {
+  const f = fixture(t), a = f.add('external-attachment');
+  await (await f.command(a, 'read\n<pi-file name="doc.txt" meta="text">DOCUMENT_BODY</pi-file>', 'claude')).send();
+  const next = await f.command(a, 'next', 'gemini');
+  const pi = await f.primary.preparePi(a.scope, { prompt: 'return' }, f.origin(a));
+  for (const text of [next.prepared.contextText, pi.contextText]) {
+    assert.doesNotMatch(text, /DOCUMENT_BODY|answer-claude|pi-file/);
+  }
+});
+
 const deferred = () => {
   let resolve;
   const promise = new Promise(yes => { resolve = yes; });
@@ -172,7 +183,8 @@ function fixture(t) {
           if (stateFor(scope).busy) throw Object.assign(Error('stale_parent'), { code: 'stale_parent' });
         };
       },
-      historyMessageText, isTerminalSuccess, historyLimits: RUNTIME_HISTORY_LIMITS, createConversationService });
+      historyMessageText, isTerminalSuccess, historyLimits: RUNTIME_HISTORY_LIMITS, createConversationService,
+      nativeAccess: false });
   }
   const primary = make();
   const origin = state => ({ branchEpoch: state.epoch });

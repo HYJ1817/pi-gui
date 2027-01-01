@@ -99,18 +99,21 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (draining) throw fail('stale_runtime');
     const blocked = beforeStart(workspace);
     if (blocked) throw fail(blocked);
-    if (external.size && visitOverlapping(workspace.root, () => true, external.values())) throw fail('workspace_in_use');
+    if (external.size && visitOverlapping(workspace.root, slot => !slot.shared, external.values())) throw fail('workspace_in_use');
   }
   async function reserveExternal(args) {
     guardStore();
-    if (!closed(args, ['id', 'cwd', 'cleanup'])) throw fail('invalid_request');
+    if (!closed(args, ['id', 'cwd', 'cleanup', 'shared']) ||
+        args.shared !== undefined && typeof args.shared !== 'boolean') throw fail('invalid_request');
     function admit(slot) {
       guardStore();
       if (draining) throw fail('stale_runtime');
       const root = slot.claim.root;
       const blocked = beforeStart({ root, cwd: root });
       if (blocked) throw fail(blocked);
-      if (visitOverlapping(root, other => other !== slot)) throw fail('workspace_in_use');
+      if (visitOverlapping(root, other => other !== slot && (!slot.shared || other.external && !other.shared))) {
+        throw fail('workspace_in_use');
+      }
     }
     const slot = externalSlot(args, { admit, current: value => external.get(value.id) === value, remove: releaseSlot });
     slot.key = rootKey(slot.claim.root);
@@ -1045,7 +1048,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     };
     if (!sharedPeers) { if (occupants?.size) throw fail('workspace_in_use'); }
     else {
-      if (occupants && [...occupants].some(l => l.external || !projectWorkspace(l.record.workspace))) throw fail('workspace_in_use');
+      if (occupants && [...occupants].some(l => l.external ? !l.shared : !projectWorkspace(l.record.workspace))) throw fail('workspace_in_use');
       if (!options.deferFactory) await proveShared();
     }
     // External reservations can arrive during the async tool-guard proof.

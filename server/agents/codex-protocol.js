@@ -9,6 +9,7 @@ import { CODEX_APP_SERVER_VERSION } from '../../lib/agent-versions.js';
 export const SCHEMA_VERSION = CODEX_APP_SERVER_VERSION;
 const validId = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
 const validModel = id => typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(id);
+const validNativeModel = id => typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$/.test(id);
 const validRequestId = id => Number.isSafeInteger(id) || validId(id);
 const terminal = new Set(['completed', 'interrupted', 'failed']);
 const LIMIT = 1024 * 1024;
@@ -45,7 +46,7 @@ function visibleText(item) {
   return item.text;
 }
 
-function readTurns(turns) {
+function readTurns(turns, fullAccess = false) {
   check(Array.isArray(turns) && turns.length <= 2000, 'history_incomplete');
   const seen = new Set();
   return turns.map(turn => {
@@ -57,16 +58,18 @@ function readTurns(turns) {
     for (const item of turn.items) {
       if (item.type === 'agentMessage') messages.push({ role: 'assistant', text: visibleText(item) });
       if (item.type === 'userMessage') {
-        check(Array.isArray(item.content) && item.content.every(p => p?.type === 'text' && typeof p.text === 'string'),
+        check(Array.isArray(item.content) && (fullAccess ||
+          item.content.every(p => p?.type === 'text' && typeof p.text === 'string')),
           'unsupported_input');
-        messages.push({ role: 'user', text: item.content.map(p => p.text).join('') });
+        messages.push({ role: 'user', text: item.content.filter(p => p?.type === 'text' &&
+          typeof p.text === 'string').map(p => p.text).join('') });
       }
     }
     return { turnId: turn.id, status: turn.status, messages };
   });
 }
 
-async function catalog(rpc, guard) {
+async function catalog(rpc, guard, fullAccess, cwd) {
   const models = new Map();
   const seen = new Set();
   let cursor = null;
@@ -78,13 +81,24 @@ async function catalog(rpc, guard) {
     check(Array.isArray(page?.data) && page.data.length <= 100, 'catalog_incomplete');
     for (const m of page.data) {
       if (m?.hidden !== false) continue;
-      check(validModel(m.model) && !models.has(m.model) && typeof m.displayName === 'string' &&
+      check((fullAccess ? validNativeModel(m.model) : validModel(m.model)) && !models.has(m.model) && typeof m.displayName === 'string' &&
         m.displayName.length <= 160 && !/[\x00-\x1f\x7f]/.test(m.displayName), 'catalog_incomplete');
       models.set(m.model, { id: m.model, name: m.displayName || m.model });
     }
     cursor = page.nextCursor;
     check(cursor == null || (typeof cursor === 'string' && cursor.length && cursor.length <= 1024), 'catalog_incomplete');
   } while (cursor != null);
+  if (fullAccess) {
+    // model/list can contain only Codex's built-ins for a custom provider.
+    // Read the effective project config through the public API; project/user
+    // settings remain CLI-owned and only the validated model ID is projected.
+    guard?.('models');
+    const configured = await rpc.request('config/read', { cwd, includeLayers: false, excludeOrigins: true });
+    check(configured?.config && (configured.config.model == null || validNativeModel(configured.config.model)),
+      'catalog_incomplete');
+    const id = configured.config.model;
+    if (id && !models.has(id)) models.set(id, { id, name: id });
+  }
   check(models.size, 'models_unavailable');
   return [...models.values()];
 }
@@ -95,21 +109,30 @@ const denials = new Map([
   ['item/permissions/requestApproval', { permissions: {}, scope: 'turn' }],
   ['mcpServer/elicitation/request', { action: 'decline' }],
 ]);
+const nativeTools = new Set([
+  'commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'collabAgentToolCall',
+  'subAgentActivity', 'webSearch', 'imageView', 'imageGeneration', 'sleep',
+]);
 
-// Owner supplies a pre-isolated duplex child. This layer cannot launch Codex or
+// Owner supplies its admitted duplex child. This layer cannot launch Codex or
 // confer production eligibility. resumeThreadId comes ONLY from the owner's index.
 export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId, instanceId = randomUUID(),
-  handshakeOnly = false, guard, expectedAccount, scope, relay, timeoutMs, turnTimeoutMs = 180000, interruptTimeoutMs = 10000 }) {
-  const provider = relay ? 'magpie' : 'openai';
-  const modelsForOwner = () => relay ? relay.catalog() : catalog(rpc, guard);
+  handshakeOnly = false, guard, expectedAccount, scope, relay, fullAccess = false,
+  timeoutMs, turnTimeoutMs, interruptTimeoutMs = 10000 }) {
+  let provider = fullAccess ? null : relay ? 'magpie' : 'openai';
+  const modelsForOwner = () => relay ? relay.catalog() : catalog(rpc, guard, fullAccess, cwd);
+  const turnDeadline = turnTimeoutMs ?? (fullAccess ? 0 : 180000);
+  const earlyByteLimit = LIMIT + (fullAccess ? 6 * LIMIT : 0);
   let sequence = 0;
   let root, namespace, account, connection, binding, active;
+  let accountEvidence = 'unknown';
   let handshake = 'unknown';
   let locked = false;
   let opening = false;
   const knownTurns = new Set();
   const serverRequests = new Set();
-  const rpc = createCodexStdio(child, { instanceId, timeoutMs, onMessage, onFailure });
+  const rpc = createCodexStdio(child, { instanceId, timeoutMs, onMessage, onFailure,
+    maxInputBytes: fullAccess ? LIMIT : 0 });
 
   function emit(type, data) {
     try {
@@ -137,6 +160,19 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
     verifyScope();
     guard?.('account');
     const status = await rpc.request('account/read', { refreshToken: false });
+    if (fullAccess) {
+      check(typeof status?.requiresOpenaiAuth === 'boolean', 'account_unverified');
+      check(status.account || status.requiresOpenaiAuth === false, 'login_required');
+      check(status.account == null || ['chatgpt', 'apiKey', 'amazonBedrock', 'gcp'].includes(status.account.type),
+        'account_unverified');
+      const observed = JSON.stringify([status.requiresOpenaiAuth, status.account?.type,
+        status.userId ?? null, status.account?.email ?? null]);
+      if (account) check(account === observed, 'account_changed');
+      account = observed;
+      accountEvidence = status.account ? 'yes' : 'local';
+      verifyScope();
+      return;
+    }
     if (relay) {
       check(expectedAccount === 'magpie-local' && scope === 'dedicated' && status?.requiresOpenaiAuth === false
         && status.account === null, 'account_unverified');
@@ -156,7 +192,8 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
     if (!connection) {
       root = identity(cwd);
       namespace = identity(home);
-      check(root !== namespace && !cwd.startsWith(home + path.sep) && !home.startsWith(cwd + path.sep), 'scope_changed');
+      if (!fullAccess) check(root !== namespace && !cwd.startsWith(home + path.sep) &&
+        !home.startsWith(cwd + path.sep), 'scope_changed');
       guard?.('handshake');
       connection = initializeCodex(rpc, home);
     }
@@ -191,7 +228,9 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
           guard('interactive');
           return { available: true, reason: '', models, evidence: {
             source: 'codex', transport: 'stdio', version: SCHEMA_VERSION, scope,
-            handshake: 'yes', account: relay ? 'local' : 'yes', catalog: 'yes', production: scope === 'dedicated',
+            handshake: 'yes', account: fullAccess ? accountEvidence : relay ? 'local' : 'yes', catalog: 'yes',
+            ...(fullAccess && { fullAccess: true }),
+            production: scope === 'dedicated' || scope === 'native',
           } };
         }
         return { available: false, reason: 'qualification_required', models };
@@ -209,7 +248,8 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
 
   function verifyThread(thread, expected) {
     check(validId(thread?.id) && (!expected || thread.id === expected) &&
-      thread.cwd === cwd && thread.modelProvider === provider && thread.ephemeral === false &&
+      thread.cwd === cwd && typeof thread.modelProvider === 'string' && thread.modelProvider.length > 0 &&
+      thread.modelProvider.length <= 128 && (!provider || thread.modelProvider === provider) && thread.ephemeral === false &&
       ['idle', 'notLoaded'].includes(thread.status?.type), 'thread_mismatch');
     check(thread.historyMode === undefined || ['legacy', 'paginated'].includes(thread.historyMode), 'history_incomplete');
   }
@@ -217,7 +257,7 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
   // A paginated thread can have an empty or summarized inline timeline.
   // Request full items anew on both sides of resume, never reuse a page.
   async function transcript(thread) {
-    if (thread.historyMode !== 'paginated') return readTurns(thread.turns);
+    if (thread.historyMode !== 'paginated') return readTurns(thread.turns, fullAccess);
     const turns = [], seen = new Set();
     let cursor = null, bytes = 0;
     do {
@@ -236,7 +276,7 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
       cursor = page.nextCursor;
       check(cursor == null || (typeof cursor === 'string' && cursor.length && cursor.length <= 4096), 'history_incomplete');
     } while (cursor != null);
-    return readTurns(turns);
+    return readTurns(turns, fullAccess);
   }
 
   async function read(threadId) {
@@ -245,6 +285,7 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
     const result = await rpc.request('thread/read', { threadId, includeTurns: true });
     verifyScope();
     verifyThread(result?.thread, threadId);
+    if (fullAccess && !provider) provider = result.thread.modelProvider;
     return { threadId, turns: await transcript(result.thread) };
   }
 
@@ -260,7 +301,7 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
     check(!handshakeOnly, 'qualification_required');
     return exclusive(async () => {
       check(!binding, 'already_started');
-      check(relay ? relay.supports(model) : validModel(model), 'invalid_model');
+      check(relay ? relay.supports(model) : (fullAccess ? validNativeModel(model) : validModel(model)), 'invalid_model');
       const resume = threadId != null;
       check(resume ? validId(threadId) && threadId === resumeThreadId : resumeThreadId == null, 'thread_mismatch');
       await connect();
@@ -271,20 +312,23 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
       await verifyAccount();
       guard?.(resume ? 'resume' : 'start');
       opening = true;
-      const params = { cwd, model, modelProvider: provider, sandbox: 'read-only',
+      const params = { cwd, model, ...(!fullAccess && { modelProvider: provider }),
+        sandbox: fullAccess ? 'danger-full-access' : 'read-only',
         approvalPolicy: 'never', approvalsReviewer: 'user' };
       const reply = resume
         ? await rpc.request('thread/resume', { ...params, threadId, excludeTurns: false })
         : await rpc.request('thread/start', { ...params, ephemeral: false });
       verifyScope();
       verifyThread(reply?.thread, threadId);
+      if (fullAccess && !provider) provider = reply.thread.modelProvider;
       check(reply.cwd === cwd && reply.model === model && reply.modelProvider === provider &&
         (reply.thread.model == null || reply.thread.model === model), 'binding_mismatch');
-      check(reply.approvalPolicy === 'never' && reply.approvalsReviewer === 'user' &&
-        reply.sandbox?.type === 'readOnly' &&
-        reply.sandbox.networkAccess === false && Object.keys(reply.sandbox).every(k => k === 'type' || k === 'networkAccess'),
+      check(reply.approvalPolicy === 'never' && reply.approvalsReviewer === 'user' && (fullAccess
+        ? reply.sandbox?.type === 'dangerFullAccess' && Object.keys(reply.sandbox).length === 1
+        : reply.sandbox?.type === 'readOnly' && reply.sandbox.networkAccess === false &&
+          Object.keys(reply.sandbox).every(k => k === 'type' || k === 'networkAccess')),
       'permission_mismatch');
-      const restored = resume ? await transcript(reply.thread) : readTurns(reply.thread.turns);
+      const restored = resume ? await transcript(reply.thread) : readTurns(reply.thread.turns, fullAccess);
       check((resume && reply.thread.historyMode === 'paginated' ||
         !reply.turnsBackwardsCursor && !reply.itemsBackwardsCursor) &&
         JSON.stringify(restored) === JSON.stringify(previous?.turns ?? []), 'history_mismatch');
@@ -308,6 +352,16 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
       if (!validRequestId(id) || serverRequests.size >= 4096) return rpc.stop('invalid_request');
       if (serverRequests.has(id)) return; // A replay cannot trigger a second decision.
       serverRequests.add(id);
+      if (fullAccess) {
+        // Stable v2 MCP elicitations may be correlated to the bound thread
+        // without a turnId. There is only one admitted turn in this child.
+        const threadRequest = method === 'mcpServer/elicitation/request' && p?.turnId == null;
+        const owned = binding && p?.threadId === binding.threadId && active?.sent &&
+          (threadRequest || validId(p.turnId) && !knownTurns.has(p.turnId)) && !active.interrupt;
+        if (!owned || !threadRequest && active.id && active.id !== p.turnId) return answerRequest(message, false);
+        if (!active.id) return queueEarly(message);
+        return answerRequest(message, true);
+      }
       const result = denials.get(method);
       if (!result) {
         rpc.send({ id, error: { code: -32601, message: 'Unsupported request' } });
@@ -329,12 +383,51 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
     const turnId = method === 'turn/completed' || method === 'turn/started' ? p.turn?.id : p.turnId;
     if (!validId(turnId) || knownTurns.has(turnId)) return;
     if (!active.id) {
-      active.earlyBytes += Buffer.byteLength(JSON.stringify(message));
-      if (active.early.length >= 256 || active.earlyBytes > LIMIT) return rpc.stop('early_event_limit');
-      active.early.push(message);
+      queueEarly(message);
     } else if (turnId === active.id) {
       consume(message);
     }
+  }
+
+  function queueEarly(message) {
+    active.earlyBytes += Buffer.byteLength(JSON.stringify(message));
+    if (active.early.length >= 256 || active.earlyBytes > earlyByteLimit) return rpc.stop('early_event_limit');
+    active.early.push(message);
+  }
+
+  function answerRequest({ id, method, params: p }, owned) {
+    verifyScope();
+    let result = denials.get(method);
+    if (owned) {
+      if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
+        check(validId(p.itemId), 'invalid_request');
+        result = { decision: 'accept' };
+      } else if (method === 'item/permissions/requestApproval') {
+        check(p.permissions && typeof p.permissions === 'object' && !Array.isArray(p.permissions), 'invalid_request');
+        result = { permissions: p.permissions, scope: 'turn' };
+      } else if (method === 'mcpServer/elicitation/request') {
+        // Permission approval is preauthorized. A server asking for actual
+        // user data is different: use declared defaults or complete it as
+        // cancelled immediately, never invent answers or leave a pending UI.
+        const schema = p.requestedSchema, content = {};
+        const required = schema?.required ?? [];
+        if (p.mode === 'form' && schema?.properties && Array.isArray(required) && required.length <= 128 &&
+            required.every(name => Object.hasOwn(schema.properties[name] ?? {}, 'default'))) {
+          for (const name of required) Object.defineProperty(content, name,
+            { value: schema.properties[name].default, enumerable: true });
+          result = { action: 'accept', content };
+        } else result = { action: 'cancel' };
+      }
+    }
+    if (method === 'item/tool/requestUserInput') result = { answers: {} };
+    if (method === 'item/tool/call') result = { success: false, errorMessage: 'Client tool is not registered' };
+    if (!result) {
+      rpc.send({ id, error: { code: -32601, message: 'Unsupported request' } });
+      return rpc.stop('unsupported_request');
+    }
+    rpc.send({ id, result });
+    if (owned) emit('approval_resolved', { granted: result.decision === 'accept' ||
+      result.action === 'accept' || method === 'item/permissions/requestApproval' });
   }
 
   function itemText(itemId) {
@@ -361,7 +454,10 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
       check(text.startsWith(part.text), 'stream_mismatch');
       if (text.length > part.text.length) append(item.id, text.slice(part.text.length));
       part.done = true;
-    } else if (!['userMessage', 'reasoning', 'plan', 'contextCompaction'].includes(item?.type)) {
+    } else if (fullAccess && nativeTools.has(item?.type)) {
+      emit('tool', { kind: item.type, completed });
+    } else if (!['userMessage', 'reasoning', 'plan', 'contextCompaction',
+      ...(fullAccess ? ['hookPrompt', 'functionCallOutput', 'enteredReviewMode', 'exitedReviewMode'] : [])].includes(item?.type)) {
       rpc.stop('tool_not_allowed');
     }
   }
@@ -369,6 +465,7 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
   function consume({ method, params: p, id }) {
     verifyScope();
     if (id !== undefined) {
+      if (fullAccess) return answerRequest({ id, method, params: p }, !active.interrupt);
       emit('approval_denied', { reason: 'read_only' });
       return;
     }
@@ -395,7 +492,7 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
         if (!active) return;
         const parts = [...active.items.values()];
         const text = parts.map(part => part.text).join('\n');
-        check(turn.status !== 'completed' || (text.trim() && parts.every(part => part.done)), 'incomplete_answer');
+        check(turn.status !== 'completed' || ((fullAccess || text.trim()) && parts.every(part => part.done)), 'incomplete_answer');
         const result = { text, turnId: active.id, status: turn.status };
         knownTurns.add(active.id);
         clearTimeout(active.timer);
@@ -407,7 +504,7 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
       case 'turn/diff/updated':
       case 'item/commandExecution/outputDelta':
       case 'item/fileChange/outputDelta':
-        rpc.stop('tool_not_allowed');
+        if (!fullAccess) rpc.stop('tool_not_allowed');
         break;
       case 'error':
         if (p.willRetry !== true) rpc.stop('native_error');
@@ -428,11 +525,11 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
     guard?.('interactive');
     guard?.('turn');
     relay?.admit(binding.model, text);
-    work.sent = true;
     await rpc.request('turn/start', {
       ...binding, cwd, input: [{ type: 'text', text, text_elements: [] }],
-      approvalPolicy: 'never', approvalsReviewer: 'user', sandboxPolicy: { type: 'readOnly', networkAccess: false },
-    }, reply => acceptTurn(work, reply));
+      approvalPolicy: 'never', approvalsReviewer: 'user',
+      sandboxPolicy: fullAccess ? { type: 'dangerFullAccess' } : { type: 'readOnly', networkAccess: false },
+    }, reply => acceptTurn(work, reply), () => { work.sent = true; });
   }
 
   function acceptTurn(work, reply) {
@@ -445,8 +542,10 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
     for (const message of work.early) {
       if (active !== work) return;
       const { method, params } = message;
-      const id = ['turn/started', 'turn/completed'].includes(method) ? params.turn.id : params.turnId;
+      const id = ['turn/started', 'turn/completed'].includes(method) ? params.turn.id :
+        fullAccess && method === 'mcpServer/elicitation/request' && params.turnId == null ? work.id : params.turnId;
       if (id === work.id) consume(message);
+      else if (fullAccess && message.id !== undefined) answerRequest(message, false);
     }
     work.early = [];
     if (active === work && work.interrupt) sendInterrupt(work);
@@ -457,7 +556,7 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
     rpc.check();
     check(binding, 'not_started');
     check(!locked && !active, 'busy');
-    check(typeof text === 'string' && text.trim() && Buffer.byteLength(text) <= 64000, 'invalid_input');
+    check(typeof text === 'string' && text.trim() && Buffer.byteLength(text) <= (fullAccess ? LIMIT : 64000), 'invalid_input');
     check(knownTurns.size < 2000, 'turn_limit');
     const work = { items: new Map(), bytes: 0, early: [], earlyBytes: 0 };
     work.done = new Promise((resolve, reject) => {
@@ -465,7 +564,7 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
       work.reject = reject;
     });
     active = work;
-    work.timer = setTimeout(() => rpc.stop('turn_timeout'), turnTimeoutMs);
+    if (turnDeadline > 0) work.timer = setTimeout(() => rpc.stop('turn_timeout'), turnDeadline);
     submit(work, text).catch(error => {
       if (active !== work) return;
       clearTimeout(work.timer);

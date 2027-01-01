@@ -51,7 +51,7 @@ import { runtimeDisplayTitle } from './session-title.js';
  */
 import { runtimeSessionAction, fetchRuntimeHistory, runtimeEditPreflight, runtimeEditResend, runtimeEditStatus, runtimeEditRecover,
   uploadFile, rehydrateUploads, readUploadFile, retireUpload, fetchFiles, searchWorkspaceFiles } from './api.js';
-import { bindAttachmentPicker, buildMessage, discardAttachment, filesFromDataTransfer, intakeAttachments, releaseAttachment, readNativeDraftImage } from './attachments.js';
+import { bindAttachmentPicker, buildMessage, buildNativeAgentMessage, discardAttachment, filesFromDataTransfer, intakeAttachments, releaseAttachment, readNativeDraftImage } from './attachments.js';
 import { attachmentFileType, attachmentSendBlocked } from './attachment-types.js';
 import { prepareAttachmentPreview } from './attachment-preview.js';
 import { renderAttachmentTray } from './attachment-view.js';
@@ -1408,7 +1408,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const attachmentTray = el('div', 'attach-tray rtc-attachment-tray'); attachmentTray.hidden = true;
   attachmentTray.setAttribute('role', 'list'); attachmentTray.setAttribute('aria-label', '待发送的附件');
   let renderedAttachments = null, renderedAttachmentRevision = -1, renderedImageBlocked = false;
-  const imageBlocked = target => models?.get(target)?.capability?.capabilities?.imageInput === false;
+  const imageBlocked = target => !(!channel && primaryAgentRouting()?.snapshot(target, true)?.selection?.permission === 'full') &&
+    models?.get(target)?.capability?.capabilities?.imageInput === false;
   const uploadScope = target => {
     const item = store.get(target)?.item;
     if (item?.draftUnavailable || !resumeWorkspace(item)) return null;
@@ -2186,11 +2187,36 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       view.pending = true;
       draw();
       const owner = record.owner && { ...record.owner }, loc = extractStableLocator(record.item, record.owner);
+      const scope = view.uploadScope, epoch = store.backendEpoch();
+      const submittedKeys = attachments.length ? [view.attachmentKey, view.temporaryBackup].filter(Boolean) : [];
       try {
-        const result = await primary.submit({ conversationId: target, text, attachments, draftRevision: revision });
+        if (attachments.length && (!ownsUpload(target, scope) || !attachments.every(a => view.attachments.includes(a)))) {
+          view.notice = uiText('附件所属会话已变化，草稿已保留。', 'Attachment ownership changed. Draft kept.');
+          return;
+        }
+        const message = primaryState.selection?.permission === 'full' ? buildNativeAgentMessage(text, attachments) : undefined;
+        const result = await primary.submit({ conversationId: target, text, attachments, message, draftRevision: revision });
+        const current = store.get(target), nowLoc = extractStableLocator(current?.item, current?.owner);
+        const sameOwner = current?.owner === owner || same(current?.owner, owner) && same(owner, current?.owner);
+        if (store.backendEpoch() !== epoch || current !== record || !sameOwner ||
+            !((!loc && !nowLoc) || sameStableLocator(loc, nowLoc))) return;
         if (result?.accepted === true || result?.unknown) {
           if (firstProjectSend && store.get(target) === record) record.item.primaryHistory = true;
-          if (result.accepted) clearSubmittedDraft(target, owner, loc, draft, revision);
+          if (result.accepted) {
+            clearSubmittedDraft(target, owner, loc, draft, revision);
+            if (attachments.length && ownsUpload(target, scope) && same(view.uploadScope, scope)) {
+              for (const attachment of attachments) {
+                if (view.attachments.includes(attachment)) discardAttachment(view.attachments, attachment.id);
+              }
+              view.attachmentRevision++;
+              view.attachmentNotice = '';
+              for (const key of submittedKeys) {
+                if (!clearAcceptedAttachments(key, attachments)) {
+                  view.attachmentNotice = uiText('附件已发送，请刷新后核对本地草稿。', 'Attachments sent. Check the local draft after refreshing.');
+                }
+              }
+            }
+          }
         }
       } catch {
         view.notice = uiText('发送未获确认，草稿已保留。', 'Sending was not confirmed. Draft kept.');
@@ -5232,9 +5258,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
     const primaryState = !channel && primaryAgentRouting()?.snapshot(id, true);
     if (primaryState?.selection || primaryState?.busy || primaryState?.running || primaryState?.cleanupPending) {
+      const attachmentsBlocked = primaryState.selection?.permission === 'full' && view.attachments.length &&
+        (!ownsUpload(id, view.uploadScope) || view.attachments.some(a => a.loading || attachmentSendBlocked(a) || !a.path));
       send.disabled = Boolean(missingFolder || selecting || r?.item.draftUnavailable || transportBlocked ||
         busy || runtimeSubmissionPending(id) || primaryState.busy || primaryState.running || primaryState.cleanupPending ||
-        r?.item.activity === 'running' || r?.item.activity === 'stopping');
+        attachmentsBlocked || r?.item.activity === 'running' || r?.item.activity === 'stopping');
       send.title = uiText('发送消息', 'Send message');
       send.setAttribute('aria-label', send.title);
       send.setAttribute('aria-busy', String(primaryState.busy || primaryState.running));

@@ -37,13 +37,13 @@ export function sameClaim(a, b) {
 
 // Only the backend driver owns this capability. The Registry owns the slot
 // and removes it only on a matching receipt from the original cleanup closure.
-export function externalSlot({ id, cwd, cleanup }, { admit, current, remove }) {
+export function externalSlot({ id, cwd, cleanup, shared = false }, { admit, current, remove }) {
   if (typeof id !== 'string' || !id.trim() || id.length > 256 || /[\x00-\x1f]/.test(id)
     || typeof cleanup !== 'function') throw fail('invalid_request');
   const claim = workspaceClaim(cwd);
   if (!claim.root || gitCoordinationUnknown(claim.gitCommon)) throw fail('stale_workspace');
   const instanceId = randomUUID();
-  const slot = { external: true, id, claim, retired: false, release };
+  const slot = { external: true, shared, id, claim, retired: false, release };
   // Capture the backend disposer at admission. A driver receipt alone never
   // authorizes dropping the workspace identity check.
   const disposeTemporary = Object.hasOwn(cleanup, 'disposeTemporary') ? cleanup.disposeTemporary : undefined;
@@ -84,7 +84,10 @@ export function externalSlot({ id, cwd, cleanup }, { admit, current, remove }) {
     pending = Promise.race([attempt.finally(() => { attempt = null; }), timeout])
       .then(({ receipt, removal }) => {
         if (!confirmed(receipt)) throw fail('cleanup_pending');
-        if (removal?.temporaryRemoved === true) {
+        if (removal?.workspacePreserved === true) {
+          if (!shared || removal.temporaryRemoved !== true || removal.cwdIdentity !== claim.identity ||
+              !sameClaim(claim, workspaceClaim(cwd))) throw fail('cleanup_pending');
+        } else if (removal?.temporaryRemoved === true) {
           if (!disposeTemporary || removal.cwdIdentity !== claim.identity || fs.lstatSync(cwd, { throwIfNoEntry: false })) {
             throw fail('cleanup_pending');
           }

@@ -880,7 +880,9 @@ export function renderModelPicker({
       // Keep the disambiguator intact even when a model ID equals the driver name.
       const origin = new Set([entry.driver.name, entry.provider.name]);
       for (const name of source.split(' · ')) origin.delete(name);
-      const sub = [...origin, source, uiText('隔离 · 无工具', 'Isolated · No tools')].filter(Boolean).join(' · ');
+      const sub = [...origin, source, route.permission === 'full'
+        ? uiText('完整权限 · 原生工具', 'Full access · Native tools')
+        : uiText('隔离 · 无工具', 'Isolated · No tools')].filter(Boolean).join(' · ');
       const on = primary?.agent === route.agent && primary.provider === route.provider && primary.model === route.model;
       const item = popItem({ label, sub, on, onClick() {
         if (!menuCurrent() || !routes.current() || !listWrap.contains(item) || isPopoverComposing()) return;

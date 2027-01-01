@@ -262,6 +262,14 @@ export function retainSubmittedUploads(files) {
   const owner = classicUploadOwner(S.state?.sessionId);
   if (owner) for (const file of files) submittedOwner.set(file, owner);
 }
+export function acceptSubmittedUploads(files) {
+  for (const file of files) submittedOwner.delete(file);
+  for (const [owner, parked] of parkedUploads) {
+    const remaining = parked.filter(file => !files.includes(file));
+    if (remaining.length) parkedUploads.set(owner, remaining);
+    else parkedUploads.delete(owner);
+  }
+}
 export function restoreSubmittedUploads(sessionId) {
   const owner = classicUploadOwner(sessionId);
   const files = parkedUploads.get(owner);
@@ -354,6 +362,17 @@ export function buildMessage(text, draft = S.attachments, hasNativeImage = image
     }
   }
   return parts.join('\n\n');
+}
+
+// External CLIs read uploaded originals with their native tools. Do not claim
+// an image was delivered as ImageContent when the wire carries its path.
+export function buildNativeAgentMessage(text, draft = S.attachments) {
+  if (draft.some(a => a.loading || attachmentSendBlocked(a) || typeof a.path !== 'string' || !a.path)) return null;
+  const parts = [buildMessage(text, draft, () => false)];
+  for (const a of draft.filter(a => a.kind === 'text')) {
+    parts.push(fileBlock(a.name, '原始文件引用', `本机路径：${a.path}\n可按需使用原生工具读取完整原文件。`));
+  }
+  return parts.filter(Boolean).join('\n\n');
 }
 
 export function attachmentImages(draft = S.attachments) {

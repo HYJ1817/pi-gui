@@ -1,11 +1,13 @@
 // Backend-only capability. HTTP/IPC arguments cannot mint or serialize the
 // WeakMap entry. The owner stores identity alongside the external profile,
-// never a credential. One controlled root per profile, outside every checkout.
+// never a credential. Review profiles own an isolated root; fullAccess
+// profiles bind the native user's home and the selected physical project.
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { fault } from './codex-stdio.js';
+import { scrubInternalEnv } from '../child-env.js';
 
 const profiles = new WeakMap();
 const occupied = new Map();
@@ -74,6 +76,12 @@ function inspectContents({ root, home, cwd, accountId }) {
 }
 
 function fingerprint(profile) {
+  if (profile.fullAccess) {
+    return createHash('sha256').update(JSON.stringify([
+      'native', profile.cwd, directory(profile.cwd), profile.home, directory(profile.home),
+      profile.sourceIdentity ?? null, profile.offlineLaunch ? 'simulation' : 'native',
+    ])).digest('hex');
+  }
   const { root, cwd, home, accountId, offlineLaunch } = profile;
   return createHash('sha256').update(JSON.stringify([
     root, cwd, home, directory(root), directory(cwd), directory(home),
@@ -84,15 +92,17 @@ function fingerprint(profile) {
 function current(profile, inspect = false) {
   try {
     requireSafe(fingerprint(profile) === profile.identity, 'scope_changed');
-    if (inspect) checkContents(profile);
+    if (inspect && !profile.fullAccess) checkContents(profile);
   } catch (error) {
     throw fault(error?.acceptance ? error.code : 'scope_changed');
   }
 }
 
 /**
- * Call only from trusted server composition. Supply a pre-created, private
- * root containing exactly two distinct direct children: material cwd and
+ * Call only from trusted server composition. fullAccess uses the real project
+ * cwd and native CODEX_HOME without reading or rewriting their configuration.
+ * Its identity pins directory identities and the optional installation source.
+ * Otherwise supply a pre-created, private root with two distinct children: material cwd and
  * dedicated CODEX_HOME. First use accepts empty home or just an independent
  * auth.json, never imports a regular user profile. After first use supply
  * the persisted identity from this capability and the bound accountId.
@@ -100,9 +110,30 @@ function current(profile, inspect = false) {
  * scope and requested capability. Unknown, thrown or async decisions deny.
  */
 export function createCodexProfile({ root, cwd, home, accountId, identity, resumeThreadId, magpie = false,
-  authorize, offlineLaunch } = {}) {
+  authorize, offlineLaunch, fullAccess = false, sourceIdentity } = {}) {
   try {
     requireSafe(typeof authorize === 'function' && (offlineLaunch === undefined || typeof offlineLaunch === 'function'));
+    requireSafe(typeof fullAccess === 'boolean');
+    if (fullAccess) {
+      home ??= process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+      requireSafe(typeof home === 'string' && path.isAbsolute(home) && path.resolve(home) === home &&
+        home !== path.parse(home).root && !home.startsWith('\\\\'));
+      requireSafe(!magpie && accountId == null && (sourceIdentity === undefined ||
+        typeof sourceIdentity === 'string' && sourceIdentity.length > 0 && sourceIdentity.length <= 1024));
+      requireSafe(resumeThreadId == null || identity && typeof resumeThreadId === 'string' &&
+        /^[a-zA-Z0-9_-]{1,128}$/.test(resumeThreadId));
+      // A newly installed native CLI may have only environment credentials.
+      // Initialize its normal namespace, leaving auth/config/session creation
+      // to Codex itself. Review profiles never enter this path.
+      fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+      home = fs.realpathSync.native(home);
+      const profile = { cwd, home, authorize, resumeThreadId, offlineLaunch, fullAccess, sourceIdentity };
+      profile.identity = fingerprint(profile);
+      requireSafe(identity == null || identity === profile.identity, 'scope_changed');
+      const capability = Object.freeze({ identity: profile.identity });
+      profiles.set(capability, Object.freeze(profile));
+      return capability;
+    }
     requireSafe(accountId == null || (typeof accountId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(accountId)));
     requireSafe(resumeThreadId == null || (identity && accountId && typeof resumeThreadId === 'string' &&
       /^[a-zA-Z0-9_-]{1,128}$/.test(resumeThreadId)));
@@ -135,7 +166,7 @@ export function claimCodexProfile(capability, cwd, instanceId) {
   const profile = profiles.get(capability);
   requireSafe(profile && profile.cwd === cwd);
   const { root, home, authorize, offlineLaunch, resumeThreadId, accountId } = profile;
-  const scope = offlineLaunch ? 'simulation' : 'dedicated';
+  const scope = offlineLaunch ? 'simulation' : profile.fullAccess ? 'native' : 'dedicated';
   const guard = action => {
     current(profile, action !== 'current');
     let allowed = false;
@@ -146,17 +177,31 @@ export function claimCodexProfile(capability, cwd, instanceId) {
     } catch { /* Missing lease or stale policy. */ }
     requireSafe(allowed, 'qualification_required');
   };
-  const owner = key(root);
+  // Native Codex supports concurrent children sharing its normal user home.
+  // The platform owns conversation/thread leases; only duplicate native
+  // instance identities are excluded here.
+  const owner = profile.fullAccess ? 'native:' + profile.identity + ':' + instanceId : key(root);
   requireSafe(!occupied.has(owner), 'profile_busy');
   const token = Symbol();
   occupied.set(owner, token);
   return {
-    scope, guard, home, accountId, resumeThreadId, offlineLaunch, magpie: profile.magpie,
-    env: {
+    scope, guard, home, accountId, resumeThreadId, offlineLaunch, magpie: profile.magpie, fullAccess: profile.fullAccess,
+    env: profile.fullAccess ? nativeEnvironment(home) : {
       ...(process.platform === 'win32' && { SystemRoot: process.env.SystemRoot }),
       TEMP: home, TMP: home, TMPDIR: home, HOME: home, USERPROFILE: home,
       APPDATA: home, LOCALAPPDATA: home, CODEX_HOME: home,
     },
     release() { if (occupied.get(owner) === token) occupied.delete(owner); },
   };
+}
+
+function nativeEnvironment(home) {
+  const env = { ...scrubInternalEnv(process.env), CODEX_HOME: home };
+  for (const name of Object.keys(env)) {
+    // Preserve native account/provider/MCP/skill settings and ordinary command
+    // lookup. Application IPC credentials and process injection are not CLI
+    // configuration and must not enter tools or MCP subprocesses.
+    if (/^(PI_GUI_|PI_CODEX_JOB$|ELECTRON_|NODE_OPTIONS$)/i.test(name)) delete env[name];
+  }
+  return env;
 }

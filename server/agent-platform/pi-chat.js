@@ -4,7 +4,7 @@ import { check } from './journal.js';
 
 const nativeId = id => typeof id === 'string' && /^[\w-]{1,128}$/.test(id);
 const terminal = status => ['completed', 'interrupted', 'failed'].includes(status);
-const actions = new Set(['launch', 'handshake', 'catalog', 'current', 'interactive', 'start', 'turn']);
+const actions = new Set(['launch', 'handshake', 'catalog', 'current', 'interactive', 'start', 'resume', 'turn']);
 
 function verifyCatalog(catalog, model, agent) {
   const e = catalog?.evidence;
@@ -17,23 +17,29 @@ function verifyCatalog(catalog, model, agent) {
 // One fresh, isolated RPC or CLI instance per command. The driver's inputDigest covers the
 // exact UTF-8 prompt (including any confirmed material), not journal JSON.
 export async function runFreshChat({ agent = 'pi', scope, job, model, text, registry, createDriver, profileFor,
-  guard, settleGuard, release, releaseTemporary = dispose => dispose(), verifyRoot }) {
+  guard, settleGuard, release, releaseTemporary = dispose => dispose(), verifyRoot, native, fullAccess: nativeAccess = false }) {
   check(!job.driver && !job.sent && !job.turnId && !job.freshAnswer && !job.failure, 'conflict');
   let profile, lease, driver, disposed = false;
   try {
     check(guard() === true, 'stale_workspace');
     check(!job.stopped, 'stopped');
-    check(typeof text === 'string' && text.trim() && !text.includes('\0') && !/^\s*[/!@]/.test(text), 'invalid_request');
-    check(Buffer.byteLength(text) <= 64000, 'input_limit');
+    check(typeof text === 'string' && text.trim() && !text.includes('\0'), 'invalid_request');
+    check(nativeAccess || !/^\s*[/!@]/.test(text), 'invalid_request');
+    check(Buffer.byteLength(text) <= (nativeAccess ? 1024 * 1024 : 64000), 'input_limit');
     const inputDigest = createHash('sha256').update(text).digest('hex');
     profile = profileFor(scope, inputDigest);
     check(profile, 'qualification_required');
+    const fullAccess = profile.fullAccess === true;
+    check(!nativeAccess || fullAccess, 'qualification_required');
+    check(fullAccess || !/^\s*[/!@]/.test(text), 'permission_denied');
+    check(Buffer.byteLength(text) <= (fullAccess ? 1024 * 1024 : 64000), 'input_limit');
+    check(!native?.identity || fullAccess && native.identity === profile.identity, 'profile_changed');
     const { identity, cwd } = profile;
     check(typeof identity === 'string' && /^[a-f0-9]{64}$/.test(identity) &&
       typeof cwd === 'string' && path.isAbsolute(cwd) && profile.threadId == null &&
       profile.model === model && profile.materialDigest === inputDigest &&
       typeof profile.claim === 'function' && typeof profile.dispose === 'function', 'isolation_unverified');
-    const root = path.dirname(cwd);
+    const root = fullAccess ? profile.root : path.dirname(cwd);
     verifyRoot(root);
     const cleanup = ({ instanceId }) => driver ? driver.close() : { instanceId, cleanup: 'confirmed', exited: true };
     // Registry retains this exact disposer across shutdown and cleanup retries.
@@ -42,7 +48,7 @@ export async function runFreshChat({ agent = 'pi', scope, job, model, text, regi
       disposed = true;
       return proof;
     };
-    lease = await registry.reserveExternal({ id: job.id, cwd, cleanup });
+    lease = await registry.reserveExternal({ id: job.id, cwd, cleanup, ...(fullAccess && { shared: true }) });
     const { instanceId } = lease;
     function live(accepted = false) {
       check((accepted ? settleGuard() : guard()) === true, 'stale_workspace');
@@ -79,7 +85,7 @@ export async function runFreshChat({ agent = 'pi', scope, job, model, text, regi
       if (event.type === 'terminal') ended = event;
     }
     live();
-    const capability = profile.claim({ authorize });
+    const capability = profile.claim({ authorize, ...(fullAccess && native?.threadId && { resumeThreadId: native.threadId }) });
     check(capability?.identity === identity, 'profile_changed');
     driver = createDriver({ cwd, instanceId, profile: capability, onEvent });
     job.driver = driver;
@@ -87,7 +93,7 @@ export async function runFreshChat({ agent = 'pi', scope, job, model, text, regi
     live();
     verifyCatalog(catalog, model, agent);
     job.driverScope = 'dedicated';
-    const binding = await driver.start({ model });
+    const binding = await driver.start({ model, ...(fullAccess && native?.threadId && { threadId: native.threadId }) });
     live();
     check(binding?.model === model && nativeId(binding.threadId) && binding.threadId !== scope.owner?.sessionId &&
       binding.threadId !== scope.nativeSessionId, 'thread_mismatch');
@@ -96,10 +102,13 @@ export async function runFreshChat({ agent = 'pi', scope, job, model, text, regi
     const answer = await driver.turn({ text });
     check(terminal(answer?.status) && nativeId(answer.turnId) && answer.turnId === job.turnId &&
       (!ended || ended.status === answer.status) && typeof answer.text === 'string' &&
-      !answer.text.includes('\0') && Buffer.byteLength(answer.text) <= 32768 &&
-      (answer.status !== 'completed' || answer.text.trim()), 'unknown');
+      !answer.text.includes('\0') && Buffer.byteLength(answer.text) <= (fullAccess ? 1024 * 1024 : 32768) &&
+      (fullAccess || answer.status !== 'completed' || answer.text.trim()), 'unknown');
+    const nativeThreadId = fullAccess ? answer.nativeThreadId : undefined;
+    check(!nativeThreadId || nativeId(nativeThreadId) &&
+      (!native?.threadId || nativeThreadId === native.threadId), 'thread_mismatch');
     live(true);
-    job.freshAnswer = { threadId: job.threadId, turnId: answer.turnId, status: answer.status, text: answer.text, identity };
+    job.freshAnswer = { threadId: nativeThreadId ?? job.threadId, turnId: answer.turnId, status: answer.status, text: answer.text, identity };
     return job.freshAnswer;
   } catch (error) {
     // Preserve the native acceptance classification even if release also fails.
