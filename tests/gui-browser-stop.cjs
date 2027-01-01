@@ -165,10 +165,11 @@ async function main() {
     path, process: { env: {}, versions: {} }, runningInSea: false, createSystemStorage,
     // Stop 只装配路由。两种宿主都关闭，误入 Agent 调用或存储时立即失败。
     agentRegistry: new Map([['codex', { createProfile: unexpectedAgentCall, createInteractive: unexpectedAgentCall }]]),
+    externalSettings: Object.freeze({}), resolveEntry: unexpectedAgentCall, createExternalProfile: unexpectedAgentCall,
     os: require('node:os'), createChatAgentHost: () => ({ reviewParent: null }),
     platformHost: null, reviewPermits: null, reviewModels: [],
     pinReviewSource: unexpectedAgentCall, createPiReviewProfile: unexpectedAgentCall, piReviewInstallation: unexpectedAgentCall,
-    createAgentPlatform: () => ({ handle: unexpectedAgentCall }), taskScope: unexpectedAgentCall,
+    createAgentPlatform: () => ({ handle: unexpectedAgentCall }), taskScope: unexpectedAgentCall, readMagpieCatalog: unexpectedAgentCall,
     createAgentMaterial: unexpectedAgentCall, screen: unexpectedAgentCall,
     createStoreDisk: unexpectedAgentCall, createStorePermissions: unexpectedAgentCall,
     createDelegations: unexpectedAgentCall, createLedger: unexpectedAgentCall,

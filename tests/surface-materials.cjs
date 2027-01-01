@@ -409,9 +409,9 @@ function aaMatrix({ stress = false } = {}) {
     const f = dom('runtime-picker.js'); const w = f.window;
     check('Runtime reuses the shared composer material without replacing owner-scoped model callbacks', () => {
       const models = [{ providerId: 'fixture', modelId: 'a', name: 'A' }, { providerId: 'fixture', modelId: 'b', name: 'B' }];
-      let changes = 0, selected;
+      let changes = 0, selected, catalogValid = true;
       const picker = w.createRuntimeModelPicker({
-        getState: () => ({ models, current: models[0], levels: [], pending: false, available: true }),
+        getState: () => ({ models, current: models[0], levels: [], pending: false, available: true, catalogValid }),
         scope: () => 'owner-a', onSelect: choice => { changes++; selected = choice; }, onSelectThinking: () => {},
       });
       w.document.body.append(picker.button); picker.sync(); picker.button.click();
@@ -423,6 +423,9 @@ function aaMatrix({ stress = false } = {}) {
       assert.equal(selected.modelId, 'b');
       assert.equal(changes, 1);
       assert.equal(panel.hidden, false);
+      catalogValid = false;
+      panel.querySelector('[data-model-id="b"]').click();
+      assert.equal(changes, 1, 'invalidated catalogue rejects the retained model action');
       picker.dispose();
       assert.equal(panel.hidden, true);
       assert.equal(panel.isConnected, true, 'shared shell survives adapter disposal');
