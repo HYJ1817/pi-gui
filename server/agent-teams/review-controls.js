@@ -1,5 +1,6 @@
 import { isDeepStrictEqual as same } from 'node:util';
 import { check, fields, digest } from './contract.js';
+import { freeze } from './coordinator.js';
 
 // Only the original server process owns these controllers and Registry leases.
 // The durable command/member IDs identify the work. A restored journal alone
@@ -9,8 +10,9 @@ export function reviewControls(shared, binding) {
   const pending = shared.reviewCleanup ??= new Map();
 
   function begin(run, scope) {
+    check(!active.has(run.id), 'conflict');
     const controller = new AbortController();
-    const job = { controller, binding, commandId: run.commandId, scope };
+    const job = { controller, binding, commandId: run.commandId, scope, generation: run.coordination?.generation };
     active.set(run.id, job);
     return {
       signal: controller.signal,
@@ -23,9 +25,37 @@ export function reviewControls(shared, binding) {
     };
   }
 
+  function assertOwner(run) {
+    const job = active.get(run.id);
+    check(!job || job.commandId === run.commandId && same(job.binding, binding), 'denied');
+  }
+
+  function cancel(scope, run) {
+    assertOwner(run);
+    check(run.taskId === scope.taskId && run.coordination.state === 'stopped', 'conflict');
+    const job = active.get(run.id);
+    if (!job) return;
+    check(same(job.scope, scope) && job.generation + 1 === run.coordination.generation, 'denied');
+    job.controller.abort();
+  }
+
+  // The private writer can lose its acknowledgement after publishing. A
+  // readback must prove this stop before signalling the original controller.
+  function stopBatch(scope, store, transition, confirmed) {
+    let published;
+    try {
+      published = store.change(scope.projectId, transition);
+    } catch (error) {
+      published = store.read(scope.projectId).runs.find(r => r.taskId === scope.taskId &&
+        r.coordination?.state === 'stopped' && confirmed(r));
+      if (!published) throw error;
+    }
+    cancel(scope, published);
+  }
+
   function describe(run) {
     const job = active.get(run.id);
-    const visible = job && job.commandId === run.commandId && same(job.binding, binding);
+    const visible = !run.sealed && job && job.commandId === run.commandId && same(job.binding, binding);
     // A failed seal leaves only unknown placeholders. Once the dispatch
     // finishes, its exact retained lease is still safe to release.
     const cleanup = !job ? run.members.filter(member => {
@@ -53,7 +83,18 @@ export function reviewControls(shared, binding) {
     check(run, 'not_found');
     if (stop) {
       const job = active.get(run.id);
-      check(!run.sealed && job && job.commandId === command.commandId && same(job.binding, binding), 'not_found');
+      check(job && job.commandId === command.commandId && same(job.binding, binding) && same(job.scope, scope), 'not_found');
+      if (run.coordination?.state === 'stopped') return cancel(scope, run);
+      check(!run.sealed, 'not_found');
+      if (run.coordination) {
+        const original = r => r.id === run.id && r.taskId === scope.taskId && r.commandId === run.commandId;
+        return stopBatch(scope, store, state => {
+          const target = state.runs.find(original);
+          check(target && !target.sealed && target.coordination.generation === job.generation, 'conflict');
+          freeze(target);
+          return target;
+        }, original);
+      }
       job.controller.abort();
       return;
     }
@@ -75,5 +116,5 @@ export function reviewControls(shared, binding) {
       pending.delete(memberId);
     } finally { entry.busy = false; }
   }
-  return { begin, describe, control, boundScope };
+  return { begin, describe, control, boundScope, assertOwner, active: run => active.has(run.id), cancel, stopBatch };
 }

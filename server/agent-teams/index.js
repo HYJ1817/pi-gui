@@ -1,10 +1,13 @@
+import { bindingActions, bindingView, updateBinding } from './bindings.js';
 import { randomUUID } from 'node:crypto';
 import { TeamError, check, conflicts, digest, execution, fields, line, opinion, presetContent, ref, totals } from './contract.js';
 import { challengeManual, startManual, submitManual } from './manual.js';
 import { compareManual, manualReport } from './measurement.js';
 import { projectStore } from './store.js';
 import { reviewControls } from './review-controls.js';
-import { reviewCapability, startReview } from './review.js';
+import { eligible as eligibleReviewer, reviewCapability, startReview } from './review.js';
+import { teamControl, teamCommands } from './coordinator.js';
+import { present, receiptFor } from './workflow.js';
 export { measureTeams } from './measurement.js';
 
 function identity(value) {
@@ -12,13 +15,17 @@ function identity(value) {
 }
 
 function save(state, command, grant) {
-  fields(command, ['type', 'revision', 'presetId', 'name', 'roles']);
+  fields(command, ['type', 'revision', 'presetId', 'name', 'roles', 'workflow']);
   const content = presetContent(command);
   check(grant.canManual === true || content.roles.every(role => role.profile), 'denied');
   const current = state.presets.find(p => p.id === command.presetId);
   check(current || command.presetId === undefined, 'conflict');
   check(!state.presets.some(p => p !== current && p.name === content.name), 'conflict');
-  if (current) Object.assign(current, content, { version: current.version + 1 });
+  if (current) {
+    check(!current.workflow || command.workflow !== undefined, 'conflict');
+    if (command.workflow === null) delete current.workflow;
+    Object.assign(current, content, { version: current.version + 1 });
+  }
   else {
     check(state.presets.length < 32, 'capacity');
     state.presets.push({ id: randomUUID(), version: 1, ...content });
@@ -35,6 +42,7 @@ function record(state, scope, command, now) {
   fields(command, ['type', 'revision', 'runId', 'summary', 'dissent', 'revisit', 'priorId']);
   const run = taskRun(state, scope, command.runId);
   check(run.sealed && !run.followup?.pending && !run.recordId, 'conflict');
+  check(!run.coordination || run.coordination.state === 'completed', 'conflict');
   check(run.members.some(m => m.status === 'returned'), 'no_evidence');
   const prior = state.records.find(r => r.id === command.priorId && r.mode === run.mode);
   check(!command.priorId || prior, 'conflict');
@@ -52,6 +60,7 @@ function start(state, scope, command, capability, now) {
   fields(command, ['type', 'revision', 'presetId', 'issue', 'materialDigest', 'maxTokens', 'durationMs', 'mode']);
   const preset = state.presets.find(p => p.id === command.presetId);
   check(preset && command.materialDigest === capability.material.digest && command.mode === capability.mode, 'conflict');
+  check(!preset.workflow, 'denied');
   check(preset.roles.every(role => role.profile && role.model), 'unavailable');
   const { maxTokens, durationMs } = command;
   check(Number.isSafeInteger(maxTokens) && maxTokens >= preset.roles.length && maxTokens <= 1_000_000
@@ -69,7 +78,7 @@ function start(state, scope, command, capability, now) {
 function followup(state, scope, command, capability, now) {
   fields(command, ['type', 'revision', 'runId', 'from', 'to']);
   const run = taskRun(state, scope, command.runId);
-  check(run.mode !== 'manual' && run.sealed && !run.followup && !run.recordId, 'conflict');
+  check(!run.coordination && run.mode !== 'manual' && run.sealed && !run.followup && !run.recordId, 'conflict');
   check(run.mode === capability.mode && digest(run.material) === digest(capability.material), 'material_unverified');
   const { tokens } = totals(run.members);
   check(now < run.deadline && tokens !== null && tokens < run.maxTokens, 'budget');
@@ -143,14 +152,17 @@ export function createAgentTeamsService({ dataDir, authorize, delegateReadOnly, 
     let capability = null, reason = null;
     try { capability = execution(grant, delegateReadOnly, now(), scope); }
     catch (error) { reason = error instanceof TeamError ? error.code : 'unqualified'; }
+    const reviewers = reviewCapability(review);
     return {
+      ...bindingView(state, scope, grant.canBindTeams === true && grant.canEdit === true, role => eligibleReviewer(reviewers, role)),
       revision, presets, records, scopeKey: digest(scope), manualReport: manualReport(runs),
       canEdit: grant.canEdit === true, canRecord: grant.canRecord === true,
       canManual: grant.canManual === true, capability, reason, challengeEnabled: challengeEnabled === true,
-      manualChallengeEnabled: manualChallengeEnabled === true, review: reviewCapability(review),
+      manualChallengeEnabled: manualChallengeEnabled === true, review: reviewers,
       runs: runs.map(run => {
         if (run.mode === 'review') {
-          return { ...run, ...controls.describe(run), usage: run.sealed ? totals(run.members) : null,
+          const visible = run.coordination ? present(run, controls, presets) : run;
+          return { ...visible, ...controls.describe(run), usage: run.sealed ? totals(run.members) : null,
             pairs: run.sealed ? conflicts(run.members) : [], combined: null, blocked: 'closed' };
         }
         if (run.mode === 'manual') {
@@ -217,7 +229,10 @@ export function createAgentTeamsService({ dataDir, authorize, delegateReadOnly, 
     store.change(scope.projectId, state => {
       const target = taskRun(state, scope, run.id);
       check(digest(target) === digest(run), 'conflict');
-      const answers = uniqueAnswers(state.runs.flatMap(r => [...r.members, r.followup?.answer].filter(Boolean)), results);
+      const previous = state.runs.flatMap(r => [...r.members, r.followup?.answer,
+        ...(r.coordination?.tasks ?? []).flatMap(t => t.attempts.flatMap(a =>
+          [a.answer, a.conflictSource && { source: a.conflictSource }]))].filter(Boolean));
+      const answers = uniqueAnswers(previous, results);
       if (follow) {
         const answer = answers[0];
         const newEvidence = answer.status === 'returned' && !!answer.evidenceRef
@@ -244,7 +259,19 @@ export function createAgentTeamsService({ dataDir, authorize, delegateReadOnly, 
     }
     if (type === 'startReview') {
       await permission(scope, type, command);
-      await startReview({ host: review, scope, command, store, permission, now, seal, controls });
+      await startReview({ host: review, scope, command, store, permission, now, seal, controls, uniqueAnswers });
+      return read(scope);
+    }
+    if (bindingActions.includes(type)) {
+      const grant = await permission(scope, type, command);
+      const reviewers = type === 'bindTeam' ? reviewCapability(review) : null;
+      updateBinding({ store, scope, command, grant, eligible: role => eligibleReviewer(reviewers, role) });
+      return read(scope);
+    }
+    if (teamCommands.includes(type)) {
+      const grant = await permission(scope, type, command);
+      check((type === 'decideTask' ? grant.canRecord : grant.canEdit) === true, 'denied');
+      teamControl({ scope, command, store, controls, now, eligible: role => eligibleReviewer(reviewCapability(review), role) });
       return read(scope);
     }
     const manual = ['startManual', 'submitManual', 'challengeManual', 'compareManual'].includes(type);
@@ -297,7 +324,7 @@ export function createAgentTeamsService({ dataDir, authorize, delegateReadOnly, 
   // No team records or task identities leave the store on this path.
   function reviewAbsent(projectId, commandId) {
     check(typeof commandId === 'string' && /^[0-9a-f-]{36}$/.test(commandId));
-    return !store.read(ref(projectId)).runs.some(run => run.mode === 'review' && run.commandId === commandId);
+    return !receiptFor(store.read(ref(projectId)), commandId);
   }
   return { read, act, controlBound, reviewAbsent };
 }
