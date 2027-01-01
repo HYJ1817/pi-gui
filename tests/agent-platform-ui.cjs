@@ -88,7 +88,9 @@ test('chat shell keeps detached drafts, rejects obsolete responses and rebinds C
   const globals = ['window', 'document', 'HTMLElement', 'Node', 'getComputedStyle', 'CustomEvent', 'MutationObserver',
     'requestAnimationFrame', 'cancelAnimationFrame', 'localStorage', 'sessionStorage', 'Event', 'fetch'];
   const saved = globals.map(key => Object.getOwnPropertyDescriptor(globalThis, key));
+  let shell;
   t.after(() => {
+    shell?.dispose();
     window.close();
     globals.forEach((key, i) => {
       if (saved[i]) Object.defineProperty(globalThis, key, saved[i]);
@@ -180,7 +182,7 @@ test('chat shell keeps detached drafts, rejects obsolete responses and rebinds C
   assert.ok(runtimeStore.seed({ backendInstance: 'test', items }));
   const pane = initRightPane();
   configureSecondaryPane(pane, { getScope: gitConversationScope });
-  const shell = createChatAgents({ pane, toast() {}, onSwitch() {}, cancelPending() {} });
+  shell = createChatAgents({ pane, toast() {}, onSwitch() {}, cancelPending() {} });
   const find = selector => document.querySelector(selector);
   find('#runtimeView').innerHTML = '<div class="runtime-conversation"><div class="rtc-composer"><textarea></textarea></div></div>';
   const click = async selector => { find(selector).click(); await tick(); };

@@ -57,6 +57,8 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
     Number.isSafeInteger(historyLimits?.bytes) && historyLimits.bytes > 0);
   const base = path.join(dataDir, 'agent-primary');
   const pins = new Map(), instances = new Map(), admitting = new Map();
+  const stopped = new Map();
+  const stopKeyFor = (scope, id) => digest([scopeIdentity(scope), id]);
   let dataWitness, rootWitness, disk;
 
   function physical(scope, profileRoot) {
@@ -139,7 +141,7 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
     return { key: digest(['primary-v1', ...scopeIdentity(scope), directory, branchId]),
       directory, identity: scopeIdentity(scope), branchId };
   }
-  function adoptDraft(scope, native) {
+  function adoptDraft(scope, native, boundary) {
     if (!scope.conversationId || !scope.owner?.sessionId) return;
     const draftScope = { ...scope, owner: null };
     const draftBinding = bindingFor(draftScope, native.binding.directory, null);
@@ -154,6 +156,15 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
     check(draft.engine.chats.every(row => !row.pending && !row.unknown && !row.cleanupPending) &&
       draft.commands.every(row => row.error || draft.engine.commands.some(command => command.commandId === row.commandId)),
     'unknown');
+    if (!draft.engine.chats.some(row => row.turns.length)) return;
+    // Pi startup can allocate an owner before the first actual prompt. Until
+    // that prompt is recorded, only read and prepare against the original draft.
+    if (!native.anchor.nativeUserCount && boundary === null && registry.ownsPrimaryDraft?.(scope.owner) &&
+        !existing.commands.length && !draft.adoptedTo) {
+      native.binding = draftBinding;
+      native.draftScope = draftScope;
+      return;
+    }
     const bridge = native.entries.some(entry => entry.type === 'message' && entry.message?.role === 'user' &&
       draft.piInputs.some(input => input.wireDigest === digest(historyMessageText(entry.message.content))));
     check(bridge, 'history_mismatch');
@@ -217,7 +228,7 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
       digest: digest([scope.owner, branchEpoch, entries]),
       anchor: { nativeSessionId: scope.owner.sessionId, branchId, afterEntryId: cut.leafId,
         nativeUserCount: users.length, afterUserIndex: users.length - 1, afterUserEntryId: users.at(-1)?.id ?? null } };
-    adoptDraft(scope, native);
+    adoptDraft(scope, native, boundary);
     return native;
   }
   function instance(scope, native) {
@@ -237,7 +248,7 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
         return result;
       }),
     };
-    saved = { binding, originalScope: null, epoch: null, busy: false, service:
+    saved = { binding, originalScope: null, epoch: null, busy: false, admitted: new Set(), service:
       createConversationService({ journal,
         current(target) {
           try { journal.verify(target); return true; } catch { return false; }
@@ -341,7 +352,8 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
     check(closed(params, pi ? ['prompt'] : ['prompt', 'selection']));
     const chosen = pi ? null : selection(params.selection);
     const native = await source(scope, origin), item = instance(scope, native);
-    const result = view(scope, item);
+    check(pi || !native.draftScope, 'history_unavailable');
+    const result = view(native.draftScope ?? scope, item);
     check(result.status === 'idle' && !result.cleanupPending && !item.busy, 'conflict');
     const state = access(scope, native.binding);
     const projected = exchanges(native, state, result);
@@ -359,6 +371,29 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
       result.revision, state.engine.revision, chosen, params.prompt, history.text]) };
     return { native, item, result, projected, state, chosen, history, proof };
   }
+  // When Pi cannot supply a bounded branch, only a proven absence of any
+  // ledger for this native session (or its first draft) permits a native send.
+  // This exceptional path also handles ledgers created by earlier builds.
+  function noMatchingLedger(scope, origin, commandId) {
+    live(scope, origin.branchEpoch);
+    const directory = physical(scope);
+    access(scope, bindingFor(scope, directory, null));
+    if (!disk) return true;
+    const ids = new Set(disk.ids()), identity = scopeIdentity(scope);
+    for (const id of pins.keys()) check(ids.has(id), 'storage');
+    for (const id of ids) {
+      const bytes = disk.read(id)?.bytes;
+      check(bytes, 'storage');
+      const { state, checksum } = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      const binding = state?.binding;
+      check(binding && Array.isArray(binding.identity) && uuid(binding.key) === id &&
+        digest(state) === checksum, 'storage');
+      if (binding.directory === directory && same(binding.identity.slice(0, 4), identity.slice(0, 4)) &&
+          (binding.identity[4] === identity[4] || scope.conversationId && binding.identity[4] === null) &&
+          (!commandId || state.commands.some(row => row.commandId === commandId))) return false;
+    }
+    return true;
+  }
   async function read(scope, params = {}, origin) {
     check(closed(params, ['commandId']) && (params.commandId === undefined || uniqueId(params.commandId)));
     // With no ledger a Pi-only visit never needs to fetch the native tree.
@@ -371,13 +406,22 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
     let native, item;
     try { native = await source(scope, origin); item = instance(scope, native); }
     catch (error) {
+      if (!params.commandId && error?.code === 'history_unavailable' && noMatchingLedger(scope, origin)) {
+        return { revision: 0, selection: null, turns: [], live: null, status: 'idle', cleanupPending: false };
+      }
       if (!params.commandId) throw error;
       item = cached(scope, params, origin);
       return view(item.originalScope, item, params.commandId);
     }
-    const result = view(scope, item, params.commandId);
+    if (params.commandId && stopped.has(stopKeyFor(scope, params.commandId)) &&
+        !access(scope, item.binding).commands.some(row => row.commandId === params.commandId)) {
+      return { ...view(native.draftScope ?? scope, item), commandId: params.commandId, sendError: 'stopped' };
+    }
+    const result = view(native.draftScope ?? scope, item, params.commandId);
     const projected = exchanges(native, access(scope, item.binding), result);
-    return { ...result, ...(projected.nativeInputs.length && { nativeInputs: projected.nativeInputs }) };
+    const needsPiHandoff = (!scope.owner || !!native.draftScope) && result.turns.length > 0 ||
+      projected.groups.some(group => group.external && !projected.delivered.has(group.commandId));
+    return { ...result, needsPiHandoff, ...(projected.nativeInputs.length && { nativeInputs: projected.nativeInputs }) };
   }
   async function prepare(scope, params, origin) {
     const prepared = await plan(scope, params, origin);
@@ -388,6 +432,7 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
       same(params.selection, selection(params.selection))), 'invalid_request');
     const native = await source(scope, origin);
     const chosen = params.selection === null ? null : selection(params.selection);
+    check(!chosen || !native.draftScope, 'history_unavailable');
     access(scope, native.binding, state => { state.selection = chosen; });
     return { selection: chosen };
   }
@@ -410,34 +455,59 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
   }
   async function dispatch(scope, params, origin, chosen, admission) {
     const intent = digest([params.prompt, chosen, params.proof, params.confirm]);
+    const stopKey = stopKeyFor(scope, params.commandId);
     let native, item;
     try { native = await source(scope, origin); item = instance(scope, native); }
     catch (error) {
       // Replaying an original command may read its receipt through the same
       // in-memory authority used by polling/Stop. This path can never send.
-      try { item = cached(scope, params, origin); } catch { throw error; }
+      try { item = cached(scope, params, origin); } catch {
+        // A replay after restart has no in-memory admission. A Stop cannot
+        // prove zero sends when an earlier durable receipt might exist.
+        if (admission.cancelled && noMatchingLedger(scope, origin, params.commandId)) {
+          stopped.set(stopKey, intent);
+          throw notSent(Object.assign(Error('stopped'), { code: 'stopped' }));
+        }
+        throw error;
+      }
       return replay(item.originalScope, item, params.commandId, intent);
     }
     const old = access(scope, item.binding).commands.find(row => row.commandId === params.commandId);
-    if (old) return replay(scope, item, params.commandId, intent);
+    if (old) return replay(native.draftScope ?? scope, item, params.commandId, intent);
     let prepared;
     try {
+      if (stopped.has(stopKey)) {
+        check(stopped.get(stopKey) === intent, 'conflict');
+        admission.cancelled = true;
+      }
+      check(!admission.cancelled, 'stopped');
       prepared = await plan(scope, { prompt: params.prompt, selection: chosen }, origin);
       check(!admission.cancelled, 'stopped');
       check(prepared.item === item && same(prepared.proof, params.proof), 'conflict');
       check(!item.busy, 'conflict');
-    } catch (error) { throw notSent(error); }
+    } catch (error) {
+      if (!admission.cancelled) throw notSent(error);
+      stopped.set(stopKey, intent);
+      access(scope, item.binding, state => {
+        check(!state.commands.some(row => row.commandId === params.commandId), 'conflict');
+        state.commands.push({ commandId: params.commandId, intent, error: 'stopped',
+          revision: state.engine.chats[0]?.revision ?? 0, anchor: native.anchor });
+      });
+      stopped.delete(stopKey);
+      throw notSent(Object.assign(Error('stopped'), { code: 'stopped' }));
+    }
     item.busy = true; item.originalScope = copy(scope); item.epoch = native.epoch;
     const engineOrigin = { contextText: prepared.history.text, branchEpoch: native.epoch,
       assertCurrent: prepared.native.assertCurrent };
     try {
-      if (scope.owner === null) registry.preservePrimaryDraft?.(scope.conversationId);
+      if (scope.owner === null) item.releaseDraft = registry.preservePrimaryDraft?.(scope.conversationId);
       access(scope, item.binding, state => {
         check(!state.commands.some(row => row.commandId === params.commandId), 'conflict');
         state.commands.push({ commandId: params.commandId, intent, prompt: params.prompt,
           revision: prepared.result.revision, anchor:
           { ...native.anchor, sequence: state.commands.length + 1 } });
       });
+      item.admitted.add(params.commandId);
       const state = access(scope, item.binding), chat = state.engine.chats[0];
       const command = { commandId: params.commandId, prompt: params.prompt, model: chosen.model,
         selection: chosen, confirm: true, revision: chat?.revision ?? 0, ...(chat && { id: chat.id }) };
@@ -467,9 +537,21 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
         }
       } catch { /* A failed read cannot prove zero sends. Keep the durable barrier. */ }
       if (error?.code === 'cleanup_pending') throw error;
-      if (absent || rejected) throw notSent(error);
+      if (absent || rejected) {
+        releaseUnusedDraft(scope, item);
+        throw notSent(error);
+      }
       throw error;
     } finally { item.busy = false; }
+  }
+  function releaseUnusedDraft(scope, item) {
+    if (!item.releaseDraft) return;
+    const state = access(scope, item.binding);
+    if (state.engine.chats.some(row => row.pending || row.unknown || row.cleanupPending || row.turns.length) ||
+        state.commands.some(row => !row.error && !state.engine.commands.some(command =>
+          command.commandId === row.commandId && command.error && command.error !== 'unknown'))) return;
+    item.releaseDraft();
+    item.releaseDraft = null;
   }
   function replay(scope, item, commandId, intent) {
     const state = access(scope, item.binding);
@@ -479,6 +561,8 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
     const stored = state.engine.commands.find(row => row.commandId === commandId);
     check(stored, 'unknown');
     if (stored.error) {
+      check(!state.engine.chats.some(row => row.id === stored.id && row.cleanupPending &&
+        state.engine.commands.findLast(command => command.id === row.id) === stored), 'cleanup_pending');
       const error = Object.assign(Error(stored.error), { code: stored.error });
       throw stored.error === 'unknown' ? error : notSent(error);
     }
@@ -493,7 +577,7 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
     const prepared = await plan(scope, params, origin, true);
     const wireText = prepared.history.text + params.prompt;
     const commands = prepared.history.selected.map(group => group.commandId);
-    if (commands.length || scope.owner === null && prepared.result.turns.length) access(scope, prepared.item.binding, state => {
+    if (commands.length || (!scope.owner || prepared.native.draftScope) && prepared.result.turns.length) access(scope, prepared.item.binding, state => {
       const wireDigest = digest(wireText);
       if (!state.piInputs.some(row => row.wireDigest === wireDigest)) {
         state.piInputs.push({ wireDigest, prompt: params.prompt, commands });
@@ -511,19 +595,13 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
     if (scope.owner) live(scope, origin?.branchEpoch);
     const identity = scopeIdentity(scope);
     const nativeId = scope.owner?.sessionId ?? registry?.historyTarget(scope.conversationId)?.sessionId ?? null;
-    const matches = [...instances.values()].filter(item => same(item.binding.identity, scopeIdentity(scope)) &&
-      item.originalScope && item.epoch === origin?.branchEpoch &&
-      (!params.id || params.id === uuid(item.binding.key)));
-    if (!matches.length && scope.owner === null && scope.conversationId) {
-      for (const item of instances.values()) {
-        if (item.originalScope && same(item.binding.identity.slice(0, 4), identity.slice(0, 4)) &&
-          item.binding.identity[4] === nativeId && item.epoch === origin?.branchEpoch &&
-          (!params.id || params.id === uuid(item.binding.key))) matches.push(item);
-      }
-    }
-    const owned = matches.filter(item => (!scope.owner || same(item.originalScope.owner, scope.owner)) &&
-      physical(scope) === item.binding.directory && (!params.commandId ||
-        access(item.originalScope, item.binding).commands.some(row => row.commandId === params.commandId)));
+    identity[4] = nativeId;
+    const directory = physical(scope);
+    const owned = [...instances.values()].filter(item => item.originalScope &&
+      item.binding.directory === directory && same(item.binding.identity, identity) &&
+      (!scope.owner || same(item.originalScope.owner, scope.owner)) && item.epoch === origin?.branchEpoch &&
+      (!params.id || params.id === uuid(item.binding.key)) &&
+      (!params.commandId || item.admitted.has(params.commandId)));
     check(owned.length === 1, 'missing');
     return owned[0];
   }
@@ -551,6 +629,7 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
     if (params.commandId) check(access(target, item.binding).engine.commands.findLast(row =>
       row.id === chat.id)?.commandId === params.commandId, 'missing');
     await item.service.cleanup(target, chat.id);
+    releaseUnusedDraft(target, item);
     return view(target, item, params.commandId);
   }
   return { read, select, prepare, submit, interrupt, cleanup, preparePi };

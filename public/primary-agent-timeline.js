@@ -1,4 +1,5 @@
 import { nativeInput } from './primary-agent-routing.js';
+import { boundUserText } from './runtime-timeline.js';
 import { userBody } from './ui/user-message-body.js';
 import { updateMessageMarkdown } from './markdown.js';
 import { messageActions } from './ui/message-actions.js';
@@ -9,8 +10,15 @@ const collapsed = new WeakMap();
 
 function projectInputs(native, inputs) {
   const byText = new Map(inputs.map(row => [row.wireText, row]));
+  const byId = new Map(inputs.filter(row => row.messageId).map(row => [row.messageId, row]));
   for (const node of native) {
-    const text = nativeInput(node), input = text && byText.get(text);
+    const text = nativeInput(node);
+    let input = text && byText.get(text);
+    if (!input && text && node.dataset.historyMessageId) {
+      const receipt = byId.get(node.dataset.historyMessageId);
+      const bounded = receipt && boundUserText(receipt.wireText);
+      if (bounded?.truncated && bounded.text === text) input = receipt;
+    }
     if (!input || typeof input.prompt !== 'string' ||
         input.messageId && node.dataset.historyMessageId && node.dataset.historyMessageId !== input.messageId) continue;
     const body = node.querySelector('.rtc-history-user-text, .msg-body');
@@ -51,7 +59,7 @@ function makeTurn(doc, id, mode) {
 
 // Host renderers call this after native reconciliation. Native message indexes
 // and their edit/regenerate actions are never created for these supplemental rows.
-export function projectPrimaryAgentTimeline(container, state, { mode = 'classic' } = {}) {
+export function projectPrimaryAgentTimeline(container, state, { mode = 'classic', history = null } = {}) {
   if (!container || !['classic', 'runtime'].includes(mode)) return [];
   let view = views.get(container);
   if (!view || view.mode !== mode || view.key !== state?.key) {
@@ -63,7 +71,7 @@ export function projectPrimaryAgentTimeline(container, state, { mode = 'classic'
     ? '[data-role="user"]' : '.msg.user')].filter(node => !node.closest('[data-primary-turn]'));
   if (state?.nativeInputs?.length) projectInputs(native, state.nativeInputs);
   const turns = [...(state?.turns ?? [])];
-  if (state?.live) {
+  if (state?.live && !history) {
     const live = state.live;
     const turnId = live.turnId || live.commandId || state.commandId;
     if (turnId && !turns.some(turn => turn.turnId === turnId || live.commandId && turn.commandId === live.commandId)) {
@@ -72,6 +80,18 @@ export function projectPrimaryAgentTimeline(container, state, { mode = 'classic'
   }
   const wanted = new Set(), projected = [], placements = [];
   for (const turn of turns) {
+    if (history) {
+      const anchor = turn.anchor;
+      if (anchor?.nativeSessionId !== history.sessionId) continue;
+      const omittedPrefix = history.messagesTruncated ?? history.truncated;
+      if (history.page || omittedPrefix) {
+        const from = history.page?.from ?? 0;
+        const end = history.pageEnd ?? history.messages.length;
+        const at = anchor.afterEntryId === null ? (omittedPrefix ? -1 : 0) :
+          history.messages.findIndex(message => message.messageId === anchor.afterEntryId);
+        if (at < from || at >= end) continue;
+      }
+    }
     const id = turn.commandId || turn.turnId;
     if (typeof id !== 'string' || !id || wanted.has(id)) continue;
     wanted.add(id);

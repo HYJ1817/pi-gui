@@ -74,7 +74,19 @@ function fixture(t) {
       const record = states.get(id);
       assert.equal(record.scope.owner, null);
       assert.equal(record.nativeId, undefined);
+      if (record.preserved) return;
       record.preserved = true;
+      return () => { record.preserved = false; };
+    },
+    ownsPrimaryDraft(owner) {
+      return states.get(owner.conversationId)?.preserved === true;
+    },
+    snapshot() {
+      return { items: [...states.values()].map(record => ({
+        conversationId: record.scope.conversationId, revision: record.revision, activity: 'idle',
+        primaryHistory: !!record.provisional && record.preserved, provisional: !!record.provisional,
+        nativeSessionId: record.scope.owner?.sessionId,
+      })) };
     },
     isExecutionBranchCurrent: (owner, epoch) => {
       const state = states.get(owner.conversationId);
@@ -211,7 +223,7 @@ test('A → B → A separates native sessions, same-model agents, persists on re
   const two = await again.send();
   assert.deepEqual(two.turns.map(turn => turn.execution.agent), ['claude', 'gemini']);
   const restarted = f.make();
-  assert.deepEqual(await restarted.read(a.scope, {}, f.origin(a)), two);
+  assert.deepEqual(await restarted.read(a.scope, {}, f.origin(a)), { ...two, needsPiHandoff: true });
   const replay = await restarted.submit(a.scope, first.request, f.origin(a));
   assert.equal(replay.revision, 1);
   assert.equal(replay.turns[0].commandId, one.turns[0].commandId);
@@ -284,6 +296,7 @@ test('preparePi bridges only completed external turns, verifies actual native in
   const input = f.append(a, 'user', pi.message); f.append(a, 'assistant', 'Pi continued');
   const read = await f.primary.read(a.scope, {}, f.origin(a));
   assert.deepEqual(read.nativeInputs, [{ messageId: input.id, wireText: pi.message, prompt: 'back to Pi', inputDigest: digest(pi.message) }]);
+  assert.equal(read.needsPiHandoff, false);
   const next = await f.primary.preparePi(a.scope, { prompt: 'again Pi' }, f.origin(a));
   assert.equal(next.message, 'again Pi');
   const external = await f.command(a, 'switch out again');
@@ -314,6 +327,54 @@ test('registered owner:null draft sends externally first, survives restart, then
   assert.match(next.prepared.contextText, /Pi first reply/);
   await next.send();
   assert.equal(f.calls.length, 2);
+});
+
+test('Pi startup without a first prompt keeps the draft available for a corrected handoff and a later dormant owner', async t => {
+  const f = fixture(t), a = f.add('original', { draft: true });
+  const first = await f.command(a, 'external before Pi');
+  await first.send();
+  await f.primary.preparePi(a.scope, { prompt: 'never dispatched' }, f.origin(a));
+  a.scope = { ...a.scope, owner: { ...f.add('new').scope.owner, conversationId: 'original' } };
+  const read = await f.primary.read(a.scope, {}, f.origin(a));
+  assert.equal(read.needsPiHandoff, true);
+  assert.equal(read.turns.length, 1);
+  const retry = await f.primary.preparePi(a.scope, { prompt: 'corrected' }, f.origin(a));
+  assert.match(retry.message, /external before Pi/);
+  assert.doesNotMatch(retry.message, /never dispatched/);
+  f.pair(a, retry.message, 'received');
+  const second = await f.command(a, 'new native owner');
+  await second.send();
+  a.nativeId = a.scope.owner.sessionId;
+  a.scope = { ...a.scope, owner: null };
+  const poll = command => f.primary.read(a.scope, { commandId: command.request.commandId }, f.origin(a));
+  assert.equal((await poll(second)).turns.length, 2);
+  await assert.rejects(poll(first), { code: 'missing' });
+  assert.equal(f.calls.length, 2);
+});
+
+test('a rejected draft reservation releases only proven zero-send attempts and does not obstruct Pi', async t => {
+  for (const kind of ['qualification', 'probe', 'cleanup', 'unknown']) {
+    const f = fixture(t), a = f.add('draft', { draft: true });
+    const command = await f.command(a);
+    f.controls.eligible = kind !== 'qualification';
+    f.controls.rejectProbe = ['cleanup', 'probe'].includes(kind);
+    f.controls.cleanup = kind !== 'cleanup';
+    if (kind === 'unknown') f.controls.fail = 'unknown';
+    await assert.rejects(command.send());
+    if (kind === 'unknown') {
+      assert.equal(a.preserved, true);
+      continue;
+    }
+    if (kind === 'cleanup') {
+      assert.equal(a.preserved, true);
+      f.controls.cleanup = true;
+      await f.primary.cleanup(a.scope, { commandId: command.request.commandId }, f.origin(a));
+    }
+    assert.equal(a.preserved, false, kind);
+    a.scope = { ...a.scope, owner: { ...f.add('new').scope.owner, conversationId: 'draft' } };
+    f.pair(a, 'normal Pi request', 'reply');
+    assert.equal((await f.primary.read(a.scope, {}, f.origin(a))).turns.length, 0);
+  }
 });
 
 test('unknown acceptance after restart remains read-only and never automatically resends', async t => {
@@ -451,6 +512,58 @@ test('qualification rejection before engine admission remains not_sent, replayab
   assert.equal(f.calls.length, 1);
 });
 
+test('an oversized Pi-only tree is usable even after another conversation has created a ledger', async t => {
+  const f = fixture(t), a = f.add('A'), b = f.add('B', { classic: true });
+  await (await f.command(a)).send();
+  for (let i = 0; i <= RUNTIME_HISTORY_LIMITS.entries; i++) f.append(b, 'user', 'large');
+  const empty = await f.make().read(b.scope, {}, f.origin(b));
+  assert.equal(empty.turns.length, 0);
+  assert.equal(empty.selection, null);
+  a.unavailable = true;
+  await assert.rejects(f.make().read(a.scope, {}, f.origin(a)), { code: 'history_unavailable' });
+});
+
+test('a stop during a replay never invalidates an existing receipt', async t => {
+  const f = fixture(t), a = f.add('A'), c = await f.command(a);
+  const receipt = await c.send();
+  a.historyGate = deferred();
+  const pending = c.send();
+  await tick();
+  await f.primary.interrupt(a.scope, { commandId: c.request.commandId }, f.origin(a));
+  a.historyGate.resolve();
+  assert.deepEqual(await pending, receipt);
+  assert.deepEqual(await c.send(), receipt);
+  const restarted = f.make();
+  a.historyGate = deferred();
+  const replay = restarted.submit(a.scope, c.request, f.origin(a));
+  await tick();
+  await restarted.interrupt(a.scope, { commandId: c.request.commandId }, f.origin(a));
+  a.busy = true;
+  a.historyGate.resolve();
+  await assert.rejects(replay, error => error.accepted !== false && error.code !== 'stopped');
+  a.busy = false;
+  assert.deepEqual(await restarted.submit(a.scope, c.request, f.origin(a)), receipt);
+  assert.equal(f.calls.length, 1);
+});
+
+test('Stop with failed history verification unlocks local drafts and prevents a later replay', async t => {
+  const f = fixture(t), a = f.add('A'), c = await f.command(a);
+  a.historyGate = deferred();
+  const pending = c.send();
+  await tick();
+  await f.primary.interrupt(a.scope, { commandId: c.request.commandId }, f.origin(a));
+  a.busy = true;
+  a.historyGate.resolve();
+  await assert.rejects(pending, { code: 'stopped', accepted: false });
+  a.busy = false;
+  const receipt = await f.primary.read(a.scope, { commandId: c.request.commandId }, f.origin(a));
+  assert.equal(receipt.sendError, 'stopped');
+  await assert.rejects(c.send(), { code: 'stopped', accepted: false });
+  assert.equal(f.calls.length, 0);
+  await (await f.command(a, 'new request')).send();
+  assert.equal(f.calls.length, 1);
+});
+
 test('Stop during history verification prevents a launch', async t => {
   const f = fixture(t), a = f.add('A');
   const c = await f.command(a);
@@ -460,7 +573,11 @@ test('Stop during history verification prevents a launch', async t => {
   await f.primary.interrupt(a.scope, { commandId: c.request.commandId }, f.origin(a));
   a.historyGate.resolve();
   await assert.rejects(sending, { code: 'stopped', accepted: false });
+  await assert.rejects(c.send(), { code: 'stopped', accepted: false });
+  await assert.rejects(f.make().submit(a.scope, c.request, f.origin(a)), { code: 'stopped', accepted: false });
   assert.equal(f.calls.length, 0);
+  await (await f.command(a, 'new user intent')).send();
+  assert.equal(f.calls.length, 1);
 });
 
 test('stale epoch revokes cached reads, replay, cleanup and Stop even if the owner is unchanged', async t => {
@@ -488,11 +605,13 @@ test('preflight failure with pending disposal returns a command-bound cleanup re
   await assert.rejects(c.send(), { code: 'cleanup_pending' });
   const read = await f.primary.read(a.scope, { commandId }, f.origin(a));
   assert.ok(read.cleanupPending && read.sendError);
+  await assert.rejects(c.send(), { code: 'cleanup_pending' });
   f.controls.cleanup = true;
   const clean = await f.primary.cleanup(a.scope, { id: read.id, commandId }, f.origin(a));
   assert.equal(clean.commandId, commandId);
   assert.equal(clean.cleanupPending, false);
   assert.equal(clean.turns.length, 0);
+  await assert.rejects(c.send(), { code: read.sendError, accepted: false });
   assert.equal(f.calls.length, 0);
 });
 

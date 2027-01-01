@@ -1497,14 +1497,15 @@ function refreshOpenModelMenu(overrides = {}) {
 
 /* renderModelControls 会在模型回读、档位回读、pending 变化时调用；合并到一次
  * 微任务里重绘，避免同一个状态连续画两遍。 */
-let modelMenuRefreshTimer = null;
+let modelMenuRefreshQueued = false;
 function scheduleModelMenuRefresh() {
   if (!popVisible() || currentAnchor() !== el.btnModel) return;
-  clearTimeout(modelMenuRefreshTimer);
-  modelMenuRefreshTimer = setTimeout(() => {
-    modelMenuRefreshTimer = null;
+  if (modelMenuRefreshQueued) return;
+  modelMenuRefreshQueued = true;
+  queueMicrotask(() => {
+    modelMenuRefreshQueued = false;
     refreshOpenModelMenu();
-  }, 0);
+  });
 }
 setModelControlsHook(scheduleModelMenuRefresh);
 

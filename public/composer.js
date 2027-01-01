@@ -103,7 +103,8 @@ export function renderModelControls() {
       glyph.dataset.primaryGlyph = icon;
       previous.replaceWith(glyph);
     }
-    if (!primary?.selection && el.modelText) el.modelText.textContent = S.state?.model?.name || S.state?.model?.id || uiText('模型', 'Model');
+    if (!primary?.selection && el.modelText && S.state) el.modelText.textContent = S.state.model?.name || S.state.model?.id ||
+      uiText('模型不可用', 'Model unavailable');
   }
   if (primary?.selection && el.btnModel) {
     const { agent, model } = primary.selection;

@@ -409,8 +409,9 @@ test('P2 disabling a project provider during a model write prevents handback', a
   assert.equal(f.writes.length, 1);
 });
 
-async function primaryPicker(t, classic = false) {
+async function primaryPicker(t, classic = false, options = {}) {
   const f = fixture(t);
+  if (options.worktree) f.record.item.kind = 'worktree';
   const { createChatAgents } = await import('../public/chat-agents.js');
   const { createRuntimeConversation } = await import('../public/runtime-conversation.js');
   const { showRuntimeConversation, showChat } = await import('../public/ui/workspace-surface.js');
@@ -427,10 +428,11 @@ async function primaryPicker(t, classic = false) {
     assert.equal(url, '/api/agent-platform');
     const request = JSON.parse(init.body);
     calls.push(request);
+    if (options.invoke) return Response.json({ ok: true, result: options.invoke(request) });
     if (request.method === 'probe' && f.probeGate) await f.probeGate.promise;
     if (request.method === 'select' && f.selectGate) await f.selectGate.promise;
     return Response.json({ ok: true, result: request.method === 'read'
-      ? { revision: 0, turns: [], status: 'idle', selection: null } : request.method === 'select' ? request.params : profile });
+      ? options.read ?? { revision: 0, turns: [], status: 'idle', selection: null } : request.method === 'select' ? request.params : profile });
   };
   const owner = ownerOf('classic-chat');
   function branch(branchEpoch) {
@@ -465,6 +467,7 @@ async function primaryPicker(t, classic = false) {
     closePop({ immediate: true });
     f.selectGate?.resolve();
     view?.dispose();
+    shell.dispose();
     if (classic) { retireClassicExecution(); S.legacyOwner = null; }
     global.fetch = previous;
   });
@@ -482,6 +485,68 @@ async function primaryPicker(t, classic = false) {
   }
   return { f, shell, open, row, pop, calls, branch };
 }
+
+for (const reconnect of [false, true]) test('the primary bridge can stop and clean up without a Pi owner, reconnect=' + reconnect, async t => {
+  const commandId = crypto.randomUUID();
+  const { f, shell, calls } = await primaryPicker(t, false, { invoke(request) {
+    assert.equal(request.area, 'primary');
+    if (['interrupt', 'cleanup'].includes(request.method)) return { requested: true, revision: 1, commandId, status: 'idle',
+      cleanupPending: request.method === 'interrupt',
+      turns: [{ turnId: 'turn', prompt: 'question', commandId, text: 'stopped', status: 'interrupted' }] };
+    return { revision: 0, turns: [], commandId, status: 'running',
+      live: { commandId, text: 'answer', prompt: 'question' } };
+  } });
+  assert.equal(shell.primary.snapshot(f.id).running, true);
+  const dormant = { ...f.record.item, owner: null, lifecycle: 'dormant', execution: undefined, revision: 2 };
+  if (reconnect) {
+    runtimeState.seedRuntimeSnapshot({ backendInstance: 'backend', items: [dormant] });
+    assert.equal(runtimeState.runtimeStore.get(f.id).branchEpoch, 0);
+  } else {
+    assert.equal(runtimeState.observeRuntimeFrame({ type: 'runtime_closed', backendInstance: 'backend',
+      owner: f.owner, conversationId: f.id, item: dormant }), true);
+  }
+  await tick();
+  assert.equal(shell.agentRoutes(), null);
+  assert.equal(shell.primary.interrupt(f.id), true);
+  await tick();
+  assert.equal(shell.primary.snapshot(f.id).cleanupPending, true);
+  shell.menu(document.querySelector('#runtimeView .rtc-agent-workspace'));
+  const cleanup = document.querySelector('#actionMenu [role=menuitem]');
+  assert.match(cleanup.textContent, /重试清理|Retry cleanup/);
+  cleanup.click();
+  await tick();
+  const recovered = calls.filter(call => !call.owner);
+  assert.deepEqual(recovered.map(call => call.method), ['read', 'interrupt', 'cleanup']);
+  assert.ok(recovered.every(call => call.params.commandId === commandId && call.branchEpoch === 2));
+  assert.equal(shell.primary.snapshot(f.id), null);
+});
+
+test('managed Classic worktree discovery hides external choices and permits native sends', async t => {
+  const { shell, calls } = await primaryPicker(t, true, { read: {
+    revision: 0, turns: [], status: 'idle', selection: null, nativeOnly: true,
+  } });
+  assert.equal(shell.agentRoutes(), null);
+  assert.deepEqual(await shell.primary.preparePi('native'), { message: 'native' });
+  assert.ok(calls.every(call => call.method === 'read'));
+});
+
+test('managed worktree uses only its native Pi picker and never requires a primary read', async t => {
+  const { f, shell, calls, open, row } = await primaryPicker(t, false, { worktree: true });
+  assert.equal(shell.primary.snapshot(f.id), null);
+  assert.equal(shell.agentRoutes(), null);
+  await open();
+  assert.equal(row(), null);
+  assert.deepEqual(calls, []);
+});
+
+test('a delivered exchange leaves a large Pi attachment on the native transport', async t => {
+  const { f, shell, calls } = await primaryPicker(t, false, { read: { revision: 1, turns: [{ turnId: 'external' }],
+    status: 'idle', selection: null, needsPiHandoff: false } });
+  const message = 'native\n<pi-file name="large.txt">' + 'x'.repeat(1024 * 1024) + '</pi-file>';
+  assert.equal((await shell.primary.preparePi(message, f.id)).message, message);
+  assert.ok(calls.some(request => request.method === 'read'));
+  assert.ok(!calls.some(request => request.method === 'preparePi'));
+});
 
 for (const classic of [false, true]) for (const pending of [true, false]) {
   test(`P2 ${classic ? 'Classic' : 'Runtime'} branch 2 → 3 closes the ${pending ? 'pending' : 'ready'} primary menu`, async t => {

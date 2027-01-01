@@ -547,6 +547,44 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
      }finally{await registry.dispose();}
     });
    }
+   await check('unused primary reservations roll back across restart without releasing a newer claim',async()=>{
+    const args=()=>({workspace,requestId:require('node:crypto').randomUUID(),readOnly:true});
+    const opts={...draftOptions,dataDir:fs.mkdtempSync(path.join(draftData,'rollback-'))};
+    const isolated=createRuntimeRegistry(opts);
+    const fresh=await isolated.openProjectSession({...args(),freshDraft:true});
+    const slot=await isolated.openProjectSession({...args(),reuseDraft:true});
+    for(const row of [fresh,slot]){
+      const cancel=isolated.preservePrimaryDraft(row.conversationId);
+      assert.equal(cancel(),true);
+      assert.equal(cancel(),false);
+    }
+    const held=await isolated.openProjectSession({...args(),freshDraft:true});
+    const obsolete=isolated.preservePrimaryDraft(held.conversationId);
+    isolated.preservePrimaryDraft(held.conversationId);
+    assert.equal(obsolete(),false);
+    await isolated.dispose();
+    const restored=createRuntimeRegistry(opts);
+    assert.equal(restored.snapshot().items.filter(item=>item.primaryHistory).length,1);
+    await restored.discardDraft(fresh.conversationId);
+    assert.equal((await restored.openProjectSession({...args(),reuseDraft:true})).conversationId,slot.conversationId);
+    await restored.dispose();
+   });
+   await check('external-first ownership survives a rejected first Pi prompt after provisional promotion',async()=>{
+    const opts={...draftOptions,dataDir:fs.mkdtempSync(path.join(draftData,'promote-'))};
+    const registry=createRuntimeRegistry(opts);
+    try{
+     const fresh=await registry.openProjectSession({workspace,requestId:require('node:crypto').randomUUID(),readOnly:true,freshDraft:true});
+     registry.preservePrimaryDraft(fresh.conversationId);
+     await registry.resume(fresh.conversationId);await tick();
+     const owner=registry.getOwner(fresh.conversationId);
+     assert.ok(owner.sessionId);
+     await registry.command(owner,{type:'prompt',id:'handoff',message:'first Pi handoff'});
+     draftChildren.at(-1).emit({type:'response',command:'prompt',id:'handoff',success:false});
+     assert.equal(registry.snapshot().items[0].provisional,false);
+     assert.equal(registry.ownsPrimaryDraft(owner),true);
+     assert.equal(registry.ownsPrimaryDraft({...owner,sessionId:'replacement'}),false);
+    }finally{await registry.dispose();}
+   });
    await check('external-first drafts survive restart and cannot be discarded or reused',async()=>{
     const args=()=>({workspace,requestId:require('node:crypto').randomUUID(),readOnly:true});
     const opts={...draftOptions,dataDir:fs.mkdtempSync(path.join(draftData,'mixed-'))};

@@ -38,9 +38,12 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
   classicOwner, classicBranch, readClassicBranch, closing, drivers, createMaterial, screen, createDelegations,
   createStoreDisk, createLedger, createTeams, createIntegration, createStorePermissions, qualification, permits, readMagpieCatalog,
   chatEnabled = true, captureGuard, historyMessageText, isTerminalSuccess, historyLimits }) {
-  function resolve(conversationId, recovery = false) {
+  function resolve(conversationId, recovery = false, discovery = false) {
     check(!closing(), 'stale_workspace');
     const target = taskScope(conversationId);
+    // Managed worktrees have no Agent ledger. Discovery must leave the
+    // existing Pi transport usable without granting any Agent authority.
+    if (target?.workspaceUnverified && discovery) return null;
     check(target && !target.workspaceUnverified, 'stale_workspace');
     const workspace = projectDirectory(target.scope.cwd);
     check(workspace.cwd === target.scope.cwd && (!conversationId || same(workspace, target.scope)), 'stale_workspace');
@@ -140,7 +143,9 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
     check(typeof area === 'string' && Object.hasOwn(methods, area) && methods[area].includes(method) && object(params));
     const recovery = area === 'primary' && ['read', 'cleanup', 'interrupt'].includes(method) &&
       typeof params.commandId === 'string' && params.commandId.length > 0;
-    const scope = resolve(conversationId, recovery);
+    const scope = resolve(conversationId, recovery, area === 'primary' && method === 'read' && !Object.keys(params).length);
+    if (!scope) return { revision: 0, selection: null, turns: [], live: null, status: 'idle',
+      cleanupPending: false, nativeOnly: true };
     fields(workspace, ['cwd', 'projectId', 'workspaceId', 'workspaceEpoch']);
     check(same(scope.owner, request.owner) && scope.workspace.cwd === workspace.cwd &&
       scope.workspace.workspaceEpoch === workspace.workspaceEpoch &&

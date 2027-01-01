@@ -126,6 +126,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   // A project draft may have a real transcript before its first Pi launch.
   // Keep this bit out of Pi metadata and the versioned conversations manifest.
   const primaryDrafts = new WeakSet();
+  const primaryReservations = new WeakMap();
   const primaryMarker = id => path.join(dataRoot, 'primary-' + id + '.json');
   const reusableDrafts = new WeakSet();
   const storedDraftKinds = new WeakMap();
@@ -286,7 +287,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         const ordinary = projectWorkspace(r.workspace) && !isSubagentRequestId(r.requestId);
         const unsent = !r.sessionId && !r.sessionLocator && !r.sessionIdentity && !r.unflushedBranch;
         if (draft && draft.requestId === r.requestId && ordinary) {
-          if (unsent && fs.lstatSync(primaryMarker(r.conversationId), { throwIfNoEntry: false })) primaryDrafts.add(r);
+          if (fs.lstatSync(primaryMarker(r.conversationId), { throwIfNoEntry: false })) primaryDrafts.add(r);
           if (draft.kind === 'reusable' && unsent) reusableDrafts.add(r);
           storedDraftKinds.set(r, draft.kind);
           if (unsent) provisional.add(r.conversationId);
@@ -1406,9 +1407,28 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (!record || !storedDraftKinds.has(record) || !provisional.has(id) || lives.has(id) ||
         pendingResumes.has(id)) throw fail('draft_unavailable');
     guardDraft(record);
-    if (primaryDrafts.has(record)) return;
-    replaceMetadata(primaryMarker(id), { version: 1 });
+    if (primaryDrafts.has(record)) {
+      primaryReservations.delete(record);
+      return;
+    }
+    const reservation = randomUUID();
+    replaceMetadata(primaryMarker(id), { version: 1, reservation });
     primaryDrafts.add(record);
+    primaryReservations.set(record, reservation);
+    // Only the creator of an unused reservation may release it. A second
+    // admission, a replacement record or a Pi launch revokes that authority.
+    return () => {
+      guardStore();
+      if (records.get(id) !== record || primaryReservations.get(record) !== reservation ||
+          !provisional.has(id) || lives.has(id) || pendingResumes.has(id)) return false;
+      guardDraft(record);
+      const file = primaryMarker(id);
+      if (!fs.lstatSync(file).isFile() || readJson(file)?.reservation !== reservation) return false;
+      fs.unlinkSync(file);
+      primaryReservations.delete(record);
+      primaryDrafts.delete(record);
+      return true;
+    };
   }
   function discardDraft(id, requestConnected = () => true) {
     return serialize(async () => {
@@ -2419,6 +2439,10 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         const live = resolve(expected);
         return live.lifecycle === 'ready' && Boolean(live.sessionId) && live.executionBranchEpoch === branchEpoch;
       } catch { return false; }
+    },
+    ownsPrimaryDraft(expected) {
+      try { return primaryDrafts.has(resolve(expected).record); }
+      catch { return false; }
     },
     captureExecutionDetail, readExecutionDetail, snapshot, preservePrimaryDraft, discardDraft, prepareShutdown, dispose, healthCheck, invalidateWorkspace, bindResource,
     editPreflight, editResend, editStatus, editRecover,

@@ -2215,7 +2215,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       && (steer ? steeringInput(current, view) === steer : current.item.activity === 'idle');
     const locator = extractStableLocator(record.item, record.owner), selection = focusEpoch;
     const workspace = resumeWorkspace(record.item);
-    const fromDormant = !record.owner || Boolean(view.autoResumeFlight) || bindingFirstDraft(record);
+    const bindingDraft = bindingFirstDraft(record);
+    const fromDormant = !record.owner || Boolean(view.autoResumeFlight) || bindingDraft;
     const inFlightRestore = view.autoResumeFlight;
     const scope = view.uploadScope, backendEpoch = store.backendEpoch();
     const controller = new AbortController();
@@ -2363,9 +2364,19 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       let command = { type: deliveryType, message: buildMessage(text, attachments, a => a.kind === 'image'),
         ...(images.length ? { images } : {}) };
-      if (primary && !steer && !held && !resend) {
+      const needsRoute = primary && !steer && !held &&
+        (primaryState || fromDormant && record.item.kind === 'project');
+      const sameRoute = () => {
+        if (!needsRoute) return true;
+        const now = primary.snapshot(target, true);
+        return id === target && focusEpoch === selection && now && !now.selection && !now.busy &&
+          (!primaryState || draftBridge || bindingDraft ||
+            now.key === primaryState.key && now.selectionRevision === primaryState.selectionRevision);
+      };
+      if (needsRoute) {
+        if (!sameRoute()) return;
         const prepared = draftBridge || await primary.preparePi(command.message, target);
-        if (!ownsBackend() || !currentOwner() || !attached()) return;
+        if (!sameRoute() || !ownsBackend() || !currentOwner() || !attached()) return;
         if (typeof prepared?.message !== 'string') return;
         command.message = prepared.message;
       }
@@ -2382,7 +2393,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         } catch { /* 自动备用是增强：装配异常不阻断普通发送 */ }
         if (!ownsBackend()) return;
       }
-      if (!currentOwner() || !attached() || (images.length && imageBlocked(target))) {
+      if (!sameRoute() || !currentOwner() || !attached() || (images.length && imageBlocked(target))) {
         view.notice = '会话或附件状态已变化，草稿已保留。'; return;
       }
       if (firstProjectSend) {
@@ -2767,8 +2778,23 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const searchRead = searchScope ? await boundedHistoryRead(controller.signal,
         signal => fetchRuntimeHistory(target, { signal })) : null;
       const savedScope = !channel && !branchOnly && !branch?.ok ? historyPages.savedReadScope(record) : null;
-      const result = branchOnly || branch?.ok ? branch
+      let verifiedSearch = false;
+      let result = branchOnly || branch?.ok ? branch
         : await boundedHistoryRead(controller.signal, signal => fetchRuntimeHistory(target, { signal }));
+      // A search ordinal belongs to the saved file. Use the verified live
+      // branch only when every retained message (including that hit) agrees.
+      if (!channel && search?.match && !branch && result?.ok && Array.isArray(result.messages) &&
+          result.sessionId === expectedLocator?.nativeSessionId && sameStableLocator(result.locator, expectedLocator) &&
+          !controller.signal.aborted && search.visit === focusEpoch && historyPages.canVerify(record) &&
+          primaryAgentRouting()?.snapshot(target, true)) {
+        const activeBranch = await historyPages.readBranch(record, expectedLocator, controller);
+        if (activeBranch?.ok && activeBranch.messages.length === result.messages.length &&
+            result.messages.every((row, i) => row.messageId && ['messageId', 'userIndex', 'role', 'text']
+              .every(key => activeBranch.messages[i][key] === row[key]))) {
+          result = activeBranch;
+          verifiedSearch = true;
+        }
+      }
       /* 代次对不上（同一会话又发了一次）或已销毁 → 丢弃这个响应。 */
       const latest = store.get(target);
       if (!alive || !channelCurrent() || view.historyToken !== token || !latest || store.backendEpoch() !== backendEpoch
@@ -2790,7 +2816,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         }
         return;
       }
-      const payload = { origin, messages: result.messages, truncated: result.truncated === true, sessionId: result.sessionId,
+      const payload = { origin, messages: result.messages, truncated: result.truncated === true,
+        messagesTruncated: result.messagesTruncated, sessionId: result.sessionId,
         toolSummary: result.toolSummary || null, execution: result.execution || null, match: search?.match || null };
       // A recent search hit has no page yet. Compare its saved rows before
       // displaying the active branch, but never use the older search snapshot
@@ -2800,10 +2827,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         && searchRead.sessionId === expectedLocator.nativeSessionId) {
         historyPages.compareSaved(view, latest, searchRead, searchScope, branch);
       }
-      if (savedScope) payload.completeSnapshot = historyPages.savedSnapshot(result, savedScope);
+      if (savedScope && !verifiedSearch) payload.completeSnapshot = historyPages.savedSnapshot(result, savedScope);
       /* 只写 **target** 的历史：中央已经切到别的会话时，B 的 DOM 一个字都不动。 */
       payload.page = earlier ? { from: 0 } : retainedHistoryPage(payload);
-      if (branch?.ok) payload.source = 'verified';
+      if (branch?.ok || verifiedSearch) payload.source = 'verified';
       if (!channel && search && !payload.page) payload.searchSnapshot = true;
       if (earlier) payload.returnToLive = true;
       view.history = payload;
@@ -5001,6 +5028,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
             row.append(el('div', 'rtc-history-role', message.role === 'user' ? uiText('我', 'You') : uiText('助手', 'Assistant')));
             if (message.messageId) row.dataset.historyMessageId = message.messageId;
             if (message.role === 'user') {
+              if (!channel) rememberNativeInput(row, source.text);
               const index = page || Object.hasOwn(message, 'userIndex') ? message.userIndex : userIndex;
               if (Number.isInteger(index)) row.dataset.historyUserIndex = String(index);
               userIndex++;
@@ -5182,7 +5210,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       enqueue.disabled = send.disabled;
       delivery.refresh(steer, send.disabled);
       const recovered = queue.render(r, view, store.backendInstance(), languageRevision, !isBlockingHistory(view) && !missingFolder);
-      renderRecoveryRecord(recovered, { canSend: !primaryAgentRouting()?.snapshot(id, true)?.selection && !send.disabled && r?.item.activity === 'idle' && !r.item.projectDraft && !r.needsNativeHistory,
+      const route = !channel && primaryAgentRouting()?.snapshot(id, true);
+      renderRecoveryRecord(recovered, { canSend: (!route || route.restored && !route.selection && !route.busy && !route.saving) &&
+        !send.disabled && r?.item.activity === 'idle' && !r.item.projectDraft && !r.needsNativeHistory,
         canEdit: !selecting && !r?.item.draftUnavailable && !submitting && !busy, queued: queue.holdsEntry });
       attach.title = attachReason || (blocked
         ? uiText('添加文件：当前模型不支持图片，普通文件仍可用', 'Add files. This model does not support images, but regular files are available.')
@@ -5309,7 +5339,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
     renderedPage = view.history?.page || null;
     renderedRestricted = restricted;
-    if (!channel && !view.history) primaryAgentRouting()?.project(output, id, 'runtime');
+    if (!channel) {
+      const history = view.history;
+      const verified = history && !restricted && history.source === 'verified' &&
+        history.sessionId === r?.owner?.sessionId && matchesLocator(r?.item, view.historyLocator) &&
+        view.historyRecord === r && !observationChange(history.origin, observeHistory(r));
+      if (!history || verified) primaryAgentRouting()?.project(output, id, 'runtime', history?.page
+        ? { ...history, pageEnd: historyPageEnd(history.page, history.messages.length) } : history);
+      else for (const row of output.querySelectorAll('[data-primary-turn]')) row.remove();
+    }
     if (pageFocus && !output.contains(document.activeElement)) {
       const buttons = [...output.querySelectorAll('.rtc-history-pages button:not(:disabled):not([hidden])')];
       (buttons.find(button => button.dataset.historyPage === pageFocus) || buttons.at(-1) || output).focus({ preventScroll: true });

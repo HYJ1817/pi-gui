@@ -343,6 +343,13 @@ test('real local HTTP admission binds Classic and Runtime and fails closed on a 
   a.restricted = false;
   settings.managed = true;
   assert.equal((await read()).code, 'stale_workspace');
+  for (const entry of [a, classic]) {
+    const discovery = await request(entry, 'primary', 'read');
+    assert.equal(discovery.result.nativeOnly, true);
+    assert.deepEqual(discovery.result.turns, []);
+    assert.equal((await request(entry, 'primary', 'select', { selection: null })).code, 'stale_workspace');
+    assert.equal((await request(entry, 'primary', 'read', { commandId: crypto.randomUUID() })).code, 'stale_workspace');
+  }
   settings.managed = false;
   settings.closed = true;
   assert.equal((await read()).code, 'stale_workspace');

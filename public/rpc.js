@@ -905,13 +905,13 @@ export async function submit() {
   flushPendingDraft();
   retainSubmittedUploads(atts);
   try {
-    if (primary && !steer) {
+    playSendFlight();
+    if (primaryState && !steer) {
       const prepared = await primary.preparePi(message);
       if (!current()) return;
       if (typeof prepared?.message !== 'string') return;
       cmd.message = prepared.message;
     }
-    playSendFlight();
     if (!S.streaming && await startFallbackRequest({ type: 'prompt', ...cmd }, cleanup, retain, notifyPrompt)) return;
     if (!current()) return;
     if (steer !== S.streaming || turn !== S.classicTurnId) return;

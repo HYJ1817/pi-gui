@@ -14,7 +14,8 @@ export function primaryAgentRouting() {
 // transaction witnesses retain their original bytes, even on a redraw.
 const nativeEchoes = new WeakMap();
 export function rememberNativeInput(row, text) {
-  if (typeof text === 'string' && text.startsWith('Conversation history for reference only.')) {
+  if (typeof text === 'string' && (text.startsWith('Conversation history for reference only.') ||
+      text.includes('End of history. Current user request:\n'))) {
     nativeEchoes.set(row, text);
   } else nativeEchoes.delete(row);
 }

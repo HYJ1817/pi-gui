@@ -33,7 +33,7 @@ const bound = binding => {
 
 export function primaryAgentBindingKey(binding) {
   if (!binding?.workspace || typeof binding.current !== 'function') throw failure('stale_workspace');
-  return encode([binding.workspace, binding.conversationId ?? null, binding.owner?.sessionId ?? null, binding.branchEpoch]);
+  return encode([binding.workspace, binding.conversationId ?? null, binding.owner?.sessionId ?? binding.recoverySession ?? null, binding.branchEpoch]);
 }
 
 async function defaultConfirm(options) {
@@ -53,7 +53,7 @@ export function createPrimaryAgentChat({ invoke, confirm = defaultConfirm, notif
     let entry = entries.get(key);
     if (!entry) {
       if (entries.size >= 64) {
-        const oldest = [...entries].find(([, value]) => !value.job && !value.read?.cleanupPending);
+        const oldest = [...entries].find(([, value]) => !value.job && !value.saving && !value.read?.cleanupPending);
         if (!oldest) throw failure('unavailable');
         clearTimeout(oldest[1].timer);
         entries.delete(oldest[0]);
@@ -64,9 +64,11 @@ export function createPrimaryAgentChat({ invoke, confirm = defaultConfirm, notif
     }
     if (ownerKey(entry.binding) !== ownerKey(binding)) {
       // A new owner must recover from the server, never an old in-flight read.
-      entry.read = null;
+      if (!binding.recoverySession) entry.read = null;
       entry.version++;
       entry.restoring = null;
+      entry.saving = null;
+      entry.retrySelection = false;
       if (entry.job?.sent) entry.job.unknown = true;
     }
     entry.binding = binding;
@@ -82,7 +84,9 @@ export function createPrimaryAgentChat({ invoke, confirm = defaultConfirm, notif
     const job = entry.job, read = entry.read;
     return copy({
       key: entry.key, selectionRevision: entry.selectionRevision, restored: !!read, selection: entry.selection, id: read?.id, revision: read?.revision ?? 0,
-      turnCount: read?.turns?.length ?? 0, turns: lightweight ? [] : read?.turns ?? [], live: read?.live ? { ...read.live,
+      nativeOnly: read?.nativeOnly === true, saving: !!entry.saving,
+      needsPiHandoff: read?.needsPiHandoff, turnCount: read?.turns?.length ?? 0,
+      turns: lightweight ? [] : read?.turns ?? [], live: read?.live ? { ...read.live,
         prompt: read.live.prompt ?? job?.prompt ?? '', execution: read.live.execution ?? job?.selection,
       } : null, status: read?.status ?? 'idle',
       busy: !!job || read?.cleanupPending === true || read?.status === 'running' || read?.status === 'unknown',
@@ -177,14 +181,20 @@ export function createPrimaryAgentChat({ invoke, confirm = defaultConfirm, notif
   }
   async function reconcile(entry, binding, job) {
     const version = ++entry.version;
-    const read = await call('read', job?.sent ? { commandId: job.commandId } : {}, binding);
+    const commandId = job?.sent ? job.commandId : binding.recoverySession && entry.read?.commandId;
+    const read = await call('read', commandId ? { commandId } : {}, binding);
     if (!owns(entry, binding) || entry.version !== version || job && entry.job !== job) return false;
     return apply(entry, read, job);
   }
   async function refresh(binding) {
     const entry = entryFor(binding), request = capture(binding);
     if (disposed || !bound(binding)) return stateOf(entry);
-    try { await reconcile(entry, request, entry.job); }
+    try {
+      if (await reconcile(entry, request, entry.job) && !request.recoverySession &&
+          entry.retrySelection && !entry.saving && !entry.job && bound(request)) {
+        await persistSelection(request, entry.selection);
+      }
+    }
     catch (error) {
       // Passive discovery can run while native history is still starting.
       if (owns(entry, request) && entry.job?.sent && !entry.job.settled) {
@@ -208,6 +218,9 @@ export function createPrimaryAgentChat({ invoke, confirm = defaultConfirm, notif
   async function readyForPi(binding) {
     const entry = entryFor(binding), revision = entry.selectionRevision;
     if (!entry.read) await restore(binding);
+    if (revision !== entry.selectionRevision || !owns(entry, binding) || !bound(binding)) return false;
+    const saving = entry.saving || (entry.retrySelection && !entry.selection && persistSelection(binding, null));
+    if (saving && !await saving) return false;
     if (!owns(entry, binding) || !bound(binding) || !entry.read || entry.selection ||
         revision !== entry.selectionRevision || stateOf(entry, true).busy) {
       if (owns(entry, binding)) publish(entry, entry.read ? 'stale_workspace' : 'history_unavailable');
@@ -222,6 +235,10 @@ export function createPrimaryAgentChat({ invoke, confirm = defaultConfirm, notif
   async function run(entry, job, text) {
     const request = job.binding;
     try {
+      const saving = entry.saving || (entry.retrySelection && persistSelection(request, job.selection));
+      if (saving && (!await saving || entry.selectionRevision !== job.selectionRevision || !bound(request))) {
+        throw failure('stale_workspace');
+      }
       const plan = await call('prepare', { prompt: text, selection: job.selection }, request);
       if (!owns(entry, request) || !bound(request) || job.cancelled ||
           entry.selectionRevision !== job.selectionRevision) throw failure('stale_workspace');
@@ -312,18 +329,19 @@ export function createPrimaryAgentChat({ invoke, confirm = defaultConfirm, notif
     job.stopping = true;
     job.stopPromise = Promise.resolve().then(async () => {
       try {
-        const response = await call('interrupt', { commandId: job.commandId }, job.binding);
+        const request = binding.recoverySession ? capture(binding) : job.binding;
+        const response = await call('interrupt', { commandId: job.commandId }, request);
         const read = Number.isSafeInteger(response?.revision) && Array.isArray(response.turns);
-        if (owns(entry, job.binding) && entry.job === job && read) {
+        if (owns(entry, request) && entry.job === job && read) {
           ++entry.version;
           apply(entry, response, job);
         }
-        if (owns(entry, job.binding) && entry.job === job && response?.requested !== true) {
+        if (owns(entry, request) && entry.job === job && response?.requested !== true) {
           if (!read) { job.stopping = false; publish(entry, 'unknown'); }
         }
         return { handled: true, requested: read || response?.requested === true };
       } catch {
-        if (owns(entry, job.binding)) { job.stopping = false; publish(entry, 'unknown'); }
+        if (owns(entry, binding)) { job.stopping = false; publish(entry, 'unknown'); }
         return { handled: true, requested: false };
       } finally { schedule(entry); }
     });
@@ -331,7 +349,7 @@ export function createPrimaryAgentChat({ invoke, confirm = defaultConfirm, notif
     return job.stopPromise;
   }
   async function cleanup(binding) {
-    const entry = entryFor(binding), request = entry.job?.binding ?? capture(binding);
+    const entry = entryFor(binding), request = binding.recoverySession ? capture(binding) : entry.job?.binding ?? capture(binding);
     if (!entry.read?.cleanupPending || !bound(binding)) return stateOf(entry);
     try {
       const commandId = entry.job?.commandId ?? entry.read.commandId;
@@ -355,15 +373,35 @@ export function createPrimaryAgentChat({ invoke, confirm = defaultConfirm, notif
       if (!owns(entry, request) || !bound(request) || revision !== entry.selectionRevision) return false;
       try {
         await call('select', { selection: copy(selection) }, request);
+        if (owns(entry, request) && revision === entry.selectionRevision) entry.retrySelection = false;
         return true;
       } catch (error) {
-        if (owns(entry, request) && revision === entry.selectionRevision) publish(entry, codeOf(error));
+        if (owns(entry, request) && revision === entry.selectionRevision) {
+          entry.retrySelection = true;
+          publish(entry, codeOf(error));
+        }
         return false;
       }
     };
-    return entry.saving = (entry.saving || Promise.resolve()).then(save);
+    const pending = (entry.saving || Promise.resolve()).then(save).finally(() => {
+      if (entry.saving === pending) { entry.saving = null; publish(entry); }
+    });
+    return entry.saving = pending;
   }
   return {
+    recoveryBinding(binding) {
+      // A dormant snapshot may have no execution epoch. The only usable epoch
+      // is the one that admitted this exact command in this native session.
+      let candidate = null;
+      for (const entry of entries.values()) {
+        if (!entry.job?.sent && !(entry.read?.cleanupPending && entry.read.commandId)) continue;
+        const captured = { ...binding, branchEpoch: entry.binding.branchEpoch };
+        if (entry.key !== primaryAgentBindingKey(captured)) continue;
+        if (candidate) return null;
+        candidate = captured;
+      }
+      return candidate;
+    },
     select(binding, selection) {
       const entry = entryFor(binding);
       if (disposed || !bound(binding)) return false;

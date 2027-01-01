@@ -482,6 +482,26 @@ test('renderer interleaves at native user cuts, reuses nodes and never offers Pi
     const native = [...host.querySelectorAll('[data-native]')];
     host.replaceChildren(...native);
     assert.equal(projectPrimaryAgentTimeline(host, state, { mode })[0], nodes[0], 'native rebuild reattaches the original external nodes');
+    if (mode === 'runtime') {
+      for (const item of state.turns) Object.assign(item.anchor, {
+        nativeSessionId: 'session-A', afterEntryId: item.turnId === 'tail' ? 'last' : 'first',
+      });
+      const history = { sessionId: 'session-A', messages: [{ messageId: 'first' }, { messageId: 'last' }],
+        page: { from: 0 }, pageEnd: 1 };
+      assert.deepEqual(projectPrimaryAgentTimeline(host, state, { mode, history }), nodes.slice(0, 2));
+      history.page.from = 1;
+      history.pageEnd = 2;
+      assert.equal(projectPrimaryAgentTimeline(host, state, { mode, history })[0].dataset.primaryTurn, 'tail');
+      history.sessionId = 'session-B';
+      assert.deepEqual(projectPrimaryAgentTimeline(host, state, { mode, history }), []);
+      const long = { ...history, sessionId: 'session-A', truncated: true, messagesTruncated: false,
+        page: { from: 0 }, pageEnd: 2 };
+      const initial = { ...state.turns[0], anchor: { nativeSessionId: 'session-A', nativeUserCount: 0, afterEntryId: null } };
+      const first = { key: 'A', turns: [initial] };
+      assert.equal(projectPrimaryAgentTimeline(host, first, { mode, history: long }).length, 1);
+      long.messagesTruncated = true;
+      assert.equal(projectPrimaryAgentTimeline(host, first, { mode, history: long }).length, 0);
+    }
     projectPrimaryAgentTimeline(host, { key: 'B', turns: [] }, { mode });
     assert.equal(host.querySelector('[data-primary-turn]'), null);
     assert.equal(host.querySelectorAll('[data-native]').length, 2);
@@ -512,6 +532,25 @@ test('renderer interleaves at native user cuts, reuses nodes and never offers Pi
     copied = null;
     native[0].querySelector('.message-copy').click();
     assert.equal(copied, prompt);
+    if (mode === 'runtime') {
+      const { boundUserText } = await import('../public/runtime-timeline.js');
+      const wire = 'Conversation history for reference only. ' + 'x'.repeat(20000) +
+        'End of history. Current user request:\ncurrent';
+      const clipped = boundUserText(wire).text;
+      for (const [index, row] of native.entries()) {
+        row.dataset.historyMessageId = 'message-' + index;
+        row.firstChild.textContent = clipped;
+        rememberNativeInput(row, clipped);
+      }
+      projectPrimaryAgentTimeline(host, { key: 'B', turns: [], nativeInputs: [
+        { messageId: 'message-0', wireText: wire, prompt },
+      ] }, { mode });
+      assert.equal(native[0].firstChild.textContent, prompt);
+      assert.equal(native[1].firstChild.textContent, clipped);
+      copied = null;
+      native[0].querySelector('.message-copy').click();
+      assert.equal(copied, prompt);
+    }
   }
   const b = binding('confirm'), calls = [];
   const api = controller(t, { confirm: undefined, invoke: async (method, params) => {
@@ -548,6 +587,55 @@ test('late selection and stale reads never undo a switch back to project Pi', as
   await Promise.all([first, last, api.refresh(b)]);
   assert.deepEqual(saves, [selection, null]);
   assert.equal(api.snapshot(b).selection, null);
+});
+
+test('an external choice rejected during streaming is persisted on idle discovery before sending', async t => {
+  const b = binding('streaming');
+  let saved = null, calls = 0;
+  const invoke = async (method, params) => {
+    if (method === 'read') return { revision: 0, turns: [], selection: saved, status: 'idle' };
+    if (method === 'select') {
+      if (!calls++) throw Error('history_unavailable');
+      saved = params.selection;
+      return params;
+    }
+    if (method === 'prepare') { assert.deepEqual(saved, selection); return plan; }
+    return read(params.commandId);
+  };
+  const api = controller(t, { invoke });
+  api.select(b, selection);
+  assert.equal(await api.persistSelection(b, selection), false);
+  await api.restore(b);
+  assert.deepEqual(saved, selection);
+  assert.equal((await api.submit({ binding: b, text: 'next' })).accepted, true);
+  assert.deepEqual((await controller(t, { invoke }).restore(b)).selection, selection);
+});
+
+test('Pi switch waits for the persisted choice, retries a failed clear and survives reload', async t => {
+  const b = binding('persist'), delayed = gate();
+  let stored = selection, attempts = 0, ready = false;
+  const invoke = async (method, params) => {
+    if (method === 'read') return { revision: 0, turns: [], status: 'idle', selection: stored };
+    assert.equal(method, 'select');
+    if (++attempts === 1) await delayed.promise;
+    stored = params.selection;
+    return params;
+  };
+  const api = controller(t, { invoke });
+  await api.restore(b);
+  api.select(b, null);
+  const clear = api.persistSelection(b, null);
+  const first = api.readyForPi(b).then(result => { ready = true; return result; });
+  await tick();
+  assert.equal(ready, false);
+  delayed.reject(Error('unavailable'));
+  assert.equal(await clear, false);
+  assert.equal(await first, false);
+  assert.equal(api.status(b).saving, false, 'recovery card can initiate another attempt');
+  assert.equal(stored, selection);
+  assert.equal(await api.readyForPi(b), true);
+  assert.equal(attempts, 2);
+  assert.equal((await controller(t, { invoke }).restore(b)).selection, null);
 });
 
 test('Pi send waits for discovery and never falls through on an unknown or restored external selection', async t => {

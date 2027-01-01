@@ -169,7 +169,7 @@ async function main(extraScenario) {
       if (report.checks.length) await js('sessionStorage.clear()');
       await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1320, height: 820, deviceScaleFactor: 1, mobile: false });
       await cdp.send('Page.navigate', { url: f.baseUrl + '/' });
-      await wait('document.readyState === "complete" && window.pt && document.querySelector("#stream")?.textContent.includes("检查消息列表")', 'loaded ' + project);
+      await receipt('document.readyState === "complete" && window.pt && document.querySelector("#stream")?.textContent.includes("检查消息列表")', 'loaded ' + project);
       await sleep(420);
       await js('extensionTest.emit({type:"execution_branch",bridgeRun:1,legacyOwner:extensionTest.legacyOwner,_seq:1,executionClassic:{branchEpoch:2,sessionId:"classic",observedAt:Date.now()}})');
       await js('(async()=>{(await import("/ui-language.js")).setUiLanguage("' + lang + '");document.documentElement.dataset.theme="' + theme + '";return true})()');
