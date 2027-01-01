@@ -841,7 +841,7 @@ async function main() {
     return { ...result, catalog: workbenchCatalog(result, { available: true, model: isolated }) };
   }
   const turn = () => new Promise(resolve => setImmediate(resolve));
-  const independent = () => pop().querySelector('[data-section=independent]');
+  const otherAgents = () => pop().querySelector('[data-section=agents]');
   const checkAgents = () => pop().querySelector('[data-agent-probe]');
   const routes = () => [...pop().querySelectorAll('.ui3-model-item[data-agent]')];
   await check('项目 Pi 触发器的图标、完整执行者名称和原生预览回读', async () => {
@@ -855,28 +855,25 @@ async function main() {
     assert.equal(picker.button.title, picker.button.getAttribute('aria-label'));
     picker.dispose();
   });
-  for (const agent of ['codex', 'pi']) await check('双区只在显式检测后选择独立路线 ' + agent, async () => {
+  for (const agent of ['codex', 'pi']) await check('打开主模型菜单自动加载并直接选择执行器 ' + agent, async () => {
     const result = discovery(), selected = [];
     let probes = 0;
     const agentRoutes = () => ({ current: () => true, probe: async () => { probes++; return result; },
       select: (route, proof) => selected.push([route, proof]) });
     picked = [];
     openModels(currentModel, MODELS, { agentRoutes });
-    assert.ok(independent(), '独立对话入口');
-    independent().dispatchEvent(new w.MouseEvent('mouseover', { bubbles: true }));
-    assert.equal(checkAgents(), null);
-    independent().click();
-    assert.equal(probes, 0);
     assert.equal(pop().querySelector('.model-menu-body').children.length, 2);
     assert.equal(routes().length, 0);
-    checkAgents().click();
     await turn();
     assert.equal(probes, 1);
-    assert.equal(routes().length, 2);
+    assert.equal(otherAgents(), null);
+    selectSection('agent:' + agent);
+    assert.equal(routes().length, 1);
+    assert.ok(pop().querySelector('.model-thinking').hidden);
     selectSection('provider:deepseek');
     assert.equal(pop().querySelector('.model-thinking').hidden, false);
     assert.equal(pop().querySelector('.model-thinking-range').disabled, false);
-    independent().click();
+    selectSection('agent:' + agent);
     assert.equal(probes, 1);
     const row = routes().find(item => item.dataset.agent === agent);
     assert.ok(row);
@@ -895,24 +892,27 @@ async function main() {
     const opts = { catalogValid: false, agentRoutes: () => ({ current: () => true,
       probe: () => probes.shift(), select: () => { picks++; } }) };
     openModels(null, [], opts);
-    assert.ok(independent());
-    independent().click(); checkAgents().click(); await turn();
+    await turn();
+    selectSection('agent:codex');
     const old = routes()[0];
-    assert.equal(routes().length, 2);
-    checkAgents().click();
-    assert.equal(routes().length, 0);
+    assert.equal(routes().length, 1);
+    const { closePop } = await import('../public/ui/popover.js');
+    closePop();
+    openModels(null, [], opts);
     await turn();
     assert.deepEqual(routes().map(r => r.dataset.agent), ['pi']);
-    checkAgents().click(); await turn();
+    closePop();
+    openModels(null, [], opts);
+    await turn();
+    otherAgents().click();
     assert.equal(routes().length, 0);
     old.click();
     assert.equal(picks, 0);
     checkAgents().click();
-    const { closePop } = await import('../public/ui/popover.js');
     closePop();
     openModels(null, [], opts);
-    independent().click();
     gate.resolve(prior); await turn();
+    otherAgents().click();
     assert.equal(routes().length, 0);
     assert.equal(checkAgents().disabled, false);
   });
@@ -921,9 +921,8 @@ async function main() {
     openModels(current, models, { ...extra, agentRoutes: () => ({
       current: () => true, probe: async () => result, select: route => selected.push(route),
     }) });
-    independent().click();
-    checkAgents().click();
     await turn();
+    selectSection('agent:codex');
     return selected;
   }
   function searchRoutes(query) {

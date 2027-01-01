@@ -3,8 +3,11 @@ import { onRuntimeChange, ownerIdentity, runtimeStore } from './runtime-state.js
 import { classicExecutionBranchEpoch } from './execution-timeline-state.js';
 import { agentPlatformRequest } from './api.js';
 import { captureTaskScope } from './project-task-query.js';
+import { showAgentProviders } from './agent-providers.js';
 import { mountAgentPlatform } from './agent-platform.js';
-import { createProjectPi } from './agent-project-pi.js';
+import { createPrimaryAgentChat } from './primary-agent-chat.js';
+import { projectPrimaryAgentTimeline } from './primary-agent-timeline.js';
+import { configurePrimaryAgentRouting } from './primary-agent-routing.js';
 import { openActionMenu } from './ui/action-menu.js';
 import { closePop, currentAnchor, pop } from './ui/popover.js';
 import { openSecondarySurface } from './ui/secondary-surface.js';
@@ -87,23 +90,141 @@ function progress(area, result, teamRunId) {
 
 const editorKey = (ctx, mode) => JSON.stringify([mode, ctx.key]);
 
-// The chat and tab are presentations. Keep editors with their original
-// workspace and owner, even when the tab is closed or a sibling is selected.
-// Only the visible owner can issue commands. No content goes into web storage.
-export function createChatAgents({ pane, toast, cancelPending, onSwitch, projectModels }) {
-  const center = $('codexChat'), threads = $('codexThreads');
+// Collaboration and settings panels keep drafts per workspace. Main messages
+// always use the existing Classic or Runtime composer.
+export function createChatAgents({ pane, toast, cancelPending, followClassic = () => {}, onPrimaryChange = () => {} }) {
   const editors = new Map();
-  let chat, side, surface, settingsEntry, closeSettings, trigger, renderedBranch, sidebarKey;
-  const inChat = () => !!chat;
+  let side, surface, settingsEntry, closeSettings, trigger, renderedBranch;
+  function bindingFor(conversationId) {
+    const ctx = context();
+    if (!ctx || conversationId !== undefined && ctx.scope.conversationId !== conversationId) return null;
+    return { conversationId: ctx.scope.conversationId, workspace: ctx.scope.workspace,
+      owner: ctx.owner, branchEpoch: ctx.branchEpoch, current: ctx.stillBound };
+  }
+  async function invokePrimary(method, params, binding) {
+    if (!binding?.current()) throw Error('stale_workspace');
+    const response = await agentPlatformRequest(binding.conversationId, {
+      owner: binding.owner, workspace: binding.workspace, branchEpoch: binding.branchEpoch,
+      area: 'primary', method, params,
+    });
+    if (response?.ok !== true) throw Object.assign(Error(response?.code || 'unavailable'),
+      response?.accepted === false ? { accepted: false } : {});
+    return response.result;
+  }
+  const primary = createPrimaryAgentChat({ invoke: invokePrimary, notify: text => toast(text, 'warn') });
+  // The first native echo may arrive before a draft gains its durable owner.
+  // Only the exact verified wire message can be collapsed into its user text.
+  const echoes = new Map();
+  const echoKey = binding => JSON.stringify([binding.conversationId, binding.workspace]);
+  const restorable = binding => binding && Number.isSafeInteger(binding.branchEpoch) &&
+    (!binding.owner || binding.owner.sessionId);
+  const primaryBridge = {
+    snapshot(conversationId, lightweight = false) {
+      const binding = bindingFor(conversationId);
+      return binding ? lightweight ? primary.status(binding) : primary.snapshot(binding) : null;
+    },
+    async submit({ conversationId, ...request }) {
+      const binding = bindingFor(conversationId);
+      if (!binding) return { handled: false };
+      const state = primary.snapshot(binding);
+      if (!state?.selection) {
+        if (state?.busy || state?.cleanupPending) return { handled: true, accepted: false };
+        return { handled: false };
+      }
+      const record = binding.conversationId && runtimeStore.get(binding.conversationId);
+      if (binding.conversationId ? ['running', 'stopping'].includes(record?.item.activity) :
+        S.streaming || S.stopping || S.manualCompaction) {
+        toast(t('请先等待当前回复结束，或停止当前任务。', 'Wait for the current reply or stop the task first.'), 'warn');
+        return { handled: true, accepted: false };
+      }
+      return primary.submit({ ...request, binding });
+    },
+    interrupt(conversationId) {
+      const binding = bindingFor(conversationId), state = binding && primary.snapshot(binding);
+      if (!state?.busy && !state?.running) return false;
+      void primary.interrupt(binding);
+      return true;
+    },
+    project(container, conversationId, mode = 'classic') {
+      const binding = bindingFor(conversationId);
+      if (mode === 'classic' && binding?.conversationId) return;
+      const state = binding ? primary.snapshot(binding) : null;
+      const pending = binding && echoes.get(echoKey(binding));
+      if (pending && (!pending.sessionId || pending.sessionId === binding.owner?.sessionId)) {
+        state.nativeInputs = [...state.nativeInputs, pending];
+      }
+      if (mode === 'classic' && (state?.live || state?.turns.length)) followClassic();
+      projectPrimaryAgentTimeline(container, state, { mode });
+    },
+    async switchProject(conversationId, write) {
+      const binding = bindingFor(conversationId);
+      if (!binding) return write();
+      if (!primary.status(binding).selection && primary.status(binding).restored) return write();
+      const revision = primary.snapshot(binding).selectionRevision;
+      if (await write() !== true || !binding.current() ||
+          revision !== primary.snapshot(binding).selectionRevision) return false;
+      primary.select(binding, null);
+      void primary.persistSelection(binding, null);
+      return true;
+    },
+    selectProject(conversationId) {
+      const binding = bindingFor(conversationId);
+      if (binding && (primary.status(binding).selection || !primary.status(binding).restored)) {
+        primary.select(binding, null);
+        void primary.persistSelection(binding, null);
+      }
+    },
+    async preparePi(text, conversationId) {
+      const binding = bindingFor(conversationId);
+      if (!restorable(binding)) return { message: text };
+      try {
+        if (!await primary.readyForPi(binding)) return {};
+        const state = primary.status(binding);
+        if (!state.turnCount || /^\s*[!/]/.test(text)) return { message: text };
+        const result = await invokePrimary('preparePi', { prompt: text }, binding);
+        if (!binding.current() || primary.status(binding).selection) throw Error('stale_workspace');
+        if (result.message !== text) {
+          const key = echoKey(binding);
+          echoes.delete(key);
+          echoes.set(key, { wireText: result.message, prompt: text, sessionId: binding.owner?.sessionId });
+          if (echoes.size > 32) echoes.delete(echoes.keys().next().value);
+          primaryVisit = null;
+        }
+        return result;
+      } catch {
+        toast(t('未能交接会话历史，未发送。草稿已保留。', 'Could not transfer history. Message not sent. Draft kept.'), 'warn');
+        return {};
+      }
+    },
+    cleanup() { const binding = bindingFor(); if (binding) void primary.cleanup(binding); },
+  };
+  configurePrimaryAgentRouting(primaryBridge);
+  primary.subscribe(() => {
+    primaryBridge.project(S.thread, undefined, 'classic');
+    onPrimaryChange();
+  });
+  let primaryVisit;
+  function refreshPrimary() {
+    const binding = bindingFor();
+    if (!restorable(binding)) { primaryVisit = null; return; }
+    const active = binding.conversationId ? runtimeStore.get(binding.conversationId)?.item.activity === 'running' : S.streaming;
+    if (active) { primaryVisit = null; return; }
+    const visit = JSON.stringify([binding.conversationId, binding.workspace, binding.owner, binding.branchEpoch]);
+    if (primaryVisit === visit) return;
+    primaryVisit = visit;
+    void primary.restore(binding).then(state => {
+      if (primaryVisit === visit && !state.restored) primaryVisit = null;
+    });
+  }
   const summary = el('div', 'agent-progress');
   function current(entry) {
     const ctx = context();
     return ctx && editorKey(ctx, entry.mode) === entry.key &&
-      (entry.mode === 'chat' || entry.branch === ctx.branch) ? ctx : null;
+      entry.branch === ctx.branch ? ctx : null;
   }
   function release(entry) {
     entry.host.remove();
-    if (entry.panel.hasDraft() || entry.pending || entry.status.size || entry.history?.some(item => item.value)) return;
+    if (entry.panel.hasDraft() || entry.pending || entry.status.size) return;
     editors.delete(entry.key);
     entry.panel.dispose();
   }
@@ -111,33 +232,11 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
     const input = workspaceView() === 'runtime' ? runtimeComposerInput() : $('input');
     (input && !input.disabled ? input : trigger)?.focus({ preventScroll: true });
   }
-  function returnToPi(focus = false) {
-    if (!chat) return;
-    const previous = chat;
-    previous.visit++;
-    previous.panel.leaveChat();
-    chat = null;
-    center.hidden = true;
-    delete $('workspace').dataset.codex;
-    for (const id of ['chatView', 'chatComposer', 'runtimeView']) $(id).inert = false;
-    release(previous);
-    if (focus) focusPi();
-    onSwitch();
-    render();
-  }
   function render() {
     const ctx = chatView() && editors.size ? context() : null;
     renderedBranch = ctx?.branch;
-    const saved = ctx && editors.get(editorKey(ctx, 'chat'));
-    const next = JSON.stringify([ctx?.key, !!chat, saved?.selected, saved?.history?.slice(0, 5)]);
-    if (sidebarKey !== next) {
-      sidebarKey = next;
-      threads.replaceChildren();
-      threads.hidden = true;
-      if (saved?.history?.length) renderThreads(ctx, saved);
-    }
     summary.remove();
-    if (!ctx || chat) return;
+    if (!ctx) return;
     const activity = editors.get(editorKey(ctx, 'side'));
     if (!activity || activity.branch !== ctx.branch || !activity.status.size) return;
     summary.replaceChildren();
@@ -149,31 +248,6 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
     }
     const input = ctx.scope.conversationId ? runtimeComposerInput()?.closest('.rtc-composer') : $('chatComposer');
     input?.prepend(summary);
-  }
-  function renderThreads(ctx, saved) {
-    const heading = el('div', 'agent-history-label', t('独立对话 · ', 'Independent chat · ') + ctx.scope.workspace.cwd.split(/[\\/]/).pop());
-    threads.append(heading);
-    for (const { value, label } of saved.history.slice(0, 5)) {
-      const button = el('button', 'nav-item');
-      button.type = 'button';
-      button.append(el('span', 'ni-label', label));
-      button.title = label;
-      if (chat === saved && saved.selected === value) button.setAttribute('aria-current', 'true');
-      button.onclick = () => { if (current(saved)) showChat(value); };
-      threads.append(button);
-    }
-    threads.hidden = false;
-  }
-  function captureProject(entry) {
-    const bound = current(entry);
-    if (!bound || bound.branch !== entry.branch || !chatView() || S.openingRuntimeChat || chat !== entry) return null;
-    const { generation, visit } = entry;
-    return {
-      ...bound,
-      generation,
-      current: () => chat === entry && visit === entry.visit && generation === entry.generation
-        && chatView() && !S.openingRuntimeChat && bound.scope.current() && bound.stillBound(),
-    };
   }
   function editor(ctx, mode, initialArea) {
     const key = editorKey(ctx, mode);
@@ -197,33 +271,24 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
       }
       return existing;
     }
-    const entry = { key, mode, contextKey: ctx.key, branch: ctx.branch, generation: 0, visit: 0,
+    const entry = { key, mode, contextKey: ctx.key, branch: ctx.branch, generation: 0,
       host: el('div', 'agent-editor'), status: new Map(), writes: new Map(), pending: 0,
       deferredReads: new Set(), versions: new Map() };
     editors.set(key, entry);
     entry.panel = mountAgentPlatform(entry.host, {
       mode, initialArea,
-      projectPi: mode === 'chat' && projectModels ? createProjectPi({
-        ...projectModels, capture: () => captureProject(entry), returnToPi: () => returnToPi(true),
-      }) : undefined,
       readDraft: mode === 'settings' ? () => {
         if (!current(entry) || settingsEntry !== entry || workspaceView() !== 'settings') return '';
         // The Runtime surface is hidden in settings. Its owner still keeps
         // the live text draft, independently of the visible textarea.
         return (ctx.scope.conversationId ? runtimeStore.get(ctx.scope.conversationId)?.draft : $('input')?.value) || '';
       } : mode === 'side' ? () => {
-        if (!current(entry) || !surface?.isVisible() || chat || S.openingRuntimeChat) return '';
+        if (!current(entry) || !surface?.isVisible() || S.openingRuntimeChat) return '';
         return (ctx.scope.conversationId ? runtimeComposerInput() : $('input'))?.value || '';
       } : null,
       onBack() {
         if (settingsEntry === entry) closeSettings?.();
-        if (chat === entry) returnToPi(true);
         if (side === entry) { pane.close(); focusPi(); }
-      },
-      onHistory(options, selected) {
-        entry.history = options;
-        entry.selected = selected;
-        render();
       },
       async invoke(area, method, params) {
         const bound = current(entry);
@@ -235,7 +300,7 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
         if (!read && mode === 'settings' && (workspaceView() !== 'settings' || settingsEntry !== entry ||
           !entry.host.isConnected || !['profiles', 'teams', 'material'].includes(area))) throw Error('unavailable');
         if (!read && mode !== 'settings' && (!chatView() || S.openingRuntimeChat ||
-            (mode === 'chat' ? chat !== entry : side !== entry || !surface?.isVisible()))) throw Error('unavailable');
+            side !== entry || !surface?.isVisible())) throw Error('unavailable');
         const { scope, owner, branchEpoch } = bound;
         const tracked = ['teams', 'delegations'].includes(area) && ['act', 'read'].includes(method);
         const writing = tracked && ['delegate', 'invite', 'followup', 'startReview', 'deliver'].includes(params.type);
@@ -318,39 +383,23 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
     }
     return ctx;
   }
-  function showChat(id) {
-    const ctx = ready();
-    if (!ctx) return;
-    cancelPending();
-    chat = editor(ctx, 'chat');
-    center.replaceChildren(chat.host);
-    center.hidden = false;
-    chat.panel.refreshProject();
-    $('workspace').dataset.codex = 'true';
-    for (const id of ['chatView', 'chatComposer', 'runtimeView']) $(id).inert = true;
-    if (id !== undefined) chat.panel.selectChat(id);
-    onSwitch();
-    render();
-    const input = center.querySelector('.ac-prompt');
-    (input?.offsetWidth ? input : center.querySelector('[data-platform=back]'))?.focus({ preventScroll: true });
-    return chat;
-  }
-
   // Capture a visit when the primary model picker opens. Detection has no
   // draft, file or history payload. Selection never invokes either sender.
   let classicMenuCurrent;
   function agentRoutes() {
-    const ctx = !chat && chatView() && !S.openingRuntimeChat && context();
+    const ctx = chatView() && !S.openingRuntimeChat && context();
     if (!ctx) return null;
     const { scope, owner, branchEpoch } = ctx;
     const bound = () => chatView() && !S.openingRuntimeChat && scope.current() && ctx.stillBound();
-    const current = () => !chat && bound();
+    const current = () => bound();
     if (!scope.conversationId) {
       classicMenuCurrent = current;
       pop.addEventListener('pi-gui:popover-close', () => { classicMenuCurrent = null; }, { once: true });
     }
     let latest;
-    return { current, async probe() {
+    return { current, openSettings: () => $('navAgentProviders').click(), useProject() {
+      if (current()) primaryBridge.selectProject(scope.conversationId);
+    }, async probe() {
       if (!current()) throw Error('stale_workspace');
       const attempt = latest = {};
       const response = await agentPlatformRequest(scope.conversationId, {
@@ -361,18 +410,11 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
     }, async select(route, result) {
       if (!current() || !result || result !== latest?.result) return false;
       latest = null;
-      const opened = showChat();
-      if (!opened) return false;
-      const initialFocus = document.activeElement;
-      const visit = ++opened.visit;
-      const active = () => chat === opened && visit === opened.visit && bound();
-      let applied = false;
-      try { applied = await opened.panel.selectRoute(route, result, active); }
-      catch { /* Preserve both editors and report the unavailable route. */ }
-      if (!active()) return false;
-      if (!applied) toast(t('未能选择该模型，请重新检测。', 'Could not select this model. Check again.'), 'warn');
-      else if (document.activeElement === initialFocus) center.querySelector('.ac-prompt')?.focus({ preventScroll: true });
-      return applied;
+      const binding = bindingFor(scope.conversationId);
+      if (!binding || !bound()) return false;
+      if (!primary.select(binding, route)) return false;
+      void primary.persistSelection(binding, route);
+      return true;
     } };
   }
   function showSide(area, detail = false) {
@@ -414,6 +456,17 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
     } else side.host.querySelector('[aria-checked=true]')?.focus({ preventScroll: true });
     return side;
   }
+  function providers(present) {
+    const ctx = context();
+    showAgentProviders(present, ctx && (async () => {
+      if (!ctx.stillBound()) throw Error('stale_workspace');
+      const { scope, owner, branchEpoch } = ctx;
+      const response = await agentPlatformRequest(scope.conversationId, { owner, workspace: scope.workspace,
+        branchEpoch, area: 'conversations', method: 'probe', params: {} });
+      if (!ctx.stillBound() || !response?.ok) throw Error('unavailable');
+      return response.result;
+    }));
+  }
   function settings(present) {
     const ctx = context();
     let entry;
@@ -439,9 +492,9 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
   const mentions = {
     async list({ query, mode }, signal) {
       const ctx = context();
-      if (mode !== 'runtime' || !ctx?.scope.conversationId || !ctx.owner?.sessionId || !chatView() || chat) return [];
+      if (mode !== 'runtime' || !ctx?.scope.conversationId || !ctx.owner?.sessionId || !chatView()) return [];
       const { scope, owner, branchEpoch } = ctx;
-      const current = () => !chat && !S.openingRuntimeChat && chatView() && scope.current() && ctx.stillBound();
+      const current = () => !S.openingRuntimeChat && chatView() && scope.current() && ctx.stillBound();
       const response = await agentPlatformRequest(scope.conversationId, {
         owner, workspace: scope.workspace, branchEpoch, area: 'delegations', method: 'invitees', params: {},
       });
@@ -481,8 +534,10 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
     if (!ctx) return;
     const choose = fn => () => { if (context()?.branch === ctx.branch) fn(); };
     openActionMenu(anchor, [
-      { label: t('Pi · 当前对话', 'Pi · Current chat'), onClick: focusPi },
-      { label: t('Codex / Pi · 独立对话', 'Codex / Pi · Independent chat'), onClick: choose(() => showChat()) },
+      { label: t('Pi · 当前对话', 'Pi · Current chat'), onClick: choose(() => { primaryBridge.selectProject(); focusPi(); }) },
+      ...(primaryBridge.snapshot()?.cleanupPending ? [{
+        label: t('重试清理', 'Retry cleanup'), onClick: choose(() => primaryBridge.cleanup()),
+      }] : []),
       { separator: true },
       { label: t('委派给 Agent', 'Delegate to agents'), onClick: choose(() => showSide('delegations')) },
       { label: t('团队审阅', 'Team review'), onClick: choose(() => showSide('teams')) },
@@ -491,20 +546,13 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
     ]);
   }
   function reconcile(event) {
+    refreshPrimary();
     // Classic can change branch with the same owner before any editor opens.
     if (classicMenuCurrent && currentAnchor() === $('btnModel') && !classicMenuCurrent()) {
       closePop({ immediate: true });
     }
     if (!editors.size) return;
     if (side && event?.type === 'pi-gui:workspace-view' && !chatView()) surface?.close();
-    if (chat) {
-      const ctx = current(chat);
-      if (event?.type === 'pi-gui:workspace-view' || !ctx) returnToPi();
-      else if (chat.branch !== ctx.branch) {
-        editor(ctx, 'chat');
-        chat.panel.refreshProject();
-      }
-    }
     if (side && !current(side)) {
       const stale = side;
       surface?.close();
@@ -518,15 +566,18 @@ export function createChatAgents({ pane, toast, cancelPending, onSwitch, project
     document.addEventListener('pi-gui:' + name, name === 'session-evidence-context'
       ? () => queueMicrotask(reconcile) : reconcile);
   }
-  const refreshProject = () => chat?.panel.refreshProject();
-  for (const name of ['provider-visibility-change', 'model-catalog-change', 'classic-transport']) {
-    document.addEventListener('pi-gui:' + name, refreshProject);
-  }
-  window.addEventListener('focus', refreshProject);
-  onRuntimeChange(frame => {
+  onRuntimeChange(() => {
+    refreshPrimary();
     if (editors.size && chatView() && renderedBranch !== context()?.branch) reconcile();
-    if (frame?.type === 'runtime_transport') refreshProject();
   });
   onUiLanguageChange(render);
-  return { menu, settings, mentions, inChat, returnToPi, agentRoutes, refreshProject };
+  const classicProjection = new MutationObserver(records => {
+    if (!records.some(record => !record.target.parentElement?.closest('[data-primary-turn]') &&
+      (record.type === 'characterData' || [...record.addedNodes, ...record.removedNodes]
+        .some(node => node.nodeType === 1 && !node.matches('[data-primary-turn]'))))) return;
+    primaryBridge.project(S.thread, undefined, 'classic');
+  });
+  if ($('stream')) classicProjection.observe($('stream'), { subtree: true, childList: true, characterData: true });
+  queueMicrotask(refreshPrimary);
+  return { menu, providers, settings, mentions, agentRoutes, primary: primaryBridge };
 }

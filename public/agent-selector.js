@@ -68,7 +68,7 @@ export function outgoingSummary({ model, selection }, simulated, counts, view, h
   (selection ? executionLabel(selection) : model) + ' · ' + counts].join('\n');
 }
 
-function reasonText(code) {
+export function reasonText(code) {
   const reasons = {
     unsupported: ['暂不支持交互对话', 'Interactive chat unsupported'],
     disabled: ['已停用', 'Disabled'],
@@ -89,7 +89,7 @@ function reasonText(code) {
   return Object.hasOwn(reasons, code) ? t(...reasons[code]) : t('不可用', 'Unavailable');
 }
 
-function accountName(value) {
+export function accountName(value) {
   if (value === 'yes' || value === 'authenticated') return t('已认证', 'Authenticated');
   if (value === 'no' || value === 'unauthenticated') return t('未认证', 'Unauthenticated');
   if (value === 'local') return t('本机路由', 'Local route');

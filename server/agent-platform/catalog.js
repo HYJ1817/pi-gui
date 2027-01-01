@@ -55,7 +55,7 @@ function modelRow(agent, id, name) {
 export function workbenchCatalog(codex, pi, enabled = true, external = []) {
   const models = codex.available && enabled ? codex.models.map(m => modelRow('codex', m.id, m.name)) : [];
   if (enabled && pi?.available === true && piModel(pi.model)) models.push(modelRow('pi', pi.model, pi.model));
-  for (const row of Array.isArray(external) ? external : []) {
+  for (const row of enabled && Array.isArray(external) ? external : []) {
     if (!externalAgents.includes(row?.id) || !row.enabled || !row.available || !Array.isArray(row.models)) continue;
     for (const model of row.models) {
       if (modelFor(row.id, model?.id) && typeof model.name === 'string') {

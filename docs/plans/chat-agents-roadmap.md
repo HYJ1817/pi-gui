@@ -10,8 +10,8 @@
 
 | 用户看到的操作 | 当前可复用 | 目标和不可混淆的行为 |
 | --- | --- | --- |
-| 选模型 | `public/agent-selector.js` 的 `agentDirectory` 已分辨服务和驱动。当前仍有多字段表单 | 一个触发器，图标加模型名。展开后左边按 Agent，右边按模型。搜索和收藏能跨 Agent。看目录、切左列、悬停都不执行 |
-| 换主 Agent | 独立聊天能保存选择和归属。项目 Pi 会回到原入口。独立 Pi 一次性，Codex 仅续当前兼容段 | 同一输入和可见历史。换主执行者只影响下次发送。运行中的回执写回原轮次，无空白跳转 |
+| 选模型 | `public/agent-selector.js` 的 `agentDirectory` 已分辨服务和驱动。主菜单可搜索已配置的执行器及模型 | 一个触发器，图标加模型名。展开后左边按 Agent，右边按模型。搜索和收藏能跨 Agent。看目录、切左列、悬停都不执行 |
+| 换主 Agent | 原输入框与时间线已接入，外部执行器按轮次使用新上下文 | 同一输入和可见历史。换主执行者只影响下次发送。运行中的回执写回原轮次，无空白跳转 |
 | `@文件` | `public/ui/inline-command-menu.js` 现有文件补全 | 插入路径，保留带空格路径和 `@types/pkg`。不会调用模型或自动上传 |
 | `@正在工作的成员` | 原生子代理已能读历史，在服务端允许时继续同一子会话 | 补充原任务。无发送资格显示原因并保留草稿，绝不静默另起任务 |
 | `@角色` 或多个角色 | 已有委派、并发和团队审阅 | 建立本次任务的新成员，主 Agent 不变。选中后才能绑定，纯文本和引用中的 `@` 不派工 |
@@ -56,17 +56,17 @@
 
 ### P2　统一目录和主聊天
 
-本批已从 Classic 和 Runtime 模型菜单接入独立聊天。项目 Pi 和独立聊天各自保留输入区、材料和历史，仍需完成统一时间线与原位切换。实测与限制见[本地验收](../agent-workbench-acceptance.md)。
+Classic 与普通 Runtime 已在原聊天直接切换执行者。项目任务和侧栏不再挂载独立编辑器。详见[主聊天验收](../agent-primary-acceptance.md)。旧独立账本的展示和跨驱动收藏仍未迁入新入口。
 
 - [x] 先给 `tests/agent-workbench-ui.cjs` 添加同模型跨驱动、同驱动跨服务、缺失授权和目录重复的用例。`public/agent-selector.js` 的 `agentDirectory` 是可选组合的来源，新增 `public/agent-model-list.js` 只做可见分组、收藏和搜索投影，保留原键和选择对象。服务名仅在重名时常显。模型、实例和项目域不能靠显示名反查。
 - [x] 在 `public/ui3-model-picker.js` 和 `public/ui3-model.css` 扩展现有模型弹层，沿用 `ui/popover.js`、真实推理级别和现有 Pi 回读。输入框显示图标和模型，同时为读屏保留完整名称。现有 Pi 用户无需启用独立执行环境。历史收藏失效时可管理，不能自动选中替代模型。
-- [ ] `public/chat-agents.js`、`agent-project-pi.js`、`agent-conversations.js` 负责当前草稿、选择和请求代次。`public/runtime-conversation.js` 与 Classic 复用同一桥接。先做单一路由判定，再提交一次。项目 Pi 走原生 RPC，隔离执行走已有服务。选择本身不发送消息，不复制附件，不切换页面。
+- [x] `public/chat-agents.js`、`primary-agent-chat.js`、`primary-agent-timeline.js` 负责当前草稿、选择和请求代次。`public/runtime-conversation.js` 与 Classic 复用同一桥接。先做单一路由判定，再提交一次。项目 Pi 走原生 RPC，隔离执行走已有服务。选择本身不发送消息，不复制附件，不切换页面。
 - [ ] 由逻辑聊天持有排序和执行来源。旧数据原位可读。新消息在受理时冻结选择，流式事件绑定原 turn，迟到回执不能改变新草稿。失效时保持输入，明确提示，不自动换代理。项目 A/B、分支、重启、运行中切换、无可用驱动均验证。
 - [ ] `node tests/ui3-model.cjs`、`node tests/ui3-composer.cjs`、`node tests/agent-workbench-ui.cjs`、`node tests/agent-platform-chat-shell.cjs`。在两种界面点击模型、回读、发送、取消和重新进入。检查项目 Pi 与隔离 Pi 的权限差异可辨。
 
 ### P3　跨执行器上下文交接
 
-本批已验证独立聊天内的 Codex 与隔离 Pi 双向交接，支持预览、续接、增量补回、重建和重置。交接限定在该聊天内的已完成消息，按实际传输字节限额。下列项目上下文、模型窗口估算和跨来源回查仍保留为后续目标。
+主聊天已按原生分支与外部轮次组装文本，切回 Pi 时仅补未接收的问答。早期独立工作台的原生续接、重建和重置验证只适用于旧链路。模型窗口预算和跨来源回查仍需推进。
 
 - [x] 新增 `server/agent-platform/handoff.js` 负责选择与预算，`conversations.js`、`segments.js` 和 `journal.js` 持有源分支、目标原生段、已覆盖轮次与交接回执。先在 `tests/agent-workbench.cjs` 验证同段续接、首次跨段、切回增量、目标失效时重建。在核对发送时生成预览，确认时重新核验。打开和预选没有外发。
 - [ ] 确认同一原生段可续接时优先续接。新目标选取原始需求、最新纠正、约束、已完成与待办、工作树和验证摘要、子任务引用、近期回复。回到可验证的旧段仅补它未见部分。一次性 Pi 不伪造原生续接。目标不支持时显式提示受限，不能静默丢历史。
@@ -76,7 +76,7 @@
 
 ### P4　专业 Agent、项目能力和外部驱动
 
-已接入项目角色管理、版本冲突、引用和项目偏好，详情见[本批验收](../agent-collaboration-acceptance.md)。已授权的隔离 Pi 和 Codex 可执行只读委派。偏好不能增加权限。Claude Code、Gemini CLI、OpenCode 已新增一次性独立聊天和成功回复后的只读委派路径，见[外部驱动验收](../agent-external-acceptance.md)。真实账号资格、角色主聊和扩展能力执行仍待验证或实现。
+已接入项目角色管理、版本冲突、引用和项目偏好，详情见[本批验收](../agent-collaboration-acceptance.md)。已授权的隔离 Pi 和 Codex 可执行只读委派。偏好不能增加权限。Claude Code、Gemini CLI、OpenCode 已接入主聊天和成功回复后的只读委派路径，见[外部驱动验收](../agent-external-acceptance.md)。真实账号资格、角色主聊和扩展能力执行仍待验证或实现。
 
 - [x] `public/agent-profiles.js`、`server/agent-platform/profiles.js`（新增）管理带版本的角色。基本字段为稳定 ID、名称、图标、职责、默认执行器和模型、推理。高级字段引用技能、扩展、MCP、工具、可委派对象、工作环境及预算。只存引用，运行时校验。先测试引用丢失、重名、成环和配置更新不影响已派发任务。
 - [ ] 按「模型与供应商、Agent、技能、扩展、MCP、权限与审批、系统」组织现有入口。Agent 下设连接、自定义 Agent、团队、默认行为。保存会话为角色只生成可编辑草案，需主动保存。优先展示常用行。失效引用、加载失败与无配置分开。

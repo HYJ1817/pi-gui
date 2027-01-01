@@ -232,6 +232,9 @@
   border-right: 1px solid var(--ds-border-default);
   scrollbar-gutter: stable;
 }
+.model-rail:has([data-section^="agent:"]) { flex-basis: min(44%, 170px); }
+.model-rail [data-section^="agent:"] svg { flex: none; }
+.model-rail [data-section^="agent:"] .model-rail-name { white-space: normal; overflow-wrap: anywhere; }
 .model-rail-item {
   position: relative;
   display: flex;

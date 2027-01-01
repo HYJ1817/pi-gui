@@ -33,6 +33,7 @@ import { createHtmlArtifactViewer, mountHtmlArtifacts, disposeHtmlArtifacts } fr
 import { sendCommand } from './api.js';
 import { requestSessionStats } from './session-stats.js';
 import { updateSendState } from './composer.js';
+import { rememberNativeInput } from './primary-agent-routing.js';
 import { textOf, userBody } from './ui/user-message-body.js';
 import { clearLiveEntries, hasRunning, settleRunning } from './tool-model.js';
 import { setThinkingFloatPaused, updateThinkingFloatText } from './thinking-float.js';
@@ -1074,6 +1075,7 @@ function refreshClassicEdits() {
 
 function classicUserActions(article, msg, userIndex) {
   const text = textOf(msg);
+  rememberNativeInput(article, text);
   if (parseWidgetSubmission(text)) return messageActions(widgetSubmissionText(text));
   return messageActions(text, {
     editDisabled: !classicEditIdle(),

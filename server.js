@@ -82,9 +82,9 @@ import { createCollabRoutes } from './server/collab-routes.js';
 import { createCollabProposalSource } from './server/collab-proposal-source.js';
 import { createProposalQueue } from './server/collab-proposal-queue.js';
 import { createSessionExport } from './server/session-export.js';
-import { readClassicTaskRecap, readSessionMessages, readSessionText } from './server/session-history.js';
+import { historyMessageText, readClassicTaskRecap, readSessionMessages, readSessionText } from './server/session-history.js';
 import { createRuntimeMessageImageReader } from './server/runtime-message-images.js';
-import { parseSessionTitleContext } from './server/session-title-context.js';
+import { isTerminalSuccess, parseSessionTitleContext } from './server/session-title-context.js';
 import { createRpcBridge } from './server/rpc-bridge.js';
 import { createPiSupervisor } from './server/pi-supervisor.js';
 import { launchOwnedProcess } from './server/process-runner.js';
@@ -574,6 +574,19 @@ function classicExecutionBranch(expected, onVerifiedPath = null,
     isCurrent: () => classicExecutionEpoch === branchEpoch && rpc.providerSessionEpoch() === nativeEpoch
       && primarySessionWitnessEpoch === nativeEpoch && sameClassicOwner(expected, primaryOwner()),
   });
+}
+
+function capturePrimaryHistoryGuard(scope) {
+  if (scope?.conversationId) return undefined;
+  const expected = scope?.owner, branchEpoch = classicExecutionEpoch;
+  const nativeEpoch = rpc.providerSessionEpoch(), revision = classicHistoryRevision;
+  return () => {
+    if (branchEpoch !== classicExecutionEpoch || nativeEpoch !== rpc.providerSessionEpoch() ||
+      revision !== classicHistoryRevision || !sameClassicOwner(expected, primaryOwner()) ||
+      piActivity.busy() || rpc.stopState()?.pending) {
+      throw Object.assign(Error('stale_parent'), { code: 'stale_parent' });
+    }
+  };
 }
 
 function publishClassicExecution(event) {
@@ -2441,6 +2454,7 @@ const route = createRouter({
     dataDir: DATA_DIR, protectedRoots: resolveStoreProtectedRoots, taskScope,
     projectDirectory: cwd => ordinarySessions.projectDirectory(cwd), registry: runtimeRegistry,
     classicOwner: primaryOwner, classicBranch: () => classicExecutionEpoch, readClassicBranch: classicExecutionBranch,
+    captureGuard: capturePrimaryHistoryGuard, historyMessageText, isTerminalSuccess, historyLimits: RUNTIME_HISTORY_LIMITS,
     closing: runtime.isShuttingDown,
     drivers: { codex: agentRegistry.get('codex').createInteractive,
       pi: options => createPiInteractive(options, { createRpcBridge, createPiSupervisor, launchOwnedProcess }) },

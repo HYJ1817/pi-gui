@@ -336,73 +336,27 @@ test('Classic joins the composer catalog, requires matching bridge and confirms 
   assert.equal(commands.filter(cmd => cmd.type === 'set_model').length, 1);
 });
 
-test('chat shell and shared picker hand back to the original Pi editor without transferring either draft', async t => {
-  const f = fixture(t);
-  const { createChatAgents } = await import('../public/chat-agents.js');
-  const { createRuntimeConversation } = await import('../public/runtime-conversation.js');
-  const { showRuntimeConversation, runtimeComposerInput } = await import('../public/ui/workspace-surface.js');
-  const { setGitConversationScope, fetchExtensions } = await import('../public/api.js');
-  const find = selector => document.querySelector(selector);
-  const click = async selector => { find(selector).click(); await tick(); };
-  const fill = (input, value) => {
-    input.value = value;
-    input.dispatchEvent(new window.Event('input', { bubbles: true }));
-  };
-  const calls = [], previous = global.fetch;
-  global.fetch = async (url, init) => {
-    if (url === '/api/agent-platform') {
-      const request = JSON.parse(init.body);
-      calls.push(request);
-      const result = request.method === 'read' ? { items: [] } : { available: false, models: [], reason: 'not_installed' };
-      return Response.json({ ok: true, result });
-    }
-    if (url === '/api/extensions') {
-      calls.push({ method: 'extensions', scope: init.headers['X-Pi-Gui-Conversation'] });
-      return Response.json(extensions());
-    }
-    return Response.json({ ok: false });
-  };
-  setGitConversationScope(f.id);
-  showRuntimeConversation();
-  let shell;
-  const view = createRuntimeConversation({ host: find('#runtimeView'), models: f.runtime,
-    onAgentWorkspace: anchor => shell.menu(anchor) });
-  t.after(() => { shell.returnToPi(); view.dispose(); global.fetch = previous; });
-  view.show(f.id, { automaticHistory: false });
-  shell = createChatAgents({ toast() {}, cancelPending() {}, onSwitch() {},
-    projectModels: { runtime: f.runtime, canSelectRuntime: id => view.canSelectProjectModel(id), readExtensions: fetchExtensions } });
-  await tick();
-  const input = runtimeComposerInput();
-  fill(input, 'Pi only');
-  const open = async () => {
-    await click('#runtimeView .rtc-agent-workspace');
-    await click('#actionMenu [role=menuitem]:nth-of-type(2)');
-    assert.equal(shell.inChat(), true);
-  };
+test('one Runtime picker switches from an Agent to the exact provider, keeping the same editable draft', async t => {
+  const { f, shell, open, row, pop, calls } = await primaryPicker(t);
+  const input = document.querySelector('#runtimeView .rtc-composer textarea');
+  input.value = 'Pi only';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
   await open();
-  fill(find('.ac-prompt'), 'Independent only');
-  assert.deepEqual(calls.map(c => c.method), ['read']);
-  await click('[data-conversation=probe]');
-  assert.equal(calls.find(c => c.method === 'extensions')?.scope, f.id);
-  const picker = find('[data-field=codex-model]');
-  picker.getBoundingClientRect = () => ({ top: 100, left: 10, right: 190, bottom: 128, width: 180, height: 28 });
-  await click('[data-field=codex-model]');
-  await click('.model-rail-item[data-agent=pi-runtime]');
-  await click('.ac-model-option[data-provider=project-project-2]');
-  assert.equal(find('[data-conversation=project-pi]').disabled, false);
-  assert.ok(find('.ac-facts').textContent.includes(cwd));
+  row().click();
+  await tick();
+  assert.equal(shell.primary.snapshot(f.id).selection.agent, 'pi');
   assert.equal(f.writes.length, 0);
-  await click('[data-conversation=project-pi]');
-  assert.equal(shell.inChat(), false);
-  assert.equal(find('#runtimeView').inert, false);
-  assert.equal(runtimeComposerInput(), input);
+  assert.equal(document.querySelector('#codexChat,.ac-prompt'), null);
+  await open();
+  pop.querySelector('[data-section="provider:project-2"]').click();
+  pop.querySelector('.ui3-model-item[data-provider=project-2]').click();
+  await tick();
+  assert.equal(shell.primary.snapshot(f.id).selection, null);
+  assert.equal(document.querySelector('#runtimeView .rtc-composer textarea'), input);
   assert.equal(input.value, 'Pi only');
-  assert.equal(document.activeElement, input);
   assert.equal(f.writes[0].provider, second.provider);
   assert.equal(f.runtime.get(f.id).model.providerId, second.provider);
-  await open();
-  assert.equal(find('.ac-prompt').value, 'Independent only');
-  assert.doesNotMatch(JSON.stringify([...calls, ...f.writes]), /Pi only|Independent only|submit|prompt/);
+  assert.doesNotMatch(JSON.stringify([...calls, ...f.writes]), /Pi only|submit|prompt/);
   assert.equal(f.writes.length, 1);
 });
 
@@ -474,7 +428,9 @@ async function primaryPicker(t, classic = false) {
     const request = JSON.parse(init.body);
     calls.push(request);
     if (request.method === 'probe' && f.probeGate) await f.probeGate.promise;
-    return Response.json({ ok: true, result: request.method === 'read' ? { items: [] } : profile });
+    if (request.method === 'select' && f.selectGate) await f.selectGate.promise;
+    return Response.json({ ok: true, result: request.method === 'read'
+      ? { revision: 0, turns: [], status: 'idle', selection: null } : request.method === 'select' ? request.params : profile });
   };
   const owner = ownerOf('classic-chat');
   function branch(branchEpoch) {
@@ -507,7 +463,7 @@ async function primaryPicker(t, classic = false) {
     f.probeGate?.resolve();
     f.discoveryGate?.resolve();
     closePop({ immediate: true });
-    shell.returnToPi();
+    f.selectGate?.resolve();
     view?.dispose();
     if (classic) { retireClassicExecution(); S.legacyOwner = null; }
     global.fetch = previous;
@@ -520,8 +476,8 @@ async function primaryPicker(t, classic = false) {
     view?.draw();
     if (classic) renderModelPicker({ anchor: document.querySelector('#btnModel'), models: [first], current: first, agentRoutes });
     else document.querySelector('#runtimeView .rtc-model-trigger').click();
-    pop.querySelector('[data-section=independent]').click();
-    pop.querySelector('[data-agent-probe]').click();
+    await tick();
+    pop.querySelector('[data-section="agent:pi"]')?.click();
     await tick();
   }
   return { f, shell, open, row, pop, calls, branch };
@@ -545,32 +501,29 @@ for (const classic of [false, true]) for (const pending of [true, false]) {
     old?.resolve();
     await tick();
     assert.ok(row());
-    assert.deepEqual(calls.map(c => [c.method, c.branchEpoch]), [['probe', 2], ['probe', 3]]);
-    assert.equal(shell.inChat(), false);
+    assert.deepEqual(calls.filter(c => c.method !== 'read').map(c => [c.method, c.branchEpoch]), [['probe', 2], ['probe', 3]]);
+    assert.equal(document.querySelector('#codexChat,.ac-prompt'), null);
+    assert.equal(shell.primary.snapshot().selection, null);
   });
 }
 
-test('P2 late independent selection preserves subsequent material editing and selection', async t => {
+test('late selection receipt preserves new composer edits, selection and focus', async t => {
   const { f, shell, open, row, calls } = await primaryPicker(t);
-  f.discoveryGate = Promise.withResolvers();
+  f.selectGate = Promise.withResolvers();
   await open();
   row().click();
   await tick();
-  assert.ok(shell.inChat());
-  assert.equal(f.discovery, 1);
-  const files = document.querySelector('#codexChat [data-platform=files]');
-  files.closest('details').open = true;
-  files.focus();
-  files.value = 'src/';
-  files.dispatchEvent(new window.Event('input', { bubbles: true }));
-  files.setSelectionRange(1, 3);
-  assert.equal(document.activeElement, files);
-  f.discoveryGate.resolve();
+  const input = document.querySelector('#runtimeView .rtc-composer textarea');
+  input.value = 'src/';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.focus();
+  input.setSelectionRange(1, 3);
+  f.selectGate.resolve();
   await tick();
-  assert.equal(document.querySelector('#codexChat [data-field=codex-model]').dataset.agent, 'pi');
-  assert.equal(document.activeElement === files, true, 'a late route must not steal focus from files');
-  assert.deepEqual([files.value, files.selectionStart, files.selectionEnd], ['src/', 1, 3]);
-  assert.deepEqual(calls.map(c => c.method), ['probe', 'read']);
+  assert.equal(shell.primary.snapshot().selection.agent, 'pi');
+  assert.equal(document.activeElement, input);
+  assert.deepEqual([input.value, input.selectionStart, input.selectionEnd], ['src/', 1, 3]);
+  assert.deepEqual(calls.filter(c => c.method !== 'read').map(c => c.method), ['probe', 'select']);
 });
 
 for (const pending of [true, false]) {
@@ -600,7 +553,7 @@ for (const pending of [true, false]) {
     query('Grok');
     await tick();
     assert.ok(row(), 'independent discovery survives a native catalog refresh');
-    assert.deepEqual(calls.map(c => c.method), ['probe']);
+    assert.deepEqual(calls.filter(c => c.method !== 'read').map(c => c.method), ['probe']);
   });
 }
 
@@ -624,124 +577,93 @@ for (const phase of ['catalog', 'model', 'thinking']) {
 }
 
 for (const change of ['catalog', 'transport', 'read error', 'ack timeout']) {
-  test('P2 invalid project model unlocks the independent draft after ' + change, async t => {
+  test('failed project switch preserves prior Agent and editable draft after ' + change, async t => {
     const { f, shell, open, row, pop, calls } = await primaryPicker(t);
     await open();
     row().click();
     await tick();
-    const chat = document.querySelector('#codexChat');
-    const apply = chat.querySelector('[data-conversation=project-pi]');
-    const input = chat.querySelector('.ac-prompt');
+    const input = document.querySelector('#runtimeView .rtc-composer textarea');
     input.value = 'unsent';
-    input.dispatchEvent(new window.Event('input', { bubbles: true }));
-    chat.querySelector('.ac-model-trigger').click();
-    pop.querySelector('[data-agent=pi-runtime]').click();
-    pop.querySelector('[data-provider=project-project-2]').click();
-    assert.ok(input.readOnly && !apply.disabled);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await open();
+    pop.querySelector('[data-section="provider:project-2"]').click();
+    const old = pop.querySelector('.ui3-model-item[data-provider=project-2]');
+    assert.ok(old);
     if (change === 'catalog') document.dispatchEvent(new CustomEvent('pi-gui:model-catalog-change'));
-    else if (change === 'transport') {
-      runtimeState.setRuntimeTransport({ online: false });
-      runtimeState.setRuntimeTransport({ online: true });
-    } else {
-      if (change === 'read error') f.failRead = 'get_state';
-      else f.onlyAck = true;
-      apply.click();
-      const deadline = Date.now() + 3000;
-      while (apply.hasAttribute('aria-busy') && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
-      assert.equal(apply.hasAttribute('aria-busy'), false);
-    }
+    else if (change === 'transport') runtimeState.setRuntimeTransport({ online: false });
+    else if (change === 'read error') f.failRead = 'get_state';
+    else f.onlyAck = true;
+    old.click();
     await tick();
-    assert.equal(apply.disabled, true);
+    if (change === 'ack timeout') await new Promise(resolve => setTimeout(resolve, 400));
     assert.equal(input.readOnly, false);
-    apply.click();
     assert.equal(input.value, 'unsent');
     assert.equal(f.writes.length, ['catalog', 'transport'].includes(change) ? 0 : 1);
-    assert.ok(shell.inChat());
+    assert.equal(shell.primary.snapshot().selection.agent, 'pi');
     assert.equal(calls.some(c => c.method === 'submit'), false);
   });
 }
 
-for (const path of ['probe', 'route']) for (const target of ['summary', '.ac-facts']) {
-  test(`P2 ${path} refresh preserves expanded capabilities and ${target} focus`, async t => {
-    const { f, shell, open, row, calls } = await primaryPicker(t);
-    await open();
-    row().click();
-    await tick();
-    const chat = document.querySelector('#codexChat');
-    const input = chat.querySelector('.ac-prompt');
+for (const path of ['probe', 'selection']) for (const target of ['search', 'input']) {
+  test('late ' + path + ' keeps focus and draft in ' + target, async t => {
+    const { f, open, row, pop, calls } = await primaryPicker(t);
+    const input = document.querySelector('#runtimeView .rtc-composer textarea');
     input.value = 'unsent';
-    input.dispatchEvent(new window.Event('input', { bubbles: true }));
-    f.discoveryGate = Promise.withResolvers();
-    if (path === 'route') {
-      shell.returnToPi();
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const gate = Promise.withResolvers();
+    if (path === 'selection') {
+      f.selectGate = gate;
       await open();
       row().click();
-    } else chat.querySelector('[data-conversation=probe]').click();
-    await tick();
-    assert.equal(f.discovery, 2);
-    const details = chat.querySelector('.ac-selector-extra details');
-    details.open = true;
-    const node = details.querySelector(target);
+      await tick();
+    } else f.probeGate = gate;
+    await open();
+    const node = target === 'search' ? pop.querySelector('.ui3-model-search') : input;
     node.focus();
-    assert.equal(document.activeElement === node, true);
-    f.discoveryGate.resolve();
+    node.setSelectionRange(0, 0);
+    gate.resolve();
     await tick();
-    assert.equal(document.activeElement === node && node.isConnected && details.open, true);
+    assert.equal(document.activeElement === node && node.isConnected, true);
+    if (target === 'search') assert.equal(pop.hidden, false);
     assert.equal(input.value, 'unsent');
     assert.equal(calls.some(c => c.method === 'submit'), false);
   });
 }
 
 for (const change of ['branch', 'provider', 'detached', 'selected']) {
-  test('P2 cached project options are revoked on ' + change, async t => {
+  test('cached project rows cannot be used after ' + change, async t => {
     const { replacePickerProviders } = await import('../public/provider-management/picker-visibility.js');
+    const { closePop } = await import('../public/ui/popover.js');
     t.after(() => replacePickerProviders([]));
-    const { f, shell, open, row, pop, calls, branch } = await primaryPicker(t);
+    const { f, open, row, pop, calls, branch } = await primaryPicker(t);
     await open();
-    row().click();
-    await tick();
-    const button = () => document.querySelector('#codexChat [data-field=codex-model]');
-    const input = document.querySelector('#codexChat .ac-prompt');
+    const input = document.querySelector('#runtimeView .rtc-composer textarea');
     input.value = 'private';
-    input.dispatchEvent(new window.Event('input', { bubbles: true }));
-    const project = () => pop.querySelector('.model-rail-item[data-agent=pi-runtime]');
-    const target = () => pop.querySelector('.ac-model-option[data-provider=project-project-2]');
-    button().click();
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const project = () => pop.querySelector('[data-section="provider:project-2"]');
+    const target = () => pop.querySelector('.ui3-model-item[data-provider=project-2]');
     project().click();
     const old = target();
     assert.ok(old);
-    if (change === 'selected') old.click();
-    if (change === 'detached') shell.returnToPi();
-    if (change === 'branch') branch(3);
+    if (change === 'selected') { pop.querySelector('[data-section="agent:pi"]').click(); row().click(); }
+    else if (change === 'detached') closePop({ immediate: true });
+    else if (change === 'branch') branch(3);
     else replacePickerProviders([{ providerId: second.provider, enabled: false }]);
     await tick();
-    assert.ok(pop.hidden);
     old.click();
-    if (change === 'detached') {
-      const anchor = document.querySelector('#runtimeView .rtc-agent-workspace');
-      assert.ok(anchor);
-      anchor.click();
-      document.querySelector('#actionMenu [role=menuitem]:nth-of-type(2)').click();
-      await tick();
-      assert.equal(shell.inChat(), true);
-    }
-    if (change !== 'selected') assert.equal(button().dataset.agent, 'pi');
-    else assert.equal(document.querySelector('#codexChat [data-conversation=project-pi]').disabled, true);
+    closePop({ immediate: true });
+    await open();
+    if (change === 'provider') assert.equal(project(), null);
+    assert.ok(pop.querySelector('[data-section="provider:codex"]'));
     assert.equal(input.value, 'private');
     assert.equal(input.readOnly, false);
-    button().click();
-    project()?.click();
-    assert.equal(target(), null);
-    if (change !== 'branch') assert.ok(pop.querySelector('.ac-model-option[data-provider=project-codex]'));
-    button().click();
     replacePickerProviders([]);
-    document.querySelector('#codexChat [data-conversation=probe]').click();
-    await tick();
-    button().click();
+    await f.runtime.refresh(f.id);
+    closePop({ immediate: true });
+    await open();
     project().click();
-    assert.ok(target(), 'a new check restores the currently eligible model');
+    assert.ok(target(), 'fresh catalog restores eligible model');
     old.click();
-    assert.equal(button().dataset.agent, change === 'selected' ? 'pi-runtime' : 'pi');
     assert.equal(input.value, 'private');
     assert.equal(calls.some(r => r.method === 'submit'), false);
     assert.equal(f.writes.length, 0);

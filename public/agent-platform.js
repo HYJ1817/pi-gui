@@ -237,7 +237,7 @@ function materialPicker(host, invoke, active, changed, readDraft) {
 // or a profile response between tools. No probe is performed during mounting.
 export function mountAgentPlatform(container, { invoke, onBack, onPi, mode = 'tasks', initialArea, onHistory, readDraft, projectPi }) {
   const chat = mode === 'chat', side = mode === 'side';
-  const tools = chat ? ['conversations'] : mode === 'settings' ? ['profiles', 'teams'] : side ? areas.slice(1) : areas;
+  const tools = chat ? ['conversations'] : mode === 'settings' ? ['profiles', 'teams'] : side || mode === 'collaboration' ? areas.slice(1) : areas;
   owners.get(container)?.dispose();
   const root = el('section', 'agent-platform');
   const toolbar = el('div', 'ap-header');

@@ -5,6 +5,7 @@
  * 这里只依赖 state.js，是叶子节点，谁都可以引。
  * 真正的发送动作（submit / stop）在 rpc.js —— 那是「和 pi 打交道」的事。 */
 
+import { primaryAgentRouting } from './primary-agent-routing.js';
 import { el, S } from './state.js';
 import { modelCapability } from './model-capabilities.js';
 import { thinkingAvailability } from './thinking-availability.js';
@@ -12,6 +13,8 @@ import { applyChipState, projectModelTitle } from './ui3-model-picker.js';
 import { attachmentSendBlocked } from './attachment-types.js';
 import { onUiLanguageChange, uiText } from './ui-language.js';
 import { createDeliveryPicker } from './composer-delivery.js';
+import { createIcon } from './ui/icons.js';
+import { agentGlyph } from './agent-model-menu.js';
 
 let modelControlsHook = null;
 let delivery;
@@ -91,6 +94,26 @@ export function renderModelControls() {
   el.fileInput.accept = '';
   updateSendState();
   modelControlsHook?.();
+  const primary = primaryAgentRouting()?.snapshot(undefined, true);
+  if (el.btnModel) {
+    const icon = primary?.selection ? agentGlyph(primary.selection.agent) : 'pi';
+    const previous = el.btnModel.querySelector('.model-chip-agent');
+    if (previous && previous.dataset.primaryGlyph !== icon) {
+      const glyph = createIcon(icon, { className: 'model-chip-agent' });
+      glyph.dataset.primaryGlyph = icon;
+      previous.replaceWith(glyph);
+    }
+    if (!primary?.selection && el.modelText) el.modelText.textContent = S.state?.model?.name || S.state?.model?.id || uiText('模型', 'Model');
+  }
+  if (primary?.selection && el.btnModel) {
+    const { agent, model } = primary.selection;
+    const name = agent + ' · ' + model;
+    const text = el.modelText;
+    if (text) text.textContent = model;
+    el.btnModel.title = name;
+    el.btnModel.setAttribute('aria-label', name);
+    if (el.thinkBadge) el.thinkBadge.hidden = true;
+  }
 }
 
 export function bindComposerPointerFocus(input) {
@@ -180,6 +203,18 @@ export function playSendFlight(button = el.btnSend) {
 }
 
 export function updateSendState() {
+  const primary = primaryAgentRouting()?.snapshot(undefined, true);
+  if (primary?.selection || primary?.busy || primary?.running || primary?.cleanupPending) {
+    const blocked = S.transportOnline === false || S.transportRecovering || S.openingRuntimeChat ||
+      !S.hasProject || S.switching || S.submitting || S.stopping || S.streaming ||
+      primary.busy || primary.running || primary.cleanupPending;
+    el.btnSend.disabled = Boolean(blocked || !el.input.value.trim());
+    el.btnStop.hidden = !primary.running && !S.streaming && !S.manualCompaction && !S.fallbackActive;
+    el.btnStop.disabled = Boolean(primary.stopping || S.transportOnline === false || S.transportRecovering);
+    el.composerBox.dataset.sendDisabled = String(el.btnSend.disabled);
+    return;
+  }
+  el.btnStop.hidden = !S.streaming && !S.manualCompaction && !S.fallbackActive;
   el.btnStop.title = stopControlTitle();
   el.btnStop.setAttribute('aria-label', el.btnStop.title);
   const stopLabel = el.btnStop.querySelector('span');

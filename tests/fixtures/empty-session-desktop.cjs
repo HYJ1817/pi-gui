@@ -137,30 +137,18 @@ async function desktop() {
       check(manifest().filter(row => row.conversationId === first).length === 1, 'first valid send persists exactly one conversation');
       if (process.env.EMPTY_SESSION_WORKBENCH === '1') {
         stage = 'workbench';
-        await click('#runtimeView .rtc-agent-workspace');
-        await until(() => visible('#actionMenu [role=menuitem]:nth-of-type(2)'), 'agent_menu');
-        await sleep(200);
-        await click('#actionMenu [role=menuitem]:nth-of-type(2)');
-        const panel = '#codexChat ';
-        await click(panel + '[data-conversation=probe]:enabled');
-        await until(() => visible(panel + '.ac-model-trigger:enabled'), 'workbench_catalog');
-        check(await read(`document.querySelector('#codexChat').scrollWidth<=document.querySelector('#codexChat').clientWidth+1`),
-          'packaged workbench has no horizontal overflow');
-        await click(panel + '[data-field=codex-model]');
-        await until(() => visible('.model-rail-item[data-agent="pi-runtime"]'), 'project_provider');
-        await click('.model-rail-item[data-agent="pi-runtime"]');
-        check(await read(`['claude','antigravity','codex','grok','pi'].every(id=>{
-          const facts=document.querySelector('#codexChat .ac-facts').textContent.toLowerCase();
-          return !document.querySelector('.model-rail-item[data-agent="'+id+'"]') && facts.includes(id);
-        })`), 'unavailable providers remain discoverable and cannot be selected');
+        await click('#runtimeView .rtc-model-trigger');
+        const menu = '#composerPopover ';
+        await until(() => visible(menu + '[data-section="provider:project-fixture"]'), 'project_provider');
+        await click(menu + '[data-section="provider:project-fixture"]');
+        check(await read(`document.querySelector('#composerPopover').scrollWidth<=document.querySelector('#composerPopover').clientWidth+1`),
+          'packaged model menu has no horizontal overflow');
+        check(await read(`!document.querySelector('#codexChat, .ac-prompt, #composerPopover .ui3-model-item[data-agent]')`),
+          'unavailable providers cannot be selected and no other editor opens');
         await shot('agent-catalog', 1320, 'light');
-        await click('.ac-model-option[data-provider="project-fixture"]');
-        await until(() => visible(panel + '[data-conversation=project-pi]:enabled'), 'project_apply');
-        check(await read(`document.querySelector('#codexChat .ac-model-trigger').dataset.agent==='pi-runtime'`),
-          'project provider resolves to Pi Runtime');
-        await click(panel + '.ac-details summary');
+        await click(menu + '.ui3-model-item[data-model-id]');
+        await until(() => read(`document.querySelector('#composerPopover').hidden`), 'project_apply');
         await shot('project-agent', 1320, 'dark');
-        await click(panel + '[data-conversation=project-pi]');
         await until(() => visible('#runtimeView .rtc-composer textarea:enabled'), 'back_to_runtime');
         check(await selected() === first, 'project model returns to the original runtime conversation');
       }

@@ -24,7 +24,7 @@ function store(doc, saved) {
 }
 
 export function agentGlyph(agent) {
-  return agent === 'pi-runtime' ? 'folder' : agent === 'pi' ? 'pi' : agent === 'codex' ? 'codex' : 'layers';
+  return ({ 'pi-runtime': 'folder', pi: 'pi', codex: 'codex', claude: 'sun', gemini: 'spark', opencode: 'terminal' })[agent] || 'layers';
 }
 
 export function openAgentModels({ anchor, el, directory, selected, onChoose, searchText, unavailable }) {

@@ -1,3 +1,4 @@
+import { primaryAgentRouting, rememberNativeInput } from './primary-agent-routing.js';
 import { iconMarkup } from './ui/icons.js';
 import { createSubagentTasks } from './subagent-tasks.js';
 import { runtimeTaskParent } from './subagent-scope.js';
@@ -967,11 +968,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (data?.model && !options.some(model => (model.providerId || model.provider) === data.model.providerId
         && (model.modelId || model.id) === data.model.modelId)) options.unshift(data.model);
       return { models: options, current: data?.model || null, levels: data?.levels || [],
+        primary: !channel && primaryAgentRouting()?.snapshot(id, true)?.selection || null,
         currentLevel: data?.thinkingLevel || null, readStatus: data?.readStatus || 'success', pending: Boolean(data?.pending),
         preview: data?.preview === true, preparing: data?.preparing === true, catalogValid: data?.catalogValid === true,
         available: canConfigureModels(record, view) };
     },
-    onSelect: choice => models?.setModel(id, choice),
+    onSelect: choice => {
+      const target = id, router = !channel && primaryAgentRouting();
+      return router ? router.switchProject(target, () => models?.setModel(target, choice)) : models?.setModel(target, choice);
+    },
     onSelectThinking: level => models?.setThinking(id, level),
     onOpen: () => {
       const data = models?.get(id);
@@ -1375,7 +1380,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     stop.title = uiText('停止当前会话', 'Stop current session');
     stop.setAttribute('aria-label', stop.title);
     if (agent) {
-      agent.title = uiText('项目 Pi · 切换 Agent 或协作', 'Project Pi · Switch agent or collaborate');
+      agent.title = uiText('Agent 协作', 'Agent collaboration');
       agent.setAttribute('aria-label', agent.title);
     }
     historyBtn && (historyBtn.textContent = uiText('刷新记录', 'Refresh history'));
@@ -1859,7 +1864,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const still = store.get(target);
     const stillLoc = extractStableLocator(still?.item, still?.owner);
     const locatorMatched = (!loc && !stillLoc) || sameStableLocator(loc, stillLoc);
-    if (!same(still?.owner, owner) || !same(owner, still?.owner) || !locatorMatched
+    const sameDraft = still?.item.projectDraft === true && owner === null && still.owner === null;
+    if (!still || !sameDraft && (!same(still.owner, owner) || !same(owner, still.owner)) || !locatorMatched
       || still.draftRevision !== revision || still.draft !== draft) return false;
     writeRuntimeText(still, '', draftCoordinator);
     const clearedVisibleDraft = id === target && input.value === draft;
@@ -2173,6 +2179,24 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (held && (firstProjectSend || !currentQueuedInput(held))) return false;
     const transportAtStart = channel ? { online: true, recovering: false, epoch: null } : getRuntimeTransport();
     if (!transportAtStart.online || transportAtStart.recovering) return;
+    const primary = !channel && primaryAgentRouting();
+    const primaryState = primary?.snapshot(target);
+    if (primaryState?.selection || primaryState?.busy || primaryState?.cleanupPending) {
+      if (held || resend || view.pending) return;
+      view.pending = true;
+      draw();
+      const owner = record.owner && { ...record.owner }, loc = extractStableLocator(record.item, record.owner);
+      try {
+        const result = await primary.submit({ conversationId: target, text, attachments, draftRevision: revision });
+        if (result?.accepted === true || result?.unknown) {
+          if (firstProjectSend && store.get(target) === record) record.item.primaryHistory = true;
+          if (result.accepted) clearSubmittedDraft(target, owner, loc, draft, revision);
+        }
+      } catch {
+        view.notice = uiText('发送未获确认，草稿已保留。', 'Sending was not confirmed. Draft kept.');
+      } finally { view.pending = false; if (alive && id === target) draw(); }
+      return;
+    }
     const lease = beginRuntimeSubmission(target);
     if (!lease) return;
     view.submission = lease;
@@ -2218,6 +2242,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       // history hydration, or even the next fallback configuration read.
       fallback?.cancel?.(target, { dropSnapshot: true });
       playSendFlight(send); draw();
+      // A first Pi launch replaces the ownerless draft. Prepare its confirmed
+      // external exchanges while the registered draft still owns that history.
+      const draftBridge = !record.owner && firstProjectSend && primaryState && !held && !resend
+        ? await primary.preparePi(buildMessage(text, attachments, a => a.kind === 'image'), target) : null;
+      if (draftBridge && (!ownsBackend() || !attached() || typeof draftBridge.message !== 'string')) return;
       if (!record.owner && record.item.provisional === true) await models?.prepareDraft?.(target);
       if (!ownsBackend() || resumeWorkspace(store.get(target)?.item) !== workspace) return;
       modelIntent = models?.captureSendIntent?.(target);
@@ -2334,6 +2363,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       let command = { type: deliveryType, message: buildMessage(text, attachments, a => a.kind === 'image'),
         ...(images.length ? { images } : {}) };
+      if (primary && !steer && !held && !resend) {
+        const prepared = draftBridge || await primary.preparePi(command.message, target);
+        if (!ownsBackend() || !currentOwner() || !attached()) return;
+        if (typeof prepared?.message !== 'string') return;
+        command.message = prepared.message;
+      }
       /* P1 自动备用：发送前装配逐会话故障转移。装配内部会按会话守卫读项目
        * 配置，可能改变命令（绑上客户端生成的 requestId）；装配失败一律返回
        * null —— 这里继续走普通发送，用户输入绝不因备用配置问题丢失。
@@ -2541,6 +2576,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   stop.onclick = () => {
     if (stop.disabled || stop.hidden || !alive || !active) return;
     if (channel) return void childAction('stop');
+    if (primaryAgentRouting()?.interrupt(id)) return;
     const record = store.get(id);
     if (isRuntimeCompacting(record)) return void stopRuntimeCompaction(record);
     owned('command', { command: { type: 'abort' } });
@@ -3428,6 +3464,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       row.setAttribute('aria-label', block.kind === 'user' ? uiText('你', 'You') : uiText('助手', 'Assistant'));
       row.dataset.roleLabel = block.kind === 'user' ? uiText('你', 'You') : 'Pi';
       if (block.kind === 'user') {
+        if (!channel) rememberNativeInput(row, block.text);
         const textBody = el('div', 'rtc-history-user-text', block.text);
         if (parseWidgetSubmission(block.text)) textBody.replaceChildren(...userBody({ content: block.text }).childNodes);
         const missingAttachment = el('div', 'msg-att-chips', uiText('附件暂不可恢复', 'Attachment cannot be restored'));
@@ -3468,6 +3505,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           return { ...shown, available: Boolean(imageRow) };
         }
         const updateActions = value => {
+          if (!channel) rememberNativeInput(row, value);
           value = widgetSubmissionText(value);
           if (actionText === value) return;
           actionText = value;
@@ -5144,7 +5182,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       enqueue.disabled = send.disabled;
       delivery.refresh(steer, send.disabled);
       const recovered = queue.render(r, view, store.backendInstance(), languageRevision, !isBlockingHistory(view) && !missingFolder);
-      renderRecoveryRecord(recovered, { canSend: !send.disabled && r?.item.activity === 'idle' && !r.item.projectDraft && !r.needsNativeHistory,
+      renderRecoveryRecord(recovered, { canSend: !primaryAgentRouting()?.snapshot(id, true)?.selection && !send.disabled && r?.item.activity === 'idle' && !r.item.projectDraft && !r.needsNativeHistory,
         canEdit: !selecting && !r?.item.draftUnavailable && !submitting && !busy, queued: queue.holdsEntry });
       attach.title = attachReason || (blocked
         ? uiText('添加文件：当前模型不支持图片，普通文件仍可用', 'Add files. This model does not support images, but regular files are available.')
@@ -5161,6 +5199,23 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           : uiText('停止当前会话', 'Stop current session');
       stop.setAttribute('aria-label', stop.title);
       send.setAttribute('aria-busy', String(busy || submitting || view.attachments.some(a => a.restore === 'pending')));
+    }
+    const primaryState = !channel && primaryAgentRouting()?.snapshot(id, true);
+    if (primaryState?.selection || primaryState?.busy || primaryState?.running || primaryState?.cleanupPending) {
+      send.disabled = Boolean(missingFolder || selecting || r?.item.draftUnavailable || transportBlocked ||
+        busy || runtimeSubmissionPending(id) || primaryState.busy || primaryState.running || primaryState.cleanupPending ||
+        r?.item.activity === 'running' || r?.item.activity === 'stopping');
+      send.title = uiText('发送消息', 'Send message');
+      send.setAttribute('aria-label', send.title);
+      send.setAttribute('aria-busy', String(primaryState.busy || primaryState.running));
+      enqueue.hidden = true; delivery.refresh(null, true);
+      const nativeBusy = r?.item.activity === 'running' || r?.item.activity === 'stopping' || isRuntimeCompacting(r);
+      if (!nativeBusy) {
+        stop.hidden = !primaryState.running;
+        stop.disabled = Boolean(transportBlocked || primaryState.stopping);
+        stop.title = uiText('停止当前回复', 'Stop the current reply');
+        stop.setAttribute('aria-label', stop.title);
+      }
     }
     if (channel) {
       const current = channelCurrent();
@@ -5254,6 +5309,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
     renderedPage = view.history?.page || null;
     renderedRestricted = restricted;
+    if (!channel && !view.history) primaryAgentRouting()?.project(output, id, 'runtime');
     if (pageFocus && !output.contains(document.activeElement)) {
       const buttons = [...output.querySelectorAll('.rtc-history-pages button:not(:disabled):not([hidden])')];
       (buttons.find(button => button.dataset.historyPage === pageFocus) || buttons.at(-1) || output).focus({ preventScroll: true });

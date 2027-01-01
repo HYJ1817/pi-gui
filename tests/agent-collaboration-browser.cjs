@@ -1,6 +1,6 @@
 'use strict';
 // Opt-in Chromium run for the additional confirmation path. The normal shell
-// suite still runs its full four-scenario navigation and history matrix.
+// suite verifies the primary model menu and handoff in both composers.
 const assert = require('node:assert/strict');
 const { main } = require('./agent-platform-chat-shell.cjs');
 const { roles } = require('./fixtures/agent-teams.cjs');
@@ -17,14 +17,19 @@ main(async ({ f, driver, reviews, show, shot, receipt, settingsWorkflow, js }) =
   await js('extensionTest.emit({type:"execution_branch",bridgeRun:1,legacyOwner:extensionTest.legacyOwner,_seq:1,executionClassic:{branchEpoch:2,sessionId:"classic",observedAt:Date.now()}})');
   await js('pt.focus("A").then(()=>true)');
   const input = '#runtimeView .rtc-composer textarea';
-  await wait(show(input), 'runtime draft');
+  await wait(show(input) + ' && !document.querySelector("' + input + '").readOnly && !document.querySelector("' + input + '").disabled', 'runtime draft');
+  await js('Promise.all(document.getAnimations().filter(a=>a.effect?.getTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{}))).then(()=>true)');
   await fill(input, '逐项核实引用');
+  assert.equal(await js('document.querySelector("' + input + '").value'), '逐项核实引用');
   await click('.rtc-agent-workspace');
   await wait(show('#actionMenu [role=menuitem]'), 'agent menu');
   await wait('document.querySelector("#actionMenu").getAnimations().every(a=>a.playState!=="running")', 'menu stable');
-  await click('#actionMenu [role=menuitem]:nth-of-type(5)');
+  const roleIndex = await js('Array.from(document.querySelectorAll("#actionMenu [role=menuitem]")).findIndex(n=>n.textContent.includes("Agent 角色"))');
+  assert.ok(roleIndex >= 0, 'role editor is present in the collaboration menu');
+  await click('#actionMenu [role=menuitem]:nth-of-type(' + (roleIndex + 1) + ')');
   await receipt(show('[data-profile-action=from-input]'), 'role editor');
   await click('[data-profile-action=from-input]');
+  assert.equal(await js('document.querySelector("[data-area=profiles] [data-field=duty]").value'), '逐项核实引用');
   await fill('[data-area=profiles] [data-field=name]', '证据复核');
   await click('[data-area=profiles] [data-field=model]');
   await click('[role=option][data-value=offline]');

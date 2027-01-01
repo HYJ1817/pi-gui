@@ -42,11 +42,15 @@ async function fixture({ world = testTemp('pi-platform-http-'), assets, qualific
     return entry;
   });
   function branch(record, capture) {
-    const cut = { leafId: 'fixture', branchEpoch: record.branchEpoch };
-    capture([], cut, () => record.branchBoundary ?? null);
+    const entries = record.entries ?? [];
+    const cut = { leafId: entries.at(-1)?.id ?? null, branchEpoch: record.branchEpoch };
+    capture(entries, cut, () => record.branchBoundary ?? null);
     return cut;
   }
   const { createRuntimeRegistry } = await import('../../server/runtime-registry.js');
+  const { RUNTIME_HISTORY_LIMITS } = await import('../../server/execution-timeline.js');
+  const { historyMessageText } = await import('../../server/session-history.js');
+  const { isTerminalSuccess } = await import('../../server/session-title-context.js');
   const probes = createRuntimeRegistry({ dataDir });
   const registry = {
     reserveProbe: probes.reserveProbe,
@@ -76,6 +80,7 @@ async function fixture({ world = testTemp('pi-platform-http-'), assets, qualific
   const platform = createAgentPlatform({ dataDir, protectedRoots: () => roots, taskScope, projectDirectory, registry,
     classicOwner: () => classic.owner, classicBranch: () => classic.branchEpoch, closing: () => !!settings.closed,
     readClassicBranch: (_, capture) => branch(classic, capture),
+    captureGuard: () => () => {}, historyMessageText, isTerminalSuccess, historyLimits: RUNTIME_HISTORY_LIMITS,
     drivers: { codex: detect, pi: detect }, qualification, createMaterial: createAgentMaterial, screen,
     createDelegations, createLedger, createStorePermissions, createStoreDisk, createTeams: createAgentTeamsService, createIntegration: createAgentIntegrationService,
     ...compose?.({ dataDir, projectDirectory, roots, registry }) });

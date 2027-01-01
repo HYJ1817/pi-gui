@@ -1,3 +1,4 @@
+import { primaryAgentRouting } from './primary-agent-routing.js';
 import { recoveryRead } from './recovery-read.js';
 /* pi 的 RPC 命令层：发命令、处理应答、以及由会话生命周期触发的动作。
  *
@@ -849,6 +850,23 @@ export async function submit() {
     && S.transportOnline !== false && !S.transportRecovering;
   const revision = draftEditRevision();
   if (!text && !atts.length) return;
+  const primary = primaryAgentRouting();
+  const primaryState = primary?.snapshot();
+  if (primaryState?.selection || primaryState?.busy || primaryState?.cleanupPending) {
+    S.submitting = true;
+    updateSendState();
+    try {
+      const result = await primary.submit({ text, attachments: atts, draftRevision: revision });
+      if (result?.accepted === true && current() && revision === draftEditRevision() && el.input.value === original) {
+        el.input.value = '';
+        clearDraft(original);
+        autoGrow();
+      }
+    } catch {
+      toast(uiText('发送未获确认，草稿已保留。', 'Sending was not confirmed. Draft kept.'), 'warn');
+    } finally { S.submitting = false; updateSendState(); }
+    return;
+  }
   if (atts.some(a => a.loading)) return toast('附件正在上传或解析，请稍后发送。', 'info');
   if (atts.some(attachmentSendBlocked)) return toast('有附件未能上传，请移除后重新添加。', 'error');
   if (S.modelSwitchPending) return toast('正在确认当前模型，请稍后发送。', 'info');
@@ -887,6 +905,12 @@ export async function submit() {
   flushPendingDraft();
   retainSubmittedUploads(atts);
   try {
+    if (primary && !steer) {
+      const prepared = await primary.preparePi(message);
+      if (!current()) return;
+      if (typeof prepared?.message !== 'string') return;
+      cmd.message = prepared.message;
+    }
     playSendFlight();
     if (!S.streaming && await startFallbackRequest({ type: 'prompt', ...cmd }, cleanup, retain, notifyPrompt)) return;
     if (!current()) return;
@@ -975,6 +999,7 @@ export function onStopState(evt) {
 }
 
 export async function stop() {
+  if (primaryAgentRouting()?.interrupt()) return;
   if (S.transportOnline === false || S.transportRecovering) return;
   /* 停止中再点 Stop：**不重发**。后端会用同一个屏障去重（不会写出第二条
    * clear_queue / abort），这里只是不做无意义的第二次往返。 */

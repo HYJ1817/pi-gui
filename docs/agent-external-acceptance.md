@@ -1,6 +1,8 @@
 # 外部 CLI 接入验收
 
-2027-01-01，Windows x64，Node 24.22.1。工作树 `C:\pi-GUI-chat-agents`，分支 `feat/chat-agents`。开发基线为 `2357bb1c9f134262edf01a9b16da316372c56a06`，远端 main 为 `4bac1b1d6f9dd7cd22cd3cf1269e759f5347a53b`。本报告对应包含本报告的交付提交，以 `git log -1 --format=%H -- docs/agent-external-acceptance.md` 定位。提交前测试针对该基线加工作区差异，不称为新 SHA 的 CI。
+2027-01-01，Windows x64，Node 24.22.1。工作树 `C:\pi-GUI-chat-agents`，分支 `feat/chat-agents`。开发基线为 `2357bb1c9f134262edf01a9b16da316372c56a06`，远端 main 为 `4bac1b1d6f9dd7cd22cd3cf1269e759f5347a53b`。本报告对应包含本报告的交付提交，行为提交为 `7cd697fb`，夹具修复为 `51e3787d`。提交前测试针对该基线加工作区差异，不称为新 SHA 的 CI。
+
+下文保留旧版验收结果。当前入口已改为原输入框的模型菜单，见[主聊天验收](agent-primary-acceptance.md)。
 
 ## 实现与可见入口
 

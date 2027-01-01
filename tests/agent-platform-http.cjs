@@ -485,6 +485,52 @@ test('first Pi launch fences dispatch but does not strand an independent chat re
   assert.equal(releases, 3);
 });
 
+test('primary HTTP recovers only the original native command while its Pi owner is dormant', async t => {
+  const identity = 'a'.repeat(64);
+  let cwd, sends = 0;
+  const f = await fixture({ qualification: {
+    enabled: () => true, chat: () => ({ cwd, identity, claim: () => ({ identity }) }),
+  }, compose({ dataDir, registry }) {
+    cwd = path.join(dataDir, 'profile', 'work');
+    fs.mkdirSync(cwd, { recursive: true });
+    registry.reserveExternal = async ({ cleanup }) => ({
+      instanceId: 'offline', cwd, assertCurrent() {}, release: () => cleanup({ instanceId: 'offline' }),
+    });
+    return { drivers: { codex({ onEvent, instanceId }) {
+      const threadId = 'thread', turnId = 'turn';
+      return {
+        probe: () => ({ available: true, models: [{ id: 'offline', name: 'Offline' }],
+          evidence: { scope: 'simulation', source: 'codex', transport: 'stdio', production: false,
+            handshake: 'yes', account: 'yes', catalog: 'yes' } }),
+        start: ({ model }) => ({ model, threadId }),
+        turn() {
+          sends++;
+          onEvent({ type: 'accepted', scope: 'simulation', source: 'codex', instanceId, threadId, turnId, seq: 1 });
+          return { turnId, status: 'completed', text: 'recovered' };
+        },
+        close: () => ({ instanceId, cleanup: 'confirmed', exited: true }),
+      };
+    } } };
+  } });
+  t.after(f.close);
+  const { a, request } = f;
+  const selection = require('../server/agent-platform/catalog.js').selectionFor('codex', 'offline');
+  const prompt = 'check', commandId = crypto.randomUUID();
+  const plan = await request(a, 'primary', 'prepare', { selection, prompt });
+  assert.equal(plan.ok, true, JSON.stringify(plan));
+  const submitted = await request(a, 'primary', 'submit', { selection, prompt, commandId, proof: plan.result.proof, confirm: true });
+  assert.equal(submitted.ok, true, JSON.stringify(submitted));
+  a.sessionId = a.owner.sessionId;
+  a.owner = null;
+  const restored = await request(a, 'primary', 'read', { commandId });
+  assert.equal(restored.result?.turns[0].text, 'recovered', JSON.stringify(restored));
+  assert.equal((await request(a, 'primary', 'read')).ok, false);
+  assert.equal((await request(a, 'primary', 'prepare', { selection, prompt })).ok, false);
+  a.sessionId = 'different';
+  assert.equal((await request(a, 'primary', 'read', { commandId })).ok, false);
+  assert.equal(sends, 1);
+});
+
 test('preview proof belongs to this physical project and the actual file at send time', async t => {
   const { a, b, request, actions, dataDir } = await open(t);
   const selection = { files: ['notice.txt'] };

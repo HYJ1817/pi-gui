@@ -123,6 +123,10 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   // across restarts without creating a native Pi session.
   const provisional = new Set();
   const discardedDrafts = new Set();
+  // A project draft may have a real transcript before its first Pi launch.
+  // Keep this bit out of Pi metadata and the versioned conversations manifest.
+  const primaryDrafts = new WeakSet();
+  const primaryMarker = id => path.join(dataRoot, 'primary-' + id + '.json');
   const reusableDrafts = new WeakSet();
   const storedDraftKinds = new WeakMap();
   // View-only receipt for a proven lost ordinary runner. The original record
@@ -282,6 +286,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         const ordinary = projectWorkspace(r.workspace) && !isSubagentRequestId(r.requestId);
         const unsent = !r.sessionId && !r.sessionLocator && !r.sessionIdentity && !r.unflushedBranch;
         if (draft && draft.requestId === r.requestId && ordinary) {
+          if (unsent && fs.lstatSync(primaryMarker(r.conversationId), { throwIfNoEntry: false })) primaryDrafts.add(r);
           if (draft.kind === 'reusable' && unsent) reusableDrafts.add(r);
           storedDraftKinds.set(r, draft.kind);
           if (unsent) provisional.add(r.conversationId);
@@ -509,6 +514,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       nativeSessionId: record.sessionId || null, hasHistory: Boolean(record.sessionLocator), provisional: provisional.has(record.conversationId),
       ...(unavailableDrafts.has(record) ? { draftUnavailable: true } : {}),
       ...(independentDraft ? { independentDraft: true } : {}),
+      ...(primaryDrafts.has(record) && provisional.has(record.conversationId) ? { primaryHistory: true } : {}),
       ...(storedDraftKinds.get(record) === 'reusable' ? { reusableDraft: true } : {}),
       ...(provisional.has(record.conversationId) && (reusableDrafts.has(record) || independentDraft) ? { projectDraft: true } : {}),
       sessionName: record.sessionName || null, title: title.title,
@@ -1353,7 +1359,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       if (sessionId && [...lives.values()].some(live => live.branchSessionId === sessionId)) throw fail('session_in_use');
       const peers = [...records.values()].filter(r => r.workspace.workspaceId === workspace.workspaceId
         && r.workspace.workspaceEpoch === workspace.workspaceEpoch);
-      const reusable = () => peers.find(r => reusableDrafts.has(r) && provisional.has(r.conversationId));
+      const reusable = () => peers.find(r => reusableDrafts.has(r) && !primaryDrafts.has(r) && provisional.has(r.conversationId));
       let record = peers.find(r => sessionId ? r.sessionId === sessionId : requestId && r.requestId === requestId);
       if (!record && reuseDraft) record = reusable();
       const existing = record && lives.get(record.conversationId);
@@ -1394,10 +1400,20 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     });
     return readOnly ? reserve() : withNativeAdmission(sessionId, () => reserve().then(completeProjectLaunch));
   }
+  function preservePrimaryDraft(id) {
+    guardStore();
+    const record = records.get(id);
+    if (!record || !storedDraftKinds.has(record) || !provisional.has(id) || lives.has(id) ||
+        pendingResumes.has(id)) throw fail('draft_unavailable');
+    guardDraft(record);
+    if (primaryDrafts.has(record)) return;
+    replaceMetadata(primaryMarker(id), { version: 1 });
+    primaryDrafts.add(record);
+  }
   function discardDraft(id, requestConnected = () => true) {
     return serialize(async () => {
       const record = records.get(id);
-      const available = () => record && records.get(id) === record && storedDraftKinds.get(record) === 'independent'
+      const available = () => record && !primaryDrafts.has(record) && records.get(id) === record && storedDraftKinds.get(record) === 'independent'
         && provisional.has(id) && !lives.has(id) && !pendingResumes.has(id);
       guardStore();
       if (!available()) throw fail('draft_unavailable');
@@ -2404,7 +2420,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         return live.lifecycle === 'ready' && Boolean(live.sessionId) && live.executionBranchEpoch === branchEpoch;
       } catch { return false; }
     },
-    captureExecutionDetail, readExecutionDetail, snapshot, discardDraft, prepareShutdown, dispose, healthCheck, invalidateWorkspace, bindResource,
+    captureExecutionDetail, readExecutionDetail, snapshot, preservePrimaryDraft, discardDraft, prepareShutdown, dispose, healthCheck, invalidateWorkspace, bindResource,
     editPreflight, editResend, editStatus, editRecover,
     providerSyncTargets,
     ownsNativeSession: id => pendingNativeAdmissions.has(id) || conflictingNativeSession(id),

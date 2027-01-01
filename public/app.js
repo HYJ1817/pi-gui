@@ -54,7 +54,7 @@ import { closeModal, openModal } from './ui/modal.js';
 import { applyProjectState, loadStatus, setBridgeState, setBridgeReconciler, setTransportOnline, setStatus, setRuntimeTitle } from './shell.js';
 import { createBridgeRecovery } from './bridge-recovery.js';
 import { samePath, sameProjectPath } from './util.js';
-import { autoGrow, initComposerLayout, setModelControlsHook, updateSendState } from './composer.js';
+import { autoGrow, initComposerLayout, renderModelControls, setModelControlsHook, updateSendState } from './composer.js';
 import {
   boot,
   captureClassicBootReplay,
@@ -95,7 +95,7 @@ import {
   setClassicThinking,
   setStreaming,
   showRetryNotice,
-  syncWelcome,
+  syncWelcome, scrollBottom,
 } from './messages.js';
 import { beginPlanTaskBoundary } from './plan-live.js';
 import { onToolEnd, onToolStart, onToolUpdate, onToolWait } from './tools.js';
@@ -222,7 +222,6 @@ const runtimeModels = createRuntimeModels({
     if (runtimeConversation.conversationId !== id) return;
     observeRuntimeQuotaModel(id, runtimeModels.get(id));
     runtimeConversation.draw();
-    chatAgents?.refreshProject();
   },
 });
 setRuntimeModelCatalog(runtimeModels);
@@ -305,7 +304,7 @@ const syncRuntimeFocus = createSessionFocus({
 let chatAgents;
 let navigatedDuringRecovery = false;
 function syncSelectedFocus(frame, navigation = false) {
-  const showingRuntime = workspaceView() === 'runtime' && !chatAgents?.inChat();
+  const showingRuntime = workspaceView() === 'runtime';
   const covered = !showingRuntime && gitConversationScope() && ['settings', 'planner', 'tasks'].includes(workspaceView());
   const record = showingRuntime || covered ? runtimeStore.get(sessionSelection.selected) : null;
   const owner = record?.owner;
@@ -404,7 +403,6 @@ const sessionSelection = createSessionSelection({
     toast(notice || result?.error || '会话未能打开，请重试。', 'warn');
   },
   present(target) {
-    chatAgents?.returnToPi();
     compactionDialogs.reconcile();
     if (!target) {
       setSelectedSession(null);
@@ -628,14 +626,9 @@ const runtimeSecondary = rightPane ? createRuntimeSecondary({ pane: rightPane })
 
 function openAgentWorkspace(anchor) { chatAgents.menu(anchor); }
 chatAgents = createChatAgents({ pane: rightPane, toast,
-  projectModels: {
-    runtime: runtimeModels,
-    canSelectRuntime: id => runtimeConversation.canSelectProjectModel(id),
-    classic: { catalog: currentClassicModelCatalog, refreshModelCatalog, setModel, setThinkingLevel },
-    readExtensions: fetchExtensions,
-  },
+  followClassic: scrollBottom,
+  onPrimaryChange: () => { renderModelControls(); runtimeConversation.draw(); },
   cancelPending: () => { if (!sessionSelection.selectionIsLatest()) sessionSelection.cancelPending(); },
-  onSwitch: () => syncSelectedFocus(null, true),
 });
 const agentWorkspaceTrigger = $('btnAgentWorkspace');
 if (agentWorkspaceTrigger) agentWorkspaceTrigger.onclick = () => openAgentWorkspace(agentWorkspaceTrigger);
@@ -1470,6 +1463,7 @@ function modelPickerOptions(overrides = {}) {
   const catalog = currentClassicModelCatalog();
   return {
     agentRoutes: () => chatAgents?.agentRoutes(),
+    primary: chatAgents?.primary.snapshot()?.selection,
     models: catalog ?? [],
     catalogValid: Array.isArray(catalog),
     onRetryCatalog: refreshModelCatalog,
@@ -1483,7 +1477,7 @@ function modelPickerOptions(overrides = {}) {
      * 被后一次选择顶掉时 completion 为 false，不写。 */
     onSelect: (provider, modelId) => {
       if (currentClassicModelCatalog() !== catalog || !catalog) return;
-      const switched = setModel(provider, modelId);
+      const switched = chatAgents.primary.switchProject(null, () => setModel(provider, modelId));
       Promise.resolve(switched).then((ok) => {
         if (ok === true) rememberRecentModel(provider, modelId);
       });
@@ -1505,7 +1499,6 @@ function refreshOpenModelMenu(overrides = {}) {
  * 微任务里重绘，避免同一个状态连续画两遍。 */
 let modelMenuRefreshTimer = null;
 function scheduleModelMenuRefresh() {
-  if (workspaceView() === 'chat') chatAgents?.refreshProject();
   if (!popVisible() || currentAnchor() !== el.btnModel) return;
   clearTimeout(modelMenuRefreshTimer);
   modelMenuRefreshTimer = setTimeout(() => {
@@ -2241,6 +2234,7 @@ document.addEventListener('pi-gui:open-logs', event => {
   event.preventDefault();
   openLogSettings(event.detail?.initialTab);
 });
+$('navAgentProviders').onclick = () => chatAgents.providers(presentSettingsDetail('navAgentProviders'));
 $('navAgentProfiles').onclick = () => chatAgents.settings(presentSettingsDetail('navAgentProfiles'));
 $('navLogs').onclick = () => openLogSettings();
 for (const [id, render] of [
@@ -2566,10 +2560,6 @@ defineCommands([
   { id: 'app.copy-diagnostics', title: '复制诊断摘要', group: '全局', keywords: 'copy diagnostics 复制 摘要 issue', run: () => copyDiagnosticsSummary() },
   { id: 'app.shortcuts', title: '键盘快捷键', group: '全局', keywords: 'keyboard shortcut 快捷键 帮助', shortcutId: 'shortcut-help', run: () => $('navShortcutHelp').click() },
 ].map(command => ({ ...command,
-  ...((command.group === '执行' || command.group === '会话' &&
-    !['session.new', 'session.search', 'session.nextAttention'].includes(command.id)) && {
-    when: (...args) => !chatAgents.inChat() && (!command.when || command.when(...args)),
-  }),
   title: () => uiText(command.title, commandTitles[command.id] || command.title),
   group: () => uiText(command.group, commandGroups[command.group] || command.group) })));
 

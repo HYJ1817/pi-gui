@@ -3,10 +3,11 @@ import { json, readJsonObject } from '../http-utils.js';
 import { check, digest, privateJournal } from './journal.js';
 import { externalAgents, piModel, workbenchCatalog } from './catalog.js';
 import { createConversations } from './conversations.js';
+import { createPrimaryChat } from './primary.js';
 import { createDispatch } from './dispatch.js';
 import { createAgentProfileService, qualificationMatrix } from './profiles.js';
 
-const allowed = new Set(('invalid_request cli_not_sent stale_workspace stale_parent native_rejected unavailable qualification_required model_unavailable '
+const allowed = new Set(('history_unavailable invalid_request cli_not_sent stale_workspace stale_parent native_rejected unavailable qualification_required model_unavailable '
   + 'profile_changed history_mismatch material_changed material_incomplete invalid_material invalid_digest sensitive_input '
   + 'invalid_command invalid_scope input_limit secret unsafe_path stopped cleanup_pending conflict missing capacity storage '
   + 'not_found permission_denied command_conflict dispatch_unavailable delivery_unavailable already_claimed turn_consumed handoff_limit '
@@ -21,6 +22,7 @@ function fields(value, keys) {
 }
 const methods = {
   conversations: ['read', 'probe', 'prepareHandoff', 'submit', 'interrupt', 'cleanup'],
+  primary: ['read', 'select', 'prepare', 'preparePi', 'submit', 'interrupt', 'cleanup'],
   material: ['preview'],
   integration: ['capabilities', 'inspect', 'prepare', 'recover', 'compare', 'save', 'preview', 'retest', 'archive'],
   delegations: ['profiles', 'invitees', 'pendingPermit', 'activeStops', 'stopActive', 'read', 'act'],
@@ -35,17 +37,18 @@ const disabled = () => ['pi', 'codex'].map(id => ({ id, name: id === 'pi' ? 'Pi'
 export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projectDirectory, registry,
   classicOwner, classicBranch, readClassicBranch, closing, drivers, createMaterial, screen, createDelegations,
   createStoreDisk, createLedger, createTeams, createIntegration, createStorePermissions, qualification, permits, readMagpieCatalog,
-  chatEnabled = true }) {
-  function resolve(conversationId) {
+  chatEnabled = true, captureGuard, historyMessageText, isTerminalSuccess, historyLimits }) {
+  function resolve(conversationId, recovery = false) {
     check(!closing(), 'stale_workspace');
     const target = taskScope(conversationId);
     check(target && !target.workspaceUnverified, 'stale_workspace');
     const workspace = projectDirectory(target.scope.cwd);
     check(workspace.cwd === target.scope.cwd && (!conversationId || same(workspace, target.scope)), 'stale_workspace');
     const owner = conversationId ? registry.getOwner(conversationId) : classicOwner();
-    // A new registered project draft has a verified workspace but no Pi
-    // process. Its independent Codex thread needs no fabricated Pi owner.
-    if (conversationId && owner === null && registry.historyTarget(conversationId)?.sessionId === null) {
+    // A registered draft has no Pi owner. A dormant native conversation can
+    // only reconcile an exact in-memory command, never start a new one.
+    const targetHistory = conversationId && owner === null && registry.historyTarget(conversationId);
+    if (targetHistory && !targetHistory.restricted && (targetHistory.sessionId === null || recovery)) {
       return { ...workspace, owner, conversationId, workspace: target.scope };
     }
     check(owner && owner.conversationId === (conversationId || 'classic-chat')
@@ -53,7 +56,7 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
     return { ...workspace, owner, conversationId, workspace: target.scope };
   }
   function current(scope) {
-    try { return same(resolve(scope.conversationId), scope); }
+    try { return same(resolve(scope.conversationId, scope.owner === null), scope); }
     catch { return false; }
   }
   // An accepted Codex turn and its final journal write may outlive a Pi
@@ -107,23 +110,37 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
     check(refreshed.available && refreshed.model === info.model, 'profile_changed');
     return refreshed;
   }
-  const chats = createConversations({ journal, registry, current, settlementScope, createDriver: chatDrivers.codex,
+  const conversationService = options => createConversations({
+    registry,
+    createDriver: chatDrivers.codex,
     external: {
       drivers: chatDrivers,
       confirm: (scope, selection) => qualification.confirmExternal(scope, selection),
       available: (scope, selection) => chatEnabled && qualification?.externalEnabled?.(scope, selection.agent, selection.model) === true,
-      profileFor: (scope, selection, digest) => qualification?.externalProfile?.(scope, selection, digest),
+      profileFor: (scope, selection, inputDigest) => qualification?.externalProfile?.(scope, selection, inputDigest),
     },
     enabled: scope => chatEnabled && qualification?.enabled(scope, 'codex') === true,
     pi: { status: piStatus, catalog: piCatalog, createDriver: drivers.pi,
       profileFor: (scope, inputDigest) => qualification.piProfile(scope, inputDigest) },
-    profileFor: (scope, chat) => qualification?.chat(scope, chat) });
+    profileFor: (scope, chat) => qualification?.chat(scope, chat),
+    ...options,
+  });
+  const chats = conversationService({ journal, current, settlementScope });
+  const primary = typeof historyMessageText === 'function' && typeof isTerminalSuccess === 'function' &&
+    Number.isSafeInteger(historyLimits?.bytes) && historyLimits.bytes > 0
+    ? createPrimaryChat({
+      dataDir, protectedRoots, createStoreDisk, current, registry, readClassicBranch, classicBranch,
+      createConversationService: conversationService, captureGuard,
+      historyMessageText, isTerminalSuccess, historyLimits,
+    }) : null;
 
   async function invoke(conversationId, request) {
     fields(request, ['area', 'method', 'params', 'owner', 'workspace', 'branchEpoch']);
     const { area, method, params, branchEpoch, workspace } = request;
     check(typeof area === 'string' && Object.hasOwn(methods, area) && methods[area].includes(method) && object(params));
-    const scope = resolve(conversationId);
+    const recovery = area === 'primary' && ['read', 'cleanup', 'interrupt'].includes(method) &&
+      typeof params.commandId === 'string' && params.commandId.length > 0;
+    const scope = resolve(conversationId, recovery);
     fields(workspace, ['cwd', 'projectId', 'workspaceId', 'workspaceEpoch']);
     check(same(scope.owner, request.owner) && scope.workspace.cwd === workspace.cwd &&
       scope.workspace.workspaceEpoch === workspace.workspaceEpoch &&
@@ -134,7 +151,7 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
       catch { return false; }
     }
     const { projectId, workspaceId, workspaceEpoch, cwd, owner } = scope;
-    check(owner || ['conversations', 'material', 'profiles'].includes(area), 'stale_parent');
+    check(owner || ['conversations', 'material', 'profiles', 'primary'].includes(area), 'stale_parent');
     const parent = owner && { projectId, workspaceId, workspaceEpoch, conversationId: owner.conversationId,
       nativeSessionId: owner.sessionId };
     const live = expected => same(expected, parent) && current(scope) && Boolean(owner.sessionId)
@@ -143,6 +160,7 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
     const stopBinding = { scope, branchEpoch };
     function finish(result) {
       journal.verify(scope);
+      if (area === 'primary' && owner) check(live(parent), 'stale_parent');
       check(current(scope) && (!['delegations', 'teams'].includes(area) || method === 'profiles' || live(parent)), 'stale_workspace');
       return result;
     }
@@ -254,6 +272,29 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
         return { ...result, handoffVersion: 1, catalog: workbenchCatalog(result, await piCatalog(scope, result), chatEnabled,
           qualification?.externalCatalog?.(scope) || []) };
       }
+      if (area === 'primary') {
+        check(primary, 'unavailable');
+        if (!chatEnabled && !recovery) {
+          check(method === 'read', 'unavailable');
+          fields(params, []);
+          return { revision: 0, selection: null, turns: [], live: null, status: 'idle', cleanupPending: false };
+        }
+        const origin = { branchEpoch, assertCurrent() {
+          check(current(scope) && (!owner?.sessionId || live(parent)), 'stale_workspace');
+        } };
+        if (method === 'select') {
+          fields(params, ['selection']);
+          return primary.select(scope, params, origin);
+        }
+        if (method === 'prepare' || method === 'preparePi' || method === 'submit') {
+          fields(params, method === 'prepare' ? ['prompt', 'selection'] : method === 'preparePi' ? ['prompt'] :
+            ['commandId', 'prompt', 'selection', 'proof', 'confirm']);
+          if (method !== 'preparePi') screen(params.prompt);
+          return primary[method](scope, params, origin);
+        }
+        fields(params, method === 'cleanup' ? ['id', 'commandId'] : ['commandId']);
+        return primary[method](scope, params, origin);
+      }
       if (area === 'integration') {
         const service = createIntegration({ cwd, createStorePermissions, storageRoot: dataDir, ownerId: digest([projectId, workspaceId, workspaceEpoch]),
           authorize: storageCurrent, protectedRoots: protectedRoots().filter(p => p !== cwd) });
@@ -357,7 +398,8 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
       const id = Object.hasOwn(req.headers, key) ? req.headers[key] : null;
       check(id === null || typeof id === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(id) && id !== 'classic-chat');
       const body = await readJsonObject(req, 1024 * 1024);
-      if (body.area === 'teams' && body.method === 'act' && body.params?.type === 'startReview' &&
+      if ((body.area === 'teams' && body.method === 'act' && body.params?.type === 'startReview' ||
+          body.area === 'primary' && body.method === 'submit') &&
           typeof body.params.commandId === 'string') {
         const key = body.params.commandId;
         admission = reviewRequests.get(key) ?? { key, count: 0 };

@@ -1,5 +1,6 @@
 /* Runtime adapter for the shared model-and-thinking view. Model state stays
  * in runtime-models; this adapter owns only its chip and menu lifetime. */
+import { agentGlyph } from './agent-model-menu.js';
 import { renderModelPicker, applyChipState, rememberRecentModel, projectModelTitle } from './ui3-model-picker.js';
 import { pop, currentAnchor, closePop } from './ui/popover.js';
 import { createIcon } from './ui/icons.js';
@@ -11,7 +12,7 @@ export function createRuntimeModelPicker({ getState, scope, onSelect, onSelectTh
   button.type = 'button'; button.className = 'chip model-chip rtc-model-trigger';
   button.setAttribute('aria-haspopup', 'dialog');
   button.setAttribute('aria-controls', pop.id); button.setAttribute('aria-expanded', 'false');
-  const glyph = createIcon('pi', { className: 'model-chip-agent' });
+  let glyph = createIcon('pi', { className: 'model-chip-agent' }), glyphId = 'pi';
   const label = document.createElement('span'); label.className = 'model-chip-text';
   const badge = document.createElement('span'); badge.className = 'model-chip-badge'; badge.hidden = true;
   button.append(glyph, label, badge, createIcon('chevronDown', { className: 'model-chip-chevron' }));
@@ -76,9 +77,20 @@ export function createRuntimeModelPicker({ getState, scope, onSelect, onSelectTh
       const known = availability.state === 'ready' && availability.levels.includes(state.currentLevel);
       badge.textContent = known && state.currentLevel !== 'off' ? state.currentLevel : '';
       badge.hidden = !badge.textContent;
+      const selected = state.primary;
+      const nextGlyph = selected ? agentGlyph(selected.agent) : 'pi';
+      if (glyphId !== nextGlyph) {
+        const next = createIcon(nextGlyph, { className: 'model-chip-agent' });
+        glyph.replaceWith(next);
+        glyph = next; glyphId = nextGlyph;
+      }
+      if (selected) {
+        label.textContent = selected.model;
+        badge.hidden = true;
+      }
       button.disabled = !state.available || state.pending;
       const thinking = known ? state.currentLevel : availability.label;
-      button.title = projectModelTitle(state.current, thinking, state.preview);
+      button.title = selected ? selected.agent + ' · ' + selected.model : projectModelTitle(state.current, thinking, state.preview);
       button.setAttribute('aria-label', button.title);
       button.setAttribute('aria-busy', String(availability.state === 'pending' || Boolean(state.preparing)));
       applyChipState(button, availability.state);

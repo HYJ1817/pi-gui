@@ -159,6 +159,7 @@ export function openProjectTasks({ scope, fromSettings, resume, navigate, restor
       const active = () => platform === view && current() && view.valid();
       main.hidden = true;
       view.panel = mountAgentPlatform(host, {
+        mode: 'collaboration',
         onPi: () => { if (active()) leavePlatform(resume); },
         onBack: () => { if (view === platform) leavePlatform(closePlatform); },
         async invoke(area, method, params) {

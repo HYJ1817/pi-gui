@@ -151,11 +151,16 @@ test('chat shell keeps detached drafts, rejects obsolete responses and rebinds C
       result = { ok: true, item };
     } else if (name === 'conversations.probe') {
       result = { available: true, evidence: { scope: 'simulation', production: false }, models: profiles[1].models };
-    } else if (name === 'conversations.submit') {
-      savedChat = { commandId: params.commandId, id: 'chat-12345', model: params.model, title: 'Returned', status: 'idle',
-        revision: 1, cleanupPending: false, turns: [{ turnId: 'turn-12345', status: 'completed', prompt: params.prompt, text: 'saved answer A' }] };
+    } else if (name === 'primary.read') result = owner.conversationId === 'A' && savedChat ||
+      { revision: 0, turns: [], status: 'idle', selection: null };
+    else if (name === 'primary.select') result = params;
+    else if (name === 'primary.prepare') result = { proof: { version: 1 }, contextText: '' };
+    else if (name === 'primary.submit') {
+      savedChat = { commandId: params.commandId, id: 'chat-12345', selection: params.selection, status: 'idle',
+        revision: 1, cleanupPending: false, turns: [{ commandId: params.commandId, turnId: 'turn-12345',
+          status: 'completed', prompt: params.prompt, text: 'saved answer A' }] };
       return Response.json({ ok: false, code: 'unknown' });
-    } else if (name === 'conversations.read') result = params.id ? savedChat : { items: savedChat ? [savedChat] : [] };
+    }
     else throw Error('Unexpected request ' + name);
     return Response.json({ ok: true, result });
   };
@@ -190,10 +195,10 @@ test('chat shell keeps detached drafts, rejects obsolete responses and rebinds C
     await click('#actionMenu [role=menuitem]:nth-of-type(' + index + ')');
   };
   await focus('A');
+  const editor = '#runtimeView textarea';
+  fill(editor, 'private A');
+  assert.equal(find('#codexChat, .ac-prompt'), null);
   await open(2);
-  fill('.ac-prompt', 'private A');
-  await click('#codexChat [data-platform=back]');
-  await open(3);
   await click('[data-platform=profiles]');
   fill('[data-ad=codex]', 'unsent A');
   for (const early of [true, false]) {
@@ -203,9 +208,9 @@ test('chat shell keeps detached drafts, rejects obsolete responses and rebinds C
     await focus('B');
     if (early) { gate.resolve(); await tick(); }
     assert.equal(find('[data-ad=codex]'), null);
-    assert.equal(find('#codexThreads').hidden, true);
+    assert.equal(find('#codexThreads'), null);
     await focus('A');
-    await open(3);
+    await open(2);
     if (!early) { gate.resolve(); await tick(); }
     assert.equal(find('[data-ad=codex]').value, 'unsent A');
     assert.equal(find('[data-ad=refresh]').disabled, false);
@@ -255,35 +260,35 @@ test('chat shell keeps detached drafts, rejects obsolete responses and rebinds C
   batches.length = 0;
   runtimeStore.get('A').branchEpoch++;
   refreshRuntimeViews();
-  await open(3);
+  await open(2);
   gate.resolve();
   await tick();
   assert.equal(find('[data-ad=codex]').value, 'unsent A');
   assert.equal(find('[data-ad=refresh]').disabled, false);
   assert.equal(find('[data-ad=delegate]').disabled, true);
   await click('[data-platform=back]');
-  await open(2);
-  await click('[data-conversation=refresh]');
-  assert.equal(find('.ac-prompt').value, 'private A');
-  assert.equal(find('.ac-error').hidden, true);
-  assert.deepEqual(calls.at(-1), { name: 'conversations.read', branchEpoch: 3, id: 'A' });
+  assert.equal(find(editor).value, 'private A');
+  assert.deepEqual(calls.filter(row => row.name === 'primary.read').at(-1),
+    { name: 'primary.read', branchEpoch: 3, id: 'A' });
   assert.equal(writes, 2);
-  await click('[data-conversation=probe]');
-  await click('[data-conversation=review]');
-  const submission = pause = { ...delayed(), name: 'conversations.submit' };
-  await click('[data-conversation=confirm]');
+  const routes = shell.agentRoutes();
+  await routes.select({ agent: 'codex', provider: 'codex', model: 'codex-1' }, await routes.probe());
+  await tick();
+  const submission = pause = { ...delayed(), name: 'primary.submit' };
+  const send = shell.primary.submit({ conversationId: 'A', text: find(editor).value });
+  await tick();
+  await click('#confirmLayer .btn.primary');
   assert.equal(pause, null);
   await focus('B');
   submission.resolve();
-  await tick();
+  await send;
+  assert.deepEqual(shell.primary.snapshot('B').turns, []);
   assert.equal(document.body.textContent.includes('saved answer A'), false);
   await focus('A');
-  await open(2);
-  assert.match(find('#codexChat').textContent, /saved answer A/);
-  assert.equal(find('.ac-prompt').value, '');
-  assert.equal(calls.filter(c => c.name === 'conversations.submit').length, 1);
-  shell.returnToPi();
-  await open(4);
+  assert.equal(shell.primary.snapshot('A').turns[0].text, 'saved answer A');
+  assert.equal(calls.filter(c => c.name === 'primary.submit').length, 1);
+  assert.equal(find('#codexChat, .ac-prompt'), null);
+  await open(3);
   const team = selector => '[data-area=teams] ' + selector;
   fill(team('[data-platform=files]'), 'checks.txt');
   await click(team('[data-platform=preview]'));

@@ -26,7 +26,19 @@ const reasons = new Set(('invalid_request unavailable permission_denied cli_not_
 const reason = (value, fallback = 'unavailable') => reasons.has(value) ? value : fallback;
 
 const handoffRecord = turn => digest([turn.handoff, turn.execution, turn.status, turn.inputDigest, turn.wireBytes,
-  turn.materialDigest, turn.prompt, turn.text, turn.turnId, turn.driverScope, turn.restoredBytes]);
+  turn.materialDigest, turn.prompt, turn.text, turn.turnId, turn.driverScope, turn.restoredBytes,
+  ...(turn.contextDigest === undefined ? [] : [turn.contextDigest])]);
+
+// A primary-chat service may supply a verified native-history prefix. This is
+// an intra-server hook on origin, never a renderer field or a native Pi entry.
+function conversationInput(prompt, material, origin) {
+  const input = requestText(prompt, material);
+  if (origin?.contextText === undefined) return input;
+  check(typeof origin.contextText === 'string' && !origin.contextText.includes('\0') &&
+    !/[\ud800-\udfff]/u.test(origin.contextText), 'invalid_request');
+  check(Buffer.byteLength(origin.contextText + input) <= 64000, 'input_limit');
+  return origin.contextText + input;
+}
 
 function validModel(row) {
   try { return selectionFor(agentOf(row), row.model).model === row.model; }
@@ -68,7 +80,7 @@ function validate(state) {
     const seen = new Set();
     for (const [index, turn] of row.turns.entries()) {
       const key = row.id + ':' + (index + 1);
-      if (turn.handoff === undefined && turn.materialDigest === undefined) {
+      if (turn.handoff === undefined && turn.materialDigest === undefined && turn.contextDigest === undefined) {
         check(digest(turn.prompt) === turn.inputDigest, 'storage');
       }
       if (turn.handoff !== undefined) {
@@ -80,6 +92,7 @@ function validate(state) {
         (turn.wireBytes === undefined || Number.isSafeInteger(turn.wireBytes) && turn.wireBytes > 0) &&
         (turn.restoredBytes === undefined || Number.isSafeInteger(turn.restoredBytes) && turn.restoredBytes >= 0) &&
         (turn.materialDigest === undefined || hash(turn.materialDigest)) &&
+        (turn.contextDigest === undefined || hash(turn.contextDigest)) &&
         Number.isSafeInteger(turn.denied) && turn.denied >= 0, 'storage');
       seen.add(turn.turnId);
     }
@@ -296,7 +309,7 @@ export function createConversations({ journal, registry, createDriver, profileFo
     check(uniqueId(id) && Number.isSafeInteger(revision) && revision > 0 && command.selection);
     const selection = selectionOf(command);
     check(selection.agent === 'codex' || !/^\s*[/!@]/.test(prompt), 'permission_denied');
-    const input = requestText(prompt, material);
+    const input = conversationInput(prompt, material, origin);
     const chat = lookup(validate(journal.read(scope)), id);
     check(chat && chat.revision === revision && !chat.unknown && !chat.pending && !active.has(id), 'conflict');
     check(!chat.cleanupPending && !blocked.has(id), 'cleanup_pending');
@@ -317,7 +330,7 @@ export function createConversations({ journal, registry, createDriver, profileFo
     const fresh = selection.agent !== 'codex';
     check(!fresh || !/^\s*[/!@]/.test(prompt), 'permission_denied');
     const materialDigest = material?.digest;
-    const input = requestText(prompt, material);
+    const input = conversationInput(prompt, material, origin);
     const proof = command.handoff;
     check(proof === undefined || id && revision > 0 && command.selection);
     const key = digest([id, revision, model, prompt, digest(input), materialDigest,
@@ -387,6 +400,7 @@ export function createConversations({ journal, registry, createDriver, profileFo
       check(terminal(answer?.status) && nativeId(answer.turnId) && answer.turnId === job.turnId &&
         typeof answer.text === 'string' && !chat.turns.some(turn => turn.turnId === answer.turnId), 'unknown');
       result = { prompt, materialDigest, inputDigest: digest(text), text: answer.text, execution,
+        ...(origin?.contextText !== undefined && { contextDigest: digest(origin.contextText) }),
         ...(restoredBytes !== undefined && { restoredBytes }),
         ...(!fresh && MAGPIE_MODELS.includes(model) && { wireBytes: Buffer.byteLength(JSON.stringify({ role: 'user', content: text })) + 1 }),
         ...(plan && { handoff: plan.receipt }),

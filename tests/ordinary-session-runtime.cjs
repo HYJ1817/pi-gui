@@ -547,6 +547,21 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
      }finally{await registry.dispose();}
     });
    }
+   await check('external-first drafts survive restart and cannot be discarded or reused',async()=>{
+    const args=()=>({workspace,requestId:require('node:crypto').randomUUID(),readOnly:true});
+    const opts={...draftOptions,dataDir:fs.mkdtempSync(path.join(draftData,'mixed-'))};
+    const isolated=createRuntimeRegistry(opts);
+    const fresh=await isolated.openProjectSession({...args(),freshDraft:true});
+    const slot=await isolated.openProjectSession({...args(),reuseDraft:true});
+    for(const row of [fresh,slot]) isolated.preservePrimaryDraft(row.conversationId);
+    await assert.rejects(isolated.discardDraft(fresh.conversationId),{code:'draft_unavailable'});
+    assert.notEqual((await isolated.openProjectSession({...args(),reuseDraft:true})).conversationId,slot.conversationId);
+    await isolated.dispose();
+    const restored=createRuntimeRegistry(opts);
+    assert.equal(restored.snapshot().items.filter(item=>item.primaryHistory).length,2);
+    await assert.rejects(restored.discardDraft(fresh.conversationId),{code:'draft_unavailable'});
+    await restored.dispose();
+   });
    await check('separately opened draft identities survive restart without starting Pi',async()=>{
     const makeArgs=()=>({workspace,requestId:require('node:crypto').randomUUID(),readOnly:true,freshDraft:true});
     const before=draftChildren.length, first=makeArgs(), second=makeArgs();
