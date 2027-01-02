@@ -171,6 +171,46 @@ for (const text of ['failure', 'cancel', 'no-receipt', 'tool']) test('Gemini CLI
   assert.equal((await driver.close()).cleanup, 'confirmed');
 });
 
+test('explicit native models use the installed CLI without granting a dedicated reviewer qualification', () => {
+  const { host, scope } = setup({});
+  for (const agent of ids) {
+    const id = 'custom/provider:model';
+    const effort = agent === 'claude' ? 'max' : 'default';
+    const profile = host.externalProfile(scope, selectionFor(agent, id, 'full', effort), hash('native'));
+    assert.equal(profile.fullAccess, true);
+    assert.equal(profile.model, id);
+    assert.equal(profile.cwd, scope.cwd);
+    if (agent === 'claude') {
+      const { consumeExternalProfile, cliLaunch } = require('../server/agents/external-profile.js');
+      const owner = consumeExternalProfile(agent, profile.claim({ authorize: () => true }), scope.cwd);
+      const { args } = cliLaunch(owner);
+      assert.deepEqual(args.slice(args.indexOf('--effort'), args.indexOf('--effort') + 2), ['--effort', 'max']);
+      assert.equal(args[args.indexOf('--model') + 1], id);
+      assert.ok(args.includes('--dangerously-skip-permissions'));
+    }
+    assert(profile.dispose().workspacePreserved);
+    assert.equal(host.externalProfile(scope, selectionFor(agent, id), hash('dedicated')), null);
+    host.confirmExternal(scope, selectionFor(agent, model(agent), 'full'));
+    assert.equal(host.profiles(scope).some(item => item.id === agent), false);
+    host.confirmExternal(scope, selectionFor(agent, model(agent)));
+    assert.equal(host.profiles(scope).some(item => item.id === agent), true);
+  }
+});
+
+test('native Claude aliases honor configured IDs, with all later events bound to the initial model', () => {
+  const init = { type: 'system', subtype: 'init', session_id: 'a', model: 'anthropic.custom', tools: ['Read'], claude_code_version: '2.1.20' };
+  const cli = cliEvents('claude', 'sonnet', () => {}, null, { fullAccess: true });
+  cli.line(JSON.stringify(init));
+  const frame = { type: 'assistant', session_id: 'a', message: { model: init.model, content: [] } };
+  cli.line(JSON.stringify(frame));
+  frame.message.model = 'different';
+  assert.throws(() => cli.line(JSON.stringify(frame)), { code: 'binding_mismatch' });
+  for (const [model, fullAccess] of [['other', true], ['sonnet', false]]) {
+    const explicit = cliEvents('claude', model, () => {}, null, { fullAccess });
+    assert.throws(() => explicit.line(JSON.stringify({ ...init, tools: [] })), { code: 'binding_mismatch' });
+  }
+});
+
 test('CLI protocol rejects a different model, duplicate terminals, missing final results and oversize replies', () => {
   const cli = cliEvents('gemini', 'shared', () => {});
   const line = obj => cli.line(JSON.stringify(obj));

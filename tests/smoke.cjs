@@ -3198,10 +3198,12 @@ staticCheck();
   $('btnModel').click();
   check('模型浮层已打开', () => menuOpen());
   check('统一入口仍只有一个共享弹层', () => window.document.querySelectorAll('.pop').length === 1);
-  check('左栏是最近使用、已配置供应商和其他 Agent，主聊天没有独立入口', () =>
-    railNames().join(',') === '最近使用,deepseek,zhipu,openrouter,其他 Agent' && !rail('independent') && !$('codexChat') || JSON.stringify(railNames()));
-  check('每个来源的模型数量准确，未检测的 Agent 不猜数量', () =>
-    railCounts().join(',') === '1,2,1,100,' || JSON.stringify(railCounts()));
+  check('探测返回前左栏只列最近使用和已配置供应商', () =>
+    railNames().join(',') === '最近使用,deepseek,zhipu,openrouter' || JSON.stringify(railNames()));
+  check('每个来源的模型数量准确，没有额外的空计数', () =>
+    railCounts().join(',') === '1,2,1,100' || JSON.stringify(railCounts()));
+  check('探测返回前没有 Agent 占位或独立聊天入口', () =>
+    !rail('agents') && !pop().querySelector('[data-section^="agent:"]') && !rail('independent') && !$('codexChat'));
   check('默认落在最近使用且只画当前模型', () => pop().querySelector('.model-pane-title').textContent === '最近使用' && modelRows().length === 1);
   check('当前模型带对勾且唯一', () => pop().querySelectorAll('[aria-current="true"]').length === 1 && modelRows()[0].classList.contains('on'));
 
@@ -3244,6 +3246,9 @@ staticCheck();
   check('菜单按回读刷新当前对勾与档位', () => modelRows().find((n) => n.classList.contains('on'))?.dataset.modelId === 'deepseek-chat'
     && [...pop().querySelectorAll('.ui3-think-item')].map((n) => n.dataset.level).join(',') === 'off,low,high'
     && pop().querySelector('.ui3-think-item.on')?.dataset.level === 'high');
+  check('档位回读后菜单保持两栏，推理滑杆位于两栏下方', () =>
+    pop().querySelector('.model-menu-body').children.length === 2 &&
+    !!pop().querySelector('.model-menu-body + .model-thinking:not([hidden]) .model-thinking-range'));
 
   openMenu();
   check('统一菜单的思考档位来自 Pi，没有多出来的 max', () => [...pop().querySelectorAll('.ui3-think-item')].map((n) => n.dataset.level).join(',') === 'off,low,high');

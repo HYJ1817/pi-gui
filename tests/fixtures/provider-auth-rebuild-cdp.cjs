@@ -251,7 +251,7 @@ async function launchChromium(host) {
     async function point(selector) {
       const position = await evaluate(`(() => { const n = document.querySelector(${JSON.stringify(selector)});
         if (!n || n.disabled || n.getAttribute('aria-disabled') === 'true') return null;
-        n.scrollIntoView({ block: 'center' }); const r = n.getBoundingClientRect();
+        n.scrollIntoView({ block: '${host.scrollBlock === 'nearest' ? 'nearest' : 'center'}' }); const r = n.getBoundingClientRect();
         return r.width && r.height ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null; })()`);
       if (!position) throw codeError('pointer_target_unavailable');
       return position;

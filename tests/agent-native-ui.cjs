@@ -70,7 +70,16 @@ test('native model IDs use the public ASCII charset without admitting whitespace
   assert.equal(selector.externalModel('a..b'), false);
   assert.equal(selector.codexModel(custom), false);
   assert.equal(selector.codexModel('a'.repeat(129)), false);
-  assert.equal(selector.nativeCodexModel('magpie/grok/grok-4.7'), false);
+  const overlap = 'magpie/grok/grok-4.7';
+  assert.equal(selector.codexModel(overlap), false, 'dedicated Codex does not take Pi routes');
+  const mixed = profile();
+  mixed.models.push({ id: overlap, name: 'Local Codex' });
+  mixed.catalog = workbenchCatalog(mixed, { available: true, model: overlap });
+  const dir = selector.primaryDirectory(mixed);
+  const active = dir.entries.filter(e => e.row.agent === 'codex' && e.available);
+  assert.equal(active.length, 2);
+  assert.deepEqual(dir.selection(dir.choose(active[1])),
+    { provider: 'codex', agent: 'codex', model: overlap, reasoning: 'default', permission: 'full', tools: ['*'] });
   const simulated = profile();
   Object.assign(simulated.evidence, { scope: 'simulation', production: false, fullAccess: true });
   assert.equal(selector.chatProfile(simulated).available, true);
@@ -86,7 +95,7 @@ test('native directory preserves full permissions and default labels for every d
     assert.match(selector.executionLabel(choice), /完整权限|Full access/);
     assert.match(selector.executionLabel(choice), /原生全部工具|All native tools/);
     assert.doesNotMatch(selector.executionLabel(choice), /无工具|No tools/);
-    if (agent !== 'codex') assert.match(entry.row.name, /原生默认|Native default/);
+    if (agent !== 'codex') assert.match(entry.row.name, /跟随 CLI 设置|Use CLI settings/);
     choice.tools.length = 0;
     assert.deepEqual(current.selection(current.choose(entry)).tools, ['*'], 'choice cannot mutate directory tools');
   }
@@ -148,9 +157,49 @@ test('provider settings describe project-native maximum access and omit dedicate
     assert.match(text, /最大权限|Maximum access/);
     assert.match(text, /当前项目|this project/);
     assert.match(text, /原生账号|native CLI accounts/);
-    if (id !== 'codex') assert.match(text, /原生默认|Native default/);
+    if (id !== 'codex') assert.match(text, /跟随 CLI 设置|Use CLI settings/);
     assert.doesNotMatch(text, /专用密钥|dedicated key|Text only|禁用工具|API_KEY|待首次回复/);
   }
   close();
   host.replaceChildren();
+});
+
+
+test('provider settings edit native IDs on this device without reviving hidden or unqualified drivers', async t => {
+  const host = document.querySelector('main');
+  const result = { available: false, reason: 'conflict', models: [] };
+  result.catalog = workbenchCatalog(result, { available: true, model: 'magpie/grok/grok-4.7' }, true, [
+    { id: 'claude', enabled: true, available: true, fullAccess: true,
+      models: [{ id: 'native/default', name: 'Default' }, { id: 'opus', name: 'Configured Opus' }] },
+  ]);
+  let close;
+  t.after(() => { close?.(); host.replaceChildren(); localStorage.clear(); });
+  showAgentProviders((render, dispose) => { close = dispose; render(host); }, async () => result);
+  await tick();
+  assert.equal(host.querySelector('[data-agent=pi]'), null);
+  assert.equal(host.querySelector('[aria-pressed=true]').dataset.agent, 'claude');
+  const details = host.querySelector('.agent-provider-details');
+  const input = details.querySelector('input');
+  const add = details.querySelector('form button');
+  for (const id of ['-args', 'bad model', 'opus', 'default', 'token:fixture', 'provider/sk-fakefixture', 'https://a:b@x']) {
+    input.value = id;
+    add.click();
+    assert.deepEqual(selector.customModels('claude'), []);
+    assert.ok(host.querySelector('[role=status]').textContent);
+  }
+  input.value = custom;
+  add.click();
+  assert.deepEqual(selector.customModels('claude'), [custom]);
+  assert.deepEqual(selector.customModels('gemini'), []);
+  const dir = selector.primaryDirectory(result);
+  const native = dir.entries.filter(e => e.row.agent === 'claude' && e.available);
+  assert.deepEqual(native.map(e => e.row.id), ['native/default', 'opus', 'sonnet', 'haiku', custom]);
+  assert.deepEqual(dir.selection(dir.choose(native.at(-1))), selectionFor('claude', custom, 'full'));
+  const disabled = structuredClone(result);
+  disabled.catalog.agents.find(a => a.id === 'claude').enabled = false;
+  assert.equal(selector.primaryDirectory(disabled).entries.some(e => e.row.id === custom), false);
+  assert.equal(result.catalog.models.some(m => m.id === custom), false);
+  details.querySelector('button[aria-label$="' + custom + '"]').click();
+  assert.deepEqual(selector.customModels('claude'), []);
+  assert.equal(selector.primaryDirectory(result).entries.some(e => e.row.id === custom), false);
 });

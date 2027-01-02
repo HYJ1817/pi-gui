@@ -16,7 +16,7 @@ export const codexModel = id => typeof id === 'string' &&
   (/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(id) || routes.has(id));
 export const piModel = id => typeof id === 'string' && id.startsWith('magpie/') && routes.has(id.slice(7));
 export const nativeCodexModel = id => typeof id === 'string' &&
-  /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$/.test(id) && !piModel(id);
+  /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$/.test(id);
 export const nativeExternalModel = id => typeof id === 'string' && !id.includes('..') &&
   /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$/.test(id);
 export const externalModel = id => nativeExternalModel(id) && !routes.has(id) && !piModel(id);
@@ -26,7 +26,7 @@ const unknown = () => t('未知', 'Unknown');
 const list = values => Array.isArray(values) ? values.filter(v => typeof v === 'string' && v) : [];
 const reasoningName = value => value === 'default' ? t('默认', 'Default') : value || unknown();
 const keyOf = ({ provider, agent, model }) => JSON.stringify([provider, agent, model]);
-const nativeDefault = () => t('原生默认', 'Native default');
+export const nativeDefault = () => t('跟随 CLI 设置', 'Use CLI settings');
 const modelLabel = row => row.id === 'native/default' ? nativeDefault() : modelName(row);
 const toolsName = tools => tools.includes('*') ? t('原生全部工具', 'All native tools') :
   tools.length ? tools.join(', ') : t('无工具', 'No tools');
@@ -97,6 +97,10 @@ export function reasonText(code) {
     not_installed: ['未安装', 'Not installed'],
     version_mismatch: ['版本不兼容', 'Incompatible version'],
     dedicated_profile_missing: ['未配置独立环境', 'Dedicated profile missing'],
+    catalog_incomplete: ['模型目录不完整', 'Incomplete model catalog'],
+    models_unavailable: ['未找到模型', 'No models found'],
+    account_unverified: ['账户状态未确认', 'Account unverified'],
+    invalid_installation: ['安装不完整', 'Incomplete installation'],
     invalid_configuration: ['配置无效', 'Invalid configuration'],
     storage_unverified: ['存储未核实', 'Storage unverified'],
     unsupported_platform: ['当前平台不支持', 'Unsupported platform'],
@@ -152,6 +156,48 @@ export function chatProfile(result) {
   return { simulated, available, models: available ? result.models : [] };
 }
 
+// Native --model overrides are device preferences, never a source of
+// permissions. Only a verified native driver can contribute its template.
+const customKey = id => 'pi-gui.agent-models.v1.' + id;
+export function validCustomModel(id) {
+  // Model IDs are labels stored in plain text, never account settings.
+  return nativeExternalModel(id) && !['default', 'native/default'].includes(id) && !id.includes('://') &&
+    !/(?:api[_-]?key|access[_-]?key(?:[_-]?id)?|password|passwd|secret|token|authorization|cookie|private[_-]?key|credential):/i.test(id) &&
+    !/\b(?:(?:sk-|rk-|pk-|gh[pousr]_|npm_|AKIA|ASIA|AIza)[\w-]{8,}|github_pat_|xox[baprs]-|eyJ[\w-]{5,}\.[\w-]+\.[\w-]+)/i.test(id);
+}
+export function customModels(agent) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(customKey(agent)) || '[]');
+    return Array.isArray(saved) ? [...new Set(saved.filter(validCustomModel))] : [];
+  } catch { return []; }
+}
+export function saveCustomModels(agent, models) {
+  if (!externalAgent(agent) || !models.every(validCustomModel)) throw Error('model_unavailable');
+  if (models.length) localStorage.setItem(customKey(agent), JSON.stringify([...new Set(models)]));
+  else localStorage.removeItem(customKey(agent));
+}
+
+export function primaryDirectory(result) {
+  const { models } = chatProfile(result);
+  if (!result.catalog) throw Error('catalog');
+  const catalog = { ...result.catalog, models: [...result.catalog.models] };
+  const codex = new Set(models.map(model => model.id));
+  const base = agentDirectory(catalog, null, codex);
+  for (const { row, available } of base.entries) {
+    if (!available || !externalAgent(row.agent) || row.permission !== 'full' || row.id !== 'native/default') continue;
+    const names = row.agent === 'claude' ? new Map([
+      ['opus', 'Claude Opus'], ['sonnet', 'Claude Sonnet'], ['haiku', 'Claude Haiku'],
+    ]) : new Map();
+    const known = new Set(catalog.models.filter(item => item.agent === row.agent).map(item => item.id));
+    for (const id of [...names.keys(), ...customModels(row.agent)]) {
+      if (known.has(id)) continue;
+      known.add(id);
+      catalog.models.push({ ...row, id, name: names.get(id) ?? id, verified: false });
+    }
+  }
+  return agentDirectory(catalog, null, codex);
+}
+
 export function agentDirectory(catalog, project, codex) {
   const groups = [], agents = [], entries = [], values = new Set();
   function add(source, runtime) {
@@ -169,12 +215,13 @@ export function agentDirectory(catalog, project, codex) {
       const aggregate = providers.find(p => p.kind === 'runtime' && p.id === row.agent);
       const group = aggregate || provider;
       if (!driver || !group) continue;
-      const levels = runtime ? [...new Set(['default', ...list(row.reasoning)])] : ['default'];
+      const levels = runtime || row.permission === 'full'
+        ? [...new Set(['default', ...list(row.reasoning)])] : ['default'];
       const permission = row.permission === 'isolated' && Array.isArray(row.tools) && !row.tools.length ||
         row.permission === 'full' && Array.isArray(row.tools) && row.tools.length === 1 && row.tools[0] === '*' &&
         (row.agent === 'codex' || externalAgent(row.agent));
       const allowed = runtime ? row.permission === 'project' : (permission && list(row.reasoning).includes('default') &&
-        (row.agent === 'pi' ? piModel(row.id) : row.agent === 'codex' ? row.provider === (route(row.id)?.[0] ?? 'codex') &&
+        (row.agent === 'pi' ? piModel(row.id) : row.agent === 'codex' ? row.provider === (routes.get(row.id)?.[0] ?? 'codex') &&
           (row.permission === 'full' ? nativeCodexModel(row.id) : codexModel(row.id)) && codex.has(row.id) :
           externalAgent(row.agent) && row.provider === row.agent &&
             (row.permission === 'full' ? nativeExternalModel(row.id) : externalModel(row.id))));

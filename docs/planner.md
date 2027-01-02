@@ -42,10 +42,12 @@
 | Agent | 非交互调用方式 | 流式 | 可取消 | 可续会话 | 工具级事件 | 可关联会话 |
 |---|---|---|---|---|---|---|
 | `pi` | `--print --mode json --approve` + 独立 `--session-dir` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `codex` | `exec --json` | ✅ | ✅ | ✅ | ✅（item 级） | ❌ |
-| `gemini` | `-p --approval-mode auto_edit` | ✅ | ✅ | ✅ | ❌ 只有文本 | ❌ 未验证 |
-| `claude` | `-p --output-format stream-json` | ✅ | ✅ | ❌ | ✅ | ✅ |
+| `codex` | `exec --json --dangerously-bypass-approvals-and-sandbox` | ✅ | ✅ | ✅ | ✅（item 级） | ❌ |
+| `gemini` | `-p --approval-mode yolo --skip-trust --sandbox=false` | ✅ | ✅ | ✅ | ❌ 只有文本 | ❌ 未验证 |
+| `claude` | `-p --output-format stream-json --dangerously-skip-permissions` | ✅ | ✅ | ❌ | ✅ | ✅ |
 | `opencode` | **未适配调用方式** | — | — | — | — | ❌ |
+
+普通项目任务按上表使用原生完整权限，可以读写文件、运行命令、读取项目级配置并依照本机账号访问网络，执行前请确认项目可信。Windows 也识别用户目录下的独立版 Claude。CLI 保留原生账号、技能和 MCP，宿主令牌和专用审阅密钥不传给外部工具。任务取消、结果验收和独立只读审阅仍按各自的流程处理。
 
 最后一列是 `capabilities.sessionLinking`（P7）：这次执行能不能关联到一条会话。
 **不支持就记 `null`、界面显示「无可关联会话」，绝不伪造一个 id** ——

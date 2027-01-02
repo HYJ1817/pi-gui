@@ -836,26 +836,30 @@ async function main() {
   const grok = 'grok/grok-4.7', isolated = 'magpie/' + grok;
   function discovery() {
     const result = { available: true, models: [{ id: grok, name: 'Grok 4.7' }],
-      evidence: { source: 'codex', transport: 'stdio', scope: 'dedicated', production: true,
+      evidence: { source: 'codex', transport: 'stdio', scope: 'native', production: true,
         handshake: 'yes', catalog: 'yes', account: 'local' } };
-    return { ...result, catalog: workbenchCatalog(result, { available: true, model: isolated }) };
+    return { ...result, catalog: workbenchCatalog(result, { available: true, model: isolated }, true, [
+      { id: 'claude', enabled: true, available: true, fullAccess: true, models: [{ id: 'magpie/custom', name: 'Custom' }] },
+      { id: 'gemini', enabled: true, available: true, models: [{ id: 'isolated-only', name: 'Old' }] },
+    ]) };
   }
   const turn = () => new Promise(resolve => setImmediate(resolve));
   const otherAgents = () => pop().querySelector('[data-section=agents]');
   const checkAgents = () => pop().querySelector('[data-agent-probe]');
   const routes = () => [...pop().querySelectorAll('.ui3-model-item[data-agent]')];
-  await check('项目 Pi 触发器的图标、完整执行者名称和原生预览回读', async () => {
+  await check('项目 Pi 触发器的纯文字、完整执行者名称和原生预览回读', async () => {
     const { createRuntimeModelPicker } = await import('../public/runtime-picker.js');
     const picker = createRuntimeModelPicker({ scope: () => 'A', getState: () => ({
       current: currentModel, available: true, preview: true, levels: ['off', 'high'], currentLevel: 'high',
     }) });
     picker.sync();
-    assert.ok(picker.button.querySelector('svg[data-icon=pi] + .model-chip-text'));
+    assert.ok(picker.button.querySelector('.model-chip-text'));
+    assert.equal(picker.button.querySelector('.model-chip-agent'), null);
     assert.match(picker.button.title, /项目 Pi.*DeepSeek Reasoner.*deepseek.*high.*确认/);
     assert.equal(picker.button.title, picker.button.getAttribute('aria-label'));
     picker.dispose();
   });
-  for (const agent of ['codex', 'pi']) await check('打开主模型菜单自动加载并直接选择执行器 ' + agent, async () => {
+  for (const agent of ['codex', 'claude']) await check('打开主模型菜单自动加载并直接选择执行器 ' + agent, async () => {
     const result = discovery(), selected = [];
     let probes = 0;
     const agentRoutes = () => ({ current: () => true, probe: async () => { probes++; return result; },
@@ -867,6 +871,8 @@ async function main() {
     await turn();
     assert.equal(probes, 1);
     assert.equal(otherAgents(), null);
+    assert.equal(pop().querySelector('[data-section="agent:pi"],[data-section="agent:gemini"]'), null);
+    assert.equal(pop().querySelector('.model-rail svg'), null);
     selectSection('agent:' + agent);
     assert.equal(routes().length, 1);
     assert.ok(pop().querySelector('.model-thinking').hidden);
@@ -877,17 +883,150 @@ async function main() {
     assert.equal(probes, 1);
     const row = routes().find(item => item.dataset.agent === agent);
     assert.ok(row);
+    assert.match(row.getAttribute('aria-label'), /完整权限 · 原生工具/);
     assert.deepEqual(selected, []);
     row.click(); row.click();
     assert.equal(selected.length, 1);
-    assert.deepEqual(selected[0][0], selectionFor(agent, agent === 'pi' ? isolated : grok));
+    assert.deepEqual(selected[0][0], selectionFor(agent, agent === 'claude' ? 'magpie/custom' : grok, 'full'));
     assert.equal(selected[0][1], result);
     assert.deepEqual(picked, []);
+  });
+  await check('原生 Claude 底部的 Max 直接绑定到当前模型，不改变项目 Pi 的思考档位', async () => {
+    const result = discovery(), selections = [];
+    openModels(currentModel, MODELS, { primary: selectionFor('claude', 'magpie/custom', 'full', 'default'),
+      agentRoutes: () => ({ current: () => true, probe: async () => result,
+      select: route => selections.push(route) }) });
+    await turn();
+    selectSection('agent:claude');
+    assert.equal(routes()[0].getAttribute('aria-checked'), 'true');
+    const thinking = pop().querySelector('.model-thinking');
+    assert.equal(thinking.hidden, false);
+    assert.equal(thinking.previousElementSibling.classList.contains('model-menu-body'), true);
+    assert.equal(thinking.previousElementSibling.children.length, 2);
+    assert.ok(thinking.querySelector('.model-thinking-rail > .model-thinking-range'));
+    assert.equal(thinking.querySelectorAll('.model-thinking-dot').length, 6);
+    assert.deepEqual([...thinking.querySelectorAll('.model-thinking-tick')].map(tick => tick.textContent),
+      ['默认', 'low', 'medium', 'high', 'xhigh', 'max']);
+    const max = pop().querySelector('[data-level=max]');
+    assert.ok(max);
+    selectSection('agent:codex');
+    assert.equal(pop().querySelector('.model-thinking').hidden, true);
+    max.click();
+    assert.deepEqual(selections, []);
+    selectSection('agent:claude');
+    pop().querySelector('[data-level=max]').click();
+    assert.deepEqual(selections, [selectionFor('claude', 'magpie/custom', 'full', 'max')]);
+  });
+  await check('原生模型推理滑杆沿用现有选中路线，切换其他提供方不改变选择', async () => {
+    const result = discovery(), selections = [];
+    result.catalog = workbenchCatalog(result, null, true, [{ id: 'claude', enabled: true, available: true,
+      fullAccess: true, models: [{ id: 'native/default', name: 'Default' }] }]);
+    openModels(currentModel, MODELS, { primary: selectionFor('claude', 'opus', 'full', 'high'),
+      agentRoutes: () => ({ current: () => true, probe: async () => result,
+      select: route => selections.push(route) }) });
+    await turn();
+    selectSection('agent:claude');
+    const opus = pop().querySelector('[data-model-id=opus]');
+    assert.ok(opus);
+    assert.equal(pop().querySelector('.model-thinking').hidden, false);
+    assert.equal(pop().querySelector('.model-thinking-range').getAttribute('aria-valuetext'), 'high');
+    pop().querySelector('[data-model-id=haiku]').focus();
+    assert.equal(pop().querySelector('.model-thinking-range').getAttribute('aria-valuetext'), 'high');
+    pop().querySelector('[data-level=max]').click();
+    assert.deepEqual(selections, [selectionFor('claude', 'opus', 'full', 'max')]);
+  });
+  await check('Codex 只用声明档位，拖动只提交一次，回读后复用范围和键盘焦点', async () => {
+    const result = discovery(), selections = [];
+    result.models[0].reasoning = ['none', 'low', 'high'];
+    result.catalog = workbenchCatalog(result);
+    let live = true, primary = selectionFor('codex', grok, 'full', 'none');
+    const draw = preserve => openModels(currentModel, MODELS, { primary, preserve,
+      agentRoutes: () => ({ current: () => live, probe: async () => result,
+        select(route, proof) {
+          assert.equal(proof, result);
+          selections.push(route);
+          primary = route;
+          draw(true);
+          return true;
+        } }),
+      onSelectThinking: () => assert.fail('must not write to Pi'),
+    });
+    draw(false);
+    await turn();
+    const slider = pop().querySelector('.model-thinking-slider');
+    const range = slider.querySelector('.model-thinking-range');
+    assert.deepEqual([...slider.querySelectorAll('[data-level]')].map(t => t.dataset.level),
+      ['default', 'none', 'low', 'high']);
+    assert.equal(range.getAttribute('aria-valuetext'), 'none');
+    const fire = type => range.dispatchEvent(new w.Event(type, { bubbles: true }));
+    range.focus();
+    fire('pointerdown');
+    range.value = '2'; fire('input');
+    draw(true);
+    range.value = '3'; fire('input');
+    assert.deepEqual(selections, []);
+    fire('pointerup'); fire('change');
+    assert.equal(pop().querySelector('.model-thinking-range'), range);
+    assert.equal(doc.activeElement, range);
+    assert.deepEqual(selections, [selectionFor('codex', grok, 'full', 'high')]);
+    fire('keydown');
+    range.value = '0'; fire('input'); fire('change');
+    assert.equal(range.getAttribute('aria-valuetext'), '默认');
+    assert.deepEqual(selections, ['high', 'default'].map(level => selectionFor('codex', grok, 'full', level)));
+    live = false;
+    slider.querySelector('[data-level=low]').click();
+    assert.equal(selections.length, 2);
+  });
+  await check('Codex 旧档位不可用时如实显示，点击默认才能重置', async () => {
+    const result = discovery(), selections = [];
+    result.models[0].reasoning = ['low', 'medium'];
+    result.catalog = workbenchCatalog(result);
+    openModels(currentModel, MODELS, { primary: selectionFor('codex', grok, 'full', 'xhigh'),
+      agentRoutes: () => ({ current: () => true, probe: async () => result, select: route => selections.push(route) }) });
+    await turn();
+    assert.match(pop().querySelector('.model-thinking-current').textContent, /xhigh.*不可用/);
+    assert.equal(pop().querySelector('.model-thinking-tick.on'), null);
+    assert.deepEqual(selections, []);
+    pop().querySelector('[data-level=default]').click();
+    assert.deepEqual(selections, [selectionFor('codex', grok, 'full', 'default')]);
+  });
+  await check('Codex 仅余默认时可重新选择当前行来清除失效档位', async () => {
+    const result = discovery(), selections = [];
+    openModels(currentModel, MODELS, { primary: selectionFor('codex', grok, 'full', 'xhigh'),
+      agentRoutes: () => ({ current: () => true, probe: async () => result, select: route => selections.push(route) }) });
+    await turn();
+    assert.ok(pop().querySelector('.model-thinking').hidden);
+    assert.match(routes()[0].getAttribute('aria-label'), /档位不可用/);
+    assert.deepEqual(selections, []);
+    routes()[0].click();
+    assert.deepEqual(selections, [selectionFor('codex', grok, 'full', 'default')]);
+  });
+  await check('混合搜索期间不调任一方的档位，选择当前模型后回到其来源并保持档位', async () => {
+    const result = discovery(), selections = [];
+    result.models[0].reasoning = ['low', 'high'];
+    result.catalog = workbenchCatalog(result);
+    openModels(currentModel, [...MODELS, { provider: 'project', id: 'pi-codex' }], {
+      primary: selectionFor('codex', grok, 'full', 'low'),
+      agentRoutes: () => ({ current: () => true, probe: async () => result, select: route => selections.push(route) }) });
+    await turn();
+    const old = pop().querySelector('[data-level=high]');
+    searchRoutes('codex');
+    assert.equal(rows().length, 2);
+    assert.ok(pop().querySelector('.model-thinking').hidden);
+    assert.ok(pop().querySelector('.model-thinking-range').disabled);
+    old.click();
+    routes()[0].click();
+    assert.equal(pop().querySelector('.ui3-model-search').value, '');
+    assert.equal(pop().querySelector('.model-thinking').hidden, false);
+    assert.equal(pop().querySelector('.model-thinking-tick.on').dataset.level, 'low');
+    assert.deepEqual(selections, []);
+    pop().querySelector('[data-level=high]').click();
+    assert.deepEqual(selections, [selectionFor('codex', grok, 'full', 'high')]);
   });
   await check('原生目录缺失仍能检测，失效账户、重检失败和旧菜单不可选', async () => {
     const prior = discovery(), invalid = discovery(), gate = Promise.withResolvers();
     invalid.evidence.account = 'unknown';
-    const probes = [prior, invalid, Promise.resolve(null), gate.promise];
+    const probes = [prior, invalid, Promise.resolve(null), gate.promise, Promise.resolve(null)];
     let picks = 0;
     const opts = { catalogValid: false, agentRoutes: () => ({ current: () => true,
       probe: () => probes.shift(), select: () => { picks++; } }) };
@@ -900,7 +1039,7 @@ async function main() {
     closePop();
     openModels(null, [], opts);
     await turn();
-    assert.deepEqual(routes().map(r => r.dataset.agent), ['pi']);
+    assert.deepEqual(routes().map(r => r.dataset.agent), ['claude']);
     closePop();
     openModels(null, [], opts);
     await turn();
@@ -908,13 +1047,51 @@ async function main() {
     assert.equal(routes().length, 0);
     old.click();
     assert.equal(picks, 0);
+    assert.equal(checkAgents().disabled, false);
     checkAgents().click();
+    assert.equal(checkAgents().disabled, true);
     closePop();
     openModels(null, [], opts);
     gate.resolve(prior); await turn();
     otherAgents().click();
     assert.equal(routes().length, 0);
     assert.equal(checkAgents().disabled, false);
+    assert.equal(picks, 0);
+  });
+  await check('已选原生模型打开时等待目录，勾选与搜索均只使用完整权限条目', async () => {
+    const result = discovery();
+    const primary = selectionFor('codex', grok, 'full');
+    openModels(currentModel, MODELS, { primary, agentRoutes: () => ({ current: () => true, probe: async () => result }) });
+    await turn();
+    assert.equal(pop().querySelector('.model-rail-item.on').dataset.section, 'agent:codex');
+    assert.equal(routes()[0].getAttribute('aria-checked'), 'true');
+    searchRoutes('grok');
+    assert.deepEqual(routes().map(row => row.dataset.agent), ['codex']);
+    assert.doesNotMatch(pop().textContent, /隔离|无工具/);
+  });
+  await check('无版本的工作区冲突仍可查看 Codex 原因和重试，旧 Pi 选择不进入菜单', async () => {
+    const bad = { available: false, models: [], reason: 'workspace_in_use' };
+    bad.catalog = workbenchCatalog(bad, null);
+    openModels(currentModel, MODELS, { primary: selectionFor('pi', isolated),
+      agentRoutes: () => ({ current: () => true, probe: async () => bad }) });
+    await turn();
+    assert.equal(pop().querySelector('[data-section="agent:pi"]'), null);
+    selectSection('agent:codex');
+    assert.match(pop().textContent, /工作目录正在使用/);
+    assert.equal(checkAgents().disabled, false);
+  });
+  await check('已安装但目录未就绪的 Codex 可查看原因并原地刷新', async () => {
+    const bad = { available: false, models: [], reason: 'login_required', evidence: { version: '0.180.0' } };
+    bad.catalog = workbenchCatalog(bad);
+    const probes = [bad, discovery()];
+    openModels(currentModel, MODELS, { agentRoutes: () => ({ current: () => true, probe: async () => probes.shift() }) });
+    await turn();
+    selectSection('agent:codex');
+    assert.equal(routes().length, 0);
+    assert.match(pop().textContent, /需要登录/);
+    checkAgents().click();
+    await turn();
+    assert.equal(routes()[0].dataset.agent, 'codex');
   });
   async function discoverRoutes(result, current = currentModel, models = MODELS, extra = {}) {
     const selected = [];
@@ -939,7 +1116,7 @@ async function main() {
       const range = pop().querySelector('.model-thinking-range');
       assert.equal(range.disabled, false);
       searchRoutes(query);
-      assert.equal(routes().length, query === 'grok' ? 2 : query === 'codex' ? 1 : 0);
+      assert.deepEqual(routes().map(row => row.dataset.agent), query === 'no-such-model' ? [] : ['codex']);
       assert.equal(rows().length - routes().length, query === 'codex' ? 1 : 0);
       assert.ok(pop().querySelector('.model-thinking').hidden);
       assert.ok(range.disabled);
@@ -974,7 +1151,7 @@ async function main() {
       }
     }
     routes()[1].click();
-    assert.deepEqual(selected, [selectionFor('codex', ids[1])]);
+    assert.deepEqual(selected, [selectionFor('codex', ids[1], 'full')]);
   });
   for (const catalogValid of [true, false]) {
     await check('P2 空原生目录仍呈现独立搜索分组、计数与选择 catalogValid=' + catalogValid, async () => {
@@ -995,7 +1172,7 @@ async function main() {
       }
       searchRoutes('magpie');
       routes()[0].click();
-      assert.deepEqual(selected, [selectionFor('pi', isolated)]);
+      assert.deepEqual(selected, [selectionFor('claude', 'magpie/custom', 'full')]);
     });
   }
   console.log(`\nUI-3B 模型选择器: ${pass}/${pass + fail} 通过`);

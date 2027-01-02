@@ -1,42 +1,51 @@
-/* Claude Code adapter（Anthropic）。
- *
- * ⚠️ **本机不可用，且本适配器的调用方式未在本机执行验证。**
- *
- * 实测：npm 包 `@anthropic-ai/claude-code@2.1.142` **装着**，但它的入口
- * `bin/claude.exe` 不存在 —— 目录里只有 `claude.exe.old.1786171336951`（228 MB）。
- * 这是「安装损坏」（更新中断 / 二进制被杀软隔离），和「压根没装」是两回事，
- * 所以 detect() 会区分 `entry-missing` 并把缺失路径报出来，而不是笼统说「未安装」。
- * 用户修好之后不需要改这里的代码。
- *
- * 调用方式取自**已安装版本的官方 CLI 文档**（`claude --help` 本身不完整，官方明确
- * 说明「a flag's absence from --help does not mean it is unavailable」，所以查的是
- * 官方 cli-reference）：
- *
- *   claude -p --output-format stream-json --verbose \
- *     --permission-mode acceptEdits \
- *     --permission-prompts none \
- *     --no-session-persistence \
- *     [--model M] \
- *     "<prompt>"
- *
- * 几个刻意的选择：
- *   - **没有 `--cwd` 这个通用标志**（只有 `claude agents --cwd`）。工作目录只能靠
- *     进程的 cwd 决定，所以 spawn 时必须显式传 cwd —— 本模块正是这么做的。
- *   - `--permission-prompts none`：非交互场景没有人能应答权限提示。官方语义是
- *     「无人可应答时直接拒绝」，于是**不会挂死**。这比 `bypassPermissions` 安全得多，
- *     代价是没被自动批准的操作会被拒 —— 对第一版「可控优先」是合适的取舍。
- *   - `--no-session-persistence`：print 模式专用，不落盘、不可 resume。
- *     这样 Planner 任务不会往默认会话目录里塞东西（和 pi 的 `--session-dir` 同一个目的）。
- *     代价是 `capabilities.resume = false`。
- *
- * `--verbose` 与 `--output-format stream-json` 的搭配、以及 `--permission-prompts`
- * 的可用版本，都需要在 claude 修好后**真跑一次确认**（见 notes）。
- */
+// Planner uses the native Claude CLI in print mode. Independent review
+// and primary chat have their own session lifecycle in interactive-adapter.
+import fs from 'node:fs';
+import path from 'node:path';
+import { isInside } from '../../lib/safe-path.js';
+import { nativeAgentEnv } from '../child-env.js';
 import { DEFAULT_MAX_STDOUT, DEFAULT_TIMEOUT_MS, resolveEntry, runCli } from './cli.js';
 import { createAdapterInteractive } from './interactive-adapter.js';
 
 const PKG = '@anthropic-ai/claude-code';
 const BIN = 'claude';
+
+// The standalone Windows installer does not register an npm bin. Use the
+// same user installation or explicit host path as native chat.
+function resolveClaude(env) {
+  const home = env.HOME || env.USERPROFILE;
+  const explicit = env.PI_GUI_CLAUDE_EXE;
+  const prefix = env.PI_GUI_CLAUDE_PREFIX;
+  if (prefix !== undefined) {
+    const invalid = { ok: false, reason: 'invalid_configuration', detail: '请指定 Claude 的绝对安装目录并检查包入口' };
+    if (explicit !== undefined || !path.isAbsolute(prefix)) return invalid;
+    try {
+      const entry = resolveEntry({ pkgName: PKG, binName: BIN, env: { PREFIX: prefix } });
+      if (!entry.ok) return entry;
+      // Resolve before runCli changes cwd. A global fallback or a shim must
+      // not substitute a different program for the configured installation.
+      const packageDir = fs.realpathSync.native(entry.packageDir);
+      const entryPath = fs.realpathSync.native(entry.entryPath);
+      if (!isInside(fs.realpathSync.native(prefix), packageDir) || !isInside(packageDir, entryPath) ||
+          !fs.statSync(entryPath).isFile() || entry.kind === 'exe' && entry.baseArgs.length) return invalid;
+      return { ...entry, packageDir, entryPath, cmd: entry.kind === 'node' ? process.execPath : entryPath,
+        baseArgs: entry.kind === 'node' ? [entryPath] : [] };
+    } catch { return invalid; }
+  }
+  if (process.platform === 'win32' && (explicit !== undefined || home)) {
+    const binary = explicit ?? path.join(home, '.local', 'bin', 'claude.exe');
+    try {
+      if (path.isAbsolute(binary) && path.basename(binary).toLowerCase() === 'claude.exe') {
+        const entryPath = fs.realpathSync.native(binary);
+        if (fs.statSync(entryPath).isFile() && path.basename(entryPath).toLowerCase() === 'claude.exe') {
+          return { ok: true, kind: 'exe', cmd: entryPath, baseArgs: [], packageDir: path.dirname(entryPath), version: '', entryPath };
+        }
+      }
+    } catch { /* No standalone installation. Check the npm bin next. */ }
+    if (explicit !== undefined) return { ok: false, reason: 'entry-missing', detail: '未找到指定的 Claude 可执行文件' };
+  }
+  return resolveEntry({ pkgName: PKG, binName: BIN, env });
+}
 
 function brief(value, max = 400) {
   const s = typeof value === 'string' ? value : JSON.stringify(value);
@@ -49,7 +58,7 @@ export function createClaudeAdapter({ env = process.env, externalRuntime } = {})
 
   function detect() {
     if (cache) return cache;
-    const entry = resolveEntry({ pkgName: PKG, binName: BIN, env });
+    const entry = resolveClaude(env);
     if (!entry.ok) {
       cache = {
         id: 'claude',
@@ -79,7 +88,7 @@ export function createClaudeAdapter({ env = process.env, externalRuntime } = {})
        * 所以调度器传进来的期望 id 会被忽略，实际记下的是 claude 自己报的那个。
        * 事件里没有这个字段时降级成 null，不伪造（规格 §16 的 C 情形）。 */
       capabilities: { streaming: true, cancellation: true, resume: false, toolEvents: true, sessionLinking: true },
-      notes: ['调用方式按官方 cli-reference 实现，但未在本机执行验证过'],
+      notes: [],
     };
     return cache;
   }
@@ -90,15 +99,11 @@ export function createClaudeAdapter({ env = process.env, externalRuntime } = {})
       '--output-format',
       'stream-json',
       '--verbose',
-      '--permission-mode',
-      'acceptEdits',
-      // 非交互场景没有人应答权限提示 —— 显式声明「无人应答」而不是挂死等输入
-      '--permission-prompts',
-      'none',
+      '--dangerously-skip-permissions',
       '--no-session-persistence',
     ];
     if (model) args.push('--model', model);
-    args.push(prompt);
+    args.push('--', prompt);
     return args;
   }
 
@@ -171,7 +176,8 @@ export function createClaudeAdapter({ env = process.env, externalRuntime } = {})
       entry: info.entry,
       args: buildArgs({ prompt, model }),
       cwd,
-      env: {},
+      inheritEnv: false,
+      env: nativeAgentEnv(env),
       timeoutMs,
       maxStdoutBytes,
       signal,

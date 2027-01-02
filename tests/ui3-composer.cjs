@@ -25,9 +25,10 @@ async function unit() {
   w.eval(bundle(path.join(ROOT, 'public/attachments.js')).code);
   Object.assign(w.S, { hasProject: true, bridgeState: 'ready', switching: false, modelSwitchPending: false, submitting: false, stopping: false, fallbackActive: false, attachments: [], state: { model: { input: ['text', 'image'] } } });
   const input = d.getElementById('input'), tray = d.getElementById('attachTray'), send = d.getElementById('btnSend');
-  check('Classic shows Pi beside the model, with an icon-only collaboration menu', () => {
+  check('Classic shows a text model chip, with an icon-only collaboration menu', () => {
     const agent = d.getElementById('btnAgentWorkspace'), chip = d.getElementById('btnModel');
-    assert.ok(chip.querySelector('svg[data-icon=pi] + #modelText'));
+    assert.ok(chip.querySelector('#modelText'));
+    assert.equal(chip.querySelector('.model-chip-agent'), null);
     assert.equal(agent.textContent.trim(), '');
     assert.ok(agent.querySelector('svg[data-icon=layers]'));
     assert.match(agent.title, /协作/);

@@ -16,6 +16,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
 let pass = 0;
 let fail = 0;
@@ -407,6 +408,14 @@ const listTmp = (dir) => {
       const r = I.readTrustState(withPi);
       return (r.trusted === false && r.reason === 'ask-no-ui') || JSON.stringify(r);
     });
+    const desktop = createSkills({ runtime: mkRuntime(w.proj), env: w.env, homeDir: w.home, approveUnspecified: true });
+    check('D3a. 桌面普通项目按本次启动加载资源，未写持久信任', () =>
+      desktop.readProjectTrust(w.proj).trustOverride === true &&
+      desktop.readProjectTrust(w.proj, { requireSaved: true }).trusted === false &&
+      !fs.existsSync(path.join(w.agent, 'trust.json')));
+    writeJson(path.join(w.agent, 'trust.json'), { [w.proj]: false });
+    check('D3b. 桌面启动不覆盖明确拒绝', () => desktop.readProjectTrust(w.proj).trusted === false);
+    fs.rmSync(path.join(w.agent, 'trust.json'));
     check('D4. --approve → trusted=true / reason=approve-flag', () => {
       const r = I.readTrustState({ ...withPi, trustOverride: true });
       return (r.trusted === true && r.reason === 'approve-flag') || JSON.stringify(r);
@@ -428,10 +437,46 @@ const listTmp = (dir) => {
       return (r.trusted === true && r.reason === 'default-always') || JSON.stringify(r);
     });
     writeJson(path.join(w.agent, 'settings.json'), { defaultProjectTrust: 'never' });
+    check('D7a. 桌面启动不覆盖原生 never', () => desktop.readProjectTrust(w.proj).trusted === false);
     check('D8. defaultProjectTrust=never → trusted=false', () => {
       const r = I.readTrustState(withPi);
       return (r.trusted === false && r.reason === 'default-never') || JSON.stringify(r);
     });
+  }
+
+  {
+    const w = mkWorld('launch-trust');
+    const other = mkWorld('other-trust');
+    const agent = path.join(w.home, 'pi agent');
+    const trustFile = path.join(agent, 'trust.json');
+    const settings = path.join(agent, 'settings.json');
+    const desktop = override => createSkills({
+      runtime: mkRuntime(w.home), env: { HOME: w.home, PI_CODING_AGENT_DIR: override }, approveUnspecified: true,
+    });
+    const launch = (skills, cwd = w.proj) => skills.readProjectTrust(cwd, { assumeResources: true });
+    const relative = path.relative(w.proj, agent);
+    const locations = [relative, '~/pi agent', pathToFileURL(agent).href];
+    if (process.platform === 'win32' && /^[a-z]:/i.test(agent)) {
+      locations.push('/mnt/' + agent[0] + agent.slice(2).replaceAll('\\', '/'));
+    }
+    writeJson(trustFile, { [fs.realpathSync(w.proj)]: false });
+    for (const location of locations) {
+      const skills = desktop(location);
+      check('D9. 配置目录按 Pi 子进程解析，启动不覆盖拒绝 ' + location, () => {
+        const r = launch(skills);
+        return r.trusted === false && r.reason === 'trust-file' && r.trustOverride === null &&
+          skills.readProjectTrust(w.proj, { requireSaved: true }).reason === 'trust-file';
+      });
+    }
+    const skills = desktop(relative);
+    fs.rmSync(trustFile);
+    writeJson(settings, { defaultProjectTrust: 'never' });
+    check('D10. 相对目录以目标项目为准，重启后遵守 never', () => launch(skills).reason === 'default-never');
+    check('D11. 另一个项目没有决定，保留单次完整权限', () =>
+      launch(skills, other.proj).trustOverride === true && !fs.existsSync(path.join(other.home, 'pi agent', 'trust.json')));
+    fs.writeFileSync(settings, '{', 'utf8');
+    check('D12. 设置无法读取时交由 Pi 决定，不强制批准', () => launch(skills).trustOverride === null);
+    check('D13. 无效的配置目录 URL 不强制批准', () => launch(desktop('file:///bad%2Fpath')).trustOverride === null);
   }
 
   /* ================= E. 发现与状态（主链路） ================= */

@@ -96,6 +96,21 @@ for (const agent of ['codex', 'claude', 'gemini', 'opencode']) {
   });
 }
 
+test('a native handoff reports omitted history without clipping or asking again', async t => {
+  const b = binding('A'), current = nativeSelection('claude'), notices = [];
+  const api = controller(t, { confirm: assert.fail, notify: text => notices.push(text),
+    invoke: async (method, params) => {
+      assert.equal(params.prompt, 'intact');
+      if (method === 'prepare') return { ...plan, contextText: '', contextCounts: { omitted: 2 } };
+      assert.equal(method, 'submit');
+      return read(params.commandId, { execution: current });
+    } });
+  api.select(b, current);
+  assert.equal((await api.submit({ binding: b, text: 'intact' })).completed, true);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /省略了 2|Omitted 2/);
+});
+
 test('full access cannot send without a prepare proof or after the selected route changes', async t => {
   const current = nativeSelection('claude'), b = binding('native-prepare'), prepared = gate(), calls = [];
   let response = {};

@@ -9,12 +9,10 @@ import { primaryAgentRouting } from './primary-agent-routing.js';
 import { el, S } from './state.js';
 import { modelCapability } from './model-capabilities.js';
 import { thinkingAvailability } from './thinking-availability.js';
-import { applyChipState, projectModelTitle } from './ui3-model-picker.js';
+import { applyChipState, nativeModelChip, projectModelTitle } from './ui3-model-picker.js';
 import { attachmentSendBlocked } from './attachment-types.js';
 import { onUiLanguageChange, uiText } from './ui-language.js';
 import { createDeliveryPicker } from './composer-delivery.js';
-import { createIcon } from './ui/icons.js';
-import { agentGlyph } from './agent-model-menu.js';
 
 let modelControlsHook = null;
 let delivery;
@@ -96,26 +94,17 @@ export function renderModelControls() {
   updateSendState();
   modelControlsHook?.();
   const primary = primaryAgentRouting()?.snapshot(undefined, true);
-  if (el.btnModel) {
-    const icon = primary?.selection ? agentGlyph(primary.selection.agent) : 'pi';
-    const previous = el.btnModel.querySelector('.model-chip-agent');
-    if (previous && previous.dataset.primaryGlyph !== icon) {
-      const glyph = createIcon(icon, { className: 'model-chip-agent' });
-      glyph.dataset.primaryGlyph = icon;
-      previous.replaceWith(glyph);
-    }
-    if (!primary?.selection && el.modelText && S.state) el.modelText.textContent = S.state.model?.name || S.state.model?.id ||
-      uiText('模型不可用', 'Model unavailable');
-  }
   if (primary?.selection && el.btnModel) {
-    const { agent, model } = primary.selection;
-    const label = model === 'native/default' ? uiText('原生默认', 'Native default') : model;
-    const name = agent + ' · ' + label;
-    const text = el.modelText;
-    if (text) text.textContent = label;
-    el.btnModel.title = name;
-    el.btnModel.setAttribute('aria-label', name);
-    if (el.thinkBadge) el.thinkBadge.hidden = true;
+    const { label, badge, title } = nativeModelChip(primary.selection);
+    if (el.modelText) el.modelText.textContent = label;
+    el.btnModel.title = title;
+    el.btnModel.setAttribute('aria-label', title);
+    if (el.thinkBadge) {
+      el.thinkBadge.textContent = badge;
+      el.thinkBadge.hidden = !badge;
+    }
+  } else if (el.modelText && S.state) {
+    el.modelText.textContent = S.state.model?.name || S.state.model?.id || uiText('模型不可用', 'Model unavailable');
   }
 }
 

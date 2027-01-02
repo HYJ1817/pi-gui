@@ -5,7 +5,7 @@ import { agentPlatformRequest } from './api.js';
 import { captureTaskScope } from './project-task-query.js';
 import { showAgentProviders } from './agent-providers.js';
 import { mountAgentPlatform } from './agent-platform.js';
-import { createPrimaryAgentChat } from './primary-agent-chat.js';
+import { createPrimaryAgentChat, handoffNotice } from './primary-agent-chat.js';
 import { projectPrimaryAgentTimeline } from './primary-agent-timeline.js';
 import { configurePrimaryAgentRouting, primaryAgentRouting } from './primary-agent-routing.js';
 import { openActionMenu } from './ui/action-menu.js';
@@ -190,6 +190,8 @@ export function createChatAgents({ pane, toast, cancelPending, followClassic = (
         if (!state.turnCount || state.needsPiHandoff === false || /^\s*[!/]/.test(text)) return { message: text };
         const result = await invokePrimary('preparePi', { prompt: text }, binding);
         if (!binding.current() || primary.status(binding).selection) throw Error('stale_workspace');
+        const notice = handoffNotice(result.contextCounts);
+        if (notice) toast(notice, 'warn');
         if (result.message !== text) {
           const key = echoKey(binding);
           echoes.delete(key);
@@ -402,25 +404,27 @@ export function createChatAgents({ pane, toast, cancelPending, followClassic = (
     // directory before its branch arrives, but cannot select until bound.
     if (binding && primary.status(binding).nativeOnly) return null;
     const bound = () => chatView() && !S.openingRuntimeChat && scope.current() && ctx.stillBound();
-    const current = () => bound();
-    if (!scope.conversationId) {
-      classicMenuCurrent = current;
-      pop.addEventListener('pi-gui:popover-close', () => { classicMenuCurrent = null; }, { once: true });
-    }
-    let latest;
+    // The selected model and its slider share one probe for this open menu.
+    let latest, closed = false;
+    const current = () => !closed && bound();
+    if (!scope.conversationId) classicMenuCurrent = current;
+    pop.addEventListener('pi-gui:popover-close', () => {
+      closed = true;
+      latest = null;
+      if (classicMenuCurrent === current) classicMenuCurrent = null;
+    }, { once: true });
     return { current, openSettings: () => $('navAgentProviders').click(), useProject() {
       if (current()) primaryBridge.selectProject(scope.conversationId);
     }, async probe() {
       if (!current()) throw Error('stale_workspace');
       const attempt = latest = {};
       const response = await agentPlatformRequest(scope.conversationId, {
-        owner, workspace: scope.workspace, branchEpoch, area: 'conversations', method: 'probe', params: {},
+        owner, workspace: scope.workspace, branchEpoch, area: 'primary', method: 'probe', params: {},
       });
       if (!current() || latest !== attempt || response?.ok !== true) throw Error('unavailable');
       return attempt.result = response.result;
-    }, async select(route, result) {
+    }, select(route, result) {
       if (!current() || !result || result !== latest?.result) return false;
-      latest = null;
       const binding = bindingFor(scope.conversationId);
       if (!binding || !bound()) return false;
       if (!primary.select(binding, route)) return false;
@@ -473,7 +477,7 @@ export function createChatAgents({ pane, toast, cancelPending, followClassic = (
       if (!ctx.stillBound()) throw Error('stale_workspace');
       const { scope, owner, branchEpoch } = ctx;
       const response = await agentPlatformRequest(scope.conversationId, { owner, workspace: scope.workspace,
-        branchEpoch, area: 'conversations', method: 'probe', params: {} });
+        branchEpoch, area: 'primary', method: 'probe', params: {} });
       if (!ctx.stillBound() || !response?.ok) throw Error('unavailable');
       return response.result;
     }));

@@ -140,7 +140,7 @@ function profileStore(options) {
     function decode(snapshot) {
       if (!snapshot) {
         check(!revisions.has(key), 'storage');
-        return { key, version: 1, revision: 0, profiles: [], preference: 'ask' };
+        return { key, version: 1, revision: 0, profiles: [], preference: 'full' };
       }
       try {
         const { state, checksum } = JSON.parse(new TextDecoder('utf8', { fatal: true }).decode(snapshot.bytes));

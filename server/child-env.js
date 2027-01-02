@@ -50,3 +50,10 @@ export function scrubInternalEnv(env) {
   }
   return childEnv;
 }
+
+// Keep native CLI login, config, MCP and proxy variables, without leaking
+// local GUI capabilities or dedicated reviewer keys into tools they launch.
+export function nativeAgentEnv(env) {
+  return Object.fromEntries(Object.entries(scrubInternalEnv(env))
+    .filter(([key]) => !/^PI_GUI_.*_API_KEY$/i.test(key)));
+}

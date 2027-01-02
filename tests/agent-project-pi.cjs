@@ -344,7 +344,7 @@ test('one Runtime picker switches from an Agent to the exact provider, keeping t
   await open();
   row().click();
   await tick();
-  assert.equal(shell.primary.snapshot(f.id).selection.agent, 'pi');
+  assert.equal(shell.primary.snapshot(f.id).selection.agent, 'claude');
   assert.equal(f.writes.length, 0);
   assert.equal(document.querySelector('#codexChat,.ac-prompt'), null);
   await open();
@@ -422,7 +422,9 @@ async function primaryPicker(t, classic = false, options = {}) {
   const { workbenchCatalog } = require('../server/agent-platform/catalog.js');
   const model = 'magpie/grok/grok-4.7';
   const profile = { available: false, models: [], reason: 'not_installed' };
-  profile.catalog = workbenchCatalog(profile, { available: true, model });
+  profile.catalog = workbenchCatalog(profile, { available: true, model }, true, [
+    { id: 'claude', enabled: true, available: true, fullAccess: true, models: [{ id: 'grok/grok-4.7', name: 'Grok' }] },
+  ]);
   const calls = [], previous = global.fetch;
   global.fetch = async (url, init) => {
     assert.equal(url, '/api/agent-platform');
@@ -474,13 +476,15 @@ async function primaryPicker(t, classic = false, options = {}) {
   view?.show(f.id, { automaticHistory: false });
   await f.runtime.refresh(f.id);
   await tick();
-  const row = () => pop.querySelector('.ui3-model-item[data-agent=pi]');
+  const row = () => pop.querySelector('.ui3-model-item[data-agent=claude]');
   async function open() {
     view?.draw();
+    if (!pop.hidden) closePop({ immediate: true });
     if (classic) renderModelPicker({ anchor: document.querySelector('#btnModel'), models: [first], current: first, agentRoutes });
     else document.querySelector('#runtimeView .rtc-model-trigger').click();
     await tick();
-    pop.querySelector('[data-section="agent:pi"]')?.click();
+    assert.equal(pop.querySelector('[data-section="agent:pi"]'), null);
+    pop.querySelector('[data-section="agent:claude"]')?.click();
     await tick();
   }
   return { f, shell, open, row, pop, calls, branch };
@@ -572,6 +576,26 @@ for (const classic of [false, true]) for (const pending of [true, false]) {
   });
 }
 
+test('an open menu shares one native probe across levels and revokes it on close', async t => {
+  const { shell, open, calls } = await primaryPicker(t);
+  const { closePop } = await import('../public/ui/popover.js');
+  const { selectionFor } = require('../server/agent-platform/catalog.js');
+  await open();
+  const visit = shell.agentRoutes();
+  const proof = await visit.probe();
+  const choice = level => selectionFor('claude', 'grok/grok-4.7', 'full', level);
+  assert.equal(visit.select(choice('high'), proof), true);
+  await tick();
+  assert.equal(visit.select(choice('max'), proof), true);
+  await tick();
+  closePop({ immediate: true });
+  await open();
+  assert.equal(visit.current(), false);
+  assert.equal(visit.select(choice('default'), proof), false);
+  assert.equal(shell.primary.snapshot().selection.reasoning, 'max');
+  assert.deepEqual(calls.filter(c => c.method === 'select').map(c => c.params.selection.reasoning), ['high', 'max']);
+});
+
 test('late selection receipt preserves new composer edits, selection and focus', async t => {
   const { f, shell, open, row, calls } = await primaryPicker(t);
   f.selectGate = Promise.withResolvers();
@@ -585,7 +609,7 @@ test('late selection receipt preserves new composer edits, selection and focus',
   input.setSelectionRange(1, 3);
   f.selectGate.resolve();
   await tick();
-  assert.equal(shell.primary.snapshot().selection.agent, 'pi');
+  assert.equal(shell.primary.snapshot().selection.agent, 'claude');
   assert.equal(document.activeElement, input);
   assert.deepEqual([input.value, input.selectionStart, input.selectionEnd], ['src/', 1, 3]);
   assert.deepEqual(calls.filter(c => c.method !== 'read').map(c => c.method), ['probe', 'select']);
@@ -664,7 +688,7 @@ for (const change of ['catalog', 'transport', 'read error', 'ack timeout']) {
     assert.equal(input.readOnly, false);
     assert.equal(input.value, 'unsent');
     assert.equal(f.writes.length, ['catalog', 'transport'].includes(change) ? 0 : 1);
-    assert.equal(shell.primary.snapshot().selection.agent, 'pi');
+    assert.equal(shell.primary.snapshot().selection.agent, 'claude');
     assert.equal(calls.some(c => c.method === 'submit'), false);
   });
 }
@@ -710,7 +734,7 @@ for (const change of ['branch', 'provider', 'detached', 'selected']) {
     project().click();
     const old = target();
     assert.ok(old);
-    if (change === 'selected') { pop.querySelector('[data-section="agent:pi"]').click(); row().click(); }
+    if (change === 'selected') { pop.querySelector('[data-section="agent:claude"]').click(); row().click(); }
     else if (change === 'detached') closePop({ immediate: true });
     else if (change === 'branch') branch(3);
     else replacePickerProviders([{ providerId: second.provider, enabled: false }]);

@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { check, hash, stamp } from './pi-interactive-scope.js';
-import { scrubInternalEnv } from '../child-env.js';
+import { CLAUDE_EFFORTS } from '../../lib/agent-versions.js';
+import { nativeAgentEnv } from '../child-env.js';
 
 const claims = new WeakMap();
 
@@ -10,7 +11,7 @@ const claims = new WeakMap();
 // Main chat uses the selected project and native account; delegated reviews
 // retain their separate empty workspace, private home and one-turn grant.
 export function createExternalProfile({ temp, agent, model, digest, entry, apiKey, permitted,
-  createStorePermissions, cwd: projectCwd, fullAccess = false, env = process.env }) {
+  createStorePermissions, reasoning = 'default', cwd: projectCwd, fullAccess = false, env = process.env }) {
   const root = path.join(temp, 'pi-cli-' + randomUUID());
   const cwd = fullAccess ? fs.realpathSync.native(projectCwd) : path.join(root, 'empty');
   const home = fullAccess ? undefined : path.join(root, 'home');
@@ -66,7 +67,7 @@ export function createExternalProfile({ temp, agent, model, digest, entry, apiKe
       fullAccess && typeof resumeThreadId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(resumeThreadId)), 'qualification_required');
     verify();
     capability = Object.freeze({ identity });
-    claims.set(capability, { cwd, home, entry, agent, apiKey, model, fullAccess, env: { ...env }, resumeThreadId,
+    claims.set(capability, { cwd, home, entry, agent, apiKey, model, reasoning, fullAccess, env: { ...env }, resumeThreadId,
       authorize(action, instanceId, fields) {
         verify();
         check(authorize({ action, instanceId, identity, scope: 'dedicated', cwd, model, materialDigest: digest,
@@ -84,15 +85,18 @@ export function consumeExternalProfile(agent, profile, cwd) {
   return owner;
 }
 
-export function cliLaunch({ agent, home, entry, apiKey, model, fullAccess, env: nativeEnv, resumeThreadId }) {
+export function cliLaunch({ agent, home, entry, apiKey, model, reasoning = 'default', fullAccess, env: nativeEnv, resumeThreadId }) {
   if (fullAccess) {
-    const env = Object.fromEntries(Object.entries(scrubInternalEnv(nativeEnv ?? process.env))
-      .filter(([key]) => !/^PI_GUI_.*_API_KEY$/i.test(key)));
+    const env = nativeAgentEnv(nativeEnv ?? process.env);
     const args = [...entry.args], child = { ...env, ELECTRON_RUN_AS_NODE: '1' };
     const selection = ['native/default', 'default'].includes(model) ? [] : ['--model', model];
     if (agent === 'claude') {
       args.push('-p', '--output-format', 'stream-json', '--verbose', ...selection,
         '--dangerously-skip-permissions');
+      if (reasoning !== 'default') {
+        check(CLAUDE_EFFORTS.includes(reasoning), 'invalid_input');
+        args.push('--effort', reasoning);
+      }
       if (resumeThreadId) args.push('--resume', resumeThreadId);
     } else if (agent === 'gemini') {
       args.push('--output-format', 'stream-json', ...selection, '--approval-mode', 'yolo',

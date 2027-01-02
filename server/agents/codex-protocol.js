@@ -5,7 +5,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createCodexStdio, fault } from './codex-stdio.js';
 
-import { CODEX_APP_SERVER_VERSION } from '../../lib/agent-versions.js';
+import { CODEX_APP_SERVER_VERSION, CODEX_EFFORTS } from '../../lib/agent-versions.js';
 export const SCHEMA_VERSION = CODEX_APP_SERVER_VERSION;
 const validId = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
 const validModel = id => typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(id);
@@ -83,7 +83,9 @@ async function catalog(rpc, guard, fullAccess, cwd) {
       if (m?.hidden !== false) continue;
       check((fullAccess ? validNativeModel(m.model) : validModel(m.model)) && !models.has(m.model) && typeof m.displayName === 'string' &&
         m.displayName.length <= 160 && !/[\x00-\x1f\x7f]/.test(m.displayName), 'catalog_incomplete');
-      models.set(m.model, { id: m.model, name: m.displayName || m.model });
+      const reasoning = fullAccess && Array.isArray(m.supportedReasoningEfforts)
+        ? CODEX_EFFORTS.filter(level => m.supportedReasoningEfforts.some(item => item?.reasoningEffort === level)) : [];
+      models.set(m.model, { id: m.model, name: m.displayName || m.model, ...(reasoning.length && { reasoning }) });
     }
     cursor = page.nextCursor;
     check(cursor == null || (typeof cursor === 'string' && cursor.length && cursor.length <= 1024), 'catalog_incomplete');
@@ -519,14 +521,15 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
 
   async function submit(work, text) {
     await verifyAccount();
-    check((await modelsForOwner()).some(m => m.id === binding.model), 'model_unavailable');
+    const current = (await modelsForOwner()).find(m => m.id === binding.model);
+    check(current && (work.effort === undefined || fullAccess && current.reasoning?.includes(work.effort)), 'model_unavailable');
     verifyScope();
     check(active === work && !work.interrupt, 'cancelled_before_send');
     guard?.('interactive');
     guard?.('turn');
     relay?.admit(binding.model, text);
     await rpc.request('turn/start', {
-      ...binding, cwd, input: [{ type: 'text', text, text_elements: [] }],
+      ...binding, cwd, ...(work.effort && { effort: work.effort }), input: [{ type: 'text', text, text_elements: [] }],
       approvalPolicy: 'never', approvalsReviewer: 'user',
       sandboxPolicy: fullAccess ? { type: 'dangerFullAccess' } : { type: 'readOnly', networkAccess: false },
     }, reply => acceptTurn(work, reply), () => { work.sent = true; });
@@ -551,14 +554,14 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
     if (active === work && work.interrupt) sendInterrupt(work);
   }
 
-  async function turn({ text } = {}) {
+  async function turn({ text, effort } = {}) {
     check(!handshakeOnly, 'qualification_required');
     rpc.check();
     check(binding, 'not_started');
     check(!locked && !active, 'busy');
     check(typeof text === 'string' && text.trim() && Buffer.byteLength(text) <= (fullAccess ? LIMIT : 64000), 'invalid_input');
     check(knownTurns.size < 2000, 'turn_limit');
-    const work = { items: new Map(), bytes: 0, early: [], earlyBytes: 0 };
+    const work = { effort, items: new Map(), bytes: 0, early: [], earlyBytes: 0 };
     work.done = new Promise((resolve, reject) => {
       work.resolve = resolve;
       work.reject = reject;

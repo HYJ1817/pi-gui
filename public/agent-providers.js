@@ -1,9 +1,7 @@
-import { agentDirectory, chatProfile, reasonText, accountName } from './agent-selector.js';
+import { primaryDirectory, customModels, saveCustomModels, validCustomModel, reasonText, accountName } from './agent-selector.js';
 import { agentVisible, setAgentVisible } from './agent-visibility.js';
-import { reviewerIds, reviewerName, modelName } from './agent-model-list.js';
-import { agentGlyph } from './agent-model-menu.js';
+import { externalAgent, mainChatAgent, mainChatEntry, reviewerIds, reviewerName, modelName } from './agent-model-list.js';
 import { createSettingsRow, createSettingsToggle, createSettingsCard } from './ui/primitives.js';
-import { createIcon } from './ui/icons.js';
 import { resourceEl as el } from './ui/resource-dom.js';
 import { uiText as t } from './ui-language.js';
 
@@ -19,24 +17,24 @@ export function showAgentProviders(present, probe) {
     const details = el('div', 'agent-provider-details');
     grid.append(nav, details);
     card.append(createSettingsCard({ title: t('智能体提供方', 'Agent providers'), action: refresh, children: [feedback, grid] }));
-    let selected, directory;
+    let selected, directory, result;
+    const entries = id => directory.entries.filter(entry =>
+      entry.available && mainChatEntry(entry) && entry.driver.id === id);
     const row = (label, detail, control) => createSettingsRow({ label, detail, control, flat: true, divider: false });
-    const nameOf = id => id === 'pi-runtime' ? t('项目 Pi', 'Project Pi') :
-      id === 'pi' ? t('隔离 Pi', 'Isolated Pi') : reviewerName(id);
+    const nameOf = id => id === 'pi-runtime' ? t('项目 Pi', 'Project Pi') : reviewerName(id);
     const statusOf = id => {
       if (id === 'pi-runtime') return t('当前项目', 'Current project');
       const agent = directory.agents.find(item => item.id === id);
-      return directory.entries.some(item => item.driver.id === id && item.available)
-        ? t('已配置', 'Configured') : reasonText(agent?.reason || 'dedicated_profile_missing');
+      if (entries(id).length) return ['yes', 'local'].includes(agent.account) ? accountName(agent.account) : t('已安装', 'Installed');
+      return reasonText(agent?.reason || 'model_unavailable');
     };
     function show(id) {
       selected = id;
+      feedback.textContent = '';
       for (const node of nav.children) node.setAttribute('aria-pressed', String(node.dataset.agent === id));
       details.replaceChildren();
       const agent = directory.agents.find(item => item.id === id);
-      const models = directory.entries.filter(item => item.driver.id === id && item.available);
-      const fullAccess = models.some(item => item.row.permission === 'full');
-      const isolated = models.some(item => item.row.permission === 'isolated');
+      const models = entries(id);
       const name = nameOf(id), state = statusOf(id);
       if (id === 'pi-runtime') {
         const manage = el('button', 'btn tiny', t('管理模型', 'Manage models'));
@@ -45,7 +43,6 @@ export function showAgentProviders(present, probe) {
         details.append(row(name, t('使用当前项目的模型和工具。', 'Uses project models and tools.'), manage));
         return;
       }
-      details.append(row(name, [state, agent?.version && 'v' + agent.version].filter(Boolean).join(' · ')));
       const label = t('在模型菜单中显示', 'Show in model menu');
       const visible = createSettingsToggle({ ariaLabel: name + ' · ' + label, checked: agentVisible(id),
         onChange(value) {
@@ -55,23 +52,65 @@ export function showAgentProviders(present, probe) {
             feedback.textContent = t('未能保存显示偏好。', 'Could not save this preference.');
           }
         } });
-      details.append(row(label, t('适用于本机，已选模型保持不变。', 'On this device. Current selections are kept.'), visible),
+      visible.element.title = label;
+      details.append(row(name, [state, agent?.version && 'v' + agent.version].filter(Boolean).join(' · '), visible),
         row(t('账户', 'Account'), accountName(agent?.account)),
-        row(t('权限', 'Permissions'), fullAccess ?
-          t('最大权限，可读写文件和运行命令', 'Maximum access: file reads, writes and commands') :
-          isolated ? t('隔离文本，仅使用已确认材料', 'Isolated text with confirmed material only') :
-            t('由执行器原生配置决定', 'Determined by native executor configuration')));
-      if (['codex', 'claude', 'gemini', 'opencode'].includes(id)) {
-        const command = id;
-        details.append(row(t('启动命令', 'Command'), command),
-          row(t('启动设置', 'Launch settings'), isolated && !fullAccess ?
-            t('隔离任务使用已确认材料与原有启动配置。', 'Isolated tasks use confirmed material and their existing launch configuration.') : t(
-            '在当前项目中运行，使用 CLI 原生账号、配置、技能、扩展和 MCP。原生默认沿用 CLI 模型设置。',
-            'Runs in this project using native CLI accounts, configuration, skills, extensions and MCP. Native default follows the CLI model settings.')));
+        row(t('权限', 'Permissions'), t('最大权限，可读写文件和运行命令', 'Maximum access: file reads, writes and commands')),
+        el('h3', 'agent-provider-heading', t('启动设置', 'Launch settings')),
+        row(t('命令', 'Command'), null, el('code', 'agent-provider-command', id)),
+        row(t('工作目录', 'Working directory'), t('当前项目', 'Current project')),
+        row(t('配置', 'Configuration'), t('沿用原生账号、配置、工具、技能、扩展和 MCP。',
+          'Uses native CLI accounts, configuration, tools, skills, extensions and MCP.')));
+      if (!models.length) return;
+      const heading = el('h3', 'agent-provider-heading', t('模型', 'Models'));
+      details.append(heading);
+      const saved = customModels(id);
+      function update(next) {
+        try {
+          saveCustomModels(id, next);
+          feedback.textContent = '';
+          directory = primaryDirectory(result);
+          show(id);
+          details.querySelector('input')?.focus();
+        } catch {
+          feedback.textContent = t('无法保存模型列表。', 'Could not save models.');
+        }
       }
-      if (models.length) details.append(row(t('模型', 'Models'), models.map(({ row }) =>
-        row.id === 'native/default' ? t('原生默认', 'Native default') :
-          modelName(row) === row.id ? row.id : modelName(row) + ' · ' + row.id).join(', ')));
+      if (externalAgent(id)) {
+        const form = el('form', 'agent-provider-add');
+        const input = el('input', 'ds-input');
+        input.placeholder = id === 'opencode' ? 'provider/model' : t('模型 ID', 'Model ID');
+        input.setAttribute('aria-label', t('自定义模型 ID', 'Custom model ID'));
+        input.autocomplete = 'off';
+        input.spellcheck = false;
+        const add = el('button', 'btn tiny', t('添加模型', 'Add model'));
+        add.type = 'submit';
+        form.append(input, add);
+        form.onsubmit = event => {
+          event.preventDefault();
+          const model = input.value.trim();
+          if (!validCustomModel(model) || models.some(entry => entry.row.id === model)) {
+            feedback.textContent = t('请输入有效且未添加的模型 ID。', 'Enter a valid model ID that is not already listed.');
+            input.focus();
+            return;
+          }
+          update([...saved, model]);
+        };
+        details.append(form);
+      }
+      for (const { row: model } of models) {
+        const label = modelName(model);
+        let remove;
+        if (saved.includes(model.id)) {
+          remove = el('button', 'btn tiny ghost', t('移除', 'Remove'));
+          remove.type = 'button';
+          remove.setAttribute('aria-label', remove.textContent + ' ' + model.id);
+          remove.onclick = () => update(saved.filter(value => value !== model.id));
+        }
+        const item = row(label, null, remove);
+        item.title = model.id;
+        details.append(item);
+      }
     }
     async function load() {
       if (!probe) {
@@ -83,13 +122,11 @@ export function showAgentProviders(present, probe) {
       grid.setAttribute('aria-busy', 'true');
       feedback.textContent = '';
       try {
-        const result = await probe();
+        result = await probe();
         if (!alive) return;
-        const { models } = chatProfile(result);
-        if (!result.catalog) throw Error('catalog');
-        directory = agentDirectory(result.catalog, null, new Set(models.map(model => model.id)));
+        directory = primaryDirectory(result);
         nav.replaceChildren();
-        for (const id of ['pi-runtime', ...reviewerIds]) {
+        for (const id of [...reviewerIds.filter(mainChatAgent), 'pi-runtime']) {
           const button = el('button', 'btn ghost');
           button.type = 'button';
           button.dataset.agent = id;
@@ -98,11 +135,12 @@ export function showAgentProviders(present, probe) {
           const status = statusOf(id);
           info.append(el('span', 'settings-description', [version && 'v' + version, status].filter(Boolean).join(' · ')));
           button.title = nameOf(id) + ' · ' + status;
-          button.append(createIcon(agentGlyph(id), { size: 16 }), info);
+          button.dataset.available = String(id === 'pi-runtime' || !!entries(id).length);
+          button.append(info);
           button.onclick = () => show(id);
           nav.append(button);
         }
-        show(selected || directory.entries.find(item => item.available)?.driver.id || 'codex');
+        show(selected || directory.entries.find(item => item.available && mainChatEntry(item))?.driver.id || 'pi-runtime');
       } catch {
         nav.replaceChildren();
         details.replaceChildren();

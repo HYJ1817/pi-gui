@@ -7,7 +7,7 @@ import { rememberRevision } from '../../lib/agent-revisions.js';
 import { passesMaterialScreen } from '../../lib/agent-material-screen.js';
 import { check, digest, uniqueId } from './journal.js';
 import { selectionFor } from './catalog.js';
-import { requestText } from './handoff.js';
+import { nativeInputBytes, requestText } from './handoff.js';
 import { segmentFor } from './segments.js';
 
 const copy = value => structuredClone(value);
@@ -90,7 +90,9 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
       check(stat.isDirectory() && !stat.isSymbolicLink() &&
         (!rootWitness || sameStatIdentity(rootWitness, stat)), 'storage');
       rootWitness ??= stat;
-      disk ??= createStoreDisk({ dataDir: base, protectedRoots, maxBytes: 8 * 1024 * 1024,
+      // A native input may occupy 6 MiB after escaping. Leave space for
+      // the pending receipt, settled messages and the incoming Pi bridge.
+      disk ??= createStoreDisk({ dataDir: base, protectedRoots, maxBytes: nativeAccess ? 24 * nativeInputBytes : 8 * 1024 * 1024,
         directoryName: 'subagent-conversations', recheckPrivacy: true });
       const id = uuid(binding.key);
       function decode(snapshot) {
@@ -102,7 +104,7 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
           Array.isArray(state.piInputs) && state.piInputs.length <= 512 &&
           state.engine && Array.isArray(state.engine.chats) && state.engine.chats.length <= 1 &&
           (state.selection === null || state.selection === undefined ||
-            same(state.selection, selectionFor(state.selection.agent, state.selection.model, state.selection.permission))) &&
+            same(state.selection, selectionFor(state.selection.agent, state.selection.model, state.selection.permission, state.selection.reasoning))) &&
           rememberRevision(pins, id, state.revision, checksum), 'storage');
         return state;
       }
@@ -247,6 +249,13 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
       change: (target, update) => access(target, binding, state => {
         const result = update(state.engine);
         check(!result?.then, 'storage');
+        // The live row needs a prompt until the matching turn is durable.
+        // Avoid a second copy of every escaped prompt in the same snapshot.
+        const settled = state.engine.commands.at(-1);
+        if (settled?.revision) {
+          const meta = state.commands.find(row => row.commandId === settled.commandId);
+          if (meta) delete meta.prompt;
+        }
         state.engine.revision++;
         return result;
       }),
@@ -270,7 +279,10 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
     const orphaned = state.commands.some(row => !row.error &&
       !state.engine.commands.some(c => c.commandId === row.commandId));
     const chat = command ? state.engine.chats.find(row => row.id === command.id) : state.engine.chats[0];
-    const selected = state.selection ? selection(state.selection) : null;
+    // Retired Pi selections return to the project runtime. Old turns and
+    // in-flight receipts keep their recorded execution and command identity.
+    const selected = state.selection && !(nativeAccess && state.selection.agent === 'pi')
+      ? selection(state.selection) : null;
     if (!chat) return { revision: 0, selection: selected, turns: [], live: null,
       status: orphaned ? 'unknown' : 'idle',
       cleanupPending: false, ...(commandId && { commandId }), ...((meta?.error || command?.error) && { sendError: meta?.error || command?.error }) };
@@ -334,7 +346,9 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
     if (!groups.length) return { text: '', selected: [], summary: { included: 0, omitted: 0, bytes: 0 } };
     const input = requestText(prompt, null, { fullAccess });
     check(fullAccess || passesMaterialScreen(prompt), 'sensitive_input');
-    let room = Math.min(48 * 1024, (fullAccess ? 1024 * 1024 : 64000) - Buffer.byteLength(input)) - Buffer.byteLength(prefix + suffix);
+    const bytes = Buffer.byteLength(input);
+    const available = fullAccess ? nativeInputBytes - bytes : Math.min(48 * 1024, 64000 - bytes);
+    let room = available - Buffer.byteLength(prefix + suffix);
     const selected = new Map();
     const lines = groups.map(group => JSON.stringify({ ...(pi && { reference: digest(group.commandId) }), messages: group.messages }) + '\n');
     function add(index, required = false) {
@@ -343,19 +357,24 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
       if (size > room) { check(!required, 'handoff_limit'); return; }
       selected.set(index, lines[index]); room -= size;
     }
-    add(0, true); add(groups.length - 1, true);
+    // Never strand a native conversation on a single oversized exchange.
+    // Keep the current request intact and admit only complete history pairs.
+    if (fullAccess) { add(groups.length - 1); add(0); }
+    else { add(0, true); add(groups.length - 1, true); }
     for (let index = groups.length - 1; index >= 0; index--) add(index);
-    const text = prefix + [...selected].sort(([a], [b]) => a - b).map(([, line]) => line).join('') + suffix;
+    const text = selected.size
+      ? prefix + [...selected].sort(([a], [b]) => a - b).map(([, line]) => line).join('') + suffix : '';
     return { text, selected: [...selected.keys()].map(index => groups[index]),
       summary: { included: selected.size, omitted: groups.length - selected.size, bytes: Buffer.byteLength(text) } };
   }
   function selection(value) {
-    check(value && same(value, selectionFor(value.agent, value.model, value.permission)));
-    return nativeAccess && value.agent !== 'pi' ? selectionFor(value.agent, value.model, 'full') : copy(value);
+    check(value && same(value, selectionFor(value.agent, value.model, value.permission, value.reasoning)));
+    return nativeAccess && value.agent !== 'pi' ? selectionFor(value.agent, value.model, 'full', value.reasoning) : copy(value);
   }
   async function plan(scope, params, origin, pi = false) {
     check(closed(params, pi ? ['prompt'] : ['prompt', 'selection']));
     const chosen = pi ? null : selection(params.selection);
+    check(!nativeAccess || chosen?.agent !== 'pi', 'model_unavailable');
     const native = await source(scope, origin), item = instance(scope, native);
     check(pi || !native.draftScope, 'history_unavailable');
     const result = view(native.draftScope ?? scope, item);
@@ -364,10 +383,10 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
     const projected = exchanges(native, state, result);
     let groups = pi ? projected.groups.filter(group => group.external &&
       !projected.delivered.has(group.commandId)) : projected.groups;
-    const fullAccess = chosen?.permission === 'full';
+    const fullAccess = pi ? nativeAccess : chosen.permission === 'full';
     let policy = 'empty';
     const chat = state.engine.chats[0];
-    if (fullAccess) {
+    if (!pi && fullAccess) {
       policy = 'auto';
       if (chat?.revision) {
         const segment = segmentFor(chat, chosen, policy);
@@ -454,6 +473,7 @@ export function createPrimaryChat({ dataDir, protectedRoots = () => [], createSt
     check(closed(params, ['selection']) && (params.selection === null || params.selection), 'invalid_request');
     const native = await source(scope, origin);
     const chosen = params.selection === null ? null : selection(params.selection);
+    check(!nativeAccess || chosen?.agent !== 'pi', 'model_unavailable');
     check(!chosen || !native.draftScope, 'history_unavailable');
     access(scope, native.binding, state => { state.selection = chosen; });
     return { selection: chosen };

@@ -773,8 +773,13 @@ const messageEditService = createMessageEditService({
   logEvent: (event, details) => logging.log('runtime', event, details),
 });
 
+// Honor explicit Pi trust decisions. A new project gets full native
+// resources for this RPC launch, without writing global trust.json.
+function approveProject(cwd) {
+  return skills.readProjectTrust(cwd, { assumeResources: true })?.trustOverride === true;
+}
 const rpc = createRpcBridge({
-  runtime,
+  runtime, approveProject,
   // Registration and activation can change without recreating this bridge.
   // Ordinary native history must not be reclaimed by --continue or a pinned restart.
   env: process.env,
@@ -1191,6 +1196,7 @@ function bindCapabilityHandle(target) {
   });
 }
 const skills = createSkills({
+  approveUnspecified: true,
   runtime: capability.runtime, rpc: capability.rpc, env: process.env,
   // 写入类操作需要数据目录（回收站、撤销令牌、市场缓存）与项目列表（显式选择写入哪个项目）
   dataDir: DATA_DIR,
@@ -1958,7 +1964,7 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
     try {
       if (launch.identityKey() !== launchKey) throw new Error('pi_entry_unproven');
       const review = reviewPermits && !context.executionProfile && platformHost.reviewParent?.(context.workspace);
-      adapter = await createSessionRuntime({ context, piLaunch: launch, env: process.env, dataDir: DATA_DIR,
+      adapter = await createSessionRuntime({ context, approveProject, piLaunch: launch, env: process.env, dataDir: DATA_DIR,
         extraArgs: review ? ['--extension', path.join(sourceRoot, 'server/agents/pi-delegation-extension.js')] : [],
         emit(event) { emit(event); reviewSession?.observe(event); },
         history: agentHistory,

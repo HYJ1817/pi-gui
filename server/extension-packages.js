@@ -40,7 +40,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { resolvePiAgentDir } from './pi-agent-dir.js';
 import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { containedExtensionPath, readExtensionJson, resolvePackageExtensionPaths } from '../lib/extension-paths.js';
 import { packageOperation, isControlledSource } from './capability-install.js';
@@ -86,20 +86,6 @@ function packageVersionSpec(version, pin) {
   if (value.length > 64) return null;
   const range = SEMVER_RANGE_CHARS.test(value) && satisfiesRange('1.2.3', value) !== null;
   return pin === 'exact' || DIST_TAG_RE.test(value) || range ? value : null;
-}
-
-/* Pi 1.6 normalizes file URLs, shell drive paths and ~ before opening settings. */
-function resolvePackageAgentDir(override, home, cwd) {
-  let location = override || path.join(home, '.pi', 'agent');
-  if (location === '~' || location.startsWith('~/') || (process.platform === 'win32' && location.startsWith('~\\'))) {
-    location = path.join(home, location.slice(2));
-  } else if (location.startsWith('file://')) {
-    try { location = fileURLToPath(location); } catch { return null; }
-  } else if (process.platform === 'win32' && !location.includes('\\')) {
-    const drive = /^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i.exec(location);
-    if (drive) location = `${drive[1]}:/${drive[2] || ''}`;
-  }
-  return path.resolve(cwd || process.cwd(), location);
 }
 
 /** 包的描述是不可信元数据：出现凭据字样就整段不展示（与 Registry 同一条规则）。 */
@@ -202,7 +188,7 @@ function manualCommand(action, name, scope = 'global') {
 export function createExtensionPackages({ runtime, env = process.env, operations = null, catalog = null } = {}) {
   const home = env === process.env ? os.homedir() : env.HOME || os.homedir();
   const currentCwd = () => runtime?.getCurrentCwd?.() || null;
-  const agentDirFor = (cwd) => resolvePackageAgentDir(env.PI_CODING_AGENT_DIR, home, cwd);
+  const agentDirFor = (cwd) => resolvePiAgentDir(env.PI_CODING_AGENT_DIR, home, cwd);
 
   function canManageAgentDir() {
     const cwd = currentCwd();

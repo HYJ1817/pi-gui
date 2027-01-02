@@ -3,10 +3,10 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { check, digest, uniqueId } from './journal.js';
-import { MAGPIE_MODELS } from '../../lib/agent-versions.js';
+import { CODEX_EFFORTS, MAGPIE_MODELS } from '../../lib/agent-versions.js';
 import { codexModel, nativeCodexModel, selectionFor, selectionOf, validExecution } from './catalog.js';
 import { agentOf, checkSegments, executionAt, finishBinding, reserveBinding, segmentFor } from './segments.js';
-import { handoffKey, handoffPlan, requestText, verifyRelay } from './handoff.js';
+import { handoffKey, handoffPlan, nativeInputBytes, requestText, verifyRelay } from './handoff.js';
 import { runFreshChat } from './pi-chat.js';
 
 const nativeId = v => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(v);
@@ -21,7 +21,7 @@ const canRelease = (entry, scope, key) => entry?.key === key &&
 const lookup = (state, id) => state.chats.find(item => item.id === id);
 const receipt = (state, commandId) => state.commands.find(item => item.commandId === commandId);
 const reasons = new Set(('invalid_request unavailable permission_denied cli_not_sent qualification_required model_unavailable login_required '
-  + 'version_mismatch unsupported_platform not_installed profile_changed history_mismatch scope_changed '
+  + 'version_mismatch unsupported_platform not_installed profile_changed history_mismatch scope_changed catalog_incomplete models_unavailable account_unverified invalid_installation '
   + 'stale_workspace conflict workspace_in_use unknown stopped storage capacity cleanup_pending privacy_unavailable native_rejected input_limit handoff_limit').split(' '));
 const reason = (value, fallback = 'unavailable') => reasons.has(value) ? value : fallback;
 
@@ -36,7 +36,7 @@ function conversationInput(prompt, material, origin, fullAccess = false) {
   if (origin?.contextText === undefined) return input;
   check(typeof origin.contextText === 'string' && !origin.contextText.includes('\0') &&
     !/[\ud800-\udfff]/u.test(origin.contextText), 'invalid_request');
-  check(Buffer.byteLength(origin.contextText + input) <= (fullAccess ? 1024 * 1024 : 64000), 'input_limit');
+  check(Buffer.byteLength(origin.contextText + input) <= (fullAccess ? nativeInputBytes : 64000), 'input_limit');
   return origin.contextText + input;
 }
 
@@ -131,7 +131,8 @@ function catalog(result, discovery = false) {
     new Set(result.models.map(m => m.id)).size === result.models.length;
   const fact = v => ['yes', 'no'].includes(v) ? v : 'unknown';
   return { available: !!ready, reason: ready ? '' : reason(result?.reason, 'qualification_required'),
-    models: ready ? result.models.map(({ id, name }) => ({ id, name })) : [],
+    models: ready ? result.models.map(({ id, name, reasoning }) => ({ id, name,
+      ...(native && Array.isArray(reasoning) && { reasoning: CODEX_EFFORTS.filter(level => reasoning.includes(level)) }) })) : [],
     ...(valid && { evidence: { source: 'codex', transport: 'stdio', scope,
       ...(/^\d+\.\d+\.\d+$/.test(e.version) && { version: e.version }),
       handshake: fact(e.handshake), account: discovery ? 'unknown' : local ? 'local' : fact(e.account),
@@ -331,7 +332,7 @@ export function createConversations({ journal, registry, createDriver, profileFo
     assertScope(scope);
     const { commandId, id, prompt, model, revision } = command ?? {};
     check(uniqueId(commandId) && (id === undefined || uniqueId(id)) && command.confirm === true &&
-      typeof prompt === 'string' && prompt.trim() && prompt.length <= (fullAccess ? 1024 * 1024 : 32000) &&
+      typeof prompt === 'string' && prompt.trim() && prompt.length <= (fullAccess ? nativeInputBytes : 32000) &&
       Number.isSafeInteger(revision) && revision >= 0);
     const selection = selectionOf(command);
     check(selection.permission !== 'full' || fullAccess, 'permission_denied');
@@ -483,7 +484,7 @@ export function createConversations({ journal, registry, createDriver, profileFo
           guard();
           job.threadId = binding.threadId;
           job.sent = true;
-          accept(await driver.turn({ text }));
+          accept(await driver.turn({ text, ...(selection.reasoning !== 'default' && { effort: selection.reasoning }) }));
         });
       } catch (error) {
         error = job.failure ?? error;

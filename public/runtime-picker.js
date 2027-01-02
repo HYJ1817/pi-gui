@@ -1,22 +1,19 @@
 /* Runtime adapter for the shared model-and-thinking view. Model state stays
  * in runtime-models; this adapter owns only its chip and menu lifetime. */
-import { agentGlyph } from './agent-model-menu.js';
-import { renderModelPicker, applyChipState, rememberRecentModel, projectModelTitle } from './ui3-model-picker.js';
+import { renderModelPicker, applyChipState, rememberRecentModel, nativeModelChip, projectModelTitle } from './ui3-model-picker.js';
 import { pop, currentAnchor, closePop } from './ui/popover.js';
 import { createIcon } from './ui/icons.js';
 import { thinkingAvailability } from './thinking-availability.js';
 import { modelIdentity } from './model-capabilities.js';
-import { uiText } from './ui-language.js';
 
 export function createRuntimeModelPicker({ getState, scope, onSelect, onSelectThinking, onOpen = () => {}, onOpenSettings = null, agentRoutes }) {
   const button = document.createElement('button');
   button.type = 'button'; button.className = 'chip model-chip rtc-model-trigger';
   button.setAttribute('aria-haspopup', 'dialog');
   button.setAttribute('aria-controls', pop.id); button.setAttribute('aria-expanded', 'false');
-  let glyph = createIcon('pi', { className: 'model-chip-agent' }), glyphId = 'pi';
   const label = document.createElement('span'); label.className = 'model-chip-text';
   const badge = document.createElement('span'); badge.className = 'model-chip-badge'; badge.hidden = true;
-  button.append(glyph, label, badge, createIcon('chevronDown', { className: 'model-chip-chevron' }));
+  button.append(label, badge, createIcon('chevronDown', { className: 'model-chip-chevron' }));
   let disposed = false, openedScope = null, signature = '';
   const ownsMenu = () => !pop.hidden && currentAnchor() === button;
   const isCurrent = () => !disposed && button.isConnected && openedScope !== null
@@ -74,24 +71,14 @@ export function createRuntimeModelPicker({ getState, scope, onSelect, onSelectTh
       const state = getState();
       const availability = thinkingAvailability({ model: state.current, levels: state.levels,
         pending: state.pending, readStatus: state.readStatus });
-      label.textContent = state.current?.name || state.current?.id || state.current?.modelId || '模型';
+      const native = state.primary && nativeModelChip(state.primary);
+      label.textContent = native?.label || state.current?.name || state.current?.id || state.current?.modelId || '模型';
       const known = availability.state === 'ready' && availability.levels.includes(state.currentLevel);
-      badge.textContent = known && state.currentLevel !== 'off' ? state.currentLevel : '';
+      badge.textContent = native?.badge ?? (known && state.currentLevel !== 'off' ? state.currentLevel : '');
       badge.hidden = !badge.textContent;
-      const selected = state.primary;
-      const nextGlyph = selected ? agentGlyph(selected.agent) : 'pi';
-      if (glyphId !== nextGlyph) {
-        const next = createIcon(nextGlyph, { className: 'model-chip-agent' });
-        glyph.replaceWith(next);
-        glyph = next; glyphId = nextGlyph;
-      }
-      if (selected) {
-        label.textContent = selected.model === 'native/default' ? uiText('原生默认', 'Native default') : selected.model;
-        badge.hidden = true;
-      }
       button.disabled = !state.available || state.pending;
       const thinking = known ? state.currentLevel : availability.label;
-      button.title = selected ? selected.agent + ' · ' + label.textContent : projectModelTitle(state.current, thinking, state.preview);
+      button.title = native?.title ?? projectModelTitle(state.current, thinking, state.preview);
       button.setAttribute('aria-label', button.title);
       button.setAttribute('aria-busy', String(availability.state === 'pending' || Boolean(state.preparing)));
       applyChipState(button, availability.state);
