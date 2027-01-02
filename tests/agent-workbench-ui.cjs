@@ -216,7 +216,7 @@ test('explicit probe, disabled adapters, keyboard and IME search across real rou
   assert.equal(field('agent'), null);
   assert.equal(chosen(), 'codex');
   assert(!get('search'));
-  assert.equal(field('codex-model').querySelector('svg').dataset.icon, 'codex');
+  assert.equal(field('codex-model').querySelector('svg').dataset.icon, 'codexBrand');
   assert.match(field('codex-model').getAttribute('aria-label'), /Codex.*Same display name/);
   assert.doesNotMatch(field('codex-model').textContent, /Codex|Agent|默认|权限/);
   await open('codex-model');

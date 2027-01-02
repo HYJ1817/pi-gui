@@ -137,6 +137,10 @@ async function main() {
   const externalMutationAdmission = createSubagentMutationAdmission({ admission: mutationAdmission,
     isCoordinating: () => toolScheduler.coordinating() });
   const unexpectedAgentCall = () => assert.fail('Stop test entered the Agent platform');
+  const providerInstaller = Object.freeze({
+    inspect: unexpectedAgentCall, version: unexpectedAgentCall, install: unexpectedAgentCall,
+  });
+  const providerUpdates = Object.freeze({ discover: unexpectedAgentCall, apply: unexpectedAgentCall });
   const context = {
     // Keep the real composition dependency shape. This Stop fixture never
     // calls comment routes, so constructing the lazy store performs no I/O.
@@ -169,7 +173,18 @@ async function main() {
     os: require('node:os'), createChatAgentHost: () => ({ reviewParent: null }),
     platformHost: null, reviewPermits: null, reviewModels: [],
     pinReviewSource: unexpectedAgentCall, createPiReviewProfile: unexpectedAgentCall, piReviewInstallation: unexpectedAgentCall,
-    createAgentPlatform: () => ({ handle: unexpectedAgentCall }), taskScope: unexpectedAgentCall, readMagpieCatalog: unexpectedAgentCall,
+    // Provider maintenance is constructed by the real assembly but cannot be
+    // entered by Stop. Preserve its exact wiring without probing or installing.
+    createProviderInstaller: () => providerInstaller,
+    createProviderUpdates(options) { assert.equal(options.installer, providerInstaller); return providerUpdates; },
+    findNpmCli: unexpectedAgentCall, resolveExecutable: unexpectedAgentCall, verifiedCodex: unexpectedAgentCall,
+    runCli: unexpectedAgentCall, isOffline: unexpectedAgentCall,
+    compareVersions: unexpectedAgentCall, lookupPiVersion: unexpectedAgentCall,
+    createAgentPlatform(options) {
+      assert.equal(options.providerUpdates, providerUpdates);
+      return { handle: unexpectedAgentCall };
+    },
+    taskScope: unexpectedAgentCall, readMagpieCatalog: unexpectedAgentCall,
     createAgentMaterial: unexpectedAgentCall, screen: unexpectedAgentCall,
     createStoreDisk: unexpectedAgentCall, createStorePermissions: unexpectedAgentCall,
     createDelegations: unexpectedAgentCall, createLedger: unexpectedAgentCall,

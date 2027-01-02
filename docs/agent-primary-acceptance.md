@@ -1,5 +1,35 @@
 # 主聊天 Agent 接入验收
 
+## 2027-01-02 PR #207 CI 回归修复
+
+Windows 主检出 `C:/pi-GUI`，分支 `fix/agent-providers-and-sessions`，修复基线为
+`c226ff9904db484ba56955ca4645ff7e6df340af`。原 PR CI
+[53285510097，attempt 1](https://github.com/HYJ1817/pi-gui/actions/runs/53285510097)
+的 UI、安全、故障和 Runtime 组失败，其他三组、测试计划与 Electron 构建成功，CI gate 失败。
+原失败记录保留，不能以本地定向结果代替完整 CI。
+
+五套原始失败均已本地复现。本次仅修改测试和本段记录：
+
+- Composer 与工作台分别仍期待旧名称「项目 Pi」和旧图标 `codex`；按本 PR 已采用的「Pi」和
+  `codexBrand` 同步预期，保留模型身份、无障碍名称、键盘和 IME 断言。
+- Stop 与浏览器 Stop 的 VM 缺少新增提供方更新装配依赖。补齐闭集 fixture，核对
+  installer → updater → Agent platform 的对象身份；探测、安装或执行误入均直接断言失败。
+- 协调结构断言要求协调守卫必须排在第一行，与新增的更新期间提前拒绝冲突。
+  保留协调守卫断言，新增实际执行生产回调的回归，验证更新、协调、共享 admission、
+  同库重叠、诊断缺失和路径/查询失败时仍拒绝执行。
+
+作者复验 `node tests/<名称>.cjs`，10 套共 218 个用例通过，失败和跳过均为零：
+`ui3-composer` 35、`agent-workbench-ui` 28、`stop-barrier` 28、`gui-browser-stop` 16、
+`native-subagent-coordination` 12（另计 107 次断言）、`runtime-external` 15、
+`agent-platform-http` 21、`agent-native-ui` 24、`primary-agent-chat` 32、`agent-native-host` 7。
+日志位于本机 TEMP 的 `pi-gui-pr207-a2aab95dd91f42f1b85cf32bb9f377ab`。
+两份交叉独立复审覆盖各自未编写的文件，Blocker 0 / Important 0；未减少断言或跳过失败场景。
+
+没有改生产代码、请求头、权限、依赖或测试清单；本轮未调用真实模型、安装或更新 CLI，
+未重建桌面程序。没有新增 UI 变化，因此未重复渲染专项。本地未运行完整 `npm test`，
+最终完整证明以修复提交对应的 PR CI 为准，提交和运行身份在交付消息中记录。
+回滚只需回退包含本段的测试修复提交，不涉及用户配置或会话数据。
+
 ## 2027-01-02 外部 Agent 首条问答和会话恢复
 
 Windows 主检出 `C:/pi-GUI`，本地和远端 main 均为 `2ddc29d21843a320c4649b713c55d0844ad24dd4`，工作区另有未提交改动。基线 CI 53228272630 的成功结果不覆盖这些改动。按用户要求使用真实模型和打包版主聊天，项目、GUI 数据和窗口配置位于临时目录，外部 CLI 使用已有原生账号。未运行离线套件或完整 npm test。

@@ -1,9 +1,15 @@
 const test = require('node:test');
 const base = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+const vm = require('node:vm');
 let assertions = 0;
 const assert = new Proxy(base, {get:(target,key)=>typeof target[key] === 'function' ? (...args)=>{const result=target[key](...args);assertions++;return result;} : target[key]});
 test.after(()=>console.log(`native-subagent-coordination: ${assertions} assertions passed`));
+function executionBlockedSource(source) {
+  const callbacks=[...source.matchAll(/^  executionBlocked: (cwd => \{[\s\S]*?^  \}),$/gm)];
+  assert.equal(callbacks.length,1,'the production planner has one execution gate');
+  return callbacks[0][1];
+}
 async function fixture(t) {
   const [{createSubagentCoordinationProof},{createSubagentMutationAdmission},{createSessionToolScheduler},{createSessionRevertAdmission}] = await Promise.all([
     import('../server/subagents/coordination.js'),import('../server/subagents/mutation-admission.js'),
@@ -117,7 +123,7 @@ test('production root wires every mutation path without creating another admissi
   assert.match(source,/const processAdmission = \(\) => !toolScheduler\.coordinating\(\)/);
   assert.match(source,/runCli: async[^]*?toolScheduler\.coordinating\(\)/);
   assert.match(source,/function runPiCliCommand[^]*?toolScheduler\.coordinating\(\)/);
-  assert.match(source,/executionBlocked: cwd => \{\s*if \(toolScheduler\.coordinating\(\)/);
+  assert.match(executionBlockedSource(source),/if \(toolScheduler\.coordinating\(\)\) return \{ kind: 'coordination' \};/);
   /* I-3：执行闸门必须按 git common-dir 协调，不能只做路径包含 —— 本应用自建的
    * worktree 在项目根之外，同库跨 worktree 的并发没有路径重叠却共享 refs/objects。 */
   assert.match(source,/inUseOverlapping\(root\)/);
@@ -126,4 +132,57 @@ test('production root wires every mutation path without creating another admissi
   assert.match(registry,/gitCoordinationUnknown\(key\) \|\| gitCoordinationUnknown\(live\.gitCommon\)/);
   assert.equal((source.match(/createSessionRevertAdmission\(\)/g)||[]).length,1);
   assert.match(source,/nativeWorkspaceRef\.dispose\(\)/);
+});
+test('production execution gate preserves coordination and shared admission around provider updates',async t=>{
+  const f=await fixture(t),source=fs.readFileSync(path.join(__dirname,'../server.js'),'utf8');
+  const state={piUpdating:false,overlap:false,summary:null,lookupError:false},calls=[];
+  const context={
+    updatingProvider:false,piUpdate:{isRunning:()=>state.piUpdating},toolScheduler:f.scheduler,
+    fs:{realpathSync(cwd){calls.push('path');return fs.realpathSync(cwd);}},
+    runtimeRegistryRef:{
+      inUseOverlapping(root){
+        calls.push('overlap');assert.equal(root,fs.realpathSync(f.root));
+        if(state.lookupError)throw Error('unavailable');
+        return state.overlap;
+      },
+      overlapSummary(){calls.push('summary');return state.summary;},
+    },
+    mutationAdmission:{assertAllowed(root){calls.push('admission');return f.admission.assertAllowed(root);}},
+  };
+  const executionBlocked=vm.runInNewContext(`(${executionBlockedSource(source)})`,context);
+  assert.equal(executionBlocked(f.root),false);
+  assert.deepEqual(calls.splice(0),['path','overlap','admission']);
+  for(const [provider,pi] of [[true,false],[false,true],[true,true]]){
+    context.updatingProvider=provider;state.piUpdating=pi;
+    assert.equal(executionBlocked(f.root).kind,'provider-update');
+    assert.deepEqual(calls.splice(0),[],'updates reject before workspace lookup');
+  }
+  context.updatingProvider=false;state.piUpdating=false;
+  const scope=f.scheduler.coordinateCommonDir(f.root,{participantsReady:f.proof});
+  try{
+    assert.equal(executionBlocked(f.root).kind,'coordination');
+    assert.deepEqual(calls.splice(0),[],'coordination rejects before workspace lookup');
+    context.updatingProvider=true;
+    assert.equal(executionBlocked(f.root).kind,'provider-update','an update cannot bypass active coordination');
+    context.updatingProvider=false;state.piUpdating=true;
+    assert.equal(executionBlocked(f.root).kind,'provider-update');
+  }finally{context.updatingProvider=false;state.piUpdating=false;scope.close();}
+  assert.equal(executionBlocked(f.root),false);
+  assert.deepEqual(calls.splice(0),['path','overlap','admission']);
+  const lease=f.external.acquire(f.root);
+  try{
+    assert.equal(executionBlocked(f.root),true,'the original admission lease still blocks execution');
+    assert.deepEqual(calls.splice(0),['path','overlap','admission']);
+  }finally{lease.release();}
+  state.overlap=true;
+  assert.equal(executionBlocked(f.root),true,'missing overlap diagnostics cannot reopen admission');
+  assert.deepEqual(calls.splice(0),['path','overlap','summary']);
+  state.summary={kind:'runtime'};
+  assert.equal(executionBlocked(f.root),state.summary);
+  assert.deepEqual(calls.splice(0),['path','overlap','summary']);
+  state.lookupError=true;
+  assert.equal(executionBlocked(f.root),true,'failed coordination lookup remains closed');
+  assert.deepEqual(calls.splice(0),['path','overlap']);
+  assert.equal(executionBlocked(path.join(f.root,'missing')),true);
+  assert.deepEqual(calls.splice(0),['path']);
 });
