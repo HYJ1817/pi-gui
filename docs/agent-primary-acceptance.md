@@ -1,5 +1,44 @@
 # 主聊天 Agent 接入验收
 
+## 2027-01-02 Codex TUI 名称和版本
+
+在 `011e8e11153eabb34f900e6945e1d4675045ac5c` 加本轮未提交差异上，按用户最新要求，
+将公开 app-server 初始化的 `clientInfo.name` 从 `codex` 改为 `codex-tui`，
+`clientInfo.version` 从写死的 `1.0.0` 改用 `SCHEMA_VERSION`。
+该常量与安装校验共用 `CODEX_APP_SERVER_VERSION`，当前为 `0.180.0`；
+只读运行实际安装程序的 `--version` 也返回 `codex-cli 0.180.0`。
+握手继续严格核对名称、CLI 版本、平台和 CODEX_HOME；业务执行器及账本来源仍为 `codex`。
+
+离线 peer 严格断言初始化名称和版本，保留 `pi_gui`、新增旧 `codex` 回执拒绝用例，
+均要求 `handshake_mismatch` 且不发 `turn/start`。名称及版本分别先改夹具后运行正常
+握手用例，各出现 1 个预期失败，再修改生产实现。版本同步后的最终命令为
+`node --test tests/codex-interactive.cjs tests/codex-interactive-profile.cjs tests/codex-native-project.cjs tests/agent-native-host.cjs`，
+共 87/87，失败、取消和跳过均为 0，退出码 0；未运行完整本地 `npm test`。
+
+用户已授权星驰专项。2027-01-02T13:58:33Z 用真实 Codex 0.180.0、生产 profile、
+Windows Job 启动器和协议模块，将只读取得的 `xingchi.config.toml` 与模型目录复制到
+私有 TEMP，HOME、CODEX_HOME 等目录均指向临时目录，另建空项目，凭据仅继承既有
+`XINGCHI_API_KEY`。回读确认实际端点为 `https://api.xingchiapi.com/v1`，
+握手为 `codex-tui/0.180.0 … (codex-tui; 0.180.0)`，请求及流重试均为 0 后，
+只调用一次 `session.turn`，使用 `gpt-6.1-sol`、low 档请求随机标记。
+原生结果为 `completed`，回复去除首尾空白后与随机标记精确相等，未观察到错误通知。
+
+脱敏证据位于 TEMP 的 `pi-codex-tui-client-check-149cac5abf4747f5b7027df4201807d2/result.json`；
+记录的生产协议 SHA256 为
+`d163935738d7e3d3c16fbc706b0c41bff4a9a83b19e5bf30043e02b5b4f149a8`。
+Windows Job 清理 confirmed，活动进程 0，临时 CODEX_HOME 已删除；
+原默认配置、星驰独立配置、模型目录的摘要以及空项目均未改变。
+本次具备完整访问权限，临时目录环境不代表操作系统文件访问沙箱。
+一个 turn 和关闭重试的配置回读也不代表逐包统计了 HTTP 请求数。
+
+独立功能及安全/故障复审均为 Blocker 0 / Important 0。安全复审指出驱动最初仍继承
+真实 HOME 等环境路径，已在真实执行前改为临时目录；生产原生环境继承规则未改。
+新实测同时改变客户端名称、版本和 HOME 环境，不将成功归因为单一字段。
+下节的历史失败保留。本次证明临时配置下的原生协议链路通过星驰准入；
+GUI 仍不会自动选择 `xingchi.config.toml`，未在打包 GUI 中点击发送，也未重建桌面产物。
+当前 PR 既有 CI 不覆盖这次差异，最终完整证明待新的精确 head CI。
+回滚可恢复本节基线提交中涉及的三个生产及测试文件。
+
 ## 2027-01-02 Codex 客户端名称
 
 按用户要求，在 `52a6fff592eb02bb6026aae88e76c5f97e7a23b7` 上将 app-server

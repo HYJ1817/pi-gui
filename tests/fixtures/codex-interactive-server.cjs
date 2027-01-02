@@ -57,15 +57,18 @@ function dispatch({ id, method, params: p, result, error }) {
   record(method);
   const reply = result => send({ id, result });
   if (method === 'initialize') {
-    assert.equal(p.clientInfo.name, 'codex');
+    assert.equal(p.clientInfo.name, 'codex-tui');
+    assert.equal(p.clientInfo.version, '0.180.0');
     if (mode === 'silent') return;
     if (mode === 'bad-json') return process.stdout.write('{' + secret + '\n');
     if (mode === 'invalid-utf8') return process.stdout.write(Buffer.from([0xff, 10]));
     if (mode === 'oversize') return process.stdout.write('x'.repeat(2200000));
     const windows = process.platform === 'win32';
     reply({
-      userAgent: mode === 'wrong-client' ? 'pi_gui/0.180.0 unknown' : mode === 'version' ? 'codex/0.179.0 unknown' :
-        'codex/0.180.0 (Windows 10.0.00000; x86_64) unknown (codex; 1.0.0)',
+      userAgent: mode === 'wrong-client' ? 'pi_gui/0.180.0 unknown' :
+        mode === 'old-client' ? 'codex/0.180.0 unknown (codex; 1.0.0)' :
+        mode === 'version' ? 'codex-tui/0.179.0 unknown' :
+        'codex-tui/0.180.0 (Windows 10.0.00000; x86_64) unknown (codex-tui; 0.180.0)',
       codexHome: mode === 'wrong-home' ? secret : home,
       platformFamily: windows ? 'windows' : 'unix', platformOs: windows ? 'windows' : process.platform,
     });

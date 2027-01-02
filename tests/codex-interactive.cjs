@@ -156,7 +156,8 @@ test('declines early, replayed and expired requests exactly once, no grants or r
 });
 
 for (const [mode, code] of Object.entries({
-  version: 'handshake_mismatch', 'wrong-client': 'handshake_mismatch', 'auto-review': 'permission_mismatch',
+  version: 'handshake_mismatch', 'wrong-client': 'handshake_mismatch', 'old-client': 'handshake_mismatch',
+  'auto-review': 'permission_mismatch',
   login: 'login_required', cursor: 'catalog_incomplete', 'wrong-home': 'handshake_mismatch',
   'bad-json': 'invalid_frame', 'invalid-utf8': 'invalid_frame', oversize: 'frame_limit', silent: 'request_timeout',
   write: 'permission_mismatch', network: 'permission_mismatch', approval: 'permission_mismatch', 'wrong-model': 'binding_mismatch',

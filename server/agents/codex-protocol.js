@@ -31,10 +31,10 @@ function identity(dir) {
 }
 
 async function initializeCodex(rpc, home) {
-  const reply = await rpc.request('initialize', { clientInfo: { name: 'codex', version: '1.0.0' } });
+  const reply = await rpc.request('initialize', { clientInfo: { name: 'codex-tui', version: SCHEMA_VERSION } });
   check(reply?.codexHome === home && reply.platformFamily === (process.platform === 'win32' ? 'windows' : 'unix') &&
     reply.platformOs === (process.platform === 'win32' ? 'windows' : process.platform) &&
-    typeof reply.userAgent === 'string' && reply.userAgent.startsWith('codex/' + SCHEMA_VERSION + ' '),
+    typeof reply.userAgent === 'string' && reply.userAgent.startsWith('codex-tui/' + SCHEMA_VERSION + ' '),
   'handshake_mismatch');
   rpc.send({ method: 'initialized' });
 }
