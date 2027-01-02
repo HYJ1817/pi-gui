@@ -22,8 +22,8 @@
  *   （skills.js 里那个 includeDefaults 分支是死代码，全仓库只有一个调用者且传 false。）
  *
  * 项目信任闸门（core/project-trust.js）：非交互模式（`--mode rpc`）没有 UI，
- *   `defaultProjectTrust` 默认 "ask" → 判定为 **false**。所以 Pi GUI 默认下
- *   项目级 skill 根本不会加载。这一点必须如实显示，不能显示成「已启用」。
+ *   原生 "ask" 没有交互时默认不加载。桌面普通项目在没有明确决定时传入
+ *   单次 --approve，实际加载集仍以 get_commands 为准。
  *
  * 启停（core/package-manager.js 的 `isEnabledByOverrides`）：settings 的 skills 数组里
  *   `!glob`（走 matchesAnyPattern）、`+exact`、`-exact`（走 matchesAnyExactPattern）
@@ -60,6 +60,7 @@ import { readFrontmatterScalar } from './skills-document.js';
 import { pathKey, skillId } from './skills-identity.js';
 import { createSkillsRoutes } from './skills-routes.js';
 import { nearestTrustDecision } from './project-trust.js';
+import { resolvePiAgentDir } from './pi-agent-dir.js';
 
 const CONFIG_DIR = '.pi';
 const SKILL_FILE = 'SKILL.md';
@@ -331,15 +332,9 @@ function readTrustState({ cwd, agentDir, homeDir, trustOverride, assumeResources
   }
   // pi mcp list/login/logout 只读 ProjectTrustStore，不采纳 RPC 的默认策略。
   if (requireSaved) return { ...base, trusted: false, reason: 'no-saved-decision', requiresTrust: true };
-  const settings = (() => {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(settingsFile, 'utf8').replace(/^\uFEFF/, ''));
-      return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch {
-      return {};
-    }
-  })();
-  const fallback = settings.defaultProjectTrust;
+  const settings = readSettings(settingsFile);
+  if (settings.error) return { ...base, trusted: false, reason: 'trust-unavailable', requiresTrust: true };
+  const fallback = settings.data.defaultProjectTrust;
   if (fallback === 'always') return { ...base, trusted: true, reason: 'default-always', requiresTrust: true };
   if (fallback === 'never') return { ...base, trusted: false, reason: 'default-never', requiresTrust: true };
   // ask + 非交互模式没有 UI → false
@@ -485,7 +480,7 @@ function writeSettingsAtomic(file, data) {
  * @param rpc     pi 桥接，用它的 request('get_commands') 拿权威加载集。可选 ——
  *                不传时 loaded 一律是 null（「未知」），UI 要如实说「无法确认」。
  * @param env     环境变量来源，默认 process.env（读 PI_CODING_AGENT_DIR）。
- * @param homeDir 用户主目录，默认 process.env.HOME || os.homedir()（与 pi 的 getHomeDir 一致）。
+ * @param homeDir 用户主目录，生产使用 Pi 的 os.homedir()，测试可注入。
  * @param approve 是否以 `--approve` 启动 pi（决定项目级资源的信任 override）。默认 null = 不由我们决定。
  * @param dataDir Pi GUI 的数据目录：技能回收站与市场缓存放在它下面。不传时删除 / 覆盖 / 编辑一律拒绝。
  * @param getProjects 返回项目列表 [{ path, name }]；技能页的项目选择器只能在这些项目里选。
@@ -494,13 +489,16 @@ function writeSettingsAtomic(file, data) {
 export function createSkills({
   runtime, rpc = null, env = process.env, homeDir = null, approve = null, approveUnspecified = false, dataDir = null, getProjects = null, marketFetcher = null,
 }) {
-  const HOME = homeDir || env.HOME || os.homedir();
+  const HOME = homeDir || (env === process.env ? os.homedir() : env.HOME || os.homedir());
   const AGENT_DIR = env.PI_CODING_AGENT_DIR || path.join(HOME, CONFIG_DIR, 'agent');
 
   // A per-launch override is not a persistent trust decision. Native
   // commands which require trust.json still have to read that exact file.
   function launchTrust(options) {
-    const trust = readTrustState(options);
+    const agentDir = resolvePiAgentDir(env.PI_CODING_AGENT_DIR, HOME, options.cwd);
+    if (!agentDir) return { trustFile: null, trustOverride: null, trusted: options.requireSaved ? null : false,
+      reason: 'trust-unavailable', requiresTrust: true };
+    const trust = readTrustState({ ...options, agentDir });
     if (!approveUnspecified || trust.reason !== 'ask-no-ui' || options.requireSaved) return trust;
     return { ...trust, trusted: true, reason: 'approve-flag', trustOverride: true };
   }
