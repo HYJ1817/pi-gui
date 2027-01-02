@@ -1,5 +1,23 @@
 # 主聊天 Agent 接入验收
 
+## 2027-01-02 Codex 客户端名称
+
+按用户要求，在 `52a6fff592eb02bb6026aae88e76c5f97e7a23b7` 上将 app-server
+初始化的 `clientInfo.name` 从 `pi_gui` 改为 `codex`，同时核对返回的
+`codex/<CLI 版本> ` 前缀。保留原有 CODEX_HOME、平台、版本、账号、线程、
+审批和沙箱校验；模型请求继续由原生 Codex 按自身 provider 配置处理。
+
+先将离线 peer 改为只接受 `codex`，原实现的正常握手用例失败；修改生产初始化后通过。
+新增同版本旧 `pi_gui` 回执的负向用例，确认返回 `handshake_mismatch` 且不发 `turn/start`。
+作者运行 `codex-interactive` 51/51、`codex-native-project` 18/18、
+`codex-interactive-profile` 10/10、`agent-native-host` 7/7，共 86/86，失败和跳过均为零。
+日志与红绿记录位于下节所列 TEMP，文件名含 `codex-client`。
+独立功能及安全/故障复审均为 Blocker 0 / Important 0。
+
+本轮使用临时目录和离线协议 peer，未启动真实 Codex、调用模型或验证中转站实际收到的
+HTTP 请求头；不能据客户端名称承诺任意中转站的准入结果。未重建桌面产物，
+完整证明以本次提交的 PR CI 为准。回滚可单独回退该客户端名称提交。
+
 ## 2027-01-02 PR #207 CI 回归修复
 
 Windows 主检出 `C:/pi-GUI`，分支 `fix/agent-providers-and-sessions`，修复基线为

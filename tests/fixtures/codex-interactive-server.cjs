@@ -1,6 +1,7 @@
 'use strict';
-// initialize and remoteControl/status/changed are sanitized recordings from
-// codex-cli 0.180.0 --stdio on Windows with an empty CODEX_HOME. All other frames
+// initialize response shape and remoteControl/status/changed are sanitized from
+// codex-cli 0.180.0 --stdio on Windows with an empty CODEX_HOME. Client identity
+// follows the initialize request except in explicit mismatch cases. Other frames
 // are synthetic, shaped from that version's stable app-server generate-json-schema.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -56,14 +57,15 @@ function dispatch({ id, method, params: p, result, error }) {
   record(method);
   const reply = result => send({ id, result });
   if (method === 'initialize') {
-    assert.equal(p.clientInfo.name, 'pi_gui');
+    assert.equal(p.clientInfo.name, 'codex');
     if (mode === 'silent') return;
     if (mode === 'bad-json') return process.stdout.write('{' + secret + '\n');
     if (mode === 'invalid-utf8') return process.stdout.write(Buffer.from([0xff, 10]));
     if (mode === 'oversize') return process.stdout.write('x'.repeat(2200000));
     const windows = process.platform === 'win32';
     reply({
-      userAgent: mode === 'version' ? 'pi_gui/0.179.0 unknown' : 'pi_gui/0.180.0 (Windows 10.0.00000; x86_64) unknown (pi_gui; 1.0.0)',
+      userAgent: mode === 'wrong-client' ? 'pi_gui/0.180.0 unknown' : mode === 'version' ? 'codex/0.179.0 unknown' :
+        'codex/0.180.0 (Windows 10.0.00000; x86_64) unknown (codex; 1.0.0)',
       codexHome: mode === 'wrong-home' ? secret : home,
       platformFamily: windows ? 'windows' : 'unix', platformOs: windows ? 'windows' : process.platform,
     });
