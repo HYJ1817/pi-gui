@@ -15,7 +15,8 @@ export function cliEvents(agent, model, emit, version, { fullAccess = false, res
       (['native/default', 'default'].includes(model) || agent === 'claude' &&
         // Claude aliases can resolve to a custom provider's model ID.
         // Subsequent events remain bound to the model reported at init.
-        ['sonnet', 'opus', 'haiku'].includes(model));
+        (['sonnet', 'opus', 'haiku'].includes(model.replace(/\[1m\]$/, '')) ||
+          model.endsWith('[1m]') && observed === model.slice(0, -4)));
   const matchesVersion = observed => version === null
     ? fullAccess ? typeof observed === 'string' && !!observed : /^2\.1\.\d+$/.test(observed)
     : !observed || observed === version;

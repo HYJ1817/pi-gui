@@ -180,7 +180,7 @@ export function waitingForReply(record, view) {
 const phase = (kind, text = '', runCue = false) => ({ kind, text, runCue });
 
 export function conversationPhase(record, view, {
-  blocked, launching, waiting, compacting, compactText, recovery, attributed, fallbackBusy,
+  blocked, launching, waiting, compacting, compactText, recovery, attributed, fallbackBusy, primaryState,
 }) {
   const item = record?.item;
   const failure = record?.generationFailure;
@@ -229,6 +229,9 @@ export function conversationPhase(record, view, {
   if (record?.timelineTruncated || view.history?.execution?.truncated || record?.truncated || view.history?.truncated) {
     return phase('partial');
   }
+  if (primaryState?.unknown) return phase('error', uiText(
+    '发送结果待核对，请勿重复发送。', 'Delivery is uncertain. Do not resend.'));
+  if (primaryState?.turnCount > 0 || primaryState?.live || item?.primaryHistory && !primaryState?.restored) return phase('idle');
   if (!record?.owner && item?.lifecycle === 'dormant' && item.provisional === true && !item.draftUnavailable
     && !item.hasHistory && !view.history && !record.timeline.length && !record.text) return phase('draft');
   if (view.history) return phase('history');

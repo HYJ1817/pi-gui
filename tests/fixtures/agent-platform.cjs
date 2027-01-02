@@ -118,4 +118,7 @@ async function fixture({ world = testTemp('pi-platform-http-'), assets, qualific
       await probes.dispose();
     } };
 }
-module.exports = { fixture };
+const { isOffline } = require('../../server/pi-update.js');
+const { compareVersions, lookupPiVersion } = require('../../server/pi-compat-matrix.js');
+const updatePolicy = { isOffline, compareVersions, lookupPiVersion };
+module.exports = { fixture, updatePolicy };

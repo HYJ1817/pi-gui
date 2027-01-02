@@ -35,7 +35,7 @@ async function unit() {
     assert.equal(agent.title, agent.getAttribute('aria-label'));
     w.S.state.model = { provider: 'local', id: 'native', name: 'Example', reasoning: true };
     w.renderModelControls();
-    assert.match(chip.title, /项目 Pi.*Example.*local/);
+    assert.match(chip.title, /^Pi · Example · local · native · /);
     assert.equal(chip.title, chip.getAttribute('aria-label'));
   });
   input.value = '草稿';

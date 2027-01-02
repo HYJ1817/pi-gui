@@ -60,7 +60,8 @@ module.exports = function extensionUiFixture() {
       const cmd = JSON.parse(options.body);
       commands.push(cmd);
       const reply = { get_state: { sessionId: 'classic' }, get_messages: { messages: [] },
-        get_tree: { entries: [] }, get_available_models: { models: [] }, get_commands: { commands: [] } };
+        get_tree: { entries: [] }, get_available_models: { models: [] }, get_commands: { commands: [] },
+        ...window.extensionTest.classicModelReplies };
       setTimeout(() => {
         if (sources.length) emit({ type: 'response', id: cmd.id, command: cmd.type, success: true,
           bridgeRun: 1, legacyOwner, data: reply[cmd.type] || {} });

@@ -83,6 +83,7 @@ async function setup(t, adapters = {}) {
 }
 
 test('chat shell keeps detached drafts, rejects obsolete responses and rebinds Codex on the next branch', async t => {
+  const { workbenchCatalog } = await import('../server/agent-platform/catalog.js');
   const { window } = new JSDOM(fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8'),
     { url: 'http://127.0.0.1/', pretendToBeVisual: true });
   const globals = ['window', 'document', 'HTMLElement', 'Node', 'getComputedStyle', 'CustomEvent', 'MutationObserver',
@@ -153,6 +154,7 @@ test('chat shell keeps detached drafts, rejects obsolete responses and rebinds C
       result = { ok: true, item };
     } else if (name === 'conversations.probe' || name === 'primary.probe') {
       result = { available: true, evidence: { scope: 'simulation', production: false }, models: profiles[1].models };
+      if (name === 'primary.probe') result.catalog = workbenchCatalog(result, null);
     } else if (name === 'primary.read') result = owner.conversationId === 'A' && savedChat ||
       { revision: 0, turns: [], status: 'idle', selection: null };
     else if (name === 'primary.select') result = params;
@@ -274,7 +276,10 @@ test('chat shell keeps detached drafts, rejects obsolete responses and rebinds C
     { name: 'primary.read', branchEpoch: 3, id: 'A' });
   assert.equal(writes, 2);
   const routes = shell.agentRoutes();
-  await routes.select({ agent: 'codex', provider: 'codex', model: 'codex-1' }, await routes.probe());
+  const directory = await routes.probe();
+  assert.deepEqual(directory.catalog.models.map(({ agent, provider, id }) => ({ agent, provider, id })),
+    [{ agent: 'codex', provider: 'codex', id: 'codex-1' }]);
+  assert.equal(routes.select({ agent: 'codex', provider: 'codex', model: 'codex-1' }, directory), true);
   await tick();
   const submission = pause = { ...delayed(), name: 'primary.submit' };
   const send = shell.primary.submit({ conversationId: 'A', text: find(editor).value });

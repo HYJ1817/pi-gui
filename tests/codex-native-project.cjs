@@ -51,10 +51,19 @@ test('native profile keeps project instructions, normal home and CLI configurati
   const { createCodexProfile, claimCodexProfile } = await profiles;
   const locations = project();
   const privateKeys = INTERNAL_ENV_KEYS.flatMap(key => [key, key.toLowerCase()]);
-  const keys = [...new Set([...privateKeys, 'HTTP_PROXY', 'CODEX_FIXTURE_ACCOUNT'])];
+  const hostCodexKeys = [
+    'BROWSER_USE_ACCESS_PIPE_PATH', 'CODEX_APP_RUNTIME_CLI_PATH', 'CODEX_APP_TOOLS_PIPE_PATH',
+    'CODEX_INTERNAL_ORIGINATOR_OVERRIDE', 'CODEX_MCP_NODE_PATH', 'CODEX_MCP_PARENT_BINDING',
+    'CODEX_MCP_PARENT_PID', 'CODEX_PERMISSION_PROFILE', 'CODEX_POWERSHELL_PATH',
+    'CODEX_SAGE_BACKFILL_TRACKER_TAB_REUSE', 'CODEX_SESSION_ID', 'CODEX_SHELL',
+    'CODEX_TASK_WORKSPACE_VERIFYING_IDENTITY', 'CODEX_TECTONIC_PATH', 'CODEX_THREAD_ID',
+    'CODEX_TOOL_CALL_ID', 'CODEX_VERSION', 'CODEX_WINDOWS_REGISTERED_CORE',
+    'CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY',
+  ];
+  const keys = [...new Set([...privateKeys, ...hostCodexKeys, 'HTTP_PROXY', 'CODEX_FIXTURE_ACCOUNT'])];
   const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   try {
-    for (const key of privateKeys) process.env[key] = 'PRIVATE_FIXTURE_VALUE';
+    for (const key of [...privateKeys, ...hostCodexKeys]) process.env[key] = 'PRIVATE_FIXTURE_VALUE';
     process.env.HTTP_PROXY = 'http://pi-gui:pi-proxy-token-' + 'a'.repeat(64) + '@127.0.0.1:12345';
     process.env.CODEX_FIXTURE_ACCOUNT = 'native-account-environment';
     const capability = createCodexProfile({ ...locations, fullAccess: true, authorize: () => true });
@@ -71,6 +80,7 @@ test('native profile keeps project instructions, normal home and CLI configurati
       assert.equal(owner.env.CODEX_FIXTURE_ACCOUNT, 'native-account-environment');
       assert(!Object.keys(owner.env).some(name => /^PI_GUI_/i.test(name)));
       for (const key of [...privateKeys, 'HTTP_PROXY']) assert.equal(owner.env[key], undefined, key);
+      for (const key of hostCodexKeys) assert.equal(owner.env[key], undefined, key);
       fs.writeFileSync(path.join(locations.home, 'config.toml'), 'updated native configuration');
       assert.equal(createCodexProfile({ ...locations, fullAccess: true, authorize: () => true }).identity, capability.identity);
       assert.throws(() => createCodexProfile({ ...locations, fullAccess: true, identity: capability.identity,
@@ -104,6 +114,44 @@ for (const [mode, account] of [['native', 'yes'], ['native-api', 'yes'], ['nativ
     assert.equal(events.filter(e => e.type === 'terminal').length, 1);
   });
 }
+
+test('native probe recognizes same-owner routing and publishes effective configuration metadata', async t => {
+  const locations = project();
+  const { instance } = await open(t, locations, 'native-initial-account');
+  const probe = await instance.probe();
+  assert.equal(probe.available, true);
+  assert.equal(probe.evidence.accountType, 'chatgpt');
+  assert.equal(probe.evidence.planType, 'plus');
+  assert.deepEqual(probe.configuration, {
+    command: process.execPath, configDirectory: locations.home, model, provider: 'configured-provider',
+    reasoningEffort: 'ultra', serviceTier: 'default',
+  });
+  assert.deepEqual(probe.models[0].reasoning, ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
+  assert(!JSON.stringify(probe).includes('PRIVATE_FIXTURE_VALUE'));
+});
+
+test('same-owner routing may finish after account/read and extra effort names do not disable the catalog', async t => {
+  const late = await open(t, project(), 'native-late-routing');
+  assert.equal((await late.instance.probe()).available, true);
+  const next = await open(t, project(), 'native-new-effort');
+  const probe = await next.instance.probe();
+  assert.equal(probe.available, true);
+  assert.equal(probe.configuration.reasoningEffort, 'new-effort');
+  assert(!Object.hasOwn(probe.configuration, 'serviceTier'));
+  assert.equal(probe.models[0].reasoning, undefined);
+});
+
+test('other account updates invalidate discovery even before the first account/read', async t => {
+  for (const mode of ['native-early-change', 'native-early-login', 'native-early-oauth', 'native-late-change']) {
+    const { instance, calls } = await open(t, project(), mode);
+    const result = await instance.probe();
+    assert.equal(result.reason, 'account_changed', mode);
+    assert.equal(result.available, false);
+    assert(!result.configuration && !result.evidence.accountType);
+    assert(!calls().includes('turn/start'));
+    await instance.close();
+  }
+});
 
 test('native effective project model remains selectable when the CLI advertises only its built-in catalog', async t => {
   const { instance, calls, events } = await open(t, project(), 'native-configured-model');

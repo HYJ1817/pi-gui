@@ -6,6 +6,7 @@ import { isInside } from '../../lib/safe-path.js';
 import { nativeAgentEnv } from '../child-env.js';
 import { DEFAULT_MAX_STDOUT, DEFAULT_TIMEOUT_MS, resolveEntry, runCli } from './cli.js';
 import { createAdapterInteractive } from './interactive-adapter.js';
+import { probeClaudeConfiguration } from './claude-config.js';
 
 const PKG = '@anthropic-ai/claude-code';
 const BIN = 'claude';
@@ -213,8 +214,10 @@ export function createClaudeAdapter({ env = process.env, externalRuntime } = {})
     name: 'Claude Code',
     description: 'Anthropic Claude Code CLI（-p --output-format stream-json）',
     detect,
+    invalidateDetection() { cache = null; },
     start,
     createInteractive: options => createAdapterInteractive('claude', options, externalRuntime),
+    probeConfiguration: probeClaudeConfiguration,
     _buildArgs: buildArgs,
   };
 }

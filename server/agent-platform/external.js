@@ -4,8 +4,9 @@ import path from 'node:path';
 import { isDeepStrictEqual as same } from 'node:util';
 import { canonicalPath, isInside } from '../../lib/safe-path.js';
 import { externalAgents, externalModel, nativeExternalModel } from './catalog.js';
+import { nativeAgentEnv } from '../child-env.js';
 
-const packages = { claude: '@anthropic-ai/claude-code', gemini: '@google/gemini-cli', opencode: 'opencode-ai' };
+export const agentPackages = Object.freeze({ claude: '@anthropic-ai/claude-code', gemini: '@google/gemini-cli', opencode: 'opencode-ai' });
 const names = { claude: 'Claude Code', gemini: 'Gemini CLI', opencode: 'OpenCode' };
 const overlaps = (a, b) => isInside(a, b) || isInside(b, a);
 
@@ -20,12 +21,15 @@ export function takeExternalSettings(env) {
     delete env[key];
     const models = env[prefix + '_MODELS']?.split(',').map(model => model.trim()) ?? [];
     const valid = models.length && models.length <= 256 && new Set(models).size === models.length &&
-      models.every(model => nativeExternalModel(model));
+      models.every(model => nativeExternalModel(model, id));
     settings[id] = { apiKey, models: valid ? models : [], prefix: env[prefix + '_PREFIX'],
       executable: id === 'claude' ? env.PI_GUI_CLAUDE_EXE : undefined,
       search: { APPDATA: env.APPDATA, LOCALAPPDATA: env.LOCALAPPDATA, PREFIX: env.PREFIX,
         HOME: env.HOME, USERPROFILE: env.USERPROFILE, PATH: env.PATH } };
   }
+  // The probe uses the same native settings namespace as the launch, while
+  // dedicated review credentials have already been consumed above.
+  settings.claude.environment = nativeAgentEnv(env);
   return settings;
 }
 
@@ -60,7 +64,7 @@ function install(id, settings, protectedRoots, resolveEntry) {
     return pin(actual, pkg, null, false);
   }
   if (prefix !== undefined && !path.isAbsolute(prefix)) return { reason: 'invalid_configuration' };
-  const pkgName = packages[id];
+  const pkgName = agentPackages[id];
   const entry = resolveEntry({ pkgName, binName: id, env: prefix ? { PREFIX: prefix } : search });
   if (!entry.ok) return { reason: entry.reason === 'not-installed' ? 'not_installed' : 'invalid_configuration' };
   const { version, packageDir, entryPath } = entry;
@@ -90,6 +94,8 @@ export function withExternalAgents(base, { reviewProject, projectDirectory, prot
   const pinned = new Map();
   const projects = new Map();
   const verified = new Set();
+  const nativeStatus = new Map();
+  const probeGeneration = new Map();
   const routeKey = (scope, agent, model) => JSON.stringify([scope.projectId, agent, model]);
   for (const id of externalAgents) {
     const adapter = registry.get(id);
@@ -130,13 +136,55 @@ export function withExternalAgents(base, { reviewProject, projectDirectory, prot
       }
       if (!pinned.has(id)) pinned.set(id, entry);
       if (!same(pinned.get(id), entry)) return { ...item, reason: 'profile_changed' };
-      const models = fullAccess ? [...new Set(['native/default', ...configured])] : configured;
-      return { ...item, enabled: true, available: true, reason: '', fullAccess,
-        models: models.map(model => ({ id: model, name: model === 'native/default' ? 'CLI default' : model,
+      const { modelOptions = [], ...status } = fullAccess && id === 'claude' && nativeStatus.get(scope.cwd) || {};
+      const actualModel = status?.configuration?.model;
+      const labels = new Map(modelOptions.map(option => [option.id, option.name]));
+      const models = fullAccess ? [...new Set(['native/default', ...labels.keys(),
+        ...(actualModel ? [actualModel] : []), ...configured])] : configured;
+      // Discovery reports display metadata only. A CLI that does not support
+      // the status command must keep its existing native launch eligibility.
+      return { ...item, ...status, enabled: true, available: true, reason: '', fullAccess,
+        models: models.map(model => ({ id: model, name: model === 'native/default' ? 'CLI default' : labels.get(model) ?? model,
+          ...(model === actualModel && { source: 'configuration' }),
           verified: verified.has(routeKey(scope, id, model)) })) };
     } catch { return { ...item, reason: 'invalid_configuration' }; }
   }
   const catalog = (scope, fullAccess = true) => externalAgents.map(id => describe(scope, id, fullAccess));
+  // Maintenance can inspect only the same installation selected for native
+  // chat. A successful replacement must not inherit any prior review proof.
+  function maintenanceEntry(scope, id, previous) {
+    if (!externalAgents.includes(id) || !externalDrivers[id] || !allowed(scope, false, true)) return null;
+    const entry = install(id, externalSettings[id], protectedRoots, resolveEntry);
+    if (entry.reason || overlaps(entry.packageDir, canonicalPath(scope.cwd))) return null;
+    if (previous) {
+      if (pinned.has(id) && !same(pinned.get(id), previous)) return null;
+    } else if (pinned.has(id) && !same(pinned.get(id), entry)) return null;
+    return entry;
+  }
+  function acceptReplacement(scope, id, previous, replacement) {
+    if (!replacement || !same(maintenanceEntry(scope, id, previous), replacement)) return false;
+    pinned.set(id, replacement);
+    if (id === 'claude') nativeStatus.clear();
+    for (const key of verified) if (JSON.parse(key)[1] === id) verified.delete(key);
+    return true;
+  }
+  async function externalProbe(scope) {
+    const generation = (probeGeneration.get(scope.cwd) ?? 0) + 1;
+    probeGeneration.set(scope.cwd, generation);
+    const row = describe(scope, 'claude');
+    const probe = registry.get('claude')?.probeConfiguration;
+    if (row.enabled && pinned.has('claude') && typeof probe === 'function') {
+      const entry = pinned.get('claude');
+      const status = await probe({ entry, cwd: scope.cwd,
+        env: externalSettings.claude.environment });
+      // A slow probe cannot publish results for a replaced project or CLI.
+      if (probeGeneration.get(scope.cwd) === generation && allowed(scope, false, true) &&
+          same(entry, install('claude', externalSettings.claude, protectedRoots, resolveEntry))) {
+        nativeStatus.set(scope.cwd, status);
+      }
+    }
+    return catalog(scope);
+  }
   function enabled(scope, id, model, fullAccess = false) {
     if (!externalAgents.includes(id)) return false;
     const driver = describe(scope, id, fullAccess);
@@ -144,7 +192,7 @@ export function withExternalAgents(base, { reviewProject, projectDirectory, prot
     // Native CLIs accept explicit --model IDs even when they don't expose
     // a catalog. The dedicated reviewer still requires a configured route.
     if (model === undefined) return true;
-    return fullAccess ? nativeExternalModel(model) : driver.models.some(row => row.id === model);
+    return fullAccess ? nativeExternalModel(model, id) : driver.models.some(row => row.id === model);
   }
   function issue(scope, { agent, model, permission, reasoning }, digest, review = false) {
     const fullAccess = !review && permission === 'full';
@@ -166,8 +214,8 @@ export function withExternalAgents(base, { reviewProject, projectDirectory, prot
   const profiles = scope => allowed(scope, true) ? catalog(scope, false)
     .map(row => ({ ...row, models: row.models.filter(model => model.verified) }))
     .filter(row => row.models.length) : [];
-  return Object.freeze({ ...base, externalDrivers: Object.freeze(externalDrivers), externalCatalog: catalog,
-    externalEnabled: enabled, externalProfile: issue, confirmExternal,
+  return Object.freeze({ ...base, externalDrivers: Object.freeze(externalDrivers), externalCatalog: catalog, externalProbe,
+    externalEnabled: enabled, externalProfile: issue, confirmExternal, maintenanceEntry, acceptReplacement,
     delegation: scope => base.delegation(scope) || profiles(scope).length > 0,
     profiles: scope => [...base.profiles(scope), ...profiles(scope)],
     review(scope, target, task) {

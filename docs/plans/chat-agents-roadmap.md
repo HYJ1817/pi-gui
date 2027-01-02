@@ -1,52 +1,48 @@
 # 统一聊天与多 Agent 协作实施路线图
 
-2026-12-31 · 产品方向已讨论 · 从 `feat/chat-agents@503317d1` 开始，已包含 `main@4bac1b1d`。工作树 `C:\pi-GUI-chat-agents`。开发者按以下依赖和复选框推进，每批先写反例，再实现、验收、复核。原[工作台计划](multi-agent-provider-workbench-plan.md)记录上一批，[当前契约](../agent-platform-chat.md)说明已上线到分支的能力。本文描述目标，不能据此宣称驱动已经可用。
+更新于 2027-01-02，按 `main@2ddc29d2` 核对。[PR #205](https://github.com/HYJ1817/pi-gui/pull/205) 和 [PR #206](https://github.com/HYJ1817/pi-gui/pull/206) 已合并。早期设计见[工作台计划](multi-agent-provider-workbench-plan.md)，当前操作见[主聊天](../agent-platform-chat.md)和[角色与团队](../chat-agents.md)。
 
-**目标**　始终围绕一个项目、一条对话和一个输入框工作。任意具备对应能力的执行器或专业角色都可主聊。切换能接着做，邀请可单独追问，负责人能自动分工、验收和汇总。Pi 提供完整的原生生态。团队引用和长期团队会话排在最后。
+## 1. 当前进度
 
-**架构**　沿用原生 JS、Node、Electron、Runtime Registry、Pi RPC 和现有私有账本。逻辑会话串联多个执行段，子任务只保留指向各自原生对话的引用。显示名、图标、模型别名和提示词均不能授予执行资格。复用公共选择器、右侧工作面板和设置行。无新依赖，不修改上游和 Pi 会话格式。
+**主聊天已可用。** 在同一个输入框切换执行器、继续会话和交接文本都已接入。团队目前可以按用户配置的任务图做只读审阅。让主 Agent 自主拆解目标、安排多人开发和汇总交付仍是后续目标。
 
-## 1. 起点与产品边界
+| 阶段 | 状态 | 已交付 | 剩余工作 |
+| --- | --- | --- | --- |
+| P0 交互原型 | 已完成 | 离线原型、截图和浏览器交互验证 | 无，原型演示的功能另行验收 |
+| P1 委派结果 | 已完成 | 清理失败保留答案，重试清理不会重复执行 | 无 |
+| P2 统一主聊天 | 基本完成 | 两栏选模型、底部推理滑杆、跨来源搜索、同一草稿与时间线 | 跨 Agent 模型收藏 |
+| P3 上下文交接 | 部分完成 | 原生会话续接、跨执行器文本交接、切回 Pi 增量补充 | 按模型窗口分配上下文，交接关键任务信息，按来源回查 |
+| P4 角色与驱动 | 部分完成 | 项目 Pi 和四种外部 CLI 主聊、提供方设置、项目角色管理 | 角色主聊与能力调用、设置入口整理、驱动实测 |
+| P5 邀请与侧聊 | 部分完成 | Runtime 邀请、追问、停止、手动带回 | Classic 邀请、右栏统一进入子会话、成员讨论 |
+| P6 团队与验收 | 部分完成 | 团队预设、依赖、只读盲审、逐项验收与返工 | 分区并行开发、独立方案竞选、试合与写回接入团队流程 |
+| P7 调度与恢复 | 部分完成 | 按用户任务图调度、暂停、转交、恢复核对和汇总 | 主 Agent 自主拆解、派工、持续跟进和无进展提醒 |
+| P8 长期团队 | 正式入口未开放 | 已离线验证团队绑定、解绑和版本冻结 | `@团队`、新会话默认团队、负责人统一回复 |
 
-| 用户看到的操作 | 当前可复用 | 目标和不可混淆的行为 |
-| --- | --- | --- |
-| 选模型 | `public/agent-selector.js` 的 `agentDirectory` 已分辨服务和驱动。主菜单可搜索已配置的执行器及模型 | 一个触发器，图标加模型名。展开后左边按 Agent，右边按模型。搜索和收藏能跨 Agent。看目录、切左列、悬停都不执行 |
-| 换主 Agent | 原输入框与时间线已接入，外部执行器按轮次使用新上下文 | 同一输入和可见历史。换主执行者只影响下次发送。运行中的回执写回原轮次，无空白跳转 |
-| `@文件` | `public/ui/inline-command-menu.js` 现有文件补全 | 插入路径，保留带空格路径和 `@types/pkg`。不会调用模型或自动上传 |
-| `@正在工作的成员` | 原生子代理已能读历史，在服务端允许时继续同一子会话 | 补充原任务。无发送资格显示原因并保留草稿，绝不静默另起任务 |
-| `@角色` 或多个角色 | 已有委派、并发和团队审阅 | 建立本次任务的新成员，主 Agent 不变。选中后才能绑定，纯文本和引用中的 `@` 不派工 |
-| 侧聊和讨论 | 现有 `openSecondarySurface`、子代理、工作区、Diff、Terminal | 列表、单聊和讨论逐层替换。关闭只隐藏。群里仅主动发言、决策、问题和结果。独立盲审在封存前不可见其他首答 |
-| 保存专业角色 | 现有模型、技能、扩展、MCP、工具及项目管理 | 配置引用已有资源。保存对话为角色时只提取可编辑职责和设置，排除私人对话正文、工具输出及凭据 |
-| 调度和团队 | 现有团队偏独立评审，尚非通用调度器 | 允许手动、并行和自动分工。一个操作一个有效负责人。团队预设可先在管理和执行中复用，`@团队` 与默认团队会话单独后置 |
+**范围变更 · 2027-01-02**　已取消旧独立聊天记录迁入。旧工作台的 `agent-conversations` 记录保留原位，不导入主聊天，也不新增展示入口。这项工作已从 P2 待办及验收条件中移除。项目 Pi 原生历史与当前 `agent-primary` 会话的读取和恢复照常保留。
 
-参考固定版本 [T3 模型触发器](https://github.com/pingdotgg/t3code/blob/f00fdfdd89cd31d163a3d894aa5915e418456b58/apps/web/src/components/chat/ProviderModelPicker.tsx#L575-L599)、[交接策略](https://github.com/pingdotgg/t3code/blob/f00fdfdd89cd31d163a3d894aa5915e418456b58/apps/server/src/orchestration-v2/Orchestrator.ts#L11741-L11829)、[历史优先级](https://github.com/pingdotgg/t3code/blob/f00fdfdd89cd31d163a3d894aa5915e418456b58/packages/provider-core/src/server/handoffBudget.ts#L427-L473)、[子线程差异](https://github.com/pingdotgg/t3code/blob/f00fdfdd89cd31d163a3d894aa5915e418456b58/docs/user/subagents.md)。参考 Alma [Lead](https://github.com/yetone/alma/blob/aa32d98937f0d292776dc9506bc61e6d6f725583/docs/lead.md)、[Swarm](https://github.com/yetone/alma/blob/aa32d98937f0d292776dc9506bc61e6d6f725583/docs/swarm.md)、[固定小队](https://github.com/yetone/alma/blob/aa32d98937f0d292776dc9506bc61e6d6f725583/website/docs-src/zh/features/legion.md)、[角色配置](https://github.com/yetone/alma/blob/aa32d98937f0d292776dc9506bc61e6d6f725583/shared/lib/managedAgents.ts#L10-L35)、[长任务复盘](https://github.com/yetone/alma/blob/aa32d98937f0d292776dc9506bc61e6d6f725583/postmortem/609-the-squad-stood-still-and-nobody-was-told.md)。借鉴交互与恢复机制，不复制实现、地图、军衔或独立的频道产品。
+### 验收依据
 
-## 2. 实施顺序与职责
+- [PR #206 检查](https://github.com/HYJ1817/pi-gui/actions/runs/53225722154)（`be720fef`）和[合并后 main 检查](https://github.com/HYJ1817/pi-gui/actions/runs/53228272630)（`2ddc29d2`）均通过 10/10 项，七组共 525/525 条测试命令。仅覆盖对应提交已纳入 CI 的范围。
+- [主聊天验收](../agent-primary-acceptance.md)记录了 Classic 与 Runtime 的六组浏览器布局。PR #206 修复后，Windows 打包应用启动及重启检查通过 33/33，使用临时项目和离线替身。
+- [真实模型专项](../agent-primary-acceptance.md#真实模型专项)曾以 WorkBuddy 和小浣熊分别验证 Codex、Claude Code、Gemini CLI，Pi 父会话使用测试替身。OpenCode 真实模型和完整桌面真实账号流程仍待验证。
+- [工作台验收](../agent-workbench-acceptance.md)记录 P0、P1 和早期独立工作台的结果。[协作验收](../agent-collaboration-acceptance.md)记录 P4–P8 的角色、邀请、只读团队流程与离线绑定。各报告中的分支、版本和未测项对应各自批次。
 
-主线 `P0 → P1 → P2 → P3 → P4 → P5 → P6 → P7 → P8`。每步先交付可单独检查的结果。P0 确定布局前不重写正式输入框。P1 的结果保全和 P2 的目录投影可以在原型评阅期间独立推进。扩展驱动逐个取得资格，不能因一个外部 CLI 缺失阻塞已可用的 Pi 和 Codex。P8 排在前面各项验收之后。
+## 2. 分阶段清单
 
-| 阶段 | 交付物 | 用户如何判断通过 |
-| --- | --- | --- |
-| P0 | 可交互视觉原型、截图和操作脚本 | 在普通、协作、设置之间走一遍，确认密度和手感 |
-| P1 | 委派结果及清理状态分离 | 已完成的答案不会因清理失败消失，重试不重新执行 |
-| P2 | 同一主输入框、模型选择和时间线 | 同名模型分得清，切换后草稿、滚动和旧消息仍在 |
-| P3 | 自动交接和受控回查 | Pi → Codex → Pi 能继承已改要求、验证结果和待办 |
-| P4 | 专业角色、项目偏好、真实执行资格 | 配置一次后可用于主聊和委派，能力缺失能解释 |
-| P5 | 邀请、并行、原生子任务、右栏 | 可从同一个入口追问、停止、查看和带回结果 |
-| P6 | 团队预设、隔离开发、独立验收 | 任务不争写，失败者可返工，完成者不重跑 |
-| P7 | 主 Agent 自主调度、恢复和汇总 | 重启、卡住、切换负责人后仍然单人负责、结果可追踪 |
-| P8 | 最后开放团队引用和长期会话 | 临时邀请与长期绑定互不污染，旧会话仍能打开 |
+勾选项表示在所写范围内已实现，未勾选项列出剩余实现或验收工作。P2 的收藏和 P3 的交接可以分别推进。各驱动逐个核验，P8 的正式入口在前置阶段验收后开放。
+
+**架构**　沿用原生 JS、Node、Electron、Runtime Registry、Pi RPC 和现有私有账本。逻辑会话串联多个执行段，子任务只保留指向各自原生对话的引用。显示名、图标、模型别名和提示词均不能授予执行资格。复用公共选择器、右侧工作面板和设置行，不修改上游和 Pi 会话格式。
 
 ### P0　先看真实尺寸和交互
 
-以下只标记离线原型已实现并通过浏览器检查。布局仍待用户评阅，演示数据和操作不代表生产功能。
+以下勾选项仅适用于[离线原型](../../prototype/chat-agents/)。成员讨论、角色主聊等演示的正式进度见 P4–P8。
 
 - [x] 在 `prototype/chat-agents/` 建离线页面、演示数据、交互和渲染脚本。读取 `public/tokens.css`、`public/ui/icons.js`、公共 Picker 和现有字体。只使用虚构项目、线程和能力，禁止调用产品 API。原型及截图不进客户端包。
 - [x] 先验证默认聊天。普通状态没有常驻协作卡片、权限开关或四个字段。图标在悬停和无障碍名称里说明执行器。推理仅在有真实档位时呈现。右栏关闭时主区居中。
 - [x] 再验证选择器和交接。模型跨组搜索、收藏、同名来源、空结果、方向键、Enter、Esc、焦点返回。演示 A→B→A，标记首交接或增量，旧消息归属不变。交接说明按需打开。
 - [x] 演示 `@` 文件、原成员和新角色、并行摘要、成员列表、单聊、团队讨论。成员列表双行，重要问题优先，点击进入详细视图。保持每个输入框草稿。缩窄时右栏改为独立覆盖视图，退出恢复主输入焦点。
 - [x] 演示自定义角色与团队分工设置，沿用扁平行。提供中英、深浅和窄窗对照。固定团队只演示配置，不开放团队聊天入口。
-- [x] 运行 `node prototype/chat-agents/verify.cjs`，以 Chrome 实际指针、键盘、视口命中、截图验证关键路径。交付可打开预览及证据，先根据评阅调整，再将视觉方案接入主界面。
+- [x] 运行 `node prototype/chat-agents/verify.cjs`，以 Chrome 实际指针、键盘、视口命中、截图验证关键路径。
 
 ### P1　先修复普通委派清理覆盖结果
 
@@ -56,68 +52,58 @@
 
 ### P2　统一目录和主聊天
 
-Classic 与普通 Runtime 已在原聊天直接切换执行者。项目任务和侧栏不再挂载独立编辑器。详见[主聊天验收](../agent-primary-acceptance.md)。旧独立账本的展示和跨驱动收藏仍未迁入新入口。
-
-- [x] 先给 `tests/agent-workbench-ui.cjs` 添加同模型跨驱动、同驱动跨服务、缺失授权和目录重复的用例。`public/agent-selector.js` 的 `agentDirectory` 是可选组合的来源，新增 `public/agent-model-list.js` 只做可见分组、收藏和搜索投影，保留原键和选择对象。服务名仅在重名时常显。模型、实例和项目域不能靠显示名反查。
-- [x] 在 `public/ui3-model-picker.js` 和 `public/ui3-model.css` 扩展现有模型弹层，沿用 `ui/popover.js`、真实推理级别和现有 Pi 回读。输入框显示图标和模型，同时为读屏保留完整名称。现有 Pi 用户无需启用独立执行环境。历史收藏失效时可管理，不能自动选中替代模型。
-- [x] `public/chat-agents.js`、`primary-agent-chat.js`、`primary-agent-timeline.js` 负责当前草稿、选择和请求代次。`public/runtime-conversation.js` 与 Classic 复用同一桥接。先做单一路由判定，再提交一次。项目 Pi 走原生 RPC，隔离执行走已有服务。选择本身不发送消息，不复制附件，不切换页面。
-- [ ] 由逻辑聊天持有排序和执行来源。旧数据原位可读。新消息在受理时冻结选择，流式事件绑定原 turn，迟到回执不能改变新草稿。失效时保持输入，明确提示，不自动换代理。项目 A/B、分支、重启、运行中切换、无可用驱动均验证。
-- [ ] `node tests/ui3-model.cjs`、`node tests/ui3-composer.cjs`、`node tests/agent-workbench-ui.cjs`、`node tests/agent-platform-chat-shell.cjs`。在两种界面点击模型、回读、发送、取消和重新进入。检查项目 Pi 与隔离 Pi 的权限差异可辨。
+- [x] Classic 和普通 Runtime 共用原输入框与时间线。左栏选来源、右栏选模型，推理滑杆在下方。支持跨来源搜索，按执行器区分同名模型。浏览目录或切换来源不发送消息。
+- [x] 主聊天只显示一个项目 Pi。Codex、Claude Code、Gemini CLI 和 OpenCode 在当前项目使用原生 CLI。切换保留草稿和旧消息，已受理请求按原执行者结算，迟到回执不覆盖新草稿。选择失效时保留输入，不自动改用其他模型。
+- [x] 已验证模型和档位回读、切换与发送、停止、重启恢复和分支归属。回归入口包括 `tests/ui3-model.cjs`、`tests/ui3-composer.cjs`、`tests/primary-agent-chat.cjs`、`tests/agent-platform-chat-shell.cjs` 和 `tests/empty-session-electron.cjs`。
+- [ ] **跨 Agent 模型收藏。** 在现有两栏菜单收藏和取消收藏不同来源的模型，与「最近使用」分开。重开后保持收藏，同名模型可区分来源，失效项可移除且不会选中替代模型。复用 `public/agent-selector.js` 的目录标识和 `public/agent-model-list.js` 的收藏筛选，在 `public/ui3-model-picker.js` 接入并补回归。
 
 ### P3　跨执行器上下文交接
 
-主聊天已按原生分支与外部轮次组装文本，切回 Pi 时仅补未接收的问答。早期独立工作台的原生续接、重建和重置验证只适用于旧链路。模型窗口预算和跨来源回查仍需推进。
-
-- [x] 新增 `server/agent-platform/handoff.js` 负责选择与预算，`conversations.js`、`segments.js` 和 `journal.js` 持有源分支、目标原生段、已覆盖轮次与交接回执。先在 `tests/agent-workbench.cjs` 验证同段续接、首次跨段、切回增量、目标失效时重建。在核对发送时生成预览，确认时重新核验。打开和预选没有外发。
-- [ ] 确认同一原生段可续接时优先续接。新目标选取原始需求、最新纠正、约束、已完成与待办、工作树和验证摘要、子任务引用、近期回复。回到可验证的旧段仅补它未见部分。一次性 Pi 不伪造原生续接。目标不支持时显式提示受限，不能静默丢历史。
-- [ ] 预算按目标模型可用窗口扣除本次输入、系统指令和输出预留。优先完整消息，记录省略范围和可回查引用。必要要求超限时提示缩减或定向选择，禁止悄悄截断用户最后修正。历史作为历史，不能重放工具或把旧指令变成新授权。
-- [ ] `server/agent-history.js` 与既有 `gui_history_search/read` 只在原身份和分支范围回查。附件原件、私密推理、凭据和原始工具载荷不自动交接。已批准范围内自动进行，实际跨出授权服务、项目或材料边界才提示。交接失败保留草稿，不推进已读位置。
-- [ ] `node tests/agent-platform-conversations.cjs`、`node tests/agent-workbench.cjs`、`node tests/agent-history.cjs`、`node tests/agent-platform-http.cjs`。覆盖 A→B→A 双返回顺序、并发修正、历史压缩、服务变化、重复 commandId、分叉后引用失效和断电。断言实际驱动输入与调用次数，不只看页面历史。
+- [x] 同一执行器可续接原生会话。切换时按核实过的项目、分支和轮次交接完整问答。切回 Pi 只补它尚未收到的内容。各执行器保留自己的原生会话 ID。
+- [x] `server/agent-platform/primary.js` 和 `handoff.js` 目前按 1 MiB 的 UTF-8 输入空间安排当前消息与历史，优先保留当前输入，按整轮省略并提示数量。工具输出、私密推理和附件原件不会自动随历史转发。
+- [ ] 按目标模型的可用上下文窗口预留系统指令、当前输入和输出空间。交接原始需求、最新修正、约束、已完成与待办、工作树和验证摘要、子任务引用及近期回复。关键要求放不下时明确提示，不能静默丢弃。
+- [ ] 用 `server/agent-history.js` 和 `gui_history_search/read` 在原身份与分支范围回查省略内容。授权范围内自动交接，超出已授权的服务、项目或材料范围时提示用户。交接失败保留草稿和已读位置，历史不得重放工具或产生新授权。
+- [ ] 在 `tests/agent-native-host.cjs`、`tests/agent-platform-conversations.cjs`、`tests/agent-history.cjs` 和 `tests/agent-platform-http.cjs` 核对新策略。覆盖 Pi → Codex → Pi、并发纠正、压缩、分支失效、重启和重复命令，检查实际输入及发送次数。
 
 ### P4　专业 Agent、项目能力和外部驱动
 
-已接入项目角色管理、版本冲突、引用和项目偏好，详情见[本批验收](../agent-collaboration-acceptance.md)。已授权的隔离 Pi 和 Codex 可执行只读委派。偏好不能增加权限。Claude Code、Gemini CLI、OpenCode 已接入主聊天和成功回复后的只读委派路径，见[外部驱动验收](../agent-external-acceptance.md)。真实账号资格、角色主聊和扩展能力执行仍待验证或实现。
-
-- [x] `public/agent-profiles.js`、`server/agent-platform/profiles.js`（新增）管理带版本的角色。基本字段为稳定 ID、名称、图标、职责、默认执行器和模型、推理。高级字段引用技能、扩展、MCP、工具、可委派对象、工作环境及预算。只存引用，运行时校验。先测试引用丢失、重名、成环和配置更新不影响已派发任务。
-- [ ] 按「模型与供应商、Agent、技能、扩展、MCP、权限与审批、系统」组织现有入口。Agent 下设连接、自定义 Agent、团队、默认行为。保存会话为角色只生成可编辑草案，需主动保存。优先展示常用行。失效引用、加载失败与无配置分开。
-- [ ] 受信任项目允许设置完全权限偏好，减少逐步询问。主输入框不增加常驻开关。实际能力取项目授权、驱动资格、角色和上级委派限制的交集。隔离聊天仍无工具。跨域、写回、外发和发布按各自授权执行。已加载、已授权和实际使用分别取证。
-- [ ] 对 `server/agents/`、`server/agent-platform/catalog.js`、`qualification.js` 建驱动准入矩阵。先验项目 Pi、隔离 Pi、Codex，再逐个接入 Claude Code、Grok Build、Antigravity、OpenCode、Gemini 等。每个取公开接口的安装/认证、模型枚举、流式事件、原生历史、取消、清理和费用证据。Magpie 上的 Grok 模型不代表 Grok CLI。未取得真实资格时仅在管理页说明。
-- [ ] 扩展 `tests/agent-platform-qualification.cjs`、`tests/agent-platform-ui.cjs` 与 `tests/agent-workbench.cjs`，直接用 `node` 运行。验证禁用驱动、权限缩减、伪造模型组合和旧配置恢复。真实安装、账号及付费验证单独记录。
+- [x] 本地修复，尚未合并。提供方设置读取 Codex 的实际账户类型、项目配置和模型档位。项目 Pi 区分当前会话、草稿预览和未运行历史的项目默认值。当前范围和验证见[主聊天验收](../agent-primary-acceptance.md)。
+- [x] 「设置 → 智能体提供方」支持查看状态、调整菜单显示，也可为 Claude、Gemini 和 OpenCode 配置自定义模型。Claude 和 Codex 可按所选模型的能力调节推理强度。主聊天和普通任务使用 CLI 支持的完整权限。项目 Pi 启动时尊重已保存的拒绝和全局 `never`，不写入持久信任。
+- [x] `public/agent-profiles.js` 与 `server/agent-platform/profiles.js` 支持项目角色、版本冲突检测、能力引用和项目偏好。可从当前输入生成职责草稿并手动保存。符合条件的角色可参与只读委派。
+- [ ] 支持直接选择专业角色主聊，按角色配置实际调用技能、扩展、MCP、工具和委派对象，区分配置、加载和实际使用。主聊天的完整权限不会自动授予只读委派或团队审阅。
+- [ ] 整理 Agent 设置中的连接、自定义角色、团队和默认行为入口，区分未配置、引用失效与加载失败。保存会话为角色时只提取可编辑的职责和设置，排除历史正文、工具输出及凭据。
+- [ ] 逐项补齐驱动的安装、认证、模型枚举、流式事件、原生历史、取消、清理和费用证据。核验 OpenCode 真实模型及完整桌面流程。Grok Build、Antigravity 等原生驱动单独核验，使用 Magpie 的 Grok 模型不代表已接入 Grok CLI。
+- [ ] 在 `tests/agent-platform-qualification.cjs`、`tests/agent-platform-ui.cjs` 和 `tests/agent-workbench.cjs` 补角色主聊的失效引用、权限变化、伪造模型组合及旧配置恢复用例。
 
 ### P5　临时协作和右侧会话
 
-已接入 Runtime 的 `@` 候选、右栏材料确认、批量邀请、追问、单人和整批停止、手动带回。原生子代理继续走已有入口。成员讨论与右栏原生子会话统一导航尚未完成。
-
-- [x] `public/ui/inline-command-menu.js` 沿用文件搜索，在独立 `@` 位置分组展示文件、已在场成员和可邀请角色。保留 IME、路径粘贴和方向键。选择只绑定草稿，编辑破坏标记时解除引用。提交时复核任务、角色版本、项目和父分支，同一成员去重，禁止按文本猜目标。
-- [ ] `public/agent-delegations.js`、`agent-task-receipt.js` 映射一次或并行邀请。主对话只更新一条摘要。一个成员失败不清掉其他结果。结果未知先对账。支持停止单人、停止本批、查看过程和带回，关闭面板不隐式停止或消费结果。
-- [ ] `public/subagent-conversation.js`、`server/subagents/conversation.js` 复用原生子会话。区分可发送、忙、仅可看、清理中、已失效。未支持忙时追加的驱动先保留草稿，能排队的显示投递回执。用户回答须送达后才移除问题。不可发送时提供回到负责人的操作。
-- [ ] 用右栏原工具标签打开列表→单聊或讨论，返回恢复滚动、草稿、焦点和原工具。日志、费用和工具轨迹按需展开，Diff 与终端用已有入口。讨论仅显式发言，定向唤醒，避免成员互相无界触发。盲审在封存前不共享首答。
-- [ ] `node tests/native-subagent-conversation.cjs`、`node tests/native-subagent-conversation-ui.cjs`、`node tests/agent-delegations-ui.cjs`、`node tests/agent-platform-chat-shell.cjs`。覆盖多轮追问、切换项目迟到回包、关闭重开、消息重复、同名成员和多成员部分失败。
+- [x] 已有父会话且具备委派资格的 Runtime 可用 `@` 选择文件、在场成员或可邀请角色。只有从菜单选定才绑定成员，纯文本、带空格的文件路径和 `@types/pkg` 不派工。编辑破坏标记时解除绑定。
+- [x] 在右栏核对任务、材料和成员后确认邀请，主 Agent 保持不变。可批量邀请、追问可续成员、停止单人或整批、手动带回结果。关闭面板不停止任务。原生子代理仍有自己的入口。
+- [ ] 补齐 Classic 邀请，统一主对话中的批次摘要。成员部分失败时保留其他结果，结果未知先对账。复用 `public/agent-delegations.js` 和 `public/agent-task-receipt.js`。
+- [ ] 将原生子会话接入同一右栏。区分可发送、忙、仅可看、清理中和失效状态。不能追加时说明原因并保留草稿，可以排队时显示投递回执。追问继续原任务，确认送达后才移除待答问题。
+- [ ] 支持从成员列表进入单聊或讨论，返回恢复滚动、草稿、焦点和原工具。日志、费用和工具轨迹按需展开，Diff 与终端用已有入口。讨论只展示显式发言，定向唤醒成员，盲审封存前不共享首答。
+- [ ] 在 `tests/native-subagent-conversation.cjs`、`tests/native-subagent-conversation-ui.cjs`、`tests/agent-delegations-ui.cjs` 和 `tests/agent-platform-chat-shell.cjs` 验证统一入口。覆盖多轮追问、切换项目后迟到回包、关闭重开、重复消息、同名成员和部分失败。
 
 ### P6　团队配置、隔离工作和验收
 
-预设已支持依赖、负责人、目录、并发上限和逐项验收。工作流仅派发只读盲审。隔离预览仍为单独入口，不会自动启动分区开发、竞选或写回。
-
-- [ ] `server/agent-teams/contract.js`、`store.js` 与 `public/agent-teams.js` 扩展版本化成员、职责、依赖、目录范围、验收条件及并发上限。复用已有审阅流程。预设先在设置及任务执行处使用。可选串行、分区并行、独立竞选、逐步审查，竞选必须独立副本。
-- [ ] `server/agent-delegations/` 与 `server/agent-integration/` 在启动前核对基线、未提交改动、文件冲突和工作树。重叠写入要重分工、串行或隔离；目录声明不能替代写权限。试合基于指定版本，差异变更使旧确认失效。无隐含提交、合并或发布。
-- [x] 为每项保留负责人、命令、证据引用、验收状态、返工关系。原生结束、结果返回、验收通过、用户采纳分别表示。未确认执行不能算成功。仅失败项返工。独立审阅不提前暴露其他成员结论。
-- [ ] `node tests/agent-teams.cjs`、`node tests/agent-teams-ui.cjs`、`node tests/agent-integration.cjs`、`node tests/native-subagent-worktrees.cjs`。覆盖依赖成环、同文件并写、脏基线、取消后残留、部分成功、盲审封存、试合后基线漂移。
+- [x] [团队预设](../agent-platform-teams.md)支持负责人、任务依赖、材料目录、验收条件、并发上限和尝试次数。当前流程只派发只读盲审，成员读取同一份已确认材料。
+- [x] 独立意见封存后逐项验收，区分原生结束、结果返回、验收通过和用户采纳。返工保留前次尝试及证据，已成功项不重跑。
+- [ ] 将独立的[隔离预览](../agent-platform-integration.md)接入团队流程，支持串行、分区并行开发、独立副本竞选和逐步审查。把目录约束与实际写权限分别核对。
+- [ ] 多人开发前核对基线、未提交改动、文件冲突和工作树。重叠写入要重分工、串行或隔离。试合基于指定版本，差异变更使旧确认失效。写回、提交、合并和发布分别授权。
+- [ ] 在 `tests/agent-teams.cjs`、`tests/agent-teams-ui.cjs`、`tests/agent-integration.cjs` 和 `tests/native-subagent-worktrees.cjs` 验证组合流程。覆盖依赖成环、同文件并写、脏基线、取消后残留、部分成功、盲审封存和试合后基线漂移。
 
 ### P7　自动调度和持续恢复
 
-已按用户保存的任务图调度，可暂停、停止、移交、对账、继续和返工，输出一份分类摘要。启动和续跑均需明确确认。模型自主拆解、无人值守唤醒与提醒尚未接入。
-
-- [ ] 新增 `server/agent-teams/coordinator.js`，使用现有团队存储和任务 ID。拆解目标→核对能力和范围→派工→等待→读取证据→返工或验收→汇总。每批明确负责人和递增代次。手动操作优先，限制嵌套、重试、并发和可执行预算；未知费用不能声称硬限额。
-- [ ] 换主聊时保留原工作线程。调度权转移先冻结旧派工，核对未决命令和已投递结果，再更新唯一负责人。新负责人能力不足时保留原负责人并说明。旧回执仍归原任务，旧负责人不能继续发新命令。暂停、停止区别明确，人工停止后不自动唤醒。
-- [ ] 投递意图和回执可恢复，未确认不删除，结果未知先对账。恢复时读取未完成任务和待答问题。无人运行且无进展时有界提醒，持续无进展交给用户。每次交接、压缩和新成员开工都保留用户目标及最新约束。只维护一份「需要你 / 进行中 / 已完成」摘要。
+- [x] `server/agent-teams/coordinator.js` 已按用户保存的任务图调度，记录唯一负责人、代次与命令回执。支持暂停、停止、移交、核对未决结果、继续、返工和分类汇总。启动和续跑仍需确认。
+- [ ] 由主 Agent 拆解目标、核对能力和范围、派工、等待、读取证据、决定返工或验收并汇总。明确重试、并发、嵌套和可执行预算，未知费用不承诺硬上限。
+- [ ] 衔接主聊切换与负责人交接。保留工作线程，移交前冻结旧派工并核对未决命令。新负责人能力不足时保留原负责人并说明，旧回执仍归原任务。
+- [ ] 恢复未完成任务和待答问题，支持后台唤醒和无进展提醒，人工停止后不自动唤醒。交接、压缩和新成员开工时保留用户目标及最新约束，维护一份「需要你 / 进行中 / 已完成」摘要。
 - [ ] 在 `tests/agent-teams.cjs` 与 `tests/agent-delegations-recovery.cjs` 注入负责人崩溃、成员完成时负责人忙、重复投递、断网重启、丢确认、超预算与人工停止。每个命令最多一次受理，旧代次无法派工，所有结果和疑问均可定位。
 
 ### P8　最后开放团队引用和长期会话
 
-已实现宿主授权下的分支绑定、解绑、删除与冻结版本，并做离线验证。生产宿主未授予绑定资格。前置验收完成前，保持 `@团队` 和新会话默认团队关闭。
-
+- [x] 离线验证已覆盖宿主授权下的分支绑定、解绑、重启和预设版本冻结。修改或删除预设后，旧快照仍可读。绑定和解绑不调用模型。生产宿主尚未授予 `canBindTeams`。
 - [ ] 仅在 P0–P7 通过相应验收后，在 `public/ui/inline-command-menu.js` 加 `@团队`，在新会话入口加可选默认团队。临时引用只影响本次操作，长期绑定需要明确选择，团队由一名负责人统一回复。侧栏仍是一条会话。
-- [x] `server/agent-teams/store.js` 冻结已用预设版本；改名、删除或撤销成员后旧历史可读，下一次执行需重新核定。绑定与解绑不调用模型。
 - [ ] 生产入口启用后，验证解除绑定后可继续单人聊天，团队与角色同名时按类型和 ID 定位。
 - [ ] `node tests/agent-teams-ui.cjs`、`node tests/agent-platform-chat-shell.cjs` 覆盖临时邀请后普通发送、长期团队重启、解除绑定、删除模板、拒绝循环嵌套和旧历史读取。
 
@@ -133,6 +119,10 @@ Classic 与普通 Runtime 已在原聊天直接切换执行者。项目任务和
 
 **并行边界**　主界面负责人维护输入、弹层及导航；执行负责人维护身份、段和历史；协作负责人维护委派、回执和团队。`public/app.js`、`runtime-conversation.js`、`server/agent-platform/index.js`、测试链和文档导航由集成人统一修改。团队引用不提前接入。每人仅编辑指定工作树，不覆盖主树的 `docs/research/`。
 
-**退回方式**　原型独立于生产入口。正式 UI 先保留旧入口和原始执行路径，逐项替换后移除重复项。账本只增量演进，未知版本拒绝写，禁止旧程序写入新结构。退回前冻结新派工，核对存量进程、投递和清理，保留项目原生历史及私有账本备份。`PI_GUI_CHAT_AGENTS=0` 只按现有能力关闭真实派发，不当作数据迁移。
+**退回方式**　退回前冻结新派工，核对存量进程、投递和清理，保留项目原生历史及私有账本备份。未知账本版本拒绝写入。`PI_GUI_CHAT_AGENTS=0` 可关闭外部派发与自动交接，保留项目 Pi 和磁盘记录。
 
-**验证边界**　功能分支基线无对应 GitHub Actions 运行。用户已排除本地全量 `npm test`，不通过逐组穷举替代。原型浏览器脚本作为单独视觉专项。新默认套件纳入现有链和生命周期。每批按 [REVIEW](../../REVIEW.md) 完成功能、故障和权限复核，按[验收要求](../acceptance.md)记录通过、失败、未测、证据与回滚。真实驱动、Electron、安装包和完整 CI 分开报告。提交、推送、PR、合并和发布分别按当前授权执行。
+**验证边界**　按[测试政策](../testing.md#测试执行政策)、[审查规则](../../REVIEW.md)和[验收要求](../acceptance.md)记录通过、失败、未测、证据与回滚。真实驱动、Electron、安装升级和完整 CI 分开报告。当前不在本地运行全量 `npm test` 或等价分组。提交、推送、PR、合并和发布分别按当次授权执行。
+
+## 4. 设计参考
+
+参考固定版本 [T3 模型触发器](https://github.com/pingdotgg/t3code/blob/f00fdfdd89cd31d163a3d894aa5915e418456b58/apps/web/src/components/chat/ProviderModelPicker.tsx#L575-L599)、[交接策略](https://github.com/pingdotgg/t3code/blob/f00fdfdd89cd31d163a3d894aa5915e418456b58/apps/server/src/orchestration-v2/Orchestrator.ts#L11741-L11829)、[历史优先级](https://github.com/pingdotgg/t3code/blob/f00fdfdd89cd31d163a3d894aa5915e418456b58/packages/provider-core/src/server/handoffBudget.ts#L427-L473)、[子线程差异](https://github.com/pingdotgg/t3code/blob/f00fdfdd89cd31d163a3d894aa5915e418456b58/docs/user/subagents.md)。参考 Alma [Lead](https://github.com/yetone/alma/blob/aa32d98937f0d292776dc9506bc61e6d6f725583/docs/lead.md)、[Swarm](https://github.com/yetone/alma/blob/aa32d98937f0d292776dc9506bc61e6d6f725583/docs/swarm.md)、[固定小队](https://github.com/yetone/alma/blob/aa32d98937f0d292776dc9506bc61e6d6f725583/website/docs-src/zh/features/legion.md)、[角色配置](https://github.com/yetone/alma/blob/aa32d98937f0d292776dc9506bc61e6d6f725583/shared/lib/managedAgents.ts#L10-L35)、[长任务复盘](https://github.com/yetone/alma/blob/aa32d98937f0d292776dc9506bc61e6d6f725583/postmortem/609-the-squad-stood-still-and-nobody-was-told.md)。借鉴交互与恢复机制，不复制实现、地图、军衔或独立的频道产品。

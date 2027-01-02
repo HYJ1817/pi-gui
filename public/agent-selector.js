@@ -1,6 +1,6 @@
 import { createPicker } from './ui/picker.js';
 import { createSettingsRow } from './ui/primitives.js';
-import { agentGlyph, openAgentModels, closeAgentModels } from './agent-model-menu.js';
+import { createAgentIcon, openAgentModels, closeAgentModels } from './agent-model-menu.js';
 import { externalAgent, modelName, reviewerName } from './agent-model-list.js';
 import { createIcon } from './ui/icons.js';
 import { uiText as t } from './ui-language.js';
@@ -17,11 +17,11 @@ export const codexModel = id => typeof id === 'string' &&
 export const piModel = id => typeof id === 'string' && id.startsWith('magpie/') && routes.has(id.slice(7));
 export const nativeCodexModel = id => typeof id === 'string' &&
   /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$/.test(id);
-export const nativeExternalModel = id => typeof id === 'string' && !id.includes('..') &&
-  /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$/.test(id);
+export const nativeExternalModel = (id, agent) => typeof id === 'string' && id.length <= 256 && !id.includes('..') &&
+  /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]*$/.test(agent === 'claude' ? id.replace(/\[1m\]$/, '') : id);
 export const externalModel = id => nativeExternalModel(id) && !routes.has(id) && !piModel(id);
 const route = id => routes.get(piModel(id) ? id.slice(7) : id);
-const driverName = id => id === 'pi-runtime' ? t('项目 Pi', 'Project Pi') : reviewerName(id);
+const driverName = id => id === 'pi-runtime' ? 'Pi' : reviewerName(id);
 const unknown = () => t('未知', 'Unknown');
 const list = values => Array.isArray(values) ? values.filter(v => typeof v === 'string' && v) : [];
 const reasoningName = value => value === 'default' ? t('默认', 'Default') : value || unknown();
@@ -100,6 +100,10 @@ export function reasonText(code) {
     catalog_incomplete: ['模型目录不完整', 'Incomplete model catalog'],
     models_unavailable: ['未找到模型', 'No models found'],
     account_unverified: ['账户状态未确认', 'Account unverified'],
+    account_changed: ['账户已变化，请刷新', 'Account changed. Refresh to retry.'],
+    handshake_mismatch: ['Codex 启动信息不匹配', 'Codex handshake mismatch'],
+    request_timeout: ['检测超时，请刷新', 'Check timed out. Refresh to retry.'],
+    native_rejected: ['无法读取 CLI 状态，请刷新', 'Could not read CLI status. Refresh to retry.'],
     invalid_installation: ['安装不完整', 'Incomplete installation'],
     invalid_configuration: ['配置无效', 'Invalid configuration'],
     storage_unverified: ['存储未核实', 'Storage unverified'],
@@ -159,20 +163,20 @@ export function chatProfile(result) {
 // Native --model overrides are device preferences, never a source of
 // permissions. Only a verified native driver can contribute its template.
 const customKey = id => 'pi-gui.agent-models.v1.' + id;
-export function validCustomModel(id) {
+export function validCustomModel(id, agent) {
   // Model IDs are labels stored in plain text, never account settings.
-  return nativeExternalModel(id) && !['default', 'native/default'].includes(id) && !id.includes('://') &&
+  return nativeExternalModel(id, agent) && !['default', 'native/default'].includes(id) && !id.includes('://') &&
     !/(?:api[_-]?key|access[_-]?key(?:[_-]?id)?|password|passwd|secret|token|authorization|cookie|private[_-]?key|credential):/i.test(id) &&
     !/\b(?:(?:sk-|rk-|pk-|gh[pousr]_|npm_|AKIA|ASIA|AIza)[\w-]{8,}|github_pat_|xox[baprs]-|eyJ[\w-]{5,}\.[\w-]+\.[\w-]+)/i.test(id);
 }
 export function customModels(agent) {
   try {
     const saved = JSON.parse(localStorage.getItem(customKey(agent)) || '[]');
-    return Array.isArray(saved) ? [...new Set(saved.filter(validCustomModel))] : [];
+    return Array.isArray(saved) ? [...new Set(saved.filter(id => validCustomModel(id, agent)))] : [];
   } catch { return []; }
 }
 export function saveCustomModels(agent, models) {
-  if (!externalAgent(agent) || !models.every(validCustomModel)) throw Error('model_unavailable');
+  if (!externalAgent(agent) || !models.every(id => validCustomModel(id, agent))) throw Error('model_unavailable');
   if (models.length) localStorage.setItem(customKey(agent), JSON.stringify([...new Set(models)]));
   else localStorage.removeItem(customKey(agent));
 }
@@ -180,6 +184,7 @@ export function saveCustomModels(agent, models) {
 export function primaryDirectory(result) {
   const { models } = chatProfile(result);
   if (!result.catalog) throw Error('catalog');
+  const aliases = result.catalog.agents.find(row => row.id === 'claude')?.configuration?.aliases;
   const catalog = { ...result.catalog, models: [...result.catalog.models] };
   const codex = new Set(models.map(model => model.id));
   const base = agentDirectory(catalog, null, codex);
@@ -192,9 +197,17 @@ export function primaryDirectory(result) {
     for (const id of [...names.keys(), ...customModels(row.agent)]) {
       if (known.has(id)) continue;
       known.add(id);
-      catalog.models.push({ ...row, id, name: names.get(id) ?? id, verified: false });
+      catalog.models.push({ ...row, id, name: names.get(id) ?? id, verified: false,
+        source: names.has(id) ? 'alias' : 'custom' });
     }
   }
+  // Keep the launch ID bound to the alias. Its configured target is a display
+  // hint, never an additional route or a replacement for the user's choice.
+  if (aliases) catalog.models = catalog.models.map(row => {
+    if (row.agent !== 'claude' || !['opus', 'sonnet', 'haiku'].includes(row.id)) return row;
+    const target = aliases[row.id];
+    return validCustomModel(target, 'claude') ? { ...row, aliasTarget: target } : row;
+  });
   return agentDirectory(catalog, null, codex);
 }
 
@@ -224,7 +237,7 @@ export function agentDirectory(catalog, project, codex) {
         (row.agent === 'pi' ? piModel(row.id) : row.agent === 'codex' ? row.provider === (routes.get(row.id)?.[0] ?? 'codex') &&
           (row.permission === 'full' ? nativeCodexModel(row.id) : codexModel(row.id)) && codex.has(row.id) :
           externalAgent(row.agent) && row.provider === row.agent &&
-            (row.permission === 'full' ? nativeExternalModel(row.id) : externalModel(row.id))));
+            (row.permission === 'full' ? nativeExternalModel(row.id, row.agent) : externalModel(row.id))));
       const available = allowed && row.available === true && enabled(driver) && enabled(group) && enabled(provider);
       const key = keyOf({ ...row, model: row.id });
       const entry = { key, row, driver, provider, group, levels, available, runtime, value: row.id };
@@ -303,7 +316,7 @@ function parameterInfo({ row, runtime, levels }) {
   const tools = runtime && !list(row.tools).length ? unknown() : toolsName(list(row.tools));
   return [...(externalAgent(row.agent) && !fullAccess ? [row.verified ? t('已收到回复', 'Reply verified') :
     t('待首次回复验证', 'Awaiting first reply')] : []), t('权限 ', 'Permissions ') +
-    (runtime ? t('项目 Pi', 'Project Pi') : fullAccess ? t('完整权限', 'Full access') : t('隔离', 'Isolated')),
+    (runtime ? 'Pi' : fullAccess ? t('完整权限', 'Full access') : t('隔离', 'Isolated')),
     t('推理 ', 'Reasoning ') + levels.map(reasoningName).join(', '), t('工具 ', 'Tools ') + tools,
     t('上下文窗口 ', 'Context window ') + metric(row.contextWindow),
     t('费用 ', 'Cost ') + costs(row.cost), t('预算 ', 'Budget ') + metric(row.budget)].join(' · ');
@@ -410,7 +423,7 @@ export function createAgentSelector({ directory, doc, el, onSelect, refreshProje
         next && !entry?.available && reasonText('model_unavailable')].filter(Boolean).join(' · ');
       model.setAttribute('aria-label', model.title);
       model.disabled = locked;
-      model.replaceChildren(createIcon(agentGlyph(next?.agent), { size: 16, ownerDocument: doc }),
+      model.replaceChildren(createAgentIcon(next?.agent, 16, doc),
         el('span', 'ac-model-name', label), createIcon('chevronDown', { size: 13, ownerDocument: doc }));
       const levels = entry?.levels || [];
       reasoning.element.hidden = !entry?.available || levels.length <= 1;

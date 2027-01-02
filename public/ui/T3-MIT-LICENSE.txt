@@ -1,6 +1,9 @@
 T3 Code — surface materials and grain
 Source: https://github.com/pingdotgg/t3code/tree/d1a1ede52b02a7e346c3a6b212f013e20d176c9a
 
+T3 Code — provider artwork in icons.js (OpenAI, ClaudeAI, Pi, OpenCode)
+Source: https://github.com/pingdotgg/t3code/tree/ccc1feb15572c422fbdce26ba6077b91459cfd47
+
 MIT License
 
 Copyright (c) 2026 T3 Tools Inc.

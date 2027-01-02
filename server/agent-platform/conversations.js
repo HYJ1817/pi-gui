@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { check, digest, uniqueId } from './journal.js';
-import { CODEX_EFFORTS, MAGPIE_MODELS } from '../../lib/agent-versions.js';
+import { CODEX_ACCOUNT_TYPES, CODEX_EFFORTS, CODEX_PLANS, MAGPIE_MODELS } from '../../lib/agent-versions.js';
 import { codexModel, nativeCodexModel, selectionFor, selectionOf, validExecution } from './catalog.js';
 import { agentOf, checkSegments, executionAt, finishBinding, reserveBinding, segmentFor } from './segments.js';
 import { handoffKey, handoffPlan, nativeInputBytes, requestText, verifyRelay } from './handoff.js';
@@ -22,6 +22,7 @@ const lookup = (state, id) => state.chats.find(item => item.id === id);
 const receipt = (state, commandId) => state.commands.find(item => item.commandId === commandId);
 const reasons = new Set(('invalid_request unavailable permission_denied cli_not_sent qualification_required model_unavailable login_required '
   + 'version_mismatch unsupported_platform not_installed profile_changed history_mismatch scope_changed catalog_incomplete models_unavailable account_unverified invalid_installation '
+  + 'account_changed handshake_mismatch request_timeout '
   + 'stale_workspace conflict workspace_in_use unknown stopped storage capacity cleanup_pending privacy_unavailable native_rejected input_limit handoff_limit').split(' '));
 const reason = (value, fallback = 'unavailable') => reasons.has(value) ? value : fallback;
 
@@ -130,6 +131,21 @@ function catalog(result, discovery = false) {
       typeof m.name === 'string' && m.name.length <= 160) &&
     new Set(result.models.map(m => m.id)).size === result.models.length;
   const fact = v => ['yes', 'no'].includes(v) ? v : 'unknown';
+  // Only publish display fields from a successful native probe. Never pass
+  // the driver's configuration object through to the HTTP response.
+  const configuration = {};
+  if (ready && native) {
+    for (const key of ['model', 'provider', 'reasoningEffort', 'serviceTier']) {
+      const value = result.configuration?.[key];
+      if (typeof value === 'string' && value) configuration[key] = value;
+    }
+    for (const key of ['command', 'configDirectory']) {
+      const value = result.configuration?.[key];
+      if (typeof value === 'string' && value.length <= 4096 && path.isAbsolute(value) &&
+          !/[\x00-\x1f\x7f]/.test(value)) configuration[key] = value;
+    }
+  }
+  const accountType = ready && native && !local && CODEX_ACCOUNT_TYPES.includes(e.accountType) && e.accountType;
   return { available: !!ready, reason: ready ? '' : reason(result?.reason, 'qualification_required'),
     models: ready ? result.models.map(({ id, name, reasoning }) => ({ id, name,
       ...(native && Array.isArray(reasoning) && { reasoning: CODEX_EFFORTS.filter(level => reasoning.includes(level)) }) })) : [],
@@ -137,7 +153,10 @@ function catalog(result, discovery = false) {
       ...(/^\d+\.\d+\.\d+$/.test(e.version) && { version: e.version }),
       handshake: fact(e.handshake), account: discovery ? 'unknown' : local ? 'local' : fact(e.account),
       catalog: discovery ? 'unknown' : fact(e.catalog), production: !!ready && production,
-      ...(native && { fullAccess: true }) } }) };
+      ...(native && { fullAccess: true }), ...(accountType && { accountType }),
+      ...(accountType === 'chatgpt' && typeof e.planType === 'string' && Object.hasOwn(CODEX_PLANS, e.planType) &&
+        { planType: e.planType }) } }),
+    ...(Object.keys(configuration).length && { configuration }) };
 }
 
 export function createConversations({ journal, registry, createDriver, profileFor, enabled, current, settlementScope, pi, external,

@@ -142,6 +142,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
     const blocked = executionBlocked(cwd);
     if (!blocked) return null;
     const deny = error => ({ ok: false, code: 'workspace_in_use', error });
+    if (blocked.kind === 'provider-update') return deny('智能体提供方正在更新，请稍后重试。');
     if (blocked.kind === 'coordination') return deny('子任务正在协调工作区。请等待子任务及清理结束，再重试。');
     if (blocked.kind === 'sessions') {
       const labels = { ordinary: '普通会话', isolated: '独立会话', child: '子代理', cleaning: '清理中' };

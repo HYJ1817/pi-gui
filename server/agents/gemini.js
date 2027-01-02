@@ -141,6 +141,7 @@ export function createGeminiAdapter({ env = process.env, externalRuntime } = {})
     name: 'Gemini CLI',
     description: 'Google Gemini CLI（无 JSON 事件流，仅文本摘要）',
     detect,
+    invalidateDetection() { cache = null; },
     start,
     createInteractive: options => createAdapterInteractive('gemini', options, externalRuntime),
     _buildArgs: buildArgs,

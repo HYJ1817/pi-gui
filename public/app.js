@@ -23,6 +23,7 @@ import { initSurfacePreferences } from './surface-preferences.js';
 import { $, el, S, invalidateStop } from './state.js';
 import { fmt } from './util.js';
 import { renderModelPicker, rememberRecentModel } from './ui3-model-picker.js';
+import { acceptProjectSettingsResponse, readProjectSettings } from './agent-project-settings.js';
 import { createInlineCommandMenu } from './ui/inline-command-menu.js';
 import { observeFallbackEvent, cancelFallback } from './fallback.js';
 import { recoveryForFailure } from './error-recovery.js';
@@ -166,7 +167,7 @@ import { initDraft, draftSync, clearDraft } from './draft.js';
 import { onUiLanguageChange, shouldSendOnEnter, uiText } from './ui-language.js';
 import { startupNotice, NOTICE_ACTIONS } from './status-copy.js';
 import { showNotice, hideNotice } from './ui/notice.js';
-import { knownSessions, switchToSessionById } from './sessions.js';
+import { knownSessions, switchToSessionById, updatePrimarySession } from './sessions.js';
 import { initRightPane } from './right-pane.js';
 import { openSpecsPanel } from './specs-panel.js';
 import { openCollabPanel } from './collab-panel.js';
@@ -627,7 +628,12 @@ const runtimeSecondary = rightPane ? createRuntimeSecondary({ pane: rightPane })
 function openAgentWorkspace(anchor) { chatAgents.menu(anchor); }
 chatAgents = createChatAgents({ pane: rightPane, toast,
   followClassic: scrollBottom,
-  onPrimaryChange: () => { renderModelControls(); runtimeConversation.draw(); },
+  readProjectModels: (scope, owner, dormant) => readProjectSettings(scope, owner, runtimeModels, dormant),
+  onPrimaryChange: state => {
+    renderModelControls();
+    runtimeConversation.draw();
+    updatePrimarySession(state);
+  },
   cancelPending: () => { if (!sessionSelection.selectionIsLatest()) sessionSelection.cancelPending(); },
 });
 const agentWorkspaceTrigger = $('btnAgentWorkspace');
@@ -967,7 +973,7 @@ function handleEvent(evt, frameLength) {
       || Number(evt.legacyOwner.runtimeGeneration) !== S.bridgeRun)) return;
   if (evt._replay && evt.type === 'response' && evt.command === 'clone') return;
   if (!acceptsSwitchRead(evt)) return;
-  if (evt.type === 'response' && acceptQuotaState(evt)) return;
+  if (evt.type === 'response' && (acceptQuotaState(evt) || acceptProjectSettingsResponse(evt))) return;
   // A late compact reply or lifecycle event cannot establish a new owner.
   if (evt.type === 'compaction_start' || evt.type === 'compaction_end' || evt.type === 'response' && evt.command === 'compact') {
     if (evt._replay || S.switching || !S.legacyOwner || !evt.legacyOwner ||

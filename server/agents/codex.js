@@ -204,6 +204,7 @@ export function createCodexAdapter({ env = process.env } = {}) {
     name: 'Codex',
     description: 'OpenAI Codex CLI（非交互 exec --json，item 级事件）',
     detect,
+    invalidateDetection() { cache = null; },
     start,
     _buildArgs: buildArgs,
   };

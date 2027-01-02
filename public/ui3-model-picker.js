@@ -37,7 +37,7 @@ import { thinkingAvailability as sharedThinkingAvailability } from './thinking-a
 import { pickerProviderEnabled, pickerProvidersNotice, retryPickerProviders } from './provider-management/picker-visibility.js';
 import { uiText } from './ui-language.js';
 import { nativeDefault, primaryDirectory, reasonText } from './agent-selector.js';
-import { agentVisible } from './agent-visibility.js';
+import { agentVisible, modelVisibility } from './agent-visibility.js';
 import { mainChatAgent, mainChatEntry, modelList, reviewerName } from './agent-model-list.js';
 
 /* Thinking 档位的说明文案。这是**展示文案**不是档位清单 —— 档位一律来自 Pi 的
@@ -474,7 +474,7 @@ export function nativeModelChip({ agent, model, reasoning }) {
 export function projectModelTitle(model, thinking, preview = false) {
   const { providerId, modelId } = modelIdentity(model);
   const label = model?.name || modelId || uiText('模型', 'Model');
-  return [uiText('项目 Pi', 'Project Pi'), label, providerId, modelId !== label && modelId,
+  return ['Pi', label, providerId, modelId !== label && modelId,
     thinking, preview ? uiText('模型与思考偏好，发送时由 Pi 确认', 'Model and thinking preferences, confirmed by Pi on send')
       : uiText('模型与思考等级', 'Model and thinking level')].filter(Boolean).join(' · ');
 }
@@ -638,9 +638,15 @@ export function renderModelPicker({
 
   // 必须在共享视图末端过滤：Runtime 可能为当前选中项补行，Pi 刷新也会再次
   // 返回停用服务的模型。分组、最近使用和搜索都只能从同一个可见集合派生。
+  // Pi-only worktrees have no provider settings entry in this menu.
+  const visible = routes ? modelVisibility() : () => true;
+  let hiddenModels = false;
   const list = catalogValid && Array.isArray(models) ? models.filter(model => {
     const { providerId, modelId } = modelIdentity(model);
-    return modelId && pickerProviderEnabled(providerId);
+    if (!modelId || !pickerProviderEnabled(providerId)) return false;
+    if (visible({ agent: 'pi-runtime', provider: providerId, id: modelId })) return true;
+    hiddenModels = true;
+    return false;
   }) : [];
   const groups = groupByProvider(list);
   const providerIds = [...groups.keys()];
@@ -651,9 +657,13 @@ export function renderModelPicker({
   /* 输入框保留用户原样大小写与光标；匹配时才折叠大小写。
    * menuState.query 也存原样，重绘回来才不会把「GLM」改写成「glm」。 */
   const query = previousQuery.trim().toLocaleLowerCase();
-  const visibleModels = detection.directory?.entries.filter(entry =>
-    mainChatEntry(entry) && agentVisible(entry.driver.id)) ?? [];
-  const alternatives = modelList(visibleModels, { query });
+  const visibleModels = detection.directory?.entries.filter(entry => {
+    if (!mainChatEntry(entry)) return false;
+    if (agentVisible(entry.driver.id) && visible(entry.row)) return true;
+    if (entry.available) hiddenModels = true;
+    return false;
+  }) ?? [];
+  const alternatives = modelList(visibleModels, { query, searchText: entry => entry.row.aliasTarget });
   const agentEntries = (detection.directory?.agents ?? [])
     .filter(agent => mainChatAgent(agent.id) && agentVisible(agent.id))
     .map(agent => ({ ...agent, count: visibleModels.filter(entry =>
@@ -681,13 +691,14 @@ export function renderModelPicker({
   menuState = { section, query: previousQuery, visit: routes, detection };
   const agentPane = routes && !query && (section === 'agents' || section?.startsWith('agent:'));
 
-  if (agentPane && routes.openSettings) renderOptions.agentSettings = routes.openSettings;
+  const allHidden = hiddenModels && !list.length && !agentEntries.length && !query && catalogValid;
+  if ((agentPane || allHidden) && routes?.openSettings) renderOptions.agentSettings = routes.openSettings;
   if (!wasOpen) pop.replaceChildren();
   pop.classList.add('model-menu');
   // Keep the input connected and the three animated parts mounted on refresh.
   const searchRow = previousSearch?.parentElement || createModelSearch();
   const gear = searchRow.querySelector('.model-menu-settings');
-  gear.title = agentPane && routes.openSettings ? uiText('智能体提供方', 'Agent providers') :
+  gear.title = renderOptions.agentSettings ? uiText('智能体提供方', 'Agent providers') :
     uiText('模型与供应商设置', 'Model and provider settings');
   gear.setAttribute('aria-label', gear.title);
   const search = searchRow.querySelector('.ui3-model-search');
@@ -736,7 +747,7 @@ export function renderModelPicker({
 
   const railEntries = [];
   if (!list.length && routes?.useProject && !query && (primary || agentEntries.length)) railEntries.push({
-    section: 'project', label: uiText('项目 Pi', 'Project Pi'), count: '', agent: 'pi-runtime', active: section === 'project' || !primary && !agentPane,
+    section: 'project', label: 'Pi', count: '', agent: 'pi-runtime', active: section === 'project' || !primary && !agentPane,
   });
   const searchResults = query && (list.length || catalogValid || alternatives.length);
   if (searchResults) {
@@ -895,7 +906,7 @@ export function renderModelPicker({
       const adjustable = entry.levels.length > 1;
       const resetHint = unavailable && !adjustable
         ? uiText('档位不可用，点击恢复默认', 'Level unavailable. Click to reset') : '';
-      const sub = [query ? detail : source !== entry.driver.name && source, resetHint].filter(Boolean).join(' · ');
+      const sub = [query ? detail : source !== entry.driver.name && source, entry.row.aliasTarget, resetHint].filter(Boolean).join(' · ');
       let submitted = false;
       const selectLevel = reasoning => {
         if (submitted || !menuCurrent() || !routes.current() || !listWrap.contains(item) ||
@@ -922,8 +933,8 @@ export function renderModelPicker({
       } });
       item.classList.add('ui3-model-item');
       item.dataset.agent = route.agent;
-      item.title = [entry.driver.name, route.model === 'native/default' ? label : route.model, accessLabel].join(' · ');
-      item.setAttribute('aria-label', [label, detail, resetHint, accessLabel].filter(Boolean).join(' · '));
+      item.title = [entry.driver.name, route.model === 'native/default' ? label : route.model, entry.row.aliasTarget, accessLabel].filter(Boolean).join(' · ');
+      item.setAttribute('aria-label', [label, detail, entry.row.aliasTarget, resetHint, accessLabel].filter(Boolean).join(' · '));
       item.dataset.modelId = route.model;
       item.setAttribute('role', 'menuitemradio');
       item.setAttribute('aria-checked', String(on));
@@ -972,16 +983,17 @@ export function renderModelPicker({
       const empty = document.createElement('div');
       empty.className = 'model-menu-empty';
       const notice = pickerProvidersNotice();
-      empty.textContent = notice?.message || (catalogValid ? '还没有可用的模型'
+      empty.textContent = notice?.message || (allHidden ? uiText('所有模型均已隐藏', 'All models are hidden') : catalogValid ? '还没有可用的模型'
         : uiText('模型列表未确认', 'Model list is unconfirmed'));
       // 目录为空不等于未配置服务，未知时也不把假零当作结论。
       const retryCatalog = !catalogValid && typeof onRetryCatalog === 'function';
       const retry = notice?.retryable || retryCatalog;
-      if (retry || (!notice && typeof onOpenSettings === 'function')) {
+      if (retry || (!notice && (renderOptions.agentSettings || typeof onOpenSettings === 'function'))) {
         const action = document.createElement('button');
         action.type = 'button';
         action.className = 'btn tiny';
-        action.textContent = retry ? uiText('重试', 'Retry') : '管理 AI 服务';
+        action.textContent = retry ? uiText('重试', 'Retry') : renderOptions.agentSettings
+          ? uiText('管理模型', 'Manage models') : '管理 AI 服务';
         markFocusable(action, retry ? 'providers-retry' : 'providers-manage');
         action.onclick = () => {
           if (!menuCurrent()) return;
@@ -1117,6 +1129,8 @@ export function renderModelPicker({
       const selectedIndex = Math.max(0, sliderLevels.indexOf(thinkingCurrentLevel));
       const slider = document.createElement('div');
       slider.className = 'model-thinking-slider';
+      const denseTicks = Boolean(nativeThinking && sliderLevels.length >= 7);
+      slider.classList.toggle('dense-ticks', denseTicks);
       slider.dataset.modelKey = thinkingModelKey;
       slider.dataset.levelsKey = levelsKey;
       slider.dataset.disabled = String(!canSelectThinking);
@@ -1262,7 +1276,11 @@ export function renderModelPicker({
         tick.tabIndex = -1;
         tick.disabled = !canSelectThinking;
         tick.textContent = levelLabel(level);
-        if (level === 'default') tick.title = uiText('跟随 CLI 的推理设置', 'Use the CLI reasoning setting');
+        if (denseTicks && (level === 'persistent' || level === 'medium')) {
+          tick.textContent = level === 'persistent' ? 'persist' : 'med';
+          tick.title = level;
+          tick.setAttribute('aria-label', level);
+        } else if (level === 'default') tick.title = uiText('跟随 CLI 的推理设置', 'Use the CLI reasoning setting');
         else if (THINK_DESC[level]) tick.title = THINK_DESC[level];
         tick.onclick = () => commitLevel(level, tick);
         tickNodes.set(level, tick);

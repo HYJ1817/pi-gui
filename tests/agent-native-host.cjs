@@ -231,12 +231,26 @@ test('a full 1 MiB native prompt fits after JSON escaping and survives readback'
 
 test('primary discovery never needs the independent Pi reviewer and never selects it', async t => {
   const f = await setup(t);
-  const { catalog } = await f.primary('probe', {});
+  f.settings.mode = 'native-initial-account';
+  const result = await f.primary('probe', {});
+  const { catalog } = result;
+  const codex = catalog.agents.find(row => row.id === 'codex');
+  assert.equal(codex.accountType, 'chatgpt');
+  assert.equal(codex.plan, 'Plus');
+  assert.deepEqual(codex.configuration, {
+    command: process.execPath, configDirectory: f.home, model, provider: 'configured-provider',
+    reasoningEffort: 'ultra', serviceTier: 'default',
+  });
+  assert(!JSON.stringify(result).includes('PRIVATE_FIXTURE_VALUE'));
   assert.ok(catalog.models.length && catalog.models.every(m => m.permission === 'full'));
   assert.ok(!catalog.agents.some(a => a.id === 'pi'));
   const selection = selectionFor('pi', 'magpie/grok/grok-4.7');
   assert.equal((await f.rawRequest(f.a, 'primary', 'select', { selection })).ok, false);
   assert.equal((await f.primary('read')).selection, null);
+  f.settings.mode = 'native-late-change';
+  const changed = await f.primary('probe');
+  assert.equal(changed.reason, 'account_changed');
+  assert(!changed.configuration && !changed.catalog.agents.find(row => row.id === 'codex').configuration);
 });
 
 test('Codex native effort flows from the model catalog to turn/start and survives readback', async t => {
@@ -248,5 +262,17 @@ test('Codex native effort flows from the model catalog to turn/start and survive
   const sent = await request.send();
   assert.equal(sent.turns[0].execution.reasoning, 'xhigh');
   assert.equal((await f.primary('read')).selection.reasoning, 'xhigh');
+  assert.equal(f.calls().filter(name => name === 'turn/start').length, 1);
+});
+
+test('native Codex passes an advertised ultra override to the CLI and keeps it on readback', async t => {
+  const f = await setup(t);
+  f.settings.mode = 'native-initial-account';
+  const { catalog } = await f.primary('probe');
+  assert.deepEqual(catalog.models.find(m => m.agent === 'codex').reasoning,
+    ['default', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
+  const request = await f.command('check ultra', 'codex', model, 'ultra');
+  assert.equal((await request.send()).turns[0].execution.reasoning, 'ultra');
+  assert.equal((await f.primary('read')).selection.reasoning, 'ultra');
   assert.equal(f.calls().filter(name => name === 'turn/start').length, 1);
 });

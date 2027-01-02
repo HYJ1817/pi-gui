@@ -2,6 +2,7 @@ import { currentAnchor, openPop, closePop, isPopoverComposing, pop } from './ui/
 import { createIcon } from './ui/icons.js';
 import { uiText as t } from './ui-language.js';
 import { modelList } from './agent-model-list.js';
+import { createAgentCatalogIcon } from './provider-management/brand-icon.js';
 
 // Only exact route keys are preferences. Catalog rows, prompts, live
 // capabilities and session identities must always come from the current host.
@@ -24,7 +25,12 @@ function store(doc, saved) {
 }
 
 export function agentGlyph(agent) {
-  return ({ 'pi-runtime': 'folder', pi: 'pi', codex: 'codex', claude: 'sun', gemini: 'spark', opencode: 'terminal' })[agent] || 'layers';
+  return ({ 'pi-runtime': 'piBrand', pi: 'piBrand', codex: 'codexBrand', claude: 'claudeBrand',
+    gemini: 'geminiBrand', opencode: 'opencodeBrand' })[agent] || 'layers';
+}
+
+export function createAgentIcon(id, size, ownerDocument = document) {
+  return createAgentCatalogIcon(id, { ownerDocument, size }) || createIcon(agentGlyph(id), { size, ownerDocument });
 }
 
 export function openAgentModels({ anchor, el, directory, selected, onChoose, searchText, unavailable }) {
@@ -32,6 +38,7 @@ export function openAgentModels({ anchor, el, directory, selected, onChoose, sea
   closePop({ immediate: true });
   const doc = anchor.ownerDocument;
   const icon = (name, size = 15) => createIcon(name, { size, ownerDocument: doc });
+  const agentIcon = (id, size = 15) => createAgentIcon(id, size, doc);
   const menu = el('div', 'ac-model-menu');
   const current = () => currentAnchor() === anchor && menu.parentElement === pop && anchor.isConnected && !anchor.disabled;
   const button = (cls, title, action) => {
@@ -87,7 +94,7 @@ export function openAgentModels({ anchor, el, directory, selected, onChoose, sea
       focus(node);
     });
     node.dataset.agent = source.id;
-    node.append(icon(source.id === 'favorites' ? 'star' : agentGlyph(source.id)), el('span', 'model-rail-name', name));
+    node.append(source.id === 'favorites' ? icon('star') : agentIcon(source.id), el('span', 'model-rail-name', name));
     rail.append(node);
   }
 
@@ -122,7 +129,7 @@ export function openAgentModels({ anchor, el, directory, selected, onChoose, sea
       const name = el('span', 'pi-text', label);
       pick.append(name);
       if (source) pick.append(el('span', 'pi-sub', source));
-      if (mixed) line.append(icon(agentGlyph(driver.id)));
+      if (mixed) line.append(agentIcon(driver.id));
       if (on) {
         const check = icon('check', 14);
         check.classList.add('pi-check');

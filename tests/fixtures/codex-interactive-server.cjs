@@ -1,6 +1,7 @@
 'use strict';
-// initialize and remoteControl/status/changed are sanitized recordings from
-// codex-cli 0.180.0 --stdio on Windows with an empty CODEX_HOME. All other frames
+// initialize response shape and remoteControl/status/changed are sanitized from
+// codex-cli 0.180.0 --stdio on Windows with an empty CODEX_HOME. Client identity
+// follows the initialize request except in explicit mismatch cases. Other frames
 // are synthetic, shaped from that version's stable app-server generate-json-schema.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -56,21 +57,32 @@ function dispatch({ id, method, params: p, result, error }) {
   record(method);
   const reply = result => send({ id, result });
   if (method === 'initialize') {
-    assert.equal(p.clientInfo.name, 'pi_gui');
+    assert.equal(p.clientInfo.name, 'codex-tui');
+    assert.equal(p.clientInfo.version, '0.180.0');
     if (mode === 'silent') return;
     if (mode === 'bad-json') return process.stdout.write('{' + secret + '\n');
     if (mode === 'invalid-utf8') return process.stdout.write(Buffer.from([0xff, 10]));
     if (mode === 'oversize') return process.stdout.write('x'.repeat(2200000));
     const windows = process.platform === 'win32';
     reply({
-      userAgent: mode === 'version' ? 'pi_gui/0.179.0 unknown' : 'pi_gui/0.180.0 (Windows 10.0.00000; x86_64) unknown (pi_gui; 1.0.0)',
+      userAgent: mode === 'wrong-client' ? 'pi_gui/0.180.0 unknown' :
+        mode === 'old-client' ? 'codex/0.180.0 unknown (codex; 1.0.0)' :
+        mode === 'version' ? 'codex-tui/0.179.0 unknown' :
+        'codex-tui/0.180.0 (Windows 10.0.00000; x86_64) unknown (codex-tui; 0.180.0)',
       codexHome: mode === 'wrong-home' ? secret : home,
       platformFamily: windows ? 'windows' : 'unix', platformOs: windows ? 'windows' : process.platform,
     });
     notify('remoteControl/status/changed', { status: 'disabled', serverName: secret, installationId: secret, environmentId: null });
     return;
   }
-  if (method === 'initialized') { ready = true; return; }
+  if (method === 'initialized') {
+    ready = true;
+    if (mode === 'native-initial-account') notify('account/updated', { authMode: 'chatgpt', reason: 'workspaceRoutingReady' });
+    if (mode === 'native-early-change') notify('account/updated', { authMode: 'chatgpt' });
+    if (mode === 'native-early-login') notify('account/login/completed', { success: true });
+    if (mode === 'native-early-oauth') notify('account/gatewayOAuth/changed', { providerId: provider, status: 'succeeded' });
+    return;
+  }
   assert(ready);
   if (method === 'account/read') {
     assert.deepEqual(p, { refreshToken: false });
@@ -85,15 +97,21 @@ function dispatch({ id, method, params: p, result, error }) {
     assert(native, 'read-only discovery must not inspect native configuration');
     assert.deepEqual(p, { cwd, includeLayers: false, excludeOrigins: true });
     return reply({ config: { model: mode === 'native-bad-config-model' ? secret + '\n' : model,
-      model_provider: provider, api_key: secret }, origins: {} });
+      model_provider: provider, ...(mode === 'native-initial-account' && { model_reasoning_effort: 'ultra', service_tier: 'default' }),
+      ...(mode === 'native-new-effort' && { model_reasoning_effort: 'new-effort', service_tier: null }),
+      api_key: secret }, origins: {} });
   }
   if (method === 'model/list') {
     if (p.cursor == null) catalogs++;
+    if (mode === 'native-late-routing' && p.cursor == null) notify('account/updated', { authMode: 'chatgpt', reason: 'workspaceRoutingReady' });
+    if (mode === 'native-late-change') notify('account/updated', { authMode: 'chatgpt', reason: 'unknown' });
     const name = p.cursor === null ? 'hidden' : mode === 'native-configured-model' ? 'catalog-only' :
       mode === 'removed' && catalogs > 1 ? 'replacement' : model;
+    const levels = mode === 'native-initial-account' ? ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] :
+      mode === 'native-effort' ? ['low', 'xhigh', secret] : [];
     return reply({ data: [{ id: 'catalog-' + name, model: name, displayName: 'Small', description: secret,
-      hidden: name === 'hidden', isDefault: true, defaultReasoningEffort: 'low', supportedReasoningEfforts: mode === 'native-effort'
-        ? [{ reasoningEffort: 'low' }, { reasoningEffort: 'xhigh' }, { reasoningEffort: secret }] : [] }],
+      hidden: name === 'hidden', isDefault: true, defaultReasoningEffort: 'low',
+      supportedReasoningEfforts: levels.map(reasoningEffort => ({ reasoningEffort, description: secret })) }],
     nextCursor: p.cursor === null || mode === 'cursor' ? 'page-two' : null });
   }
   if (method === 'thread/turns/list') {
@@ -139,7 +157,7 @@ function dispatch({ id, method, params: p, result, error }) {
     return;
   }
   assert.equal(method, 'turn/start');
-  assert.equal(p.effort, mode === 'native-effort' ? 'xhigh' : undefined);
+  assert.equal(p.effort, mode === 'native-effort' ? 'xhigh' : mode === 'native-initial-account' ? 'ultra' : undefined);
   assert.equal(p.threadId, threadId);
   assert.equal(p.model, model);
   assert.equal(p.cwd, cwd);

@@ -13,6 +13,28 @@
  * 那一条；找不到就保持切换应答里的标题，绝不把另一条会话的标题画到顶部。
  */
 const BLANK_TITLES = new Set(['（还没有消息）', '新会话（还没有消息）']);
+const PRIMARY_TITLE_LIMIT = 80;
+const PRIMARY_SENSITIVE = /(?:api[_-]?key|access[_-]?key|password|secret|token|authorization|cookie|credential)\s*[:=]|\b(?:sk|rk|pk)-[a-z0-9_-]{8,}|-----BEGIN .*KEY/i;
+
+// Keep only bounded display metadata outside the conversation. Attachments
+// follow the question and can contain arbitrary text, including closing tags.
+export function primarySessionPreview(state) {
+  const first = state?.turns?.[0] ?? state?.live;
+  const unknown = state?.status === 'unknown' || state?.unknown === true;
+  const prompt = typeof first?.prompt === 'string' ? first.prompt : '';
+  const clean = prompt.split(/(?:^|\n)<pi-file\s/i, 1)[0].replace(/\s+/g, ' ').trim();
+  const title = PRIMARY_SENSITIVE.test(clean) ? '' : clean.length > PRIMARY_TITLE_LIMIT
+    ? clean.slice(0, PRIMARY_TITLE_LIMIT - 1).trimEnd() + '…' : clean;
+  return { title, hasMessages: !!first, unknown };
+}
+
+export function primaryDisplayTitle(item, title, state, unnamed = '未命名会话') {
+  const current = typeof title === 'string' ? title.trim() : '';
+  if (current && item?.titleSource && item.titleSource !== 'default') return current;
+  if (current && !BLANK_TITLES.has(current) && current !== '新会话' && current !== unnamed) return current;
+  const preview = state?.sessionPreview ?? primarySessionPreview(state);
+  return preview.hasMessages || preview.unknown ? preview.title || unnamed : current || unnamed;
+}
 
 export function generatedWorktreeBranch(workspace) {
   return Boolean(workspace?.workspaceId && workspace.branch === 'pi-gui/p32/' + workspace.workspaceId);

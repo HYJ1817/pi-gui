@@ -1,5 +1,6 @@
 import { isDeepStrictEqual as same } from 'node:util';
-import { CODEX_EFFORTS, CLAUDE_EFFORTS, EXTERNAL_CHAT_AGENTS, REVIEW_AGENTS, MAGPIE_MODELS } from '../../lib/agent-versions.js';
+import { CODEX_EFFORTS, CODEX_PLANS, CLAUDE_ALIASES, CLAUDE_EFFORTS, CLAUDE_ACCOUNT_TYPES,
+  EXTERNAL_CHAT_AGENTS, REVIEW_AGENTS, MAGPIE_MODELS, nativeCliModel } from '../../lib/agent-versions.js';
 import { check } from './journal.js';
 
 const adapters = [
@@ -17,14 +18,12 @@ export const codexModel = model => MAGPIE_MODELS.includes(model) ||
   typeof model === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(model);
 export const nativeCodexModel = model => typeof model === 'string' &&
   /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$/.test(model);
-export const nativeExternalModel = model => typeof model === 'string' &&
-  /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$/.test(model) &&
-  !model.includes('..');
+export const nativeExternalModel = nativeCliModel;
 export const externalModel = model => nativeExternalModel(model) &&
   !MAGPIE_MODELS.includes(model) && !piModel(model);
 const modelFor = (agent, model, permission) => agent === 'pi' ? piModel(model) :
   agent === 'codex' ? (permission === 'full' ? nativeCodexModel(model) : codexModel(model)) :
-    externalAgents.includes(agent) && (permission === 'full' ? nativeExternalModel(model) : externalModel(model));
+    externalAgents.includes(agent) && (permission === 'full' ? nativeExternalModel(model, agent) : externalModel(model));
 
 // The local service and the executing program are separate identities.
 // No display name, client-supplied provider or model prefix grants a route.
@@ -71,7 +70,8 @@ export function workbenchCatalog(codex, pi, enabled = true, external = []) {
     if (!externalAgents.includes(row?.id) || !row.enabled || !row.available || !Array.isArray(row.models)) continue;
     for (const model of row.models) {
       if (modelFor(row.id, model?.id, row.fullAccess === true ? 'full' : 'isolated') && typeof model.name === 'string') {
-        models.push({ ...modelRow(row.id, model.id, model.name, row.fullAccess === true), verified: model.verified === true });
+        models.push({ ...modelRow(row.id, model.id, model.name, row.fullAccess === true), verified: model.verified === true,
+          ...(model.source === 'configuration' && { source: 'configuration' }) });
       }
     }
   }
@@ -92,7 +92,25 @@ export function workbenchCatalog(codex, pi, enabled = true, external = []) {
       id === 'codex' ? ['chat', 'resume', 'interrupt'] :
       ['chat', 'interrupt'] : [];
     return { id, name, enabled: supported, available: !!modelCount, reason, modelCount,
-      version: version(versionValue), account, capabilities };
+      version: version(versionValue), account, capabilities,
+      ...(id === 'codex' && evidence?.accountType && { accountType: evidence.accountType }),
+      ...(id === 'codex' && account === 'yes' && evidence?.accountType === 'chatgpt' &&
+        typeof evidence.planType === 'string' && Object.hasOwn(CODEX_PLANS, evidence.planType) &&
+        { plan: CODEX_PLANS[evidence.planType] }),
+      ...(id === 'codex' && codex.configuration && { configuration: codex.configuration }),
+      ...(id === 'claude' && CLAUDE_ACCOUNT_TYPES.includes(externalRow?.accountType) && { accountType: externalRow.accountType }),
+      ...(id === 'claude' && ['request_timeout', 'native_rejected', 'login_required', 'account_unverified'].includes(externalRow?.probeReason) &&
+        { probeReason: externalRow.probeReason }),
+      ...(id === 'claude' && externalRow?.configuration && { configuration: {
+        ...(externalRow.configuration.aliases && { aliases: Object.fromEntries(CLAUDE_ALIASES.flatMap(alias => {
+          const target = externalRow.configuration.aliases[alias];
+          return nativeCliModel(target, 'claude') ? [[alias, target]] : [];
+        })) }),
+        ...Object.fromEntries(['command', 'configDirectory', 'model'].flatMap(key => {
+          const value = externalRow.configuration[key];
+          return typeof value === 'string' && value.length <= 4096 && !/[\x00-\x1f\x7f]/.test(value) ? [[key, value]] : [];
+        })),
+      } }) };
   });
   const providers = agents.map(a => ({ ...a, kind: 'runtime' }));
   for (const [id, name] of routes) {

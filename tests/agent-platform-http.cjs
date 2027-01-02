@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { fixture } = require('./fixtures/agent-platform.cjs');
+const { fixture, updatePolicy } = require('./fixtures/agent-platform.cjs');
 const { roles } = require('./fixtures/agent-teams.cjs');
 const { permitFixture } = require('./agent-delegations-fixture.cjs');
 
@@ -531,6 +531,14 @@ test('primary HTTP recovers only the original native command while its Pi owner 
   a.owner = null;
   const restored = await request(a, 'primary', 'read', { commandId });
   assert.equal(restored.result?.turns[0].text, 'recovered', JSON.stringify(restored));
+  const inspection = await request(a, 'primary', 'probe');
+  assert.equal(inspection.ok, true, JSON.stringify(inspection));
+  assert.equal(inspection.result.models[0].id, 'offline');
+  assert.equal((await request(a, 'primary', 'probe', { commandId })).ok, false);
+  assert.equal((await request(a, 'primary', 'select', { selection })).ok, false);
+  a.restricted = true;
+  assert.equal((await request(a, 'primary', 'probe')).ok, false);
+  a.restricted = false;
   assert.equal((await request(a, 'primary', 'read')).ok, false);
   assert.equal((await request(a, 'primary', 'prepare', { selection, prompt })).ok, false);
   a.sessionId = 'different';
@@ -647,4 +655,144 @@ test('replacing an ordinary project at the very same path invalidates all previo
   assert.deepEqual(next.presets, []);
   assert.deepEqual(next.runs, []);
   assert.notEqual(prior.scopeKey, next.scopeKey);
+});
+
+test('provider updates bind the checked installation, workspace, consent and compatible version', async t => {
+  const { createProviderUpdates } = require('../server/agent-platform/provider-updates.js');
+  let identity = 'first', now = 0, busy = false;
+  const calls = [], remote = [], env = {};
+  const piUpdate = {
+    async readStatus() { return { ok: true, currentVersion: '1.0.0', latestVersion: '1.1.0',
+      updateAvailable: true, canUpdate: true, confirmationId: 'private-pi-proof' }; },
+    async runUpdate(options) { calls.push(options); return { ok: true, installedVersion: '1.1.0' }; },
+  };
+  const providerUpdates = createProviderUpdates({ ...updatePolicy, env, piUpdate, currentCwd: () => 'fixture',
+    now: () => now, busy: () => busy, withCli: fn => fn(),
+    async request(url, options) {
+      assert.equal(options.redirect, 'error');
+      assert.equal(options.method, 'GET');
+      remote.push(url);
+      return Response.json({ name: decodeURIComponent(url.split('/')[3]), version: '2.0.0' });
+    },
+    installer: {
+      inspect: (_, id) => id === 'opencode' ? null : { id, identity, kind: 'npm', runner: true },
+      version: (_, entry) => entry.id === 'codex' ? '0.180.0' : '1.0.0',
+      install: (_, id, entry, version) => { calls.push([id, version]); return 'updated'; },
+    } });
+  const { a, b, request, close } = await fixture({ compose: () => ({ providerUpdates }) });
+  t.after(close);
+  const discover = async (force = false) => (await request(a, 'updates', 'check', { force })).result;
+  const apply = (ticket, extra = {}, owner = a) => request(owner, 'updates', 'apply', { ticket, confirm: true, ...extra });
+  const result = await discover();
+  const [codex, claude, gemini, pi] = result.rows;
+  assert.equal(remote.length, 3);
+  assert.ok(remote.every(url => url.startsWith('https://registry.npmjs.org/')));
+  assert.equal(codex.state, 'incompatible');
+  assert.equal(codex.ticket, undefined);
+  assert.equal(JSON.stringify(result).includes('private-pi-proof'), false);
+  assert.equal((await apply(claude.ticket, { confirm: false })).status, 400);
+  assert.equal((await apply(claude.ticket, { command: 'not allowed' })).status, 400);
+  assert.equal((await apply(claude.ticket, {}, b)).result.state, 'stale');
+  busy = true;
+  assert.equal((await apply(claude.ticket)).result.state, 'busy');
+  busy = false;
+  identity = 'second';
+  assert.equal((await apply(claude.ticket)).result.state, 'stale');
+  identity = 'first';
+  assert.deepEqual(calls, []);
+  assert.equal((await apply(gemini.ticket)).result.state, 'updated');
+  assert.equal((await apply(gemini.ticket)).result.state, 'stale');
+  assert.equal((await apply(pi.ticket)).result.state, 'updated');
+  assert.deepEqual(calls, [['gemini', '2.0.0'], { action: 'update', confirm: true, expectedCurrentVersion: '1.0.0',
+    expectedLatestVersion: '1.1.0', confirmationId: 'private-pi-proof', __expectedCwd: 'fixture' }]);
+  const cached = await discover();
+  assert.equal(remote.length, 3);
+  const fresh = await discover(true);
+  assert.equal((await apply(cached.rows[1].ticket)).result.state, 'stale');
+  assert.equal(remote.length, 6);
+  now += 31 * 60 * 1000;
+  assert.equal((await apply(fresh.rows[1].ticket)).result.state, 'stale');
+  env.PI_GUI_OFFLINE = '1';
+  assert.deepEqual(await discover(true), { offline: true, rows: [] });
+  assert.equal(remote.length, 6);
+});
+
+test('provider installer verifies real npm layout and new version, never invokes a shim or project scripts', async t => {
+  const { createProviderInstaller } = require('../server/agent-platform/provider-install.js');
+  const { withExternalAgents, takeExternalSettings } = require('../server/agent-platform/external.js');
+  const { resolveEntry } = require('../server/agents/cli.js');
+  const { testTemp } = require('./fixtures/test-temp.cjs');
+  const win = process.platform === 'win32';
+  const world = fs.realpathSync.native(testTemp('pi-provider-install-'));
+  const prefix = path.join(world, 'user-npm'), bin = path.join(world, 'node');
+  const dir = path.join(prefix, win ? '' : 'lib', 'node_modules/@google/gemini-cli');
+  const npm = path.join(bin, win ? '' : '../lib', 'node_modules/npm/bin/npm-cli.js');
+  const cwd = path.join(world, 'project');
+  for (const folder of [dir, path.dirname(npm), bin, cwd]) fs.mkdirSync(folder, { recursive: true });
+  for (const file of [path.join(dir, 'cli.js'), npm, path.join(bin, win ? 'node.exe' : 'node')]) fs.writeFileSync(file, 'fixture');
+  const env = { HOME: world, PATH: bin, PI_GUI_GEMINI_PREFIX: prefix,
+    npm_config_registry: 'private', NODE_OPTIONS: 'private', ANTHROPIC_API_KEY: 'private' };
+  const write = version => fs.writeFileSync(path.join(dir, 'package.json'),
+    JSON.stringify({ name: '@google/gemini-cli', version, bin: { gemini: 'cli.js' } }));
+  write('0.74.1');
+  const scope = { cwd, projectId: 'test', workspaceId: 'project-test' };
+  const protectedRoots = () => [cwd];
+  const host = withExternalAgents({}, { projectDirectory: () => scope, protectedRoots },
+    { externalSettings: takeExternalSettings(env), registry: new Map([['gemini', { id: 'gemini', createInteractive() {} }]]), resolveEntry });
+  const row = () => host.externalCatalog(scope).find(entry => entry.id === 'gemini');
+  assert.equal(row().version, '0.74.1');
+  let change = false, reported = '0.74.1';
+  const { findNpmCli } = require('../server/environment-setup.js');
+  const { resolveExecutable } = require('../server/pi-launch.js');
+  const updater = createProviderInstaller({ host, protectedRoots, env, findNpmCli, resolveExecutable, resolveEntry, async run(options) {
+    assert.equal(options.inheritEnv, false);
+    assert.equal(JSON.stringify(options.env).includes('private'), false);
+    assert.notEqual(options.cwd, cwd);
+    if (options.args[0] === '--version') {
+      assert.deepEqual(options.entry.baseArgs, [path.join(dir, 'cli.js')]);
+      return { ok: true, stdout: reported };
+    }
+    assert.deepEqual(options.entry.baseArgs, [npm]);
+    assert.ok(options.args.includes('--ignore-scripts'));
+    assert.deepEqual(options.args.slice(-3), ['--prefix', prefix, '@google/gemini-cli@0.75.0']);
+    if (change) write('0.75.0');
+    return { ok: true };
+  } });
+  const target = updater.inspect(scope, 'gemini');
+  assert.equal(await updater.install(scope, 'gemini', target, '0.75.0'), 'unverified');
+  change = true;
+  assert.equal(await updater.install(scope, 'gemini', target, '0.75.0'), 'unverified');
+  write('0.74.1');
+  reported = '0.75.0';
+  assert.equal(await updater.install(scope, 'gemini', updater.inspect(scope, 'gemini'), '0.75.0'), 'updated');
+  assert.equal(row().available, true);
+  assert.equal(row().version, '0.75.0');
+  await assert.rejects(updater.install(scope, 'gemini', target, '0.75.0'));
+  write('0.76.0');
+  assert.equal(row().reason, 'profile_changed');
+  assert.equal(updater.inspect(scope, 'gemini'), null);
+});
+
+test('provider update checks reject an overlapping stale offer when forced refresh fails', async () => {
+  const { createProviderUpdates } = require('../server/agent-platform/provider-updates.js');
+  let broken = false;
+  const updates = createProviderUpdates({ ...updatePolicy, env: {}, currentCwd: () => 'fixture', busy: () => false,
+    piUpdate: { readStatus: () => ({ ok: true, updateAvailable: false }) }, withCli: work => work(),
+    request: async () => {
+      if (broken) throw Error('registry unavailable');
+      return Response.json({ name: '@google/gemini-cli', version: '2.0.0' });
+    },
+    installer: { inspect: (_, id) => id === 'gemini' ? { kind: 'npm', runner: true } : null,
+      version: () => '1.0.0', install: () => 'updated' },
+  });
+  const scope = { projectId: 'test' };
+  const { ticket } = (await updates.discover(scope, false)).rows[0];
+  assert.ok(ticket);
+  broken = true;
+  const results = await Promise.all([updates.discover(scope, false), updates.discover(scope, true)]);
+  for (const result of results) {
+    assert.equal(result.rows[0].state, 'error');
+    assert.equal(result.rows[0].ticket, undefined);
+  }
+  assert.equal((await updates.apply(scope, { ticket, confirm: true }, () => true)).state, 'stale');
 });

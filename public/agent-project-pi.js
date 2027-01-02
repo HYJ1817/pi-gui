@@ -46,7 +46,7 @@ function capabilities(bound, data, registry) {
     t('项目会话 ', 'Project session ') + (label(data?.sessionName) || label(owner?.sessionId)
       || (data?.preview ? t('尚未启动', 'Not started') : unknown)),
     t('工作目录 ', 'Working directory ') + scope.workspace.cwd,
-    t('沿用项目 Pi 的权限和审批，具体写权限未知', 'Uses project Pi permissions and approvals. Write access unknown.'),
+    t('沿用 Pi 的权限和审批，具体写权限未知', 'Uses Pi permissions and approvals. Write access unknown.'),
   ];
   const current = modelIdentity(data?.model);
   if (current.providerId && current.modelId) {
@@ -91,7 +91,7 @@ function projectCatalog(bound, data, registry, remember) {
     const provider = 'project-' + providerId;
     let source = providers.get(provider);
     if (!source) {
-      source = { id: provider, name: providerId + t(' · 项目 Pi', ' · Project Pi'), enabled: true,
+      source = { id: provider, name: providerId + ' · Pi', enabled: true,
         available, account: 'unknown', version: null, reason: available ? '' : 'model_unavailable',
         modelCount: 0, capabilities: [t('项目会话', 'Project session')] };
       providers.set(provider, source);
@@ -104,7 +104,7 @@ function projectCatalog(bound, data, registry, remember) {
     if (available) remember(row, model);
   }
   const ready = available && models.length > 0;
-  const executor = { id: agent, name: t('项目 Pi', 'Project Pi'), enabled: true,
+  const executor = { id: agent, name: 'Pi', enabled: true,
     available: ready, account: 'unknown', version: null, reason: ready ? '' : 'model_unavailable',
     modelCount: data?.catalogValid ? models.length : null, capabilities: capabilities(bound, data, registry) };
   if (models.some(row => row.cost)) executor.capabilities.push(t('目录费率按百万 token 计', 'Catalog rates per million tokens'));
