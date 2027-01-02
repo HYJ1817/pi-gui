@@ -342,6 +342,8 @@ test('unknown send performs only matching read reconciliation and cannot automat
   assert.equal(unknown.accepted, false);
   assert.equal(unknown.unknown, true);
   assert.deepEqual(api.snapshot(b).turns, []);
+  assert.equal(api.status(b).running, false);
+  assert.equal(api.status(b).sessionPreview.unknown, true);
   await api.submit({ binding: b, text: 'question' });
   assert.equal(calls.filter(method => method === 'submit').length, 1);
   matched = true;
@@ -390,6 +392,7 @@ test('native live acceptance requires the exact command, not a successful transp
   assert.equal(result.completed, false);
   assert.equal(api.snapshot(b).busy, true);
   assert.equal(api.snapshot(b).running, true);
+  assert.deepEqual(api.status(b).sessionPreview, { title: 'question', hasMessages: true, unknown: false });
 });
 
 test('backend pending live data alone does not prove native acceptance, read is bound to the pending command', async t => {

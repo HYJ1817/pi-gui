@@ -4,7 +4,7 @@ import { createSubagentTasks } from './subagent-tasks.js';
 import { runtimeTaskParent } from './subagent-scope.js';
 import { createBrowserLivePreview } from './browser-live-preview.js';
 import { allCommands } from './palette-model.js';
-import { runtimeDisplayTitle } from './session-title.js';
+import { primaryDisplayTitle, runtimeDisplayTitle } from './session-title.js';
 /* 普通会话的唯一呈现入口；显式 channel 可复用为受限子聊天。
  *
  * ---------- 它是什么 ----------
@@ -2982,7 +2982,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       && waitingForReply(record, view) && !isRuntimeCompacting(record);
   }
 
-  function currentPhase(record, view, transport) {
+  function currentPhase(record, view, transport, primaryState = null) {
     const compacting = isRuntimeCompacting(record) && record.item.lifecycle === 'ready';
     const alreadyVisible = compacting && executionSource(view.timeline, record).snapshot?.items?.some(item =>
       item.kind === 'compaction' && item.status === 'running' && view.timeline.execution.has(item.turnId));
@@ -2994,6 +2994,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       compactText: compacting ? runtimeCompactionStatus(record, { alreadyVisible }) : '',
       recovery: runnerExited(record),
       fallbackBusy: fallback?.active?.(id),
+      primaryState,
       attributed: () => {
         const failure = record.generationFailure;
         if (!failure) return record.timeline.at(-1)?.state === 'error';
@@ -4942,8 +4943,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       ? captureReadingPosition(output, output, { isPinned: false }) : null;
     root.hidden = !id;
     if (!id) { setThinkingFloatPaused(output, true); scrollButton.setRunning(false); subagentTasks?.setParent(null); browserPreview.leave(); messageImages.clear(); return; }
+    const primaryState = !channel ? primaryAgentRouting()?.snapshot(id, true) : null;
+    const externalHistory = primaryState?.turnCount > 0 || !!primaryState?.live || primaryState?.unknown ||
+      r?.item.primaryHistory && !primaryState?.restored;
     const heading = r?.item?.title || r?.item?.sessionName || models?.get(id)?.sessionName || r?.item?.workspace?.branch || '并行会话';
-    title.textContent = runtimeDisplayTitle(r?.item, heading, uiText('未命名会话', 'Untitled session'));
+    title.textContent = runtimeDisplayTitle(r?.item,
+      primaryDisplayTitle(r?.item, heading, primaryState, uiText('未命名会话', 'Untitled session')),
+      uiText('未命名会话', 'Untitled session'));
     title.title = title.textContent;
     if (active) publishTitle(title.textContent, r?.item);
     drawModels(r, view);
@@ -4961,7 +4967,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const thinkingNow = isSessionThinking(r?.item, r, view);
     if (!channel) {
       announceWorking(r, view);
-      const phase = currentPhase(r, view, transport);
+      const phase = currentPhase(r, view, transport, primaryState);
       root.dataset.phase = phase.kind;
       if (view.queuedInput && (view.queuedInput.input !== r?.activeTurnInput
         || view.queuedInput.sentFrom !== r?.userIndexSeq)) view.queuedInput = null;
@@ -5115,9 +5121,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         view.timeline.outcomeNodes.clear();
         view.timeline.settledTurns.clear();
         const curText = r?.text || '';
-        const emptyText = !curText && !channel && root.dataset.phase === 'draft'
+        const emptyText = !curText && !channel && root.dataset.phase === 'draft' && !externalHistory
           ? uiText('发送第一条消息，开始会话', 'Send a message to start this conversation')
-          : !curText && !channel && !r?.owner && r?.item.lifecycle === 'dormant'
+          : !curText && !channel && !externalHistory && !r?.owner && r?.item.lifecycle === 'dormant'
             && !r.item.hasHistory && r.item.provisional !== true && !view.pendingHistory
             ? uiText('没有可显示的历史内容。', 'No history content to display.') : '';
         // A backend handoff retains a plain summary while the execution
@@ -5192,7 +5198,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const selecting = navigationPending();
     input.readOnly = missingFolder || selecting || Boolean(r?.item.draftUnavailable) || Boolean(view.pendingSteer);
     input.placeholder = missingFolder ? uiText('仅可查看历史消息', 'History is read-only') : channel ? uiText('给子代理发送消息…', 'Message the subagent…')
-      : r?.item.provisional === true ? uiText('输入第一条消息…', 'Enter the first message…') : uiText('给当前会话发送任务…', 'Give the current session a task…');
+      : r?.item.provisional === true && !externalHistory ? uiText('输入第一条消息…', 'Enter the first message…') : uiText('给当前会话发送任务…', 'Give the current session a task…');
 
     /* 这些判据全部来自**当前会话自己的**视图态 —— A 的 pending 不会禁用 B 的控件。 */
     const live = Boolean(r?.owner), stopping = stoppingRun(r, view);
@@ -5256,7 +5262,6 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       stop.setAttribute('aria-label', stop.title);
       send.setAttribute('aria-busy', String(busy || submitting || view.attachments.some(a => a.restore === 'pending')));
     }
-    const primaryState = !channel && primaryAgentRouting()?.snapshot(id, true);
     if (primaryState?.selection || primaryState?.busy || primaryState?.running || primaryState?.cleanupPending) {
       const attachmentsBlocked = primaryState.selection?.permission === 'full' && view.attachments.length &&
         (!ownsUpload(id, view.uploadScope) || view.attachments.some(a => a.loading || attachmentSendBlocked(a) || !a.path));
@@ -5265,7 +5270,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         attachmentsBlocked || r?.item.activity === 'running' || r?.item.activity === 'stopping');
       send.title = uiText('发送消息', 'Send message');
       send.setAttribute('aria-label', send.title);
-      send.setAttribute('aria-busy', String(primaryState.busy || primaryState.running));
+      // An uncertain receipt locks resubmission, but it isn't ongoing work.
+      send.setAttribute('aria-busy', String(!primaryState.unknown && (primaryState.busy || primaryState.running)));
       enqueue.hidden = true; delivery.refresh(null, true);
       const nativeBusy = r?.item.activity === 'running' || r?.item.activity === 'stopping' || isRuntimeCompacting(r);
       if (!nativeBusy) {

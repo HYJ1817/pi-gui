@@ -140,6 +140,7 @@
 .rtc-agent-workspace {white-space:nowrap}
 .rtc-composer-actions>.rtc-send,.rtc-composer-actions>.rtc-stop{display:grid;place-items:center;width:28px;height:28px;min-height:28px;padding:0;border:0;border-radius:var(--radius-full)}
 .rtc-composer-actions>.rtc-send{overflow:visible;background:var(--ds-accent);color:var(--ui-on-primary)}
+.rtc-composer-actions>.rtc-send[aria-busy="true"]>[data-icon="paperPlane"]{display:none}
 .rtc-composer-actions>.rtc-send:disabled{opacity:1;background:var(--ds-send-disabled-bg);color:var(--ds-send-disabled-fg)}
 .rtc-composer-actions>.rtc-stop{background:var(--ds-bg-active);color:var(--ds-text-primary)}
 .rtc-composer-actions>.btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}

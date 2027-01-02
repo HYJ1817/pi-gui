@@ -1,5 +1,22 @@
 # 主聊天 Agent 接入验收
 
+## 2027-01-02 外部 Agent 首条问答和会话恢复
+
+Windows 主检出 `C:/pi-GUI`，本地和远端 main 均为 `2ddc29d21843a320c4649b713c55d0844ad24dd4`，工作区另有未提交改动。基线 CI 53228272630 的成功结果不覆盖这些改动。按用户要求使用真实模型和打包版主聊天，项目、GUI 数据和窗口配置位于临时目录，外部 CLI 使用已有原生账号。未运行离线套件或完整 npm test。
+
+final13 实测 Claude 和 Codex 回复后，输入框仍提示首条消息。重载后，未选中的外部会话显示「新会话」「未发送」。Gemini CLI 没有给出有效回执，界面却出现空会话引导和停止按钮。外部聊天的问答记录独立于 Pi 原生历史，侧栏、标题、引导和输入框现在按当前外部回合和回执显示，保留手动标题。重启后后台读取可见且已保留的外部会话，不启动 Pi。只缓存标题和状态。首次读取期间可能暂显默认标题。
+
+| 执行器 | 实际发送与观察 |
+| --- | --- |
+| Claude Code、Codex | final15 通过各自原生 CLI 选择 `raccoon/sn-deepseek-v4-1-flash-1214`，分别收到「Claude OK」「Codex OK」。final16 重启后从同一条 Codex 会话发出第二条，收到「第二轮通过」。切到 Claude 再返回，保留两轮和原题。 |
+| Pi | final15 使用本机网关的 `workbuddy/deepseek-v4.1-flash` 收到「Pi OK」，未复现同类问题。 |
+| OpenCode | 将桌面版内置 CLI 2.6.6 临时复制为测试进程 PATH 中的 `opencode.exe`，使用独立数据库。默认模型返回 401，另开临时会话指定其目录中的 `opencode/deepseek-v4.1-flash-free` 收到「OpenCode OK」。未改变系统 PATH。未验证桌面版自动发现。 |
+| Gemini CLI | 0.74.1 在主聊天没有可确认的回复，用同一启动参数单独运行也以 1 退出。只验证了「待核对」、禁止重发及恢复，未验证成功回复。 |
+
+final16 在中文、DPR 1.5、默认字号下重开上述真实记录。宽窗 1320×882 深色和 700×600 浅色各核对上述四种成功、一种明确失败和一种待核对，共 12/12。核对顶栏和侧栏同名、空态消失、输入提示更新、发送和停止按钮状态。另确认第二轮等待和完成时，转圈与发送图标不重叠。独立源码复审提出的预览读取失败后重试、待核对被旧实时状态遮挡两项已修复并复审。未做全局视觉矩阵、跨平台或安装包验收。
+
+本地入口 `.provider-settings-build-final16/dist-app/Pi GUI-win32-x64/Pi GUI.exe`，证据在同级 `dist-app/evidence/` 的 `results.json`、`verified-second.json`、`verified-*.png` 和 `codex-*.png`。受影响的 9 个打包前端文件与源码逐项比对一致。构建仍有 SEA 签名和 PDF.js 字体许可提示。需要对照改动前行为时可打开保留的 final13，使用独立数据目录。
+
 ## 2027-01-02 提供方重进和 Claude 配置模型
 
 Windows 主检出 `C:/pi-GUI`，`main` 和远端 `2ddc29d21843a320c4649b713c55d0844ad24dd4`，含本轮及前轮未提交改动。基线 CI 53228272630（push、attempt 1、CI gate 成功）未覆盖本地改动。本轮只调整此页的读取和原生 Claude 模型目录，复用已有搜索框、平坦行、开关和反馈区域。[界面行为](agent-platform-chat.md)与[投影边界](security.md#智能体提供方目录)已同步。

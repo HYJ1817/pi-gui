@@ -42,11 +42,11 @@ import { uiText } from './ui-language.js';
  *    一起重建的话，每敲一个字都会丢焦点与光标位置。搜索状态本体在
  *    `session-search.js` 里，本模块只负责「按状态决定列表区画什么」。
  */
-import { fetchSessions, switchSession, renameSession, archiveSession, deleteSession } from './api.js';
+import { agentPlatformRequest, fetchSessions, switchSession, renameSession, archiveSession, deleteSession } from './api.js';
 import { afterSessionSwitch } from './rpc.js';
 import { S, el as shellElements, ownsWorkspace } from './state.js';
 import { setTitleText } from './shell.js';
-import { isNewSessionEntry, projectSessionTitle, sessionDisplayTitle, runtimeDisplayTitle } from './session-title.js';
+import { isNewSessionEntry, primaryDisplayTitle, primarySessionPreview, projectSessionTitle, sessionDisplayTitle, runtimeDisplayTitle } from './session-title.js';
 import { fmtTime, sameProjectPath as samePath } from './util.js';
 import { feedbackContext, toast } from './ui/toast.js';
 import { confirmModal } from './ui/modal.js';
@@ -95,6 +95,52 @@ let runtimeHistoryHandler = null;
 let sessionOpenHandler = null;
 export function setSessionOpenHandler(fn) { sessionOpenHandler = typeof fn === 'function' ? fn : null; }
 let selectedConversation = null;
+const primaryProjections = new WeakMap();
+function previewKey(record) {
+  const item = record.item;
+  return JSON.stringify([runtimeStore.backendEpoch(), item.workspace?.workspaceEpoch,
+    item.nativeSessionId, record.branchEpoch]);
+}
+function primaryProjection(record) {
+  const cached = primaryProjections.get(record);
+  return cached && cached.key === previewKey(record) ? cached : null;
+}
+export function updatePrimarySession(state) {
+  const record = state?.conversationId && runtimeStore.get(state.conversationId);
+  if (!record || !state.restored && !state.unknown) return;
+  const prior = primaryProjection(record)?.sessionPreview;
+  const next = state.sessionPreview;
+  if (prior && prior.title === next.title && prior.hasMessages === next.hasMessages && prior.unknown === next.unknown) return;
+  primaryProjections.set(record, { key: previewKey(record), sessionPreview: next });
+  if (!prior && !next.hasMessages && !next.unknown && !record.item.primaryHistory) return;
+  updateProjectedRows();
+}
+
+// On restart only the selected conversation restores its timeline. For other
+// visible reserved drafts, read the existing ledger without selecting a chat,
+// starting Pi or keeping message bodies in the sidebar. A reservation alone
+// does not prove that the CLI received a message.
+async function restorePrimaryPreview(id) {
+  const record = runtimeStore.get(id);
+  if (!record?.item.primaryHistory || !record.item.projectDraft || record.owner || primaryProjection(record)) return;
+  const pending = { key: previewKey(record) };
+  primaryProjections.set(record, pending);
+  const { cwd, projectId, workspaceId, workspaceEpoch } = record.item.workspace;
+  try {
+    const response = await agentPlatformRequest(id, {
+      area: 'primary', method: 'read', params: {}, owner: null, branchEpoch: record.branchEpoch,
+      workspace: { cwd, projectId, workspaceId, workspaceEpoch },
+    });
+    if (response?.ok !== true || !Array.isArray(response.result?.turns) ||
+        runtimeStore.get(id) !== record || primaryProjection(record) !== pending ||
+        record.owner || !record.item.projectDraft || !record.item.primaryHistory) return;
+    pending.sessionPreview = primarySessionPreview(response.result);
+    updateProjectedRows();
+  } catch { /* A later refresh or opening the conversation can retry the read. */ }
+  finally {
+    if (!pending.sessionPreview && primaryProjections.get(record) === pending) primaryProjections.delete(record);
+  }
+}
 let selectionRevision = 0;
 const explicitListMotions = new Set();
 const sessionMotionAllowed = project => [...explicitListMotions].some(scope => samePath(scope.path, project));
@@ -491,6 +537,7 @@ function sessionMenuItems(s, row, titleEl, project, preview = false, refresh = n
  */
 function runtimeStatus(s) {
   if (!s.conversationId) return '';
+  if (s.primaryUnknown) return uiText('待核对', 'Unconfirmed');
   if (s.approval) return '待审批';
   if (s.activity === 'stopping') return '正在停止';
   if (s.activity === 'running' && !s.error) return '运行中';
@@ -976,7 +1023,9 @@ export function belongsToWithoutHistory(record) {
 // its server identity or hide a draft with input or an unresolved upload.
 function blankProjectSlot(record) {
   const { item, owner, draft } = record;
+  const preview = primaryProjection(record)?.sessionPreview;
   if (!item.projectDraft || !item.provisional || owner || item.primaryHistory || item.hasHistory || item.draftUnavailable
+    || preview?.hasMessages || preview?.unknown
     || draft || runtimeSubmissionPending(item.conversationId) || pendingProjectDraftSend(item)
     || restoreRuntimeDraft(projectRuntimeDraftKey(item)) || savedRuntimeInputs(record, runtimeStore.backendInstance())) return false;
   const uploads = readAttachmentSnapshot(provisionalAttachmentKey(record, runtimeStore.backendInstance()));
@@ -999,11 +1048,17 @@ export function projectSessionRows(sessions, project, worktreeProjectId = null, 
   const rows = [];
   function projectRow(record, native) {
     const item = record.item;
+    const primary = primaryProjection(record);
+    const preview = primary?.sessionPreview;
+    const primaryHistory = preview ? preview.hasMessages || preview.unknown : item.primaryHistory;
+    const displayTitle = primaryDisplayTitle(item, item.title, primary,
+      uiText('未命名会话', 'Untitled session'));
     return { ...native,
       id: native?.id || item.conversationId, conversationId: item.conversationId, sessionId: item.nativeSessionId,
-      pending: false, provisional: item.provisional === true, current: item.conversationId === selectedConversation, lifecycle: item.lifecycle, activity: item.activity,
+      pending: false, provisional: item.provisional === true && !primaryHistory, current: item.conversationId === selectedConversation, lifecycle: item.lifecycle, activity: item.activity,
+      primaryUnknown: preview?.unknown === true,
       withoutHistory: !native && belongsToWithoutHistory(record),
-      title: runtimeDisplayTitle(item, item.title, uiText('未命名会话', 'Untitled session')),
+      title: runtimeDisplayTitle(item, displayTitle, uiText('未命名会话', 'Untitled session')),
       titleSource: item.titleSource, titleRevision: item.titleRevision, createdAt: native?.createdAt || item.createdAt,
       attention: item.attention, outcome: item.outcome?.kind, approval: record.approvals.length > 0, error: item.error,
       runtimeOwner: item.owner, pullRequestUrl: item.pullRequestUrl, nativeListed: Boolean(native), updatedAt: native?.updatedAt || Date.parse(item.createdAt),
@@ -1030,6 +1085,7 @@ export function projectSessionRows(sessions, project, worktreeProjectId = null, 
 }
 
 function cachedRow(area, existingRows, session, onPick, project, refresh = null) {
+  if (session.conversationId && !session.current) void restorePrimaryPreview(session.conversationId);
   const key = session.conversationId || session.id;
   const previous = existingRows.get(key) || searchRowCaches.get(area)?.get(key);
   // Runtime selection changes only the row's selected paint and permissions.

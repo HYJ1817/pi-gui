@@ -211,9 +211,9 @@ export function createChatAgents({ pane, toast, cancelPending, readProjectModels
     cleanup() { const binding = bindingFor(); if (binding) void primary.cleanup(binding); },
   };
   configurePrimaryAgentRouting(primaryBridge);
-  primary.subscribe(() => {
+  primary.subscribe((state, key, current) => {
     primaryBridge.project(S.thread, undefined, 'classic');
-    onPrimaryChange();
+    onPrimaryChange(current ? state : null, key);
   });
   let primaryVisit;
   function refreshPrimary() {

@@ -127,7 +127,7 @@ export function projectPrimaryAgentTimeline(container, state, { mode = 'classic'
     row.assistant.dataset.state = streaming ? 'streaming' : turn.status === 'completed' ? 'complete' : turn.status;
     row.status.textContent = turn.status === 'failed' ? t('失败', 'Failed') :
       turn.status === 'interrupted' ? t('已中断', 'Interrupted') :
-      streaming ? state.stopping ? t('正在停止…', 'Stopping…') : t('正在回复…', 'Replying…') : '';
+      streaming && !state.unknown ? state.stopping ? t('正在停止…', 'Stopping…') : t('正在回复…', 'Replying…') : '';
     row.status.hidden = !row.status.textContent;
     const count = turn.anchor?.nativeUserCount ?? (Number.isSafeInteger(turn.anchor?.afterUserIndex)
       ? turn.anchor.afterUserIndex + 1 : undefined);

@@ -167,7 +167,7 @@ import { initDraft, draftSync, clearDraft } from './draft.js';
 import { onUiLanguageChange, shouldSendOnEnter, uiText } from './ui-language.js';
 import { startupNotice, NOTICE_ACTIONS } from './status-copy.js';
 import { showNotice, hideNotice } from './ui/notice.js';
-import { knownSessions, switchToSessionById } from './sessions.js';
+import { knownSessions, switchToSessionById, updatePrimarySession } from './sessions.js';
 import { initRightPane } from './right-pane.js';
 import { openSpecsPanel } from './specs-panel.js';
 import { openCollabPanel } from './collab-panel.js';
@@ -629,7 +629,11 @@ function openAgentWorkspace(anchor) { chatAgents.menu(anchor); }
 chatAgents = createChatAgents({ pane: rightPane, toast,
   followClassic: scrollBottom,
   readProjectModels: (scope, owner, dormant) => readProjectSettings(scope, owner, runtimeModels, dormant),
-  onPrimaryChange: () => { renderModelControls(); runtimeConversation.draw(); },
+  onPrimaryChange: state => {
+    renderModelControls();
+    runtimeConversation.draw();
+    updatePrimarySession(state);
+  },
   cancelPending: () => { if (!sessionSelection.selectionIsLatest()) sessionSelection.cancelPending(); },
 });
 const agentWorkspaceTrigger = $('btnAgentWorkspace');

@@ -1,5 +1,6 @@
 import { uiText as t } from './ui-language.js';
 import { attachmentSendBlocked } from './attachment-types.js';
+import { primarySessionPreview } from './session-title.js';
 
 // Stable transcript identity is distinct from the full owner authorizing a
 // request. A restarted runtime must never inherit an old request's callbacks.
@@ -93,18 +94,21 @@ export function createPrimaryAgentChat({ invoke, confirm = defaultConfirm, notif
   }
   function stateOf(entry, lightweight = false) {
     const job = entry.job, read = entry.read;
+    const unknown = job?.unknown === true || read?.status === 'unknown';
+    const live = read?.live ? { ...read.live,
+      prompt: read.live.prompt ?? job?.prompt ?? '', execution: read.live.execution ?? job?.selection,
+    } : null;
     return copy({
-      key: entry.key, selectionRevision: entry.selectionRevision, restored: !!read, selection: entry.selection, id: read?.id, revision: read?.revision ?? 0,
+      key: entry.key, conversationId: entry.binding.conversationId ?? null, selectionRevision: entry.selectionRevision, restored: !!read, selection: entry.selection, id: read?.id, revision: read?.revision ?? 0,
       nativeOnly: read?.nativeOnly === true, saving: !!entry.saving,
       needsPiHandoff: read?.needsPiHandoff, turnCount: read?.turns?.length ?? 0,
-      turns: lightweight ? [] : read?.turns ?? [], live: read?.live ? { ...read.live,
-        prompt: read.live.prompt ?? job?.prompt ?? '', execution: read.live.execution ?? job?.selection,
-      } : null, status: read?.status ?? 'idle',
+      sessionPreview: primarySessionPreview({ turns: read?.turns, live, unknown }),
+      turns: lightweight ? [] : read?.turns ?? [], live, status: read?.status ?? 'idle',
       busy: !!job || read?.cleanupPending === true || read?.status === 'running' || read?.status === 'unknown',
-      running: job?.phase === 'sending' && !job.settled && !job.rejected || read?.status === 'running',
+      running: read?.status === 'running' || job?.phase === 'sending' && !unknown && !job.settled && !job.rejected,
       stopping: job?.stopping === true, cleanupPending: read?.cleanupPending === true,
       preparing: job?.phase === 'preparing', confirming: job?.phase === 'confirming',
-      unknown: job?.unknown === true || read?.status === 'unknown',
+      unknown,
       commandId: job?.commandId ?? read?.commandId, error: entry.error,
       nativeInputs: lightweight ? [] : read?.nativeInputs ?? [],
       activeSelection: job?.selection ?? null, draftRevision: job?.draftRevision,
@@ -115,7 +119,7 @@ export function createPrimaryAgentChat({ invoke, confirm = defaultConfirm, notif
     if (code) entry.error = code;
     const state = stateOf(entry);
     for (const listener of listeners) {
-      try { listener(state, entry.key); } catch { /* Observers cannot settle a request. */ }
+      try { listener(state, entry.key, bound(entry.binding)); } catch { /* Observers cannot settle a request. */ }
     }
     if (code && bound(entry.binding)) {
       try { notify(t(...messages[code]), state); } catch { /* Notification is an observer. */ }

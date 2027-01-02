@@ -7,7 +7,7 @@
 const assert = require('node:assert/strict');
 
 (async () => {
-  const { isNewSessionEntry, projectSessionTitle, sessionDisplayTitle } = await import('../public/session-title.js');
+  const { isNewSessionEntry, primaryDisplayTitle, primarySessionPreview, projectSessionTitle, sessionDisplayTitle } = await import('../public/session-title.js');
 
   const sessions = [
     { id: 'current', title: '你好', current: true, pending: false },
@@ -81,7 +81,26 @@ const assert = require('node:assert/strict');
   assert.equal(sessionDisplayTitle({ title: '真实标题' }, '未命名'), '真实标题');
   assert.equal(sessionDisplayTitle(null, '未命名'), '未命名');
 
-  // 11. 新建会话：只认 pending 或「之前没见过的 ID」，旧列表的 current 不算
+  // 11. 外部 Agent 已有回合时，「新会话」只是默认占位标题，应投影首条问题。
+  assert.equal(primaryDisplayTitle({ title: '新会话' }, '新会话', {
+    turns: [{ prompt: '你好，请检查真实会话状态' }],
+  }), '你好，请检查真实会话状态');
+  assert.equal(primaryDisplayTitle({ title: '已确认标题' }, '已确认标题', {
+    turns: [{ prompt: '不应覆盖已确认标题' }],
+  }), '已确认标题');
+  const live = { prompt: '首条问题\n\n<pi-file name="笔记" meta="文本">\n正文\n</pi-file>\n正文' };
+  const sessionPreview = primarySessionPreview({ live });
+  assert.deepEqual(sessionPreview, { title: '首条问题', hasMessages: true, unknown: false });
+  assert.equal(primaryDisplayTitle({ titleSource: 'default' }, '新会话', { sessionPreview }), '首条问题');
+  assert.equal(primaryDisplayTitle({ titleSource: 'manual' }, '新会话', { sessionPreview }), '新会话');
+  assert.equal(primaryDisplayTitle({ titleSource: 'manual', sessionName: '保留名字' }, '保留名字', { live }), '保留名字');
+  assert.equal(primaryDisplayTitle({}, '新会话', { turns: [live], live: { prompt: '第二条' } }), '首条问题');
+  assert.equal(primaryDisplayTitle({}, '新会话', { turns: [{ prompt: 'password=private' }] }), '未命名会话');
+  assert.equal(primaryDisplayTitle({}, '新会话', { turns: [], status: 'unknown' }), '未命名会话');
+  assert.equal(primaryDisplayTitle({}, '新会话', { turns: [], status: 'idle' }), '新会话');
+  assert.equal(primarySessionPreview({ live, unknown: true }).unknown, true);
+
+  // 12. 新建会话：只认 pending 或「之前没见过的 ID」，旧列表的 current 不算
   const known = new Set(['old-a', 'old-b']);
   assert.equal(isNewSessionEntry({ id: 'old-a', current: true }, 'old-b', known), false, '旧列表 current 不能冒充新会话');
   assert.equal(isNewSessionEntry({ id: 'old-b', current: true }, 'old-b', known), false, '切换前那条不能冒充新会话');
@@ -90,7 +109,7 @@ const assert = require('node:assert/strict');
   assert.equal(isNewSessionEntry(null, 'old-b', known), false);
   assert.equal(isNewSessionEntry({ id: '' }, 'old-b', known), false);
 
-  console.log('session-title: 11 组投影用例全部通过');
+  console.log('session-title: 12 组投影用例全部通过');
 })().catch((err) => {
   console.error('session-title 测试失败：', err);
   process.exit(1);
