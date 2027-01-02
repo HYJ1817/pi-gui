@@ -2,6 +2,7 @@
 // and primary chat have their own session lifecycle in interactive-adapter.
 import fs from 'node:fs';
 import path from 'node:path';
+import { isInside } from '../../lib/safe-path.js';
 import { nativeAgentEnv } from '../child-env.js';
 import { DEFAULT_MAX_STDOUT, DEFAULT_TIMEOUT_MS, resolveEntry, runCli } from './cli.js';
 import { createAdapterInteractive } from './interactive-adapter.js';
@@ -14,7 +15,24 @@ const BIN = 'claude';
 function resolveClaude(env) {
   const home = env.HOME || env.USERPROFILE;
   const explicit = env.PI_GUI_CLAUDE_EXE;
-  if (process.platform === 'win32' && (explicit !== undefined || home && !env.PI_GUI_CLAUDE_PREFIX)) {
+  const prefix = env.PI_GUI_CLAUDE_PREFIX;
+  if (prefix !== undefined) {
+    const invalid = { ok: false, reason: 'invalid_configuration', detail: '请指定 Claude 的绝对安装目录并检查包入口' };
+    if (explicit !== undefined || !path.isAbsolute(prefix)) return invalid;
+    try {
+      const entry = resolveEntry({ pkgName: PKG, binName: BIN, env: { PREFIX: prefix } });
+      if (!entry.ok) return entry;
+      // Resolve before runCli changes cwd. A global fallback or a shim must
+      // not substitute a different program for the configured installation.
+      const packageDir = fs.realpathSync.native(entry.packageDir);
+      const entryPath = fs.realpathSync.native(entry.entryPath);
+      if (!isInside(fs.realpathSync.native(prefix), packageDir) || !isInside(packageDir, entryPath) ||
+          !fs.statSync(entryPath).isFile() || entry.kind === 'exe' && entry.baseArgs.length) return invalid;
+      return { ...entry, packageDir, entryPath, cmd: entry.kind === 'node' ? process.execPath : entryPath,
+        baseArgs: entry.kind === 'node' ? [entryPath] : [] };
+    } catch { return invalid; }
+  }
+  if (process.platform === 'win32' && (explicit !== undefined || home)) {
     const binary = explicit ?? path.join(home, '.local', 'bin', 'claude.exe');
     try {
       if (path.isAbsolute(binary) && path.basename(binary).toLowerCase() === 'claude.exe') {
@@ -26,7 +44,7 @@ function resolveClaude(env) {
     } catch { /* No standalone installation. Check the npm bin next. */ }
     if (explicit !== undefined) return { ok: false, reason: 'entry-missing', detail: '未找到指定的 Claude 可执行文件' };
   }
-  return resolveEntry({ pkgName: PKG, binName: BIN, env: env.PI_GUI_CLAUDE_PREFIX ? { PREFIX: env.PI_GUI_CLAUDE_PREFIX } : env });
+  return resolveEntry({ pkgName: PKG, binName: BIN, env });
 }
 
 function brief(value, max = 400) {

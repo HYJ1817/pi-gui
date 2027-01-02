@@ -99,3 +99,30 @@ test('Windows Planner detects a standalone Claude executable without running it'
   }
   assert.equal(createClaudeAdapter({ env: { USERPROFILE: home, PI_GUI_CLAUDE_EXE: 'relative.exe' } }).detect().available, false);
 });
+
+test('Planner binds an explicit Claude prefix to the installed package before switching task cwd', () => {
+  const { createClaudeAdapter } = require('../server/agents/claude.js');
+  const root = testTemp('pi-native-claude-prefix-');
+  const prefix = path.join(root, 'install');
+  const pkg = path.join(prefix, 'node_modules', '@anthropic-ai', 'claude-code');
+  const detect = location => createClaudeAdapter({ env: { PI_GUI_CLAUDE_PREFIX: location } }).detect();
+  const setBin = claude => fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({
+    name: '@anthropic-ai/claude-code', version: '2.1.142', bin: { claude },
+  }));
+  fs.mkdirSync(pkg, { recursive: true });
+  const script = path.join(pkg, 'agent.cjs');
+  fs.writeFileSync(script, '// fixture');
+  setBin('agent.cjs');
+  const found = detect(prefix);
+  assert.equal(found.available, true);
+  assert.deepEqual(found.entry.baseArgs, [fs.realpathSync.native(script)]);
+  const relative = path.relative(process.cwd(), prefix);
+  assert.equal(detect(path.isAbsolute(relative) ? 'install' : relative).reason, 'invalid_configuration');
+  assert.equal(detect('').available, false);
+  fs.writeFileSync(path.join(prefix, 'outside.cjs'), '// outside package');
+  setBin('../../../outside.cjs');
+  assert.equal(detect(prefix).available, false);
+  fs.writeFileSync(path.join(pkg, 'shim.cmd'), 'rem fixture');
+  setBin('shim.cmd');
+  assert.equal(detect(prefix).available, false);
+});
