@@ -36,10 +36,9 @@ import { modelIdentity, modelCapability, modelCapabilitySummary } from './model-
 import { thinkingAvailability as sharedThinkingAvailability } from './thinking-availability.js';
 import { pickerProviderEnabled, pickerProvidersNotice, retryPickerProviders } from './provider-management/picker-visibility.js';
 import { uiText } from './ui-language.js';
-import { agentDirectory, chatProfile } from './agent-selector.js';
-import { agentGlyph } from './agent-model-menu.js';
+import { nativeDefault, primaryDirectory, reasonText } from './agent-selector.js';
 import { agentVisible } from './agent-visibility.js';
-import { modelList } from './agent-model-list.js';
+import { mainChatAgent, mainChatEntry, modelList, reviewerName } from './agent-model-list.js';
 
 /* Thinking 档位的说明文案。这是**展示文案**不是档位清单 —— 档位一律来自 Pi 的
  * get_available_thinking_levels；这里只是给已知的名字配一句人话，配不上就不配。 */
@@ -466,6 +465,12 @@ function createModelSearch() {
 
 /* ---------- Chip 状态 ---------- */
 
+export function nativeModelChip({ agent, model, reasoning }) {
+  const label = reviewerName(agent) + ' · ' + (model === 'native/default' ? nativeDefault() : model);
+  const badge = reasoning && reasoning !== 'default' ? reasoning : '';
+  return { label, badge, title: badge ? label + ' · ' + badge : label };
+}
+
 export function projectModelTitle(model, thinking, preview = false) {
   const { providerId, modelId } = modelIdentity(model);
   const label = model?.name || modelId || uiText('模型', 'Model');
@@ -646,15 +651,23 @@ export function renderModelPicker({
   /* 输入框保留用户原样大小写与光标；匹配时才折叠大小写。
    * menuState.query 也存原样，重绘回来才不会把「GLM」改写成「glm」。 */
   const query = previousQuery.trim().toLocaleLowerCase();
-  const agentEntries = detection.directory ? detection.directory.agents
-    .filter(agent => agentVisible(agent.id))
-    .map(agent => ({
-      ...agent, name: agent.id === 'pi' ? uiText('隔离 Pi', 'Isolated Pi') : agent.name,
-      count: detection.directory.entries.filter(entry => entry.driver.id === agent.id && entry.available).length,
-    })).filter(agent => agent.count > 0) : [];
-  let section = previousSection || (routes && primary && 'agent:' + primary.agent);
+  const visibleModels = detection.directory?.entries.filter(entry =>
+    mainChatEntry(entry) && agentVisible(entry.driver.id)) ?? [];
+  const alternatives = modelList(visibleModels, { query });
+  const agentEntries = (detection.directory?.agents ?? [])
+    .filter(agent => mainChatAgent(agent.id) && agentVisible(agent.id))
+    .map(agent => ({ ...agent, count: visibleModels.filter(entry =>
+      entry.driver.id === agent.id && entry.available).length }))
+    .filter(agent => agent.count || !agent.available && agent.reason &&
+      !['disabled', 'unsupported', 'not_installed', 'unsupported_platform', 'dedicated_profile_missing'].includes(agent.reason));
+  let section = previousSection || (routes && mainChatAgent(primary?.agent) ? 'agent:' + primary.agent : null);
   if (section === 'agents' && agentEntries.length) section = 'agent:' + agentEntries[0].id;
-  if (!routes && section?.startsWith('agent:')) section = null;
+  // An outstanding probe has no rows yet. Keep the current driver's tab
+  // through that redraw, without overriding a user's intervening tab click.
+  if (section?.startsWith('agent:') && (!routes || (detection.directory || detection.failed) &&
+      !agentEntries.some(agent => section === 'agent:' + agent.id))) section = null;
+  if (section === 'agents' && detection.directory && !agentEntries.length) section = null;
+  if (!section && !list.length && detection.failed) section = 'agents';
   if (routes && !list.length && agentEntries.length && section !== 'project' && !section?.startsWith('agent:')) section = 'agent:' + agentEntries[0].id;
   if (!query) {
     if (!(routes && (section === 'agents' || section === 'project' && primary && !list.length)) && !sectionExists(section, recent.length, groups)) {
@@ -666,7 +679,7 @@ export function renderModelPicker({
     }
   }
   menuState = { section, query: previousQuery, visit: routes, detection };
-  const agentPane = routes && !query && (section === 'agents' || section.startsWith('agent:'));
+  const agentPane = routes && !query && (section === 'agents' || section?.startsWith('agent:'));
 
   if (agentPane && routes.openSettings) renderOptions.agentSettings = routes.openSettings;
   if (!wasOpen) pop.replaceChildren();
@@ -692,9 +705,7 @@ export function renderModelPicker({
     try {
       const result = await routes.probe();
       if (!valid()) return;
-      const { models } = chatProfile(result);
-      if (!result.catalog) throw Error('catalog');
-      detection.directory = agentDirectory(result.catalog, null, new Set(models.map(model => model.id)));
+      detection.directory = primaryDirectory(result);
       detection.result = result;
     } catch {
       if (valid()) detection.failed = true;
@@ -727,8 +738,6 @@ export function renderModelPicker({
   if (!list.length && routes?.useProject && !query && (primary || agentEntries.length)) railEntries.push({
     section: 'project', label: uiText('项目 Pi', 'Project Pi'), count: '', agent: 'pi-runtime', active: section === 'project' || !primary && !agentPane,
   });
-  const alternatives = detection.directory ? modelList(detection.directory.entries, { query })
-    .filter(item => agentVisible(item.entry.driver.id)) : [];
   const searchResults = query && (list.length || catalogValid || alternatives.length);
   if (searchResults) {
     railEntries.push({ section: 'search', label: uiText('搜索结果', 'Results'), count: matches.length + alternatives.length, active: true });
@@ -754,12 +763,12 @@ export function renderModelPicker({
       });
     }
     for (const agent of agentEntries) {
-      railEntries.push({ section: 'agent:' + agent.id, label: agent.name, count: agent.count,
+      railEntries.push({ section: 'agent:' + agent.id, label: agent.name, count: agent.count || '!',
         active: section === 'agent:' + agent.id, agent: agent.id });
     }
   }
 
-  if (routes && !agentEntries.length) railEntries.push({ section: 'agents', label: uiText('其他 Agent', 'Other agents'),
+  if (routes && detection.failed && !query) railEntries.push({ section: 'agents', label: uiText('检测失败', 'Check failed'),
     count: '', active: section === 'agents' && !query });
   for (const entry of railEntries) {
     const item = document.createElement('button');
@@ -778,16 +787,13 @@ export function renderModelPicker({
     const count = document.createElement('span');
     count.className = 'model-rail-count pop-provider-count';
     count.textContent = String(entry.count);
-    if (entry.agent || entry.provider) item.append(createIcon(agentGlyph(entry.agent || 'pi'), {
-      size: 15, ownerDocument: document,
-    }));
     item.append(name, count);
 
     item.onclick = () => {
       if (!menuCurrent() || isPopoverComposing()) return;
       if (entry.section === 'project') {
-        closePop({ restoreFocus: true, immediate: true });
         routes.useProject();
+        closePop({ restoreFocus: true, immediate: true });
         return;
       }
       if (entry.section !== 'search') search.value = '';
@@ -871,6 +877,8 @@ export function renderModelPicker({
     return item;
   };
 
+  const accessLabel = uiText('完整权限 · 原生工具', 'Full access · Native tools');
+  let nativeThinking = null;
   const agentRows = () => {
     const rows = !query && section?.startsWith('agent:')
       ? alternatives.filter(item => item.entry.driver.id === section.slice('agent:'.length)) : alternatives;
@@ -880,38 +888,73 @@ export function renderModelPicker({
       // Keep the disambiguator intact even when a model ID equals the driver name.
       const origin = new Set([entry.driver.name, entry.provider.name]);
       for (const name of source.split(' · ')) origin.delete(name);
-      const sub = [...origin, source, route.permission === 'full'
-        ? uiText('完整权限 · 原生工具', 'Full access · Native tools')
-        : uiText('隔离 · 无工具', 'Isolated · No tools')].filter(Boolean).join(' · ');
+      const detail = [...origin, source].filter(Boolean).join(' · ');
       const on = primary?.agent === route.agent && primary.provider === route.provider && primary.model === route.model;
+      const currentLevel = on ? primary.reasoning ?? 'default' : 'default';
+      const unavailable = !entry.levels.includes(currentLevel);
+      const adjustable = entry.levels.length > 1;
+      const resetHint = unavailable && !adjustable
+        ? uiText('档位不可用，点击恢复默认', 'Level unavailable. Click to reset') : '';
+      const sub = [query ? detail : source !== entry.driver.name && source, resetHint].filter(Boolean).join(' · ');
+      let submitted = false;
+      const selectLevel = reasoning => {
+        if (submitted || !menuCurrent() || !routes.current() || !listWrap.contains(item) ||
+            isPopoverComposing() || !entry.levels.includes(reasoning)) return false;
+        // Both shells redraw from the selected route. Retire the old row
+        // immediately so a second event cannot repeat this selection.
+        submitted = true;
+        if (routes.select({ ...route, reasoning }, detection.result) === false) {
+          submitted = false;
+          return false;
+        }
+        if (!adjustable && currentAnchor() === targetAnchor) closePop({ restoreFocus: true, immediate: true });
+        return true;
+      };
       const item = popItem({ label, sub, on, onClick() {
-        if (!menuCurrent() || !routes.current() || !listWrap.contains(item) || isPopoverComposing()) return;
-        closePop({ restoreFocus: true, immediate: true });
-        routes.select(route, detection.result);
+        if (!menuCurrent() || !routes.current() || isPopoverComposing()) return;
+        // Leave mixed search before revealing a parameter specific to this agent.
+        if (query && matches.length && adjustable) {
+          search.value = '';
+          menuState.section = 'agent:' + route.agent;
+          if (on && !unavailable) return renderModelPicker({ ...activeMenuOptions, preserve: true });
+        }
+        if (!on || !adjustable || unavailable) selectLevel('default');
       } });
       item.classList.add('ui3-model-item');
       item.dataset.agent = route.agent;
-      item.title = [entry.driver.name, route.provider, route.model].join(' · ');
-      item.setAttribute('aria-label', `${label} · ${sub}`);
+      item.title = [entry.driver.name, route.model === 'native/default' ? label : route.model, accessLabel].join(' · ');
+      item.setAttribute('aria-label', [label, detail, resetHint, accessLabel].filter(Boolean).join(' · '));
       item.dataset.modelId = route.model;
       item.setAttribute('role', 'menuitemradio');
       item.setAttribute('aria-checked', String(on));
       markFocusable(item, 'agent:' + entry.key);
       listWrap.append(item);
+      if (on && adjustable && !matches.length) {
+        nativeThinking = { key: 'agent:' + entry.key, levels: entry.levels, currentLevel, selectLevel };
+      }
     }
   };
   if (agentPane) {
     const selectedAgent = agentEntries.find(agent => section === 'agent:' + agent.id);
-    paneTitle.textContent = selectedAgent?.name || uiText('其他 Agent', 'Other agents');
+    paneTitle.textContent = selectedAgent?.name || uiText('智能体提供方', 'Agent providers');
     paneCount.textContent = selectedAgent ? String(selectedAgent.count) : '';
-    if (selectedAgent) agentRows();
-    else {
+    if (selectedAgent?.count) {
+      const access = document.createElement('span');
+      access.className = 'model-native-access';
+      access.textContent = uiText('完整权限', 'Full access');
+      access.title = accessLabel;
+      paneHead.append(access);
+      agentRows();
+    } else {
       if (detection.failed) addGroupLabel(uiText('检测失败，请重试', 'Check failed. Try again.'));
-      else if (detection.directory) addGroupLabel(uiText('暂无可用模型', 'No models available'));
+      else if (selectedAgent) addGroupLabel(reasonText(selectedAgent.reason));
+      else if (!detection.directory) addGroupLabel(uiText('正在检测…', 'Checking…'));
       const button = popItem({ label: uiText('刷新 Agent 列表', 'Refresh agents'), onClick() {
         if (!menuCurrent() || !routes.current() || detection.pending || isPopoverComposing()) return;
         detection.result = detection.directory = null;
         detection.failed = false;
+        button.disabled = true;
+        button.setAttribute('aria-busy', 'true');
         void probeAgents();
       } });
       button.dataset.agentProbe = '';
@@ -964,7 +1007,6 @@ export function renderModelPicker({
         for (const model of providerModels) addRow(model, { showProvider: true });
       }
       if (alternatives.length) {
-        addGroupLabel(uiText('其他 Agent', 'Other agents'));
         agentRows();
       }
     }
@@ -1001,21 +1043,32 @@ export function renderModelPicker({
   if (!body.parentElement) pop.appendChild(body);
 
   /* ---------- 底部：思考等级档位滑块（UI Moments Notch Slider） ---------- */
-  // Only a native-only search can expose the project's reasoning controls.
-  const hideThinking = Boolean(primary || agentPane || (routes && query && (!matches.length || alternatives.length)));
-  const canSelectThinking = !hideThinking && availability.state === 'ready' && !pending && !thinkingBusy;
+  // Only the checked row can supply an agent's levels, including in search.
+  const thinkingState = nativeThinking ? 'ready' : availability.state;
+  const thinkingCurrentLevel = nativeThinking?.currentLevel ?? currentLevel;
+  const thinkingModelKey = nativeThinking?.key ?? currentKey;
+  const thinkingBusyNow = !nativeThinking && thinkingBusy;
+  const hideThinking = Boolean(!nativeThinking && (primary || agentPane ||
+    (routes && query && (!matches.length || alternatives.length))));
+  if (nativeThinking || hideThinking) focusThinkingSliderOnNextReady = false;
+  const canSelectThinking = nativeThinking ? routes.current()
+    : !hideThinking && thinkingState === 'ready' && !pending && !thinkingBusy;
   const thinkSection = pop.querySelector(':scope > .model-thinking') || document.createElement('div');
   thinkSection.className = 'model-thinking';
   thinkSection.hidden = hideThinking;
-  thinkSection.setAttribute('aria-busy', String(modelBusy || Boolean(thinkingBusy)));
+  thinkSection.setAttribute('aria-busy', String(!nativeThinking && (modelBusy || thinkingBusy)));
 
-  const sliderLevels = availability.levels;
+  const sliderLevels = nativeThinking?.levels ?? availability.levels;
+  const levelLabel = level => {
+    if (nativeThinking && !sliderLevels.includes(level)) return level + uiText('（不可用）', ' (unavailable)');
+    return level === 'default' ? uiText('默认', 'Default') : level;
+  };
   const levelsKey = sliderLevels.join('\u0000');
   const existingSlider = wasOpen ? thinkSection.querySelector(':scope > .model-thinking-slider') : null;
   const canReuseSlider = Boolean(
     preserve && wasOpen && existingSlider && typeof existingSlider._sync === 'function'
     && sliderLevels.length > 0
-    && existingSlider.dataset.modelKey === currentKey
+    && existingSlider.dataset.modelKey === thinkingModelKey
     && existingSlider.dataset.levelsKey === levelsKey,
   );
 
@@ -1027,27 +1080,27 @@ export function renderModelPicker({
     thinkHead.className = 'model-thinking-head';
     const thinkLabel = document.createElement('span');
     thinkLabel.className = 'model-thinking-label';
-    thinkLabel.textContent = '推理';
+    thinkLabel.textContent = uiText('推理', 'Reasoning');
     thinkCurrent = document.createElement('span');
     thinkCurrent.className = 'model-thinking-current';
     thinkHead.append(thinkLabel, thinkCurrent);
     thinkSection.appendChild(thinkHead);
   }
-  thinkCurrent.textContent = (thinkingBusy || availability.state === 'pending')
+  thinkCurrent.textContent = (thinkingBusyNow || thinkingState === 'pending')
     ? ''
-    : availability.state === 'ready'
-      ? (currentLevel || '—')
-      : '不可用';
+    : thinkingState === 'ready'
+      ? levelLabel(thinkingCurrentLevel || '—')
+      : uiText('不可用', 'Unavailable');
   thinkCurrent.hidden = !thinkCurrent.textContent;
 
   let stateBanner = thinkSection.querySelector(':scope > .ui3-think-state');
-  if (availability.state !== 'ready' && availability.state !== 'pending') {
+  if (thinkingState !== 'ready' && thinkingState !== 'pending') {
     if (!stateBanner) {
       stateBanner = document.createElement('div');
       stateBanner.className = 'ui3-think-state';
       thinkHead.after(stateBanner);
     }
-    stateBanner.dataset.state = availability.state;
+    stateBanner.dataset.state = thinkingState;
     stateBanner.textContent = availability.detail;
   } else if (stateBanner) {
     stateBanner.remove();
@@ -1055,15 +1108,16 @@ export function renderModelPicker({
 
   let rangeEl = null;
   if (canReuseSlider) {
-    existingSlider._sync({ currentLevel, canSelectThinking, thinkingBusy, renderOptions, thinkCurrent, isDragHold: keepDragHold });
+    existingSlider._sync({ currentLevel: thinkingCurrentLevel, canSelectThinking, nativeThinking,
+      thinkingBusy: thinkingBusyNow, renderOptions, thinkCurrent, isDragHold: keepDragHold });
     rangeEl = existingSlider.querySelector('.model-thinking-range');
   } else {
     existingSlider?.remove();
     if (sliderLevels.length) {
-      const selectedIndex = Math.max(0, sliderLevels.indexOf(currentLevel));
+      const selectedIndex = Math.max(0, sliderLevels.indexOf(thinkingCurrentLevel));
       const slider = document.createElement('div');
       slider.className = 'model-thinking-slider';
-      slider.dataset.modelKey = currentKey;
+      slider.dataset.modelKey = thinkingModelKey;
       slider.dataset.levelsKey = levelsKey;
       slider.dataset.disabled = String(!canSelectThinking);
       slider.style.setProperty('--stop-count', String(sliderLevels.length));
@@ -1073,7 +1127,7 @@ export function renderModelPicker({
       const ticks = document.createElement('div');
       ticks.className = 'model-thinking-ticks';
       ticks.setAttribute('role', 'radiogroup');
-      ticks.setAttribute('aria-label', '思考等级');
+      ticks.setAttribute('aria-label', uiText('思考等级', 'Reasoning level'));
       const tickNodes = new Map();
 
       const railEl = document.createElement('div');
@@ -1101,15 +1155,16 @@ export function renderModelPicker({
       range.step = '1';
       range.value = String(selectedIndex);
       range.disabled = !canSelectThinking;
-      range.setAttribute('aria-label', '思考等级');
-      range.setAttribute('aria-valuetext', currentLevel || sliderLevels[selectedIndex] || '');
+      range.setAttribute('aria-label', uiText('思考等级', 'Reasoning level'));
+      range.setAttribute('aria-valuetext', levelLabel(thinkingCurrentLevel || sliderLevels[selectedIndex] || ''));
       markFocusable(range, 'slider');
       rangeEl = range;
 
       let state = {
-        currentLevel,
+        currentLevel: thinkingCurrentLevel,
+        nativeThinking,
         canSelectThinking,
-        thinkingBusy,
+        thinkingBusy: thinkingBusyNow,
         renderOptions,
         thinkCurrent,
         dragVisualIndex: null,
@@ -1122,8 +1177,7 @@ export function renderModelPicker({
       /* 拖动中的预览只改视觉：同一份 Range 节点、同一份 tick 节点，不重绘菜单。
        * continuousIndex 允许指针拖动期间滑块连续跟手，松手后再弹性吸附到离散档位。 */
       const paintPreview = (level, continuousIndex = null) => {
-        const index = sliderLevels.indexOf(level);
-        if (index < 0) return;
+        const index = Math.max(0, sliderLevels.indexOf(level));
         const visualIndex = Number.isFinite(continuousIndex) ? continuousIndex : index;
         slider.style.setProperty('--v', String(visualIndex));
         slider.style.setProperty('--thinking-progress', `${(index / sliderLevels.length) * 100}%`);
@@ -1133,20 +1187,17 @@ export function renderModelPicker({
           node.toggleAttribute('data-on', on);
           node.setAttribute('aria-checked', String(on));
         }
-        if (!state.thinkingBusy) state.thinkCurrent.textContent = level;
-        range.setAttribute('aria-valuetext', level);
+        if (!state.thinkingBusy) state.thinkCurrent.textContent = levelLabel(level);
+        range.setAttribute('aria-valuetext', levelLabel(level));
       };
 
-      const authoritativeLevel = () => (
-        state.currentLevel && sliderLevels.includes(state.currentLevel)
-          ? state.currentLevel
-          : sliderLevels[Math.max(0, sliderLevels.indexOf(state.currentLevel))]
-      );
+      const authoritativeLevel = () => state.nativeThinking || sliderLevels.includes(state.currentLevel)
+        ? state.currentLevel : sliderLevels[0];
 
       const restorePreview = () => {
         const level = authoritativeLevel();
         if (!level) return;
-        const idx = sliderLevels.indexOf(level);
+        const idx = Math.max(0, sliderLevels.indexOf(level));
         range.value = String(idx);
         paintPreview(level, idx);
       };
@@ -1165,9 +1216,10 @@ export function renderModelPicker({
       /* 提交瞬间再读一次调用方状态：拖动期间模型被切换、档位被回读、菜单被关闭
        * 或进入 pending，都不能拿旧闭包里的 canSelectThinking 发 RPC。 */
       const canCommitNow = (level) => {
-        if (!menuLive() || !state.canSelectThinking || thinkingBusy) return false;
+        if (!menuLive() || !state.canSelectThinking) return false;
+        if (state.nativeThinking) return sliderLevels.includes(level) && level !== state.currentLevel;
         const opts = activeMenuOptions;
-        if (!opts || opts.pending) return false;
+        if (thinkingBusy || !opts || opts.pending) return false;
         const now = thinkingAvailability({
           model: opts.current, levels: opts.levels,
           pending: opts.pending, readStatus: opts.readStatus,
@@ -1177,6 +1229,11 @@ export function renderModelPicker({
 
       const commitLevel = (level, node, { fromDrag = false } = {}) => {
         if (!level || !canCommitNow(level)) {
+          if (menuLive()) restorePreview();
+          return false;
+        }
+        if (state.nativeThinking) {
+          if (state.nativeThinking.selectLevel(level)) return true;
           if (menuLive()) restorePreview();
           return false;
         }
@@ -1196,7 +1253,7 @@ export function renderModelPicker({
       for (const level of sliderLevels) {
         const tick = document.createElement('button');
         tick.type = 'button';
-        const isOn = level === currentLevel;
+        const isOn = level === thinkingCurrentLevel;
         tick.className = 'model-thinking-tick ui3-think-item' + (isOn ? ' on' : '');
         tick.toggleAttribute('data-on', isOn);
         tick.dataset.level = level;
@@ -1204,8 +1261,9 @@ export function renderModelPicker({
         tick.setAttribute('aria-checked', String(isOn));
         tick.tabIndex = -1;
         tick.disabled = !canSelectThinking;
-        tick.textContent = level;
-        if (THINK_DESC[level]) tick.title = THINK_DESC[level];
+        tick.textContent = levelLabel(level);
+        if (level === 'default') tick.title = uiText('跟随 CLI 的推理设置', 'Use the CLI reasoning setting');
+        else if (THINK_DESC[level]) tick.title = THINK_DESC[level];
         tick.onclick = () => commitLevel(level, tick);
         tickNodes.set(level, tick);
         ticks.appendChild(tick);
@@ -1344,7 +1402,7 @@ export function renderModelPicker({
         for (const node of tickNodes.values()) node.disabled = !state.canSelectThinking;
         if (slider.hasAttribute('data-drag')) return;
         const auth = authoritativeLevel();
-        const authIdx = auth ? sliderLevels.indexOf(auth) : 0;
+        const authIdx = Math.max(0, sliderLevels.indexOf(auth));
         const visualIdx = next.isDragHold && Number.isInteger(state.dragVisualIndex) && state.dragVisualIndex >= 0
           ? state.dragVisualIndex : authIdx;
         range.value = String(authIdx);
@@ -1356,7 +1414,7 @@ export function renderModelPicker({
           node.toggleAttribute('data-on', on);
           node.setAttribute('aria-checked', String(on));
         }
-        range.setAttribute('aria-valuetext', state.currentLevel || sliderLevels[authIdx] || '');
+        range.setAttribute('aria-valuetext', levelLabel(state.currentLevel || sliderLevels[authIdx] || ''));
       };
 
       railEl.append(thumb, range);
@@ -1367,7 +1425,8 @@ export function renderModelPicker({
 
   if (!thinkSection.parentElement) pop.appendChild(thinkSection);
 
-  openPop(targetAnchor, { model: true, focus: !keepSearchFocus });
+  const keepRangeFocus = canReuseSlider && document.activeElement === rangeEl;
+  openPop(targetAnchor, { model: true, focus: !keepSearchFocus && !keepRangeFocus });
   pop.setAttribute('aria-label', title);
   if (wasOpen && providerMotion) {
     paneMotion = createSurfaceMotion(pane, {

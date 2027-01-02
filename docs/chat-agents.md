@@ -6,13 +6,13 @@
 
 当前行为见[主聊天切换 Agent](agent-platform-chat.md)，依据见[新版调研](research/t3-code-agent-architecture.md)和[首批实施规划](plans/multi-agent-provider-workbench-plan.md)。后续按[统一聊天与协作路线图](plans/chat-agents-roadmap.md)推进。下文保留早期调研的版本和背景。
 
-Classic 与普通 Runtime 复用同一套选择与发送逻辑。项目 Pi 保留原生工具、扩展和审批。外部主聊天支持各自的原生 session 续接；跨执行器使用核实后的文本交接，原生 session ID 不混用。选择「原生默认」沿用 CLI 自身的模型设置，不要求额外专用 Key、模型环境变量或首次成功回复。发送前保留项目、分支和内容 proof 校验，拒绝、未知送达与清理失败仍分别显示。打开「设置 → 智能体提供方」可查看可用性、权限和菜单显示偏好。
+Classic 与普通 Runtime 复用同一套选择与发送逻辑。主聊天只提供一个项目 Pi，默认加载项目资源并尊重已有的拒绝决定。选中支持调档的 Claude 或 Codex 模型后，可在模型菜单底部用原有滑杆选择推理强度。外部主聊天支持各自的原生 session 续接；跨执行器使用核实后的文本交接，原生 session ID 不混用。选择「跟随 CLI 设置」沿用 CLI 自身的模型设置，不要求额外专用 Key、模型环境变量或首次成功回复。发送前保留项目、分支和内容 proof 校验，拒绝、未知送达与清理失败仍分别显示。打开「设置 → 智能体提供方」可查看可用性、权限、启动设置和菜单显示偏好，也能为 Claude、Gemini 和 OpenCode 添加本机自定义模型 ID。
 
 当前原生接入参考固定 T3 Code `d47ddecd843bea215af1c1d540dc9c0464c559fd`：`packages/contracts/src/modelSelection.ts` 与 `orchestrationV2.ts` 分开线程选择、运行选择及原生身份；`packages/provider-core/src/server/ProviderAdapter.ts` 传递 cwd 和权限；Codex/Claude 的 `apps/server/src/orchestration-v2/Adapters/` 及 `packages/provider-opencode/src/server/adapter.ts` 维护原生续接。来源和具体路径见[原生主聊天说明](agent-platform-chat.md#t3-code-参考)。
 
 ## 角色和邀请
 
-打开项目后进入「设置 → Agent → 角色与团队」，也可以从聊天的 Agent 菜单打开「Agent 角色」。手动填写职责或点击「从当前输入生成草稿」，核对后再保存。这个操作只读取当前项目聊天的输入文字，不提取历史、附件或工具输出。保存角色或设置项目偏好不会授权运行。技能、扩展、MCP、工具、委派对象和预算可声明，当前只读执行器不能满足的约束会阻止邀请。
+打开项目后进入「设置 → Agent → 角色与团队」，也可以从聊天的 Agent 菜单打开「Agent 角色」。手动填写职责或点击「从当前输入生成草稿」，核对后再保存。这个操作只读取当前项目聊天的输入文字，不提取历史、附件或工具输出。新项目默认偏好完全权限，已保存的偏好保持原值。保存角色或设置项目偏好不会授权运行。技能、扩展、MCP、工具、委派对象和预算可声明，当前只读执行器不能满足的约束会阻止邀请。
 
 在已有父会话且具备委派资格的 Runtime 输入框输入独立的 `@`，从菜单选择角色或可追问成员。也可以继续搜索文件。纯文本、复制的名称和路径不会触发委派。可一次选择最多 16 个角色，或单独追问一位成员。提交草稿只会打开右栏。核对接收方、任务和材料，再点击「确认邀请」才会外发，可能产生费用。退出面板不会停止任务。可查看结果，停止单人或本批，手动带回符合条件的结果。已停止者的迟到答复不带回。
 

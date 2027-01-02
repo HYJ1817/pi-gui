@@ -21,6 +21,8 @@ const messages = {
   permission_denied: ['消息或历史包含当前 Agent 不支持的内容，草稿已保留。', 'This agent cannot accept this message or history. Draft kept.'],
   history_unavailable: ['会话历史未就绪，请稍后重试。', 'History is not ready. Try again shortly.'],
   sensitive_input: ['消息可能含敏感内容，未发送。', 'Message may contain sensitive content. Nothing was sent.'],
+  input_limit: ['消息超出原生输入上限，已保留草稿。', 'Message exceeds the native input limit. Draft kept.'],
+  secret: ['消息可能含敏感内容，未发送。', 'Message may contain sensitive content. Nothing was sent.'],
   handoff_limit: ['交接内容过长，未发送。', 'History exceeds the transfer limit. Nothing was sent.'],
   model_unavailable: ['模型不可用，请重新选择。', 'Model unavailable. Choose another model.'],
   stopped: ['已停止，消息未发送。', 'Stopped before sending.'],
@@ -45,6 +47,13 @@ async function defaultConfirm(options) {
 
 // No textarea or native Pi state is owned here. accepted:false means there is
 // no confirmed acceptance; unknown:true additionally forbids a retry.
+export function handoffNotice(counts) {
+  const n = counts?.omitted;
+  if (!Number.isSafeInteger(n) || n <= 0) return '';
+  return t('历史过长，本次交接省略了 ' + n + ' 轮对话。当前消息已完整保留。',
+    'History too long. Omitted ' + n + ' exchanges from this handoff. Your current message is intact.');
+}
+
 export function createPrimaryAgentChat({ invoke, confirm = defaultConfirm, notify = () => {}, pollMs = 750 } = {}) {
   if (typeof invoke !== 'function') throw TypeError('invoke is required');
   const entries = new Map(), listeners = new Set();
@@ -245,7 +254,12 @@ export function createPrimaryAgentChat({ invoke, confirm = defaultConfirm, notif
       if (!owns(entry, request) || !bound(request) || job.cancelled ||
           entry.selectionRevision !== job.selectionRevision) throw failure('stale_workspace');
       if (!plan?.proof || typeof plan.contextText !== 'string') throw failure('unavailable');
-      if (job.selection.permission !== 'full') {
+      if (job.selection.permission === 'full') {
+        const notice = handoffNotice(plan.contextCounts);
+        if (notice) {
+          try { notify(notice); } catch { /* Notifications are observers. */ }
+        }
+      } else {
         job.phase = 'confirming';
         publish(entry);
         const approved = await confirm({

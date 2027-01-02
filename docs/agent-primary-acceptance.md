@@ -1,8 +1,27 @@
 # 主聊天 Agent 接入验收
 
-日期：2027-01-01。工作树：C:/pi-GUI-chat-agents。当前入口沿用 Classic 和普通 Runtime 的原输入框、项目上下文及消息时间线。下节为原生项目权限修复；其后保留早期主聊天版本的证据。
+## 2027-01-02 主聊天模型菜单与底部推理滑杆
+
+本次在 Windows 的 `C:/pi-GUI` 验证，基线为 `main` 的 `666d37c71ca87762bf3465bed4bbc0c6aed7db16` 加本地未提交改动。下方旧工作树的记录仅对应各自当时的版本。
+
+依据用户圈注的文字截断截图和[输入区合同](composer-ui.md#模型-provider-折叠与思考档位同步)，移除额外档位按钮，恢复来源、模型两栏和下方原有 Notch Slider。`public/ui3-model-picker.js` 让已选外部模型复用同一轨道、刻度、键盘、拖动与焦点机制，`public/chat-agents.js` 在菜单关闭时使本次目录失效。`public/composer.js` 和 `public/runtime-picker.js` 共用档位徽标，跨入口规则已同步到[全局 UI 规范](ui/design-system.md)。模型的「跟随 CLI 设置」与强度的「默认」分别省略模型和强度参数。
+
+| 验证 | 证据 |
+| --- | --- |
+| 浏览器实测 | `node tests/agent-platform-chat-shell.cjs`，Windows Chrome 159.0.8154.113，DPR 1。Classic 深色中文和 Runtime 浅色英文各测 1320×820、700×600 和窄窗 125% 字号加减少动效，六组滑杆均完整，模型和发送按钮同行。Tab、End 选择 max、Escape 回焦、重开后拖到 low，拖动期间徽标未变，松手后更新。离线发送 4 轮、原生续接 2 次，浏览器异常 0。TEMP 下 `pi-platform-shell-Gfl3lg/evidence/result.json` 与 20 张截图，滑杆图名含 `-claude` |
+| 离线定向检查 | `ui3-model` 91/91、`agent-project-pi` 58/58、`ui3-composer` 35/35、`agent-native-ui` 7/7、`agent-native-attachments` 9/9、`agent-platform-ui` 20/20、`primary-agent-chat` 32/32、`runtime-models` 114/114、`modules` 142/142。原始日志在本机 TEMP 的 `pi-model-picker-2aee5d4b36d04d99895ba50c92662f3c`。Electron 驱动语法 2/2、安全检查 15/15 |
+| 桌面产物 | 在主检出执行 `npm run build:app -- --rebuild`，入口为 `C:/pi-GUI/dist-app/Pi GUI-win32-x64/Pi GUI.exe`。运行 `node tests/empty-session-electron.cjs --packaged --workbench --native-menu`，在 TEMP 副本加载生产 main、后端与渲染器，使用离线 Pi 和模拟 CLI 目录。主进程与渲染资源匹配，prepare 22/22、restart 11/11，先前历史未改变 |
+| 打包菜单实图 | TEMP 下 `pi-empty-session-rA3poV/evidence/` 的 `prepare-native-menu.png` 和 `prepare-native-max.png`，报告为 `summary.json` 与 `prepare.json`。1320×820、DPR 1.5、深色中文，菜单宽 420 CSS px，轨道约 398.7 CSS px。点击 Opus 后六档文字完整，点击 max 后仍在原会话，重新打开保留勾选，可以切回项目 Pi |
+
+独立审查 `slider_review` 首次复现 Codex 已选档位从目录消失时误标默认，另指出混合搜索保护和旧文档问题。已修复并复核。当前档位失效时可以显式重置，检测时不会改写用户选择。Classic 窄窗放大字号时发送键换行也已修复，复审未发现新的阻断或重要问题。
+
+保留失败记录。首次横排按钮的旧版专项虽然通过，却遗漏了真实档位文字裁切。已增加逐项文字宽度、滑轨命中、两栏结构和底部位置检查。误用 `--help` 启动默认源模式时，旧断言把已持久化的 GUI 草稿当成原生历史，失败见 TEMP 的 `pi-empty-session-lO9G3s/evidence`。本次按工作台模式分别核对草稿身份和三项原生会话引用。浏览器首次验证中，驱动强制居中已可见的触发器，Runtime 容器回位 316 CSS px 后按契约关闭弹层。改为按需滚动并断言位置稳定，保留生产滚动关闭行为。Classic 修复换行的首版使短名称按钮移位 31 CSS px，被同一断言捕获后用内容宽度约束修正。
+
+本次未运行 `npm test` 或等价全量分组，未调用真实模型，未验证安装升级或其他平台。构建提示 PDF 预览内置字体许可仍待核对，未做发布。历史全量中断与首次失败记录见下文。
 
 ## 原生项目权限修复
+
+2027-01-01，工作树为 C:/pi-GUI-chat-agents。当前入口沿用 Classic 和普通 Runtime 的原输入框、项目上下文及消息时间线。
 
 基线为 `900f14e639d3f798c70270488c1a6c7c6874dea9` 加本地未提交改动，分支 `feat/chat-agents`。原生主聊天的现行行为见[功能说明](agent-platform-chat.md)。Codex、Claude Code、Gemini CLI、OpenCode 使用当前项目 cwd、原生 HOME、登录和配置，开放各 CLI 的最大文件、命令、技能与 MCP 权限；原有只读委派仍保留自己的隔离与确认。切换、原生续接、Stop、送达未知和命令重放继续按原会话归属处理。
 
@@ -59,9 +78,25 @@
 
 最终候选已离线执行 `build:app -- --rebuild --output-root <唯一 TEMP>`，退出码 0。使用本机已安装锁定版本的依赖和已核对官方 SHA-256 的 Electron 44.4.3 ZIP，没有安装依赖、改版本、签名或发布。实际 EXE 为 `C:/Users/21022/AppData/Local/Temp/pi-chat-native-desktop-final-16972528033c4b808bd14febc087a15e/dist-app/Pi GUI-win32-x64/Pi GUI.exe`，所在目录可整体运行；同根保留 `build.log`。
 
-最终包在唯一 TEMP 观察副本中加载字节未改的生产 main，正常启动 backend；`production-entry.json` 记录 healthApp=`pi-gui`、版本 1.3.0、sandbox=true、contextIsolation=true、nodeIntegration=false、noSandbox=false。包内八个受影响前端文件逐一与源码哈希相符。但 localhost fixture 导航后的首个页面就绪观察超时，预定 16 组菜单矩阵实际完成 0 组，不能称最终包渲染验收通过。驱动退出码 1，Electron 自有进程退出码 0、未强制终止；失败保留在同根 `desktop-evidence-1798811845857/result.json` 和 `desktop-close.json`。未据此修改产品或放宽断言，也不将早期浏览器证据冒充该最终包矩阵。
+首次最终包尝试在唯一 TEMP 观察副本中加载字节未改的生产 main，正常启动 backend；`production-entry.json` 记录 healthApp=`pi-gui`、版本 1.3.0、sandbox=true、contextIsolation=true、nodeIntegration=false、noSandbox=false。包内八个受影响前端文件逐一与源码哈希相符。但 localhost fixture 导航后的首个页面就绪观察超时，预定 16 组菜单矩阵实际完成 0 组，不能称该次包渲染验收通过。驱动退出码 1，Electron 自有进程退出码 0、未强制终止；失败保留在同根 `desktop-evidence-1798811845857/result.json` 和 `desktop-close.json`。未据此修改产品或放宽断言，也不将早期浏览器证据冒充该次最终包矩阵。
 
-精确基线 CI [53118029428](https://github.com/HYJ1817/pi-gui/actions/runs/53118029428) 为 `workflow_dispatch`、基线 HEAD，7 组、Electron build 和 CI gate 均成功；它不证明本次修复。最终完整 canonical 按用户要求停止，最终包菜单矩阵未完成，因此总体代码验收仍有未验证项。OpenCode 真实模型、完整桌面真实模型端到端、安装升级及其他平台未验证。开发与独立审查结论不代表允许合并或发布。
+精确基线 CI [53118029428](https://github.com/HYJ1817/pi-gui/actions/runs/53118029428) 为 `workflow_dispatch`、基线 HEAD，7 组、Electron build 和 CI gate 均成功；它不证明本次修复。完整 canonical 按用户要求停止，因此总体代码验收仍有未验证项。OpenCode 真实模型、完整桌面真实模型端到端、安装升级及其他平台未验证。开发与独立审查结论不代表允许合并或发布。
+
+### 最终打包菜单补充重验
+
+在补齐离线 Pi 的第二个模型夹具后，按当前工作树重新执行了 `build:app -- --rebuild`，并对新包运行 `node tests/empty-session-electron.cjs --packaged --workbench --native-menu`。这次重验不是首次超时的重复标记，实际加载的是新构建包，源码与包内主进程、前端资源逐一核对通过。
+
+| 项目 | 结果 |
+| --- | --- |
+| 构建 | `build:app -- --rebuild`，退出码 0 |
+| 菜单与会话验收 | prepare 20/20，restart 11/11，合计 31/31 |
+| 原生菜单 | 完整权限、Opus、Max 推理档位、无隔离 Pi |
+| 项目 Pi | 第二个离线模型可选，原生回读后保持原 Runtime 会话 |
+| 安全运行时 | Electron 正常 sandbox、contextIsolation，进程清理 confirmed，残留 0 |
+| 最新 EXE | `C:/Users/21022/AppData/Local/Temp/pi-chat-native-desktop-recheck-a3d515ec72fd4f1f88db95725f63f070/dist-app/Pi GUI-win32-x64/Pi GUI.exe` |
+| 截图与报告 | `C:/Users/21022/AppData/Local/Temp/pi-empty-session-yYhOjZ/evidence/summary.json` 及同目录 PNG |
+
+本地完整 `npm test` 仍按用户要求未运行。首次 canonical 失败和中断记录保留，不能用本次打包专项替代完整 canonical、其他平台、安装升级和 OpenCode 真实模型验证。
 
 从此工作树执行 `npm start`、`npm run app`，或运行上述本次重建的 EXE，才会使用本次代码；主检出与旧桌面产物不自动更新。回退时先停止派发、核对原命令与进程清理，再设置 `PI_GUI_CHAT_AGENTS=0` 并重启以使用项目 Pi；保留 `agent-primary` 和原生 CLI 会话数据，不以删除记录处理未知送达。用户已授权提交与推送 `feat/chat-agents`，未授权合并、Tag 或发布。交付 SHA 以包含本报告的交付提交为准，可由 `git log -1 --format=%H -- docs/agent-primary-acceptance.md` 定位；实际 SHA 与推送结果在交付消息中记录。
 

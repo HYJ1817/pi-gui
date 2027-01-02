@@ -123,7 +123,7 @@ test('Classic accepts attachment-only native sends and clears only the accepted 
   S.attachments = files.slice();
   assert.equal(composer.imageInputBlocked(), false, 'Pi vision limits cannot block native tool reads');
   composer.renderModelControls();
-  assert.match(document.getElementById('modelText').textContent, /原生默认|Native default/);
+  assert.match(document.getElementById('modelText').textContent, /跟随 CLI 设置|Use CLI settings/);
   composer.updateSendState();
   assert.equal(document.getElementById('btnSend').disabled, false);
   const sent = rpc.submit();
@@ -170,7 +170,7 @@ test('Runtime attachment-only native image sends use original paths and clear ac
   let captured;
   const f = await runtimeFixture(t, async request => { captured = request; return { accepted: true }; });
   await f.add('picture.png');
-  assert.match(f.host.querySelector('.rtc-model-trigger').textContent, /原生默认|Native default/);
+  assert.match(f.host.querySelector('.rtc-model-trigger').textContent, /跟随 CLI 设置|Use CLI settings/);
   assert.match(f.tray().textContent, /picture.png/);
   assert.equal(f.send().disabled, false, 'native tools can read image files despite Pi vision limits');
   f.send().click();

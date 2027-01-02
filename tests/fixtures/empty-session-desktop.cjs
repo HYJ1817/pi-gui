@@ -26,7 +26,8 @@ async function fakePi() {
     if (!fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify({ type: 'session', version: 3, id: native, cwd, timestamp: new Date().toISOString() }) + '\n');
     const entry = { type: 'message', id: crypto.randomUUID(), parentId: leafId, timestamp: new Date().toISOString(), message }; entries.push(entry); leafId = entry.id; fs.appendFileSync(file, JSON.stringify(entry) + '\n');
   };
-  const model = { provider: 'fixture', id: 'empty-session-fixture', name: 'Offline fixture', reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 4096 };
+  let model = { provider: 'fixture', id: 'empty-session-fixture', name: 'Offline fixture', reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 4096 };
+  const models = [model, { ...model, id: 'empty-session-alternate', name: 'Offline alternate' }];
   require('node:readline').createInterface({ input: process.stdin }).on('line', line => { void (async () => {
     const command = JSON.parse(line);
     if (['prompt', 'steer', 'follow_up'].includes(command.type)) {
@@ -41,7 +42,13 @@ async function fakePi() {
     if (command.type === 'get_state') return response(command, { sessionId: native, sessionFile: file, isStreaming: streaming, isCompacting: false, messageCount: entries.filter(entry => entry.type === 'message').length, pendingMessageCount: 0, model, thinkingLevel: 'off' });
     if (command.type === 'get_entries') return response(command, { entries, leafId });
     if (command.type === 'get_messages') return response(command, { messages: entries.filter(entry => entry.type === 'message').map(entry => entry.message) });
-    if (command.type === 'get_available_models') return response(command, { models: [model] });
+    if (command.type === 'get_available_models') return response(command, { models });
+    if (command.type === 'set_model') {
+      const next = models.find(row => row.provider === command.provider && row.id === command.modelId);
+      if (!next) throw Error('unexpected_model');
+      model = next;
+      return response(command, model);
+    }
     if (command.type === 'get_available_thinking_levels') return response(command, { levels: [] });
     if (command.type === 'get_commands') return response(command, { commands: [] });
     if (command.type === 'abort') { ++turn; streaming = false; send({ type: 'agent_settled', aborted: true }); }
@@ -139,14 +146,47 @@ async function desktop() {
         stage = 'workbench';
         await click('#runtimeView .rtc-model-trigger');
         const menu = '#composerPopover ';
-        await until(() => visible(menu + '[data-section="provider:project-fixture"]'), 'project_provider');
-        await click(menu + '[data-section="provider:project-fixture"]');
+        await until(() => visible(menu + '[data-section="provider:fixture"]'), 'project_provider');
+        if (process.env.EMPTY_SESSION_NATIVE_MENU === '1') {
+          await until(() => visible(menu + '[data-section="agent:claude"]'), 'native_claude_menu');
+          await click(menu + '[data-section="agent:claude"]');
+          await until(() => visible(menu + '.ui3-model-item[data-model-id=opus]'), 'native_opus');
+          await sleep(350);
+          await click(menu + '.ui3-model-item[data-model-id=opus]');
+          const max = menu + '.model-thinking:not([hidden]) .model-thinking-tick[data-level=max]';
+          await until(() => visible(max), 'native_slider');
+          check(await read(`!document.querySelector('#composerPopover [data-section="agent:pi"], #composerPopover .model-rail svg')
+            && document.querySelector('#composerPopover .ui3-model-item[data-model-id=opus][aria-checked=true]')
+            && /完整权限|Full access/.test(document.querySelector('#composerPopover .model-native-access')?.innerText)`),
+            'native provider has full access, checked Opus model and no isolated Pi');
+          await shot('native-menu', 1320, 'dark');
+          const layout = require('./model-slider-layout.cjs');
+          const initial = await read(layout);
+          check(initial.fits && initial.level === 'default', 'original two columns and unobscured bottom slider', initial);
+          await click(max);
+          await until(() => read(`document.querySelector('#runtimeView .rtc-model-trigger .model-chip-badge:not([hidden])')?.textContent === 'max'`), 'native_selected');
+          check(await selected() === first, 'choosing native Max keeps the current conversation');
+          await click('#runtimeView .rtc-model-trigger');
+          await until(() => read(`document.querySelector('#composerPopover').hidden`), 'native_close');
+          await click('#runtimeView .rtc-model-trigger');
+          await until(() => visible(max + '[aria-checked=true]'), 'native_effort_readback');
+          await sleep(350);
+          await shot('native-max', 1320, 'dark');
+          const reopened = await read(layout);
+          check(reopened.fits && reopened.level === 'max', 'reopened slider retains Max and all six labels fit', reopened);
+        }
+        await click(menu + '[data-section="provider:fixture"]');
         check(await read(`document.querySelector('#composerPopover').scrollWidth<=document.querySelector('#composerPopover').clientWidth+1`),
           'packaged model menu has no horizontal overflow');
         check(await read(`!document.querySelector('#codexChat, .ac-prompt, #composerPopover .ui3-model-item[data-agent]')`),
           'unavailable providers cannot be selected and no other editor opens');
         await shot('agent-catalog', 1320, 'light');
-        await click(menu + '.ui3-model-item[data-model-id]');
+        await click(menu + '.ui3-model-item[data-model-id="empty-session-alternate"]');
+        await until(() => read(`document.querySelector('#runtimeView .rtc-model-trigger').textContent.includes('Offline alternate')`), 'project_model_readback');
+        check(await selected() === first, 'packaged Pi model change reads back the selected alternate model');
+        // The Pi-only picker stays open for a subsequent thinking-level
+        // change. Switching back from a native agent closes it immediately.
+        if (await visible('#composerPopover')) await click('#runtimeView .rtc-model-trigger');
         await until(() => read(`document.querySelector('#composerPopover').hidden`), 'project_apply');
         await shot('project-agent', 1320, 'dark');
         await until(() => visible('#runtimeView .rtc-composer textarea:enabled'), 'back_to_runtime');

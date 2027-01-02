@@ -222,7 +222,14 @@
   width: 100%; height: auto; padding: var(--ui-space-2) var(--ui-space-3);
   justify-content: flex-start; text-align: start; gap: var(--ui-space-3);
 }
-.agent-provider-list .btn svg { flex: none; }
+.agent-provider-heading { margin: var(--ui-space-4) 0 var(--ui-space-2); font-size: var(--text-base); font-weight: var(--font-weight-semibold); }
+.agent-provider-command { font: var(--text-sm) var(--font-mono); }
+.agent-provider-add { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-space-2); }
+.agent-provider-add .ds-input { flex: 1 1 12em; min-width: 0; }
+.agent-provider-list .btn[data-available=true] .settings-description::before {
+  content: ''; display: inline-block; width: 6px; height: 6px; margin-inline-end: var(--ui-space-1);
+  border-radius: var(--radius-full); background: var(--ds-text-success); vertical-align: middle;
+}
 .agent-provider-name { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .agent-provider-name .settings-description {
   display: block; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;

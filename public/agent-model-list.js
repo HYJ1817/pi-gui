@@ -3,6 +3,12 @@ export const reviewerIds = Object.freeze([...labels.keys()]);
 export const reviewerName = id => labels.get(id) ?? id;
 export const externalAgent = id => labels.has(id) && !['codex', 'pi'].includes(id);
 
+// The primary chat exposes the project Pi runtime and full-access native
+// drivers. The legacy isolated Pi reviewer remains an internal compatibility
+// path, so it must not leak into the main model picker or provider settings.
+export const mainChatAgent = id => id === 'codex' || externalAgent(id);
+export const mainChatEntry = entry => mainChatAgent(entry?.driver?.id) && entry?.row?.permission === 'full';
+
 const serviceId = ({ entry }) => entry.row.provider;
 const serviceName = item => item.entry.provider?.name || serviceId(item);
 

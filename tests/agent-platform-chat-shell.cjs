@@ -104,7 +104,10 @@ async function main(extraScenario) {
     sourceWorktree: path.resolve(__dirname, '..'), checks: [], errors: [] };
   let driver;
   try {
-    driver = await launchChromium({ world, profile: path.join(world, 'profile'), env: { ...process.env, TEMP: world, TMP: world }, baseUrl: f.baseUrl });
+    // Centering an already visible composer scrolls its overflow-hidden
+    // ancestor. A subsequent layout then moves the anchor and closes the menu.
+    driver = await launchChromium({ world, profile: path.join(world, 'profile'), scrollBlock: extraScenario ? 'center' : 'nearest',
+      env: { ...process.env, TEMP: world, TMP: world }, baseUrl: f.baseUrl });
     const { cdp, evaluate: js, wait, key, click, fill, screenshot: saveScreenshot } = driver;
     const screenshot = async file => {
       const metadata = await js('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio,' +
@@ -210,13 +213,71 @@ async function main(extraScenario) {
       const primary = project === 'A' ? '.rtc-model-trigger' : '#btnModel';
       await wait(show(input) + ' && !document.querySelector(' + JSON.stringify(input) + ').disabled', 'visible composer ' + project);
       await fill(input, '同一对话草稿-' + project);
+      const anchorY = 'document.querySelector("' + primary + '").getBoundingClientRect().top';
+      const beforeSelection = await js(anchorY);
       await click(primary);
       await wait(show('#composerPopover'), 'model menu ' + project);
       await wait(show('#composerPopover [data-section="agent:codex"]'), 'configured Codex source ' + project);
+      await click('#composerPopover [data-section="agent:claude"]');
+      await wait(show('#composerPopover [data-model-id=sonnet]'), 'native Claude aliases');
+      assert.equal(await js('document.querySelectorAll("#composerPopover .ui3-model-item[data-agent=claude]").length'), 4);
+      await sleep(300);
+      await click('#composerPopover .ui3-model-item[data-model-id=opus]');
+      const opus = '#composerPopover .ui3-model-item[data-model-id=opus][aria-checked=true]';
+      const range = '#composerPopover .model-thinking:not([hidden]) .model-thinking-range';
+      const checkSlider = async (level, suffix) => {
+        await wait(show(opus) + ' && ' + show(range), 'selected Opus and original slider');
+        await sleep(520);
+        const layout = await js(require('./fixtures/model-slider-layout.cjs'));
+        layout.toolbarAligned = await js(`(() => {
+          const chip = document.querySelector('${primary}').getBoundingClientRect();
+          const button = document.querySelector('${send}').getBoundingClientRect();
+          return Math.abs(chip.y + chip.height / 2 - button.y - button.height / 2) <= 2;
+        })()`);
+        report.checks.push({ project, layout });
+        assert.ok(layout.fits && layout.toolbarAligned, JSON.stringify(layout));
+        assert.equal(layout.level, level);
+        await screenshot(path.join(out, 'primary-' + project + '-claude' + suffix + '.png'));
+      };
+      await checkSlider('default', '');
+      assert.equal(await js(anchorY), beforeSelection, 'the visible trigger stays in place');
+      await key('Tab');
+      assert.ok(await js('document.activeElement.matches("' + range + '")'), 'Tab focuses the range');
+      await key('End');
+      const badge = primary + ' .model-chip-badge:not([hidden])';
+      await wait('document.querySelector("' + badge + '")?.textContent === "max"', 'End selects Max');
+      assert.ok(await js('document.activeElement.matches("' + range + '")'), 'range retains keyboard focus');
+      await key('Escape');
+      await wait('document.querySelector("#composerPopover").hidden', 'keyboard close');
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 700, height: 600, deviceScaleFactor: 1, mobile: false });
+      await sleep(300);
+      await click(primary);
+      await checkSlider('max', '-narrow');
+      const point = await driver.press(range);
+      const low = await js('(()=>{const r=document.querySelector("' + range + '").getBoundingClientRect();return r.x + r.width / 4})()');
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: low, y: point.y, buttons: 1, button: 'left' });
+      assert.equal(await js('document.querySelector("' + badge + '").textContent'), 'max', 'drag only previews');
+      await driver.release({ x: low, y: point.y });
+      await wait('document.querySelector("' + badge + '")?.textContent === "low"', 'release commits low');
+      await key('Escape');
+      await wait('document.querySelector("#composerPopover").hidden', 'dismiss slider');
+      await js('import("/fonts.js").then(m=>m.applyFontScale(125))');
+      await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+      await click(primary);
+      await checkSlider('low', '-scaled');
+      await key('Escape');
+      await js('import("/fonts.js").then(m=>m.applyFontScale(100))');
+      await cdp.send('Emulation.setEmulatedMedia', { features: [] });
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1320, height: 820, deviceScaleFactor: 1, mobile: false });
+      await sleep(300);
+      await click(primary);
+      await wait(show('#composerPopover [data-section="agent:codex"]'), 'Codex visible after adjusting Opus');
       await click('#composerPopover [data-section="agent:codex"]');
       await wait(show('#composerPopover .ui3-model-item[data-agent=codex]'), 'direct Codex model ' + project);
-      assert.match(await js('document.querySelector("#composerPopover .ui3-model-item[data-agent=codex]").textContent'),
+      assert.match(await js('document.querySelector("#composerPopover .model-native-access").innerText'),
         /完整权限|Full access/);
+      assert.equal(await js('document.querySelector("#composerPopover .ui3-model-item[data-agent=codex] .pi-sub")'), null);
+      assert.equal(await js('document.querySelector("#composerPopover [data-section=\\"agent:pi\\"], #composerPopover .model-rail svg") === null'), true);
       const turnsBeforeSelect = turns.length;
       const fits = 'Array.from(document.querySelectorAll(\'#composerPopover [data-section^="agent:"] .model-rail-name\')).every(n=>n.clientWidth > 0 && n.scrollWidth<=n.clientWidth+1)';
       assert.ok(await js(fits), 'full agent names fit the model menu');
@@ -296,6 +357,7 @@ async function main(extraScenario) {
       await wait(show('#navAgentProviders'), 'agent settings navigation');
       await click('#navAgentProviders');
       await receipt(show('.agent-provider-list [data-agent=claude]'), 'provider list');
+      assert.equal(await js('document.querySelectorAll(".agent-provider-list [data-agent=pi]").length'), 0);
       await click('.agent-provider-list [data-agent=claude]');
       assert.match(await js('document.querySelector(".agent-provider-details").textContent'),
         /最大权限，可读写文件和运行命令|Maximum access: file reads, writes and commands/);
@@ -306,6 +368,13 @@ async function main(extraScenario) {
       await click(toggle);
       assert.equal(await js('document.querySelector("' + toggle + '").getAttribute("aria-checked")'), 'true');
       await screenshot(path.join(out, 'providers-' + project + '.png'));
+      await fill('.agent-provider-add input', 'fixture/custom');
+      await click('.agent-provider-add button');
+      await wait(show('.agent-provider-details [title="fixture/custom"]'), 'custom model saved');
+      const custom = await js('(async()=>{const m=await import("/agent-selector.js");return m.customModels("claude")})()');
+      assert.deepEqual(custom, ['fixture/custom']);
+      await click('.agent-provider-details [title="fixture/custom"] button');
+      await wait('!document.querySelector(\'.agent-provider-details [title="fixture/custom"]\')', 'custom model removed');
       await cdp.send('Emulation.setDeviceMetricsOverride', { width: 700, height: 600, deviceScaleFactor: 1, mobile: false });
       await sleep(300);
       assert.ok(await js('Array.from(document.querySelectorAll(".agent-provider-layout, .agent-provider-list button, .agent-provider-details")).every(n => n.clientWidth > 0 && n.scrollWidth <= n.clientWidth + 1)'));

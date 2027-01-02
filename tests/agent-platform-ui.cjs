@@ -151,7 +151,7 @@ test('chat shell keeps detached drafts, rejects obsolete responses and rebinds C
       const item = batch('new-batch', params.commandId);
       batches.push(item);
       result = { ok: true, item };
-    } else if (name === 'conversations.probe') {
+    } else if (name === 'conversations.probe' || name === 'primary.probe') {
       result = { available: true, evidence: { scope: 'simulation', production: false }, models: profiles[1].models };
     } else if (name === 'primary.read') result = owner.conversationId === 'A' && savedChat ||
       { revision: 0, turns: [], status: 'idle', selection: null };

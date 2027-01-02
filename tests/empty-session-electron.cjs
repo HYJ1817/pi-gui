@@ -64,6 +64,15 @@ async function main() {
     env.PI_BIN = path.join(world, 'node_modules/@earendil-works/pi-coding-agent/cli.cjs');
     env.EMPTY_SESSION_WORKBENCH = '1';
     env.PI_GUI_CHAT_AGENTS = '0';
+    if (process.argv.includes('--native-menu')) {
+      // An installed-entry fixture for menu discovery only. No CLI is run.
+      const bin = path.join(world, 'cli');
+      fs.mkdirSync(bin);
+      env.PI_GUI_CLAUDE_EXE = path.join(bin, 'claude.exe');
+      fs.writeFileSync(env.PI_GUI_CLAUDE_EXE, 'fixture never executed');
+      env.PI_GUI_CHAT_AGENTS = '1';
+      env.EMPTY_SESSION_NATIVE_MENU = '1';
+    }
   }
   const seed = seedHistory(world, project); fs.writeFileSync(path.join(world, 'seed.json'), JSON.stringify(seed));
   fs.writeFileSync(path.join(world, 'data/projects.json'), JSON.stringify({ active: project, items: [{ path: project, name: '空会话验收 Empty session' }] }));
@@ -74,7 +83,7 @@ async function main() {
     exe = path.join(copy, 'Pi GUI.exe'); args = []; const appDir = path.join(copy, 'resources/app'), manifest = JSON.parse(fs.readFileSync(path.join(appDir, 'package.json'), 'utf8')); env.EMPTY_SESSION_APP_MAIN = path.join(appDir, manifest.main);
     const names = ['public/app.js', 'public/runtime-store.js', 'public/subagent-tasks.js', 'public/session-selection.js'];
     if (env.EMPTY_SESSION_WORKBENCH) names.push(...['chat-agents.js', 'agent-platform.js', 'agent-selector.js',
-      'agent-model-list.js', 'agent-model-menu.js', 'ui3-model.css', 'ui/icons.js', 'ui/popover.js',
+      'agent-model-list.js', 'agent-model-menu.js', 'agent-providers.js', 'primary-agent-chat.js', 'ui3-model.css', 'ui/icons.js', 'ui/popover.js',
       'agent-handoff.js', 'ui3-model-picker.js', 'runtime-picker.js', 'runtime-conversation.js',
       'composer.js', 'ui3-composer.css', 'index.html',
       'agent-project-pi.js', 'agent-conversations.js', 'agent-conversations.css', 'agent-teams.js',

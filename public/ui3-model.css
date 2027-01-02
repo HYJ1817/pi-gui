@@ -218,8 +218,19 @@
 
 /* ---------- 两栏主体 ---------- */
 
+#composerPopover.model-mode.model-menu:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+}
+#composerPopover.model-menu > :is(.model-menu-search, .model-thinking) { flex: none; }
+.model-native-access {
+  margin-inline-start: auto;
+  color: var(--ds-text-secondary);
+  white-space: nowrap;
+}
 .model-menu-body {
   display: flex;
+  min-height: 0;
   min-width: 0;
   height: min(272px, calc(8 * 34px + 8px));
 }
@@ -232,8 +243,7 @@
   border-right: 1px solid var(--ds-border-default);
   scrollbar-gutter: stable;
 }
-.model-rail:has([data-section^="agent:"]) { flex-basis: min(44%, 170px); }
-.model-rail [data-section^="agent:"] svg { flex: none; }
+.model-rail:has([data-section^="agent:"]) { flex-basis: min(40%, 148px); }
 .model-rail [data-section^="agent:"] .model-rail-name { white-space: normal; overflow-wrap: anywhere; }
 .model-rail-item {
   position: relative;
