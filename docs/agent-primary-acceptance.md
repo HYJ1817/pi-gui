@@ -14,9 +14,30 @@
 日志与红绿记录位于下节所列 TEMP，文件名含 `codex-client`。
 独立功能及安全/故障复审均为 Blocker 0 / Important 0。
 
-本轮使用临时目录和离线协议 peer，未启动真实 Codex、调用模型或验证中转站实际收到的
-HTTP 请求头；不能据客户端名称承诺任意中转站的准入结果。未重建桌面产物，
-完整证明以本次提交的 PR CI 为准。回滚可单独回退该客户端名称提交。
+上述 86 项使用临时目录和离线协议 peer。随后用户明确授权测试已配置的「星驰」：
+使用生产 `createCodexProfile` / `createCodexInteractive`、真实 Codex 0.180.0 和私有 TEMP
+项目，将已配置的 `xingchi` 提供方及模型目录复制到一次性 CODEX_HOME；凭据仅继承环境变量，
+未复制原生登录文件。模型为配置中的 `gpt-6.3-astra`，测试推理强度为 low。
+握手、账号、目录和配置回读确认客户端为 `codex`、provider 为 `xingchi`；一次真实请求
+返回准确随机标记。原配置摘要和空测试项目不变，Windows Job 清理 confirmed、活动进程 0，
+临时 CODEX_HOME 已删除。脱敏证据在 TEMP 的 `pi-codex-xingchi-4PRxxk/result.json`。
+
+此项证明生产驱动到当前星驰配置链路可用；该配置指向本机转发入口，未抓包核对远端实际收到的
+完整 HTTP 请求头，也未在打包 GUI 中点击发送。不能据此承诺其他中转站准入。未重建桌面产物，
+完整离线证明以本次提交的 PR CI 为准。回滚可单独回退该客户端名称提交。
+
+## 2027-01-02 PR #207 后续目录夹具修复
+
+修复首批 CI 后，`52a6fff592eb02bb6026aae88e76c5f97e7a23b7` 的
+[53289217428](https://github.com/HYJ1817/pi-gui/actions/runs/53289217428)
+故障组继续运行到 `agent-platform-ui`，在旧目录夹具处失败。旧 `primary.probe`
+只返回模型列表，缺少共享 discovery 当前要求的 `catalog`。本地先复现 19/20，
+随后复用生产 `workbenchCatalog` 构造夹具，并新增精确 Codex 路由及选择成功断言，
+保留原草稿、过期响应、分支、命令和回执隔离检查。
+
+作者与独立审查者分别运行 `node tests/agent-platform-ui.cjs`，均为 20/20、0 skip；
+独立复审 Blocker 0 / Important 0。此增量只修改测试和记录，不改生产目录契约，
+不减少断言，不需要新增视觉验收。原失败保留，完整证明以最终 PR head 的 CI 为准。
 
 ## 2027-01-02 PR #207 CI 回归修复
 
