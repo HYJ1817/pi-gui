@@ -645,11 +645,17 @@ export function observeRuntimeQuotaModel(id, value) {
   const scope = runtimeUsage;
   if (!scope?.owner || scope.owner.conversationId !== id) return;
   const pending = Boolean(value?.pending || value?.writeUnconfirmed);
+  const previousSource = scope.motionSource;
   observePercentModel(scope, value);
   const changed = query?.model && !identityCompatible(query.model, scope.displayModel);
   scope.modelPending = pending;
   if (query && (pending || changed || value?.readStatus === 'stale')) invalidateQuota();
   else renderRemoteQuota();
+  // The first stats request can precede native model confirmation. Re-read
+  // under the confirmed source rather than adopting its unqualified cache.
+  if (scope.motionSource && !previousSource && scope.ready && !scope.deferRead) {
+    setRuntimeUsageScope(scope.owner, true);
+  }
 }
 
 export function setRuntimeUsageScope(owner, refresh = false, { modelChanged = false, lifecycle, modelState, deferRead = false } = {}) {
@@ -671,6 +677,7 @@ export function setRuntimeUsageScope(owner, refresh = false, { modelChanged = fa
     renderRemoteQuota();
   }
   const scope = runtimeUsage;
+  scope.deferRead = deferRead;
   const ready = lifecycle == null ? scope.ready : lifecycle === 'ready';
   if (modelChanged || ready !== scope.ready) {
     if (scope.motionSource) scope.motionSource = {};
