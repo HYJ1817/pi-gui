@@ -74,8 +74,9 @@ function reportRequestFailure(url, status) {
   try { requestFailureReporter(requestRoute(url), status === 0 ? 'network' : 'http', Number.isFinite(status) ? status : 0); } catch { /* logging only */ }
 }
 
-/* App-wide read-only metadata, independent of workspace generations. */
-export const fetchSystemStorage = () => getJSON('/api/system/storage');
+/* App-wide storage metadata and explicit diagnostics, independent of workspaces. */
+export const fetchSystemStorage = ({ inspect } = {}) =>
+  getJSON('/api/system/storage' + (inspect === 'plans' ? '?inspect=plans' : ''));
 /* 用户级认证不携带 workspace/model generation。 */
 export const readRemoteQuota = (providerId, context, force, signal) =>
   getJSON('/api/quota/' + encodeURIComponent(providerId) + '?context=' + encodeURIComponent(context) + (force ? '&force=1' : ''),

@@ -2492,7 +2492,7 @@ const route = createRouter({
   toolApprovalSettings, promptSuggestionSettings,
   systemStorage: createSystemStorage({ dataDir: DATA_DIR, piAgentDir: path.dirname(MODELS_JSON), env: process.env,
     executionMode: process.env.PI_GUI_DESKTOP === '1' ? 'electron' : runningInSea ? 'portable-sea' : 'source-web',
-    artifactStats: () => htmlArtifactStore.stats() }),
+    artifactStats: () => htmlArtifactStore.stats(), planInspection: () => planStore.inspectStorage() }),
   collabDocuments: createCollabRoutes({service:collabService,withAuthority:collabAuthority,
     /* 只有 Classic 生成需要 capture 就绪检查（与 authority 同锁，必须前置）。
      * Runtime 生成（带已验证会话头）复用 registry.command 的既有 admission、

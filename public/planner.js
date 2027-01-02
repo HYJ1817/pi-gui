@@ -989,6 +989,15 @@ export function openPlanner(focus = null) {
           : uiText('部分计划未能读取，数量尚未核实。', 'Some plans could not be loaded. Total unknown.'));
         warning.setAttribute('role', 'status');
         warning.append(btn('重试', 'ghost', () => reload()));
+        if (partial) warning.append(btn('检查本机计划存储', 'ghost', () => {
+          if (!plannerAlive()) return;
+          document.getElementById('navSystem')?.click();
+          const details = document.getElementById('system-storage-details');
+          if (!details) return;
+          details.open = true;
+          details.scrollIntoView?.({ block: 'nearest' });
+          details.querySelector('#system-plan-inspect')?.focus();
+        }));
         listWrap.append(warning);
         if (!plans.length) return;
       }

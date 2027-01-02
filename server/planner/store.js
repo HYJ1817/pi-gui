@@ -28,6 +28,7 @@
  */
 import crypto from 'node:crypto';
 import { decodeResultEvidence, encodeResultEvidence } from './review.js';
+import { createPlanStorageInspection } from './storage-inspection.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ATTEMPT_OUTCOME, PLAN_STATUS, TASK_STATUS, TERMINAL_PLAN_STATUS, VERIFICATION_STATUS, isPlanSettled, normalizeAttempt, normalizeReview, planStatusFromTasks, summarizePlan } from './model.js';
@@ -247,7 +248,7 @@ export function createPlanStore({ dataDir, maxPlans = 500 } = {}) {
   const statusFromTasks = planStatusFromTasks;
 
   // Never recover or link a plan under another file's id. Broken entries
-  // have no proven owner, so even their filenames must stay off the wire.
+  // have no proven owner, so project responses must not include their names.
   function parseFile(text, name) {
     const raw = JSON.parse(text.replace(/^\uFEFF/, ''));
     if (typeof raw?.id !== 'string' || !/^[A-Za-z0-9._-]{1,80}$/.test(raw.id)
@@ -409,7 +410,9 @@ export function createPlanStore({ dataDir, maxPlans = 500 } = {}) {
     };
   }
 
-  return { dir, save, load, list, scanProject, remove, summary, revive, recoverAll, statusFromTasks, _fileOf: fileOf };
+  const inspectStorage = createPlanStorageInspection({ dataDir,
+    validate: (text, file) => revive(parseFile(text, file)) });
+  return { dir, save, load, list, scanProject, inspectStorage, remove, summary, revive, recoverAll, statusFromTasks, _fileOf: fileOf };
 }
 
 /** 让外部能判断「这个 plan 是不是已经结束了」。 */

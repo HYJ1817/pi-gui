@@ -250,6 +250,74 @@ test('部分、空和读取失败分别呈现。Agent 重试区分安装、批�
   assert.match(find('.planner-list').textContent, /还没有计划/);
 });
 
+test('无法确认归属的坏文件仍提示读取不全，好计划可打开和编辑，修复后重试清除提示', async t => {
+  const { w, find, plan, list } = fixture(t);
+  // Store deliberately returns a generic issue for files whose project owner
+  // cannot be read. Its array length is not a verified broken-file count.
+  list.broken = [{ error: '部分计划无法读取，请核对本地记录。' }];
+  w.openPlanner();
+  await tick();
+  const warning = find('.planner-list [role="status"]');
+  assert.ok(warning);
+  assert.match(warning.textContent, /计划.*读取|读取.*计划/);
+  assert.match(find('.planner-list .ext-item').textContent, new RegExp(plan.title));
+  assert.doesNotMatch(warning.textContent, /1 个|（1）/);
+  find('.planner-list .ext-item').click();
+  await tick();
+  assert.equal(find('.planner-title').value, plan.title);
+  assert.equal(find('.planner-title').disabled, false);
+  change(w, find('.planner-title'), '本地修改仍可编辑');
+  list.broken = [];
+  find('.planner-list [role="status"] button').click();
+  await tick();
+  assert.equal(find('.planner-list [role="status"]'), null);
+  assert.equal(find('.planner-title').value, '本地修改仍可编辑');
+  assert.match(find('.planner-list').textContent, /当前项目的计划（1）/);
+});
+
+test('无坏文件不留提示；无项目即使收到旧坏文件标记也不展示计划或诊断', async t => {
+  const { w, find, list } = fixture(t);
+  list.broken = [];
+  w.openPlanner();
+  await tick();
+  assert.equal(find('.planner-list [role="status"]'), null);
+  list.hasProject = false;
+  list.broken = [{ error: '部分计划无法读取，请核对本地记录。' }];
+  Object.assign(w.S, { hasProject: false, cwd: null });
+  w.openPlanner();
+  await tick();
+  assert.equal(find('.planner-list .ext-item'), null);
+  assert.equal(find('.planner-list [role="status"]'), null);
+  assert.match(find('.planner-list').textContent, /尚未选择项目/);
+  assert.doesNotMatch(find('.planner-list').textContent, /同名计划|未能读取/);
+});
+
+test('坏文件提示只导航到本机存储详情，检查仍需用户单独触发', async t => {
+  const { w, find, list, calls } = fixture(t);
+  list.broken = [{ error: '部分计划无法读取，请核对本地记录。' }];
+  let opened = 0, inspected = 0;
+  find('#navSystem').onclick = () => {
+    opened++;
+    const details = w.document.createElement('details');
+    details.id = 'system-storage-details';
+    const inspect = w.document.createElement('button');
+    inspect.id = 'system-plan-inspect';
+    inspect.onclick = () => inspected++;
+    details.append(inspect);
+    w.document.body.append(details);
+  };
+  w.openPlanner();
+  await tick();
+  const before = calls.length;
+  [...w.document.querySelectorAll('.planner-list [role="status"] button')]
+    .find(button => button.textContent === '检查本机计划存储').click();
+  assert.equal(opened, 1);
+  assert.equal(inspected, 0);
+  assert.equal(calls.length, before);
+  assert.equal(find('#system-storage-details').open, true);
+  assert.equal(w.document.activeElement, find('#system-plan-inspect'));
+});
+
 test('A → B → A 两种详情返回顺序，旧实例不能改写选择或回焦', async t => {
   const { w, routes, find, plan } = fixture(t);
   for (const order of [[0, 1], [1, 0]]) {
