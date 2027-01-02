@@ -32,7 +32,7 @@ function setup(options = {}, change = () => {}) {
   fs.mkdirSync(dataDir);
   const workspace = { projectId: 'one', workspaceId: 'project-one', workspaceEpoch: 'epoch', cwd };
   const scope = { ...workspace, workspace, conversationId: 'parent', owner: { conversationId: 'parent', sessionId: 'session' } };
-  const env = { PREFIX: base };
+  const env = { PREFIX: base, CLAUDE_CONFIG_DIR: path.join(base, 'native-config') };
   const paths = {};
   for (const [id, [name, version]] of Object.entries(packages)) {
     const dir = path.join(base, 'node_modules', name);
@@ -43,7 +43,7 @@ function setup(options = {}, change = () => {}) {
     env['PI_GUI_' + id.toUpperCase() + '_MODELS'] = model(id);
     env['PI_GUI_' + id.toUpperCase() + '_API_KEY'] = 'offline-' + id;
   }
-  change(env, paths);
+  change(env, paths, scope);
   const registry = createAgentRegistry({ env, externalRuntime: { supervisorFactory: createPiSupervisor, launchOwnedProcess } });
   const externalSettings = takeExternalSettings(env);
   assert(!Object.keys(env).some(key => key.endsWith('_API_KEY')));
@@ -103,6 +103,234 @@ test('native external catalogs admit configured gateway IDs without granting the
     assert.equal(profile.cwd, scope.cwd);
     assert.equal(profile.dispose().workspacePreserved, true);
   }
+});
+
+test('Claude native discovery reads the installed CLI and settings without exposing account or endpoint details', async () => {
+  const home = testTemp('pi-claude-discovery-');
+  const config = path.join(home, 'config');
+  fs.mkdirSync(config);
+  fs.writeFileSync(path.join(config, 'settings.json'), JSON.stringify({
+    model: 'configured/model:v2', env: { ANTHROPIC_BASE_URL: 'https://PRIVATE_ENDPOINT.invalid/api',
+      ANTHROPIC_AUTH_TOKEN: 'PRIVATE_TOKEN' },
+  }));
+  const { host, scope, paths } = setup({}, (env, paths, scope) => {
+    env.CLAUDE_CONFIG_DIR = config;
+    env.ANTHROPIC_BASE_URL = 'https://api.anthropic.com';
+    fs.writeFileSync(paths.claude, `
+      const assert = require('node:assert/strict');
+      assert.equal(process.cwd(), ${JSON.stringify(scope.cwd)});
+      if (process.argv.includes('--version')) console.log('2.1.358 (Claude Code)');
+      else {
+        assert.deepEqual(process.argv.slice(2), ['auth', 'status', '--json']);
+        console.log(JSON.stringify({ loggedIn: true, authMethod: 'oauth_token', apiProvider: 'firstParty',
+          email: 'PRIVATE_EMAIL', accessToken: 'PRIVATE_TOKEN', configDirectory: process.env.CLAUDE_CONFIG_DIR }));
+      }
+    `);
+  });
+  const rows = await host.externalProbe(scope);
+  const row = rows.find(row => row.id === 'claude');
+  assert.equal(row.version, '2.1.358');
+  assert.equal(row.account, 'yes');
+  assert.equal(row.accountType, 'customEndpoint');
+  assert.deepEqual(row.configuration, {
+    command: fs.realpathSync.native(paths.claude), configDirectory: config, model: 'configured/model:v2',
+  });
+  assert(row.models.some(model => model.id === 'configured/model:v2' && model.source === 'configuration'));
+  const published = workbenchCatalog({}, null, true, rows);
+  assert.equal(published.agents.find(row => row.id === 'claude').accountType, 'customEndpoint');
+  assert.equal(published.models.find(model => model.id === 'configured/model:v2').source, 'configuration');
+  assert(!/PRIVATE_(ENDPOINT|TOKEN|EMAIL)/.test(JSON.stringify(published)));
+  fs.writeFileSync(path.join(scope.cwd, '.sentinel'), 'keep');
+  const projectConfig = path.join(scope.cwd, '.claude');
+  fs.mkdirSync(projectConfig);
+  fs.writeFileSync(path.join(projectConfig, 'settings.json'), JSON.stringify({ model: 'project-model' }));
+  fs.writeFileSync(path.join(projectConfig, 'settings.local.json'), JSON.stringify({ model: 'local-model' }));
+  assert.equal((await host.externalProbe(scope)).find(row => row.id === 'claude').configuration.model, 'local-model');
+  assert.equal(fs.readFileSync(path.join(scope.cwd, '.sentinel'), 'utf8'), 'keep');
+});
+
+test('Claude modelPicker options preserve labels, order and launch IDs only in the native directory', async () => {
+  const options = Array.from({ length: 22 }, (_, i) => ({
+    model: i ? 'lab/route-' + i : 'auto/deepseek-v4.1-flash[1m]',
+    label: i ? '模型 ' + i + ' · 网关' : 'DeepSeek V4.1 Flash · routing group',
+    description: 'PRIVATE_DESCRIPTION', other: 'PRIVATE_FIELD',
+  }));
+  const { host, scope } = setup({}, (env, paths) => {
+    fs.mkdirSync(env.CLAUDE_CONFIG_DIR);
+    fs.writeFileSync(path.join(env.CLAUDE_CONFIG_DIR, 'settings.json'), JSON.stringify({
+      model: options[5].model, modelPicker: { options: [...options, null, { model: '--flag' },
+        { model: 'native/default', label: 'PRIVATE_DEFAULT' }, { model: 'sk-PRIVATE_KEY' },
+        { model: 'Bearer:PRIVATE' }, { model: 'access_key_id:PRIVATE' }, { model: 'cookie:PRIVATE' },
+        { model: 'https://PRIVATE_ENDPOINT' }, { model: 'invalid model' }] },
+      modelSettings: { 'PRIVATE_HIDDEN': {} },
+    }));
+    fs.writeFileSync(paths.claude, `console.log(process.argv.includes('--version')
+      ? '2.1.358 (Claude Code)' : '{"loggedIn":true}')`);
+  });
+  const load = async () => workbenchCatalog({}, null, true, await host.externalProbe(scope));
+  const rows = catalog => catalog.models.filter(row => row.agent === 'claude');
+  const first = await load();
+  assert.deepEqual(rows(first).map(row => row.id), ['native/default', ...options.map(x => x.model), 'shared']);
+  assert.deepEqual(rows(first).slice(1, 23).map(row => row.name), options.map(x => x.label));
+  assert.equal(rows(first)[6].source, 'configuration');
+  assert.equal(rows(first)[1].provider, 'claude');
+  assert.equal(host.externalEnabled(scope, 'claude', options[0].model, true), true);
+  assert.equal(host.externalEnabled(scope, 'claude', options[1].model, false), false);
+  assert(!JSON.stringify(first).includes('PRIVATE'));
+  const dir = path.join(scope.cwd, '.claude');
+  fs.mkdirSync(dir);
+  const local = path.join(dir, 'settings.local.json');
+  fs.writeFileSync(local, JSON.stringify({ modelPicker: { options: [
+    { model: options[0].model, label: 'Local' }, { model: 'local/extra' },
+    { model: 'lab/fallback', label: 'Bearer PRIVATE_AUTH' }, { model: 'lab/controls', label: 'x\nPRIVATE_TEXT' },
+    { model: 'lab/endpoint', label: 'https://PRIVATE_URL' }, { model: 'lab/value', label: 'sk-PRIVATE_KEY' },
+    { model: 'lab/pass', label: 'passwd: PRIVATE' }, { model: 'lab/auth', label: 'Bearer:PRIVATE' },
+  ] } }));
+  const merged = await load();
+  assert.equal(rows(merged)[1].name, 'Local');
+  assert.equal(rows(merged).filter(row => row.id === options[0].model).length, 1);
+  assert.equal(rows(merged).find(row => row.id === 'local/extra').name, 'local/extra');
+  assert.equal(rows(merged).find(row => row.id === 'lab/fallback').name, 'lab/fallback');
+  assert(!JSON.stringify(merged).includes('PRIVATE'));
+  fs.writeFileSync(local, JSON.stringify({ modelPicker: { options: 'PRIVATE_MALFORMED' } }));
+  assert.deepEqual(rows(await load()), rows(first));
+});
+
+test('Claude native discovery preserves a signed-out or failed auth check rather than inventing an account', async () => {
+  const home = testTemp('pi-claude-auth-');
+  const { host, scope } = setup({}, (env, paths) => {
+    env.CLAUDE_CONFIG_DIR = home;
+    fs.writeFileSync(paths.claude, `
+      if (process.argv.includes('--version')) console.log('2.1.358 (Claude Code)');
+      else { console.log(JSON.stringify({ loggedIn: false, authMethod: 'none', apiProvider: 'firstParty' })); process.exitCode=1; }
+    `);
+  });
+  const row = (await host.externalProbe(scope)).find(row => row.id === 'claude');
+  assert.equal(row.version, '2.1.358');
+  assert.equal(row.account, 'no');
+  assert.equal(row.probeReason, 'login_required');
+  assert.equal(row.available, true);
+  const failed = setup({}, (env, paths) => {
+    env.CLAUDE_CONFIG_DIR = home;
+    fs.writeFileSync(paths.claude, `
+      if (process.argv.includes('--version')) console.log('2.1.358 (Claude Code)');
+      else { console.log(JSON.stringify({ loggedIn: true, authMethod: 'oauth_token', email: 'PRIVATE_EMAIL' })); process.exitCode=1; }
+    `);
+  });
+  const unavailable = (await failed.host.externalProbe(failed.scope)).find(row => row.id === 'claude');
+  assert.equal(unavailable.account, 'unknown');
+  assert.equal(unavailable.probeReason, 'account_unverified');
+  assert.equal(unavailable.available, true);
+  assert(!JSON.stringify(unavailable).includes('PRIVATE_EMAIL'));
+});
+
+test('Claude reads alias targets, keeps [1m] native-only and does not inherit desktop IPC', async () => {
+  const { host, scope } = setup({}, (env, paths) => {
+    env.CODEX_APP_TOOLS_PIPE_PATH = env.codex_thread_id = 'PRIVATE_IPC';
+    env.ANTHROPIC_DEFAULT_SONNET_MODEL = 'environment-model';
+    fs.mkdirSync(env.CLAUDE_CONFIG_DIR);
+    fs.writeFileSync(path.join(env.CLAUDE_CONFIG_DIR, 'settings.json'), JSON.stringify({
+      model: 'opus[1m]', env: {
+        ANTHROPIC_DEFAULT_SONNET_MODEL: 'provider/demo',
+        ANTHROPIC_DEFAULT_OPUS_MODEL: 'provider/demo[1m]',
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: 'https://PRIVATE_ENDPOINT.example',
+        ANTHROPIC_AUTH_TOKEN: 'PRIVATE_TOKEN',
+      },
+    }));
+    fs.writeFileSync(paths.claude, `
+      if (Object.keys(process.env).some(key => /^(CODEX_APP_TOOLS_PIPE_PATH|CODEX_THREAD_ID)$/i.test(key))) process.exit(9);
+      if (process.argv.includes('--version')) console.log('2.1.358 (Claude Code)');
+      else console.log(JSON.stringify({ loggedIn: true, authMethod: 'api_key' }));
+    `);
+  });
+  const catalog = workbenchCatalog({}, null, true, await host.externalProbe(scope));
+  const claude = catalog.agents.find(row => row.id === 'claude');
+  assert.equal(claude.account, 'yes');
+  assert.deepEqual(claude.configuration.aliases, { opus: 'provider/demo[1m]', sonnet: 'provider/demo' });
+  assert.equal(claude.configuration.model, 'opus[1m]');
+  assert(catalog.models.some(row => row.id === 'opus[1m]' && row.agent === 'claude'));
+  assert(!JSON.stringify(catalog).includes('PRIVATE_'));
+  const id = 'provider/demo[1m]';
+  const selected = selectionFor('claude', id, 'full');
+  const { consumeExternalProfile, cliLaunch } = require('../server/agents/external-profile.js');
+  const profile = host.externalProfile(scope, selected, hash('native'));
+  const owner = consumeExternalProfile('claude', profile.claim({ authorize: () => true }), scope.cwd);
+  const { args } = cliLaunch(owner);
+  assert.equal(args[args.indexOf('--model') + 1], id);
+  assert(profile.dispose().workspacePreserved);
+  assert.throws(() => selectionFor('claude', id));
+  for (const agent of ['codex', 'gemini', 'opencode']) assert.throws(() => selectionFor(agent, id, 'full'));
+  for (const invalid of ['[1m]', 'opus[1m][1m]', 'opus[other]', 'a'.repeat(253) + '[1m]']) {
+    assert.throws(() => selectionFor('claude', invalid, 'full'));
+  }
+  const init = { type: 'system', subtype: 'init', session_id: 'a', model: 'provider/demo',
+    claude_code_version: '2.1.358', tools: [] };
+  const cli = cliEvents('claude', id, () => {}, null, { fullAccess: true });
+  cli.line(JSON.stringify(init));
+  assert.throws(() => cli.line(JSON.stringify({ type: 'assistant', session_id: 'a',
+    message: { model: 'other', content: [] } })), { code: 'binding_mismatch' });
+});
+
+test('a failed Claude display probe does not revoke a valid native launch or hide its models', async () => {
+  const { host, scope } = setup({}, (env, paths) => {
+    fs.writeFileSync(paths.claude, `
+      if (process.argv.includes('--version')) console.log('2.1.358 (Claude Code)');
+      else console.log('unsupported auth command');
+    `);
+  });
+  assert.equal(host.externalEnabled(scope, 'claude', 'native/default', true), true);
+  const rows = await host.externalProbe(scope);
+  assert.equal(host.externalEnabled(scope, 'claude', 'native/default', true), true);
+  const catalog = workbenchCatalog({}, null, true, rows);
+  assert.equal(catalog.agents.find(row => row.id === 'claude').available, true);
+  assert.equal(catalog.agents.find(row => row.id === 'claude').account, 'unknown');
+  assert.equal(catalog.agents.find(row => row.id === 'claude').probeReason, 'account_unverified');
+  assert(catalog.models.some(row => row.agent === 'claude' && row.id === 'native/default'));
+  const profile = host.externalProfile(scope, selectionFor('claude', 'native/default', 'full'), hash('native'));
+  assert(profile?.fullAccess);
+  assert(profile.dispose().workspacePreserved);
+});
+
+test('Claude discovery follows Windows case-insensitive environment and settings precedence',
+  { skip: process.platform !== 'win32' }, async () => {
+    const home = testTemp('pi-claude-case-');
+    const { host, scope } = setup({}, (env, paths) => {
+      delete env.CLAUDE_CONFIG_DIR;
+      env.claude_config_dir = home;
+      env.anthropic_base_url = 'https://PRIVATE_ENDPOINT.invalid';
+      env.anthropic_model = 'case-model';
+      fs.writeFileSync(paths.claude, `
+        const assert = require('node:assert/strict');
+        assert.equal(process.env.CLAUDE_CONFIG_DIR, ${JSON.stringify(home)});
+        assert.equal(process.env.ANTHROPIC_MODEL, 'case-model');
+        if (process.argv.includes('--version')) console.log('2.1.358 (Claude Code)');
+        else console.log(JSON.stringify({loggedIn:true,authMethod:'oauth_token',apiProvider:'firstParty'}));
+      `);
+    });
+    const initial = (await host.externalProbe(scope)).find(row => row.id === 'claude');
+    assert.equal(initial.accountType, 'customEndpoint');
+    assert.equal(initial.configuration.model, 'case-model');
+    assert.equal(initial.configuration.configDirectory, home);
+    fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({
+      env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com', ANTHROPIC_MODEL: 'settings-model' },
+    }));
+    const refreshed = (await host.externalProbe(scope)).find(row => row.id === 'claude');
+    assert.equal(refreshed.accountType, 'claudeAi');
+    assert.equal(refreshed.configuration.model, 'settings-model');
+  });
+
+test('a late Claude display probe cannot replace a newer project configuration', async () => {
+  const { host, scope, registry } = setup();
+  const first = Promise.withResolvers(), second = Promise.withResolvers();
+  let calls = 0;
+  registry.get('claude').probeConfiguration = () => (++calls === 1 ? first : second).promise;
+  const older = host.externalProbe(scope);
+  const newer = host.externalProbe(scope);
+  second.resolve({ version: '2.1.358', account: 'yes', configuration: { model: 'fresh-model' } });
+  await newer;
+  first.resolve({ version: '2.1.358', account: 'yes', configuration: { model: 'old-model' } });
+  await older;
+  assert.equal(host.externalCatalog(scope).find(row => row.id === 'claude').configuration.model, 'fresh-model');
 });
 
 for (const id of ids) test(id + ' runs through its registered CLI, consumes a single claim and closes its own process tree', async t => {

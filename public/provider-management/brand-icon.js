@@ -3,6 +3,13 @@ import { icon } from './dom.js';
 const NS = 'http://www.w3.org/2000/svg';
 const SPRITE = './provider-icons/catalog.svg';
 
+// Agent provider IDs are a separate closed mapping from the configurable
+// provider catalog. Keep the mapping explicit so display never infers a brand
+// from a model name, endpoint or user-provided value.
+const AGENT_BRANDS = new Map([
+  ['gemini', 'gemini'],
+]);
+
 // Presentation-only: recognize known IDs, never infer branding from arbitrary names,
 // hostnames or endpoint metadata. SVG references can only use these local fragments.
 const BRANDS = new Map([
@@ -21,17 +28,27 @@ const BRANDS = new Map([
   ['dashscope', 'alibabacloud'],
 ]);
 
-export function createProviderCatalogIcon(item) {
-  const brand = BRANDS.get(item?.providerId) ?? BRANDS.get(item?.id);
-  if (!brand) return icon(item?.id === 'custom' ? 'slidersHorizontal' : 'server', 16);
-  const svg = document.createElementNS(NS, 'svg');
+function catalogIcon(brand, { ownerDocument = document, size = 18 } = {}) {
+  if (!brand) return null;
+  const svg = ownerDocument.createElementNS(NS, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('width', '18');
-  svg.setAttribute('height', '18');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('focusable', 'false');
-  const use = document.createElementNS(NS, 'use');
+  svg.dataset.brand = brand;
+  const use = ownerDocument.createElementNS(NS, 'use');
   use.setAttribute('href', SPRITE + '#' + brand);
   svg.append(use);
   return svg;
+}
+
+export function createAgentCatalogIcon(agent, options = {}) {
+  return catalogIcon(AGENT_BRANDS.get(agent), options);
+}
+
+export function createProviderCatalogIcon(item) {
+  const brand = BRANDS.get(item?.providerId) ?? BRANDS.get(item?.id);
+  if (!brand) return icon(item?.id === 'custom' ? 'slidersHorizontal' : 'server', 16);
+  return catalogIcon(brand) ?? icon('server', 16);
 }

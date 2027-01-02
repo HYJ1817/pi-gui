@@ -155,10 +155,10 @@ import { createMcpManager } from './server/mcp-manager.js';
 import { createMcpDiagnose } from './server/mcp-diagnose.js';
 import { createProjectTrust, scopedProjectTrustIdentity } from './server/project-trust.js';
 import { createPiBuiltins } from './server/pi-builtins.js';
-import { createPiLaunch } from './server/pi-launch.js';
+import { createPiLaunch, resolveExecutable } from './server/pi-launch.js';
 import { createPiVersion, createPiVersionProbe, createPiVersionProbeAsync } from './server/pi-version.js';
 import { createEnvironmentStore } from './server/environment-store.js';
-import { createEnvironmentSetup } from './server/environment-setup.js';
+import { createEnvironmentSetup, findNpmCli } from './server/environment-setup.js';
 import { createEnvironmentInstall } from './server/environment-install.js';
 import { createEnvironmentRoutes } from './server/environment-routes.js';
 import { cleanupStaleTemp } from './server/environment-download.js';
@@ -180,7 +180,8 @@ import * as piCompatMatrix from './server/pi-compat-matrix.js';
 import { createSkills } from './server/skills.js';
 import { createUpdateCheck } from './server/update-check.js';
 import { createAppUpdateMaintenance } from './server/app-update-maintenance.js';
-import { createPiUpdate } from './server/pi-update.js';
+import { createPiUpdate, isOffline } from './server/pi-update.js';
+import { compareVersions, lookupPiVersion } from './server/pi-compat-matrix.js';
 import { createCapabilityInstall } from './server/capability-install.js';
 import { createExtensionMarket } from './server/extension-market.js';
 import { createExtensionPackages } from './server/extension-packages.js';
@@ -196,6 +197,9 @@ import { createExternalProfile } from './server/agents/external-profile.js';
 import { resolveEntry } from './server/agents/cli.js';
 import { createChatAgentHost } from './server/agent-platform/chat-host.js';
 import { createAgentPlatform } from './server/agent-platform/index.js';
+import { createProviderUpdates } from './server/agent-platform/provider-updates.js';
+import { createProviderInstaller } from './server/agent-platform/provider-install.js';
+import { installation as verifiedCodex } from './server/agents/codex-interactive.js';
 import { createAgentTeamsService } from './server/agent-teams/index.js';
 import { createAgentIntegrationService } from './server/agent-integration/index.js';
 import { createLedger } from './server/agent-delegations/ledger.js';
@@ -634,6 +638,7 @@ function observeClassicSubmission(command, edit = null) {
   } catch { /* observation only */ }
 }
 let cliInFlight = 0;
+let updatingProvider = false;
 const processManagers = new Set();
 const mutationAdmission = createSessionRevertAdmission();
 const toolScheduler = createSessionToolScheduler({admission:mutationAdmission});
@@ -1627,6 +1632,7 @@ const planner = createPlanner({
     });
   },
   executionBlocked: cwd => {
+    if (updatingProvider || piUpdate.isRunning()) return { kind: 'provider-update' };
     if (toolScheduler.coordinating()) return { kind: 'coordination' };
     try {
       if (cwd) {
@@ -2455,6 +2461,22 @@ if (platformHost.reviewParent && process.env.PI_GUI_REVIEW_TOOLS === '1') {
 }
 const route = createRouter({
   agentPlatform: createAgentPlatform({
+    providerUpdates: createProviderUpdates({
+      installer: createProviderInstaller({ host: platformHost, protectedRoots: resolveStoreProtectedRoots,
+        findNpmCli, resolveExecutable, resolveEntry, verifiedCodex, run: runCli }),
+      piUpdate, isOffline, compareVersions, lookupPiVersion, currentCwd: () => runtime.getCurrentCwd(),
+      busy: () => runtime.isShuttingDown() || updateMaintenance.locked() || environmentInstall.busy() ||
+        rpc.maintenanceState() || piBusyReason() || candidateRuns.busy(),
+      async withCli(work, id) {
+        updatingProvider = true;
+        cliInFlight++;
+        try { return await work(); } finally {
+          cliInFlight--;
+          updatingProvider = false;
+          agentRegistry.get(id)?.invalidateDetection();
+        }
+      },
+    }),
     qualification: platformHost, permits: reviewPermits, readMagpieCatalog,
     chatEnabled: process.env.PI_GUI_CHAT_AGENTS !== '0',
     dataDir: DATA_DIR, protectedRoots: resolveStoreProtectedRoots, taskScope,

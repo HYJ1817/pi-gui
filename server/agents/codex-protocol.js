@@ -5,7 +5,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createCodexStdio, fault } from './codex-stdio.js';
 
-import { CODEX_APP_SERVER_VERSION, CODEX_EFFORTS } from '../../lib/agent-versions.js';
+import { CODEX_ACCOUNT_TYPES, CODEX_APP_SERVER_VERSION, CODEX_EFFORTS, CODEX_PLANS } from '../../lib/agent-versions.js';
 export const SCHEMA_VERSION = CODEX_APP_SERVER_VERSION;
 const validId = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
 const validModel = id => typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(id);
@@ -13,6 +13,8 @@ const validNativeModel = id => typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9
 const validRequestId = id => Number.isSafeInteger(id) || validId(id);
 const terminal = new Set(['completed', 'interrupted', 'failed']);
 const LIMIT = 1024 * 1024;
+const validConfigText = value => typeof value === 'string' && value.length > 0 && value.length <= 256 &&
+  !/[\x00-\x1f\x7f]/.test(value);
 
 function check(value, code = 'protocol_mismatch') {
   if (!value) throw fault(code);
@@ -90,19 +92,27 @@ async function catalog(rpc, guard, fullAccess, cwd) {
     cursor = page.nextCursor;
     check(cursor == null || (typeof cursor === 'string' && cursor.length && cursor.length <= 1024), 'catalog_incomplete');
   } while (cursor != null);
+  let configuration;
   if (fullAccess) {
     // model/list can contain only Codex's built-ins for a custom provider.
-    // Read the effective project config through the public API; project/user
-    // settings remain CLI-owned and only the validated model ID is projected.
+    // Only the ID participates in selection. Optional display metadata (e.g.
+    // a future effort name) must not make an otherwise usable model disappear.
     guard?.('models');
     const configured = await rpc.request('config/read', { cwd, includeLayers: false, excludeOrigins: true });
-    check(configured?.config && (configured.config.model == null || validNativeModel(configured.config.model)),
-      'catalog_incomplete');
-    const id = configured.config.model;
+    const config = configured?.config;
+    check(config && typeof config === 'object' && !Array.isArray(config) &&
+      (config.model == null || validNativeModel(config.model)), 'catalog_incomplete');
+    const { model: id, model_provider: provider, model_reasoning_effort: reasoningEffort, service_tier: serviceTier } = config;
     if (id && !models.has(id)) models.set(id, { id, name: id });
+    configuration = {
+      ...(id && { model: id }),
+      ...(validConfigText(provider) && { provider }),
+      ...(validConfigText(reasoningEffort) && { reasoningEffort }),
+      ...(validConfigText(serviceTier) && { serviceTier }),
+    };
   }
   check(models.size, 'models_unavailable');
-  return [...models.values()];
+  return { models: [...models.values()], ...(configuration && { configuration }) };
 }
 
 const denials = new Map([
@@ -122,12 +132,13 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
   handshakeOnly = false, guard, expectedAccount, scope, relay, fullAccess = false,
   timeoutMs, turnTimeoutMs, interruptTimeoutMs = 10000 }) {
   let provider = fullAccess ? null : relay ? 'magpie' : 'openai';
-  const modelsForOwner = () => relay ? relay.catalog() : catalog(rpc, guard, fullAccess, cwd);
+  const catalogForOwner = async () => relay ? { models: await relay.catalog() } : catalog(rpc, guard, fullAccess, cwd);
   const turnDeadline = turnTimeoutMs ?? (fullAccess ? 0 : 180000);
   const earlyByteLimit = LIMIT + (fullAccess ? 6 * LIMIT : 0);
   let sequence = 0;
   let root, namespace, account, connection, binding, active;
   let accountEvidence = 'unknown';
+  let accountType, planType;
   let handshake = 'unknown';
   let locked = false;
   let opening = false;
@@ -165,13 +176,16 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
     if (fullAccess) {
       check(typeof status?.requiresOpenaiAuth === 'boolean', 'account_unverified');
       check(status.account || status.requiresOpenaiAuth === false, 'login_required');
-      check(status.account == null || ['chatgpt', 'apiKey', 'amazonBedrock', 'gcp'].includes(status.account.type),
+      check(status.account == null || CODEX_ACCOUNT_TYPES.includes(status.account.type),
         'account_unverified');
       const observed = JSON.stringify([status.requiresOpenaiAuth, status.account?.type,
         status.userId ?? null, status.account?.email ?? null]);
       if (account) check(account === observed, 'account_changed');
       account = observed;
       accountEvidence = status.account ? 'yes' : 'local';
+      accountType = status.account?.type ?? 'local';
+      const plan = status.account?.planType;
+      planType = accountType === 'chatgpt' && typeof plan === 'string' && Object.hasOwn(CODEX_PLANS, plan) ? plan : undefined;
       verifyScope();
       return;
     }
@@ -224,16 +238,17 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
     try {
       return await exclusive(async () => {
         await connect();
-        const models = handshakeOnly ? [] : await modelsForOwner();
+        const { models, configuration } = handshakeOnly ? { models: [] } : await catalogForOwner();
         verifyScope();
         if (guard && !handshakeOnly) {
           guard('interactive');
           return { available: true, reason: '', models, evidence: {
             source: 'codex', transport: 'stdio', version: SCHEMA_VERSION, scope,
             handshake: 'yes', account: fullAccess ? accountEvidence : relay ? 'local' : 'yes', catalog: 'yes',
-            ...(fullAccess && { fullAccess: true }),
+            ...(fullAccess && { fullAccess: true, accountType }),
+            ...(fullAccess && planType && { planType }),
             production: scope === 'dedicated' || scope === 'native',
-          } };
+          }, ...(fullAccess && configuration && { configuration }) };
         }
         return { available: false, reason: 'qualification_required', models };
       });
@@ -308,7 +323,7 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
       check(resume ? validId(threadId) && threadId === resumeThreadId : resumeThreadId == null, 'thread_mismatch');
       await connect();
       guard?.('interactive');
-      check((await modelsForOwner()).some(m => m.id === model), 'model_unavailable');
+      check((await catalogForOwner()).models.some(m => m.id === model), 'model_unavailable');
       verifyScope();
       const previous = resume ? await read(threadId) : null;
       await verifyAccount();
@@ -374,6 +389,9 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
       rpc.send({ id, result });
     }
     if (['account/updated', 'account/login/completed', 'account/gatewayOAuth/changed'].includes(method)) {
+      // 0.180.0 AccountUpdatedNotification explicitly identifies completion
+      // of initial routing for the same owner. It can race account/read.
+      if (method === 'account/updated' && p?.reason === 'workspaceRoutingReady' && !Object.hasOwn(message, 'id')) return;
       return rpc.stop('account_changed');
     }
     if (!opening && (!binding || p?.threadId !== binding.threadId)) return;
@@ -521,7 +539,7 @@ export function createCodexProtocol({ child, cwd, home, onEvent, resumeThreadId,
 
   async function submit(work, text) {
     await verifyAccount();
-    const current = (await modelsForOwner()).find(m => m.id === binding.model);
+    const current = (await catalogForOwner()).models.find(m => m.id === binding.model);
     check(current && (work.effort === undefined || fullAccess && current.reasoning?.includes(work.effort)), 'model_unavailable');
     verifyScope();
     check(active === work && !work.interrupt, 'cancelled_before_send');

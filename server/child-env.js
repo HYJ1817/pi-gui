@@ -51,9 +51,24 @@ export function scrubInternalEnv(env) {
   return childEnv;
 }
 
+// Codex Desktop injects these into its own host process. They describe the
+// parent session, private IPC pipes, or the host's permission context. Passing
+// them to a newly launched native app-server changes its handshake and can
+// bind it to the wrong desktop session. Ordinary user configuration variables
+// remain inherited.
+const HOST_CODEX_ENV_KEYS = new Set([
+  'BROWSER_USE_ACCESS_PIPE_PATH', 'CODEX_APP_RUNTIME_CLI_PATH', 'CODEX_APP_TOOLS_PIPE_PATH',
+  'CODEX_INTERNAL_ORIGINATOR_OVERRIDE', 'CODEX_MCP_NODE_PATH', 'CODEX_MCP_PARENT_BINDING',
+  'CODEX_MCP_PARENT_PID', 'CODEX_PERMISSION_PROFILE', 'CODEX_POWERSHELL_PATH',
+  'CODEX_SAGE_BACKFILL_TRACKER_TAB_REUSE', 'CODEX_SESSION_ID', 'CODEX_SHELL',
+  'CODEX_TASK_WORKSPACE_VERIFYING_IDENTITY', 'CODEX_TECTONIC_PATH', 'CODEX_THREAD_ID',
+  'CODEX_TOOL_CALL_ID', 'CODEX_VERSION', 'CODEX_WINDOWS_REGISTERED_CORE',
+  'CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY',
+]);
+
 // Keep native CLI login, config, MCP and proxy variables, without leaking
 // local GUI capabilities or dedicated reviewer keys into tools they launch.
 export function nativeAgentEnv(env) {
   return Object.fromEntries(Object.entries(scrubInternalEnv(env))
-    .filter(([key]) => !/^PI_GUI_.*_API_KEY$/i.test(key)));
+    .filter(([key]) => !HOST_CODEX_ENV_KEYS.has(key.toUpperCase()) && !/^PI_GUI_.*_API_KEY$/i.test(key)));
 }

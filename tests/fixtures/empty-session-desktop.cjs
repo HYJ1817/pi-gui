@@ -28,6 +28,9 @@ async function fakePi() {
   };
   let model = { provider: 'fixture', id: 'empty-session-fixture', name: 'Offline fixture', reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 4096 };
   const models = [model, { ...model, id: 'empty-session-alternate', name: 'Offline alternate' }];
+  for (let index = 3; index <= 17; index++) models.push({
+    ...model, id: 'fixture/desktop-long-list-' + index, name: 'Offline model · 测试模型 ' + index,
+  });
   require('node:readline').createInterface({ input: process.stdin }).on('line', line => { void (async () => {
     const command = JSON.parse(line);
     if (['prompt', 'steer', 'follow_up'].includes(command.type)) {
@@ -57,7 +60,7 @@ async function fakePi() {
 }
 
 async function desktop() {
-  const { app, BrowserWindow } = require('electron');
+  const { app, BrowserWindow, screen } = require('electron');
   const world = process.env.EMPTY_SESSION_WORLD, ROOT = process.env.EMPTY_SESSION_ROOT, phase = process.env.EMPTY_SESSION_PHASE;
   if (!world || !path.basename(world).startsWith('pi-empty-session-') || !['prepare', 'restart'].includes(phase)) throw Error('invalid_fixture_world');
   const out = path.join(world, 'evidence'); app.setPath('userData', path.join(world, 'profile')); app.setPath('logs', path.join(world, 'logs'));
@@ -95,7 +98,23 @@ async function desktop() {
     }, 'empty_history_readback', 4000).then(() => true, () => false);
     check(quiet, label, facts);
   };
-  const shot = async (name, width, theme) => { win.setContentSize(width, 820); await read(`document.documentElement.dataset.theme=${JSON.stringify(theme)}`); await sleep(200); const file = phase + '-' + name + '.png', image = await win.webContents.capturePage(); fs.writeFileSync(path.join(out, file), image.toPNG()); report.shots.push({ file, width, theme, pixels: image.getSize() }); save(); };
+  const shot = async (name, width, theme, { height = 820, fontScale } = {}) => {
+    win.setContentSize(width, height);
+    await read(`document.documentElement.dataset.theme=${JSON.stringify(theme)}`);
+    if (fontScale) await read(`import('/fonts.js').then(module => module.applyFontScale(${fontScale}))`);
+    await read('document.fonts.ready.then(() => true)');
+    await sleep(200);
+    const viewport = await read(`({ width: innerWidth, height: innerHeight, dpr: devicePixelRatio,
+      fontScale: getComputedStyle(document.documentElement).getPropertyValue('--font-scale'),
+      language: document.documentElement.lang })`);
+    const file = phase + '-' + name + '.png', image = await win.webContents.capturePage(), png = image.toPNG();
+    fs.writeFileSync(path.join(out, file), png);
+    const metadata = { file, width, height, theme, viewport, contentSize: win.getContentSize(),
+      zoomFactor: win.webContents.getZoomFactor(), displayScaleFactor: screen.getDisplayMatching(win.getBounds()).scaleFactor,
+      pixels: { width: png.readUInt32BE(16), height: png.readUInt32BE(20) } };
+    report.shots.push(metadata); save();
+    return metadata;
+  };
   const newSession = async (existing = null) => {
     const before = new Set((await api()).items.map(item => item.conversationId)); await click('#navNew'); let id;
     await until(async () => {
@@ -191,6 +210,238 @@ async function desktop() {
         await shot('project-agent', 1320, 'dark');
         await until(() => visible('#runtimeView .rtc-composer textarea:enabled'), 'back_to_runtime');
         check(await selected() === first, 'project model returns to the original runtime conversation');
+        if (process.env.EMPTY_SESSION_NATIVE_MENU === '1') {
+          stage = 'provider-settings';
+          await click('#navGlobalMore');
+          await click('#navAgentProviders');
+          const root = '.agent-provider-details';
+          const providerReady = async id => {
+            await until(() => visible('.agent-provider-list [data-agent=' + id + ']:enabled'), 'provider_ready:' + id);
+            await click('.agent-provider-list [data-agent=' + id + ']');
+            await until(() => read(`document.querySelector(${JSON.stringify(root + ' .agent-provider-title h2')})?.textContent ===
+              ${JSON.stringify(id === 'pi-runtime' ? 'Pi' : id === 'claude' ? 'Claude Code' : 'Codex')}`), 'provider_title:' + id);
+            if (id === 'pi-runtime') await until(() => read(`Array.from(document.querySelectorAll(${JSON.stringify(root + ' .agent-provider-model')}))
+              .some(node => node.title === 'empty-session-alternate')`), 'project_model_catalog');
+            if (id === 'claude') await until(() => read(`Array.from(document.querySelectorAll(${JSON.stringify(root + ' .agent-provider-model')}))
+              .some(node => node.title === 'fixture/claude-sonnet')`), 'claude_configured_model');
+          };
+          const providerLayout = () => read(`(() => {
+            const root = document.querySelector('.agent-provider-details');
+            const controls = [...root.querySelectorAll('.agent-provider-header button')];
+            const horizontal = [...root.querySelectorAll('.agent-provider-header, .agent-provider-visibility, .agent-provider-model, .agent-provider-add, .agent-provider-toolbar, .settings-row'), root, document.querySelector('.agent-provider-list')].every(node =>
+              node.scrollWidth <= node.clientWidth + 1);
+            const textFits = [...root.querySelectorAll('.agent-provider-title h2, .agent-provider-model-name')].every(node => {
+              const box = node.getBoundingClientRect(), range = document.createRange();
+              range.selectNodeContents(node);
+              return [...range.getClientRects()].every(rect => rect.left >= box.left - 1 && rect.right <= box.right + 1);
+            });
+            const hit = controls.length > 0 && controls.every(node => {
+              const rect = node.getBoundingClientRect(), target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+              return rect.width > 0 && rect.height > 0 && (target === node || node.contains(target));
+            });
+            return { horizontal, textFits, hit, modelCount: root.querySelectorAll('.agent-provider-model').length,
+              switchCount: root.querySelectorAll('.agent-provider-header [role=switch]').length,
+              modelSwitches: root.querySelectorAll('.agent-provider-model [role=switch][aria-checked=true]').length,
+              brand: root.querySelector('.agent-provider-header svg')?.dataset.icon,
+              accountText: root.querySelector('.agent-provider-identity > .settings-description')?.textContent || '',
+              launch: [...root.querySelectorAll('.agent-provider-command')].filter(node => node.offsetWidth).map(node => node.textContent),
+              mapped: [...root.querySelectorAll('.agent-provider-model code')].filter(node =>
+                node.offsetWidth && node.textContent === 'fixture/claude-sonnet' &&
+                ['opus', 'sonnet', 'haiku'].includes(node.closest('.agent-provider-model').title)).length,
+              picker: [...root.querySelectorAll('.agent-provider-model')].filter(node =>
+                ['fixture/route-', 'fixture/claude-sonnet', 'auto/deepseek'].some(prefix => node.title.startsWith(prefix))).length,
+              infoVisible: Boolean(root.querySelector('.agent-provider-identity > .settings-description')?.textContent),
+              noDiagnostics: !/工作目录|Working directory|权限|Permissions|实际配置|Effective configuration|当前模型|Current model|推理强度|Reasoning effort|服务层级|Service tier/i.test(root.innerText),
+              noPrivateData: !/PRIVATE_CLAUDE_FIXTURE_TOKEN|private-fixture@example.invalid/.test(root.textContent) };
+          })()`);
+          const scenarios = [
+            { name: 'wide-dark', width: 1320, height: 820, theme: 'dark', fontScale: 100 },
+            { name: 'wide-light', width: 1320, height: 820, theme: 'light', fontScale: 100 },
+            { name: 'narrow-dark-scaled', width: 700, height: 600, theme: 'dark', fontScale: 125 },
+            { name: 'narrow-light-scaled', width: 700, height: 600, theme: 'light', fontScale: 125 },
+          ];
+          for (const id of ['pi-runtime', 'codex', 'claude']) {
+            for (const scenario of scenarios) {
+              win.setContentSize(scenario.width, scenario.height);
+              await read(`import('/fonts.js').then(module => module.applyFontScale(${scenario.fontScale}))`);
+              await read(`document.documentElement.dataset.theme=${JSON.stringify(scenario.theme)}`);
+              await providerReady(id);
+              await read(`document.querySelector('.agent-provider-header').scrollIntoView({ block: 'nearest' })`);
+              const metadata = await shot('providers-' + id + '-' + scenario.name, scenario.width, scenario.theme, scenario);
+              const layout = await providerLayout();
+              check(layout.horizontal && layout.textFits && layout.hit && layout.infoVisible && layout.noDiagnostics && layout.noPrivateData &&
+                layout.switchCount === (id === 'pi-runtime' ? 0 : 1) && layout.modelSwitches === layout.modelCount &&
+                layout.brand === (id === 'pi-runtime' ? 'piBrand' : id + 'Brand') &&
+                (id === 'pi-runtime' ? layout.modelCount === 17 : id === 'codex' ? layout.modelCount === 0 && !!layout.accountText :
+                  layout.modelCount === 26 && layout.picker === 22 && layout.mapped === 3 && /^(自定义 API 端点|Custom API endpoint) · v3\.0\.0$/.test(layout.accountText) &&
+                  layout.launch[0] === path.join(world, 'cli/node_modules/@anthropic-ai/claude-code/cli.cjs') &&
+                  layout.launch[1] === path.join(world, 'home/.claude')),
+                'provider ' + id + ' fits native desktop ' + scenario.name + ' with visible controls and compact content', { ...layout, ...metadata });
+              const { viewport, pixels, contentSize, zoomFactor, displayScaleFactor } = metadata;
+              check(viewport.width === contentSize[0] && viewport.height === contentSize[1] && zoomFactor === 1 &&
+                Math.abs(viewport.dpr - displayScaleFactor) < 0.02 &&
+                Math.abs(pixels.width - viewport.width * viewport.dpr) <= 2 &&
+                Math.abs(pixels.height - viewport.height * viewport.dpr) <= 2 &&
+                Number(viewport.fontScale) === scenario.fontScale / 100,
+                'provider ' + id + ' records actual viewport, display scale and PNG pixels for ' + scenario.name, metadata);
+              if (id === 'pi-runtime') {
+                const last = '.agent-provider-model:last-child [role=switch]';
+                const scrollState = () => read(`(() => {
+                  const detail = document.querySelector('.agent-provider-details');
+                  const grid = detail.parentElement, page = detail.closest('.settings-detail');
+                  const target = detail.querySelector('${last}'), rect = target.getBoundingClientRect();
+                  const hit = document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2);
+                  const dimensions = e => [e.clientHeight, e.scrollHeight, e.scrollTop, getComputedStyle(e).overflowY];
+                  return { detail: dimensions(detail), grid: dimensions(grid), page: dimensions(page),
+                    y: rect.y, hit: rect.bottom <= innerHeight && target.contains(hit) };
+                })()`);
+                const start = await scrollState();
+                const point = await read(`(() => { const r = document.querySelector('.agent-provider-details').getBoundingClientRect();
+                  return { x: r.left + r.width / 2, y: r.top + 160 }; })()`);
+                const wheel = async deltaY => {
+                  await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',
+                    { type: 'mouseWheel', ...point, deltaX: 0, deltaY });
+                  await sleep(400);
+                };
+                await wheel(2500);
+                const end = await scrollState();
+                check(!start.hit && end.hit && end.y < start.y, 'wheel reaches model 17 ' + scenario.name, { start, end });
+                await shot('providers-pi-bottom-' + scenario.name, scenario.width, scenario.theme, scenario);
+                await click(last);
+                check(await read(`document.querySelector('${last}').getAttribute('aria-checked') === 'false'`),
+                  'last model switch is usable ' + scenario.name);
+                await click(last);
+                await wheel(-2500);
+                await read("document.querySelector('.agent-provider-header').scrollIntoView({block:'nearest'})");
+              }
+            }
+          }
+          await providerReady('claude');
+          const cliLog = path.join(world, 'claude-discovery.jsonl');
+          const beforeReopen = fs.readFileSync(cliLog, 'utf8');
+          await click('#settingsReturn');
+          await until(() => visible('#runtimeView .rtc-composer textarea:enabled'), 'back_before_reopen');
+          await click('#navGlobalMore');
+          await read(`document.querySelector('#navAgentProviders').addEventListener('click', () => {
+            const start = performance.now();
+            requestAnimationFrame(() => {
+              const rows = [...document.querySelectorAll('.agent-provider-details .agent-provider-model')];
+              window.reopenedDirectory = { ms: performance.now() - start, count: rows.length,
+                named: rows.some(row => row.title === 'auto/deepseek-v4.1-flash[1m]' &&
+                  row.innerText.includes('DeepSeek V4.1 Flash · routing group')),
+                loading: !!document.querySelector('.agent-provider-layout[aria-busy=true]') };
+            });
+          }, { capture: true, once: true })`);
+          await click('#navAgentProviders');
+          await until(() => read('!!window.reopenedDirectory'), 'first_frame_after_reopen');
+          const reopenedDirectory = await read('window.reopenedDirectory');
+          check(reopenedDirectory.count === 26 && reopenedDirectory.named && !reopenedDirectory.loading &&
+            fs.readFileSync(cliLog, 'utf8') === beforeReopen,
+            'reopening shows all 22 Claude picker models plus default and aliases on the first frame without new CLI probes', reopenedDirectory);
+          await shot('providers-claude-reopen', 1320, 'dark', { fontScale: 100 });
+          await click('.agent-provider-search');
+          await win.webContents.debugger.sendCommand('Input.insertText', { text: 'Gateway 22' });
+          check(await read(`document.querySelectorAll('.agent-provider-model:not([hidden])').length === 1 &&
+            document.querySelector('.agent-provider-model:not([hidden])').title === 'fixture/route-22'`),
+            'search by a picker label resolves the last Claude model ID');
+          await shot('providers-claude-search', 1320, 'dark', { fontScale: 100 });
+          await providerReady('claude');
+          const toggle = root + ' .agent-provider-visibility [role=switch]';
+          const before = await read(`document.querySelector(${JSON.stringify(toggle)}).getAttribute('aria-checked')`);
+          await click(toggle);
+          check(await read(`document.querySelector(${JSON.stringify(toggle)}).getAttribute('aria-checked')`) !== before,
+            'native desktop visibility switch changes the menu preference');
+          await click(toggle);
+          check(await read(`document.querySelector(${JSON.stringify(toggle)}).getAttribute('aria-checked')`) === before,
+            'native desktop visibility switch restores the original menu preference');
+          const modelSwitch = root + ' .agent-provider-model[title="fixture/claude-sonnet"] [role=switch]';
+          await click(modelSwitch);
+          await providerReady('pi-runtime');
+          await providerReady('claude');
+          check(await read(`document.querySelector(${JSON.stringify(modelSwitch)}).getAttribute('aria-checked') === 'false'`),
+            'individual model visibility survives provider navigation');
+          await shot('providers-hidden', 1320, 'dark', { fontScale: 100 });
+          await click('#settingsReturn');
+          await until(() => visible('#runtimeView .rtc-composer textarea:enabled'), 'return_with_hidden_model');
+          await click('#runtimeView .rtc-model-trigger');
+          await click(menu + '[data-section="agent:claude"]');
+          await until(() => visible(menu + '.ui3-model-item[data-model-id=opus]'), 'aliases_after_hide');
+          check(await read(`[...document.querySelectorAll('#composerPopover .ui3-model-item')].some(item =>
+            item.dataset.modelId === 'auto/deepseek-v4.1-flash[1m]' && item.innerText.includes('DeepSeek V4.1 Flash · routing group')) &&
+            !!document.querySelector('#composerPopover .ui3-model-item[data-model-id="fixture/route-22"]')`),
+            'the composer preserves the configured Claude labels and exact IDs including the 1m suffix');
+          check(await read(`!document.querySelector('#composerPopover .ui3-model-item[data-model-id="fixture/claude-sonnet"]') &&
+            document.querySelector('#composerPopover .ui3-model-item[data-model-id=opus]')?.textContent.includes('fixture/claude-sonnet') &&
+            document.querySelector('#runtimeView .rtc-model-trigger').textContent.includes('Offline alternate')`),
+            'real model picker hides the exact ID, keeps the mapped alias and leaves the active Pi model unchanged');
+          await click(menu + '.model-menu-settings');
+          await providerReady('claude');
+          await click(modelSwitch);
+          check(await read(`document.querySelector(${JSON.stringify(modelSwitch)}).getAttribute('aria-checked') === 'true'`),
+            'individual model visibility can be restored');
+          await read(`document.querySelector('.agent-provider-launch').scrollIntoView({ block: 'nearest' })`);
+          await shot('providers-claude-launch-narrow', 700, 'light', { height: 600, fontScale: 125 });
+          const discoveries = fs.readFileSync(path.join(world, 'claude-discovery.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+          check(discoveries.some(row => row.command === 'version') && discoveries.some(row => row.command === 'auth') &&
+            discoveries.every(row => ['version', 'auth'].includes(row.command)),
+            'provider discovery only executes offline version and account fixtures, never a model prompt');
+          await providerReady('pi-runtime');
+          await shot('project-settings', 1320, 'dark', { fontScale: 100 });
+          check(!await visible('.agent-provider-update-all'), 'offline provider check offers no unverified upgrades');
+          // Exercise the packaged UI without ever authorizing a real install.
+          // Only the update transport is substituted. Discovery, the model
+          // catalog, confirmation and input handling remain the production UI.
+          await read(`(() => {
+            const original = window.fetch;
+            const installed = [];
+            window.providerCheck = { installed, restore() { window.fetch = original; } };
+            window.fetch = async (url, options) => {
+              const body = url === '/api/agent-platform' && options?.body ? JSON.parse(options.body) : null;
+              if (body?.area !== 'updates') return original(url, options);
+              if (body.method === 'check') {
+                const rows = [
+                  { id:'claude', current:'3.0.0', latest:'3.0.1', ticket:'one', kind:'npm' },
+                  { id:'pi-runtime', current:'1.7.0', latest:'1.8.0', ticket:'two', unverified:true }
+                ].filter(row => !installed.includes(row.ticket)).map(row => ({ ...row, state:'available' }));
+                return Response.json({ ok:true, result:{ rows } });
+              }
+              if (body.method !== 'apply' || body.params.confirm !== true) return Response.json({ ok:false });
+              installed.push(body.params.ticket);
+              await new Promise(resolve => setTimeout(resolve, 700));
+              return Response.json({ ok:true, result:{ state:'updated' } });
+            };
+          })()`);
+          await click('.agent-provider-actions button');
+          await until(() => visible('.agent-provider-update-all'), 'available_updates');
+          await providerReady('pi-runtime');
+          await shot('providers-available', 1320, 'dark', { fontScale: 100 });
+          check(await read(`document.querySelectorAll('.agent-provider-list [data-icon=update]').length === 2`),
+            'only providers with newer versions have arrows');
+          await click('.agent-provider-update-all');
+          await until(() => visible('#confirmCard .btn.primary'), 'confirm_updates');
+          check(await read(`document.querySelectorAll('#confirmCard .ui4-confirm-detail').length === 2 &&
+            !window.providerCheck.installed.length`), 'confirmation precedes both updates');
+          await shot('providers-confirm', 1320, 'dark', { fontScale: 100 });
+          await click('#confirmCard .btn.primary');
+          await until(() => visible('.agent-provider-update-all:disabled'), 'updating');
+          await shot('providers-updating', 1320, 'dark', { fontScale: 100 });
+          await until(() => read(`window.providerCheck.installed.length === 2 &&
+            document.querySelector('.agent-provider-list [data-agent=claude]:enabled') &&
+            document.querySelector('.agent-provider-update-all')?.hidden &&
+            !document.querySelector('.agent-provider-update-icon')`), 'updated');
+          check(await read(`window.providerCheck.installed.join(',') === 'one,two'`),
+            'batch updates each eligible CLI exactly once and Pi last using simulated replies');
+          await read('window.providerCheck.restore()');
+          await click('#settingsReturn');
+          await until(() => visible('#runtimeView .rtc-composer textarea:enabled'), 'return_from_settings');
+          check(await selected() === first, 'reading settings leaves the original Runtime selected');
+          await click('#runtimeView .rtc-model-trigger');
+          await click(menu + '[data-section="agent:claude"]');
+          await until(() => visible(menu + '.ui3-model-item[data-model-id="fixture/claude-sonnet"]'), 'model_restored');
+          check(await selected() === first, 'restored model returns to the picker in the same conversation');
+          await click('#runtimeView .rtc-model-trigger');
+          await until(() => read(`document.querySelector('#composerPopover').hidden`), 'menu_closed_after_restore');
+        }
       }
       stage = 'second-empty';
       const second = await newSession(); await emptyUI('a new draft after the first send remains quiet');

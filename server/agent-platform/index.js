@@ -22,6 +22,7 @@ function fields(value, keys) {
   check(object(value) && Object.keys(value).every(k => keys.includes(k)));
 }
 const methods = {
+  updates: ['check', 'apply'],
   conversations: ['read', 'probe', 'prepareHandoff', 'submit', 'interrupt', 'cleanup'],
   primary: ['read', 'probe', 'select', 'prepare', 'preparePi', 'submit', 'interrupt', 'cleanup'],
   material: ['preview'],
@@ -38,8 +39,8 @@ const disabled = () => ['pi', 'codex'].map(id => ({ id, name: id === 'pi' ? 'Pi'
 export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projectDirectory, registry,
   classicOwner, classicBranch, readClassicBranch, closing, drivers, createMaterial, screen, createDelegations,
   createStoreDisk, createLedger, createTeams, createIntegration, createStorePermissions, qualification, permits, readMagpieCatalog,
-  chatEnabled = true, captureGuard, historyMessageText, isTerminalSuccess, historyLimits }) {
-  function resolve(conversationId, recovery = false, discovery = false) {
+  chatEnabled = true, providerUpdates, captureGuard, historyMessageText, isTerminalSuccess, historyLimits }) {
+  function resolve(conversationId, allowDormant = false, discovery = false) {
     check(!closing(), 'stale_workspace');
     const target = taskScope(conversationId);
     // Managed worktrees have no Agent ledger. Discovery must leave the
@@ -49,10 +50,10 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
     const workspace = projectDirectory(target.scope.cwd);
     check(workspace.cwd === target.scope.cwd && (!conversationId || same(workspace, target.scope)), 'stale_workspace');
     const owner = conversationId ? registry.getOwner(conversationId) : classicOwner();
-    // A registered draft has no Pi owner. A dormant native conversation can
-    // only reconcile an exact in-memory command, never start a new one.
+    // Dormant history can inspect the project's provider catalog or reconcile
+    // an exact in-memory command. Neither path can start a new turn.
     const targetHistory = conversationId && owner === null && registry.historyTarget(conversationId);
-    if (targetHistory && !targetHistory.restricted && (targetHistory.sessionId === null || recovery)) {
+    if (targetHistory && !targetHistory.restricted && (targetHistory.sessionId === null || allowDormant)) {
       return { ...workspace, owner, conversationId, workspace: target.scope };
     }
     check(owner && owner.conversationId === (conversationId || 'classic-chat')
@@ -148,7 +149,8 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
     check(typeof area === 'string' && Object.hasOwn(methods, area) && methods[area].includes(method) && object(params));
     const recovery = area === 'primary' && ['read', 'cleanup', 'interrupt'].includes(method) &&
       typeof params.commandId === 'string' && params.commandId.length > 0;
-    const scope = resolve(conversationId, recovery, area === 'primary' && method === 'read' && !Object.keys(params).length);
+    const inspect = area === 'updates' || area === 'primary' && method === 'probe' && !Object.keys(params).length;
+    const scope = resolve(conversationId, recovery || inspect, area === 'primary' && method === 'read' && !Object.keys(params).length);
     if (!scope) return { revision: 0, selection: null, turns: [], live: null, status: 'idle',
       cleanupPending: false, nativeOnly: true };
     fields(workspace, ['cwd', 'projectId', 'workspaceId', 'workspaceEpoch']);
@@ -156,6 +158,20 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
       scope.workspace.workspaceEpoch === workspace.workspaceEpoch &&
       (!conversationId || same(scope.workspace, workspace)), 'stale_workspace');
     journal.verify(scope);
+    if (area === 'updates') {
+      check(chatEnabled && providerUpdates, 'unavailable');
+      if (method === 'check') {
+        fields(params, ['force']);
+        check(typeof params.force === 'boolean');
+        const result = await providerUpdates.discover(scope, params.force);
+        journal.verify(scope);
+        return result;
+      }
+      fields(params, ['ticket', 'confirm']);
+      // The Pi updater can restart the owner. Return only the outcome of
+      // this approved operation, never rebind a request to its successor.
+      return providerUpdates.apply(scope, params, () => current(scope) && storageCurrent());
+    }
     function storageCurrent() {
       try { journal.verify(scope); return true; }
       catch { return false; }
@@ -274,7 +290,8 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
           journal.verify(scope);
           result = { available: false, models: [], reason: error.code };
         }
-        const external = qualification?.externalCatalog?.(scope) || [];
+        const external = await (qualification?.externalProbe?.(scope) ?? qualification?.externalCatalog?.(scope)) || [];
+        check(current(scope), 'stale_workspace');
         if (area === 'primary') {
           // No isolated Pi probe or dedicated account lookup in the composer.
           const catalog = workbenchCatalog(result, null, chatEnabled, external.filter(row => row.fullAccess || !row.available));

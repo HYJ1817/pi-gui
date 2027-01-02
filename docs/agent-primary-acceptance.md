@@ -1,5 +1,85 @@
 # 主聊天 Agent 接入验收
 
+## 2027-01-02 提供方重进和 Claude 配置模型
+
+Windows 主检出 `C:/pi-GUI`，`main` 和远端 `2ddc29d21843a320c4649b713c55d0844ad24dd4`，含本轮及前轮未提交改动。基线 CI 53228272630（push、attempt 1、CI gate 成功）未覆盖本地改动。本轮只调整此页的读取和原生 Claude 模型目录，复用已有搜索框、平坦行、开关和反馈区域。[界面行为](agent-platform-chat.md)与[投影边界](security.md#智能体提供方目录)已同步。
+
+原用例只验证默认值和别名，补入 22 项后，旧实现只返回其中与默认模型重合的 1 项。修复后只读核对本机 `.claude/settings.json`，以临时程序模拟版本与账户返回，经原生目录、设置列表及聊天选择映射核对，22/22 个名称与 ID 一致，含 3 个 `[1m]`。加上「跟随 CLI 设置」和三个别名，两处各 26 项。此项未调用真实模型，未读取 CLI 私有选项缓存，未验证 CLI 额外内置选项与本机配置逐行相同。临时核对脚本首轮模拟适配器缺少 id，被资格检查拒绝，补齐后通过。
+
+| 检查 | 结果 |
+| --- | --- |
+| 目录及交互回归 | 修改前相关用例 7/7。新增测试首次复现模型缺失，两个缓存测试当时未有实现。开发中用 `node --test --test-concurrency=1` 运行 agent-interactive-adapter、agent-native-ui、agent-native-external、agent-native-host、agent-platform-http 共 90/90。修复复审发现后重新验证适配器 23/23、设置 24/24、ui3-model 92/92 和 modules 142/142。最后清除过期检查时间后设置 24/24。 |
+| Chrome 159 | `node tests/agent-platform-chat-shell.cjs` 通过。Classic 中文深色、Runtime 英文浅色，1320×820 和 700×600，2 次原生续接，页面异常及读取超时均为 0。此轮开始后仅追加会话失效时清除旧时间的显示修正。 |
+| 桌面版 | `node scripts/build-app.mjs --output-root C:/pi-GUI/.provider-settings-build-final11`，设置 `EMPTY_SESSION_ELECTRON_DIST` 指向该目录下的 `dist-app/Pi GUI-win32-x64`，运行 `node tests/empty-session-electron.cjs --packaged --workbench --native-menu`。启动 69/69，重启 11/11，主进程及所查资源匹配，原历史未变，两阶段进程已回收。 |
+| 桌面实测 | 离线夹具 22 个选项，中文深浅主题、1320×820 和 700×600，DPR 1.5，字号 100% 和 125%。点击返回后重进，打包版从点击到首个动画帧回调 9.8 ms，该帧已显示 Claude 的 26 项，无加载态，模拟 CLI 发现日志没有增加。此为单次热读取，首次打开或过期后仍需探测。按名称搜到第 22 项，聊天菜单保留原始 ID，隐藏模型不影响别名，Pi 第 17 项仍可滚动并点击。 |
+
+首次源码 Electron 长列表测试在滑杆检查处失败。原断言要求所有行同时位于菜单矩形内。改为逐行滚动并检查原有边界、列表可视范围和滚动位置恢复，保留滑杆命中和标签宽度检查，源码复验 80/80。独立功能和安全审查发现后台刷新抢焦点、失败丢失草稿和疑似凭据格式过滤不全，补充回归后两方复审通过。另清除会话失效后残留的检查时间。
+
+证据目录 `.provider-settings-build-final11/dist-app/evidence`，含 `local-picker-counts.json`、`summary.json`、`result.json`、`prepare-providers-claude-reopen.png` 和 `prepare-providers-claude-search.png`。打包后端 SHA256 为 `212c254f724987ccd893c696ab96b6d2fc4a482b1c86566ec8b89a27fc0826f8`。Electron 外壳 SHA256 为 `3b38684392af43bcd14742a327e98de23dbba6a2846c1657196d1a506ff24a5c`。
+
+未跑完整 npm test、在线模型、真实安装或发布。构建仍提示 SEA 签名及 PDF.js 字体许可待核。可重新打开前一版 final10。源码可从本轮 TEMP 副本 `pi-provider-cache-72e1d8a3586f4f54a89ee06a35fdb7fd` 恢复本轮涉及的文件并移除新增的 `public/agent-provider-discovery.js`。
+
+## 2027-01-02 提供方长列表与全部更新
+
+本地 `C:/pi-GUI`，`main` 与远端均为 `2ddc29d21843a320c4649b713c55d0844ad24dd4`，含本轮及前轮未提交改动。本轮对照同一 T3 检出 `ccc1feb15572c422fbdce26ba6077b91459cfd47` 的 ProviderInstanceCard、ProviderUpdatesAction 和 maintenanceResolver，复用仓库已有的 `update` 圆圈上箭头、按钮和确认框。滚动规则只涉及这一个两栏页面。更新来源和限制见[安全边界](security.md#智能体提供方更新边界)。
+
+原测试只有两个模型。换用 17 个后，在 Electron 1320×820 实际滚轮操作前后，详情区的 clientHeight 和 scrollHeight 均为 798，外框可见高度为 639 且裁切溢出，末项开关纵坐标一直是 849.17，无法命中。改为限制内部滚动容器，窄窗使用设置页滚动。源码桌面重测 73/73。
+
+| 检查 | 结果 |
+| --- | --- |
+| Windows Electron 44.4.3 打包版 | `node scripts/build-app.mjs --output-root C:/pi-GUI/.provider-settings-build-final10`，指定产物目录为 `EMPTY_SESSION_ELECTRON_DIST` 后运行 `node tests/empty-session-electron.cjs --packaged --workbench --native-menu`。正常沙箱，启动 66/66、重启 11/11，主进程与所检资源匹配，历史未变，进程已回收。 |
+| 真实输入与显示 | DPR 1.5。宽窗 1320×820、100% 字号和窄窗 700×600、125% 字号各跑深浅主题。末项按钮分别从 y=849.17 移到 691.83、从 1284.71 移到 544.71。四组均由滚轮到达，命中后实际点击关闭再恢复。离线时不提供升级。替换更新接口返回值后验证两项图标、批量确认、逐项提交和 Pi 最后执行。 |
+| Chrome 159 | `node tests/agent-platform-chat-shell.cjs` 通过。Classic 中文深色、Runtime 英文浅色，1320×820 和 700×600。实际点击单项后 Escape 取消、全部更新、执行中禁用、Claude 成功和 Gemini 验证失败。4 轮离线消息、2 次续接，页面异常和读取超时均为 0。首次检查使用窄窗隐藏的版本文字判定结果，超时后核实截图，改查列表 DOM 的版本并同时校验可见结果和剩余图标。 |
+| 更新执行边界 | 模拟 registry 和安装器。另用临时目录里的 Node 子进程执行模拟 npm 及 Gemini CLI，固定参数更新后调用 `--version`，版本从 0.74.1 到 0.75.0，再次检查为最新。只读核对本机标准 Claude 独立安装、Gemini 与 Codex 的 npm 安装可识别。未联网升级、未向真实模型发消息。 |
+| 定向回归与最后一次装配调整 | 调整前已完成上述 Chrome 验证及 agent-platform-http 21/21、agent-native-ui 21/21、agent-native-external 16/16、agent-native-host 7/7、pi-update 225/225、planner 144/144、codex-native-project 18/18。modules 首轮 141/142，发现跨目录依赖。改由 server.js 注入安装器和版本策略，保持原断言，复测 modules 142/142、HTTP 更新与安装器用例 3/3。装配增量独立复核通过，重建后完成上述打包版 77/77。 |
+
+本地证据在 `.provider-settings-build-final10/dist-app/evidence` 的 `summary.json`、`result.json` 和截图。打包后端 SHA256 为 `2e70b187e4fef1ade56e0d9eff1f9a349195ddea5084201d4343f985b45b63a6`。Electron 外壳 SHA256 为 `3b38684392af43bcd14742a327e98de23dbba6a2846c1657196d1a506ff24a5c`。
+
+高风险增量。独立功能复审发现更新中重开页面无法跟踪结果，修复后复审通过。独立安全和故障复审发现旧票失效、强刷竞态、Planner 反向互斥和安装缓存问题，修复并补充版本回读、错版拒绝及强刷失败用例，第三轮复审通过。未执行全量 npm test、真实安装、签名、发布或远端写入。构建仍提示 SEA 签名和 PDF.js 字体许可待核。回退可重开上版目录，源码可从本轮开始时的 TEMP 副本 `pi-provider-updates-6871262c1581444e934ee6b69401eca4` 恢复对应文件并移除本轮新增的三个更新模块。程序回退不改变已安装的 CLI 版本。
+
+## 2027-01-02 智能体提供方页面与原生启动回归复验
+
+Windows 主检出 `C:/pi-GUI`，基线 `2ddc29d21843a320c4649b713c55d0844ad24dd4`，含本地未提交改动。下面的旧记录描述当时各自的版本。本次对照 T3 Code `ccc1feb15572c422fbdce26ba6077b91459cfd47` 的 ProviderSettingsPanel、ProviderInstanceIcon、Icons 和 Pi、OpenCode 客户端图形。两栏与窄窗布局只用于此页，沿用共享设置行和开关。入口、账户摘要和本机模型偏好见[主聊天说明](agent-platform-chat.md)。
+
+此前 Codex 原生项目用例只通过 3/18。模型目录函数引用了作用域外的 `home`，导致探测和启动失败。由持有已核验程序和目录的启动器在成功后返回这两个值。旧桌面夹具中 Codex 未安装，无法覆盖这个回归。本次同时检查了可用的离线 Codex、未安装分支和原生进程协议。Claude 本机设置只读比对了默认模型、自定义端点类型和 3 个别名，CLI 版本及登录返回均用离线模拟。未读取真实登录凭据，未调用真实模型。
+
+| 实测范围 | 结果与证据 |
+| --- | --- |
+| 原生及 HTTP | `codex-native-project` 18/18、`agent-native-host` 7/7、`agent-native-external` 16/16、`agent-interactive-adapter` 22/22、`agent-platform-http` 18/18。套餐字段加入后另跑宿主 primary discovery 1/1，套餐只取已知枚举。 |
+| 界面和主聊天 | `agent-native-ui` 19/19、`ui3-model` 92/92、`runtime-models` 115/115、`agent-conversations` 14/14、`agent-project-pi` 58/58、`primary-agent-chat` 32/32、`modules` 142/142。以上均由 `node tests/<名称>.cjs` 运行，各套件单独计数。 |
+| Chrome 159 | `node tests/agent-platform-chat-shell.cjs` 通过。Classic 中文深色和 Runtime 英文浅色，1320×820、700×600，4 轮离线对话、2 次原会话续接，浏览器异常和读取超时均为 0。TEMP 下 `pi-platform-shell-Gk0vEH/evidence/result.json`。 |
+| 桌面包 | `node scripts/build-app.mjs --output-root C:\pi-GUI\.provider-settings-build-final8`，指定其 `dist-app/Pi GUI-win32-x64` 为 `EMPTY_SESSION_ELECTRON_DIST`，执行 `node tests/empty-session-electron.cjs --packaged --workbench --native-menu`。准备 54/54、重启 11/11。主进程和所检渲染资源匹配，原始夹具历史未改变，进程回收已确认。检查了 1320×820 和 700×600、DPR 1.5、明暗与小窗 125% 字号，实际从设置隐藏和恢复模型，核对主菜单与当前会话。TEMP 下 `pi-empty-session-LgUFDk/evidence/summary.json`。两套截图及结果副本在本机产物目录 `dist-app/evidence`。 |
+
+独立功能复审发现仅 Pi 工作树无法恢复隐藏项、跨提供方遗留输入错误、重复添加后仍隐藏、同名配置覆盖后误显移除，修复后复审通过。独立安全与故障复审发现父进程会话变量未清除以及 Claude 的 `[1m]` 后缀无法读取，修复后复审通过。后续套餐白名单增量由作者验证。首次源码桌面检查发生 Claude 探测超时，未确认根因。保留超时提示和 10 秒限制，独立复测 63/63，增加主菜单实际操作后的打包复测 65/65。新增测试曾因模拟初始化缺少版本、复制回调晚于销毁而失败，补全模拟帧和卸载保护后重验通过。
+
+未执行全量 npm test、真实账号调用、安装或发布。本地构建仍有 SEA 注入签名警告与 PDF.js 字体许可待核。未变更启动授权和凭据存储，未提供账号或启动路径编辑。回退本轮可恢复改动前本地副本中的对应文件并另目录重建，旧版忽略新增模型显示偏好，保留用户配置和历史。未提交、推送或合并。
+
+## 2027-01-02 智能体提供方读取真实配置
+
+Windows 主检出 `C:/pi-GUI`，`main` 与远端基线均为 `2ddc29d21843a320c4649b713c55d0844ad24dd4`，以下验证包含本地改动。涉及原生账号通知、工作区归属和历史恢复，按高风险复核。入口和字段含义见[主聊天说明](agent-platform-chat.md)。
+
+pi-GUI 误把 Codex 0.180.0 的同一账号路由就绪通知当成了账号变更，设置页也缺少项目 Pi 配置查询。原生 Codex 子进程现在排除父桌面会话的 IPC 和身份变量，保留原生配置。只对协议明确标记为 `workspaceRoutingReady` 的通知继续读取。其他账号变化仍终止本次探测。主聊天仅向设置页提供账户类型、模型、提供方、推理档位和服务层级等展示信息。
+
+项目 Pi 按实际会话查询。未运行的普通历史仅允许空参数的 `primary.probe` 查看提供方，项目偏好由已有的工作区接口读取。此次改动没有为历史记录增加发送或选择权限。读取设置不会切换模型、发起会话恢复或修改历史。聊天自行恢复时，设置页等相同会话身份确认后重新查询。
+
+| 验证范围 | 实测结果和本机证据 |
+| --- | --- |
+| 本机原生配置 | 在实际 Classic 页面读取并刷新，项目 Pi 返回 17 个模型、当前强度 high 和 5 个可用档位。Codex 目录返回 12 个模型。先后观察到 ChatGPT 和本机路由两种状态，最后一组原生 `account/read` 连续 5 次返回无需 OpenAI 登录。以当次 CLI 报告为准，不从已有账号文件推断。 |
+| 本机 Codex 与桌面包 | 在 TEMP 的桌面副本直接打开既有会话的设置。使用已安装的 Codex 和真实原生配置，项目、Pi 与 GUI 数据使用临时夹具。无需手工刷新，账户类型、模型、提供方、强度、服务层级、可选档位和恢复后的 Pi 均符合预期，返回原会话。专项 7/7，TEMP 下 `pi-empty-session-CAEb3H/evidence/` 的 `summary.json`、`prepare-codex-config.png` 和 `prepare-pi-resumed.png`。 |
+| 定向回归 | `node --test --test-reporter=spec` 运行 tests 下 codex-interactive、codex-native-project、agent-interactive-adapter、agent-native-ui、agent-conversations、runtime-models、ui3-model、modules、agent-project-pi、primary-agent-chat 共 10 个 cjs 文件，Node 汇总 206/206，0 跳过。日志为 TEMP 下 `pi-provider-final-6801c3adfd424d45a0207bc32b2c9141.txt`。另跑 `tests/agent-native-host.cjs` 7/7，覆盖 HTTP、原生驱动与离线 CLI 的 ultra 发送和回读。`tests/agent-platform-http.cjs` 仅筛选 `primary HTTP recovers only`，1/1。 |
+| 浏览器实际渲染 | `node tests/agent-platform-chat-shell.cjs` 通过。Chrome 159.0.8154.113、DPR 1，Classic 中文深色和 Runtime 英文浅色，1320×820 及 700×600。验证 Codex 字段、Classic 读取失败再刷新、Runtime 配置和两栏底部滑杆。125% 字号下检查八档文字，选中默认和末档时均无裁切。离线对话 4 轮、原生续接 2 次，无浏览器异常和读取超时。TEMP 下 `pi-platform-shell-Unq1Qz/evidence/` 的 `result.json` 和 30 张原始截图。 |
+| 打包回归 | `npm run build:app -- --rebuild` 重建 `dist-app/Pi GUI-win32-x64/Pi GUI.exe`。Electron 44.4.3，正常沙箱，1320×820、DPR 1.5。驱动 `--check-safety` 语法 2/2、安全检查 15/15。`node tests/empty-session-electron.cjs --packaged --workbench --native-menu` 在临时副本使用离线夹具，准备 24/24、重启 11/11。主进程与渲染资源匹配，切换 Pi 模型后设置页读到新值，原生历史未改变。TEMP 下 `pi-empty-session-gPJPlY/evidence/` 的 `summary.json` 和 `prepare-project-settings.png`。 |
+
+独立功能复核 `pr206_functional` 指出 Classic 没有重新查询、草稿缓存、项目归属和多档文字裁切问题，均已修复并增加回归。安全及故障复核 `pr206_safety` 核对了账号变更与历史读取边界，复现的空 API Key 和失效模型偏好告警丢失已修复并复验。两人复核末次增量都指出恢复失败会持续显示正在恢复。已复现并修正，定向覆盖恢复早于或晚于目录返回、失败退回未运行状态和监听注销。最后一次提示修正由作者验证。
+
+保留失败记录。早期桌面检查暴露历史未启动时提示未打开项目、恢复时旧查询失效及临时持有者未绑定会话的问题。曾按早先的 ChatGPT 状态断言失败，直接核对原生 CLI 后按实际路由复验。浏览器首轮在菜单打开后切换字号触发正常关闭，改为关闭、调字号后重开并检查每个档位。早期中断运行不计通过，以上列出完成的重跑结果。
+
+放大检查 `pi-platform-shell-FfmTaV/evidence/primary-A-codex-scaled.png` 发现英文 Default 被截断。原有 scrollWidth 断言未发现按钮内边距占用的空间。实测选中文字需要 47.375 CSS px，内容宽度仅 45.75 CSS px。仅取消密集档位的水平内边距，保留双栏、滑杆位置、字号和轨道宽度，内容宽度增至 49.75 CSS px。新增按实际字形宽度检查所有标签的断言。英文 700×600、125% 字号初始和选中末档两张图在 TEMP 下 `pi-platform-shell-Nx2r0M/evidence/`。初次临时截图目标在夹具目录外被驱动拒绝，改用本次临时目录后通过。
+
+最后重建后有一次桌面重启检查超时。与另一个 Electron 专项时间重叠，`pi-empty-session-njt7qC/evidence/restart.json` 中仅有 blur，未记录到目标点击。准备阶段通过 24 项，重启阶段通过 10 项、失败 1 项，驱动另计阶段失败。未改代码或断言，同包单独重跑 35/35，记录到点击和展开。
+
+按用户要求未运行 `npm test` 或等价全量分组。未向真实模型发送消息，未核验计费、其他平台或安装升级。构建仍有 PDF 预览字体许可待核和 SEA 注入签名警告。此次无数据迁移，回退可用基线代码重建桌面目录，保留用户配置、会话和账本。未提交、合并或发布。
+
 ## 2027-01-02 主聊天模型菜单与底部推理滑杆
 
 本次在 Windows 的 `C:/pi-GUI` 验证，基线为 `main` 的 `666d37c71ca87762bf3465bed4bbc0c6aed7db16` 加本地未提交改动。下方旧工作树的记录仅对应各自当时的版本。

@@ -4,6 +4,9 @@ import { classicExecutionBranchEpoch } from './execution-timeline-state.js';
 import { agentPlatformRequest } from './api.js';
 import { captureTaskScope } from './project-task-query.js';
 import { showAgentProviders } from './agent-providers.js';
+import { createProviderDiscovery } from './agent-provider-discovery.js';
+import { confirmModal } from './ui/modal.js';
+import { checkPiUpdate } from './pi-update.js';
 import { mountAgentPlatform } from './agent-platform.js';
 import { createPrimaryAgentChat, handoffNotice } from './primary-agent-chat.js';
 import { projectPrimaryAgentTimeline } from './primary-agent-timeline.js';
@@ -94,7 +97,7 @@ const editorKey = (ctx, mode) => JSON.stringify([mode, ctx.key]);
 
 // Collaboration and settings panels keep drafts per workspace. Main messages
 // always use the existing Classic or Runtime composer.
-export function createChatAgents({ pane, toast, cancelPending, followClassic = () => {}, onPrimaryChange = () => {} }) {
+export function createChatAgents({ pane, toast, cancelPending, readProjectModels, followClassic = () => {}, onPrimaryChange = () => {} }) {
   const editors = new Map();
   let side, surface, settingsEntry, closeSettings, trigger, renderedBranch;
   function bindingFor(conversationId) {
@@ -394,11 +397,26 @@ export function createChatAgents({ pane, toast, cancelPending, followClassic = (
   }
   // Capture a visit when the primary model picker opens. Detection has no
   // draft, file or history payload. Selection never invokes either sender.
+  const discovery = createProviderDiscovery();
+  function providerDirectory(ctx) {
+    const { scope, owner, branchEpoch } = ctx;
+    const key = JSON.stringify([ctx.branch, ctx.recoverySession, S.workspaceGeneration]);
+    return discovery.bind(key, () => scope.current() && ctx.stillBound(), async () => {
+      const response = await agentPlatformRequest(scope.conversationId, {
+        owner, workspace: scope.workspace, branchEpoch, area: 'primary', method: 'probe', params: {},
+      });
+      if (response?.ok !== true) {
+        const transient = response?.network || ['unavailable', 'request_timeout', 'conflict'].includes(response?.code);
+        throw Error(transient ? 'unavailable' : 'probe_rejected');
+      }
+      return response.result;
+    });
+  }
   let classicMenuCurrent;
   function agentRoutes() {
     const ctx = chatView() && !S.openingRuntimeChat && context();
     if (!ctx) return null;
-    const { scope, owner, branchEpoch } = ctx;
+    const { scope } = ctx;
     const binding = bindingFor(scope.conversationId);
     // Discovery has no prompt or history. A Classic connection can show its
     // directory before its branch arrives, but cannot select until bound.
@@ -418,11 +436,9 @@ export function createChatAgents({ pane, toast, cancelPending, followClassic = (
     }, async probe() {
       if (!current()) throw Error('stale_workspace');
       const attempt = latest = {};
-      const response = await agentPlatformRequest(scope.conversationId, {
-        owner, workspace: scope.workspace, branchEpoch, area: 'primary', method: 'probe', params: {},
-      });
-      if (!current() || latest !== attempt || response?.ok !== true) throw Error('unavailable');
-      return attempt.result = response.result;
+      const result = await providerDirectory(ctx).probe();
+      if (!current() || latest !== attempt) throw Error('unavailable');
+      return attempt.result = result;
     }, select(route, result) {
       if (!current() || !result || result !== latest?.result) return false;
       const binding = bindingFor(scope.conversationId);
@@ -472,15 +488,41 @@ export function createChatAgents({ pane, toast, cancelPending, followClassic = (
     return side;
   }
   function providers(present) {
-    const ctx = context();
-    showAgentProviders(present, ctx && (async () => {
-      if (!ctx.stillBound()) throw Error('stale_workspace');
+    showAgentProviders(present, () => {
+      // Provider inspection also works from registered history without
+      // resuming Pi or acquiring a binding for a new turn.
+      const ctx = context(true);
+      if (!ctx) return null;
       const { scope, owner, branchEpoch } = ctx;
-      const response = await agentPlatformRequest(scope.conversationId, { owner, workspace: scope.workspace,
-        branchEpoch, area: 'primary', method: 'probe', params: {} });
-      if (!ctx.stillBound() || !response?.ok) throw Error('unavailable');
-      return response.result;
-    }));
+      const record = () => runtimeStore.get(scope.conversationId);
+      const restoring = scope.conversationId && !owner?.sessionId && record()?.item.nativeSessionId;
+      return {
+        cwd: scope.workspace.cwd,
+        current: () => scope.current() && ctx.stillBound(),
+        resumeState() {
+          if (!restoring || !scope.current()) return null;
+          const { item, owner: next } = record();
+          if (item.lifecycle === 'ready' && next?.sessionId === restoring) return 'ready';
+          if (item.lifecycle === 'dormant' && !next) return 'dormant';
+          return item.lifecycle === 'starting' ? 'starting' : 'failed';
+        },
+        watchResume: restoring ? onRuntimeChange : null,
+        async updates(method, params) {
+          if (method === 'apply') discovery.clear();
+          try {
+            const response = await agentPlatformRequest(scope.conversationId, { owner, workspace: scope.workspace,
+              branchEpoch, area: 'updates', method, params });
+            if (!response?.ok) throw Error('unavailable');
+            if (response.result.piUpdated) void checkPiUpdate();
+            return response.result;
+          } finally {
+            if (method === 'apply') discovery.clear();
+          }
+        },
+        read: () => readProjectModels(scope, owner, Boolean(ctx.recoverySession)),
+        ...providerDirectory(ctx),
+      };
+    }, confirmModal);
   }
   function settings(present) {
     const ctx = context();
@@ -603,6 +645,7 @@ export function createChatAgents({ pane, toast, cancelPending, followClassic = (
   if ($('stream')) classicProjection.observe($('stream'), { subtree: true, childList: true, characterData: true });
   queueMicrotask(refreshPrimary);
   function dispose() {
+    discovery.clear();
     for (const remove of removeListeners.splice(0)) remove();
     classicProjection.disconnect();
     primary.dispose();

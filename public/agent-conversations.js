@@ -1,6 +1,6 @@
 import { createPicker } from './ui/picker.js';
 import { externalAgent, modelName, reviewerIds, reviewerName } from './agent-model-list.js';
-import { agentGlyph } from './agent-model-menu.js';
+import { createAgentIcon } from './agent-model-menu.js';
 import { validHandoff, validPreview, handoffSummary, handoffDetails } from './agent-handoff.js';
 import { createIcon } from './ui/icons.js';
 import { agentDirectory, chatProfile, codexModel, createAgentSelector, executionLabel, externalModel, legacyCatalog, localModel,
@@ -42,7 +42,7 @@ function explain(code) {
     permission_denied: ['独立对话只接受普通文本，请移除开头的 /、! 或 @。Gemini 的消息、材料和交接内容中不能含 @。', 'Remove the leading /, ! or @. Gemini also disallows @ in messages, material and history.'],
     cli_not_sent: ['本机执行器启动失败，消息未发送。请检查配置后重试。', 'Local CLI startup failed. Nothing was sent. Check the configuration and retry.'],
     invalid_request: ['所选参数不可用，请重新检测。', 'Invalid selection. Check again.'],
-    project_changed: ['未能切回项目 Pi，请重新检测并核对项目配置。', 'Could not switch to project Pi. Check the project configuration again.'],
+    project_changed: ['未能切回 Pi，请重新检测并核对项目配置。', 'Could not switch to Pi. Check the project configuration again.'],
     model_unavailable: ['此模型已不可用，请重新检测。', 'Model unavailable. Check again.'],
     profile_changed: ['配置已变更，请重新检测。原对话只能在原配置下继续。', 'Profile changed. Check again. Resuming requires the original profile.'],
     history_mismatch: ['原生历史与本地记录不一致，已停止续聊。', 'Native history differs from this record. Cannot resume.'],
@@ -268,7 +268,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
     });
     nav.append(historyPicker.element);
     mountModels();
-    useProject.textContent = t('切回项目 Pi 并应用配置', 'Apply and return to project Pi');
+    useProject.textContent = t('切回 Pi 并应用配置', 'Apply and return to Pi');
     projectNote.textContent = t('沿用项目会话、工具、扩展和审批。独立对话的草稿、历史和材料不会转交。',
       'Uses the project session, tools, extensions and approvals. Drafts, history and material stay in this chat.');
     setupLabel.textContent = t('如何启用 Magpie', 'How to enable Magpie');
@@ -383,7 +383,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
             t('离线模拟', 'Offline simulation'), turn.status !== 'completed' && label,
           turn.materialDigest && t('含材料', 'With material'),
           turn.denied > 0 && t('已拒绝 ', 'Denied ') + turn.denied].filter(Boolean).join(' · ');
-          header.append(createIcon(agentGlyph(turn.execution.agent), { size: 15, ownerDocument: doc }),
+          header.append(createAgentIcon(turn.execution.agent, 15, doc),
             el('span', '', compact), createIcon('chevronDown', { size: 13, ownerDocument: doc }));
           attribution.append(header, el('div', 'ac-execution-info', info));
           if (turn.handoff) attribution.append(el('div', 'ac-execution-info', handoffSummary(turn.handoff, turn.status)));
@@ -504,7 +504,7 @@ export function mountConversations(container, { invoke, material = null, onProfi
     else if (!available) note = t('检测会启动本机 Codex。查看历史无需检测。', 'Checking starts local Codex. History works offline.');
     else note = selected && model() ? t('此对话固定使用 ', 'Using the original model ') + model() :
       t('可用模型 ', 'Available models ') + models.length;
-    if (projectError && !detecting) note += t(' 项目 Pi 目录读取失败，请重新检测。', ' Project Pi catalog unavailable. Check again.');
+    if (projectError && !detecting) note += t(' Pi 目录读取失败，请重新检测。', ' Pi catalog unavailable. Check again.');
     setText(capability, badge + note);
     capability.hidden = !capability.textContent;
     setup.hidden = detecting || !['dedicated_profile_missing', 'invalid_configuration'].includes(reason);

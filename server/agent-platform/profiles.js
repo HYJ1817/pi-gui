@@ -46,7 +46,7 @@ function integer(value, min, max) {
 // Installation, login and chat availability alone prove no review capability.
 export function qualificationMatrix({ available = [], evidence = {} } = {}) {
   const names = { pi: 'Isolated Pi', codex: 'Codex', claude: 'Claude Code', gemini: 'Gemini CLI', opencode: 'OpenCode',
-    'pi-runtime': 'Project Pi', 'claude-code': 'Claude Code (legacy)', 'grok-build': 'Grok Build', antigravity: 'Antigravity' };
+    'pi-runtime': 'Pi', 'claude-code': 'Claude Code (legacy)', 'grok-build': 'Grok Build', antigravity: 'Antigravity' };
   return drivers.map(id => {
     const rows = available.filter(item => item.id === id);
     const current = rows.length === 1 && rows[0];

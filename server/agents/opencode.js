@@ -71,6 +71,7 @@ export function createOpencodeAdapter({ env = process.env, externalRuntime } = {
   }
 
   return { id: 'opencode', name: 'OpenCode',
+    invalidateDetection() { cache = null; },
     createInteractive: options => createAdapterInteractive('opencode', options, externalRuntime),
     description: 'OpenCode CLI（批处理仅探测）', detect, start };
 }

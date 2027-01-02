@@ -24,7 +24,7 @@ const nativeArgs = [
   '-c', 'sandbox_mode="danger-full-access"', '-c', 'approval_policy="never"',
 ];
 
-function installation() {
+export function installation() {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw fault('unsupported_platform');
   // Do not use PATH, a local package, a .cmd wrapper or an npm JS parent process.
   const { APPDATA } = process.env;
@@ -144,7 +144,7 @@ export function createCodexInteractive({ cwd, profile, onEvent, instanceId = ran
 }
 
 function controlled({ profile, cwd, onEvent, instanceId }) {
-  let session, owner, relay, closing, failure, opening = false;
+  let session, owner, relay, closing, failure, executable, opening = false;
   async function open() {
     if (closing) throw fault('closed');
     if (failure) throw fault(failure);
@@ -168,6 +168,7 @@ function controlled({ profile, cwd, onEvent, instanceId }) {
       owner.guard('current');
       if (closing) throw fault('closed');
       const child = process.platform === 'win32' ? launchCodexJob(spec) : spawnAgentStdio(spec);
+      executable = spec.executable;
       session = createCodexProtocol({ child, cwd, home: owner.home, onEvent, instanceId,
         guard: owner.guard, expectedAccount: owner.accountId, scope: owner.scope,
         resumeThreadId: owner.resumeThreadId, relay, fullAccess: owner.fullAccess });
@@ -183,7 +184,13 @@ function controlled({ profile, cwd, onEvent, instanceId }) {
   }
 
   async function probe() {
-    try { return await (await open()).probe(); }
+    try {
+      const result = await (await open()).probe();
+      if (!result.available || !owner.fullAccess) return result;
+      // Only the launcher knows the validated executable and actual profile.
+      return { ...result, configuration: { ...result.configuration,
+        command: executable, configDirectory: owner.home } };
+    }
     catch (error) { return { available: false, reason: error.code, models: [] }; }
   }
 

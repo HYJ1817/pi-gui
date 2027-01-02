@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { testTemp } = require('./fixtures/test-temp.cjs');
-const { fixture } = require('./fixtures/agent-platform.cjs');
+const { fixture, updatePolicy } = require('./fixtures/agent-platform.cjs');
 const { until } = require('./fixtures/provider-auth-rebuild-world.cjs');
 const { launchChromium } = require('./fixtures/provider-auth-rebuild-cdp.cjs');
 const { buildFixture } = require('./project-tasks-fixture.cjs');
@@ -32,6 +32,29 @@ async function main(extraScenario) {
   let reason, enabled = false, historyAvailable = true;
   const launches = [], turns = [], reviews = [];
   const histories = new Map(), resumedThreads = [];
+  const versions = {}, upgrades = [];
+  const providerUpdates = require('../server/agent-platform/provider-updates.js').createProviderUpdates({
+    ...updatePolicy,
+    env: {}, busy: () => false, withCli: fn => fn(), currentCwd: () => 'fixture',
+    piUpdate: {
+      readStatus: () => ({ ok: true, currentVersion: '1.7.0', updateAvailable: false }),
+    },
+    request: async url => {
+      const name = decodeURIComponent(url.split('/')[3]);
+      return Response.json({ name, version: name === '@openai/codex' ? '0.180.0' : name === 'opencode-ai' ? '1.0.0' : '1.2.0' });
+    },
+    installer: {
+      inspect: (_, id) => ({ id, kind: id === 'claude' ? 'native' : 'npm', runner: true }),
+      version: (_, { id }) => versions[id] || (id === 'codex' ? '0.180.0' : '1.0.0'),
+      async install(_, id, target, version) {
+        upgrades.push(id);
+        await sleep(650);
+        if (id === 'gemini') return 'unverified';
+        versions[id] = version;
+        return 'updated';
+      },
+    },
+  });
   const cwd = path.join(world, 'simulation', 'work');
   fs.mkdirSync(cwd, { recursive: true });
   const identity = 'a'.repeat(64);
@@ -45,7 +68,7 @@ async function main(extraScenario) {
       claim: ({ resumeThreadId }) => ({ identity, fullAccess: true, resumeThreadId }) }),
     delegation: () => enabled,
     externalCatalog: () => extraScenario ? [] : ['claude', 'gemini', 'opencode'].map(id => ({
-      id, enabled: true, available: true, fullAccess: true, version: '1.0.0',
+      id, enabled: true, available: true, fullAccess: true, version: versions[id] || '1.0.0',
       models: [{ id: 'native/default', name: 'CLI default' }],
     })),
     profiles: () => enabled ? [{ id: 'codex', name: 'Codex', available: true, models: [{ id: 'offline', name: 'Offline' }] }] : [],
@@ -58,13 +81,18 @@ async function main(extraScenario) {
     registry.reserveExternal = async ({ cwd, cleanup }) => ({
       instanceId: 'fixture', cwd, assertCurrent() {}, release: () => cleanup({ instanceId: 'fixture' }),
     });
-    return { drivers: { codex({ instanceId, onEvent, profile }) {
+    return { providerUpdates, drivers: { codex({ instanceId, onEvent, profile }) {
       launches.push(profile ? 'simulation' : 'driver');
       let threadId = profile?.review ? 'review-thread-' + reviews.length : profile?.resumeThreadId;
       return {
-        probe: () => profile ? { available: true, models: [{ id: 'offline', name: 'Offline' }],
+        probe: () => profile ? { available: true, models: [{ id: 'offline', name: 'Offline' },
+          ...(profile.fullAccess ? [{ id: 'wide', name: 'Wide range',
+            reasoning: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] }] : [])],
+          ...(profile.fullAccess && { configuration: { model: 'offline', provider: 'fixture-route',
+            command: path.join(world, 'tools', 'codex.exe'), configDirectory: path.join(world, 'home', '.codex', 'work'),
+            reasoningEffort: 'ultra', serviceTier: 'default', apiKey: 'PRIVATE_FIXTURE_VALUE' } }),
           evidence: { scope: 'simulation', source: 'codex', transport: 'stdio', production: false,
-            ...(profile.fullAccess && { fullAccess: true }),
+            ...(profile.fullAccess && { fullAccess: true, accountType: 'chatgpt', planType: 'plus', version: '0.180.0' }),
             handshake: 'yes', account: 'yes', catalog: 'yes' } } : { available: false, reason: 'qualification_required', models: [] },
         start: ({ model, threadId: requested }) => {
           if (requested) {
@@ -284,7 +312,33 @@ async function main(extraScenario) {
       assert.ok(await js(show('#composerPopover [data-section="agent:gemini"]')));
       await sleep(180);
       await screenshot(path.join(out, 'primary-' + project + '-menu.png'));
-      await click('#composerPopover .ui3-model-item[data-agent=codex]');
+      await click('#composerPopover .ui3-model-item[data-agent=codex][data-model-id=wide]');
+      await wait(show('#composerPopover [data-level=persistent]') + ' && ' + show(range), 'Codex eight-stop slider');
+      await key('Escape');
+      await wait('document.querySelector("#composerPopover").hidden', 'close before font change');
+      await js('import("/fonts.js").then(m=>m.applyFontScale(125))');
+      await sleep(300);
+      await click(primary);
+      await wait(show('#composerPopover [data-level=persistent]') + ' && ' + show(range), 'scaled Codex slider');
+      await sleep(520);
+      const codexLayout = await js(require('./fixtures/model-slider-layout.cjs'));
+      report.checks.push({ project, codexLayout });
+      assert.ok(codexLayout.fits, JSON.stringify(codexLayout));
+      await screenshot(path.join(out, 'primary-' + project + '-codex-scaled.png'));
+      await click('#composerPopover [data-level=persistent]');
+      await wait('document.querySelector("' + range + '")?.getAttribute("aria-valuetext")==="persistent"', 'full persistent label');
+      await wait('document.querySelector("' + badge + '")?.textContent === "persistent"', 'persistent committed');
+      await sleep(320);
+      const persistentLayout = await js(require('./fixtures/model-slider-layout.cjs'));
+      report.checks.push({ project, persistentLayout });
+      assert.ok(persistentLayout.fits && persistentLayout.level === 'persistent', JSON.stringify(persistentLayout));
+      await key('Escape');
+      await wait('document.querySelector("#composerPopover").hidden', 'dismiss Codex slider');
+      await js('import("/fonts.js").then(m=>m.applyFontScale(100))');
+      await sleep(300);
+      await click(primary);
+      await wait(show('#composerPopover .ui3-model-item[data-agent=codex][data-model-id=offline]'), 'Codex list reopened');
+      await click('#composerPopover .ui3-model-item[data-agent=codex][data-model-id=offline]');
       await wait(show(input) + ' && document.querySelector("#composerPopover").hidden && !document.querySelector("' + send + '").disabled', 'composer ready ' + project);
       assert.equal(await js('!document.querySelector("#codexChat, #codexThreads, .ac-prompt")'), true, 'selection must not open a second chat');
       assert.equal(await js('document.querySelector("' + input + '").value'), '同一对话草稿-' + project);
@@ -355,12 +409,45 @@ async function main(extraScenario) {
         nativeDirectSend: true, narrowComposer: true });
       await click('#navGlobalMore');
       await wait(show('#navAgentProviders'), 'agent settings navigation');
+      delete versions.claude;
+      upgrades.length = 0;
       await click('#navAgentProviders');
-      await receipt(show('.agent-provider-list [data-agent=claude]'), 'provider list');
+      await receipt(show('.agent-provider-list [data-agent=claude]:enabled'), 'provider list');
+      await receipt(show('.agent-provider-update-all'), 'actionable updates');
+      assert.equal(await js('document.querySelectorAll(".agent-provider-list svg[data-icon=update]").length'), 2);
       assert.equal(await js('document.querySelectorAll(".agent-provider-list [data-agent=pi]").length'), 0);
+      const providerText = 'document.querySelector(".agent-provider-details").innerText';
+      await click('.agent-provider-list [data-agent=codex]');
+      assert.match(await js(providerText), /ChatGPT Plus · v0\.180\.0[\s\S]*Offline/);
+      assert.deepEqual(await js('Array.from(document.querySelectorAll(".agent-provider-command"), n => n.textContent)'),
+        [path.join(world, 'tools', 'codex.exe'), path.join(world, 'home', '.codex', 'work')]);
+      assert.equal(await js('document.querySelectorAll(".agent-provider-model [role=switch]").length'), 2);
+      const wideSwitch = '.agent-provider-model[title=wide] [role=switch]';
+      await click(wideSwitch);
+      assert.equal(await js('document.querySelector("' + wideSwitch + '").getAttribute("aria-checked")'), 'false');
+      const routine = /最大权限|Maximum access|工作目录|Working directory|实际配置|Effective configuration|推理强度|Reasoning effort|服务层级|Service tier|fixture-route/;
+      assert.doesNotMatch(await js(providerText), routine);
+      await screenshot(path.join(out, 'providers-codex-' + project + '.png'));
+      await click('.agent-provider-list [data-agent=pi-runtime]');
+      await wait('document.querySelector(".agent-provider-title h2")?.textContent === "Pi"', 'Pi provider name');
+      if (project === 'classic') {
+        await wait(providerText + '.includes("尚未确认")', 'incomplete Classic read');
+        await js(`(() => {
+          const model = { provider: 'example-classic', id: 'classic-model', reasoning: true };
+          extensionTest.classicModelReplies = { get_state: { sessionId: 'classic', model, thinkingLevel: 'high' },
+            get_available_models: { models: [model] }, get_available_thinking_levels: { levels: ['off', 'medium', 'high'] } };
+        })()`);
+        await click('.agent-providers .settings-card-heading-row button');
+        await receipt(show('.agent-provider-list [data-agent=claude]:enabled'), 'refreshed provider list');
+      }
+      await wait('document.querySelectorAll(".agent-provider-model").length > 0', 'Pi model catalog');
+      assert.doesNotMatch(await js(providerText), routine);
+      assert.doesNotMatch(await js(providerText), /fixture-route|ChatGPT/);
+      await screenshot(path.join(out, 'providers-pi-' + project + '.png'));
       await click('.agent-provider-list [data-agent=claude]');
-      assert.match(await js('document.querySelector(".agent-provider-details").textContent'),
-        /最大权限，可读写文件和运行命令|Maximum access: file reads, writes and commands/);
+      assert.match(await js('document.querySelector(".agent-provider-header [role=switch]").getAttribute("aria-label")'),
+        /在模型菜单中显示|Show in model menu/);
+      assert.doesNotMatch(await js(providerText), routine);
       const toggle = '.agent-provider-details [role=switch]';
       await wait(show(toggle), 'visibility control');
       await click(toggle);
@@ -368,6 +455,7 @@ async function main(extraScenario) {
       await click(toggle);
       assert.equal(await js('document.querySelector("' + toggle + '").getAttribute("aria-checked")'), 'true');
       await screenshot(path.join(out, 'providers-' + project + '.png'));
+      await click('.agent-provider-toolbar [aria-expanded=false]');
       await fill('.agent-provider-add input', 'fixture/custom');
       await click('.agent-provider-add button');
       await wait(show('.agent-provider-details [title="fixture/custom"]'), 'custom model saved');
@@ -381,7 +469,41 @@ async function main(extraScenario) {
       assert.ok(await js(show('.agent-provider-list [data-agent=pi-runtime]')));
       await key('Tab');
       await screenshot(path.join(out, 'providers-' + project + '-narrow.png'));
-      report.checks.push({ project, providerSettings: true, narrow: true, labelsFit: true });
+      for (const id of ['codex', 'claude', 'pi-runtime']) {
+        await click('.agent-provider-list [data-agent=' + id + ']');
+        await wait('document.querySelector(".agent-provider-title h2")?.textContent === "' +
+          (id === 'pi-runtime' ? 'Pi' : id === 'claude' ? 'Claude Code' : 'Codex') + '"', 'narrow provider identity');
+        if (id === 'pi-runtime') await wait('document.querySelectorAll(".agent-provider-model").length > 0', 'Pi model catalog');
+        if (id === 'codex') {
+          assert.equal(await js('document.querySelector("' + wideSwitch + '").getAttribute("aria-checked")'), 'false');
+          await click(wideSwitch);
+        }
+        assert.doesNotMatch(await js(providerText), routine);
+        assert.ok(await js('Array.from(document.querySelectorAll(".agent-provider-details, .agent-provider-details .settings-row")).every(n => n.scrollWidth <= n.clientWidth + 1)'));
+        await screenshot(path.join(out, 'providers-' + id + '-' + project + '-narrow.png'));
+      }
+      await click('.agent-provider-list [data-agent=claude]');
+      await click('.agent-provider-upgrade button');
+      await wait(show('#confirmCard .btn.primary'), 'single update confirmation');
+      assert.equal(await js('document.querySelectorAll("#confirmCard .ui4-confirm-detail").length'), 1);
+      await key('Escape');
+      await wait('document.querySelector("#confirmLayer").hidden', 'cancel provider update');
+      assert.deepEqual(upgrades, []);
+      await click('.agent-provider-update-all');
+      await wait(show('#confirmCard .btn.primary'), 'batch confirmation');
+      assert.equal(await js('document.querySelectorAll("#confirmCard .ui4-confirm-detail").length'), 2);
+      await sleep(220);
+      await screenshot(path.join(out, 'providers-confirm-' + project + '.png'));
+      await click('#confirmCard .btn.primary');
+      await receipt(show('.agent-provider-update-all:disabled'), 'batch busy');
+      await sleep(240);
+      await screenshot(path.join(out, 'providers-updating-' + project + '.png'));
+      await receipt('document.querySelector(".agent-providers")?.innerText.includes("Gemini CLI · ") && ' +
+        'document.querySelector(".agent-provider-list [data-agent=claude]")?.textContent.includes("v1.2.0") && ' +
+        'document.querySelectorAll(".agent-provider-list svg[data-icon=update]").length === 1', 'update results');
+      assert.deepEqual(upgrades, ['claude', 'gemini']);
+      await screenshot(path.join(out, 'providers-updated-' + project + '.png'));
+      report.checks.push({ project, providerSettings: true, narrow: true, labelsFit: true, updates: [...upgrades] });
 
     }
     assert.deepEqual(driver.blocked, []);

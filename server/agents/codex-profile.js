@@ -7,7 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { fault } from './codex-stdio.js';
-import { scrubInternalEnv } from '../child-env.js';
+import { nativeAgentEnv } from '../child-env.js';
 
 const profiles = new WeakMap();
 const occupied = new Map();
@@ -196,7 +196,7 @@ export function claimCodexProfile(capability, cwd, instanceId) {
 }
 
 function nativeEnvironment(home) {
-  const env = { ...scrubInternalEnv(process.env), CODEX_HOME: home };
+  const env = { ...nativeAgentEnv(process.env), CODEX_HOME: home };
   for (const name of Object.keys(env)) {
     // Preserve native account/provider/MCP/skill settings and ordinary command
     // lookup. Application IPC credentials and process injection are not CLI

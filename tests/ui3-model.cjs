@@ -847,6 +847,52 @@ async function main() {
   const otherAgents = () => pop().querySelector('[data-section=agents]');
   const checkAgents = () => pop().querySelector('[data-agent-probe]');
   const routes = () => [...pop().querySelectorAll('.ui3-model-item[data-agent]')];
+  await check('提供方页逐模型开关按完整身份过滤最近使用、搜索和执行器，全部隐藏后可直接恢复', async () => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: w.localStorage });
+    try {
+      const { setModelsVisible } = await import('../public/agent-visibility.js');
+      const result = discovery();
+      const selected = [];
+      const agentRoutes = () => ({ current: () => true, probe: async () => result,
+        openSettings: () => selected.push('settings'), select: () => selected.push('model') });
+      const project = MODELS.map(row => ({ ...row, agent: 'pi-runtime' }));
+      const native = result.catalog.models.filter(row => row.permission === 'full');
+      setModelsVisible([project[0], native.find(row => row.agent === 'codex')], false);
+      view.rememberRecentModel(project[0].provider, project[0].id);
+      openModels(currentModel, MODELS, { agentRoutes });
+      await turn();
+      assert(!railLabels().includes('Codex'));
+      assert(railLabels().includes('Claude Code'));
+      assert(!rows().some(row => row.dataset.provider === 'deepseek' && row.dataset.modelId === 'deepseek-reasoner'));
+      const search = pop().querySelector('.ui3-model-search');
+      search.value = 'deepseek-reasoner';
+      search.dispatchEvent(new w.Event('input', { bubbles: true }));
+      assert.deepEqual(rows().map(row => row.dataset.provider), ['openrouter']);
+      search.value = 'grok';
+      search.dispatchEvent(new w.Event('input', { bubbles: true }));
+      assert.equal(routes().length, 0);
+      setModelsVisible([...project, ...native], false);
+      openModels(currentModel, MODELS, { agentRoutes });
+      await turn();
+      assert.equal(rows().length, 0);
+      assert.match(pop().querySelector('.model-menu-empty').textContent, /全部隐藏|均已隐藏|All models are hidden/);
+      pop().querySelector('.model-menu-empty button').click();
+      assert.deepEqual(selected, ['settings']);
+      openModels(currentModel, MODELS, { agentRoutes: () => null });
+      assert(rows().some(row => row.dataset.modelId === currentModel.id && row.dataset.provider === 'deepseek'),
+        'a Pi-only worktree with no agent settings entry still has its own model picker');
+      setModelsVisible([...project, ...native], true);
+      openModels(currentModel, MODELS, { agentRoutes });
+      await turn();
+      assert(railLabels().includes('Codex'));
+      assert(rows().some(row => row.dataset.modelId === currentModel.id && row.dataset.provider === 'deepseek'));
+    } finally {
+      w.localStorage.clear();
+      if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+      else delete globalThis.localStorage;
+    }
+  });
   await check('项目 Pi 触发器的纯文字、完整执行者名称和原生预览回读', async () => {
     const { createRuntimeModelPicker } = await import('../public/runtime-picker.js');
     const picker = createRuntimeModelPicker({ scope: () => 'A', getState: () => ({
@@ -855,7 +901,8 @@ async function main() {
     picker.sync();
     assert.ok(picker.button.querySelector('.model-chip-text'));
     assert.equal(picker.button.querySelector('.model-chip-agent'), null);
-    assert.match(picker.button.title, /项目 Pi.*DeepSeek Reasoner.*deepseek.*high.*确认/);
+    assert.match(picker.button.title, /Pi.*DeepSeek Reasoner.*deepseek.*high.*确认/);
+    assert.doesNotMatch(picker.button.title, /项目 Pi|Project Pi/);
     assert.equal(picker.button.title, picker.button.getAttribute('aria-label'));
     picker.dispose();
   });

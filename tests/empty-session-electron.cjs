@@ -39,6 +39,38 @@ function fakePackage(world, env) {
   fs.writeFileSync(path.join(pkg, 'dist/cli/args.js'), 'if (arg === "--extension") {}');
   env.PI_BIN = path.join(world, 'pi.cmd'); fs.writeFileSync(env.PI_BIN, `@echo off\r\n"${process.execPath}" "${path.join(pkg, 'cli.cjs')}" %*\r\n`);
 }
+function nativeMenuPackage(world, env) {
+  // A synthetic npm installation serves only the two public discovery
+  // commands. Any attempt to send a prompt fails and remains in the evidence.
+  const prefix = path.join(world, 'cli'), pkg = path.join(prefix, 'node_modules/@anthropic-ai/claude-code');
+  fs.mkdirSync(pkg, { recursive: true });
+  fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({
+    name: '@anthropic-ai/claude-code', version: '3.0.0', bin: { claude: 'cli.cjs' },
+  }));
+  fs.writeFileSync(path.join(pkg, 'cli.cjs'), `'use strict';
+const fs = require('node:fs'), path = require('node:path');
+const args = process.argv.slice(2), command = args.join(' ') === '--version' ? 'version' :
+  args.join(' ') === 'auth status --json' ? 'auth' : 'unexpected';
+fs.appendFileSync(path.join(${JSON.stringify(world)}, 'claude-discovery.jsonl'), JSON.stringify({ command }) + '\\n');
+if (command === 'version') console.log('3.0.0 (Claude Code)');
+else if (command === 'auth') console.log(JSON.stringify({ loggedIn: true, authMethod: 'api_key',
+  apiProvider: 'firstParty', email: 'private-fixture@example.invalid', apiKey: 'PRIVATE_CLAUDE_FIXTURE_TOKEN' }));
+else process.exitCode = 91;
+`);
+  const config = path.join(world, 'home/.claude');
+  fs.mkdirSync(config, { recursive: true });
+  fs.writeFileSync(path.join(config, 'settings.json'), JSON.stringify({
+    modelPicker: { options: Array.from({ length: 22 }, (_, index) => ({
+      model: index === 0 ? 'auto/deepseek-v4.1-flash[1m]' : index === 1 ? 'fixture/claude-sonnet' : 'fixture/route-' + (index + 1),
+      label: index === 0 ? 'DeepSeek V4.1 Flash · routing group' : index === 1 ? 'Claude Sonnet · 自定义' : '网关模型 · Gateway ' + (index + 1),
+      description: 'PRIVATE_CLAUDE_FIXTURE_TOKEN',
+    })) },
+    model: 'fixture/claude-sonnet', env: { ANTHROPIC_BASE_URL: 'https://claude-fixture.invalid',
+      ANTHROPIC_DEFAULT_OPUS_MODEL: 'fixture/claude-sonnet', ANTHROPIC_DEFAULT_SONNET_MODEL: 'fixture/claude-sonnet',
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: 'fixture/claude-sonnet', ANTHROPIC_API_KEY: 'PRIVATE_CLAUDE_FIXTURE_TOKEN' },
+  }));
+  env.PI_GUI_CLAUDE_PREFIX = prefix;
+}
 function seedHistory(world, project) {
   const sessionId = randomUUID(), stamp = '2026-01-01T00:00:00.000Z', user = randomUUID(), assistant = randomUUID();
   const directory = path.join(world, 'agent/sessions', '--' + project.replace(/[\\/:]/g, '-') + '--'); fs.mkdirSync(directory, { recursive: true });
@@ -65,11 +97,7 @@ async function main() {
     env.EMPTY_SESSION_WORKBENCH = '1';
     env.PI_GUI_CHAT_AGENTS = '0';
     if (process.argv.includes('--native-menu')) {
-      // An installed-entry fixture for menu discovery only. No CLI is run.
-      const bin = path.join(world, 'cli');
-      fs.mkdirSync(bin);
-      env.PI_GUI_CLAUDE_EXE = path.join(bin, 'claude.exe');
-      fs.writeFileSync(env.PI_GUI_CLAUDE_EXE, 'fixture never executed');
+      nativeMenuPackage(world, env);
       env.PI_GUI_CHAT_AGENTS = '1';
       env.EMPTY_SESSION_NATIVE_MENU = '1';
     }
@@ -83,8 +111,10 @@ async function main() {
     exe = path.join(copy, 'Pi GUI.exe'); args = []; const appDir = path.join(copy, 'resources/app'), manifest = JSON.parse(fs.readFileSync(path.join(appDir, 'package.json'), 'utf8')); env.EMPTY_SESSION_APP_MAIN = path.join(appDir, manifest.main);
     const names = ['public/app.js', 'public/runtime-store.js', 'public/subagent-tasks.js', 'public/session-selection.js'];
     if (env.EMPTY_SESSION_WORKBENCH) names.push(...['chat-agents.js', 'agent-platform.js', 'agent-selector.js',
-      'agent-model-list.js', 'agent-model-menu.js', 'agent-providers.js', 'primary-agent-chat.js', 'ui3-model.css', 'ui/icons.js', 'ui/popover.js',
-      'agent-handoff.js', 'ui3-model-picker.js', 'runtime-picker.js', 'runtime-conversation.js',
+      'agent-model-list.js', 'agent-model-menu.js', 'agent-providers.js', 'agent-provider-discovery.js', 'agent-provider-updates.js',
+      'agent-visibility.js', 'provider-management/brand-icon.js',
+      'primary-agent-chat.js', 'ui3-model.css', 'ui/icons.js', 'ui/popover.js',
+      'agent-handoff.js', 'agent-project-settings.js', 'runtime-models.js', 'ui3-model-picker.js', 'runtime-picker.js', 'runtime-conversation.js',
       'composer.js', 'ui3-composer.css', 'index.html',
       'agent-project-pi.js', 'agent-conversations.js', 'agent-conversations.css', 'agent-teams.js',
       'agent-profiles.js', 'agent-platform.css', 'agent-team-workflow.js', 'agent-teams-review.js',

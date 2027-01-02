@@ -12,7 +12,8 @@ const { launchOwnedProcess } = require('../server/process-runner.js');
 const { INTERNAL_ENV_KEYS } = require('../server/child-env.js');
 
 test('native CLI environments exclude private host capabilities and preserve native account settings', () => {
-  const privateKeys = INTERNAL_ENV_KEYS.flatMap(key => [key, key.toLowerCase()]);
+  const privateKeys = [...INTERNAL_ENV_KEYS, 'CODEX_APP_TOOLS_PIPE_PATH', 'CODEX_THREAD_ID', 'BROWSER_USE_ACCESS_PIPE_PATH']
+    .flatMap(key => [key, key.toLowerCase()]);
   const proxy = 'http://pi-gui:pi-proxy-token-' + 'a'.repeat(64) + '@127.0.0.1:12345';
   const env = { ...Object.fromEntries(privateKeys.map(key => [key, 'PRIVATE'])),
     HTTP_PROXY: proxy, https_proxy: proxy, ALL_PROXY: proxy,

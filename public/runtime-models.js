@@ -66,10 +66,10 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
     }
     return draft;
   }
-  function prepareDraft(id) {
+  function prepareDraft(id, { force = false } = {}) {
     const draft = alive && draftFor(id); if (!draft) return Promise.resolve(false);
     if (draft.flight) return draft.flight;
-    if (draft.valid && Date.now() - draft.loadedAt < 60000) return Promise.resolve(true);
+    if (!force && draft.valid && Date.now() - draft.loadedAt < 60000) return Promise.resolve(true);
     const token = ++draft.token;
     draft.platformUnsupported = false;
     draft.value.preparing = true; draft.value.notice = ''; notify(id);
@@ -94,7 +94,8 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
         const selected = draft.selected
           ? models.find(model => matchesModel(model, draft.chosenModel)) || null : draft.defaultModel;
         Object.assign(draft.value, { models, preferredThinking: isThinkingLevel(result.thinkingOverride) ? result.thinkingOverride : null,
-          modelOverride: result.modelOverride === true, notice: text(result.notice) || '', catalogRevision: text(result.catalogRevision) });
+          modelOverride: result.modelOverride === true, notice: text(result.notice) || '', catalogRevision: text(result.catalogRevision),
+          configurationIssue: result.configurationIssue === 'empty_api_key' ? result.configurationIssue : null });
         Object.assign(draft.value, draftSelection(draft, selected));
         draft.valid = true;
         draft.loadedAt = Date.now();

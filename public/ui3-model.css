@@ -445,6 +445,7 @@
   opacity: 1;
   transition: color .25s, translate .35s var(--notch-spring), font-weight .25s;
 }
+.model-thinking-slider.dense-ticks .model-thinking-tick { padding-inline: 0; }
 .model-thinking-tick.ui3-think-item:hover:not(:disabled) {
   color: var(--ds-text-secondary);
 }

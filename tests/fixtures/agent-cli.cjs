@@ -4,6 +4,16 @@
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const args = process.argv.slice(2);
+// Native provider discovery does not send a prompt or enter the restricted
+// review protocol below.
+if (args.length === 1 && args[0] === '--version') {
+  console.log('2.1.142 (Claude Code)');
+  process.exit(0);
+}
+if (args.join(' ') === 'auth status --json') {
+  console.log(JSON.stringify({ loggedIn: true, authMethod: 'api_key', apiProvider: 'firstParty' }));
+  process.exit(0);
+}
 const model = args[args.indexOf('--model') + 1];
 const id = process.env.GEMINI_CLI_HOME ? 'gemini' : process.env.CLAUDE_CONFIG_DIR ? 'claude' : 'opencode';
 const expectedKey = { gemini: 'GEMINI_API_KEY', claude: 'ANTHROPIC_API_KEY', opencode: 'OPENAI_API_KEY' }[id];
