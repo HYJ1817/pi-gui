@@ -88,6 +88,7 @@ async function setup(t) {
           turn({ text }) {
             authorize('turn', { inputDigest: sha(text), threadId, turnId });
             settings.alternate++;
+            settings.alternateText = text;
             emit('accepted'); emit('delta', { text: 'Alternate fixture reply' }); emit('terminal', { status: 'completed' });
             return { turnId, status: 'completed', text: 'Alternate fixture reply', nativeThreadId: threadId };
           },
@@ -106,15 +107,15 @@ async function setup(t) {
     return response.result;
   };
   const primary = (method, params) => request('primary', method, params);
-  const command = async (prompt, agent = 'codex', selectedModel = model) => {
-    const selection = selectionFor(agent, selectedModel, 'full');
+  const command = async (prompt, agent = 'codex', selectedModel = model, effort = 'default') => {
+    const selection = selectionFor(agent, selectedModel, 'full', effort);
     await primary('select', { selection });
     const preview = await primary('prepare', { selection, prompt });
     const input = { commandId: randomUUID(), selection, prompt, proof: preview.proof, confirm: true };
     return { input, send: () => primary('submit', input) };
   };
   const calls = () => fs.readFileSync(path.join(home, 'calls'), 'utf8').trim().split('\n');
-  return { ...f, home, config, settings, external, host: selectedHost, request, primary, command, calls };
+  return { ...f, home, config, settings, external, host: selectedHost, rawRequest: f.request, request, primary, command, calls };
 }
 
 test('native main-chat host uses the selected project, resumes Codex after another agent, and replays cmdId without dispatch',
@@ -184,3 +185,68 @@ test('native primary Stop targets its accepted command once and releases only it
     assert.equal(f.external.liveCount(), 1);
     assert(f.calls().includes('deny-9001'));
   });
+
+test('primary uses the native input budget for HTTP, Pi handoff and the actual CLI input', async t => {
+  const f = await setup(t);
+  const prompt = '@src/main.js\n' + '原'.repeat(24000);
+  const result = await (await f.command(prompt, 'claude', 'alternate-model')).send();
+  assert.equal(result.turns[0].prompt, prompt);
+  const back = await f.primary('preparePi', { prompt: '继续' });
+  assert.ok(back.contextCounts.bytes > 48 * 1024);
+  assert.ok(back.message.includes('原'.repeat(24000)) && back.message.endsWith('继续'));
+  f.a.entries = [
+    { type: 'message', id: 'u1', message: { role: 'user', content: back.message } },
+    { type: 'message', id: 'a1', message: { role: 'assistant', content: '甲'.repeat(28000), stopReason: 'stop' } },
+  ];
+  await (await f.command('/review @src', 'claude', 'alternate-model')).send();
+  assert.ok(f.settings.alternateText.includes('甲'.repeat(28000)));
+  assert.ok(!f.settings.alternateText.includes('原'.repeat(24000)));
+  assert.ok(f.settings.alternateText.endsWith('/review @src'));
+  assert.equal(f.settings.alternate, 2);
+});
+
+test('a full 1 MiB native prompt fits after JSON escaping and survives readback', async t => {
+  const f = await setup(t);
+  const prompt = 'x' + '\u0001'.repeat(1024 * 1024 - 1);
+  const selection = selectionFor('claude', 'alternate-model', 'full');
+  const over = await f.rawRequest(f.a, 'primary', 'prepare', { selection, prompt: '汉'.repeat(349526) });
+  assert.equal(over.code, 'input_limit');
+  const tooLong = 'a'.repeat(1024 * 1024 + 1);
+  for (const method of ['prepare', 'preparePi']) {
+    const payload = method === 'prepare' ? { selection, prompt: tooLong } : { prompt: tooLong };
+    assert.equal((await f.rawRequest(f.a, 'primary', method, payload)).code, 'input_limit');
+  }
+  assert.equal(f.settings.alternate, 0);
+  await (await f.command(prompt, 'claude', 'alternate-model')).send();
+  assert.equal(f.settings.alternateText === prompt, true);
+  const read = await f.primary('read');
+  assert.equal(read.turns[0].prompt === prompt, true);
+  const back = await f.primary('preparePi', { prompt: 'back' });
+  assert.deepEqual([back.message, back.contextCounts.omitted, back.contextCounts.bytes], ['back', 1, 0]);
+  const onward = await f.primary('prepare', { prompt: 'next', selection: selectionFor('codex', model, 'full') });
+  assert.equal(onward.contextCounts.omitted, 1);
+  assert.equal(onward.contextText, '');
+  assert.equal(f.settings.alternate, 1);
+});
+
+test('primary discovery never needs the independent Pi reviewer and never selects it', async t => {
+  const f = await setup(t);
+  const { catalog } = await f.primary('probe', {});
+  assert.ok(catalog.models.length && catalog.models.every(m => m.permission === 'full'));
+  assert.ok(!catalog.agents.some(a => a.id === 'pi'));
+  const selection = selectionFor('pi', 'magpie/grok/grok-4.7');
+  assert.equal((await f.rawRequest(f.a, 'primary', 'select', { selection })).ok, false);
+  assert.equal((await f.primary('read')).selection, null);
+});
+
+test('Codex native effort flows from the model catalog to turn/start and survives readback', async t => {
+  const f = await setup(t);
+  f.settings.mode = 'native-effort';
+  const { catalog } = await f.primary('probe');
+  assert.deepEqual(catalog.models.find(m => m.agent === 'codex').reasoning, ['default', 'low', 'xhigh']);
+  const request = await f.command('check effort', 'codex', model, 'xhigh');
+  const sent = await request.send();
+  assert.equal(sent.turns[0].execution.reasoning, 'xhigh');
+  assert.equal((await f.primary('read')).selection.reasoning, 'xhigh');
+  assert.equal(f.calls().filter(name => name === 'turn/start').length, 1);
+});

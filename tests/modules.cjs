@@ -269,10 +269,10 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
   console.log('\n--- server/rpc-bridge.js ---');
   const { createRpcBridge } = await import('../server/rpc-bridge.js');
 
-  const mkBridge = (cwd, env = {}) => {
+  const mkBridge = (cwd, env = {}, approveProject = null) => {
     const events = [];
     const bridge = createRpcBridge({
-      runtime: createRuntime({ initialCwd: cwd }),
+      runtime: createRuntime({ initialCwd: cwd }), approveProject,
       publish: (e) => events.push(e),
       piBin: 'pi',
       isWin: false,
@@ -315,6 +315,11 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
 
   {
     const { bridge } = mkBridge('C:\\proj', {});
+    let grant = true;
+    const project = mkBridge('C:\\proj', {}, dir => grant && dir === 'C:\\proj').bridge;
+    check('项目 Pi 按当前工作目录取得本次启动权限', () => project.buildArgs().join(' ') === '--mode rpc --approve --continue');
+    grant = false;
+    check('重启时重新核对显式权限', () => !project.buildArgs().includes('--approve'));
     check('buildArgs 默认带 --mode rpc 与 --continue', () =>
       bridge.buildArgs().join(' ') === '--mode rpc --continue' || bridge.buildArgs().join(' '));
   }
@@ -373,7 +378,7 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
     }
     {
       const calls = [];
-      let key = 'installation-a', during;
+      let key = 'installation-a', during, grant = false;
       const b = createRpcBridge({
         runtime: createRuntime({ initialCwd: 'C:\\fixture' }), publish() {},
         piBin: 'fallback-pi', isWin: true, autoRestart: false, env: {},
@@ -388,7 +393,9 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
           if (during === 'project') key = 'installation-b';
           return { args: [] };
         } },
+        approveProject: () => grant,
         async captureProviderLaunch() {
+          if (during === 'revoked') grant = false;
           if (during === 'provider') key = 'installation-c';
         },
         spawnProcess(command, args, opts) {
@@ -408,6 +415,11 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
       check('RPC 重新启动只执行当前 launcher 返回的 Node 与已确认 CLI', () =>
         calls.length === 1 && calls[0].command === 'node.exe' && calls[0].shell === false
         && calls[0].args.join(' ') === 'installation-c/cli.js --mode rpc --continue');
+      during = 'revoked';
+      grant = true;
+      await b.start();
+      check('RPC 准备期间撤销的项目信任不会传入最终进程', () =>
+        calls.length === 2 && !grant && !calls[1].args.includes('--approve'));
     }
     {
       let child, prepared = 0, reads = 0, thinking = 'high';

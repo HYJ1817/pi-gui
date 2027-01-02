@@ -137,9 +137,16 @@ export function withExternalAgents(base, { reviewProject, projectDirectory, prot
     } catch { return { ...item, reason: 'invalid_configuration' }; }
   }
   const catalog = (scope, fullAccess = true) => externalAgents.map(id => describe(scope, id, fullAccess));
-  const enabled = (scope, id, model, fullAccess = false) => externalAgents.includes(id) &&
-    describe(scope, id, fullAccess).models.some(row => model === undefined || row.id === model);
-  function issue(scope, { agent, model, permission }, digest, review = false) {
+  function enabled(scope, id, model, fullAccess = false) {
+    if (!externalAgents.includes(id)) return false;
+    const driver = describe(scope, id, fullAccess);
+    if (!driver.available || !driver.models.length) return false;
+    // Native CLIs accept explicit --model IDs even when they don't expose
+    // a catalog. The dedicated reviewer still requires a configured route.
+    if (model === undefined) return true;
+    return fullAccess ? nativeExternalModel(model) : driver.models.some(row => row.id === model);
+  }
+  function issue(scope, { agent, model, permission, reasoning }, digest, review = false) {
     const fullAccess = !review && permission === 'full';
     const current = () => allowed(scope, review, fullAccess) && enabled(scope, agent, model, fullAccess) &&
       (!review || verified.has(routeKey(scope, agent, model)));
@@ -148,13 +155,13 @@ export function withExternalAgents(base, { reviewProject, projectDirectory, prot
     const outside = root => [scope.cwd, dataDir, ...protectedRoots()].every(dir => !overlaps(canonicalPath(dir), root));
     return createExternalProfile({ temp, agent, model, digest, entry: pinned.get(agent),
       apiKey: fullAccess ? undefined : externalSettings[agent].apiKey, createStorePermissions,
-      ...(fullAccess && { cwd: scope.cwd, fullAccess: true }),
+      ...(fullAccess && { cwd: scope.cwd, fullAccess: true, reasoning }),
       permitted: root => outside(root) && current() });
   }
   // Credentials and model names permit a user-confirmed first chat only.
   // Reviews require a successful, settled exchange on this project and route.
-  function confirmExternal(scope, { agent, model }) {
-    if (enabled(scope, agent, model)) verified.add(routeKey(scope, agent, model));
+  function confirmExternal(scope, { agent, model, permission }) {
+    if (permission === 'isolated' && enabled(scope, agent, model)) verified.add(routeKey(scope, agent, model));
   }
   const profiles = scope => allowed(scope, true) ? catalog(scope, false)
     .map(row => ({ ...row, models: row.models.filter(model => model.verified) }))

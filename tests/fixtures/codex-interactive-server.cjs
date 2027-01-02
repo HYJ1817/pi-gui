@@ -92,7 +92,8 @@ function dispatch({ id, method, params: p, result, error }) {
     const name = p.cursor === null ? 'hidden' : mode === 'native-configured-model' ? 'catalog-only' :
       mode === 'removed' && catalogs > 1 ? 'replacement' : model;
     return reply({ data: [{ id: 'catalog-' + name, model: name, displayName: 'Small', description: secret,
-      hidden: name === 'hidden', isDefault: true, defaultReasoningEffort: 'low', supportedReasoningEfforts: [] }],
+      hidden: name === 'hidden', isDefault: true, defaultReasoningEffort: 'low', supportedReasoningEfforts: mode === 'native-effort'
+        ? [{ reasoningEffort: 'low' }, { reasoningEffort: 'xhigh' }, { reasoningEffort: secret }] : [] }],
     nextCursor: p.cursor === null || mode === 'cursor' ? 'page-two' : null });
   }
   if (method === 'thread/turns/list') {
@@ -138,6 +139,7 @@ function dispatch({ id, method, params: p, result, error }) {
     return;
   }
   assert.equal(method, 'turn/start');
+  assert.equal(p.effort, mode === 'native-effort' ? 'xhigh' : undefined);
   assert.equal(p.threadId, threadId);
   assert.equal(p.model, model);
   assert.equal(p.cwd, cwd);

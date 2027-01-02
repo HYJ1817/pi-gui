@@ -407,6 +407,14 @@ const listTmp = (dir) => {
       const r = I.readTrustState(withPi);
       return (r.trusted === false && r.reason === 'ask-no-ui') || JSON.stringify(r);
     });
+    const desktop = createSkills({ runtime: mkRuntime(w.proj), env: w.env, homeDir: w.home, approveUnspecified: true });
+    check('D3a. 桌面普通项目按本次启动加载资源，未写持久信任', () =>
+      desktop.readProjectTrust(w.proj).trustOverride === true &&
+      desktop.readProjectTrust(w.proj, { requireSaved: true }).trusted === false &&
+      !fs.existsSync(path.join(w.agent, 'trust.json')));
+    writeJson(path.join(w.agent, 'trust.json'), { [w.proj]: false });
+    check('D3b. 桌面启动不覆盖明确拒绝', () => desktop.readProjectTrust(w.proj).trusted === false);
+    fs.rmSync(path.join(w.agent, 'trust.json'));
     check('D4. --approve → trusted=true / reason=approve-flag', () => {
       const r = I.readTrustState({ ...withPi, trustOverride: true });
       return (r.trusted === true && r.reason === 'approve-flag') || JSON.stringify(r);
@@ -428,6 +436,7 @@ const listTmp = (dir) => {
       return (r.trusted === true && r.reason === 'default-always') || JSON.stringify(r);
     });
     writeJson(path.join(w.agent, 'settings.json'), { defaultProjectTrust: 'never' });
+    check('D7a. 桌面启动不覆盖原生 never', () => desktop.readProjectTrust(w.proj).trusted === false);
     check('D8. defaultProjectTrust=never → trusted=false', () => {
       const r = I.readTrustState(withPi);
       return (r.trusted === false && r.reason === 'default-never') || JSON.stringify(r);

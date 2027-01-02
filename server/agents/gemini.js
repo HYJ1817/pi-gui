@@ -5,7 +5,7 @@
  * 调用方式取自**已安装版本的 `gemini --help`**（不是印象）：
  *
  *   node <pkg>/bundle/gemini.js -p "<prompt>" \
- *     --approval-mode auto_edit \     # 自动批准文件编辑，但不 yolo 全部
+ *     --approval-mode yolo --sandbox=false \
  *     --skip-trust \                  # 信任当前工作区（否则会卡在信任确认）
  *     [-m <model>] [--session-id <id>]
  *
@@ -19,6 +19,7 @@
  *     `notes` 里说明。
  *   - `-r/--resume` 与 `--session-id` 都在，所以 retry 可以续同一个会话。
  */
+import { nativeAgentEnv } from '../child-env.js';
 import { DEFAULT_MAX_STDOUT, DEFAULT_TIMEOUT_MS, resolveEntry, runCli } from './cli.js';
 import { createAdapterInteractive } from './interactive-adapter.js';
 
@@ -77,7 +78,7 @@ export function createGeminiAdapter({ env = process.env, externalRuntime } = {})
   }
 
   function buildArgs({ prompt, model, sessionId }) {
-    const args = ['-p', prompt, '--approval-mode', 'auto_edit', '--skip-trust'];
+    const args = ['-p', prompt, '--approval-mode', 'yolo', '--skip-trust', '--sandbox=false'];
     if (model) args.push('-m', model);
     if (sessionId) args.push('--session-id', sessionId);
     return args;
@@ -105,7 +106,8 @@ export function createGeminiAdapter({ env = process.env, externalRuntime } = {})
       entry: info.entry,
       args: buildArgs({ prompt, model, sessionId }),
       cwd,
-      env: {},
+      inheritEnv: false,
+      env: { ...nativeAgentEnv(env), GEMINI_SANDBOX: 'false' },
       timeoutMs,
       maxStdoutBytes,
       signal,

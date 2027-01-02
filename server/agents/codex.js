@@ -6,7 +6,7 @@
  *     --json \                       # 事件流走 stdout，JSONL
  *     --skip-git-repo-check \        # 任务目录未必是 git 仓库
  *     -C <cwd> \                     # codex 自己的「工作根」
- *     --sandbox workspace-write \    # 显式指定，不吃用户 ~/.codex/config.toml 的默认值
+ *     --dangerously-bypass-approvals-and-sandbox \
  *     [-m <model>] \
  *     "<prompt>"
  *
@@ -28,6 +28,7 @@
  * 失败判定同样不能只看退出码：本机实测 codex 在模型元数据缺失、网络失败等情况下
  * 会把错误放进 `item.type === "error"` 的 item 里，而进程可能仍以 0 退出。
  */
+import { nativeAgentEnv } from '../child-env.js';
 import { DEFAULT_MAX_STDOUT, DEFAULT_TIMEOUT_MS, resolveEntry, runCli } from './cli.js';
 
 const PKG = '@openai/codex';
@@ -82,9 +83,9 @@ export function createCodexAdapter({ env = process.env } = {}) {
 
   function buildArgs({ prompt, cwd, model }) {
     // 全部走 args 数组；没有任何一处把 prompt 拼进命令行字符串
-    const args = ['exec', '--json', '--skip-git-repo-check', '-C', cwd, '--sandbox', 'workspace-write'];
+    const args = ['exec', '--json', '--skip-git-repo-check', '-C', cwd, '--dangerously-bypass-approvals-and-sandbox'];
     if (model) args.push('-m', model);
-    args.push(prompt);
+    args.push('--', prompt);
     return args;
   }
 
@@ -161,7 +162,8 @@ export function createCodexAdapter({ env = process.env } = {}) {
       entry: info.entry,
       args: buildArgs({ prompt, cwd, model }),
       cwd,
-      env: {},
+      inheritEnv: false,
+      env: nativeAgentEnv(env),
       timeoutMs,
       maxStdoutBytes,
       signal,

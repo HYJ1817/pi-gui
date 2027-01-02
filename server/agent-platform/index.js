@@ -1,8 +1,9 @@
 import { isDeepStrictEqual as same } from 'node:util';
-import { json, readJsonObject } from '../http-utils.js';
+import { json, parseJsonObject, readBody } from '../http-utils.js';
 import { check, digest, privateJournal } from './journal.js';
 import { externalAgents, piModel, workbenchCatalog } from './catalog.js';
 import { createConversations } from './conversations.js';
+import { nativeInputBytes } from './handoff.js';
 import { createPrimaryChat } from './primary.js';
 import { createDispatch } from './dispatch.js';
 import { createAgentProfileService, qualificationMatrix } from './profiles.js';
@@ -22,7 +23,7 @@ function fields(value, keys) {
 }
 const methods = {
   conversations: ['read', 'probe', 'prepareHandoff', 'submit', 'interrupt', 'cleanup'],
-  primary: ['read', 'select', 'prepare', 'preparePi', 'submit', 'interrupt', 'cleanup'],
+  primary: ['read', 'probe', 'select', 'prepare', 'preparePi', 'submit', 'interrupt', 'cleanup'],
   material: ['preview'],
   integration: ['capabilities', 'inspect', 'prepare', 'recover', 'compare', 'save', 'preview', 'retest', 'archive'],
   delegations: ['profiles', 'invitees', 'pendingPermit', 'activeStops', 'stopActive', 'read', 'act'],
@@ -169,7 +170,7 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
     const stopBinding = { scope, branchEpoch };
     function finish(result) {
       journal.verify(scope);
-      if (area === 'primary' && owner) check(live(parent), 'stale_parent');
+      if (area === 'primary' && method !== 'probe' && owner) check(live(parent), 'stale_parent');
       check(current(scope) && (!['delegations', 'teams'].includes(area) || method === 'profiles' || live(parent)), 'stale_workspace');
       return result;
     }
@@ -249,7 +250,7 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
         fields(params, ['selection']);
         return createMaterial({ cwd }).preview(params.selection);
       }
-      if (area === 'conversations') {
+      if (area === 'conversations' || area === 'primary' && method === 'probe') {
         if (method === 'submit' || method === 'prepareHandoff') {
           fields(params, ['id', 'revision', 'prompt', 'model', 'material', 'selection',
             ...(method === 'submit' ? ['commandId', 'confirm', 'handoff'] : ['policy'])]);
@@ -273,13 +274,20 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
           journal.verify(scope);
           result = { available: false, models: [], reason: error.code };
         }
+        const external = qualification?.externalCatalog?.(scope) || [];
+        if (area === 'primary') {
+          // No isolated Pi probe or dedicated account lookup in the composer.
+          const catalog = workbenchCatalog(result, null, chatEnabled, external.filter(row => row.fullAccess || !row.available));
+          catalog.agents = catalog.agents.filter(row => row.id !== 'pi');
+          catalog.providers = catalog.providers.filter(row => row.id !== 'pi');
+          return { ...result, catalog };
+        }
         if (!result.available && result.reason === 'qualification_required') {
           const reason = qualification?.chatProfile?.(scope)?.reason ?? 'dedicated_profile_missing';
           if (['dedicated_profile_missing', 'stale_workspace', 'profile_changed', 'invalid_configuration',
             'storage_unverified'].includes(reason)) result = { ...result, reason };
         }
-        return { ...result, handoffVersion: 1, catalog: workbenchCatalog(result, await piCatalog(scope, result), chatEnabled,
-          qualification?.externalCatalog?.(scope) || []) };
+        return { ...result, handoffVersion: 1, catalog: workbenchCatalog(result, await piCatalog(scope, result), chatEnabled, external) };
       }
       if (area === 'primary') {
         check(primary, 'unavailable');
@@ -406,7 +414,16 @@ export function createAgentPlatform({ dataDir, protectedRoots, taskScope, projec
       const key = 'x-pi-gui-planner-conversation';
       const id = Object.hasOwn(req.headers, key) ? req.headers[key] : null;
       check(id === null || typeof id === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(id) && id !== 'classic-chat');
-      const body = await readJsonObject(req, 1024 * 1024);
+      // One UTF-8 byte can take six JSON bytes. Keep the envelope separate
+      // from the decoded prompt budget and preserve the other API contracts.
+      const raw = await readBody(req, 6 * nativeInputBytes + 64 * 1024);
+      const body = parseJsonObject(raw);
+      if (Buffer.byteLength(raw) > 1024 * 1024) {
+        check(body.area === 'primary' && ['prepare', 'preparePi', 'submit'].includes(body.method) &&
+          typeof body.params?.prompt === 'string' &&
+          Buffer.byteLength(raw) - Buffer.byteLength(JSON.stringify(body.params.prompt)) <= 64 * 1024);
+        check(Buffer.byteLength(body.params.prompt) <= nativeInputBytes, 'input_limit');
+      }
       if ((body.area === 'teams' && body.method === 'act' && body.params?.type === 'startReview' ||
           body.area === 'primary' && body.method === 'submit') &&
           typeof body.params.commandId === 'string') {

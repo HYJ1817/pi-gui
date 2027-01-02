@@ -97,6 +97,7 @@ export function createRpcBridge({
   env = process.env,
   // Re-evaluate at launch: ordinary registration may change while this bridge lives.
   allowSessionRestore = () => true,
+  approveProject = null,
   projectLaunch = null,
   browserLaunch = null,
   processLaunch = null,
@@ -340,6 +341,7 @@ export function createRpcBridge({
   /** pi 的启动参数。extra 用来复用「spawn 前刚算好的那份」，避免算两次。 */
   function buildArgs(extra = null) {
     const args = ['--mode', 'rpc'];
+    if (approveProject?.(runtime.getCurrentCwd()) === true) args.push('--approve');
     // A live bridge may become a registered ordinary project before its next launch.
     // An unavailable policy stays fresh; it cannot claim a historical writer.
     let restore = false;
@@ -580,6 +582,9 @@ export function createRpcBridge({
           abandonLaunch(); return;
         }
       }
+      // A user may have revoked project trust during async launch preparation.
+      // Do not override a new native decision with our earlier default.
+      if (approveProject && launchArgs[2] === '--approve' && !approveProject(cwd)) launchArgs.splice(2, 1);
       child = spawnPi(target, launchArgs, launchEnvironment, providerWitness);
       pi = child;
       starting = false;

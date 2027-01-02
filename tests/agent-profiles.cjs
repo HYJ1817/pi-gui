@@ -38,7 +38,7 @@ test('qualification matrix keeps unsupported drivers unknown and qualified evide
 
 test('versioned project profiles persist references, reject missing refs and preserve old snapshots', () => {
   const profiles = service(({ id }) => id !== 'skill:missing');
-  assert.deepEqual(profiles.read(scope), { revision: 0, profiles: [], preference: 'ask', issues: [], drivers: qualificationMatrix({ available: [] }) });
+  assert.deepEqual(profiles.read(scope), { revision: 0, profiles: [], preference: 'full', issues: [], drivers: qualificationMatrix({ available: [] }) });
   const first = profiles.save(scope, { revision: 0, profile: profile('planner') });
   assert.equal(first.revision, 1);
   assert.equal(first.profile.version, 1);

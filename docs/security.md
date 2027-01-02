@@ -411,6 +411,10 @@ Capability 投影层是**只读投影**：它把已有的证据重新排版，**
 
 ## P19 Approval 边界
 
+普通 Classic 和 Runtime 项目聊天默认用 Pi 的 `--approve` 加载项目级配置、技能、扩展和 MCP。打开项目时这些资源可能直接在本机账号权限下运行，请只打开可信项目。若已在 Pi 保存拒绝或设定 `defaultProjectTrust=never`，沿用该决定。启动前重新读取决定，不向 `trust.json` 写入持久授权。需要持久授权的 MCP 管理操作仍读取 Pi 的持久决定。已明确指定只读的审阅和受限子任务保留原契约。
+
+[主聊天外部执行器](agent-platform-chat.md)和[普通项目任务](planner.md)使用 CLI 提供的完整权限。文件、网络和进程操作受本机账号与第三方策略约束。宿主的本地控制凭据不随启动环境交给 CLI。
+
 Pi 进程内的扩展通过 `pi.on("tool_call", …)` 在工具执行前发起 `ctx.ui.confirm` 或 `ctx.ui.select`，
 可返回 `{ block: true }` 阻止调用。普通 Classic 和 Runtime 会话可启用内置守卫的
 「执行工具前确认」，默认关闭。开启后默认逐次审批，含只读工具。用户查看完整参数后，

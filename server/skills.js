@@ -492,10 +492,18 @@ function writeSettingsAtomic(file, data) {
  * @param marketFetcher 市场的取数实现，测试注入（生产环境用真实的网络层）。
  */
 export function createSkills({
-  runtime, rpc = null, env = process.env, homeDir = null, approve = null, dataDir = null, getProjects = null, marketFetcher = null,
+  runtime, rpc = null, env = process.env, homeDir = null, approve = null, approveUnspecified = false, dataDir = null, getProjects = null, marketFetcher = null,
 }) {
   const HOME = homeDir || env.HOME || os.homedir();
   const AGENT_DIR = env.PI_CODING_AGENT_DIR || path.join(HOME, CONFIG_DIR, 'agent');
+
+  // A per-launch override is not a persistent trust decision. Native
+  // commands which require trust.json still have to read that exact file.
+  function launchTrust(options) {
+    const trust = readTrustState(options);
+    if (!approveUnspecified || trust.reason !== 'ask-no-ui' || options.requireSaved) return trust;
+    return { ...trust, trusted: true, reason: 'approve-flag', trustOverride: true };
+  }
 
   /** cwdOverride：技能页查看 / 管理的项目（不一定是当前工作区）；不传就是当前工作区。 */
   function paths(cwdOverride) {
@@ -663,7 +671,7 @@ export function createSkills({
    */
   async function buildIndex(context = null) {
     const p = paths(context ? context.cwd : undefined);
-    const trust = readTrustState({ cwd: p.cwd, agentDir: p.agentDir, homeDir: HOME, trustOverride: approve });
+    const trust = launchTrust({ cwd: p.cwd, agentDir: p.agentDir, homeDir: HOME, trustOverride: approve });
     const { roots, byPath } = enumerate(p);
     // 查看的不是 pi 正在运行的那个工作区时，pi 报的加载集与它无关 —— 不问，加载状态如实标为未知
     const live = !context || context.live !== false;
@@ -1056,7 +1064,7 @@ export function createSkills({
     core: {
       paths,
       buildIndex,
-      readTrustState,
+      readTrustState: launchTrust,
       approve,
       // 只有 pi 确实在运行，才谈得上「需要重启才生效」
       isPiRunning: () => {
@@ -1119,8 +1127,8 @@ export function createSkills({
     handle,
     // 供测试与其它模块使用。不接受参数：读的永远是当前工作区（它也是全仓库项目信任的唯一来源）
     readIndex: () => buildIndex(),
-    readProjectTrust(cwd, { requireSaved = false } = {}) {
-      return cwd ? readTrustState({ cwd, agentDir: AGENT_DIR, homeDir: HOME, trustOverride: approve, requireSaved }) : null;
+    readProjectTrust(cwd, { requireSaved = false, assumeResources = false } = {}) {
+      return cwd ? launchTrust({ cwd, agentDir: AGENT_DIR, homeDir: HOME, trustOverride: approve, requireSaved, assumeResources }) : null;
     },
     /** 把桌面端的代理线路接进技能市场（server.js 在网络桥就绪后调用一次）。 */
     configureMarket: (options) => routes.configureMarket(options),

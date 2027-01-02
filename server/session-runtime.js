@@ -474,7 +474,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   guiPort = () => null, browser = null, processAdmission = () => true, readModelsConfig = () => null,
   sessionDir = null, extraArgs = [], supervisorFactory = createPiSupervisor, createChanges = null, mutationAdmission = null, toolScheduler = null, candidateAudit = null,
   captureProviderLaunch = null, usesPromptAgentProfile = null, readPromptCredentialGeneration = null, htmlArtifactStore = null, htmlPublication = null, previewHtml = null, prepareHtml = null, htmlWidgets = null, logEvent = null,
-  requireToolApproval = () => false, approvalRevision } = {}) {
+  requireToolApproval = () => false, approvalRevision, approveProject = null } = {}) {
   const profile = resolveExecutionProfile(context, executionProfile);
   const restricted = profile !== null;
   const childBrowser = restricted && typeof browser?.extensionPath === 'string' && path.isAbsolute(browser.extensionPath) ? browser : null;
@@ -698,6 +698,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     },
   };
   rpc = createRpcBridge({ runtime, launch: supervisedLaunch, isWin: false,
+    approveProject: restricted ? null : approveProject,
     autoRestart: false,
     env: { ...runtimeEnv, ELECTRON_RUN_AS_NODE: '1', PI_NO_CONTINUE: '1' }, projectLaunch: launchOptions,
     browserLaunch: runtimeBrowser && { ...runtimeBrowser, prepare: () => runtimeBrowser.prepare(context.getOwner?.()) },

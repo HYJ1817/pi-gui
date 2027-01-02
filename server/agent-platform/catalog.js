@@ -1,5 +1,5 @@
 import { isDeepStrictEqual as same } from 'node:util';
-import { EXTERNAL_CHAT_AGENTS, REVIEW_AGENTS, MAGPIE_MODELS } from '../../lib/agent-versions.js';
+import { CODEX_EFFORTS, CLAUDE_EFFORTS, EXTERNAL_CHAT_AGENTS, REVIEW_AGENTS, MAGPIE_MODELS } from '../../lib/agent-versions.js';
 import { check } from './journal.js';
 
 const adapters = [
@@ -16,7 +16,7 @@ export const piModel = model => typeof model === 'string' && model.startsWith('m
 export const codexModel = model => MAGPIE_MODELS.includes(model) ||
   typeof model === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(model);
 export const nativeCodexModel = model => typeof model === 'string' &&
-  /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$/.test(model) && !piModel(model);
+  /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$/.test(model);
 export const nativeExternalModel = model => typeof model === 'string' &&
   /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$/.test(model) &&
   !model.includes('..');
@@ -28,18 +28,21 @@ const modelFor = (agent, model, permission) => agent === 'pi' ? piModel(model) :
 
 // The local service and the executing program are separate identities.
 // No display name, client-supplied provider or model prefix grants a route.
-export function selectionFor(agent, model, permission = 'isolated') {
+export function selectionFor(agent, model, permission = 'isolated', reasoning = 'default') {
+  check(reasoning === 'default' || permission === 'full' && (
+    agent === 'claude' && CLAUDE_EFFORTS.includes(reasoning) ||
+    agent === 'codex' && CODEX_EFFORTS.includes(reasoning)));
   check(modelFor(agent, model, permission));
   check(permission === 'isolated' || permission === 'full' && (agent === 'codex' || externalAgents.includes(agent)));
   const id = agent === 'pi' ? routeId(model) : model;
   const provider = agent === 'pi' ? (MAGPIE_MODELS.includes(id) ? id.split('/')[0] : 'pi') :
     agent === 'codex' ? (MAGPIE_MODELS.includes(id) ? id.split('/')[0] : 'codex') : agent;
-  return { provider, agent, model, reasoning: 'default', tools: permission === 'full' ? ['*'] : [], permission };
+  return { provider, agent, model, reasoning, tools: permission === 'full' ? ['*'] : [], permission };
 }
 
 export function selectionOf(command) {
   const value = command.selection;
-  const expected = selectionFor(value === undefined ? 'codex' : value?.agent, command.model, value?.permission);
+  const expected = selectionFor(value === undefined ? 'codex' : value?.agent, command.model, value?.permission, value?.reasoning);
   check(value === undefined || same(value, expected));
   return expected;
 }
@@ -48,19 +51,21 @@ export function validExecution(execution) {
   try {
     const { context, ...selection } = execution;
     return (context === 'fresh' || context === 'resume' && (selection.agent === 'codex' || selection.permission === 'full')) &&
-      same(selection, selectionFor(selection.agent, selection.model, selection.permission));
+      same(selection, selectionFor(selection.agent, selection.model, selection.permission, selection.reasoning));
   } catch { return false; }
 }
 
-function modelRow(agent, id, name, fullAccess = false) {
+function modelRow(agent, id, name, fullAccess = false, efforts) {
   const { provider, permission, tools } = selectionFor(agent, id, fullAccess ? 'full' : 'isolated');
-  return { provider, agent, id, name, available: true, reasoning: ['default'], permission,
+  const levels = !fullAccess ? [] : agent === 'claude' ? CLAUDE_EFFORTS :
+    agent === 'codex' && Array.isArray(efforts) ? CODEX_EFFORTS.filter(level => efforts.includes(level)) : [];
+  return { provider, agent, id, name, available: true, reasoning: ['default', ...levels], permission,
     tools, contextWindow: null, cost: null, budget: null };
 }
 
 export function workbenchCatalog(codex, pi, enabled = true, external = []) {
   const models = codex.available && enabled ? codex.models.map(m => modelRow('codex', m.id, m.name,
-    codex.evidence?.scope === 'native' || codex.evidence?.fullAccess === true)) : [];
+    codex.evidence?.scope === 'native' || codex.evidence?.fullAccess === true, m.reasoning)) : [];
   if (enabled && pi?.available === true && piModel(pi.model)) models.push(modelRow('pi', pi.model, pi.model));
   for (const row of enabled && Array.isArray(external) ? external : []) {
     if (!externalAgents.includes(row?.id) || !row.enabled || !row.available || !Array.isArray(row.models)) continue;
