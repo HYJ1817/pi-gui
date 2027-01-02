@@ -443,3 +443,175 @@ test('storage metadata: actual resolver output, explicit environment, Electron s
     executionMode: 'electron' }).handle({ method: 'GET' }, { setHeader() {}, writeHead() {}, end(body) { document = JSON.parse(body); } });
   assert.equal(document.storage.source, 'electron-user-data');
 });
+
+test('plan inspection is explicit, authenticated, application scoped and never included in ordinary storage reads', async t => {
+  const { createSystemStorage } = await import('../server/system-storage.js');
+  const { createRouter } = await import('../server/router.js');
+  const { createAuth } = await import('../server/auth.js');
+  const http = require('node:http'), directory = await world(t);
+  let inspected = 0, router;
+  const result = { scope: 'local-all-plans', status: 'ready', scanned: 2, brokenCount: 1,
+    broken: [{ file: '损坏 record.json', reason: 'invalid-json' }] };
+  const storage = createSystemStorage({ dataDir: directory, planInspection: async () => { inspected++; return result; } });
+  const server = http.createServer((req, res) => router(req, res));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const port = server.address().port;
+  router = createRouter({ auth: createAuth({ token: 'fixture-token', port }), systemStorage: storage,
+    legacyScope: () => ({ conversationId: 'other-session' }) });
+  async function get(query = '', headers = { 'x-pi-gui-token': 'fixture-token' }) {
+    const res = await new Promise((resolve, reject) => {
+      http.get({ hostname: '127.0.0.1', port, path: '/api/system/storage' + query, headers }, resolve).on('error', reject);
+    });
+    const chunks = [];
+    for await (const chunk of res) chunks.push(chunk);
+    return { status: res.statusCode, headers: res.headers, body: JSON.parse(Buffer.concat(chunks).toString()) };
+  }
+  for (const query of ['', '?inspect=unknown']) {
+    assert.equal((await get(query)).body.planInspection, undefined);
+    assert.equal(inspected, 0);
+  }
+  for (const headers of [{}, { 'x-pi-gui-token': 'fixture-token', origin: 'https://untrusted.invalid' },
+    { 'x-pi-gui-token': 'fixture-token', host: 'untrusted.invalid' }]) {
+    assert.ok([401, 403].includes((await get('?inspect=plans', headers)).status));
+    assert.equal(inspected, 0);
+  }
+  const checked = await get('?inspect=plans&irrelevant=ignored');
+  assert.equal(checked.status, 200);
+  assert.equal(checked.headers['cache-control'], 'no-store');
+  assert.deepEqual(checked.body.planInspection, result);
+  assert.equal(inspected, 1);
+});
+
+test('plan inspection counts every malformed filename across projects without leaking contents or changing files', async t => {
+  const { createPlanStore } = await import('../server/planner/store.js');
+  const { normalizePlan } = await import('../server/planner/model.js');
+  const dataDir = await world(t), store = createPlanStore({ dataDir });
+  await fs.mkdir(path.join(dataDir, 'project-a'));
+  await fs.mkdir(path.join(dataDir, 'private-project-b'));
+  const make = (id, projectRoot) => normalizePlan({ id, title: 'private-plan-title',
+    tasks: [{ id: 'task', title: 'private-task-title', agent: 'pi' }] }, { projectRoot }).plan;
+  assert.deepEqual(await store.inspectStorage(), { scope: 'local-all-plans', status: 'ready', scanned: 0, brokenCount: 0, broken: [] });
+  assert.equal(await fs.stat(store.dir).then(() => true, () => false), false, 'inspection does not create a missing plans directory');
+  const good = make('good-a', path.join(dataDir, 'project-a'));
+  good.status = 'running';
+  store.save(good);
+  store.save(make('good-b', path.join(dataDir, 'private-project-b')));
+  const malformed = ['broken-one.json', '损坏 record with spaces.json'];
+  for (const name of malformed) await fs.writeFile(path.join(store.dir, name), '{"private-payload":');
+  await fs.writeFile(path.join(store.dir, 'wrong-id.json'), JSON.stringify(make('private-other-id', path.join(dataDir, 'project-a'))));
+  const paths = await fs.readdir(store.dir);
+  const before = await Promise.all(paths.map(name => fs.readFile(path.join(store.dir, name))));
+  const first = await store.inspectStorage();
+  assert.equal(first.status, 'ready');
+  assert.equal(first.scanned, 5);
+  assert.equal(first.brokenCount, 3);
+  assert.deepEqual(first.broken, [
+    { file: 'broken-one.json', reason: 'invalid-json' },
+    { file: 'wrong-id.json', reason: 'invalid-plan' },
+    { file: '损坏 record with spaces.json', reason: 'invalid-json' },
+  ]);
+  assert.doesNotMatch(JSON.stringify(first), /private-|projectRoot|tasks|SyntaxError|Unexpected|ENOENT/);
+  assert.deepEqual(await Promise.all(paths.map(name => fs.readFile(path.join(store.dir, name)))), before);
+  assert.equal(store.load('good-a').plan.status, 'running', 'read-only inspection does not recover running plans');
+  assert.deepEqual(store.list({ projectRoot: path.join(dataDir, 'project-a') }).broken, [{ error: '部分计划无法读取，请核对本地记录。' }]);
+  assert.deepEqual(store.list().broken, [], 'project API remains isolated when no project is selected');
+  await fs.unlink(path.join(store.dir, malformed[0]));
+  const repaired = make('wrong-id', path.join(dataDir, 'project-a'));
+  await fs.writeFile(path.join(store.dir, 'wrong-id.json'), JSON.stringify(repaired));
+  await fs.unlink(path.join(store.dir, malformed[1]));
+  const clean = await store.inspectStorage();
+  assert.equal(clean.status, 'ready');
+  assert.equal(clean.scanned, 3);
+  assert.equal(clean.brokenCount, 0);
+  assert.deepEqual(clean.broken, []);
+});
+
+test('plan inspection includes files that parse but cannot be revived by the project list', async t => {
+  const { createPlanStore } = await import('../server/planner/store.js');
+  const dataDir = await world(t), store = createPlanStore({ dataDir });
+  const projectRoot = path.join(dataDir, 'project');
+  await fs.mkdir(projectRoot);
+  await fs.mkdir(store.dir);
+  const file = path.join(store.dir, 'invalid-version.json');
+  const text = JSON.stringify({ id: 'invalid-version', projectRoot, tasks: [{ id: 'task' }],
+    schemaVersion: { toString: 0, valueOf: 0 } });
+  await fs.writeFile(file, text);
+  const listed = store.list({ projectRoot });
+  assert.equal(listed.plans.length, 0);
+  assert.equal(listed.broken.length, 1);
+  assert.deepEqual(await store.inspectStorage(), { scope: 'local-all-plans', status: 'ready',
+    scanned: 1, brokenCount: 1, broken: [{ file: 'invalid-version.json', reason: 'invalid-plan' }] });
+  assert.equal(await fs.readFile(file, 'utf8'), text, 'diagnostic validation never rewrites the file');
+});
+
+test('plan inspection refuses unsafe entries and directory links without following their targets', async t => {
+  const { createPlanStore } = await import('../server/planner/store.js');
+  const dataDir = await world(t), store = createPlanStore({ dataDir });
+  const outside = path.join(dataDir, 'outside');
+  await fs.mkdir(outside);
+  await fs.writeFile(path.join(outside, 'outside-private.json'), '{"outside-private":');
+  await fs.symlink(outside, store.dir, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.deepEqual(await store.inspectStorage(), { scope: 'local-all-plans', status: 'unavailable',
+    scanned: 0, brokenCount: null, broken: [], code: 'unsafe-directory' });
+  await fs.unlink(store.dir);
+  await fs.mkdir(store.dir);
+  await fs.mkdir(path.join(store.dir, 'directory.json'));
+  await fs.link(path.join(outside, 'outside-private.json'), path.join(store.dir, 'hardlink.json'));
+  const result = await store.inspectStorage();
+  assert.equal(result.status, 'ready');
+  assert.equal(result.brokenCount, 2);
+  assert.deepEqual(result.broken, [{ file: 'directory.json', reason: 'unsafe-file' }, { file: 'hardlink.json', reason: 'unsafe-file' }]);
+  assert.doesNotMatch(JSON.stringify(result), /outside-private/);
+});
+
+test('plan inspection reports read failures and changes as incomplete rather than confirmed zero', async t => {
+  const { createPlanStorageInspection } = await import('../server/planner/storage-inspection.js');
+  const dataDir = await world(t), dir = path.join(dataDir, 'plans');
+  await fs.mkdir(dir);
+  await fs.writeFile(path.join(dir, 'unreadable.json'), '{}');
+  const inspect = createPlanStorageInspection({ dataDir, validate: () => {},
+    io: { ...fs, open: async () => { throw Object.assign(Error('private-io-message'), { code: 'EACCES' }); } } });
+  assert.deepEqual(await inspect(), { scope: 'local-all-plans', status: 'partial', scanned: 1,
+    brokenCount: null, broken: [{ file: 'unreadable.json', reason: 'unreadable' }] });
+  const failed = createPlanStorageInspection({ dataDir, validate: () => {},
+    io: { ...fs, readdir: async () => { throw Error('private-directory-message'); } } });
+  assert.deepEqual(await failed(), { scope: 'local-all-plans', status: 'unavailable', scanned: 0,
+    brokenCount: null, broken: [], code: 'directory-unavailable' });
+  let enumerations = 0;
+  const changed = createPlanStorageInspection({ dataDir, validate: () => {},
+    io: { ...fs, async readdir(...args) {
+      const rows = await fs.readdir(...args);
+      return ++enumerations === 1 ? rows : [...rows, 'later.json'];
+    } } });
+  assert.deepEqual(await changed(), { scope: 'local-all-plans', status: 'partial', scanned: 1,
+    brokenCount: null, broken: [], code: 'scan-changed' });
+});
+
+test('plan inspection stops before reading a directory replaced with a link during enumeration', async t => {
+  const { createPlanStorageInspection } = await import('../server/planner/storage-inspection.js');
+  const dataDir = await world(t), dir = path.join(dataDir, 'plans'), outside = path.join(dataDir, 'outside');
+  await fs.mkdir(dir);
+  await fs.mkdir(outside);
+  await fs.writeFile(path.join(outside, 'private.json'), '{private');
+  let swapped = false, reads = 0;
+  const inspect = createPlanStorageInspection({ dataDir, validate: () => {},
+    io: { ...fs, async readdir(...args) {
+      if (!swapped) {
+        swapped = true;
+        await fs.rename(dir, dir + '-retained');
+        await fs.symlink(outside, dir, process.platform === 'win32' ? 'junction' : 'dir');
+      }
+      return fs.readdir(...args);
+    }, async open(...args) {
+      reads++;
+      return fs.open(...args);
+    } } });
+  const result = await inspect();
+  assert.equal(reads, 0);
+  assert.equal(result.status, 'partial');
+  assert.equal(result.scanned, 0);
+  assert.equal(result.brokenCount, null);
+  assert.equal(result.code, 'scan-changed');
+  assert.deepEqual(result.broken, []);
+});

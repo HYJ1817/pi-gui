@@ -13,20 +13,22 @@ test('context percentage motion', async t => {
   t.after(() => window.close());
   global.window = window;
   global.document = window.document;
-  let reduced = false, runtimeStats;
+  let reduced = false, runtimeStats, runtimeRead;
   window.matchMedia = () => ({ matches: reduced, addEventListener() {} });
-  global.fetch = window.fetch = async url => ({
+  global.fetch = window.fetch = async (url, options) => runtimeRead && url === '/api/runtime-sessions'
+    ? runtimeRead(JSON.parse(options.body))
+    : ({
     ok: true, json: async () => url === '/api/runtime-sessions' ? { ok: true, data: runtimeStats } : { ok: false },
-  });
+    });
   const { S, el } = await import('../public/state.js');
   const usage = await import('../public/usage.js');
   const model = { provider: 'fixture', id: 'first', contextWindow: 100 };
   S.state = { sessionId: 'fixture-A', model };
   const { requestSessionStats, takeSessionStatsRequest } = await import('../public/session-stats.js');
-  const read = tokens => usage.applyStats(
-    { sessionId: S.state.sessionId, contextUsage: { tokens, contextWindow: 100 } },
-    takeSessionStatsRequest(requestSessionStats()),
-  );
+  const { onResponse } = await import('../public/rpc.js');
+  const read = tokens => onResponse({ type: 'response', command: 'get_session_stats', success: true,
+    id: requestSessionStats(), data: { sessionId: S.state.sessionId, contextUsage: { tokens, contextWindow: 100 } },
+  });
   const labels = [el.ctxPct, el.uPct];
   const layer = node => node.querySelector('.number-motion-roll');
   const plain = (node, expected) => {
@@ -158,6 +160,101 @@ test('context percentage motion', async t => {
     plain(el.uPct, '26%');
     usage.setRuntimeUsageScope(undefined);
     plain(el.uPct, '13%');
+  });
+
+  await t.test('Runtime first-turn and reopened readings establish a confirmed baseline before the next change', async t => {
+    t.after(() => usage.setRuntimeUsageScope(undefined));
+    for (const [id, baseline, next] of [['first', 0, 2], ['reopened', 11, 14]]) {
+      const owner = { conversationId: id, runtimeGeneration: 1, sessionId: 'native-' + id };
+      const stats = tokens => ({ sessionId: owner.sessionId, contextUsage: { tokens, contextWindow: 100 } });
+      runtimeStats = stats(baseline);
+      usage.setRuntimeUsageScope(owner, false, { modelState: { pending: true, readStatus: 'unconfirmed' } });
+      await new Promise(resolve => setImmediate(resolve));
+      plain(el.uPct, baseline + '%');
+      usage.observeRuntimeQuotaModel(id, { model, pending: false, readStatus: 'success' });
+      await new Promise(resolve => setImmediate(resolve));
+      plain(el.uPct, baseline + '%');
+      runtimeStats = stats(next);
+      usage.setRuntimeUsageScope(owner, true);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.ok(layer(el.uPct), id + ': the first changed reading must roll from the confirmed baseline');
+      finish(el.uPct);
+      runtimeStats = stats(next + 3);
+      usage.setRuntimeUsageScope(owner, true);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.ok(layer(el.uPct), id + ': later turns must keep rolling');
+      finish(el.uPct);
+    }
+  });
+
+  await t.test('confirmation retires in-flight unconfirmed stats and respects covered views', async t => {
+    const replies = [];
+    runtimeRead = body => new Promise(resolve => {
+      replies.push({ body, reply: tokens => resolve({ ok: true, json: async () => ({
+        ok: true, data: { sessionId: body.owner.sessionId, contextUsage: { tokens, contextWindow: 100 } },
+      }) }) });
+    });
+    t.after(() => { runtimeRead = null; usage.setRuntimeUsageScope(undefined); });
+    const owner = { conversationId: 'delayed', runtimeGeneration: 1, sessionId: 'native-delayed' };
+    usage.setRuntimeUsageScope(owner, false, { modelState: { pending: true, readStatus: 'unconfirmed' } });
+    usage.observeRuntimeQuotaModel(owner.conversationId, { model, readStatus: 'success' });
+    assert.equal(replies.length, 2, 'model confirmation re-reads statistics with its own source');
+    usage.observeRuntimeQuotaModel(owner.conversationId, { model, readStatus: 'success' });
+    assert.equal(replies.length, 2, 'unchanged model observations do not repeat the read');
+    replies[1].reply(11);
+    await new Promise(resolve => setImmediate(resolve));
+    plain(el.uPct, '11%');
+    replies[0].reply(0);
+    await new Promise(resolve => setImmediate(resolve));
+    plain(el.uPct, '11%');
+    usage.setRuntimeUsageScope(owner, true);
+    replies[2].reply(14);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(layer(el.uPct));
+    finish(el.uPct);
+
+    usage.setRuntimeUsageScope({ ...owner, conversationId: 'covered' }, false, {
+      deferRead: true, modelState: { pending: true, readStatus: 'unconfirmed' },
+    });
+    usage.observeRuntimeQuotaModel('covered', { model, readStatus: 'success' });
+    assert.equal(replies.length, 3, 'a model callback behind a covering view must not start a stats read');
+    plain(el.uPct, '—');
+  });
+
+  await t.test('confirmed Runtime baselines keep reduced motion, model and capacity changes isolated', async t => {
+    t.after(() => { reduced = false; usage.setRuntimeUsageScope(undefined); });
+    const owner = { conversationId: 'guarded', runtimeGeneration: 1, sessionId: 'native-guarded' };
+    const readRuntime = async (tokens, contextWindow = 100) => {
+      runtimeStats = { sessionId: owner.sessionId, contextUsage: { tokens, contextWindow } };
+      usage.setRuntimeUsageScope(owner, true);
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    runtimeStats = { sessionId: owner.sessionId, contextUsage: { tokens: 0, contextWindow: 100 } };
+    reduced = true;
+    usage.setRuntimeUsageScope(owner, false, { modelState: { pending: true } });
+    usage.observeRuntimeQuotaModel(owner.conversationId, { model, readStatus: 'success' });
+    await new Promise(resolve => setImmediate(resolve));
+    await readRuntime(2);
+    plain(el.uPct, '2%');
+    reduced = false;
+    await readRuntime(3);
+    plain(el.uPct, '3%');
+    await readRuntime(4);
+    assert.ok(layer(el.uPct));
+    finish(el.uPct);
+    await readRuntime(20, 200);
+    plain(el.uPct, '10%');
+    await readRuntime(22, 200);
+    assert.ok(layer(el.uPct));
+    finish(el.uPct);
+    usage.observeRuntimeQuotaModel(owner.conversationId, {
+      model: { ...model, id: 'replacement' }, readStatus: 'success',
+    });
+    await readRuntime(24, 200);
+    plain(el.uPct, '12%');
+    await readRuntime(26, 200);
+    assert.ok(layer(el.uPct));
+    finish(el.uPct);
   });
 
   await t.test('a Classic model change cannot reassign cached or late statistics', () => {

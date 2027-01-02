@@ -56,6 +56,60 @@ function directoryValue(initial) {
   return { detail, value: path, source, update(value, origin = '') { path.textContent = value; source.textContent = origin; } };
 }
 
+function planStorageInspection({ current, fetchStorage, row }) {
+  const reasons = { 'invalid-json': 'JSON 格式损坏', 'invalid-plan': '计划格式无效',
+    unreadable: '无法读取文件', 'unsafe-file': '不是可读取的普通文件' };
+  const failures = { 'directory-unavailable': '无法读取计划存储目录。', 'unsafe-directory': '计划存储目录不是普通目录。',
+    'scan-changed': '检查期间文件发生变化，请重新检查。', 'inspection-unavailable': '检查暂时不可用，请重试。' };
+  const result = node('div', '尚未检查。', 'system-status');
+  result.id = 'system-plan-inspection';
+  result.setAttribute('role', 'status');
+  const inspect = button('检查本机计划存储', 'btn ghost', check);
+  inspect.id = 'system-plan-inspect';
+  inspect.setAttribute('aria-describedby', result.id);
+  const section = node('div');
+  section.append(row('本机全部计划存储', inspect,
+    '涵盖本机应用数据目录中的所有项目。点击后检查全部计划文件。'), result);
+  let busy = false;
+  async function check() {
+    if (busy || !current()) return;
+    busy = true;
+    inspect.disabled = true;
+    inspect.setAttribute('aria-busy', 'true');
+    message(result, '正在检查本机全部计划存储…');
+    const response = await fetchStorage({ inspect: 'plans' }).catch(() => ({ ok: false }));
+    if (!current()) return;
+    busy = false;
+    inspect.disabled = false;
+    inspect.removeAttribute('aria-busy');
+    const value = response?.ok === true ? response.planInspection : null;
+    const valid = value?.scope === 'local-all-plans' && ['ready', 'partial', 'unavailable'].includes(value.status)
+      && Number.isSafeInteger(value.scanned) && value.scanned >= 0 && Array.isArray(value.broken)
+      && value.broken.every(issue => typeof issue?.file === 'string' && issue.file
+        && issue.file !== '.' && issue.file !== '..' && !/[\\/]/.test(issue.file))
+      && (value.status !== 'ready' || value.brokenCount === value.broken.length && value.scanned >= value.brokenCount);
+    if (!valid) {
+      message(result, '无法完成计划存储检查，请重试。', 'error');
+      return;
+    }
+    const complete = value.status === 'ready';
+    message(result, complete
+      ? value.brokenCount ? `${value.brokenCount} 个计划文件无法读取。` : '未发现无法读取的计划文件。'
+      : '检查未完成。' + (Object.hasOwn(failures, value.code) ? failures[value.code] : '请重新检查。')
+        + (value.broken.length ? `已发现 ${value.broken.length} 个无法读取的计划文件，总数尚未确认。` : ''), complete ? '' : 'error');
+    if (!value.broken.length) return;
+    const files = node('ul', '', 'system-plan-inspection-files');
+    for (const issue of value.broken) {
+      const item = node('li');
+      item.append(node('code', issue.file, 'system-path'),
+        node('span', '：' + (Object.hasOwn(reasons, issue.reason) ? reasons[issue.reason] : '无法读取文件')));
+      files.append(item);
+    }
+    result.append(files);
+  }
+  return section;
+}
+
 function storageCard({ desktop, call, current, fetchStorage }) {
   const data = directoryValue('正在读取…');
   const browser = directoryValue(desktop ? '正在读取…' : '当前为网页版，无 Electron 浏览器数据目录。');
@@ -192,7 +246,8 @@ function storageCard({ desktop, call, current, fetchStorage }) {
   );
   const details = node('details', '', 'system-settings-disclosure');
   details.id = 'system-storage-details';
-  details.append(node('summary', '存储详情'), directories, breakdown.detail);
+  details.append(node('summary', '存储详情'), directories, breakdown.detail,
+    planStorageInspection({ current, fetchStorage, row }));
   const card = createSettingsCard({ title: '存储', children: [primary, details] });
   async function loadPaths() {
     const result = await fetchStorage().catch(() => ({ ok: false }));

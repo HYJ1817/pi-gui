@@ -3,7 +3,7 @@ import { htmlArtifactCapacityInfo, htmlArtifactMaintenanceInfo } from './html-ar
 
 // The already-resolved DATA_DIR is authoritative. Reporting must not call the
 // resolver a second time (which would repeat startup migration side effects).
-export function createSystemStorage({ dataDir, piAgentDir, env = process.env, executionMode, artifactStats = null }) {
+export function createSystemStorage({ dataDir, piAgentDir, env = process.env, executionMode, artifactStats = null, planInspection = null }) {
   const desktopDefault = executionMode === 'electron' && env.PI_GUI_DESKTOP === '1'
     && env.PI_GUI_DATA_SOURCE === 'electron-user-data';
   const managed = executionMode === 'electron' && env.PI_GUI_DESKTOP === '1' && env.PI_GUI_DATA_SOURCE === 'managed';
@@ -17,7 +17,16 @@ export function createSystemStorage({ dataDir, piAgentDir, env = process.env, ex
   return { async handle(req, res) {
     res.setHeader('Cache-Control', 'no-store');
     if (req.method !== 'GET') return json(res, 405, { ok: false, code: 'method_not_allowed' });
-    if (typeof artifactStats !== 'function') return json(res, 200, { ok: true, storage });
+    const response = { ok: true, storage };
+    if (new URL(req.url || '/api/system/storage', 'http://localhost').searchParams.get('inspect') === 'plans') {
+      response.planInspection = { scope: 'local-all-plans', status: 'unavailable',
+        scanned: 0, brokenCount: null, broken: [], code: 'inspection-unavailable' };
+      if (typeof planInspection === 'function') {
+        try { response.planInspection = await planInspection(); }
+        catch { /* Diagnostics never repair storage or expose raw failures. */ }
+      }
+    }
+    if (typeof artifactStats !== 'function') return json(res, 200, response);
     const maintenance = htmlArtifactMaintenanceInfo();
     let htmlArtifacts = { status: 'unknown', code: 'html_store_unavailable', maintenance };
     try {
@@ -35,6 +44,6 @@ export function createSystemStorage({ dataDir, piAgentDir, env = process.env, ex
         }
       }
     } catch { /* Statistics never implicitly repair a lock or collect snapshots. */ }
-    return json(res, 200, { ok: true, storage: { ...storage, htmlArtifacts } });
+    return json(res, 200, { ...response, storage: { ...storage, htmlArtifacts } });
   } };
 }

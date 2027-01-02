@@ -76,6 +76,12 @@
   display: none;
 }
 
+.system-plan-inspection-files {
+  margin: var(--ui-space-2) 0 0;
+  padding-inline-start: var(--ui-space-5);
+  overflow-wrap: anywhere;
+}
+
 .system-path {
   font-family: var(--font-mono);
   color: var(--ds-text-primary);

@@ -73,6 +73,89 @@ test('system UI: Web paths are text; all desktop/P2 controls are truly disabled'
   assert.ok([...network.querySelectorAll('.ds-segment-item, [role="switch"], .system-network-field, #system-network-actions button')].every(e => e.disabled));
 });
 
+test('plan storage UI: inspection is explicit and all-project files are plain text; repeated checks replace issues', async t => {
+  const reads = [];
+  let broken = [{ file: 'broken-a.json', reason: 'invalid-json' },
+    { file: '<img src=x onerror=alert(1)>.json', reason: 'invalid-plan' }];
+  const p = page(t, { fetchStorage: async options => {
+    reads.push(options);
+    return options?.inspect === 'plans' ? { ok: true, planInspection: {
+      scope: 'local-all-plans', status: 'ready', scanned: 3, brokenCount: broken.length, broken,
+    } } : storage;
+  } });
+  await until(() => p.card.textContent.includes('由 PI_GUI_DATA 指定'));
+  const detail = p.card.querySelector('#system-storage-details');
+  assert.equal(detail.open, false);
+  assert.deepEqual(reads, [undefined]);
+  detail.querySelector('summary').click();
+  await turn();
+  assert.deepEqual(reads, [undefined], 'expanding storage details must not scan plans');
+  const inspect = p.button('检查本机计划存储');
+  assert.ok(inspect);
+  assert.equal(inspect.disabled, false, 'local read-only diagnostics are available on the web host');
+  assert.match(detail.textContent, /本机全部计划存储/);
+  assert.match(detail.textContent, /所有项目/);
+  inspect.click();
+  await until(() => !inspect.disabled);
+  assert.deepEqual({ ...reads[1] }, { inspect: 'plans' });
+  const result = detail.querySelector('#system-plan-inspection');
+  assert.match(result.textContent, /2 个计划文件无法读取/);
+  assert.match(result.textContent, /broken-a\.json.*JSON.*<img src=x onerror=alert\(1\)>\.json.*计划格式/s);
+  assert.equal(result.querySelector('img'), null);
+  broken = [{ file: 'broken-a.json', reason: 'unreadable' }];
+  inspect.click(); await until(() => !inspect.disabled);
+  assert.match(result.textContent, /1 个计划文件无法读取/);
+  assert.doesNotMatch(result.textContent, /<img/);
+  broken = [];
+  inspect.click(); await until(() => !inspect.disabled);
+  assert.match(result.textContent, /未发现无法读取的计划文件/);
+  assert.equal(result.querySelector('ul'), null);
+  assert.doesNotMatch(result.textContent, /broken-a|1 个|2 个/);
+});
+
+test('plan storage UI: failed, incomplete and malformed inspection cannot report zero; late replies cannot repaint', async t => {
+  let release, inspection;
+  const p = page(t, { fetchStorage: options => options?.inspect === 'plans'
+    ? new Promise(resolve => { release = resolve; }) : Promise.resolve(storage) });
+  const inspect = p.button('检查本机计划存储');
+  assert.ok(inspect);
+  const result = p.card.querySelector('#system-plan-inspection');
+  for (inspection of [
+    { ok: false, error: 'PRIVATE_DETAIL' },
+    { ok: true, planInspection: { scope: 'local-all-plans', status: 'unavailable', scanned: 0, brokenCount: null, broken: [], code: 'unsafe-directory' } },
+    { ok: true, planInspection: { scope: 'local-all-plans', status: 'partial', scanned: 4, brokenCount: null,
+      broken: [{ file: 'found.json', reason: 'unsafe-file' }], code: 'scan-changed' } },
+    { ok: true, planInspection: { scope: 'local-all-plans', status: 'partial', scanned: 1, brokenCount: null,
+      broken: [{ file: 'unknown.json', reason: 'constructor' }], code: '__proto__' } },
+    { ok: true, planInspection: { scope: 'local-all-plans', status: 'ready', scanned: 0, brokenCount: 0,
+      broken: [{ file: 'C:\\private\\secret.json', reason: 'invalid-json' }] } },
+  ]) {
+    inspect.click();
+    assert.equal(inspect.disabled, true);
+    inspect.click();
+    release(inspection);
+    await until(() => !inspect.disabled);
+    assert.match(result.textContent, /无法完成|未完成/);
+    assert.doesNotMatch(result.textContent, /未发现|0 个|PRIVATE_DETAIL|private|secret|function|Object|prototype/);
+  }
+  inspect.click();
+  const before = result.textContent;
+  p.close();
+  release({ ok: true, planInspection: { scope: 'local-all-plans', status: 'ready', scanned: 0, brokenCount: 0, broken: [] } });
+  await turn();
+  assert.equal(result.textContent, before);
+});
+
+test('plan storage API: only the fixed inspection selector enters the URL', async t => {
+  const p = page(t);
+  const urls = [];
+  p.w.fetch = async url => { urls.push(url); return { ok: true, json: async () => storage }; };
+  await p.w.fetchSystemStorage({ inspect: 'plans', path: 'private' });
+  await p.w.fetchSystemStorage({ inspect: '../private' });
+  await p.w.fetchSystemStorage();
+  assert.deepEqual(urls, ['/api/system/storage?inspect=plans', '/api/system/storage', '/api/system/storage']);
+});
+
 test('runtime UI: reads only the injected diagnostic snapshot, preserves tri-state and has no duplicate dependency/update/export controls', async t => {
   let reads = 0, desktopReads = 0;
   const p = page(t, { readDiagnostics: async () => { reads++; return diagnostics; },

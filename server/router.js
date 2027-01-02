@@ -263,7 +263,7 @@ export function createRouter({
       if (denied) return json(res, denied.code, { ok: false, error: denied.error });
     }
 
-    // App-level, read-only path metadata; independent of Classic/Runtime owners.
+    // App-level storage metadata and explicit diagnostics, independent of session owners.
     if (url.pathname === '/api/system/storage') {
       const denied = auth.denyLocalHost?.(req);
       if (denied) return json(res, denied.code, { ok: false, error: denied.error });
