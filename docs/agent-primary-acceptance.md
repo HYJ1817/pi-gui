@@ -14,17 +14,29 @@
 日志与红绿记录位于下节所列 TEMP，文件名含 `codex-client`。
 独立功能及安全/故障复审均为 Blocker 0 / Important 0。
 
-上述 86 项使用临时目录和离线协议 peer。随后用户明确授权测试已配置的「星驰」：
-使用生产 `createCodexProfile` / `createCodexInteractive`、真实 Codex 0.180.0 和私有 TEMP
-项目，将已配置的 `xingchi` 提供方及模型目录复制到一次性 CODEX_HOME；凭据仅继承环境变量，
-未复制原生登录文件。模型为配置中的 `gpt-6.3-astra`，测试推理强度为 low。
-握手、账号、目录和配置回读确认客户端为 `codex`、provider 为 `xingchi`；一次真实请求
-返回准确随机标记。原配置摘要和空测试项目不变，Windows Job 清理 confirmed、活动进程 0，
-临时 CODEX_HOME 已删除。脱敏证据在 TEMP 的 `pi-codex-xingchi-4PRxxk/result.json`。
+上述 86 项使用临时目录和离线协议 peer。随后用户明确授权测试已配置的「星驰」。
+首次误取默认 `config.toml` 中名为 `xingchi` 的提供方和 Magpie 模型目录，以
+`gpt-6.3-astra` 请求本机 `127.0.0.1:3425` 后返回准确随机标记。用户指出星驰只有 6.1。
+复核确认该次结果只证明本机入口可用，不能作为星驰直连证据；撤回此前“星驰链路可用”的结论。
+保留原脱敏记录 `pi-codex-xingchi-4PRxxk/result.json`，不将 provider 名称回读当作远端归属证明。
 
-此项证明生产驱动到当前星驰配置链路可用；该配置指向本机转发入口，未抓包核对远端实际收到的
-完整 HTTP 请求头，也未在打包 GUI 中点击发送。不能据此承诺其他中转站准入。未重建桌面产物，
-完整离线证明以本次提交的 PR CI 为准。回滚可单独回退该客户端名称提交。
+正确独立配置为 `xingchi.config.toml`，模型 `gpt-6.1-sol`，端点
+`https://api.xingchiapi.com/v1`，使用独立 `xingchi-models.json`。将其复制到私有 TEMP
+的 CODEX_HOME，另建空项目，凭据仅继承现有环境变量，未复制原生登录文件。
+生产 `createCodexProfile` / `createCodexInteractive` 与真实 Codex 0.180.0 的握手、
+账号和目录均通过，但 low 档单轮问答失败，记录在 `pi-codex-xingchi-direct-liYWnd/result.json`。
+随后用同一生产 profile、Windows Job 启动器和协议模块，加被动 stdio 观察复核：
+`config/read` 的实际端点与上述 HTTPS 地址相符，原生错误为 `native_error`；
+共观察到 6 次 HTTP 403 客户端类型限制（原生重试 5 次后终止），没有成功回复。
+只保留状态码和固定分类，不保存原始错误或请求头，记录在
+`pi-codex-xingchi-diagnostic-4iLMKp/result.json`。两次均确认原默认配置、独立配置、
+模型目录及空项目不变，Windows Job 清理 confirmed、活动进程 0，临时 CODEX_HOME 已删除。
+
+星驰直连兼容性本次验收失败：名称固定为 `codex` 和原生 app-server 执行不能保证通过
+中转站准入。当前 GUI 跟随 Codex 生效的默认配置及 CODEX_HOME，不会自动选择独立
+`xingchi.config.toml`；仅选择模型 ID 不会切换提供方或配置文件。本次未新增 profile
+选择入口，未更改用户配置，未抓包核对远端完整 HTTP 请求头，未在打包 GUI 中点击发送。
+未重建桌面产物，完整离线证明以 PR CI 为准。回滚可单独回退该客户端名称提交。
 
 ## 2027-01-02 PR #207 后续目录夹具修复
 
